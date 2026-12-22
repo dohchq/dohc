@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import {
   createLocalDatasetHost,
@@ -21,7 +20,8 @@ import {
 import { deferred } from "../testing/deferred";
 import { readLocalStateFrom } from "./workspaceLocalState";
 import { unguardedCollections } from "../testing/collectionsHolder";
-import { createLocalDatasetMigrations } from "./localDatasetMigration";
+import { collectionChange } from "../testing/collectionChange";
+import { prepareLocalDatasetMigration } from "./localDatasetMigration";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 
 const compileFixture = createDatasetFixtureCompiler();
@@ -146,18 +146,12 @@ const call = (revision: DatasetRevision, operationId: string, input = {}, key = 
   input,
   idempotencyKey: key,
 });
-const prepare = (host: LocalDatasetHost, f: ReturnType<typeof fixture>) =>
-  host.prepareMigration({
-    datasetId: id(1),
-    descriptorPath: "items/dataset.json",
-    migrationPath: "items/migration.sql",
+const change = (host: LocalDatasetHost, f: ReturnType<typeof fixture>) =>
+  collectionChange(host, {
     adapter: f.adapter,
+    datasetPath: "items/dataset.json",
+    migrationPath: "items/migration.sql",
   });
-const approval = (review: Awaited<ReturnType<typeof prepare>>) => ({
-  preparationId: review.preparationId,
-  revisionSha256: review.revision.revisionSha256,
-  approvalDigest: review.approvalDigest,
-});
 afterEach(async () => {
   vi.restoreAllMocks();
   for (const host of hosts.splice(0)) await host.close();
@@ -171,9 +165,10 @@ describe("owner Collection migration", () => {
       first = await activate(host, f);
     await host.action(call(first, id(6), { name: "Camera" }, "add"));
     f.next();
-    const review = await prepare(host, f),
+    const { prepare, approval, approve } = change(host, f);
+    const review = await prepare(),
       exact = approval(review);
-    expect(DatasetMigrationPreparation.parse(review).expected.revision).toBe(1);
+    expect(review.expected.revision).toBe(1);
     expect(review.candidate.preview.tables).toEqual([
       {
         table: "items",
@@ -201,10 +196,10 @@ describe("owner Collection migration", () => {
     f.files.set("items/migration.sql", "DROP TABLE items;");
     review.migrationSql = "DROP TABLE items;";
     review.revision.definition.name = "Tampered";
-    const migrated = await host.approveMigration(exact);
+    const migrated = await approve(exact);
     expect(migrated.revision.revision).toBe(2);
     expect(migrated.revision.definition.name).toBe("Items");
-    await expect(host.approveMigration(exact)).rejects.toThrow(/expired or changed/);
+    await expect(approve(exact)).rejects.toThrow(/review expired/);
     await host.close();
     const restarted = (await open({ workspaceRoot })).host;
     expect((await restarted.query(call(migrated.revision, id(5)))).result).toEqual([
@@ -244,36 +239,65 @@ describe("owner Collection migration", () => {
       first = await activate(host, f);
     await host.action(call(first, id(6), { name: "Camera" }, "one"));
     f.next();
-    const review = await prepare(host, f);
-    await expect(host.approveMigration(approval(review))).rejects.toThrow("quota refused");
+    const { prepare, approval, approve } = change(host, f);
+    const review = await prepare();
+    await expect(approve(approval(review))).rejects.toThrow("quota refused");
     expect(host.describe(id(1)).revision).toBe(1);
     expect((await host.query(call(first, id(5)))).result).toEqual([
       { id: expect.any(String), name: "Camera" },
     ]);
     reject = false;
-    const second = await prepare(host, f),
-      migrated = await host.approveMigration(approval(second));
+    const second = await prepare(),
+      migrated = await approve(approval(second));
     expect((await host.query(call(migrated.revision, id(5)))).result).toEqual([
       { id: expect.any(String), name: "Camera migrated", note: null },
     ]);
   });
 
-  it("refuses changed approval, expired review, discarded review and foreign source identity", async () => {
+  it("refuses changed approval, expired review and discarded review", async () => {
     const { host } = await open(),
       f = fixture();
     await activate(host, f);
     f.next();
-    const review = await prepare(host, f);
-    await expect(
-      host.approveMigration({ ...approval(review), approvalDigest: "0".repeat(64) }),
-    ).rejects.toThrow(/expired or changed/);
-    await host.discardMigration(review.preparationId);
-    await expect(host.approveMigration(approval(review))).rejects.toThrow(/expired or changed/);
-    const expired = await prepare(host, f);
+    const { prepare, approval, approve, discard } = change(host, f);
+    const changed = await prepare();
+    await expect(approve({ ...approval(changed), approvalDigest: "0".repeat(64) })).rejects.toThrow(
+      /expired or changed/,
+    );
+    const discarded = await prepare();
+    await discard(discarded);
+    await expect(approve(approval(discarded))).rejects.toThrow(/review expired/);
+    const expired = await prepare();
     vi.spyOn(Date, "now").mockReturnValue(expired.expiresAtMs);
-    await expect(host.approveMigration(approval(expired))).rejects.toThrow(/expired or changed/);
+    await expect(approve(approval(expired))).rejects.toThrow(/expired or changed/);
+    expect(host.describe(id(1)).revision).toBe(1);
+  });
+
+  it("refuses sources that belong to another Collection", async () => {
+    const { host } = await open(),
+      f = fixture();
+    await activate(host, f);
+    f.next();
     f.files.set("items/dataset.json", JSON.stringify({ ...definition, datasetId: id(99) }));
-    await expect(prepare(host, f)).rejects.toThrow(/another Collection/);
+    await expect(
+      prepareLocalDatasetMigration(
+        {
+          workspaceId: "w",
+          sourceWorkspaceId: "w",
+          assertCurrent() {},
+          approvedArtifacts: host.approvedArtifacts,
+          prepareMigrationCandidate: host.prepareMigrationCandidate,
+          approveMigrationCandidate: host.approveMigrationCandidate,
+          discardMigrationCandidate: host.discardMigrationCandidate,
+        },
+        {
+          datasetId: id(1),
+          descriptorPath: "items/dataset.json",
+          migrationPath: "items/migration.sql",
+          adapter: f.adapter,
+        },
+      ),
+    ).rejects.toThrow(/another Collection/);
   });
 });
 
@@ -300,7 +324,7 @@ describe("a joined Admin's Collection change", () => {
     const prepareMigrationCandidate = vi.fn(async () => {
       throw new Error("The server prepared it.");
     });
-    const migrations = createLocalDatasetMigrations({
+    const authority = {
       workspaceId: "owner",
       sourceWorkspaceId: "w",
       deliverSources,
@@ -309,9 +333,9 @@ describe("a joined Admin's Collection change", () => {
       prepareMigrationCandidate,
       approveMigrationCandidate: vi.fn(),
       discardMigrationCandidate: vi.fn(),
-    });
+    };
     const prepare = () =>
-      migrations.prepareMigration({
+      prepareLocalDatasetMigration(authority, {
         datasetId: id(1),
         descriptorPath: "items/dataset.json",
         migrationPath: "items/migration.sql",
