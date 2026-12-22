@@ -320,7 +320,7 @@ describe("local Collection storage", () => {
     const launch: AppRuntimeLauncher = (options) => {
       const child = spawn(
         process.execPath,
-        ["--disable-warning=ExperimentalWarning", options.entryPath],
+        ["--disable-warning=ExperimentalWarning", "--max-old-space-size=96", options.entryPath],
         {
           cwd: options.cwd,
           env: options.env,

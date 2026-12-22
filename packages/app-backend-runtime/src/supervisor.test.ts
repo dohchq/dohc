@@ -604,93 +604,124 @@ it.each(["full hash", "schema"])(
   },
 );
 
-it(
-  "saves four Collections at once while others that replayed wait their turn",
-  workerWait,
-  async () => {
-    const f = await fixture(),
-      datasetIds = [..."ABCDEF"];
-    for (const datasetId of datasetIds) {
-      f.initialize(datasetId);
-      for (const id of ["one", "two"])
-        await f.invoke(
-          { id, value: datasetId },
-          { scope: { ...f.scope, datasetId }, idempotencyKey: id },
-        );
-    }
-    await f.supervisor.close();
-    const held: Array<() => void> = [],
-      // Workers number their own messages, so six pending batches can share one id.
-      batches: unknown[] = [],
-      errors: unknown[] = [];
-    let holding = true,
-      replayed = 0;
-    const reopened = await createDatasetSupervisor({
-      journal: f.journal,
-      directory: privateFolder(join(f.directory, "workers")),
-      maxWorkers: datasetIds.length,
-      // Every replayed event counts as costly, so each is saved before the next.
-      replayCacheMs: 0,
-      maintenanceStorage: { authorize() {}, account() {} },
-      onMaintenanceError: (_scope, error) => errors.push(error),
-      runtime: {
-        launch: launcher(
-          (message, controls) => {
-            if (message.command.kind === "applyBatch") batches.push(message.id);
-            if (message.command.kind === "snapshot" && holding) held.push(controls.deliver);
-            else controls.deliver();
-          },
-          (message) => {
-            const reply = message as { id?: unknown; ok?: boolean };
-            const batch = batches.indexOf(reply.id);
-            if (!reply.ok || batch < 0) return;
-            batches.splice(batch, 1);
-            replayed++;
-          },
-        ),
-      },
-    });
-    cleanups.push(() => reopened.close());
-    const reads = Promise.all(
-      datasetIds.map((datasetId) =>
-        reopened.invoke({
-          scope: { ...f.scope, datasetId },
-          tables: ["items"],
-          operation: "run",
-          caller: { kind: "owner" },
-          callerKey: "owner",
-          input: {},
-          idempotencyKey: "read",
-          payloadSha256: hash("{}"),
-          readOnly: true,
-          authorize: f.authorize,
-        }),
+/** Collections A to D held while saving, with E and F replayed and waiting for a turn to save. */
+async function fourSavesHeld() {
+  const f = await fixture();
+  for (const datasetId of "ABCDEF") {
+    f.initialize(datasetId);
+    for (const id of ["one", "two"])
+      await f.invoke(
+        { id, value: datasetId },
+        { scope: { ...f.scope, datasetId }, idempotencyKey: id },
+      );
+  }
+  await f.supervisor.close();
+  const held: Array<() => void> = [],
+    // Workers number their own messages, so pending batches can share one id.
+    batches: unknown[] = [],
+    errors: unknown[] = [];
+  let holding = true,
+    replayed = 0;
+  const supervisor = await createDatasetSupervisor({
+    journal: f.journal,
+    directory: privateFolder(join(f.directory, "workers")),
+    maxWorkers: 6,
+    // Every replayed event counts as costly, so each is saved before the next.
+    replayCacheMs: 0,
+    maintenanceStorage: { authorize() {}, account() {} },
+    onMaintenanceError: (_scope, error) => errors.push(error),
+    runtime: {
+      launch: launcher(
+        (message, controls) => {
+          if (message.command.kind === "applyBatch") batches.push(message.id);
+          if (message.command.kind === "snapshot" && holding) held.push(controls.deliver);
+          else controls.deliver();
+        },
+        (message) => {
+          const reply = message as { id?: unknown; ok?: boolean };
+          const batch = batches.indexOf(reply.id);
+          if (!reply.ok || batch < 0) return;
+          batches.splice(batch, 1);
+          replayed++;
+        },
       ),
-    );
-    await vi.waitFor(() => {
-      expect(replayed).toBe(datasetIds.length);
-      expect(held).toHaveLength(4);
-    }, workerWait);
-    await new Promise(setImmediate);
-    expect(
-      f.journal.checkpointStages({ workspaceId: f.scope.workspaceId, authorize: f.authorize }),
-    ).toHaveLength(4);
-    holding = false;
-    for (const deliver of held) deliver();
-    expect((await reads).map((read) => read.result)).toEqual(
-      datasetIds.map((value) => [
-        { id: "one", value },
-        { id: "two", value },
-      ]),
-    );
-    for (const datasetId of datasetIds)
-      expect(
-        f.journal.materialization({ scope: { ...f.scope, datasetId }, authorize: f.authorize })
-          ?.cursor.revision,
-      ).toBe(2);
-    expect(errors).toEqual([]);
-  },
-);
+    },
+  });
+  cleanups.push(() => supervisor.close());
+  const read = (datasetId: string, signal?: AbortSignal) =>
+    supervisor.invoke({
+      scope: { ...f.scope, datasetId },
+      tables: ["items"],
+      operation: "run",
+      caller: { kind: "owner" },
+      callerKey: "owner",
+      input: {},
+      idempotencyKey: "read",
+      payloadSha256: hash("{}"),
+      readOnly: true,
+      authorize: f.authorize,
+      signal,
+    });
+  const cancel = new AbortController();
+  const saving = Promise.all([..."ABCD"].map((datasetId) => read(datasetId)));
+  await vi.waitFor(() => expect(held).toHaveLength(4), workerWait);
+  const waiting = [read("E"), read("F", cancel.signal)] as const;
+  for (const request of waiting) request.catch(() => {});
+  await vi.waitFor(() => expect(replayed).toBe(6), workerWait);
+  await new Promise(setImmediate);
+  return {
+    ...f,
+    supervisor,
+    saving,
+    waiting,
+    cancel,
+    errors,
+    saves: () =>
+      f.journal.checkpointStages({ workspaceId: f.scope.workspaceId, authorize: f.authorize })
+        .length,
+    saved: (datasetId: string) =>
+      f.journal.materialization({ scope: { ...f.scope, datasetId }, authorize: f.authorize })
+        ?.cursor.revision,
+    release() {
+      holding = false;
+      for (const deliver of held) deliver();
+    },
+  };
+}
+
+it("saves four Collections at once while others that replayed wait their turn", async () => {
+  const f = await fourSavesHeld();
+  expect(f.saves()).toBe(4);
+  f.release();
+  const reads = [...(await f.saving), ...(await Promise.all(f.waiting))];
+  expect(reads.map((read) => read.result)).toEqual(
+    [..."ABCDEF"].map((value) => [
+      { id: "one", value },
+      { id: "two", value },
+    ]),
+  );
+  expect([..."ABCDEF"].map(f.saved)).toEqual([2, 2, 2, 2, 2, 2]);
+  expect(f.errors).toEqual([]);
+});
+
+it("stops waiting to save when the Collection is deleted or the request is cancelled", async () => {
+  const f = await fourSavesHeld();
+  const scope = { ...f.scope, datasetId: "E" };
+  f.journal.destroy({
+    expected: f.journal.head(scope, f.authorize).cursor,
+    authorize: f.authorize,
+  });
+  // The other saves are still held, so neither may wait for them.
+  await f.supervisor.retire(scope);
+  await expect(f.waiting[0]).rejects.toThrow("This Collection was permanently deleted.");
+  f.cancel.abort(new Error("The reader left."));
+  await expect(f.waiting[1]).rejects.toThrow("The reader left.");
+  expect(f.saves()).toBe(4);
+  f.release();
+  await f.saving;
+  expect(f.saved("F")).toBeUndefined();
+  expect(f.errors).toEqual([]);
+});
 
 it("refuses cache installation after authority transfers during the snapshot", async () => {
   let release: (() => void) | undefined;
