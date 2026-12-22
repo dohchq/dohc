@@ -1,6 +1,11 @@
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { noticesWords } from "@dohc/interface-words/notices";
 import type { NoticeMark } from "@dohc/workspace-contracts/relay";
+import { workspaceWords } from "@dohc/interface-words/workspace";
+import { workspaceName } from "../chats/workspaceName";
+import type { CaptureEvent } from "../server/captureQueue";
+import type { WorkspaceList } from "../server/workspaceList";
+import type { PhoneNotice } from "./phoneNotice";
 import type { ToastMessage } from "./Toast";
 
 // Which toast the app shows. One shows at a time. A toast holding the only Undo for a change stays until it's closed
@@ -61,9 +66,52 @@ export function closeToast(slots: ToastSlots): ToastSlots {
   return { shown: slots.waiting, waiting: null };
 }
 
-/** Clears an active workspace-scoped Undo toast (leaving account-level Notice Done Undo alone). */
-export function clearUndoToast(slots: ToastSlots): ToastSlots {
-  return slots.shown?.holdsUndo && slots.shown.workspaceId !== undefined
-    ? { shown: slots.waiting, waiting: null }
-    : slots;
+/** Keep account-wide notices, including Done with Undo, when switching homes. */
+export function clearWorkspaceToasts({ shown, waiting }: ToastSlots): ToastSlots {
+  if (waiting?.workspaceId !== undefined) waiting = null;
+  return shown?.workspaceId !== undefined ? { shown: waiting, waiting: null } : { shown, waiting };
+}
+
+/** Only the open home shows a toast. A refusal still needs an unread Notice across the account. */
+export function captureFeedback(
+  event: CaptureEvent,
+  currentWorkspaceId: string | null,
+  list: WorkspaceList,
+): { toast?: ToastMessage; notice?: PhoneNotice } {
+  const { workspaceId, kind, seq } = event;
+  const here = workspaceId === currentWorkspaceId;
+  const id = `capture:${kind}:${seq}`;
+  if (kind !== "refused") {
+    if (!here) return {};
+    return {
+      toast: {
+        id,
+        workspaceId,
+        tone: "success",
+        ...(kind === "saved"
+          ? { title: workspaceWords.captureSaved }
+          : { title: workspaceWords.captureQueued, body: workspaceWords.captureQueuedBody }),
+      },
+    };
+  }
+  const home =
+    list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
+  const title = workspaceWords.captureFailed(event.title ?? "Captured item");
+  const body = [event.reason, workspaceWords.captureRecovery].filter(Boolean).join(" ");
+  return {
+    ...(here ? { toast: { workspaceId, id, tone: "failure", title, body } } : {}),
+    notice: {
+      id,
+      senderKind: null,
+      senderLabel: "",
+      title,
+      body,
+      ...(home ? { folder: workspaceName(home) } : {}),
+      minutesAgo: 0,
+      atMs: Date.now(),
+      read: false,
+      dismissible: true,
+      failed: true,
+    },
+  };
 }

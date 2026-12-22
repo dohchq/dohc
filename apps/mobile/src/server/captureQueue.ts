@@ -26,6 +26,7 @@ export interface QueuedCapture extends CaptureDraft {
 }
 
 export interface CaptureEvent {
+  readonly workspaceId: string;
   readonly seq: number;
   readonly kind: "saved" | "queued" | "refused";
   readonly title?: string;
@@ -274,7 +275,7 @@ export function createCaptureQueue(options: {
       const cur = items.get(requestId);
       if (cur) {
         items.set(requestId, { ...cur, stage: "refused", reason });
-        emit({ kind: "refused", title: defaultInboxCaptureTitle(cur), reason });
+        emit({ workspaceId, kind: "refused", title: defaultInboxCaptureTitle(cur), reason });
       }
       return true;
     };
@@ -308,7 +309,7 @@ export function createCaptureQueue(options: {
             if (notified.has(requestId)) changed();
             else {
               notified.add(requestId);
-              emit({ kind: "queued" });
+              emit({ workspaceId, kind: "queued" });
             }
           }
           if (isNotFound(error)) {
@@ -334,7 +335,7 @@ export function createCaptureQueue(options: {
         items.delete(requestId);
         notified.delete(requestId);
         onSaved?.(cur.workspaceId);
-        emit({ kind: "saved" });
+        emit({ workspaceId, kind: "saved" });
         return;
       }
     } finally {

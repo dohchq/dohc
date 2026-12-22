@@ -36,7 +36,8 @@ import {
   type ToastMessage,
 } from "../src/notices/Toast";
 import {
-  clearUndoToast,
+  captureFeedback,
+  clearWorkspaceToasts,
   closeToast,
   hideToast,
   NO_TOASTS,
@@ -70,51 +71,27 @@ const sampleToast: ToastMessage | null =
       }
     : null;
 
-function SignedInToastEffects({ clearUndo }: { clearUndo(): void }) {
-  const { currentWorkspaceId, captureQueue } = useAccount();
+function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
+  const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
   const show = useShowToast();
   const notices = useOptionalNoticesActions();
   const prevWorkspace = useRef(currentWorkspaceId);
   useEffect(() => {
     if (prevWorkspace.current !== currentWorkspaceId) {
       prevWorkspace.current = currentWorkspaceId;
-      clearUndo();
+      clearWorkspace();
     }
-  }, [currentWorkspaceId, clearUndo]);
+  }, [currentWorkspaceId, clearWorkspace]);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const seenSeq = useRef(captureState.lastEvent?.seq ?? 0);
   useEffect(() => {
     const ev = captureState.lastEvent;
     if (!ev || ev.seq <= seenSeq.current) return;
     seenSeq.current = ev.seq;
-    if (ev.kind === "saved") {
-      show({ id: `capture:saved:${ev.seq}`, tone: "success", title: workspaceWords.captureSaved });
-    } else if (ev.kind === "queued") {
-      show({
-        id: `capture:queued:${ev.seq}`,
-        tone: "success",
-        title: workspaceWords.captureQueued,
-        body: workspaceWords.captureQueuedBody,
-      });
-    } else {
-      const id = `capture:refused:${ev.seq}`;
-      const title = workspaceWords.captureFailed(ev.title ?? "Captured item");
-      const body = ev.reason ?? "";
-      show({ id, tone: "failure", title, body });
-      notices?.add({
-        id,
-        senderKind: null,
-        senderLabel: "",
-        title,
-        body,
-        minutesAgo: 0,
-        atMs: Date.now(),
-        read: false,
-        dismissible: true,
-        failed: true,
-      });
-    }
-  }, [captureState.lastEvent, notices, show]);
+    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces);
+    if (toast) show(toast);
+    if (notice) notices?.add(notice);
+  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show]);
   return null;
 }
 
@@ -137,7 +114,7 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
   );
   const hide = useCallback((id: string) => setSlots((current) => hideToast(current, id)), []);
   const close = useCallback(() => setSlots(closeToast), []);
-  const clearUndo = useCallback(() => setSlots(clearUndoToast), []);
+  const clearWorkspace = useCallback(() => setSlots(clearWorkspaceToasts), []);
   const docksRef = useRef<Map<symbol, ToastDock>>(new Map());
   const [dock, setDock] = useState<ToastDock>(NO_TOAST_DOCK);
   const registerDock = useCallback((next: ToastDock) => {
@@ -163,7 +140,7 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
           <ToastDockValue value={dock}>
             <NoticesProvider>
               <View style={{ flex: 1 }}>
-                {signedIn ? <SignedInToastEffects clearUndo={clearUndo} /> : null}
+                {signedIn ? <SignedInToastEffects clearWorkspace={clearWorkspace} /> : null}
                 {children}
                 <ShownToast message={slots.shown} onClose={close} />
               </View>

@@ -94,6 +94,7 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       kind: "note",
     });
     await waitFor(() => q1.state().lastEvent?.kind === "queued");
+    expect(q1.state().lastEvent?.workspaceId).toBe("ws-1");
     expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(1);
     expect(disk.sql("SELECT request_id, stage FROM captures")).toEqual([
       { request_id: queued.requestId, stage: "queued" },
@@ -127,7 +128,25 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       kind: "note",
     });
     expect(savedWorkspaces).toEqual(["ws-1"]);
+    expect(q2.state().lastEvent).toMatchObject({ kind: "saved", workspaceId: "ws-1" });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+  });
+
+  it("identifies the home that refused a capture", async () => {
+    const server = testServer();
+    server.on("POST", CAPTURE_PATH, () => ({
+      status: 200,
+      body: {
+        ok: true,
+        result: { ok: false, refusal: "folder-occupied", reason: "Incoming is occupied." },
+      },
+    }));
+    const queue = createCaptureQueue({ store: keptDisk().launch() });
+    const stop = queue.follow(await signedInAccount(server));
+    await queue.enqueue({ workspaceId: "ws-1", body: "Paper bags", kind: "note" });
+    await waitFor(() => queue.state().lastEvent?.kind === "refused");
+    expect(queue.state().lastEvent).toMatchObject({ workspaceId: "ws-1", title: "Paper bags" });
+    stop();
   });
 
   it("keeps rows through 401 and resumes only when the same account signs back in", async () => {

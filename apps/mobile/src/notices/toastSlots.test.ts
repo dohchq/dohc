@@ -1,0 +1,62 @@
+import { expect, it } from "vitest";
+import { captureFeedback, clearWorkspaceToasts, NO_TOASTS, showToast } from "./toastSlots";
+
+const capture = { tone: "failure", title: "Paper bags", workspaceId: "shop" } as const;
+const undo = {
+  tone: "success",
+  title: "Added Stock",
+  holdsUndo: true,
+  workspaceId: "shop",
+} as const;
+const done = { tone: "success", title: "Done", holdsUndo: true } as const;
+
+it("keeps Undo visible over a capture and clears both on a home switch", () => {
+  const shown = showToast(NO_TOASTS, undo);
+  const queued = showToast(shown, capture);
+  expect(queued).toEqual({ shown: undo, waiting: capture });
+  expect(clearWorkspaceToasts(queued)).toEqual(NO_TOASTS);
+  expect(clearWorkspaceToasts(showToast(NO_TOASTS, capture))).toEqual(NO_TOASTS);
+});
+
+it("keeps account-wide notices when switching homes", () => {
+  expect(clearWorkspaceToasts({ shown: done, waiting: capture })).toEqual({
+    shown: done,
+    waiting: null,
+  });
+  const notice = { tone: "failure", title: "Unable to connect" } as const;
+  expect(clearWorkspaceToasts({ shown: undo, waiting: notice })).toEqual({
+    shown: notice,
+    waiting: null,
+  });
+});
+
+it("keeps an unread refusal in Notices even when the owner has switched homes", () => {
+  const event = {
+    workspaceId: "shop",
+    seq: 1,
+    kind: "refused",
+    title: "Paper bags",
+    reason: "Incoming is occupied.",
+  } as const;
+  const list = {
+    status: "ready",
+    workspaces: [
+      { workspaceId: "shop", name: "Print fair", role: "owner", canOpen: true, showOnPhone: true },
+    ],
+    pending: new Set<string>(),
+    problem: null,
+  } as const;
+  for (const current of ["shop", "other", null]) {
+    const { notice, toast } = captureFeedback(event, current, list);
+    expect(notice).toMatchObject({ read: false, folder: "Print fair", failed: true });
+    expect(notice?.body).toContain("Incoming is occupied.");
+    expect(notice?.body).toContain("All work");
+    if (current === "shop")
+      expect(toast).toMatchObject({ workspaceId: "shop", tone: "failure", body: notice?.body });
+    else expect(toast).toBeUndefined();
+  }
+  for (const kind of ["queued", "saved"] as const) {
+    expect(captureFeedback({ ...event, kind }, "other", list)).toEqual({});
+    expect(captureFeedback({ ...event, kind }, "shop", list).toast?.tone).toBe("success");
+  }
+});

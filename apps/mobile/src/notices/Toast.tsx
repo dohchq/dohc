@@ -37,7 +37,7 @@ export interface ToastMessage {
   readonly sender?: SenderKind;
   /** Its action is the only Undo for a change: it stays until closed, on Notices too. */
   readonly holdsUndo?: boolean;
-  /** Set on workspace-scoped Undo toasts (such as file Delete) so switching workspaces clears them. */
+  /** A workspace switch clears this message even when it is waiting behind Undo. */
   readonly workspaceId?: string;
   /** A screen revealing work behind this toast can reserve its measured height. */
   readonly onHeight?: (height: number) => void;
