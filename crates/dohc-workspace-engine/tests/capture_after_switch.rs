@@ -583,28 +583,85 @@ fn head_ids(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, 
     .expect("head ids")
 }
 
-/// dohc was killed after its write reached the disk and before the job
-/// completed. Startup replays the job before capture starts, so the newest
-/// job there did not write the head, and dohc's own bytes are not taken for
-/// an outside edit.
+fn job_status(home: &Home, id: &str) -> String {
+    store(home)
+        .query_row(
+            "SELECT status FROM materialization_jobs WHERE job_id = ?1",
+            [id],
+            |row| row.get(0),
+        )
+        .expect("job status")
+}
+
+/// A job of dohc's that puts other bytes at the file is pending at close,
+/// numbered with the head's moment as a write of that head would be, while
+/// the head stays what the last look saw. Startup replays the job before
+/// capture starts, so the newest job there is complete but wrote other
+/// bytes, and dohc's own bytes are not taken for an outside edit. This state
+/// is made up to reach that one check: after a real crash during a write,
+/// the head already holds the written bytes, so the last look no longer
+/// matches it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_write_dohc_was_killed_during_is_not_an_outside_edit() {
+async fn a_newest_job_that_wrote_other_bytes_is_not_an_outside_edit() {
     let (mut home, draft) = switched_and_closed().await;
     let written = b"Main gone\n";
-    insert_job(
-        &store(&home),
-        "sync-mat_killed",
-        "plan.md",
-        &sha(written),
-        1_000_000,
-        "pending",
-        Some(&sha(b"Main plan\n")),
-    );
+    {
+        let conn = store(&home);
+        let (_, order, _) = head_ids(&conn, &draft, "plan.md");
+        insert_job(
+            &conn,
+            "sync-mat_killed",
+            "plan.md",
+            &sha(written),
+            order,
+            "pending",
+            Some(&sha(b"Main plan\n")),
+        );
+    }
     write_file(home.root(), "plan.md", written);
     home.reopen().await;
 
+    assert_eq!(job_status(&home, "sync-mat_killed"), "complete", "replayed");
     assert_eq!(home.head(&draft, "plan.md"), saved(b"Main plan\n", "api"));
     assert_eq!(home.disk("plan.md").as_deref(), Some(&written[..]));
+    home.close().await;
+}
+
+/// Another version's restore job is pending at the file. Startup replay
+/// runs only jobs for the version on disk, so it stays pending and the bytes
+/// there may yet move: the change stays missed. The job is planned before and
+/// numbered below dohc's last write there, so only the pending check refuses
+/// the file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_pending_for_another_version_keeps_a_change_missed() {
+    let (mut home, draft) = switched_and_closed().await;
+    let restore = dohc_engine_domain::binary_rollback_job_identity(WS, "main", "moment-restore");
+    {
+        let conn = store(&home);
+        insert_job(
+            &conn,
+            &restore,
+            "plan.md",
+            &sha(b"Main gone\n"),
+            1,
+            "pending",
+            None,
+        );
+        conn.execute(
+            "UPDATE materialization_jobs SET created_at_ms = 1 WHERE job_id = ?1",
+            [&restore],
+        )
+        .expect("plan it first");
+    }
+    write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    home.reopen().await;
+
+    assert_eq!(job_status(&home, &restore), "pending", "left for main");
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Main plan\n", "api"));
+    assert_eq!(
+        home.disk("plan.md").as_deref(),
+        Some(&b"plan edited while closed\n"[..])
+    );
     home.close().await;
 }
 
@@ -644,8 +701,11 @@ async fn a_file_whose_newest_job_conflicted_stays_missed() {
 /// hold is cleared. If dohc was killed before that save, the held bytes, an
 /// edit made in the version on disk, are recorded in that version.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_held_file_stays_missed_until_its_hold_clears() {
+async fn a_held_file_is_missed_unless_the_last_look_predates_the_hold() {
     let (mut home, draft) = switched_and_closed().await;
+    // Plain text under the only hold reason the store allows. Bytes that
+    // really cannot be represented would be held again at the end, not
+    // recorded.
     let outside = b"outside bytes held in the draft\n";
     {
         let mut conn = store(&home);
