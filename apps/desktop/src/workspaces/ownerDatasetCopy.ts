@@ -453,6 +453,7 @@ export async function createOwnerDatasetCopy(
       cursor: replica.state()?.cursor,
       offline: offlineNow(),
       updateFailed: notUpdated(),
+      refused: failure instanceof DatasetCopyRefusedError,
       archived: archived !== null,
     };
     const both = AbortSignal.any([signal, lifetime.signal]);
@@ -541,9 +542,10 @@ export async function createOwnerDatasetCopy(
         tellChanged();
       }
     }
-    // A slow update showed the server out of reach in place of what it showed before.
+    // A slow update showed the server out of reach in place of what it showed before, unless the
+    // server had refused.
     const shownOffline = before.offline || slow,
-      shownUpdateFailed = before.updateFailed && !slow;
+      shownUpdateFailed = before.updateFailed && (!slow || before.refused);
     slow = false;
     if (reachable === false || updateFailed) scheduleRetry();
     const cursor = replica.state()?.cursor;

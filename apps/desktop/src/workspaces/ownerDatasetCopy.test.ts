@@ -341,10 +341,10 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     expect((await copy.readOfflineWrites(id(2), signal)).writes).toEqual([unsent]);
     await copy.close();
     copy = await createOwnerDatasetCopy({ ...options, slowMs: 100 });
+    found = changed();
     await copy.data(remote, source, signal).invoke(read);
-    await expect
-      .poll(async () => (await copy.data(remote, source, signal).inspect!(id(1))).copy)
-      .toMatchObject(kept.copy);
+    await found;
+    expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
     // A slow answer to the next try doesn't make the page take changes for this server again.
     const answer = Promise.withResolvers<void>();
     held = answer.promise;
@@ -357,12 +357,23 @@ it("persists real owner reads across restart, catches up, refuses offline writes
         writes: [unsent],
         serverOnline: false,
       });
-      // The same copy goes on once the server has the Collection again.
+      // The network drops before that answer, so the page hears it is offline, not refused.
       denied = false;
+      offline = true;
       found = changed();
     } finally {
       answer.resolve();
     }
+    await found;
+    expect((await copy.data(remote, source, signal).inspect!(id(1))).copy).toEqual({
+      offline: true,
+      savedAtMs: expect.any(Number),
+      host: "relay",
+    });
+    // The same copy goes on once the server has the Collection again.
+    offline = false;
+    found = changed();
+    await copy.data(remote, source, signal).invoke(read);
     await found;
     expect(await copy.readOfflineWrites(id(2), signal)).toMatchObject({
       writes: [unsent],
