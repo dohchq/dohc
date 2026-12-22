@@ -55,3 +55,17 @@ it("turns a closing gap around for Undo without sliding a title expanded just af
   expect(gapSlides(opening, 130, 1260)).toBe(true);
   expect(gapSlides(opening, 21, 1260)).toBe(false);
 });
+
+it("lets the last gap's slide run out while Undo's gap is still open", () => {
+  const heights = new Map([
+    ["a", 100],
+    ["c", 140],
+  ]);
+  const closing = openGap(NO_GAP, gapMoves(rows("abcd"), rows("bd"), heights), 1000);
+  const opening = openGap(closing, gapMoves(rows("bd"), rows("bcd"), heights), 1220);
+  // The rows under it, stopped part of the way up, turn around at once.
+  expect(gapSlides(opening, 100, 1230)).toBe(true);
+  expect(gapSlides(opening, 140, 1230)).toBe(true);
+  // A title expanded a moment later, with Undo's own gap still open.
+  expect(gapSlides(opening, 21, 1470)).toBe(false);
+});

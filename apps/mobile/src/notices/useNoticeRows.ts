@@ -60,32 +60,43 @@ export function gapMoves(
   return [...moves];
 }
 
-/** The slides the list may make now: by one of `moves`, plus what a row still sliding for the last gap has left. */
+/**
+ * The slides the list may make: by one of `moves`, opened `at`, plus what a row still sliding for the gap before, opened
+ * at `since`, has left of its `min` to `max`.
+ */
 export interface Gap {
   readonly moves: readonly number[];
+  readonly at: number;
   readonly min: number;
   readonly max: number;
-  readonly at: number;
+  readonly since: number;
 }
-export const NO_GAP: Gap = { moves: [], min: 0, max: 0, at: 0 };
+export const NO_GAP: Gap = { moves: [], at: 0, min: 0, max: 0, since: 0 };
+
+/** How much of a gap's slide a row may still have to go: all of it at first, since it may not have started. */
+function slideLeft(age: number): number {
+  "worklet";
+  return Math.min(1, Math.max(0, (GAP_MS - age) / (GAP_MS / 2)));
+}
 
 export function openGap(last: Gap, moves: readonly number[], at: number): Gap {
   "worklet";
-  // All of the last gap at first, since its rows may not have started, then less until its time is up.
-  const left = Math.min(1, Math.max(0, (GAP_MS - (at - last.at)) / (GAP_MS / 2)));
+  const left = slideLeft(at - last.since);
   return {
     moves,
-    min: left * (Math.min(0, ...last.moves) + last.min),
-    max: left * (Math.max(0, ...last.moves) + last.max),
     at,
+    min: Math.min(0, ...last.moves) + last.min * left,
+    max: Math.max(0, ...last.moves) + last.max * left,
+    since: last.at,
   };
 }
 
 export function gapSlides(gap: Gap, moved: number, at: number): boolean {
   "worklet";
-  return (
-    at - gap.at < GAP_MS &&
-    gap.moves.some((move) => moved >= move + gap.min - 1 && moved <= move + gap.max + 1)
+  if (at - gap.at >= GAP_MS) return false;
+  const left = slideLeft(at - gap.since);
+  return gap.moves.some(
+    (move) => moved >= move + gap.min * left - 1 && moved <= move + gap.max * left + 1,
   );
 }
 
