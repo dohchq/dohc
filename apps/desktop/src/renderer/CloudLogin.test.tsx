@@ -168,6 +168,7 @@ describe("CloudLogin", () => {
     });
     expect(screen.getByRole("button", { name: "About dohc Drive" })).toBeTruthy();
     expect(screen.queryByTestId("cloud-server-url")).toBeNull();
+    expect(screen.getByTestId("cloud-renew-server").textContent).toBe("dohc Drive");
     await act(async () => fireEvent.click(screen.getByTestId("cloud-renew-start")));
     expect(bridgeMock.cloudLoginStart).toHaveBeenLastCalledWith({ serverUrl: DRIVE_SERVER_ORIGIN });
     expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();

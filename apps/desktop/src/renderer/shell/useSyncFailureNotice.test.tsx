@@ -163,9 +163,14 @@ describe("useSyncFailureNotice", () => {
     expect(view.rows()).toHaveLength(1);
     expect(view.toasts()).toEqual([]);
 
+    const busy = { cause: "server-busy", detail: "RelayBusyError", sinceMs: 100, attempts: 2 };
+    view.rerender({ workspaceId: "ws-a", failure: busy as Failure });
+    expect(view.rows()[0]!.message).toMatch(/busy/i);
+    expect(view.toasts()).toEqual([]);
+
     view.rerender({
       workspaceId: "ws-a",
-      failure: { cause: "unknown", detail: "Error: disk full", sinceMs: 100, attempts: 2 },
+      failure: { cause: "unknown", detail: "Error: disk full", sinceMs: 100, attempts: 3 },
     });
     expect(view.toasts()).toHaveLength(1);
   });

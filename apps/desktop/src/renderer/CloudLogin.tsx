@@ -7,6 +7,7 @@ import {
   canonicalCloudOrigin,
   DRIVE_CONNECTION_FAILED,
   DRIVE_SERVER_ORIGIN,
+  serverDisplayName,
 } from "../workspaces/cloudConfiguration";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -511,9 +512,9 @@ export function CloudLogin(
               {phase.reason}
             </p>
           ) : null}
-          <p className="mb-2 mt-3 text-[12px] text-muted">Server address</p>
+          <p className="mb-2 mt-3 text-[12px] text-muted">Server</p>
           <p data-testid="cloud-renew-server" className="m-0 break-all text-[13px] text-ink">
-            {renewOrigin}
+            {serverDisplayName(renewOrigin) ?? renewOrigin}
           </p>
           <PrimaryButton
             data-testid="cloud-renew-start"
@@ -633,7 +634,6 @@ export function CloudLogin(
                 <PrimaryButton
                   ref={driveButton}
                   data-testid="cloud-drive-connect"
-                  title={DRIVE_SERVER_ORIGIN}
                   onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
                   disabled={connecting}
                 >
