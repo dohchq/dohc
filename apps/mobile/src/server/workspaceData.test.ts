@@ -184,6 +184,60 @@ describe("a workspace's reads", () => {
     expect(count(later, path)).toBe(1);
   });
 
+  it("end a refresh of a busy server's view only with the read that answers", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on(
+      "POST",
+      path,
+      ops(files(["a.md", "object-a"]), "0.1.1"),
+      BUSY,
+      BUSY,
+      ops(files(["b.md", "object-b"]), "0.1.2"),
+    );
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    server.on("GET", feedPath("ws-a", "0.1.2"), held);
+    const { data } = open(server, "ws-a", createReadCache(), async () => {});
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    await data.refresh(views.files);
+    expect(count(server, path)).toBe(4);
+    expect(data.state(views.files)).toMatchObject({
+      value: [{ path: "b.md", objectId: "object-b", page: true }],
+      problem: null,
+      loading: false,
+    });
+  });
+
+  it("drop a busy read's wait once a newer read starts, and read only once more", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, BUSY, ops(files(["a.md", "object-a"]), "0.1.1"), BUSY);
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const pause = deferred<void>();
+    const { data } = open(server, "ws-a", createReadCache(), () => pause.promise);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(count(server, path)).toBe(1));
+    await data.refresh(views.files);
+    pause.resolve();
+    await settled();
+    expect(count(server, path)).toBe(2);
+    expect(data.state(views.files)).toMatchObject({ problem: null, failures: 0 });
+  });
+
+  it("show a server's 429 at once, as it names its own wait", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/listFiles";
+    server.on("POST", path, { status: 429, body: { ok: false, code: "rate_limited" } });
+    const waits: number[] = [];
+    const { data } = open(server, "ws-a", createReadCache(), async (ms) => void waits.push(ms));
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).problem).toBe("server-busy"));
+    await settled();
+    expect(count(server, path)).toBe(1);
+    expect(waits).toEqual([]);
+  });
+
   it("never let a slow read for one workspace land after a switch to another", async () => {
     const server = testServer();
     const cache = createReadCache();

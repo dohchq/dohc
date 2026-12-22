@@ -13,7 +13,6 @@ import { deferred, testServer, type Answer } from "../../server/testServer";
 import {
   cacheScope,
   createReadCache,
-  BUSY_RETRIES,
   createWorkspaceData,
   FEED_FAILURES_SHOWN,
   views,
@@ -465,7 +464,7 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
     if (item === list[0]) return { status: 429 };
     return read({ ...layout, id: item.id, roomId: item.id }, path);
   });
-  const { rows, data } = open("owner", async () => {});
+  const { rows, data } = open();
   const ready = () => rows().filter((row) => row.status === "ready").length;
   await expect.poll(ready).toBe(6);
   expect(rows()[0]?.status).toBe("loading");
@@ -479,7 +478,7 @@ it("bounds marker reads on initial load and feed replacement, isolating a busy m
   data.resume();
   await expect
     .poll(() => server.calls.filter((call) => call.path === prefix + "readText").length)
-    .toBe(14 + 2 * BUSY_RETRIES);
+    .toBe(14);
   await expect.poll(ready).toBe(6);
   expect(peak).toBe(2);
   data.stop();

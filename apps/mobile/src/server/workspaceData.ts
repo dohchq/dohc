@@ -1150,9 +1150,9 @@ export const FEED_RETRY_MS = 1000;
 export const FEED_RETRY_MAX_MS = 30_000;
 export const FEED_FAILURES_SHOWN = 3;
 /**
- * A busy server (429 or 5xx) often answers a moment later, as a relay does while it warms up after a sign-in. An open
- * view's read that fails busy reads again this many times, after BUSY_RETRY_MS and then three times as long, still
- * loading. Only when those fail too does the view show the failure, and Try again.
+ * A busy server (5xx) often answers a moment later, as a relay does while it warms up after a sign-in. An open view's
+ * read that fails busy reads again this many times, after BUSY_RETRY_MS and then three times as long, still loading.
+ * Only when those fail too does the view show the failure, and Try again. A 429 names its own wait, so it shows at once.
  */
 export const BUSY_RETRIES = 2;
 export const BUSY_RETRY_MS = 1000;
@@ -1794,13 +1794,24 @@ export function createWorkspaceData(options: {
         if (problem === "offline") wentOffline(seen, true);
         else if (problem !== null) answered();
         if (problem === null || isAhead) return;
-        if (problem === "server-busy" && attempt < BUSY_RETRIES && target.listeners.size > 0) {
-          // Still loading: the value shown, if any, stays, and so does any cache the read falls back to below.
-          void wait(BUSY_RETRY_MS * 3 ** attempt, everything.signal).then(
+        if (
+          error instanceof ServerError &&
+          error.status !== null &&
+          error.status >= 500 &&
+          problem === "server-busy" &&
+          attempt < BUSY_RETRIES &&
+          target.listeners.size > 0
+        ) {
+          // Still loading, showing the value read before or else the one kept on disk. The read, and so a refresh, ends
+          // with the last of these reads.
+          const kept =
+            target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
+          if (kept) applyCached(target, kept, { loading: true }, true);
+          return wait(BUSY_RETRY_MS * 3 ** attempt, everything.signal).then(
             () => {
               if (!live() || !target.reads.isLatest(request)) return;
               if (target.listeners.size > 0)
-                return void read(target, typeof by === "string" ? by : "person", attempt + 1);
+                return read(target, typeof by === "string" ? by : "person", attempt + 1);
               set(target, {
                 ...target.state,
                 loading: false,
@@ -1810,7 +1821,6 @@ export function createWorkspaceData(options: {
             },
             () => {},
           );
-          return;
         }
         const fallback =
           target.state.value === null && target.onDisk ? cache.get(scope, target.view.id) : null;
