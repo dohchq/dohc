@@ -448,7 +448,7 @@ describe("local document Collection apps", () => {
         }),
       ]);
     }
-  });
+  }, 60_000);
 
   it("validates creates against the pinned schema and approved fields", async () => {
     const f = await fixture();

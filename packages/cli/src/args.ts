@@ -2477,7 +2477,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Offer a Personal app to the owner of a canvas shared with you.",
     notes: [
       "You need Edit access to the canvas. appRoot is the app's subfolder name from personalFolder, and the app needs an app.publish.json.",
-      "It sends only the files the app is built from, never list records. It stops if a file looks like it holds a secret or sits outside the app's folder.",
+      "It sends only the app's files, never list records. It stops if a file looks like it holds a secret or sits outside the app's folder. If the folder has data or images, list the app's files in inputs in app.publish.json first.",
       "The owner reviews the files and accepts or declines. Nothing runs and no access is granted. After they accept, everyone on the canvas can read the app's files, and the owner reviews the app again before opening it.",
       "state is open while the owner decides. Generate operationId as a UUID for each offer, and reuse it to retry. A retry with changed files sends a new offer.",
       "If the canvas already has something with that name, rename the app's folder, or change the canvas's copy and send those changes instead.",
