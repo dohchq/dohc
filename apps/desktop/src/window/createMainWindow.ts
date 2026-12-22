@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { cpus, totalmem } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { CHANNELS } from "../ipc/channels";
+import { CANVAS_NUMBER_COMMANDS, CHANNELS, type FrameKeyCommand } from "../ipc/channels";
 import { palette, TITLEBAR_HEIGHT_PX } from "../renderer/tokens";
 import {
   createMainWindowWebPreferences,
@@ -11,6 +11,7 @@ import {
   validateDevServerUrl,
   type NavigationPolicy,
 } from "../security/electronSecurity";
+import { canvasNumberInput } from "../shortcuts/canvasNumberKey";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { registerInternalLoopbackPort } from "../security/internalLoopbackPorts";
 import { visualPreviewHost, type VisualPreviewHost } from "../security/visualPreviewHost";
@@ -162,9 +163,9 @@ export function frameNavigationAllowed(
 }
 
 // A visual frame runs in its own process, so the window's page never hears a
-// key pressed in it. Show or hide source pressed there reaches the shell as a
-// menu command, past the shell's own guards.
-export function visualFrameTogglesSource(
+// key pressed in it. Show or hide source, or a canvas's number, pressed there
+// reaches the shell as a menu command, past the shell's own guards.
+export function visualFrameCommand(
   input: Pick<
     Input,
     "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isAutoRepeat" | "isComposing"
@@ -172,25 +173,25 @@ export function visualFrameTogglesSource(
   focusedFrameUrl: string | undefined,
   platform: string = process.platform,
   host: Pick<VisualPreviewHost, "isVisualUrl"> = visualPreviewHost,
-): boolean {
-  return (
-    input.type === "keyDown" &&
-    !input.isAutoRepeat &&
-    !input.isComposing &&
-    host.isVisualUrl(focusedFrameUrl) &&
-    matchesShortcut(
-      {
-        key: input.key,
-        code: input.code,
-        ctrlKey: input.control,
-        metaKey: input.meta,
-        shiftKey: input.shift,
-        altKey: input.alt,
-      },
-      "toggle-markdown-source",
-      platform,
-    )
-  );
+): FrameKeyCommand | null {
+  if (
+    input.type !== "keyDown" ||
+    input.isAutoRepeat ||
+    input.isComposing ||
+    !host.isVisualUrl(focusedFrameUrl)
+  )
+    return null;
+  const key = {
+    key: input.key,
+    code: input.code,
+    ctrlKey: input.control,
+    metaKey: input.meta,
+    shiftKey: input.shift,
+    altKey: input.alt,
+  };
+  if (matchesShortcut(key, "toggle-markdown-source", platform)) return "toggle-markdown-source";
+  const number = canvasNumberInput(input, platform);
+  return number === null ? null : CANVAS_NUMBER_COMMANDS[number - 1]!;
 }
 
 function loadPlacement(role: WindowRole = "workspace") {
@@ -388,9 +389,10 @@ export function createMainWindow(options?: {
     if (!frameNavigationAllowed(window.webContents, event)) event.preventDefault();
   });
   window.webContents.on("before-input-event", (event, input) => {
-    if (!visualFrameTogglesSource(input, window.webContents.focusedFrame?.url)) return;
+    const command = visualFrameCommand(input, window.webContents.focusedFrame?.url);
+    if (!command) return;
     event.preventDefault();
-    window.webContents.send(CHANNELS.menuCommand, "toggle-markdown-source");
+    window.webContents.send(CHANNELS.menuCommand, command);
   });
 
   const retireInitialShow = () => {

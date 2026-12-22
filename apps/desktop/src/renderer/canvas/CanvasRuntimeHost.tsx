@@ -25,7 +25,7 @@ import type {
   WorkspaceFileEntry,
   WorkspaceSummary as Workspace,
 } from "../../ipc/bridgeContract";
-import { isEditorMenuCommand } from "../../ipc/channels";
+import { CANVAS_NUMBER_COMMANDS, isEditorMenuCommand } from "../../ipc/channels";
 import {
   AUTOMATION_NOT_HERE_NOTE,
   workLinkTarget,
@@ -172,6 +172,8 @@ export interface CanvasDeskCallbacks {
   // Closes the canvas surface on top that isn't a dialog, such as an
   // expanded widget. False when none is open.
   closeTop: () => boolean;
+  // The canvas at this place in the tab order, counted from 1.
+  openCanvasNumber: (number: number) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
 }
@@ -1118,6 +1120,11 @@ export function CanvasRuntimeHost(props: {
     }
     if (command === "import-files") {
       deskRef.current?.importFiles();
+      return;
+    }
+    const number = (CANVAS_NUMBER_COMMANDS as readonly string[]).indexOf(command) + 1;
+    if (number) {
+      deskRef.current?.openCanvasNumber(number);
       return;
     }
     if (isEditorMenuCommand(command) && !sendToFocusedEditor(command))

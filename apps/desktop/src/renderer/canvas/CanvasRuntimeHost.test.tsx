@@ -185,6 +185,7 @@ function TestDesk(props: {
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
   openSearch?: () => void;
   closeTop?: () => boolean;
+  openCanvasNumber?: (number: number) => void;
   children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
@@ -203,6 +204,7 @@ function TestDesk(props: {
       importFiles: vi.fn(),
       openSearch: () => desk.current.openSearch?.(),
       closeTop: () => desk.current.closeTop?.() ?? false,
+      openCanvasNumber: (number) => desk.current.openCanvasNumber?.(number),
       closeSheets,
       openChat,
     });
@@ -269,6 +271,7 @@ function renderHost(
     }) => void;
     openSearch?: () => void;
     closeTop?: () => boolean;
+    openCanvasNumber?: (number: number) => void;
     desk?: ReactNode;
     onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
@@ -310,6 +313,7 @@ function renderHost(
               openChat={options?.openChat}
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
+              openCanvasNumber={options?.openCanvasNumber}
             >
               {options?.desk}
             </TestDesk>
@@ -749,6 +753,14 @@ describe("CanvasRuntimeHost", () => {
     await act(async () => {
       resolveMove({ outcome: "moved" });
     });
+  });
+
+  it("hands a canvas's number pressed in a visual frame to the canvases", () => {
+    const { emitMenuCommand } = setupBridge();
+    const openCanvasNumber = vi.fn();
+    renderHost(vi.fn(), { openCanvasNumber });
+    act(() => emitMenuCommand("canvas-3"));
+    expect(openCanvasNumber.mock.calls).toEqual([[3]]);
   });
 
   it("closes the canvas panel on top on macOS Close, and the window only when none is open", async () => {
