@@ -154,6 +154,19 @@ it("turns around from where the widget is, and hands it over to a grab at once",
   expect(onMove.mock.calls[0]![1].x).toBeCloseTo(grabbed + 50);
 });
 
+it("leaves a sliding widget where it was heading when a click on it slips", () => {
+  const onMove = vi.fn();
+  const { show, stage, grip, at, frame } = setup([card("a", 0)], { onMove });
+  show({ placements: [card("a", 400)] });
+  frame(2);
+  const to = { ...press, clientX: press.clientX + 3 };
+  fireEvent.pointerDown(grip("a"), press);
+  fireEvent.pointerMove(stage, to);
+  fireEvent.pointerUp(stage, to);
+  expect(onMove).not.toHaveBeenCalled();
+  expect(at("a")).toBe("translate(400px, 0px)");
+});
+
 it("cancels a drag when someone else moves the widget, which slides there from the pointer", () => {
   const onMove = vi.fn();
   const { show, stage, grip, x, at, frame } = setup([card("a", 0)], { onMove });
@@ -200,6 +213,28 @@ it("lands a slide that the canvas switch or an expanded widget interrupts", () =
   expect(at("b")).toBe("translate(400px, 300px)");
   frame();
   expect(element("a").style.transform).toBe("");
+});
+
+it("lands where the last change put a widget when that change also stops the slide", () => {
+  const { show, at, frame } = setup([card("a", 0), card("b", 0, 300)]);
+  show({ placements: [card("a", 400), card("b", 400, 300)] });
+  frame(2);
+  show({ placements: [card("a", 200), card("b", 200, 300)], visible: false });
+  expect(at("a")).toBe("translate(200px, 0px)");
+  expect(at("b")).toBe("translate(200px, 300px)");
+  expect(drawn).toHaveBeenLastCalledWith({ a: 200, b: 200 }, false);
+});
+
+it("shows the ink where a new change will end before sliding on", () => {
+  const { show, x, frame } = setup([card("a", 0)]);
+  show({ placements: [card("a", 400)] });
+  frame(2);
+  drawn.mockClear();
+  show({ placements: [card("a", 600)] });
+  expect(drawn).toHaveBeenLastCalledWith({ a: 600 }, false);
+  frame();
+  expect(drawn).toHaveBeenLastCalledWith({ a: x("a") }, true);
+  expect(x("a")).toBeLessThan(600);
 });
 
 it("pops in a new widget, but not the first ones or private threads that load late", () => {
@@ -256,7 +291,9 @@ it("grows a widget from its card and shrinks it back, turning around midway", ()
   const box = { offsetLeft: 50, offsetTop: 100, offsetWidth: 900, offsetHeight: 800 };
   for (const [key, value] of Object.entries(box))
     vi.spyOn(HTMLElement.prototype, key as "offsetLeft", "get").mockReturnValue(value);
-  const { show, element } = setup([card("a", 100, 50)], { camera: { x: 0, y: 0, zoom: 2 } });
+  const { show, element, grip, stage } = setup([card("a", 100, 50)], {
+    camera: { x: 0, y: 0, zoom: 2 },
+  });
   const node = element("a");
   // On screen the card is 400 by 200 at 200, 100, so its center is 400, 200.
   show({ expandedId: "a" });
@@ -271,8 +308,26 @@ it("grows a widget from its card and shrinks it back, turning around midway", ()
     { transform: "translate(0px, 0px) scale(1)" },
   ]);
   expect(element("a")).toBe(node);
+  // Grabbing it ends the motion, so it is where the drag says it is.
+  fireEvent.pointerDown(grip("a"), press);
+  expect(motions[1]!.cancel).toHaveBeenCalledOnce();
+  fireEvent.pointerUp(stage, press);
   // Switching to a canvas with an expanded widget just shows it.
   show({ visible: false });
   show({ visible: true, expandedId: "a" });
   expect(motions).toHaveLength(2);
+});
+
+it("grows a sliding widget from where it is on screen", () => {
+  const box = { offsetLeft: 0, offsetTop: 0, offsetWidth: 1000, offsetHeight: 800 };
+  for (const [key, value] of Object.entries(box))
+    vi.spyOn(HTMLElement.prototype, key as "offsetLeft", "get").mockReturnValue(value);
+  const { show, x, frame } = setup([card("a", 0)]);
+  show({ placements: [card("a", 400)] });
+  frame(2);
+  const from = x("a") + size.width / 2 - 500;
+  show({ expandedId: "a" });
+  expect(motions[0]!.frames[0]).toEqual({
+    transform: `translate(${from}px, -350px) scale(0.125)`,
+  });
 });

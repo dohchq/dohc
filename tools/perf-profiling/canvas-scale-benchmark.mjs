@@ -1147,7 +1147,7 @@ async function main() {
       "The fixture cache key covers the generator, seed format, tier and seed, not the engine store schema. A snapshot from a newer engine fails the prime integrity check and stops the run.",
       "Milestone checks run at most once per animation frame, when the DOM mutated since the last check or every fourth frame otherwise; a frame check that matches counts that frame as the paint. Visibility uses Element.checkVisibility where available.",
       "heavySettled waits for the PDF's first page to be drawn (.cv-pdf aria-busy false). Reports before this change counted the blank page canvas mounting, so the comparator marks heavySettledMs redefined.",
-      "switch.heavyReturn is the second visit to Heavy in a run; inkEdit then draws one Pen stroke on Heavy's sketch and undoes it, and tidy lines up its widgets and undoes that. All run before the settled reopen, typing and gesture journeys.",
+      "switch.heavyReturn is the second visit to Heavy in a run; inkEdit then draws one Pen stroke on Heavy's sketch and undoes it, and tidy ties arrows to its widgets, lines the widgets up and undoes that. All run before the settled reopen, typing and gesture journeys.",
       "idle.visibleProduct pauses the fixture apps' own tickers (app-01 on Primary repaints every 250 ms) and runs after the visible and minimized windows, for min(idle seconds, 30) s.",
     ],
   };
@@ -2185,11 +2185,51 @@ async function main() {
       return result;
     }
 
+    // The seeded sketch has no marks tied to widgets, so draw arrows from each widget on screen to the
+    // next one with the Arrow tool. They redraw on every frame their widgets move.
+    async function tieArrows(instance, hero) {
+      const page = instance.page;
+      const scope = `[data-current-canvas="${hero.id}"]`;
+      const marks = page.locator(`${scope} svg.cv-ink-surface [data-mark]`);
+      await page.locator('button[aria-label="Fit to canvas"]').click();
+      await sleep(500);
+      const before = await marks.count();
+      await page.locator('button[aria-label="Draw on canvas"]').first().click();
+      await page
+        .locator(`${scope} svg.cv-ink-surface[data-tool="Pen"]`)
+        .waitFor({ state: "attached", timeout: 60000 });
+      await page.locator(`${scope} .cv-ink-tools button[aria-label="Arrow"]`).click();
+      const ends = await page.locator(`${scope} .cv-card`).evaluateAll((cards) => {
+        const boxes = cards.map((card) => card.getBoundingClientRect());
+        const open = ({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".cv-ink-surface");
+        return boxes
+          .slice(1)
+          .map((to, i) => [
+            { x: boxes[i].right, y: boxes[i].top + boxes[i].height / 2 },
+            { x: to.left, y: to.top + to.height / 2 },
+          ])
+          .filter((pair) => pair.every(open))
+          .slice(0, 20);
+      });
+      for (const [from, to] of ends) {
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(to.x, to.y, { steps: 3 });
+        await page.mouse.up();
+      }
+      await page.locator(`${scope} button[aria-label="Done drawing"]`).click();
+      await sleep(500);
+      const tied = (await marks.count()) - before;
+      if (!tied) throw Error("No arrows were tied to widgets");
+      return tied;
+    }
+
     // Tidy widgets on a canvas with a large sketch, then its Undo. Every widget changes place at once
-    // and takes its bound marks along, so frames covers the ink and the widgets together.
+    // and takes its tied arrows along, so frames covers the ink and the widgets together.
     async function tidyJourney(instance, hero) {
       const page = instance.page;
       await ensureOn(instance, hero);
+      const tied = await tieArrows(instance, hero);
       const places = () =>
         page
           .locator(`[data-current-canvas="${hero.id}"] .cv-card`)
@@ -2206,7 +2246,7 @@ async function main() {
       const item = page.locator('[role="menuitem"]', { hasText: "Tidy widgets" });
       await item.waitFor();
       await sleep(300);
-      const result = {};
+      const result = { tied };
       result.frames = await frames(instance, async () => {
         await item.click();
         result.moved = await settled(before);

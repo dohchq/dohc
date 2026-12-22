@@ -77,9 +77,10 @@ export function useCardMotion(options: Options) {
 
   function land() {
     if (!slides.current.size) return;
-    for (const [id, { to }] of slides.current) {
+    for (const id of slides.current.keys()) {
       const element = options.cards.current.get(id);
-      if (element && id !== options.expandedId) element.style.transform = translate(to);
+      const to = known.current?.get(id);
+      if (element && to && id !== options.expandedId) element.style.transform = translate(to);
     }
     slides.current.clear();
     if (frame.current !== null) cancelAnimationFrame(frame.current);
@@ -146,7 +147,7 @@ export function useCardMotion(options: Options) {
     if (!element || !bounds) return;
     const view = options.view();
     const camera = options.camera();
-    const small = onScreen(bounds, camera);
+    const small = onScreen({ ...bounds, ...slides.current.get(id)?.at }, camera);
     if (expandedId) {
       const { offsetLeft: x, offsetTop: y, offsetWidth: width, offsetHeight: height } = element;
       expanded.current = {
@@ -169,7 +170,10 @@ export function useCardMotion(options: Options) {
     at: (id: string) => slides.current.get(id)?.at,
     sliding: () => slides.current as ReadonlyMap<string, Slide>,
     // The stage takes the widget from here, wherever it is.
-    stop: (id: string) => void slides.current.delete(id),
+    stop(id: string) {
+      slides.current.delete(id);
+      if (grown.current?.id === id) grown.current.motion.cancel();
+    },
     // The stage shows this place itself, so arriving there isn't a move.
     place: (id: string, bounds: Bounds) => void known.current?.set(id, bounds),
     // Call after each render.

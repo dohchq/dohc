@@ -174,8 +174,8 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     for (const widget of guests) {
       await widget.locator(".cv-grip").dblclick();
       await expect(widget).toHaveAttribute("data-cv-expanded", "");
-      // Turn around before it has finished growing.
-      await widget.getByRole("button", { name: "Restore", exact: true }).click();
+      // Turn around before it has finished growing. A plain click would wait for that.
+      await widget.getByRole("button", { name: "Restore", exact: true }).dispatchEvent("click");
       await expect(widget).not.toHaveAttribute("data-cv-expanded");
       await still();
     }

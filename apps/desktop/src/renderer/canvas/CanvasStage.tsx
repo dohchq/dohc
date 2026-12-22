@@ -171,8 +171,12 @@ function inkWorld(stage: HTMLElement) {
 }
 
 // Widgets shown away from where they are saved: the one being dragged and any
-// that are sliding into place.
-type Drafts = { cards: ReadonlyMap<string, Bounds>; sliding: boolean };
+// that are sliding into place. `of` is the arrangement a slide is heading for.
+type Drafts = {
+  cards: ReadonlyMap<string, Bounds>;
+  sliding: boolean;
+  of: readonly Placement[];
+};
 
 const InkOverlay = memo(function InkOverlay(props: {
   ink: InkProps;
@@ -181,7 +185,10 @@ const InkOverlay = memo(function InkOverlay(props: {
   subscribeDraft: (listener: () => void) => () => void;
   getDrafts: () => Drafts | null;
 }) {
-  const drafts = useSyncExternalStore(props.subscribeDraft, props.getDrafts);
+  const latest = useSyncExternalStore(props.subscribeDraft, props.getDrafts);
+  // A new arrangement renders once where it ends up, so the drawing can be
+  // measured there. The slide's next frame comes before the paint.
+  const drafts = latest?.sliding && latest.of !== props.placements ? null : latest;
   const placements = useMemo(
     () =>
       drafts
@@ -248,7 +255,9 @@ function CanvasStageInner(props: Props) {
     for (const [id, { at, to }] of sliding) cards.set(id, { ...to, x: at.x, y: at.y });
     const dragged = draftCard.current;
     if (dragged) cards.set(dragged.id, dragged.bounds);
-    drafts.current = cards.size ? { cards, sliding: sliding.size > 0 } : null;
+    drafts.current = cards.size
+      ? { cards, sliding: sliding.size > 0, of: shownPlacements.current }
+      : null;
     for (const listener of draftCardListeners.current) listener();
   }
   const guideElements = useRef<Record<Guide["axis"], HTMLElement | null>>({ x: null, y: null });
@@ -338,6 +347,7 @@ function CanvasStageInner(props: Props) {
     [placements, order, renderBody, renderTitle],
   );
   const inkPlacements = useMemo(() => placements.filter((p) => !p.privateThread), [placements]);
+  const shownPlacements = useRef(inkPlacements);
   useLayoutEffect(() => {
     if (order.size !== contents.length || contents.some(({ p }) => !order.has(p.id)))
       setOrder(new Map(contents.map(({ p }, i) => [p.id, i])));
@@ -606,16 +616,15 @@ function CanvasStageInner(props: Props) {
       if (at.x !== g.start.x || at.y !== g.start.y) change(next.camera);
       else if (hadPanDraft) paint(live.current);
     }
-    if (
-      g.placement &&
-      next.bounds &&
-      !same(g.placement.bounds, next.bounds) &&
-      !(g.saved && same(g.saved, next.bounds))
-    )
-      move(g.placement.id, next.bounds);
+    if (!g.placement || !next.bounds || same(g.placement.bounds, next.bounds)) return;
+    if (g.saved && same(g.saved, next.bounds)) return;
+    // A click that slips on a sliding widget leaves it where it was heading.
+    if (g.saved && travel.current <= CLICK_PX && !same(g.saved, g.placement.bounds)) return;
+    move(g.placement.id, next.bounds);
   }
 
   useLayoutEffect(() => {
+    shownPlacements.current = inkPlacements;
     const g = gesture.current;
     const p = g?.placement;
     const saved = p && placements.find((item) => item.id === p.id);

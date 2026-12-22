@@ -743,16 +743,18 @@ function Desk({
   const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
   const threadRead = useRef<Promise<void>>(undefined);
+  // Settles once the canvas shows what is saved. A newer read drops an older
+  // one, so the latest answer is the one to wait for.
+  async function readThreads() {
+    let read = (threadRead.current = threads.retry());
+    await read;
+    while (read !== threadRead.current) await (read = threadRead.current);
+  }
   // Settles once the canvas shows the saved place, or the save failed.
   function moveThread(canvasId: string, linkId: string, bounds: Bounds) {
     return bridge()
       .moveCanvasThread({ workspaceId, canvasId, linkId, bounds })
-      .then(async () => {
-        // A newer read drops this one, so its answer is the one to wait for.
-        let read = (threadRead.current = threads.retry());
-        await read;
-        while (read !== threadRead.current) await (read = threadRead.current);
-      })
+      .then(readThreads)
       .catch((cause) => {
         if (live.current && selected.current === canvasId)
           report("Could not move the thread.", cause);
@@ -765,13 +767,13 @@ function Desk({
       .then(
         ({ undoUntil }) => {
           if (!live.current || selected.current !== canvasId) return;
-          void threads.retry();
+          void readThreads();
           runtime.notices.showSuccess("Removed from canvas. The thread stays in T3 Code.", {
             until: undoUntil,
             run: () => {
               void bridge()
                 .linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } })
-                .then(threads.retry, (cause) => {
+                .then(readThreads, (cause) => {
                   if (live.current && selected.current === canvasId)
                     report("Could not restore the thread.", cause);
                 });
@@ -1658,7 +1660,7 @@ function Desk({
           }),
         ),
       )
-        .then(threads.retry)
+        .then(readThreads)
         .catch((cause) => {
           if (live.current && selected.current === canvas)
             report("Could not move all the thread widgets.", cause);
@@ -2411,7 +2413,7 @@ function Desk({
     openApp,
     showAppAccess,
     showPublish,
-    retryThreads: threads.retry,
+    retryThreads: readThreads,
     retryLookup: lookup.retry,
     matchLanded,
     focusCreatedFile,
@@ -2895,7 +2897,7 @@ function Desk({
                 placed={(link) => {
                   close();
                   setExpanded(null);
-                  void threads.retry().then(() => {
+                  void readThreads().then(() => {
                     if (!live.current || selected.current !== id) return;
                     setActive("thread:" + link.id);
                     stage.current?.reveal(link.bounds, "nearest");
@@ -3366,7 +3368,7 @@ interface LayerDeskBridge {
   tabs: ReadonlyArray<{ id: string; title: string }>;
   notice: CanvasContext["notice"];
   report: CanvasContext["report"];
-  moveThread: (canvasId: string, linkId: string, bounds: Bounds) => void;
+  moveThread: (canvasId: string, linkId: string, bounds: Bounds) => Promise<void>;
   removeThread: (canvasId: string, linkId: string, bounds: Bounds) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
