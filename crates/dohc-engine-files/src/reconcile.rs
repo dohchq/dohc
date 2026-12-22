@@ -1398,27 +1398,60 @@ impl ReconcileController {
         Ok(ReconcileRun::Completed(Box::new(plan)))
     }
 
-    /// Reconcile only if a rescan is pending. Returns [`ReconcileRun::Converged`]
-    /// without touching the filesystem when nothing is dirty.
+    /// Look again at files whose own fence has passed, so their time and
+    /// identity are on record before anything moves them. The look clears the
+    /// fence. It never asks for a full scan: files past one scoped scan's
+    /// worth wait for the next pass, and a path only a full scan can read
+    /// waits for one.
+    fn mark_settled_files_dirty(&mut self) {
+        let now = now_ms();
+        let settled: Vec<String> = self
+            .unpaired_paths
+            .iter()
+            .filter(|(path, settle_at)| {
+                **settle_at <= now
+                    && self.manifest.get(path).is_some()
+                    && is_valid_scoped_hint(path)
+                    && !self
+                        .folder_collision_counts
+                        .contains_key(&crate::floor::path_collision_key(path))
+            })
+            .map(|(path, _)| path.clone())
+            .take(crate::watch::MAX_SCOPED_WATCH_HINTS)
+            .collect();
+        self.mark_paths_dirty(settled);
+    }
+
+    /// Whether a pass may look at only the changed paths.
+    fn can_scan_scoped(&self, scanner: &Scanner) -> bool {
+        self.has_completed_full_baseline
+            && !self.has_hard_linked_files
+            && self.deferred_paths.is_empty()
+            && self.quarantined_paths.is_empty()
+            && self.degraded_signature.is_none()
+            && !scanner.has_fixed_paths()
+            && !scanner.has_io_faults()
+    }
+
+    /// Reconcile only if a rescan is pending or a file settled since the last
+    /// one. Returns [`ReconcileRun::Converged`] without touching the
+    /// filesystem otherwise.
     pub fn reconcile_if_dirty(
         &mut self,
         scanner: &Scanner,
         root: &Path,
         token: &CancellationToken,
     ) -> Result<ReconcileRun, FilesError> {
+        if !self.dirty && self.can_scan_scoped(scanner) {
+            self.mark_settled_files_dirty();
+        }
         if !self.dirty {
             return Ok(ReconcileRun::Converged);
         }
         let scoped_eligible = !self.full_dirty
             && !self.dirty_paths.is_empty()
             && self.dirty_paths.len() <= crate::watch::MAX_SCOPED_WATCH_HINTS
-            && self.has_completed_full_baseline
-            && !self.has_hard_linked_files
-            && self.deferred_paths.is_empty()
-            && self.quarantined_paths.is_empty()
-            && self.degraded_signature.is_none()
-            && !scanner.has_fixed_paths()
-            && !scanner.has_io_faults();
+            && self.can_scan_scoped(scanner);
         if scoped_eligible {
             match self.try_reconcile_scoped(scanner, root, token)? {
                 ScopedReconcileAttempt::Completed(plan) => {
@@ -1470,6 +1503,7 @@ impl ReconcileController {
 
         let scan_started_ms = now_ms();
         let tracked_set: BTreeSet<&str> = tracked_paths.iter().map(String::as_str).collect();
+        // Settled files past this budget wait for a later quiet pass.
         let budget = crate::watch::MAX_SCOPED_WATCH_HINTS.saturating_sub(tracked_paths.len());
         let extra_unpaired: Vec<String> = self
             .unpaired_paths
@@ -1477,12 +1511,9 @@ impl ReconcileController {
             .filter(|(path, settle_at)| {
                 **settle_at <= scan_started_ms && !tracked_set.contains(path.as_str())
             })
-            .take(budget.saturating_add(1))
+            .take(budget)
             .map(|(path, _)| path.clone())
             .collect();
-        if extra_unpaired.len() > budget {
-            return Ok(ScopedReconcileAttempt::EscalateToFull);
-        }
 
         let mut listing = match scanner.scan_scoped_existing_for_capture(
             root,
@@ -2989,8 +3020,9 @@ mod scoped_reconcile_tests {
             .acknowledge_capture(&p1, &ack_all_applied(&p1))
             .unwrap();
 
-        // Once >64 unpaired entries pass their own 2s fence, an edit escalates
-        // to Full so every settled entry can acquire pairings (preserving #5978).
+        // Once >64 unpaired entries pass their own 2s fence, an edit refreshes
+        // as many as fit in its scoped scan and leaves the rest for later.
+        let unpaired = controller.unpaired_paths.len();
         for ts in controller.unpaired_paths.values_mut() {
             *ts = 0;
         }
@@ -3002,10 +3034,16 @@ mod scoped_reconcile_tests {
         else {
             panic!("post-fence unpaired refresh");
         };
-        assert_eq!(controller.full_scan_count(), full_after_base + 1);
+        assert_eq!(controller.scoped_scan_count(), 2);
+        assert_eq!(controller.full_scan_count(), full_after_base);
         controller
             .acknowledge_capture(&p_post_fence, &ack_all_applied(&p_post_fence))
             .unwrap();
+        let waiting = controller.unpaired_paths.values().filter(|ts| **ts == 0);
+        assert_eq!(
+            waiting.count(),
+            unpaired - crate::watch::MAX_SCOPED_WATCH_HINTS
+        );
 
         // Far-future-dated files (`raw + 2 s > scan_started_ms`) stay quiescent
         // until their fence actually arrives, so subsequent edits stay scoped
@@ -3040,7 +3078,7 @@ mod scoped_reconcile_tests {
         else {
             panic!("settled scoped edit");
         };
-        assert_eq!(controller.scoped_scan_count(), 2);
+        assert_eq!(controller.scoped_scan_count(), 3);
         assert_eq!(controller.full_scan_count(), full_after_future);
         controller
             .acknowledge_capture(&p_settled, &ack_all_applied(&p_settled))
@@ -3202,6 +3240,104 @@ mod scoped_reconcile_tests {
         controller
             .acknowledge_capture(&move_plan, &ack_all_applied(&move_plan))
             .unwrap();
+    }
+
+    #[test]
+    fn a_file_that_settles_is_looked_at_once_more_and_then_left_alone() {
+        let scratch = ScratchDir::new_named("reconcile-settled-look").unwrap();
+        let root = scratch.path();
+        let write = |path: &str, modified: std::time::SystemTime| {
+            std::fs::write(root.join(path), path).unwrap();
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(root.join(path))
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        };
+        let now = std::time::SystemTime::now();
+        write("new.md", now);
+        write("ahead.md", now + std::time::Duration::from_secs(3_600));
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let token = CancellationToken::new();
+        let mut controller = ReconcileController::new();
+        let ReconcileRun::Completed(base) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("baseline");
+        };
+        controller
+            .acknowledge_capture(&base, &ack_all_applied(&base))
+            .unwrap();
+        assert_eq!(controller.manifest.get("new.md").unwrap().mtime_ms, 0);
+
+        std::thread::sleep(std::time::Duration::from_millis(
+            u64::try_from(MTIME_GRANULARITY_MARGIN_MS).unwrap() + 100,
+        ));
+        // Nothing else changed in the folder.
+        let ReconcileRun::Completed(look) = controller
+            .reconcile_if_dirty(&scanner, root, &token)
+            .unwrap()
+        else {
+            panic!("the settled file is looked at");
+        };
+        assert!(look.ops.is_empty());
+        controller
+            .acknowledge_capture(&look, &ack_all_applied(&look))
+            .unwrap();
+        assert_eq!(controller.scoped_scan_count(), 1);
+        assert!(controller.manifest.get("new.md").unwrap().mtime_ms > 0);
+        assert!(matches!(
+            controller
+                .reconcile_if_dirty(&scanner, root, &token)
+                .unwrap(),
+            ReconcileRun::Converged
+        ));
+    }
+
+    // A look at settled files never scans the whole folder.
+    #[test]
+    fn settled_files_are_looked_at_only_in_scoped_scans() {
+        for hard_linked in [false, true] {
+            let scratch = ScratchDir::new_named("reconcile-settled-scoped").unwrap();
+            let root = scratch.path();
+            for index in 0..=crate::watch::MAX_SCOPED_WATCH_HINTS {
+                std::fs::write(root.join(format!("{index}.md")), index.to_string()).unwrap();
+            }
+            if hard_linked {
+                std::fs::hard_link(root.join("0.md"), root.join("linked.md")).unwrap();
+            }
+            let scanner = Scanner::new(ScanBounds::default()).unwrap();
+            let token = CancellationToken::new();
+            let mut controller = ReconcileController::new();
+            let ReconcileRun::Completed(base) = controller
+                .reconcile_if_dirty(&scanner, root, &token)
+                .unwrap()
+            else {
+                panic!("baseline");
+            };
+            controller
+                .acknowledge_capture(&base, &ack_all_applied(&base))
+                .unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(
+                u64::try_from(MTIME_GRANULARITY_MARGIN_MS).unwrap() + 100,
+            ));
+
+            let mut looks = 0;
+            while let ReconcileRun::Completed(look) = controller
+                .reconcile_if_dirty(&scanner, root, &token)
+                .unwrap()
+            {
+                looks += 1;
+                assert!(looks <= 2, "a settled file is looked at once");
+                controller
+                    .acknowledge_capture(&look, &ack_all_applied(&look))
+                    .unwrap();
+            }
+            assert_eq!(looks, if hard_linked { 0 } else { 2 });
+            assert_eq!(controller.scoped_scan_count(), looks);
+        }
     }
 
     #[test]

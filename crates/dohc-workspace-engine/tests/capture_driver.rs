@@ -1523,6 +1523,34 @@ async fn a_folder_moved_outside_dohc_keeps_each_files_history() {
     close_workspace(&transport, handle, 800).await;
 }
 
+/// A file saved while dohc is open keeps its History when it is renamed
+/// later, even when nothing else in the workspace changed in between.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_file_renamed_after_a_quiet_while_keeps_its_history() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    write_file(scratch.path(), "flyer.txt", b"Doors at 6\n");
+    wait_for_text(&transport, &handle, "flyer.txt", Some("Doors at 6\n")).await;
+    let flyer = object_at(&transport, &handle, 100, "flyer.txt").await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    std::fs::rename(
+        scratch.path().join("flyer.txt"),
+        scratch.path().join("poster.txt"),
+    )
+    .expect("rename the file");
+    wait_for_text(&transport, &handle, "flyer.txt", None).await;
+    settle(&transport, &handle, 200).await;
+    assert_eq!(
+        object_at(&transport, &handle, 300, "poster.txt").await,
+        flyer
+    );
+    close_workspace(&transport, handle, 400).await;
+}
+
 /// A Collection moved outside dohc is the same Collection, with the same
 /// records, at its new folder.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

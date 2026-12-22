@@ -46,6 +46,12 @@ pub const CAPTURE_NO_ATOMIC_PLACEMENT_EVENT: &str = "capture.noAtomicPlacement";
 /// at most once; `watcher.status` supplies the deferred paths if a wake is lost.
 pub const CAPTURE_WRITE_DEFERRED_EVENT: &str = "capture.writeDeferred";
 
+/// A file looks moved outside dohc while a live session holds it at the old
+/// path the payload names. Capture can record a rename only if the session
+/// lets the file go within the moment it waits. Delivery is at most once: a
+/// lost event leaves the two paths recorded apart.
+pub const CAPTURE_OPEN_FILE_MOVED_EVENT: &str = "capture.openFileMoved";
+
 /// Emitted post-commit, once per automation claim a local record apply
 /// inserted (ADR 0008: only the origin device claims). A wake-up, not the
 /// claim transport: delivery is at most once, and the durable claim row is

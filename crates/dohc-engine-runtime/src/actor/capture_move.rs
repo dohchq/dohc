@@ -21,14 +21,14 @@ use std::sync::Arc;
 const NOT_PAIRED: &str = "capture-move-not-paired";
 
 impl ActorHandle {
-    /// Which of `moves`, each an old and a new path, History could still
-    /// record as a rename. See [`capture_moves_unrecorded_in`].
+    /// The file History could still record as renamed, for each of `moves`,
+    /// an old and a new path. See [`capture_moves_unrecorded_in`].
     pub async fn capture_moves_unrecorded(
         &self,
         workspace_id: String,
         version_id: String,
         moves: Vec<(String, String)>,
-    ) -> Result<Vec<bool>, RuntimeError> {
+    ) -> Result<Vec<Option<String>>, RuntimeError> {
         self.run(move |store, _| {
             store
                 .read_with(|conn| {
