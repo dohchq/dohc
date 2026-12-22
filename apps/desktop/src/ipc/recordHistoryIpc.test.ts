@@ -40,7 +40,7 @@ describe("who History names", () => {
     expect(workspaceHistoryPersonIsNamed("local:other", workspace, "local:here")).toBe(false);
   });
 
-  it("names nobody in a workspace that never synced", () => {
+  it("names nobody in a workspace without an owner account", () => {
     expect(workspaceHistoryPersonIsNamed("earlier-account", {}, "local:here")).toBe(false);
   });
 

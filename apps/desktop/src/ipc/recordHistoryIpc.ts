@@ -26,8 +26,8 @@ export function recordHistoryPersonIsNamed(userId: string, ownerId: string | nul
 
 /**
  * Whether History in this workspace names the person. Pausing sync keeps the
- * owner's account. A workspace that never synced has only its owner's changes,
- * even ones made under an account since signed out.
+ * owner's account. Without one, as before the first sync, an account the owner
+ * has since signed out of can't be told from someone else's, so nobody is named.
  */
 export function workspaceHistoryPersonIsNamed(
   userId: string,
