@@ -639,7 +639,7 @@ async function writeDiskContentToStore(input: {
 // change it, it has a second name, or its folder is not one only this user can
 // change, never lets a refresh do more than it would with the record intact:
 // - pull-in-flight.marker: anything at its name reads as a pull in flight. It
-//   holds what each tracked path had on disk before the pull. Unusable, it
+//   holds the store's head at each tracked path before the pull. Unusable, it
 //   makes capture check every tracked path. Only a missing marker means finished.
 // - pending-materialization.json: reads as damaged. Capture sets it aside,
 //   checks every tracked path, and deletes no file on its word.
@@ -899,13 +899,13 @@ async function settleStoppedPull(
       let changed = false;
       const owe = (path: string, hash: string | null) => {
         if (classifyEngineFilePath(path).kind !== "tracked") return;
-        if (!(path in pending.counts)) {
-          pending.counts[path] = 1;
-          changed = true;
-        }
         if (addProjectedHash(pending, path, hash)) changed = true;
+        pending.counts[path] ??= 1;
       };
       const marker = await readPullInFlightMarker(records.rootPath);
+      // No record in it can be used or replaced, and this says how to fix it.
+      if (marker.status === "untrusted" && marker.place === "folder")
+        throw untrustedCollisionRecordRefusal(records, new UntrustedCollisionRecordError(marker));
       let recordedPaths = new Set<string>();
       try {
         pending = await readPendingFileUnlocked(records.rootPath);
@@ -951,14 +951,17 @@ interface PendingMaterializationRecord {
   projected: ProjectedHashes;
 }
 
-// Whether the hash was new for the path.
+// Call before counting the path. Debt with no hashes is a change made in the
+// app that never finished, so what it left on disk is unknown. Returns whether
+// anything was added.
 function addProjectedHash(
   pending: PendingMaterializationRecord,
   path: string,
   hash: string | null,
 ): boolean {
-  const hashes = (pending.projected[path] ??= []);
-  if (hashes.includes(hash)) return false;
+  const known = path in pending.projected;
+  const hashes = (pending.projected[path] ??= path in pending.counts ? [null] : []);
+  if (hashes.includes(hash)) return !known;
   hashes.push(hash);
   return true;
 }
@@ -1003,7 +1006,8 @@ async function readPendingFileUnlocked(rootDir: string): Promise<PendingMaterial
     ("projected" in parsed &&
       !isRecordOf(
         parsed.projected,
-        (hashes): hashes is (string | null)[] => Array.isArray(hashes) && hashes.every(isHash),
+        (hashes): hashes is (string | null)[] =>
+          Array.isArray(hashes) && hashes.length > 0 && hashes.every(isHash),
       ))
   ) {
     throw new Error(INVALID_PENDING_MATERIALIZATION_RECORD);
@@ -1040,8 +1044,8 @@ async function writePendingMaterializationPaths(
     async () => {
       const pending = await readPendingFileUnlocked(records.rootPath);
       for (const path of new Set(paths)) {
-        pending.counts[path] = (pending.counts[path] ?? 0) + 1;
         if (projected) addProjectedHash(pending, path, projected.get(path) ?? null);
+        pending.counts[path] = (pending.counts[path] ?? 0) + 1;
       }
       await writePendingFileUnlocked(records, pending);
     },

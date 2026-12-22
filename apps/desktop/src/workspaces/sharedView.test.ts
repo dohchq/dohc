@@ -992,14 +992,20 @@ describe("a shared view refresh that stops partway", () => {
       shareId: SHARE_ID,
       ended: false,
     };
-    const refresh = (preserved: { preservedPaths?: readonly string[] | null } = {}) =>
+    const refresh = ({
+      pull = harness.pullFor(target),
+      ...preserved
+    }: {
+      preservedPaths?: readonly string[] | null;
+      pull?: Parameters<typeof refreshSharedViewOnceWithPull>[0]["pull"];
+    } = {}) =>
       withShareViewRefreshLifecycleLock(rootDir, async () => {
         const captured = await captureStandaloneShareViewRefresh({ ...input, ...preserved });
         if (!captured.ok) return captured;
         return reconcileStandaloneShareView({
           ...input,
           relay: harness.relay,
-          pull: harness.pullFor(target),
+          pull,
           recordRefusals: async () => undefined,
           captured: captured.captured,
         });
@@ -1315,6 +1321,41 @@ describe("a shared view refresh that stops partway", () => {
       expect((await share.debt()).collisionPaths).toEqual(new Set());
     },
   );
+
+  it("keeps an in-app save that never reached the disk", async () => {
+    const share = await stoppedShare();
+    await share.refresh();
+    failFirstRewrite();
+    await applyOwnedShareViewChange(
+      { workspaceId: WORKSPACE, rootPath: share.rootDir, shareViewStore: () => share.store },
+      { kind: "save", path: TWO, text: "my save", expectedContentHash: sha256("two-C") },
+    ).catch(() => undefined);
+    expect(await share.stored(TWO)).toBe("my save");
+    // A crash there leaves the file from before the save.
+    await writeFile(share.file(TWO), "two-C");
+
+    // The engine serves a page again after a stop. It changes nothing, but the
+    // page still names the file.
+    unreadablePath = share.file(TWO);
+    const changedPaths = [{ path: TWO, operation: "write" as const, contentKind: "text" as const }];
+    await share.refresh({
+      pull: async () => ({
+        fetched: 1,
+        applied: 0,
+        skipped: 1,
+        nextCursor: 0,
+        refusalCount: 0,
+        refusals: [],
+        changedPaths,
+        commitCursor: async () => undefined,
+      }),
+    });
+    unreadablePath = null;
+
+    await share.capture();
+    expect(await share.stored(TWO)).toBe("my save");
+    expect(await share.disk(TWO)).toBe("my save");
+  });
 
   it("sends an edit to a file made in the app after it stopped", async () => {
     const share = await stoppedShare();
