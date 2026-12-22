@@ -230,4 +230,12 @@ it("combines two layouts into the same text from either side, and leaves a share
   ]);
   expect(() => combineLayouts(print(base), mine, change(work.id, 41))).toThrow(LayoutConflict);
   expect(() => combineLayouts(print(base), mine, "{")).toThrow();
+
+  // A name a person gave beats a generated one, whichever computer has it.
+  const untitled = print({ ...base, title: "Canvas", autoTitle: "available" });
+  for (const title of ["Aardvark", "Zebra"]) {
+    const named = print({ ...base, title });
+    const generated = print({ ...base, title: "Porto", autoTitle: "generated" });
+    expect(JSON.parse(combineLayouts(untitled, named, generated)).title).toBe(title);
+  }
 });

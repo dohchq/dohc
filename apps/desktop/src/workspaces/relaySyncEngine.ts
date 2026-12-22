@@ -653,7 +653,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // changes to different widgets. The next pass uploads the result.
     if (pullResult.conflictsOpened > 0 || conflictCount > 0) {
       try {
-        if ((await options.capture.combineCanvasLayouts()) > 0) pushHasMore = true;
+        if ((await options.capture.combineCanvasLayouts()) > 0) {
+          pushHasMore = true;
+          if (pushed) pushed.hasMore = true;
+        }
       } catch (error) {
         console.error(`[desktop] combining canvas layouts failed for ${options.rootDir}:`, error);
       }

@@ -13,7 +13,9 @@ import {
   type Request,
   type Response,
 } from "@dohc/workspace-engine-client";
+import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import {
+  CONFLICT_ROW_HARD_CAP_BYTES,
   RESOLVE_REQUEST_FRAME_BYTES,
   jsonStringEncodedLength,
 } from "@dohc/workspace-engine-client/limits";
@@ -135,7 +137,7 @@ function conflictState(path: string, value: JsonValue | undefined): ConflictReco
       metadataCorrelationId: null,
     };
   }
-  if (typeof value.text !== "string") {
+  if (typeof value.text !== "string" && typeof value.byteLength !== "number") {
     throw new Error("conflict snapshot fixture is missing required text fields");
   }
   const snapshot = {
@@ -210,6 +212,47 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
 
   dropHeadAfterBinaryResolve(path: string): void {
     this.dropHeadAfter = path;
+  }
+
+  // A conflict sync opened on main. The live file is its current side.
+  async openSyncConflict(
+    id: string,
+    path: string,
+    sides: { base: string; incoming: string; baseOrigin?: string; baseBytes?: number },
+  ): Promise<void> {
+    const live = await super.sendRequest({
+      id: this.internalRequestId--,
+      method: VERSIONED_METHOD.textRead,
+      workspace: WORKSPACE_ID,
+      params: { versionId: "main", path },
+    });
+    const current = conflictState(path, live.result);
+    const side = (text: string, momentId: string, change: object = {}) =>
+      conflictState(path, {
+        ...(live.result as JsonObject),
+        text,
+        latestMomentId: momentId,
+        ...change,
+      });
+    this.conflicts.set(this.conflictKey(WORKSPACE_ID, id), {
+      id,
+      workspaceId: WORKSPACE_ID,
+      path,
+      targetVersionId: "main",
+      sourceVersionId: "main",
+      createdAtMs: this.conflictClock,
+      updatedAtMs: this.conflictClock++,
+      status: "open",
+      chosenFrom: "current",
+      resolution: null,
+      metadata: { origin: "sync", summary: null, correlationId: null },
+      base: side(sides.base, `${id}-base`, {
+        metadataOrigin: sides.baseOrigin ?? "capture",
+        ...(sides.baseBytes === undefined ? {} : { text: null, byteLength: sides.baseBytes }),
+      }),
+      current,
+      incoming: side(sides.incoming, `${id}-incoming`),
+    });
   }
 
   private conflictKey(workspace: string, conflictId: string): string {
@@ -753,6 +796,69 @@ describe("mergeVersionIntoMain", () => {
     ]);
     await engine.stop();
     expect(await readDaemonMoments(loopback)).toHaveLength(momentsBefore);
+  });
+});
+
+describe("combineCanvasLayouts", () => {
+  it("combines a canvas behind a large conflict, and leaves the ones only a person can settle", async () => {
+    const root = await createTestScratch("dohc-version-ops-");
+    const loopback = new ConflictLoopbackEngine();
+    const engine = desktopOwnedVersionLoopbackCapture(root, loopback);
+    const card = (reference: string) => ({
+      id: crypto.randomUUID(),
+      reference: reference.repeat(43),
+      z: 1,
+      bounds: { x: 0, y: 0, width: 400, height: 300 },
+    });
+    const canvas = (title: string) => {
+      const layout = { ...newCanvas(title), cards: [card("L"), card("R"), card("T")] };
+      const at = (...ys: number[]) =>
+        print({
+          ...layout,
+          cards: layout.cards.map((c, i) => ({ ...c, bounds: { ...c.bounds, y: ys[i]! } })),
+        });
+      return { path: marker(layout.id), at };
+    };
+    const [apart, three, review] = [canvas("Apart"), canvas("Three"), canvas("Review")];
+    await write(root, "notes.md", "notes\n");
+    await write(root, apart.path, apart.at(10, 0, 0));
+    await write(root, three.path, three.at(10, 0, 0));
+    await write(root, review.path, review.at(10, 0, 30));
+    engine.start();
+    await engine.flush();
+
+    // Large enough that a page with bodies ends after it.
+    await loopback.openSyncConflict("conflict-a", "notes.md", {
+      base: "notes\n",
+      incoming: "their notes\n",
+      baseBytes: CONFLICT_ROW_HARD_CAP_BYTES,
+    });
+    await loopback.openSyncConflict("conflict-b", apart.path, {
+      base: apart.at(0, 0, 0),
+      incoming: apart.at(0, 20, 0),
+    });
+    // Two other computers changed this one.
+    await loopback.openSyncConflict("conflict-c", three.path, {
+      base: three.at(0, 0, 0),
+      incoming: three.at(0, 20, 0),
+    });
+    await loopback.openSyncConflict("conflict-d", three.path, {
+      base: three.at(0, 0, 0),
+      incoming: three.at(0, 0, 30),
+    });
+    // Another computer's result. Its base has a move this file never got.
+    await loopback.openSyncConflict("conflict-e", review.path, {
+      base: review.at(0, 20, 0),
+      incoming: review.at(10, 20, 0),
+      baseOrigin: "sync",
+    });
+
+    expect(await engine.combineCanvasLayouts()).toBe(1);
+    expect(await readText(root, apart.path)).toBe(apart.at(10, 20, 0));
+    expect(await readText(root, three.path)).toBe(three.at(10, 0, 0));
+    expect(await readText(root, review.path)).toBe(review.at(10, 0, 30));
+    expect(await engine.countOpenConflicts()).toBe(4);
+    await engine.stop();
   });
 });
 

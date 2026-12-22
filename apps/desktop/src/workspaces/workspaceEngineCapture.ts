@@ -7934,8 +7934,12 @@ export function createWorkspaceEngineCapture(
     combineCanvasLayouts() {
       return enqueueResult("combine canvas layouts", async () => {
         const engine = await engineStore();
-        const isLayout = ({ path, metadata }: VersionedTextConflictRecord) =>
-          metadata.origin === "sync" && isCanvasLayoutPath(path);
+        const isLayout = ({ path, metadata, base }: VersionedTextConflictRecord) =>
+          metadata.origin === "sync" &&
+          isCanvasLayoutPath(path) &&
+          // The engine opens this kind when another computer's resolution differs from this one's
+          // file. Its base is that computer's copy, so a change missing here would look undone here.
+          base.metadata?.origin !== "sync";
         const layouts: VersionedTextConflictRecord[] = [];
         let afterConflictId: string | undefined;
         do {
@@ -7944,29 +7948,39 @@ export function createWorkspaceEngineCapture(
             status: "open" as const,
             ...(afterConflictId !== undefined ? { afterConflictId } : {}),
           };
-          const page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
-          if (page.conflicts.some(isLayout))
-            layouts.push(...(await engine.listTextConflicts(input)).conflicts.filter(isLayout));
+          let page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
+          // A page with bodies can end sooner, so continue from the page that was read.
+          if (page.conflicts.some(isLayout)) page = await engine.listTextConflicts(input);
+          layouts.push(...page.conflicts.filter(isLayout));
           afterConflictId = page.nextAfterConflictId ?? undefined;
         } while (afterConflictId !== undefined);
-        if (layouts.length === 0) return 0;
+        const combinable = layouts.flatMap(
+          ({ id, path, targetVersionId, base, current, incoming }) => {
+            // Settling one of several leaves the others out of date, so the person chooses.
+            const alone = !layouts.some(
+              (other) =>
+                other.id !== id && other.path === path && other.targetVersionId === targetVersionId,
+            );
+            if (
+              !alone ||
+              base.text === undefined ||
+              current.text === undefined ||
+              incoming.text === undefined ||
+              incoming.path !== current.path
+            )
+              return [];
+            try {
+              return [{ id, path, text: combineLayouts(base.text, current.text, incoming.text) }];
+            } catch {
+              // Both changed one widget, so the person chooses.
+              return [];
+            }
+          },
+        );
+        if (combinable.length === 0) return 0;
         await engine.flushCapture?.();
         let combined = 0;
-        for (const { id, base, current, incoming } of layouts) {
-          if (
-            base.text === undefined ||
-            current.text === undefined ||
-            incoming.text === undefined ||
-            incoming.path !== current.path
-          )
-            continue;
-          let text: string;
-          try {
-            text = combineLayouts(base.text, current.text, incoming.text);
-          } catch {
-            // Both changed one widget, so the person chooses.
-            continue;
-          }
+        for (const { id, path, text } of combinable) {
           try {
             const result = await engine.resolveTextConflict({
               workspaceId,
@@ -7983,10 +7997,10 @@ export function createWorkspaceEngineCapture(
           } catch (error) {
             // The canvas changed again after the conflict opened, so the person chooses.
             if (isConflictStaleTargetCause(error)) continue;
-            onError(`combine canvas layout ${current.path}`, error);
+            onError(`combine canvas layout ${path}`, error);
           }
         }
-        await engine.reconcileCapture?.();
+        if (combined > 0) await engine.reconcileCapture?.();
         return combined;
       });
     },

@@ -340,6 +340,7 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
   // A person naming an automatic tab wins even if they kept its original text.
   if (base.autoTitle && !local.autoTitle && disk.autoTitle)
     return { ...disk, title: local.title, autoTitle: undefined, cards };
+  if (base.autoTitle && !disk.autoTitle && local.autoTitle) return { ...disk, cards };
   const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
   return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
 }

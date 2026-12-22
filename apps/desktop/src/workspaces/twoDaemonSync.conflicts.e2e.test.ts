@@ -194,31 +194,32 @@ it.skipIf(engine.missing)(
   90_000,
 );
 
+const card = (reference: string, x: number) => ({
+  id: crypto.randomUUID(),
+  reference,
+  z: 1,
+  bounds: { x, y: 0, width: 400, height: 300 },
+});
+const [left, right, third] = [
+  card("L".repeat(43), 0),
+  card("R".repeat(43), 500),
+  card("T".repeat(43), 1000),
+];
+const moved = (from: string, id: string, y: number) => {
+  const layout = Layout.parse(JSON.parse(from));
+  return print({
+    ...layout,
+    cards: layout.cards.map((c) => (c.id === id ? { ...c, bounds: { ...c.bounds, y } } : c)),
+  });
+};
+
 it.skipIf(engine.missing)(
   "combines a canvas two computers rearranged apart, and leaves one widget moved twice to the person",
   async () => {
     const workspaceId = "two-daemon-canvas-layout";
     const token = `test:${workspaceId}`;
-    const card = (reference: string, x: number) => ({
-      id: crypto.randomUUID(),
-      reference,
-      z: 1,
-      bounds: { x, y: 0, width: 400, height: 300 },
-    });
-    const [left, right, third] = [
-      card("L".repeat(43), 0),
-      card("R".repeat(43), 500),
-      card("T".repeat(43), 1000),
-    ];
     const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
     const path = marker(canvas.id);
-    const moved = (from: string, id: string, y: number) => {
-      const layout = Layout.parse(JSON.parse(from));
-      return print({
-        ...layout,
-        cards: layout.cards.map((c) => (c.id === id ? { ...c, bounds: { ...c.bounds, y } } : c)),
-      });
-    };
     const rootA = await createTestScratch("dohc-canvas-layout-a-");
     const rootB = await createTestScratch("dohc-canvas-layout-b-");
     const relayRoot = await createTestScratch("dohc-canvas-layout-relay-");
@@ -325,6 +326,87 @@ it.skipIf(engine.missing)(
       expect(await a.capture.combineCanvasLayouts()).toBe(0);
       expect(await a.capture.countOpenConflicts()).toBe(2);
       expect(await savedSecond()).toBe(later);
+    } finally {
+      await Promise.allSettled([b?.close(), a?.close()]);
+      await relay.stop();
+    }
+  },
+  90_000,
+);
+
+it.skipIf(engine.missing)(
+  "keeps every move when one computer combines a canvas the other has already changed again",
+  async () => {
+    const workspaceId = "two-daemon-canvas-late";
+    const token = `test:${workspaceId}`;
+    const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
+    const path = marker(canvas.id);
+    const rootA = await createTestScratch("dohc-canvas-late-a-");
+    const rootB = await createTestScratch("dohc-canvas-late-b-");
+    const relayRoot = await createTestScratch("dohc-canvas-late-relay-");
+    const relay = await spawnSyncRelay({
+      dbPath: join(relayRoot, "relay", "relay.sqlite"),
+      compiledMain: compiledRelayMain,
+    });
+    let a: LiveDaemonCapture | null = null;
+    let b: LiveDaemonCapture | null = null;
+    const saved = (root: string) => readFile(join(root, path), "utf8");
+    const ys = async (root: string) =>
+      Layout.parse(JSON.parse(await saved(root))).cards.map((c) => c.bounds.y);
+    try {
+      a = await openLiveDaemonCapture({
+        workspaceId,
+        rootPath: rootA,
+        relay: { baseUrl: relay.baseUrl, token },
+      });
+      await a.relay.claim();
+      const start = print(canvas);
+      await writeAndCapture(a, rootA, path, start);
+      await pushUntilDrained(a.relay);
+      b = await openJoinedDaemonCapture({
+        workspaceId,
+        rootPath: rootB,
+        relay: { baseUrl: relay.baseUrl, token },
+      });
+      await pullCaptured(b.relay, b.capture);
+
+      await writeAndCapture(a, rootA, path, moved(start, left.id, 10));
+      await writeAndCapture(b, rootB, path, moved(start, right.id, 20));
+      await pushUntilDrained(a.relay);
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      // A's conflict is now out of date, and B combines without this change.
+      await writeAndCapture(a, rootA, path, moved(await saved(rootA), third.id, 30));
+      await pullCaptured(b.relay, b.capture);
+      expect(await b.capture.combineCanvasLayouts()).toBe(1);
+      expect(await ys(rootB)).toEqual([10, 20, 0]);
+      await pushUntilDrained(b.relay);
+      await pullCaptured(a.relay, a.capture);
+      expect(await a.capture.combineCanvasLayouts()).toBe(0);
+      expect(await ys(rootA)).toEqual([10, 0, 30]);
+
+      // B gets A's change on its own result, so it can combine them. Then both stop.
+      const rounds: number[][] = [];
+      for (let round = 0; round < 3; round += 1) {
+        await pushUntilDrained(a.relay);
+        await pushUntilDrained(b.relay);
+        await pullCaptured(b.relay, b.capture);
+        const onB = await b.capture.combineCanvasLayouts();
+        await pushUntilDrained(b.relay);
+        await pullCaptured(a.relay, a.capture);
+        rounds.push([await a.capture.combineCanvasLayouts(), onB]);
+      }
+      const open = [await a.capture.countOpenConflicts(), await b.capture.countOpenConflicts()];
+      expect({ rounds, a: await ys(rootA), b: await ys(rootB), open }).toEqual({
+        rounds: [
+          [0, 1],
+          [0, 0],
+          [0, 0],
+        ],
+        a: [10, 20, 30],
+        b: [10, 20, 30],
+        open: [0, 0],
+      });
     } finally {
       await Promise.allSettled([b?.close(), a?.close()]);
       await relay.stop();
