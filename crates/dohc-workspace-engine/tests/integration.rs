@@ -2,6 +2,8 @@ mod common;
 
 #[path = "busy_retry.rs"]
 mod busy_retry;
+#[path = "capture_after_switch.rs"]
+mod capture_after_switch;
 #[path = "capture_differential.rs"]
 mod capture_differential;
 #[path = "capture_driver.rs"]

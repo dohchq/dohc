@@ -3,12 +3,20 @@
 //! re-reading files nobody touched.
 //!
 //! The store records no mtimes, so without this every open hashes every
-//! tracked file. The sidecar is a cache, never a source of truth:
+//! tracked file. The sidecar is best effort, and losing it only costs work
+//! and coverage:
 //!
 //! * A hint applies only when its `(size, sha256)` equals the head the store
 //!   seeds for that path. The scanner then reuses that hash only when the
 //!   file's current size and mtime both equal the hint's, the same rule a
 //!   running workspace uses between scans.
+//! * A hint is also capture's last look at a head dohc wrote itself and
+//!   capture never claimed, such as one a version switch kept or wrote. The
+//!   seed lists that head only when the hint holds its exact bytes and
+//!   dohc's newest job at the path wrote exactly that head, with none
+//!   pending (see `capture_driver::manifest_seed`), so an edit or deletion
+//!   made while dohc was closed reaches History. Without the hint such a
+//!   head stays off the seed: the change is missed, never recorded wrongly.
 //! * Reads and writes are best effort. A missing, unreadable, oversized,
 //!   corrupt, foreign or older-format file reads as no hints, and a failed
 //!   write leaves the previous file or none. Open, capture and close never
@@ -80,7 +88,6 @@ impl StatHints {
         self.entries.len()
     }
 
-    #[cfg(test)]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

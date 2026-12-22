@@ -1429,156 +1429,354 @@ pub fn capture_manifest_seed(
     workspace_id: &str,
     version_id: &str,
 ) -> Result<Vec<CaptureManifestSeedEntry>, DomainError> {
-    let ws = workspace_id.to_owned();
-    let version = version_id.to_owned();
-    let rollback_version_prefix = binary_rollback_job_version_prefix(&ws, &version);
-    store.read_with(move |conn| {
-        let mut entries = Vec::new();
-        let mut stmt = conn
-            .prepare(&format!(
-                "SELECT a.path, COALESCE(s.content_kind, 'text'), \
-                        s.blob_sha256, tb.byte_length, \
-                        s.binary_sha256, bb.byte_length, 1 \
-                 FROM path_aliases a \
-                 JOIN snapshots s ON s.workspace_id = a.workspace_id \
-                   AND s.version_id = a.version_id AND s.object_id = a.object_id \
-                 LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
-                 LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-                   AND {on_disk} \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM materialization_jobs j \
-                        WHERE j.status = 'pending' AND j.operation = 'write' \
-                          AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                          AND j.target_path = a.path \
-                         AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                             WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
-                         AND (substr(j.job_id, 1, length(?3)) = ?3 \
-                              OR substr(j.job_id, \
-                                    length('binary-rename-0-write-mat_') + 1, \
-                                    length(?3)) = ?3)) \
-                 UNION ALL \
-                 SELECT j.target_path, 'binary', NULL, NULL, \
-                        j.content_sha256, bb.byte_length, 0 \
-                 FROM materialization_jobs j \
-                 JOIN binary_blobs bb ON bb.sha256 = j.content_sha256 \
-                  WHERE j.status = 'pending' AND j.operation = 'delete' \
-                    AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+    store.read_with(|conn| capture_manifest_seed_in(conn, workspace_id, version_id))
+}
+
+/// [`capture_manifest_seed`], and in the same read the heads dohc's own last
+/// look at the disk may vouch for ([`last_look_candidates_in`]). Only the
+/// capture layer's own startup list uses the second list, and only beside
+/// its stat hints.
+pub fn capture_manifest_seed_with_last_look(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<(Vec<CaptureManifestSeedEntry>, Vec<CaptureManifestSeedEntry>), DomainError> {
+    store.read_with(|conn| {
+        let listed = capture_manifest_seed_in(conn, workspace_id, version_id)?;
+        let candidates = last_look_candidates_in(conn, workspace_id, version_id, &listed)?;
+        Ok((listed, candidates))
+    })
+}
+
+fn capture_manifest_seed_in(
+    conn: &Connection,
+    ws: &str,
+    version: &str,
+) -> Result<Vec<CaptureManifestSeedEntry>, DomainError> {
+    let rollback_version_prefix = binary_rollback_job_version_prefix(ws, version);
+    let mut entries = Vec::new();
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT a.path, COALESCE(s.content_kind, 'text'), \
+                    s.blob_sha256, tb.byte_length, \
+                    s.binary_sha256, bb.byte_length, 1 \
+             FROM path_aliases a \
+             JOIN snapshots s ON s.workspace_id = a.workspace_id \
+               AND s.version_id = a.version_id AND s.object_id = a.object_id \
+             LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
+             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
+               AND {on_disk} \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM materialization_jobs j \
+                    WHERE j.status = 'pending' AND j.operation = 'write' \
+                      AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+                      AND j.target_path = a.path \
+                     AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
+                         WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
                      AND (substr(j.job_id, 1, length(?3)) = ?3 \
-                         OR substr(j.job_id, \
-                               length('binary-rename-1-delete-mat_') + 1, \
-                               length(?3)) = ?3) \
-                    AND NOT EXISTS ( \
-                        SELECT 1 FROM path_aliases a \
-                        WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-                         AND a.path = j.target_path) \
-                 ORDER BY 1",
-                on_disk = head_on_disk_sql(YdocHeads::Settled),
+                          OR substr(j.job_id, \
+                                length('binary-rename-0-write-mat_') + 1, \
+                                length(?3)) = ?3)) \
+             UNION ALL \
+             SELECT j.target_path, 'binary', NULL, NULL, \
+                    j.content_sha256, bb.byte_length, 0 \
+             FROM materialization_jobs j \
+             JOIN binary_blobs bb ON bb.sha256 = j.content_sha256 \
+              WHERE j.status = 'pending' AND j.operation = 'delete' \
+                AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+                 AND (substr(j.job_id, 1, length(?3)) = ?3 \
+                     OR substr(j.job_id, \
+                           length('binary-rename-1-delete-mat_') + 1, \
+                           length(?3)) = ?3) \
+                AND NOT EXISTS ( \
+                    SELECT 1 FROM path_aliases a \
+                    WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
+                     AND a.path = j.target_path) \
+             ORDER BY 1",
+            on_disk = head_on_disk_sql(YdocHeads::Settled),
+        ))
+        .map_err(DomainError::sql_corrupt)?;
+    let unwritten = unwritten_switch_writes(conn, ws, version)?;
+    let rows = stmt
+        .query_map(params![ws, version, rollback_version_prefix], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, bool>(6)?,
             ))
-            .map_err(DomainError::sql_corrupt)?;
-        let unwritten = unwritten_switch_writes(conn, &ws, &version)?;
-        let rows = stmt
-            .query_map(params![ws, version, rollback_version_prefix], |row| {
-                Ok((
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    for row in rows {
+        let (path, kind, text_sha, text_len, binary_sha, binary_len, head) =
+            row.map_err(DomainError::sql_corrupt)?;
+        let (sha256, size) = match kind.as_str() {
+            "binary" => match (binary_sha, binary_len) {
+                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
+                _ => continue,
+            },
+            _ => match (text_sha, text_len) {
+                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
+                _ => continue,
+            },
+        };
+        if head && !unwritten.is_empty() && unwritten.contains(&(path.clone(), sha256.clone())) {
+            continue;
+        }
+        entries.push(CaptureManifestSeedEntry { path, size, sha256 });
+    }
+    // The relay writes folder markers, so their heads are never capture
+    // heads. A placed one still belongs here: a folder renamed while dohc
+    // was closed must retire its old marker. A pulled marker has no job,
+    // so one the desktop had yet to place counts as placed and is retired
+    // too; the relay keeps its folder ruled while it has files. SQL LIKE
+    // folds ASCII only, so is_access_marker picks the markers.
+    let mut markers = conn
+        .prepare(
+            "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \
+             JOIN snapshots s ON s.workspace_id = a.workspace_id \
+               AND s.version_id = a.version_id AND s.object_id = a.object_id \
+             JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
+               AND COALESCE(s.content_kind, 'text') = 'text' \
+               AND s.metadata_origin NOT IN ('capture', 'ydoc') \
+               AND NOT EXISTS ( \
+                   SELECT 1 FROM materialization_jobs j \
+                    WHERE j.status = 'pending' \
+                      AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+                      AND j.target_path = a.path)",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let rows = markers
+        .query_map(params![ws, version], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    for row in rows {
+        let (path, sha256, len) = row.map_err(DomainError::sql_corrupt)?;
+        if dohc_engine_files::is_access_marker(&path) {
+            entries.push(CaptureManifestSeedEntry {
+                path,
+                size: len.max(0) as u64,
+                sha256,
+            });
+        }
+    }
+    // Same capture-ownership rule for the encrypted store: a tip written
+    // by the API or replication may legitimately have no plaintext on
+    // disk, and seeding it would make the baseline diff retire it. Keyed
+    // on the engine-stamped `capture_owned` column, never on the
+    // caller-supplied origin string.
+    let mut secrets = conn
+        .prepare(
+            "SELECT f.path, f.byte_length FROM secret_files f \
+             JOIN secret_moments m ON m.workspace_id = f.workspace_id \
+               AND m.moment_id = f.latest_moment_id \
+             WHERE f.workspace_id = ?1 AND f.version_id = ?2 \
+               AND m.capture_owned = 1",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let rows = secrets
+        .query_map(params![ws, version], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    for row in rows {
+        let (path, len) = row.map_err(DomainError::sql_corrupt)?;
+        entries.push(CaptureManifestSeedEntry {
+            path,
+            size: len.max(0) as u64,
+            sha256: SECRET_SEED_SENTINEL_SHA.to_owned(),
+        });
+    }
+    Ok(entries)
+}
+
+/// Heads of the active version that [`head_on_disk_sql`] leaves off capture's
+/// startup list but that dohc's own last look at the disk may vouch for: the
+/// newest job at the path is a completed write that put exactly this head
+/// there. The capture driver lists one only when its stat hint saw exactly
+/// these bytes at this path, so any difference on disk now was made outside
+/// dohc. Left off, as before:
+///
+/// * heads `listed` already holds, and capture or Y.Doc heads, which have
+///   their own rules (see [`only_seen_head_sql`]);
+/// * a job pending at the path or another spelling of it, in any version;
+/// * a capture hold at the path, another spelling of it or a parent folder;
+/// * a newest job, at the path or another spelling of it, that is not a
+///   completed write of the head's content;
+/// * a newest job that did not write this head. It wrote this head when it is
+///   one of [`HEAD_WRITE_JOBS`] numbered with the head's latest moment and no
+///   newer job hides it, as [`placed_head_sql`] matches but in any version
+///   (a fork keeps the moment of the version it came from), or when it is
+///   the active version's own switch write of this path and content,
+///   numbered with the head's update time as switch jobs are.
+fn last_look_candidates_in(
+    conn: &Connection,
+    ws: &str,
+    version: &str,
+    listed: &[CaptureManifestSeedEntry],
+) -> Result<Vec<CaptureManifestSeedEntry>, DomainError> {
+    if !super::version_is_active(conn, ws, version)? {
+        return Ok(Vec::new());
+    }
+    let listed: std::collections::HashSet<&str> =
+        listed.iter().map(|entry| entry.path.as_str()).collect();
+    let families = HEAD_WRITE_JOBS
+        .map(|prefix| format!("j.job_id GLOB '{prefix}*'"))
+        .join(" OR ");
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT a.path, COALESCE(s.content_kind, 'text'), \
+                    s.blob_sha256, tb.byte_length, s.binary_sha256, bb.byte_length, \
+                    s.updated_at_ms, j.job_id, j.workspace_id = a.workspace_id, \
+                    j.target_generation, j.created_at_ms, \
+                    j.workspace_id = a.workspace_id AND ({families}) \
+                    AND j.target_generation = m.moment_order \
+                    AND NOT EXISTS (SELECT 1 FROM materialization_jobs k \
+                        WHERE k.target_path = a.path \
+                          AND k.workspace_id IN (a.workspace_id, '') \
+                          AND k.status <> 'cancelled' \
+                          AND k.target_generation > j.target_generation \
+                          AND k.job_id NOT LIKE 'version-switch-%') \
+             FROM path_aliases a \
+             JOIN snapshots s USING (workspace_id, version_id, object_id) \
+             JOIN moments m ON m.workspace_id = a.workspace_id \
+               AND m.moment_id = s.latest_moment_id AND m.object_id = a.object_id \
+             JOIN materialization_jobs j ON j.rowid = {newest} \
+             LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
+             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND {only_seen} \
+               AND j.status = 'complete' AND j.operation = 'write' \
+               AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
+                   WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END",
+            newest = NEWEST_JOB_AT_ALIAS_SQL,
+            only_seen = only_seen_head_sql(),
+        ))
+        .map_err(DomainError::sql_corrupt)?;
+    let rows = stmt
+        .query_map(params![ws, version], |row| {
+            Ok((
+                (
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, Option<String>>(2)?,
                     row.get::<_, Option<i64>>(3)?,
                     row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<i64>>(5)?,
-                    row.get::<_, bool>(6)?,
-                ))
-            })
-            .map_err(DomainError::sql_corrupt)?;
-        for row in rows {
-            let (path, kind, text_sha, text_len, binary_sha, binary_len, head) =
-                row.map_err(DomainError::sql_corrupt)?;
-            let (sha256, size) = match kind.as_str() {
-                "binary" => match (binary_sha, binary_len) {
-                    (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                    _ => continue,
-                },
-                _ => match (text_sha, text_len) {
-                    (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                    _ => continue,
-                },
-            };
-            if head && !unwritten.is_empty() && unwritten.contains(&(path.clone(), sha256.clone()))
-            {
-                continue;
+                ),
+                row.get::<_, i64>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, bool>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, bool>(11)?,
+            ))
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    // Each candidate with its newest job's planning time.
+    let mut candidates = Vec::new();
+    for row in rows {
+        let (
+            head,
+            updated_at_ms,
+            job_id,
+            job_in_workspace,
+            generation,
+            planned_at_ms,
+            wrote_moment,
+        ) = row.map_err(DomainError::sql_corrupt)?;
+        let (path, kind, text_sha, text_len, binary_sha, binary_len) = head;
+        if listed.contains(path.as_str()) {
+            continue;
+        }
+        let (sha256, size) = match kind.as_str() {
+            "binary" => match (binary_sha, binary_len) {
+                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
+                _ => continue,
+            },
+            _ => match (text_sha, text_len) {
+                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
+                _ => continue,
+            },
+        };
+        // A fork copies the update time, so only the id tells this version's
+        // switch job from another's.
+        let switch_wrote_head = job_in_workspace
+            && generation == updated_at_ms
+            && job_id
+                == switch_projection_job_id(
+                    ws,
+                    version,
+                    &path,
+                    MaterializationOperation::Write,
+                    &sha256,
+                    false,
+                );
+        if wrote_moment || switch_wrote_head {
+            candidates.push((
+                CaptureManifestSeedEntry { path, size, sha256 },
+                planned_at_ms,
+            ));
+        }
+    }
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let holds = dohc_engine_storage::capture_file_holds::list_in(conn, ws)?;
+    let holds = dohc_engine_files::PlacementHolds::from_holds(ws, &holds);
+    candidates.retain(|(entry, _)| !holds.blocks(&entry.path));
+    // Another spelling of the path names the same file on a disk that folds
+    // case or normalization, so a job pending there, or planned there no
+    // earlier than the newest job at the path, may have moved the file.
+    let mut by_key = std::collections::HashMap::<String, Vec<usize>>::new();
+    for (index, (entry, _)) in candidates.iter().enumerate() {
+        by_key
+            .entry(dohc_engine_files::floor::path_collision_key(&entry.path))
+            .or_default()
+            .push(index);
+    }
+    let mut refused = vec![false; candidates.len()];
+    let mut spellings = conn
+        .prepare_cached(
+            "SELECT target_path, MAX(status = 'pending'), MAX(created_at_ms) \
+             FROM materialization_jobs WHERE workspace_id IN (?1, '') GROUP BY target_path",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let rows = spellings
+        .query_map(params![ws], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, bool>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(DomainError::sql_corrupt)?;
+    for row in rows {
+        let (path, pending, planned_at_ms) = row.map_err(DomainError::sql_corrupt)?;
+        let Some(indexes) = by_key.get(&dohc_engine_files::floor::path_collision_key(&path)) else {
+            continue;
+        };
+        for &index in indexes {
+            let (entry, newest_at_ms) = &candidates[index];
+            if entry.path != path && (pending || planned_at_ms >= *newest_at_ms) {
+                refused[index] = true;
             }
-            entries.push(CaptureManifestSeedEntry { path, size, sha256 });
         }
-        // The relay writes folder markers, so their heads are never capture
-        // heads. A placed one still belongs here: a folder renamed while dohc
-        // was closed must retire its old marker. A pulled marker has no job,
-        // so one the desktop had yet to place counts as placed and is retired
-        // too; the relay keeps its folder ruled while it has files. SQL LIKE
-        // folds ASCII only, so is_access_marker picks the markers.
-        let mut markers = conn
-            .prepare(
-                "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \
-                 JOIN snapshots s ON s.workspace_id = a.workspace_id \
-                   AND s.version_id = a.version_id AND s.object_id = a.object_id \
-                 JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
-                 WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-                   AND COALESCE(s.content_kind, 'text') = 'text' \
-                   AND s.metadata_origin NOT IN ('capture', 'ydoc') \
-                   AND NOT EXISTS ( \
-                       SELECT 1 FROM materialization_jobs j \
-                        WHERE j.status = 'pending' \
-                          AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                          AND j.target_path = a.path)",
-            )
-            .map_err(DomainError::sql_corrupt)?;
-        let rows = markers
-            .query_map(params![ws, version], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                ))
-            })
-            .map_err(DomainError::sql_corrupt)?;
-        for row in rows {
-            let (path, sha256, len) = row.map_err(DomainError::sql_corrupt)?;
-            if dohc_engine_files::is_access_marker(&path) {
-                entries.push(CaptureManifestSeedEntry {
-                    path,
-                    size: len.max(0) as u64,
-                    sha256,
-                });
-            }
-        }
-        // Same capture-ownership rule for the encrypted store: a tip written
-        // by the API or replication may legitimately have no plaintext on
-        // disk, and seeding it would make the baseline diff retire it. Keyed
-        // on the engine-stamped `capture_owned` column, never on the
-        // caller-supplied origin string.
-        let mut secrets = conn
-            .prepare(
-                "SELECT f.path, f.byte_length FROM secret_files f \
-                 JOIN secret_moments m ON m.workspace_id = f.workspace_id \
-                   AND m.moment_id = f.latest_moment_id \
-                 WHERE f.workspace_id = ?1 AND f.version_id = ?2 \
-                   AND m.capture_owned = 1",
-            )
-            .map_err(DomainError::sql_corrupt)?;
-        let rows = secrets
-            .query_map(params![ws, version], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })
-            .map_err(DomainError::sql_corrupt)?;
-        for row in rows {
-            let (path, len) = row.map_err(DomainError::sql_corrupt)?;
-            entries.push(CaptureManifestSeedEntry {
-                path,
-                size: len.max(0) as u64,
-                sha256: SECRET_SEED_SENTINEL_SHA.to_owned(),
-            });
-        }
-        Ok(entries)
-    })
+    }
+    Ok(candidates
+        .into_iter()
+        .zip(refused)
+        .filter_map(|((entry, _), refused)| (!refused).then_some(entry))
+        .collect())
 }
 
 /// Which Y.Doc heads [`head_on_disk_sql`] counts.
@@ -1595,7 +1793,9 @@ enum YdocHeads {
 /// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
 /// both start from this rule, so an edit or delete made while dohc was closed
 /// reaches History when its head is here. The startup list also skips a Y.Doc
-/// head whose producer write is pending.
+/// head whose producer write is pending. At startup the capture driver also
+/// lists the heads [`last_look_candidates_in`] finds when its own last look
+/// at the disk saw their bytes; this rule does not count those.
 fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     let ydoc = match ydoc {
         YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
@@ -1691,6 +1891,25 @@ pub fn head_on_disk_at(
         .map_err(DomainError::sql_corrupt)
 }
 
+/// SQL that holds when only a look at the disk can count head `s` at alias
+/// `a` as on disk: it is neither a capture head nor a Y.Doc head, which have
+/// their own rules in [`head_on_disk_sql`], and no job is pending at its path
+/// in any version, so its bytes are not about to move.
+fn only_seen_head_sql() -> String {
+    format!(
+        "s.metadata_origin NOT IN ('{CAPTURE_ORIGIN}', '{YDOC_ORIGIN}') \
+         AND NOT EXISTS (SELECT 1 FROM materialization_jobs p \
+             WHERE p.workspace_id IN (a.workspace_id, '') AND p.target_path = a.path \
+               AND p.status = 'pending')"
+    )
+}
+
+/// SQL for the rowid of the newest job at alias `a`'s path, the one planned
+/// last.
+const NEWEST_JOB_AT_ALIAS_SQL: &str = "(SELECT n.rowid FROM materialization_jobs n \
+     WHERE n.workspace_id IN (a.workspace_id, '') AND n.target_path = a.path \
+     ORDER BY n.created_at_ms DESC, n.rowid DESC LIMIT 1)";
+
 /// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
 /// so [`head_on_disk_sql`] counts it until a job at the path is pending or
 /// newer. The caller read those bytes at exactly that spelling. Records
@@ -1718,18 +1937,15 @@ pub fn record_head_observed_in_tx(
                  JOIN moments m ON m.workspace_id = a.workspace_id \
                   AND m.moment_id = s.latest_moment_id \
                  WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 \
-                   AND s.metadata_origin NOT IN ('{CAPTURE_ORIGIN}', '{YDOC_ORIGIN}') \
+                   AND {only_seen} \
                    AND CASE COALESCE(s.content_kind, 'text') \
                        WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END = ?4 \
-                   AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
-                       WHERE j.workspace_id IN (?1, '') AND j.target_path = ?3 \
-                         AND j.status = 'pending') \
                    AND NOT EXISTS (SELECT 1 FROM capture_file_holds h \
                        WHERE h.workspace_id = ?1 AND h.path = ?3) \
                    AND COALESCE((SELECT j.status FROM materialization_jobs j \
-                       WHERE j.workspace_id IN (?1, '') AND j.target_path = ?3 \
-                       ORDER BY j.created_at_ms DESC, j.rowid DESC LIMIT 1), '') \
-                       <> 'conflict'"
+                       WHERE j.rowid = {newest}), '') <> 'conflict'",
+                only_seen = only_seen_head_sql(),
+                newest = NEWEST_JOB_AT_ALIAS_SQL,
             ),
             params![workspace_id, version_id, path, observed_sha256],
             |row| Ok((row.get(0)?, row.get(1)?)),
@@ -3168,5 +3384,422 @@ mod tests {
             !plan_lines.iter().any(|line| line.contains("SCAN a")),
             "unexpected full scan on path_aliases: {plan_lines:?}"
         );
+    }
+
+    /// Which heads off the startup list dohc's last look may vouch for: one
+    /// path per case in one store, so each case's job rows are its own.
+    /// Main's own writes put its heads on the list already; they become
+    /// candidates once a fork of main is on disk.
+    #[test]
+    fn last_look_candidates_are_heads_whose_newest_job_wrote_them() {
+        let scratch = ScratchDir::new().expect("scratch");
+        let mut store = EngineStore::open(
+            &dohc_engine_testkit::engine_db_path(&scratch).expect("db"),
+            1,
+        )
+        .expect("open store");
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &NoFaults)
+            .expect("ensure main version");
+        let cases = [
+            "wrote-moment.md",
+            "observed.md",
+            "own-switch.md",
+            "older-spelling.md",
+            "pending.md",
+            "pending-legacy.md",
+            "pending-spelling.md",
+            "newer-spelling.md",
+            "held.md",
+            "held-spelling.md",
+            "held-folder/a.md",
+            "conflict.md",
+            "cancelled.md",
+            "deleted.md",
+            "other-bytes.md",
+            "superseded.md",
+            "other-generation.md",
+            "legacy.md",
+            "legacy-larger.md",
+            "other-version-switch.md",
+            "switch-other-generation.md",
+            "switch-other-spelling.md",
+            "no-job.md",
+        ];
+        let mut heads = std::collections::HashMap::new();
+        for (index, path) in cases.iter().enumerate() {
+            let written = VersionedTextStore::new(&mut store)
+                .write_text(
+                    &WriteText {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        object_id: format!("obj-{index}"),
+                        path: (*path).to_owned(),
+                        text: format!("body of {path}"),
+                        moment_id: format!("mom-{index}"),
+                        metadata_origin: "api".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 100 + index as i64,
+                        request_id: None,
+                    },
+                    &NoFaults,
+                )
+                .expect("write head");
+            heads.insert(
+                *path,
+                (
+                    written.snapshot.blob_sha256,
+                    written.moment.moment_order,
+                    written.snapshot.updated_at_ms,
+                ),
+            );
+        }
+        // A capture head is already listed, so it is never a candidate.
+        VersionedTextStore::new(&mut store)
+            .capture_ingest(
+                &capture_input("captured.md", "captured".to_owned(), 200),
+                &NoFaults,
+            )
+            .expect("capture head");
+        let outcome = store
+            .write_with(&NoFaults, |tx| {
+                let job = |id: &str,
+                           ws: &str,
+                           path: &str,
+                           sha: &str,
+                           generation: i64,
+                           status: &str,
+                           at: i64,
+                           operation: &str| {
+                    tx.execute(
+                        "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+                           preimage_present, preimage_sha256, target_generation, status, \
+                           created_at_ms, operation, workspace_id) \
+                         VALUES (?1, ?2, ?3, 0, NULL, ?4, ?5, ?6, ?7, ?8)",
+                        params![id, path, sha, generation, status, at, operation, ws],
+                    )
+                    .map(|_| ())
+                    .map_err(DomainError::sql_persist)
+                };
+                let other = put_binary_blob(tx, b"other bytes").map_err(DomainError::from)?;
+                let other = other.as_str();
+                let wrote = |path: &str, at: i64| {
+                    let (sha, order, _) = &heads[path];
+                    job(
+                        &format!("authored-mat_{path}"),
+                        "ws",
+                        path,
+                        sha,
+                        *order,
+                        "complete",
+                        at,
+                        "write",
+                    )
+                };
+                for path in [
+                    "wrote-moment.md",
+                    "older-spelling.md",
+                    "pending.md",
+                    "pending-legacy.md",
+                    "pending-spelling.md",
+                    "newer-spelling.md",
+                    "held.md",
+                    "held-spelling.md",
+                    "held-folder/a.md",
+                    "conflict.md",
+                    "cancelled.md",
+                    "deleted.md",
+                    "other-bytes.md",
+                    "superseded.md",
+                    "legacy-larger.md",
+                ] {
+                    wrote(path, 1_000)?;
+                }
+                let (sha, order, _) = heads["observed.md"].clone();
+                job(
+                    "observed-mat_x",
+                    "ws",
+                    "observed.md",
+                    &sha,
+                    order,
+                    "complete",
+                    1_000,
+                    "write",
+                )?;
+                let (sha, order, _) = heads["other-generation.md"].clone();
+                job(
+                    "sync-mat_x",
+                    "ws",
+                    "other-generation.md",
+                    &sha,
+                    order + 1_000,
+                    "complete",
+                    1_000,
+                    "write",
+                )?;
+                let (sha, order, _) = heads["legacy.md"].clone();
+                job(
+                    "authored-mat_legacy",
+                    "",
+                    "legacy.md",
+                    &sha,
+                    order,
+                    "complete",
+                    1_000,
+                    "write",
+                )?;
+                job(
+                    "authored-mat_legacy-larger",
+                    "",
+                    "legacy-larger.md",
+                    other,
+                    50_000,
+                    "complete",
+                    900,
+                    "write",
+                )?;
+                let switch_job =
+                    |version: &str, path: &str, target: &str, generation_offset: i64| {
+                        let (sha, _, updated) = &heads[target];
+                        job(
+                            &super::switch_projection_job_id(
+                                "ws",
+                                version,
+                                path,
+                                MaterializationOperation::Write,
+                                sha,
+                                false,
+                            ),
+                            "ws",
+                            target,
+                            sha,
+                            updated + generation_offset,
+                            "complete",
+                            1_000,
+                            "write",
+                        )
+                    };
+                switch_job("main", "own-switch.md", "own-switch.md", 0)?;
+                switch_job(
+                    "draft",
+                    "other-version-switch.md",
+                    "other-version-switch.md",
+                    0,
+                )?;
+                switch_job(
+                    "main",
+                    "switch-other-generation.md",
+                    "switch-other-generation.md",
+                    1,
+                )?;
+                switch_job(
+                    "main",
+                    "Switch-Other-Spelling.md",
+                    "switch-other-spelling.md",
+                    0,
+                )?;
+                // Fences 4 and 6. Main lists the other-spelling cases by its
+                // own exact-path rule, so the draft below proves those.
+                job(
+                    "sync-mat_pending",
+                    "ws",
+                    "pending.md",
+                    other,
+                    1,
+                    "pending",
+                    500,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_pending-legacy",
+                    "",
+                    "pending-legacy.md",
+                    other,
+                    1,
+                    "pending",
+                    500,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_pending-spelling",
+                    "ws",
+                    "Pending-Spelling.md",
+                    other,
+                    1,
+                    "pending",
+                    500,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_newer-spelling",
+                    "ws",
+                    "Newer-Spelling.md",
+                    other,
+                    1,
+                    "complete",
+                    2_000,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_older-spelling",
+                    "ws",
+                    "Older-Spelling.md",
+                    other,
+                    1,
+                    "complete",
+                    500,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_conflict",
+                    "ws",
+                    "conflict.md",
+                    other,
+                    1,
+                    "conflict",
+                    2_000,
+                    "write",
+                )?;
+                job(
+                    "sync-mat_cancelled",
+                    "ws",
+                    "cancelled.md",
+                    other,
+                    1,
+                    "cancelled",
+                    2_000,
+                    "write",
+                )?;
+                let (sha, _, _) = heads["deleted.md"].clone();
+                job(
+                    "sync-mat_deleted",
+                    "ws",
+                    "deleted.md",
+                    &sha,
+                    1,
+                    "complete",
+                    2_000,
+                    "delete",
+                )?;
+                job(
+                    "sync-mat_other-bytes",
+                    "ws",
+                    "other-bytes.md",
+                    other,
+                    1,
+                    "complete",
+                    2_000,
+                    "write",
+                )?;
+                // Planned earlier but numbered later: the write above was superseded.
+                job(
+                    "merge-mat_superseded",
+                    "ws",
+                    "superseded.md",
+                    other,
+                    40_000,
+                    "complete",
+                    900,
+                    "write",
+                )?;
+                // Fence 5. As above, main lists these, and the draft proves them.
+                let object_of = |path: &str| {
+                    let index = cases.iter().position(|case| *case == path).expect("case");
+                    format!("obj-{index}")
+                };
+                for (path, head) in [
+                    ("held.md", "held.md"),
+                    ("Held-Spelling.md", "held-spelling.md"),
+                    ("held-folder", "held-folder/a.md"),
+                ] {
+                    dohc_engine_storage::capture_file_holds::record_in(
+                        tx,
+                        &dohc_engine_storage::capture_file_holds::CaptureFileHold {
+                            workspace_id: "ws".to_owned(),
+                            source_version_id: "main".to_owned(),
+                            object_id: object_of(head),
+                            path: path.to_owned(),
+                            observed_sha256: other.to_owned(),
+                            observed_size: 1,
+                            reason: dohc_engine_storage::capture_file_holds::NOT_REPRESENTABLE
+                                .to_owned(),
+                            observed_at_ms: 1,
+                            attempt_count: 1,
+                            retry_requested: false,
+                        },
+                    )?;
+                }
+                Ok::<_, DomainError>(())
+            })
+            .expect("seed jobs");
+        super::committed(outcome).expect("commit jobs");
+
+        let paths = |entries: &[super::CaptureManifestSeedEntry]| {
+            let mut paths: Vec<String> = entries.iter().map(|entry| entry.path.clone()).collect();
+            paths.sort_unstable();
+            paths
+        };
+        let (listed, candidates) =
+            super::capture_manifest_seed_with_last_look(&store, "ws", "main").expect("seed");
+        assert_eq!(
+            paths(&candidates),
+            ["own-switch.md"],
+            "only main's own switch write of these bytes, numbered with the head's update time"
+        );
+        for path in [
+            "captured.md",
+            "observed.md",
+            "older-spelling.md",
+            "wrote-moment.md",
+        ] {
+            assert!(
+                paths(&listed).iter().any(|listed| listed == path),
+                "{path} is listed"
+            );
+        }
+        let own = &candidates[0];
+        assert_eq!(own.sha256, heads["own-switch.md"].0);
+        assert_eq!(own.size, "body of own-switch.md".len() as u64);
+
+        // Only the version on disk has a last look. A fork keeps its source's
+        // moments, so once it is on disk the same writes vouch for its heads,
+        // but a switch job planned for another version never does.
+        VersionedTextStore::new(&mut store)
+            .create_named_version(
+                &crate::CreateNamedVersion {
+                    workspace_id: "ws".to_owned(),
+                    new_version_id: "draft".to_owned(),
+                    name: "Draft".to_owned(),
+                    from_version_id: "main".to_owned(),
+                    now_ms: 300,
+                    request_id: None,
+                },
+                &NoFaults,
+            )
+            .expect("fork");
+        let (_, inactive) =
+            super::capture_manifest_seed_with_last_look(&store, "ws", "draft").expect("seed");
+        assert!(inactive.is_empty(), "{inactive:?}");
+        VersionedTextStore::new(&mut store)
+            .set_active_version("ws", "draft", &NoFaults)
+            .expect("switch");
+        let (_, forked) =
+            super::capture_manifest_seed_with_last_look(&store, "ws", "draft").expect("seed");
+        assert_eq!(
+            paths(&forked),
+            [
+                "observed.md",
+                "older-spelling.md",
+                "other-version-switch.md",
+                "wrote-moment.md"
+            ],
+            "a write of these bytes numbered with the head's moment, with nothing since, \
+             or the draft's own switch write, not main's"
+        );
+        let (_, main_off_disk) =
+            super::capture_manifest_seed_with_last_look(&store, "ws", "main").expect("seed");
+        assert!(main_off_disk.is_empty(), "{main_off_disk:?}");
     }
 }
