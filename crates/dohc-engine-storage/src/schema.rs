@@ -425,7 +425,7 @@ pub(crate) fn open_engine_db_serving_first(
     clippy::too_many_arguments,
     reason = "one open ritual serves every kind of open"
 )]
-fn open_engine_db_configured(
+pub(crate) fn open_engine_db_configured(
     path: &Path,
     now_ms: i64,
     root_token: Option<&str>,

@@ -206,7 +206,9 @@ mod tests {
 
     #[test]
     fn openers_of_one_new_path_agree_on_its_role() {
-        for _ in 0..8 {
+        for round in 0..8 {
+            // The engine opens with a checkpointer and checks pages later.
+            let engine = round % 2 == 1;
             let scratch = ScratchDir::new().unwrap();
             let path = scratch.join("engine.db");
             // Openers can also collide while turning WAL on, before any of
@@ -223,10 +225,17 @@ mod tests {
                         let (path, start) = (&path, &start);
                         scope.spawn(move || {
                             start.wait();
-                            crate::schema::open_engine_db_with_store_role(
-                                path, 1_000, None, None, passive,
-                            )
-                            .map(|opened| (passive, opened.freshly_created))
+                            let opened = crate::schema::open_engine_db_configured(
+                                path,
+                                1_000,
+                                Some("root"),
+                                None,
+                                engine,
+                                passive,
+                                None,
+                                engine,
+                            );
+                            (passive, opened.map(|opened| opened.freshly_created))
                         })
                     })
                     .collect();
@@ -237,20 +246,15 @@ mod tests {
             });
             let conn = Connection::open(&path).unwrap();
             let role = crate::schema::store_is_passive(&conn).unwrap();
-            assert_eq!(
-                opened
-                    .iter()
-                    .filter(|result| matches!(result, Ok((_, true))))
-                    .count(),
-                1
-            );
-            for result in &opened {
+            let mut created = 0;
+            for (passive, result) in opened {
                 match result {
-                    Ok((passive, _)) => assert_eq!(*passive, role),
-                    Err(StorageError::InvalidInput { .. }) => {}
-                    Err(error) => panic!("{error:?}"),
+                    Ok(fresh) if passive == role => created += u32::from(fresh),
+                    Err(StorageError::InvalidInput { .. }) if passive != role => {}
+                    result => panic!("passive {passive}, store {role}: {result:?}"),
                 }
             }
+            assert_eq!(created, 1);
         }
     }
 
