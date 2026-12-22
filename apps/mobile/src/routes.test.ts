@@ -76,6 +76,7 @@ describe("routes opened from a link", () => {
     for (const route of [
       "home.tsx",
       "received.tsx",
+      "received-room.tsx",
       "settings.tsx",
       "settings-notifications.tsx",
       "settings-sessions.tsx",

@@ -61,11 +61,15 @@ export async function receivedCanvases(client: ServerClient, signal: AbortSignal
   return canvases;
 }
 
-export function openReceivedCanvas(client: ServerClient, id: string, signal: AbortSignal) {
+export function receivedCanvasPath(id: string) {
   if (!shareId.safeParse(id).success) throw new ServerError("invalid");
+  return receivedPath + "/" + segment(id);
+}
+
+export function openReceivedCanvas(client: ServerClient, id: string, signal: AbortSignal) {
   return client.send(
     "GET",
-    receivedPath + "/" + segment(id),
+    receivedCanvasPath(id),
     (body) => {
       const value = parse(opened, body);
       return value?.shareId === id ? value : null;

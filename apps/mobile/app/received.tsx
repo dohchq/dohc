@@ -177,6 +177,14 @@ function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
       ListHeaderComponent={
         <>
           <Label canvas={result} />
+          <View style={{ alignItems: "flex-start", padding: 16 }}>
+            <ActionPill
+              label={canvasWords.room}
+              onPress={() =>
+                router.push({ pathname: "/received-room", params: { shareId: result.shareId } })
+              }
+            />
+          </View>
           <Text accessibilityRole="header" style={[styles.row, styles.title, { color: theme.ink }]}>
             {words.canvasFiles}
           </Text>
