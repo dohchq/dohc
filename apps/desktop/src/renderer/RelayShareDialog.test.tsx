@@ -582,7 +582,11 @@ describe("RelayShareDialog", () => {
     expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
     expect(screen.getByRole("heading", { name: "Share Print fair" })).toBeTruthy();
     view.rerender(sheet(true));
-    expect(screen.getByTestId("share-setup").textContent).toContain("whole home");
+    const uploads = screen.getByTestId("share-setup").textContent;
+    expect(uploads).toContain("whole home");
+    expect(uploads).toContain("every canvas and Room");
+    expect(uploads).toContain("Lists move to the server and stay there if you turn sync off");
+    expect(uploads).toContain("gets only this canvas");
     await user.click(screen.getByRole("button", { name: "Set up sync" }));
     expect(start).toHaveBeenCalledOnce();
     expect(context.openSyncSettings).not.toHaveBeenCalled();
