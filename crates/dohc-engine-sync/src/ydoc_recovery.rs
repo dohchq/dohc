@@ -276,7 +276,47 @@ fn read_decision(
     }))
 }
 
+/// How a build names a recovered copy and derives its ids. Each naming has its
+/// own ids, so a copy from an older build and one from this build stay two
+/// objects when devices exchange them, instead of one object at two paths.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RecoveryFormat {
+    /// `Notes (recovered 1234abcd <64 hex>).md`. Existing copies keep these
+    /// names. Nothing writes new ones.
+    Long,
+    /// `Notes (recovered 3f9a).md`.
+    Short,
+}
+
+impl RecoveryFormat {
+    const ALL: [Self; 2] = [Self::Long, Self::Short];
+
+    fn identity_version(self) -> &'static str {
+        match self {
+            Self::Long => "v2",
+            Self::Short => "v3",
+        }
+    }
+
+    /// The recovered name's marker, up to its number or closing bracket. The
+    /// short tag only keeps different texts apart in a file list. The object
+    /// and moment ids hold the identity.
+    fn marker(self, losing_claim_id: &str, projection_sha256: &str) -> String {
+        match self {
+            Self::Long => format!(" (recovered {} {projection_sha256}", &losing_claim_id[..8]),
+            Self::Short => {
+                let tag = dohc_engine_storage::hex_sha256(
+                    format!("ydoc-recovery-tag:v1\0{losing_claim_id}\0{projection_sha256}")
+                        .as_bytes(),
+                );
+                format!(" (recovered {}", &tag[..4])
+            }
+        }
+    }
+}
+
 fn recovery_identity(
+    format: RecoveryFormat,
     key: &DocKey,
     original_path: &str,
     losing_claim_id: &str,
@@ -286,7 +326,8 @@ fn recovery_identity(
 ) -> RecoveryIdentity {
     let projection_sha256 = dohc_engine_storage::hex_sha256(markdown.as_bytes());
     let mut input = format!(
-        "ydoc-recovery:v2\0{}\0{}\0{}\0{}\0{}\0{}",
+        "ydoc-recovery:{}\0{}\0{}\0{}\0{}\0{}\0{}",
+        format.identity_version(),
         key.workspace_id,
         key.version_id,
         key.object_id,
@@ -372,47 +413,39 @@ impl<'a> RecoveredNameParts<'a> {
         }
     }
 
-    /// Read a recovered path back into its pieces and ordinal. `None` when
-    /// the name does not carry this claim's and projection's marker.
+    /// Read a recovered path back into its pieces. `None` when the name does
+    /// not carry this claim's and projection's marker.
     fn of_recovered(
         recovered_path: &'a str,
         losing_claim_id: &str,
         projection_sha256: &str,
-    ) -> Option<(Self, u64)> {
+    ) -> Option<Self> {
         let (parent, name) = recovered_path
             .rsplit_once('/')
             .map_or(("", recovered_path), |(parent, name)| (parent, name));
-        let marker = format!(" (recovered {} {projection_sha256}", &losing_claim_id[..8]);
-        let marker_start = name.rfind(&marker)?;
-        let rest = &name[marker_start + marker.len()..];
-        let close = rest.find(')')?;
-        let ordinal = if close == 0 {
-            1
-        } else {
-            rest[..close]
-                .strip_prefix(' ')?
-                .parse::<u64>()
-                .ok()
-                .filter(|ordinal| *ordinal >= 2)?
-        };
-        Some((
-            Self {
+        RecoveryFormat::ALL.into_iter().find_map(|format| {
+            let marker = format.marker(losing_claim_id, projection_sha256);
+            let marker_start = name.rfind(&marker)?;
+            let rest = &name[marker_start + marker.len()..];
+            let (number, extension) = rest.split_once(')')?;
+            (number.is_empty() || number.starts_with(' ')).then_some(Self {
                 parent,
                 stem: &name[..marker_start],
-                extension: &rest[close + 1..],
-            },
-            ordinal,
-        ))
+                extension,
+            })
+        })
     }
 }
 
 fn recovered_path_candidate(
+    format: RecoveryFormat,
     original_path: &str,
     losing_claim_id: &str,
     projection_sha256: &str,
     ordinal: u64,
 ) -> Result<String, SyncError> {
     recovered_path_from_parts(
+        format,
         RecoveredNameParts::of_original(original_path),
         losing_claim_id,
         projection_sha256,
@@ -421,6 +454,7 @@ fn recovered_path_candidate(
 }
 
 fn recovered_path_from_parts(
+    format: RecoveryFormat,
     parts: RecoveredNameParts<'_>,
     losing_claim_id: &str,
     projection_sha256: &str,
@@ -434,13 +468,11 @@ fn recovered_path_from_parts(
         stem,
         extension,
     } = parts;
+    let marker = format.marker(losing_claim_id, projection_sha256);
     let suffix = if ordinal == 1 {
-        format!(" (recovered {} {projection_sha256})", &losing_claim_id[..8])
+        format!("{marker})")
     } else {
-        format!(
-            " (recovered {} {projection_sha256} {ordinal})",
-            &losing_claim_id[..8]
-        )
+        format!("{marker} {ordinal})")
     };
     let same_parent_bytes = if parent.is_empty() {
         0
@@ -500,18 +532,19 @@ fn recovered_path_from_parts(
 }
 
 fn is_recovered_path_candidate(
+    format: RecoveryFormat,
     original_path: &str,
     losing_claim_id: &str,
     projection_sha256: &str,
     recovered_path: &str,
 ) -> Result<bool, SyncError> {
-    if recovered_path_candidate(original_path, losing_claim_id, projection_sha256, 1)?
+    if recovered_path_candidate(format, original_path, losing_claim_id, projection_sha256, 1)?
         == recovered_path
     {
         return Ok(true);
     }
     let recovered_name = recovered_path.rsplit('/').next().unwrap_or(recovered_path);
-    let marker = format!(" (recovered {} {projection_sha256} ", &losing_claim_id[..8]);
+    let marker = format!("{} ", format.marker(losing_claim_id, projection_sha256));
     let Some(marker_start) = recovered_name.rfind(&marker) else {
         return Ok(false);
     };
@@ -526,10 +559,13 @@ fn is_recovered_path_candidate(
     else {
         return Ok(false);
     };
-    Ok(
-        recovered_path_candidate(original_path, losing_claim_id, projection_sha256, ordinal)?
-            == recovered_path,
-    )
+    Ok(recovered_path_candidate(
+        format,
+        original_path,
+        losing_claim_id,
+        projection_sha256,
+        ordinal,
+    )? == recovered_path)
 }
 
 fn identity_available(
@@ -552,36 +588,50 @@ fn identity_available(
     .map_err(SyncError::corrupt)
 }
 
+/// The identity a decision's copy must have: its name and ids together match
+/// one format, so neither can be changed alone.
+fn decision_identity(
+    key: &DocKey,
+    decision: &RecoveryDecision,
+    markdown: &str,
+) -> Result<RecoveryIdentity, SyncError> {
+    if !valid_claim_id(&decision.losing_claim_id) {
+        return Err(SyncError::CoordinateDiverged);
+    }
+    let projection_sha256 = dohc_engine_storage::hex_sha256(markdown.as_bytes());
+    for format in RecoveryFormat::ALL {
+        let identity = recovery_identity(
+            format,
+            key,
+            &decision.original_path,
+            &decision.losing_claim_id,
+            markdown,
+            decision.collision_ordinal,
+            RecoveryCause::RelayArbitration,
+        );
+        if identity.object_id == decision.recovery_object_id
+            && identity.moment_id == decision.recovery_moment_id
+            && is_recovered_path_candidate(
+                format,
+                &decision.original_path,
+                &decision.losing_claim_id,
+                &projection_sha256,
+                &decision.recovered_path,
+            )?
+        {
+            return Ok(identity);
+        }
+    }
+    Err(SyncError::CoordinateDiverged)
+}
+
 fn verify_recovery(
     conn: &rusqlite::Connection,
     key: &DocKey,
     decision: &RecoveryDecision,
     markdown: &str,
 ) -> Result<(), SyncError> {
-    let projection_sha256 = dohc_engine_storage::hex_sha256(markdown.as_bytes());
-    if !valid_claim_id(&decision.losing_claim_id)
-        || !is_recovered_path_candidate(
-            &decision.original_path,
-            &decision.losing_claim_id,
-            &projection_sha256,
-            &decision.recovered_path,
-        )?
-    {
-        return Err(SyncError::CoordinateDiverged);
-    }
-    let identity = recovery_identity(
-        key,
-        &decision.original_path,
-        &decision.losing_claim_id,
-        markdown,
-        decision.collision_ordinal,
-        RecoveryCause::RelayArbitration,
-    );
-    if identity.object_id != decision.recovery_object_id
-        || identity.moment_id != decision.recovery_moment_id
-    {
-        return Err(SyncError::CoordinateDiverged);
-    }
+    let identity = decision_identity(key, decision, markdown)?;
     let markdown_sha = dohc_engine_storage::hex_sha256(markdown.as_bytes());
     let exact: bool = conn
         .query_row(
@@ -996,7 +1046,6 @@ fn create_recovery_with_correlation_in_tx(
         RecoveredNameParts::of_original(original_path),
         losing_claim_id,
         &projection_sha256,
-        1,
     )?;
     write_recovery_in_tx(
         tx,
@@ -1031,6 +1080,7 @@ fn available_identity(
     let mut collision_ordinal = first_collision_ordinal;
     loop {
         let candidate = recovery_identity(
+            RecoveryFormat::Short,
             key,
             original_path,
             losing_claim_id,
@@ -1047,20 +1097,24 @@ fn available_identity(
     }
 }
 
-/// The first recovered path from `first_path_ordinal` that no alias, text
-/// head or binary head occupies in this version.
+/// The first recovered path that no alias, text head or binary head occupies
+/// in this version.
 fn free_recovered_path(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     parts: RecoveredNameParts<'_>,
     losing_claim_id: &str,
     projection_sha256: &str,
-    first_path_ordinal: u64,
 ) -> Result<String, SyncError> {
-    let mut path_ordinal = first_path_ordinal;
+    let mut path_ordinal = 1_u64;
     loop {
-        let candidate =
-            recovered_path_from_parts(parts, losing_claim_id, projection_sha256, path_ordinal)?;
+        let candidate = recovered_path_from_parts(
+            RecoveryFormat::Short,
+            parts,
+            losing_claim_id,
+            projection_sha256,
+            path_ordinal,
+        )?;
         let alias_occupied: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM path_aliases
@@ -1473,15 +1527,11 @@ fn relocate_collided_local_recovery_in_tx(
         return Ok(());
     }
     let projection_sha256 = dohc_engine_storage::hex_sha256(markdown.as_bytes());
-    let Some((parts, ordinal)) = RecoveredNameParts::of_recovered(&path, claim, &projection_sha256)
-    else {
+    let Some(parts) = RecoveredNameParts::of_recovered(&path, claim, &projection_sha256) else {
         return Err(local_corruption(
             "local Y.Doc recovery path lost its marker",
         ));
     };
-    let next_path_ordinal = ordinal
-        .checked_add(1)
-        .ok_or_else(|| local_corruption("Y.Doc recovery path sequence overflowed"))?;
     // The moved copy's identity derives from the copy it replaces and the
     // text, so a retry after a rollback lands on the same sibling. Its
     // summary still names the file the text came from.
@@ -1491,14 +1541,7 @@ fn relocate_collided_local_recovery_in_tx(
     let (mut identity, _) = available_identity(tx, &key, &path, claim, &markdown, 0, cause)?;
     identity.correlation_id = correlation.clone();
     identity.summary = summary;
-    let recovered_path = free_recovered_path(
-        tx,
-        &key,
-        parts,
-        claim,
-        &projection_sha256,
-        next_path_ordinal,
-    )?;
+    let recovered_path = free_recovered_path(tx, &key, parts, claim, &projection_sha256)?;
     write_recovery_in_tx(
         tx,
         &key,
@@ -1637,30 +1680,7 @@ fn relocate_conflicted_recovery_in_tx(
     let Some(recovery_markdown) = recovery_markdown else {
         return Ok(None);
     };
-    let projection_sha256 = dohc_engine_storage::hex_sha256(recovery_markdown.as_bytes());
-    if !valid_claim_id(&decision.losing_claim_id)
-        || !is_recovered_path_candidate(
-            &decision.original_path,
-            &decision.losing_claim_id,
-            &projection_sha256,
-            &decision.recovered_path,
-        )?
-    {
-        return Err(SyncError::CoordinateDiverged);
-    }
-    let expected_identity = recovery_identity(
-        &key,
-        &decision.original_path,
-        &decision.losing_claim_id,
-        &recovery_markdown,
-        decision.collision_ordinal,
-        RecoveryCause::RelayArbitration,
-    );
-    if expected_identity.object_id != decision.recovery_object_id
-        || expected_identity.moment_id != decision.recovery_moment_id
-    {
-        return Err(SyncError::CoordinateDiverged);
-    }
+    decision_identity(&key, &decision, &recovery_markdown)?;
     let current: Option<(String, String)> = tx
         .query_row(
             "SELECT object_id,latest_moment_id FROM snapshots
@@ -1722,7 +1742,7 @@ fn relocate_conflicted_recovery_in_tx(
         .collision_ordinal
         .checked_add(1)
         .ok_or_else(|| local_corruption("Y.Doc recovery identity sequence overflowed"))?;
-    let created = create_recovery_in_tx(
+    let created = create_recovery_with_correlation_in_tx(
         tx,
         &key,
         &decision.original_path,
@@ -1731,6 +1751,9 @@ fn relocate_conflicted_recovery_in_tx(
         first_collision_ordinal,
         decision.recorded_at_ms,
         search_policy,
+        None,
+        decision.recovery_author_json.as_deref(),
+        RecoveryCause::RelayArbitration,
     )?;
     let changed = tx
         .execute(
@@ -1842,7 +1865,7 @@ mod tests {
         classify_engine_file_path_normalized,
     };
 
-    use super::{RecoveryCause, recovered_path_candidate, recovery_identity};
+    use super::{RecoveryCause, RecoveryFormat, recovered_path_candidate, recovery_identity};
 
     const CLAIM: &str = "1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef";
 
@@ -1860,15 +1883,24 @@ mod tests {
         assert_eq!(original.len(), MAX_CANONICAL_WORKSPACE_PATH_BYTES);
 
         let projection = dohc_engine_storage::hex_sha256(b"draft");
-        let recovered = recovered_path_candidate(&original, CLAIM, &projection, 1).unwrap();
+        for (format, marker) in [
+            (
+                RecoveryFormat::Long,
+                format!(" (recovered 12345678 {projection}).md"),
+            ),
+            (RecoveryFormat::Short, " (recovered 3190).md".to_owned()),
+        ] {
+            let recovered =
+                recovered_path_candidate(format, &original, CLAIM, &projection, 1).unwrap();
 
-        assert_eq!(recovered.len(), MAX_CANONICAL_WORKSPACE_PATH_BYTES);
-        assert!(recovered.starts_with(&format!("{parent}/")));
-        assert!(recovered.ends_with(&format!(" (recovered 12345678 {projection}).md")));
-        assert_eq!(
-            classify_engine_file_path_normalized(&recovered),
-            (PathClassification::Tracked, Some(recovered.clone()))
-        );
+            assert_eq!(recovered.len(), MAX_CANONICAL_WORKSPACE_PATH_BYTES);
+            assert!(recovered.starts_with(&format!("{parent}/")));
+            assert!(recovered.ends_with(&marker), "{recovered}");
+            assert_eq!(
+                classify_engine_file_path_normalized(&recovered),
+                (PathClassification::Tracked, Some(recovered.clone()))
+            );
+        }
     }
 
     #[test]
@@ -1877,6 +1909,7 @@ mod tests {
         let first_projection = dohc_engine_storage::hex_sha256(b"peer A draft");
         let second_projection = dohc_engine_storage::hex_sha256(b"peer B draft");
         let first = recovery_identity(
+            RecoveryFormat::Short,
             &key,
             "notes/draft.md",
             CLAIM,
@@ -1885,6 +1918,7 @@ mod tests {
             RecoveryCause::RelayArbitration,
         );
         let second = recovery_identity(
+            RecoveryFormat::Short,
             &key,
             "notes/draft.md",
             CLAIM,
@@ -1899,8 +1933,22 @@ mod tests {
             "distinct recovered bodies must not alias durable identities"
         );
         assert_ne!(
-            recovered_path_candidate("notes/draft.md", CLAIM, &first_projection, 1).unwrap(),
-            recovered_path_candidate("notes/draft.md", CLAIM, &second_projection, 1).unwrap(),
+            recovered_path_candidate(
+                RecoveryFormat::Short,
+                "notes/draft.md",
+                CLAIM,
+                &first_projection,
+                1
+            )
+            .unwrap(),
+            recovered_path_candidate(
+                RecoveryFormat::Short,
+                "notes/draft.md",
+                CLAIM,
+                &second_projection,
+                1
+            )
+            .unwrap(),
             "distinct recovered bodies must not alias visible paths"
         );
     }

@@ -328,7 +328,7 @@ fn persons(path: &str) -> (String, String, bool) {
     (path.to_owned(), PERSON.to_owned(), false)
 }
 
-fn numbered(path: &str, number: u32) -> String {
+pub(super) fn numbered(path: &str, number: u32) -> String {
     format!("{} {number}).md", path.strip_suffix(").md").expect("copy"))
 }
 

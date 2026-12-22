@@ -264,7 +264,7 @@ export async function openNote(
   };
 }
 
-export const RECOVERED_COPY = /^note \(recovered [0-9a-f]{8} [0-9a-f]{64}\)\.md$/;
+export const RECOVERED_COPY = /^note \(recovered [0-9a-f]{4}\)\.md$/;
 
 // An open document whose file was deleted outside dohc. The engine
 // refuses every save over the missing file, so nothing writes it back until

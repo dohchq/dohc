@@ -81,11 +81,8 @@ fn captured_disk_occupant_relocates_the_recovery_exactly_once() {
             sharing_declined: ref outcome_sharing_declined,
         } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
     ));
-    let recovery_projection = dohc_engine_storage::hex_sha256(b"losing local draft");
-    let first_recovery_path = format!(
-        "notes/disk-occupant (recovered {} {recovery_projection}).md",
-        &loser_claim[..8]
-    );
+    let first_recovery_path =
+        recovery_names::short_name("notes/disk-occupant.md", &loser_claim, "losing local draft");
     let (first_recovery_object, first_recovery_moment): (String, String) = engine
         .read_with(|conn| {
             conn.query_row(
@@ -137,10 +134,7 @@ fn captured_disk_occupant_relocates_the_recovery_exactly_once() {
     ));
     let repaired = repair_conflicted_ydoc_recoveries(&mut engine, "ws", &NoFaults)
         .expect("resume the committed relocation");
-    let second_recovery_path = format!(
-        "notes/disk-occupant (recovered {} {recovery_projection} 2).md",
-        &loser_claim[..8]
-    );
+    let second_recovery_path = recovery_names::numbered(&first_recovery_path, 2);
     assert_eq!(repaired.len(), 1);
     assert_eq!(repaired[0].path, second_recovery_path);
     let current_recovery_moment: String = engine
