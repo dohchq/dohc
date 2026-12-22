@@ -317,6 +317,19 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     post(threadId: string, id: string, body = id): ChatMessageRecord {
       return save(threadId, id, body);
     },
+    // A message deleted elsewhere keeps its place without its words.
+    remove(threadId: string, messageId: string) {
+      at += 1;
+      const saved = thread(threadId);
+      saved.messages = saved.messages.map((each) =>
+        each.id === messageId ? { ...each, body: "", deletedAtMs: at } : each,
+      );
+      saved.revision += 1;
+    },
+    // A question in a thread, answered elsewhere.
+    settle(threadId: string, messageId: string, by: string, chosenOption?: string) {
+      resolve(threadId, messageId, by, chosenOption);
+    },
     // A message in a thread asks a question, or a poll with options.
     ask(threadId: string, messageId: string, options?: readonly string[]) {
       at += 1;

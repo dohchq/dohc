@@ -144,6 +144,18 @@ interface LaneRead extends ChatThreadShown {
   focus: { asked: string; found: boolean } | null;
 }
 
+// The last read of each conversation a host showed, by workspace, account and
+// conversation. One opened again shows its read once a check finds nothing
+// changed, so an earlier version of it never shows.
+export type ChatThreadReads = Map<string, LaneRead>;
+
+export function useChatThreadReads(): ChatThreadReads {
+  const [reads] = useState<ChatThreadReads>(() => new Map());
+  // Whose messages are the reader's own changes with the account.
+  useEffect(() => bridge().onCloudSessionChanged(() => reads.clear()), [reads]);
+  return reads;
+}
+
 interface Saved {
   at: number;
   threadId: string;
@@ -213,6 +225,8 @@ export function useChatThreadView(input: {
   // Null: nothing open, nothing read.
   scope: ChatThreadScope | null;
   viewCache?: ChatViewCache | null;
+  // The host's last reads, for a conversation that unmounts while hidden.
+  reads?: ChatThreadReads;
   // A new signed-in account reads again from nothing.
   accountKey?: string;
   // False while the reader's read is locked: nothing is marked read.
@@ -261,6 +275,7 @@ export function useChatThreadView(input: {
     whole: false,
   });
   const base = useRef<LaneRead | undefined>(undefined);
+  const keptReads = input.reads;
 
   const query = useWorkspaceQuery<LaneRead>(session, {
     key,
@@ -434,19 +449,29 @@ export function useChatThreadView(input: {
       ]);
       const revisions = revisionList.join("|");
       const liveRunId = dispatch?.liveRunId ?? null;
-      if (
+      const unchanged = (read: LaneRead) =>
         !force &&
         askedFor === undefined &&
-        previous?.laneKey === laneKey &&
-        previous.revisions === revisions &&
-        previous.postsKey === postsKey &&
-        previous.liveRunId === liveRunId &&
+        read.laneKey === laneKey &&
+        read.revisions === revisions &&
+        read.postsKey === postsKey &&
+        read.liveRunId === liveRunId &&
         // A run stops being live before its end is saved, so one read in
         // between shows it with no end; read again until the end is there.
-        !Object.values(previous.runs).some(
+        !Object.values(read.runs).some(
           (run) => run.endedAtMs === undefined && run.runId !== liveRunId,
-        )
-      )
+        );
+      // Opened again with nothing unread, so there's no New divider to place.
+      const kept = previous ? undefined : keptReads?.get(key);
+      if (kept && unchanged(kept) && [...lane, ...posts].every((each) => each.unreadCount === 0))
+        return landed({
+          ...kept,
+          dispatch,
+          firstUnreadMessageId: null,
+          readAt: Object.fromEntries(Object.keys(kept.readAt).map((id) => [id, start])),
+          focus: null,
+        });
+      if (previous && unchanged(previous))
         // Nothing to show changed, so the view keeps what it holds and
         // doesn't render. A lane mark that failed tries again with a read
         // that shows the same, so that read still lands as a new one.
@@ -703,6 +728,10 @@ export function useChatThreadView(input: {
         runs: shown.runs,
       });
   }, [channelId, open, postId, shown]);
+
+  useEffect(() => {
+    if (keptReads && value && value.messages.length > 0) keepChatView(keptReads, key, value);
+  }, [key, keptReads, value]);
 
   // Reactions paint with the read that listed them.
   const reacted = value?.reacted;

@@ -32,10 +32,11 @@ const kept = {
   open: vi.fn(),
   refresh: vi.fn(),
 };
+const reads = new Map();
 // The desk builds a new context and new handlers on each render.
 const room = (title: string) => (
   <WorkspaceSessionProvider workspaceId="home">
-    <CanvasRoom ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext} />
+    <CanvasRoom ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext} reads={reads} />
   </WorkspaceSessionProvider>
 );
 

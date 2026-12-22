@@ -1850,6 +1850,19 @@ describe("ChatLane reads that fail", () => {
     expect(onFocusLanded).toHaveBeenCalledWith("message-gone");
   });
 
+  it("never shows one home's kept read in another home", async () => {
+    const reads = new Map();
+    const first = render(withExtra({ reads }));
+    await screen.findByText("Old message");
+    first.unmount();
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ body: "The other home's message" })],
+    });
+    render(lane("channel-1", "workspace-b", [], false, { reads }));
+    expect(await screen.findByText("The other home's message")).toBeTruthy();
+    expect(screen.queryByText("Old message")).toBeNull();
+  });
+
   it("lands a link to the same message again after it landed once", async () => {
     const onFocusLanded = vi.fn();
     const view = render(withExtra({ focusMessageId: "message-1", onFocusLanded }));
