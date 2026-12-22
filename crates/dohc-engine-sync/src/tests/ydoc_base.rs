@@ -785,7 +785,7 @@ fn seed_resolution_head(store: &mut EngineStore, object: &str, path: &str, text:
         .unwrap();
 }
 
-fn copy_seed_blobs(source: &EngineStore, target: &mut EngineStore) {
+pub(super) fn copy_seed_blobs(source: &EngineStore, target: &mut EngineStore) {
     let text: Vec<(String, String)> = source
         .read_with(|conn| {
             conn.prepare("SELECT sha256,text FROM blobs")?

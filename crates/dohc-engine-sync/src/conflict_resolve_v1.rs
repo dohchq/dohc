@@ -1485,7 +1485,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             let mut review_payload = payload.clone();
             let path_ref = intern_path(&mut review_payload.paths, &path);
             let renamed_head = imported_live_head(tx, &review_payload, path_ref)?;
-            let record_facts = commit_imported_lineage(tx, envelope, payload, Some(key))?;
+            let record_facts = commit_imported_lineage(tx, envelope, payload, Some(key), false)?;
             tx.execute("UPDATE ydoc_docs SET path=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                 params![key.workspace_id,key.version_id,key.object_id,path]).map_err(SyncError::persist)?;
             let (review_id, inserted) =
@@ -1498,6 +1498,25 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             });
         }
         disposition = ImportedHeadDisposition::ReviewedSide;
+    }
+    // A device that answered before an edit arrived asks again under a new id.
+    let asked_here = open_question_about_the_names(tx, payload)?.map(|conflict_id| {
+        let mut asked = payload.clone();
+        asked.conflict_id = conflict_id;
+        asked
+    });
+    let payload = asked_here.as_ref().unwrap_or(payload);
+    let mut materialization_changes = Vec::new();
+    let AskedAboutNames {
+        mirrored,
+        missed_an_edit,
+    } = asked_about_names(tx, payload)?;
+    let name_is_taken = kept_name_is_taken(tx, payload)?;
+    let takes_kept_name =
+        rival.is_none() && reviewed_under_another_name(tx, payload, &live, missed_an_edit)?;
+    if takes_kept_name {
+        // The file moves below, once nothing else asks for a review.
+        disposition = ImportedHeadDisposition::ExactCurrent;
     }
     if rival.is_none()
         && let (Some(key), Some(transition)) = (key.as_ref(), payload.lineage_transition.as_ref())
@@ -1512,6 +1531,10 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 .map(|successor| successor.lineage_claim_id.as_str())
     {
         // A different local resolution is a new decision, even if it kept a reviewed side.
+        disposition = ImportedHeadDisposition::Diverged;
+    }
+    if name_is_taken {
+        // Another file here has the kept name. Neither may replace the other.
         disposition = ImportedHeadDisposition::Diverged;
     }
     let moved = if disposition == ImportedHeadDisposition::ReviewedSide {
@@ -1559,10 +1582,35 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         }
     }
 
-    let mut materialization_changes = Vec::new();
+    if disposition != ImportedHeadDisposition::Diverged
+        && reviewed_names_apart(payload)
+        && payload.lineage_transition.is_some()
+        && !successor_already_installed
+        && let Some(key) = key.as_ref()
+    {
+        keep_unsaved_typing_in_tx(
+            tx,
+            key,
+            &payload.paths[payload.current.path_ref()],
+            envelope.recorded_at_ms,
+            search_policy,
+        )?;
+    }
     let mut record_facts = None;
     match disposition {
         ImportedHeadDisposition::ExactCurrent => {
+            if takes_kept_name {
+                // The resolution's own write brings the file to its new name.
+                let writes = payload.effects.is_empty();
+                materialization_changes = take_kept_name_in_tx(
+                    tx,
+                    payload,
+                    &payload.incoming,
+                    &payload.current,
+                    writes,
+                    search_policy,
+                )?;
+            }
             for shadow in &validated.shadows {
                 let result = crate::moment_apply::apply_conflict_parent_shadow_in_tx(
                     tx,
@@ -1572,8 +1620,13 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 )?;
                 materialization_changes.extend(result.materialization_changes);
             }
-            record_facts = commit_imported_lineage(tx, envelope, payload, key.as_ref())?;
-            close_imported_conflict(tx, payload, false)?;
+            record_facts =
+                commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
+            if missed_an_edit {
+                keep_asking_in_tx(tx, payload)?;
+            } else {
+                close_imported_conflict(tx, payload, mirrored)?;
+            }
         }
         ImportedHeadDisposition::ReviewedSide => {
             let (shadow, preceding) = validated
@@ -1600,12 +1653,17 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             if let (Some(lineage), Some(key)) = (retired, key.as_ref()) {
                 lineage.reinstall_in_tx(tx, key, envelope.recorded_at_ms)?;
             }
-            record_facts = commit_imported_lineage(tx, envelope, payload, key.as_ref())?;
+            record_facts =
+                commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
             // This machine's conflict holds the kept copy as its incoming side.
             let receiver_deleted = payload.incoming.present().is_none();
-            let named_mirrored =
-                (revived || receiver_deleted) && payload.chosen_from == ResolveChoiceV1::Current;
-            close_imported_conflict(tx, payload, named_mirrored)?;
+            let named_mirrored = mirrored
+                || (revived || receiver_deleted) && payload.chosen_from == ResolveChoiceV1::Current;
+            if missed_an_edit {
+                keep_asking_in_tx(tx, payload)?;
+            } else {
+                close_imported_conflict(tx, payload, named_mirrored)?;
+            }
         }
         ImportedHeadDisposition::AlreadyResult => {
             for shadow in &validated.shadows {
@@ -1650,9 +1708,14 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 .as_ref()
                 .is_none_or(|transition| transition.successor.is_some())
             {
-                record_facts = commit_imported_lineage(tx, envelope, payload, key.as_ref())?;
+                record_facts =
+                    commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
             }
-            close_imported_conflict(tx, payload, false)?;
+            if missed_an_edit {
+                keep_asking_about_the_result_in_tx(tx, payload, &live)?;
+            } else {
+                close_imported_conflict(tx, payload, mirrored)?;
+            }
         }
         ImportedHeadDisposition::Diverged => {
             for shadow in &validated.shadows {
@@ -1662,12 +1725,76 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                     shadow,
                 )?;
             }
-            // A note this machine moved is reviewed at the path it has now.
+            // The text here is a reviewed one, but its live note can't be replaced.
+            let other_name = if takes_kept_name {
+                Some(&payload.incoming)
+            } else {
+                Some(&payload.current).filter(|current| {
+                    live == **current && live.path_ref() != payload.result.path_ref()
+                })
+            };
+            if missed_an_edit
+                && !name_is_taken
+                && payload.result.present().is_some()
+                && (other_name.is_some()
+                    || live.path_ref() == payload.result.path_ref()
+                        && same_object_and_projected_content(&live, &payload.result))
+            {
+                if let Some(left) = other_name {
+                    let changes = take_kept_name_in_tx(
+                        tx,
+                        payload,
+                        left,
+                        &payload.result,
+                        true,
+                        search_policy,
+                    )?;
+                    crate::moment_apply::record_materialization_changes(tx, envelope, &changes)?;
+                    if let Some(key) = &key {
+                        tx.execute(
+                            "UPDATE ydoc_docs SET path=?4 \
+                             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+                            params![
+                                key.workspace_id,
+                                key.version_id,
+                                key.object_id,
+                                payload.paths[payload.result.path_ref()]
+                            ],
+                        )
+                        .map_err(SyncError::persist)?;
+                    }
+                    keep_asking_in_tx(tx, payload)?;
+                } else {
+                    keep_asking_about_the_result_in_tx(tx, payload, &live)?;
+                }
+                archive_conflicting_successor(
+                    tx,
+                    payload,
+                    &payload.conflict_id,
+                    envelope.recorded_at_ms,
+                )?;
+                return Ok(ConflictApplyResult {
+                    conflict_id: payload.conflict_id.clone(),
+                    inserted: Some(false),
+                    matched: false,
+                    record_facts: None,
+                });
+            }
+            // A file this machine moved is reviewed at the path it has now.
+            let names_apart = reviewed_names_apart(payload);
+            let moved = if names_apart {
+                reviewed_note_moved_here(tx, payload, &live)?
+            } else {
+                moved
+            };
             let moved_review = moved
                 .map(|path| {
                     let mut review = payload.clone();
                     let path_ref = intern_path(&mut review.paths, &path);
-                    review.result = with_path_ref(review.result.clone(), path_ref);
+                    // The other name stays in the question when both moved it.
+                    if !names_apart {
+                        review.result = with_path_ref(review.result.clone(), path_ref);
+                    }
                     imported_live_head(tx, &review, path_ref).map(|head| (review, head))
                 })
                 .transpose()?;
@@ -1844,9 +1971,11 @@ fn unbound_receiver_lineages_match_reviewed_sides(
             continue;
         };
         // A claimed lineage matches only when the resolver had no current side
-        // and kept this receiver's own object and bytes.
+        // and kept this receiver's own object and bytes, or chose between two
+        // names for the text this lineage already has.
         let claimed = lineage.claim_status.has_claimed_base();
-        if claimed && payload.current.present().is_some() {
+        let names_apart = reviewed_names_apart(payload);
+        if claimed && payload.current.present().is_some() && !names_apart {
             return Ok(false);
         }
         let Some(projection) = lineage.content else {
@@ -1856,7 +1985,13 @@ fn unbound_receiver_lineages_match_reviewed_sides(
             continue;
         };
         let projection_sha256 = dohc_engine_storage::hex_sha256(projection.as_bytes());
-        let matches_reviewed_side = [&payload.current, &payload.result].iter().any(|head| {
+        let sides = [&payload.result, &payload.current];
+        let sides = if claimed && names_apart {
+            &sides[..1]
+        } else {
+            &sides[..]
+        };
+        let matches_reviewed_side = sides.iter().any(|head| {
             head.present().is_some_and(|head| {
                 head.object_id == key.object_id
                     && head.content_kind == HeadContentKindV1::Text
@@ -2093,9 +2228,15 @@ fn reviewed_note_moved_here(
     payload: &ConflictResolveV1,
     live: &HeadV1,
 ) -> Result<Option<String>, SyncError> {
-    let (None, Some(result)) = (live.present(), payload.result.present()) else {
+    let Some(result) = payload.result.present() else {
         return Ok(None);
     };
+    if live
+        .present()
+        .is_some_and(|live| live.object_id == result.object_id)
+    {
+        return Ok(None);
+    }
     tx.query_row(
         "SELECT path FROM path_aliases \
            WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 ORDER BY path LIMIT 1",
@@ -2108,6 +2249,353 @@ fn reviewed_note_moved_here(
     )
     .optional()
     .map_err(SyncError::corrupt)
+}
+
+/// Whether the resolution chose between two names for one file.
+fn reviewed_names_apart(payload: &ConflictResolveV1) -> bool {
+    matches!(
+        (payload.current.present(), payload.incoming.present()),
+        (Some(current), Some(incoming))
+            if current.object_id == incoming.object_id && current.path_ref != incoming.path_ref
+    )
+}
+
+/// The open question here about the two names the resolution reviewed.
+fn open_question_about_the_names(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+) -> Result<Option<String>, SyncError> {
+    let Some(current) = payload
+        .current
+        .present()
+        .filter(|_| reviewed_names_apart(payload))
+    else {
+        return Ok(None);
+    };
+    tx.query_row(
+        "SELECT conflict_id FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
+           AND status='open' AND metadata_origin='sync' \
+           AND current_exists=1 AND incoming_exists=1 \
+           AND current_object_id=?3 AND incoming_object_id=?3 \
+           AND current_path IN (?4,?5) AND incoming_path IN (?4,?5) \
+           AND current_path<>incoming_path \
+         ORDER BY conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
+        params![
+            payload.workspace_id,
+            payload.target_version_id,
+            current.object_id,
+            payload.paths[payload.current.path_ref()],
+            payload.paths[payload.incoming.path_ref()],
+            payload.conflict_id
+        ],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
+/// How the question here relates to the resolution about its two names.
+#[derive(Default)]
+struct AskedAboutNames {
+    /// This machine's side is the one the resolution calls incoming.
+    mirrored: bool,
+    /// It asks about a version or a name the resolution never saw.
+    missed_an_edit: bool,
+}
+
+fn asked_about_names(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+) -> Result<AskedAboutNames, SyncError> {
+    if !reviewed_names_apart(payload) {
+        return Ok(AskedAboutNames::default());
+    }
+    let Some(row) = dohc_engine_domain::load_text_conflict_in_tx(
+        tx,
+        &payload.workspace_id,
+        &payload.conflict_id,
+    )
+    .map_err(map_local_domain_error)?
+    .filter(|row| row.status == dohc_engine_domain::ConflictStatus::Open) else {
+        return Ok(AskedAboutNames::default());
+    };
+    let asked = row.incoming.snapshot.as_ref().map_or(
+        row.incoming.binary_latest_moment_id.as_deref(),
+        |snapshot| Some(snapshot.latest_moment_id.as_str()),
+    );
+    // The other machine may have reviewed a version it never sent.
+    let current = payload.exported_before.as_ref().unwrap_or(&payload.current);
+    // The same bytes may be a newer version nobody has reviewed.
+    let saw_it = [current, &payload.incoming]
+        .iter()
+        .filter(|side| payload.paths[side.path_ref()] == row.incoming.path)
+        .filter_map(|side| side.present())
+        .any(|side| asked == Some(side.latest_moment_id.as_str()));
+    Ok(AskedAboutNames {
+        mirrored: row.current.path == payload.paths[payload.incoming.path_ref()],
+        missed_an_edit: asked.is_some() && !saw_it,
+    })
+}
+
+/// Whether another file here has the name the resolution keeps.
+fn kept_name_is_taken(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+) -> Result<bool, SyncError> {
+    let Some(kept) = payload
+        .result
+        .present()
+        .filter(|_| reviewed_names_apart(payload))
+    else {
+        return Ok(false);
+    };
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM path_aliases \
+           WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND object_id<>?4)",
+        params![
+            payload.workspace_id,
+            payload.target_version_id,
+            payload.paths[kept.path_ref],
+            kept.object_id
+        ],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
+/// Keep typing in a live note that no saved version holds, before an answer
+/// about the note's two names replaces it. The question never showed it.
+fn keep_unsaved_typing_in_tx(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    path: &str,
+    now_ms: i64,
+    search_policy: Option<&SearchPolicySnapshot>,
+) -> Result<(), SyncError> {
+    let Some(marker) =
+        dohc_engine_collab::read_marker_in(tx, key).map_err(map_local_collab_error)?
+    else {
+        return Ok(());
+    };
+    let Some(claim) = marker.lineage_claim_id.as_deref() else {
+        return Ok(());
+    };
+    let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_local_collab_error)?;
+    let text = crate::project_ydoc_with_store(tx, key, &doc, marker.content_kind)?.content;
+    if crate::ydoc_apply::projection_held_in_tx(tx, key, &text)? {
+        return Ok(());
+    }
+    // Later edits to the replaced note continue the same copy.
+    crate::ydoc_recovery::recover_inactive_projection_in_tx(
+        tx,
+        key,
+        path,
+        claim,
+        &text,
+        Some(""),
+        &dohc_engine_storage::hex_sha256(&doc.encode_full_state()),
+        None,
+        now_ms,
+        search_policy,
+    )
+}
+
+/// Keep asking on a machine whose file already is what the resolution kept.
+fn keep_asking_about_the_result_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    live: &HeadV1,
+) -> Result<(), SyncError> {
+    // The next answer reviews the version this one made. The bytes are the same.
+    if let (Some(kept), Some(live)) = (payload.result.present(), live.present())
+        && [&payload.current, &payload.incoming]
+            .iter()
+            .filter_map(|side| side.present())
+            .any(|side| side.latest_moment_id == live.latest_moment_id)
+    {
+        record_kept_version_in_tx(tx, payload, kept)?;
+    }
+    keep_asking_in_tx(tx, payload)
+}
+
+/// Leave the shared question open about the file as the resolution left it.
+fn keep_asking_in_tx(tx: &Transaction<'_>, payload: &ConflictResolveV1) -> Result<(), SyncError> {
+    let kept = imported_live_head(tx, payload, payload.result.path_ref())?;
+    show_current_side(tx, payload, &kept).map(drop)
+}
+
+/// Whether both machines moved one file, the resolution keeps the name it has
+/// on the other machine, and this machine still asks about just those two.
+fn reviewed_under_another_name(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    live: &HeadV1,
+    missed_an_edit: bool,
+) -> Result<bool, SyncError> {
+    let (None, Some(current), Some(incoming)) = (
+        live.present(),
+        payload.current.present(),
+        payload.incoming.present(),
+    ) else {
+        return Ok(false);
+    };
+    let held = imported_live_head(tx, payload, incoming.path_ref)?;
+    if payload.result.path_ref() != current.path_ref
+        || !reviewed_names_apart(payload)
+        || payload.exported_before.is_some()
+        || !same_object_and_projected_content(&held, &payload.incoming)
+        // The same bytes may be a newer version nobody has reviewed.
+        || held.present().map(|head| &head.latest_moment_id) != Some(&incoming.latest_moment_id)
+    {
+        return Ok(false);
+    }
+    let kept_moment_is_here: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2 \
+               AND version_id=?3 AND object_id=?4)",
+            params![
+                payload.workspace_id,
+                current.latest_moment_id,
+                payload.target_version_id,
+                current.object_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
+    let open = tx
+        .prepare(
+            "SELECT conflict_id FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
+              AND status='open' AND (path IN (?3,?4) OR current_object_id=?5 \
+                OR incoming_object_id=?5)",
+        )
+        .map_err(SyncError::corrupt)?
+        .query_map(
+            params![
+                payload.workspace_id,
+                payload.target_version_id,
+                payload.paths[current.path_ref],
+                payload.paths[incoming.path_ref],
+                current.object_id
+            ],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(SyncError::corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(SyncError::corrupt)?;
+    for conflict_id in &open {
+        // The question both machines share may still show this machine's file
+        // as it was before an edit the resolution has seen.
+        let answered =
+            dohc_engine_domain::load_text_conflict_in_tx(tx, &payload.workspace_id, conflict_id)
+                .map_err(map_local_domain_error)?
+                .is_some_and(|row| {
+                    // A missed edit under the kept name is asked about there.
+                    let shared = *conflict_id == payload.conflict_id;
+                    (shared && missed_an_edit
+                        || side_is_head(&row.incoming, payload, &payload.current))
+                        && (shared || side_is_head(&row.current, payload, &payload.incoming))
+                });
+        if !answered {
+            return Ok(false);
+        }
+    }
+    Ok(kept_moment_is_here && !open.is_empty())
+}
+
+/// Bring this machine's copy to the reviewed version the resolution keeps,
+/// under its name. The version this machine had stays in History.
+fn take_kept_name_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    left: &HeadV1,
+    kept: &HeadV1,
+    writes: bool,
+    search_policy: Option<&SearchPolicySnapshot>,
+) -> Result<Vec<crate::moment_apply::MomentMaterializationChange>, SyncError> {
+    let (Some(kept), Some(left)) = (kept.present(), left.present()) else {
+        return Err(invalid("a kept name needs both sides"));
+    };
+    let (ws, ver) = (&payload.workspace_id, &payload.target_version_id);
+    let (from, to) = (&payload.paths[left.path_ref], &payload.paths[kept.path_ref]);
+    tx.execute(
+        "DELETE FROM path_aliases \
+         WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND object_id=?4",
+        params![ws, ver, from, kept.object_id],
+    )
+    .map_err(SyncError::persist)?;
+    dohc_engine_storage::capture_file_holds::clear_orphaned_in(tx, ws, ver, from)?;
+    crate::moment_apply::bind_path_alias(tx, ws, ver, to, &kept.object_id)?;
+    record_kept_version_in_tx(tx, payload, kept)?;
+    let text: Option<String> = (kept.content_kind == HeadContentKindV1::Text)
+        .then(|| text::read(tx, &kept.blob_sha256).map_err(SyncError::corrupt))
+        .transpose()?;
+    crate::file_search::upsert_file_search_index(
+        tx,
+        ws,
+        ver,
+        &kept.object_id,
+        to,
+        text.as_deref(),
+        search_policy,
+    )?;
+    if !crate::moment_apply::is_active_version(tx, ws, ver)? {
+        return Ok(Vec::new());
+    }
+    let change =
+        |head: &PresentHeadV1, operation| crate::moment_apply::MomentMaterializationChange {
+            version_id: ver.clone(),
+            path: payload.paths[head.path_ref].clone(),
+            operation,
+            content_kind: content_kind_name(head),
+        };
+    let mut changes = vec![change(left, "delete")];
+    if writes {
+        changes.push(change(kept, "write"));
+    }
+    Ok(changes)
+}
+
+fn content_kind_name(head: &PresentHeadV1) -> &'static str {
+    match head.content_kind {
+        HeadContentKindV1::Text => "text",
+        HeadContentKindV1::Binary => "binary",
+    }
+}
+
+/// Make `kept` the version this machine's file is at.
+fn record_kept_version_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    kept: &PresentHeadV1,
+) -> Result<(), SyncError> {
+    let (text_sha, binary_sha) = match kept.content_kind {
+        HeadContentKindV1::Text => (Some(&kept.blob_sha256), None),
+        HeadContentKindV1::Binary => (None, Some(&kept.blob_sha256)),
+    };
+    tx.execute(
+        "UPDATE snapshots SET path=?4,content_kind=?5,blob_sha256=?6,binary_sha256=?7, \
+           updated_at_ms=?8,latest_moment_id=?9,metadata_origin='sync', \
+           metadata_summary=NULL,metadata_correlation_id=NULL \
+         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params![
+            payload.workspace_id,
+            payload.target_version_id,
+            kept.object_id,
+            payload.paths[kept.path_ref],
+            content_kind_name(kept),
+            text_sha,
+            binary_sha,
+            kept.updated_at_ms,
+            kept.latest_moment_id
+        ],
+    )
+    .map_err(SyncError::persist)?;
+    tx.execute(
+        "UPDATE moments SET sync_record_only=NULL WHERE workspace_id=?1 AND moment_id=?2",
+        params![payload.workspace_id, kept.latest_moment_id],
+    )
+    .map_err(SyncError::persist)?;
+    Ok(())
 }
 
 fn receiver_holds_reviewed_incoming(
@@ -2497,14 +2985,37 @@ fn reviewed_local_predecessor(
     let Some((base_sha, vector_sha)) = base else {
         return Ok(None);
     };
-    if deferred
-        || doc.has_pending_dependencies()
-        || !matches_stored_lineage_state(tx, &doc, &base_sha)?
-        || dohc_engine_storage::hex_sha256(&doc.encode_state_vector()) != vector_sha
+    if deferred || doc.has_pending_dependencies() {
+        return Ok(None);
+    }
+    let local_vector_sha = dohc_engine_storage::hex_sha256(&doc.encode_state_vector());
+    let unedited =
+        matches_stored_lineage_state(tx, &doc, &base_sha)? && local_vector_sha == vector_sha;
+    // An edit since then is covered when the resolution reviewed that text.
+    if !unedited
+        && !(reviewed_names_apart(payload)
+            && note_shows_reviewed_side(tx, payload, key, &doc, marker.content_kind)?)
     {
         return Ok(None);
     }
-    Ok(Some((claim.clone(), vector_sha)))
+    Ok(Some((claim.clone(), local_vector_sha)))
+}
+
+/// Whether the live note reads exactly as one side of the resolution does.
+fn note_shows_reviewed_side(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    key: &DocKey,
+    doc: &dohc_engine_collab::Ydoc,
+    content_kind: ContentKind,
+) -> Result<bool, SyncError> {
+    let text = crate::project_ydoc_with_store(tx, key, doc, content_kind)?.content;
+    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
+    Ok([&payload.current, &payload.incoming].iter().any(|side| {
+        side.present().is_some_and(|head| {
+            head.content_kind == HeadContentKindV1::Text && head.blob_sha256 == sha
+        })
+    }))
 }
 
 fn matches_stored_lineage_state(
@@ -2718,8 +3229,15 @@ fn commit_imported_lineage(
     envelope: &ReplicationEnvelope,
     payload: &ConflictResolveV1,
     key: Option<&DocKey>,
+    still_asked: bool,
 ) -> Result<Option<CollectionRecordApplyFacts>, SyncError> {
     let now_ms = envelope.recorded_at_ms;
+    // The caller keeps this question open about an edit the resolution missed.
+    let still_asked = if still_asked {
+        payload.conflict_id.as_str()
+    } else {
+        ""
+    };
     let Some(transition) = payload.lineage_transition.as_ref() else {
         return reconcile_unbound_receiver_lineages(tx, payload, &envelope.origin_id, now_ms);
     };
@@ -2782,12 +3300,13 @@ fn commit_imported_lineage(
                     "SELECT l.open_conflict_id FROM ydoc_inactive_lineages l JOIN conflicts c \
                  ON c.workspace_id=l.workspace_id AND c.conflict_id=l.open_conflict_id \
                  WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
-                 AND l.lineage_claim_id=?4 AND c.status='open'",
+                 AND l.lineage_claim_id=?4 AND c.status='open' AND c.conflict_id<>?5",
                     params![
                         key.workspace_id,
                         key.version_id,
                         key.object_id,
-                        transition.predecessor_claim_id
+                        transition.predecessor_claim_id,
+                        still_asked
                     ],
                     |row| row.get(0),
                 )
@@ -2804,14 +3323,15 @@ fn commit_imported_lineage(
                    WHEN incoming_blob_sha256=?6 THEN 'applied-incoming' ELSE 'applied-merged' END \
                  WHERE workspace_id=?1 AND conflict_id IN (SELECT open_conflict_id \
                  FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 \
-                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open'",
+                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open' AND conflict_id<>?7",
                 params![
                     key.workspace_id,
                     key.version_id,
                     key.object_id,
                     transition.predecessor_claim_id,
                     now_ms,
-                    successor.result_sha256
+                    successor.result_sha256,
+                    still_asked
                 ],
             )
             .map_err(SyncError::persist)?;
@@ -3048,22 +3568,6 @@ fn local_reviews_of_same_heads(
         .map_err(SyncError::corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
-    let same = |state: &ConflictFileState, head: &HeadV1| {
-        state.path == payload.paths[head.path_ref()]
-            && match head.present() {
-                None => !state.is_present(),
-                Some(head) => match head.content_kind {
-                    HeadContentKindV1::Text => state.snapshot.as_ref().is_some_and(|snapshot| {
-                        snapshot.object_id == head.object_id
-                            && snapshot.blob_sha256 == head.blob_sha256
-                    }),
-                    HeadContentKindV1::Binary => {
-                        state.binary_object_id.as_deref() == Some(head.object_id.as_str())
-                            && state.binary_sha256.as_deref() == Some(head.blob_sha256.as_str())
-                    }
-                },
-            }
-    };
     let mut reviews = Vec::new();
     for conflict_id in ids {
         let Some(row) =
@@ -3072,6 +3576,7 @@ fn local_reviews_of_same_heads(
         else {
             continue;
         };
+        let same = |state, head| side_is_head(state, payload, head);
         if same(&row.current, &payload.current) && same(&row.incoming, &payload.incoming) {
             reviews.push((conflict_id, false));
         } else if same(&row.current, &payload.incoming) && same(&row.incoming, &payload.current) {
@@ -3079,6 +3584,23 @@ fn local_reviews_of_same_heads(
         }
     }
     Ok(reviews)
+}
+
+/// Whether a stored conflict side is `head`: its path, object and content.
+fn side_is_head(state: &ConflictFileState, payload: &ConflictResolveV1, head: &HeadV1) -> bool {
+    state.path == payload.paths[head.path_ref()]
+        && match head.present() {
+            None => !state.is_present(),
+            Some(head) => match head.content_kind {
+                HeadContentKindV1::Text => state.snapshot.as_ref().is_some_and(|snapshot| {
+                    snapshot.object_id == head.object_id && snapshot.blob_sha256 == head.blob_sha256
+                }),
+                HeadContentKindV1::Binary => {
+                    state.binary_object_id.as_deref() == Some(head.object_id.as_str())
+                        && state.binary_sha256.as_deref() == Some(head.blob_sha256.as_str())
+                }
+            },
+        }
 }
 
 fn conflict_state_from_head(
@@ -3119,6 +3641,77 @@ fn conflict_state_from_head(
             head.updated_at_ms,
         )),
     }
+}
+
+/// Show the file this machine has now in the question both machines share. A
+/// question about an older version of it can't be answered.
+fn show_current_side(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    live: &HeadV1,
+) -> Result<bool, SyncError> {
+    let refreshed = tx
+        .execute(
+            "UPDATE conflicts SET path=?3 \
+             WHERE workspace_id=?1 AND conflict_id=?2 AND status='open'",
+            params![
+                payload.workspace_id,
+                payload.conflict_id,
+                payload.paths[live.path_ref()]
+            ],
+        )
+        .map_err(SyncError::persist)?;
+    if refreshed == 0 {
+        return Ok(false);
+    }
+    show_side(
+        tx,
+        payload,
+        crate::moment_apply::ConflictRole::Current,
+        live,
+    )?;
+    Ok(true)
+}
+
+fn show_side(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    role: crate::moment_apply::ConflictRole,
+    head: &HeadV1,
+) -> Result<(), SyncError> {
+    crate::moment_apply::coalesce_conflict_side(
+        tx,
+        &payload.workspace_id,
+        &payload.conflict_id,
+        role,
+        &conflict_side_from_head(payload, head),
+        payload.effect_context.recorded_at_ms,
+    )
+}
+
+fn conflict_side_from_head(
+    payload: &ConflictResolveV1,
+    head: &HeadV1,
+) -> crate::moment_apply::ConflictSide {
+    let mut side =
+        crate::moment_apply::ConflictSide::absent(payload.paths[head.path_ref()].clone());
+    if let Some(head) = head.present() {
+        side.exists = true;
+        side.object_id = Some(head.object_id.clone());
+        side.kind = Some(match head.content_kind {
+            HeadContentKindV1::Text => crate::moment_apply::ContentKind::Text,
+            HeadContentKindV1::Binary => crate::moment_apply::ContentKind::Binary,
+        });
+        side.digest = Some(head.blob_sha256.clone());
+        side.updated_at_ms = Some(head.updated_at_ms);
+        side.latest_moment_id = Some(head.latest_moment_id.clone());
+        side.metadata = Some(crate::moment_apply::Metadata {
+            origin: "sync".to_owned(),
+            summary: None,
+            correlation_id: None,
+        });
+    }
+    side
 }
 
 fn open_divergent_result_review(
@@ -3163,6 +3756,19 @@ fn open_divergent_result_review(
         if let Some(conflict_id) = open {
             return Ok((conflict_id, false));
         }
+    }
+    let missed_an_edit = asked_about_names(tx, payload)?.missed_an_edit;
+    if reviewed_names_apart(payload) && show_current_side(tx, payload, live)? {
+        // An edit the answer missed is newer than the text it kept.
+        if !missed_an_edit {
+            show_side(
+                tx,
+                payload,
+                crate::moment_apply::ConflictRole::Incoming,
+                &payload.result,
+            )?;
+        }
+        return Ok((payload.conflict_id.clone(), false));
     }
     let seed = format!(
         "{}\0{}\0{}\0{}",
@@ -3307,6 +3913,30 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
 ) -> Result<PreparedLocalConflictResolveV1, SyncError> {
     let reviewed = reviewed_successor(tx, input, conflict)?;
     let conflict = &*conflict;
+    let [current_object, incoming_object] = [&conflict.current, &conflict.incoming].map(|side| {
+        side.snapshot
+            .as_ref()
+            .map_or(side.binary_object_id.as_deref(), |snapshot| {
+                Some(snapshot.object_id.as_str())
+            })
+    });
+    if let Some(object_id) = current_object.filter(|_| current_object == incoming_object)
+        && conflict.current.path != conflict.incoming.path
+    {
+        let key = DocKey::new(
+            &conflict.workspace_id,
+            &conflict.target_version_id,
+            object_id,
+        )
+        .map_err(|_| corrupt_local("conflict.resolve current coordinates are invalid"))?;
+        keep_unsaved_typing_in_tx(
+            tx,
+            &key,
+            &conflict.current.path,
+            input.now_ms,
+            crate::file_search::search_policy_for_connection(tx).as_ref(),
+        )?;
+    }
     let (current_binary_updated_at_ms, incoming_binary_updated_at_ms) = tx
         .query_row(
             "SELECT current_updated_at_ms,incoming_updated_at_ms FROM conflicts \
@@ -4021,10 +4651,7 @@ fn reviewed_successor(
         conflict.current.snapshot.as_ref(),
         conflict.incoming.snapshot.as_ref(),
     ) {
-        (Some(current), Some(incoming))
-            if current.object_id == incoming.object_id
-                && conflict.current.path == conflict.incoming.path =>
-        {
+        (Some(current), Some(incoming)) if current.object_id == incoming.object_id => {
             (current.object_id.clone(), incoming.text.clone())
         }
         _ => return Ok(None),
@@ -4051,9 +4678,9 @@ fn reviewed_successor(
     }) else {
         return Ok(None);
     };
-    let Some((claim, kind, full_state)) = tx
+    let Some((claim, kind, full_state, path)) = tx
         .query_row(
-            "SELECT lineage_claim_id,content_kind,full_state_blob_sha256 \
+            "SELECT lineage_claim_id,content_kind,full_state_blob_sha256,path \
              FROM ydoc_inactive_lineages \
              WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
                AND open_conflict_id=?4 AND parent_claim_id=?5 \
@@ -4071,6 +4698,7 @@ fn reviewed_successor(
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
                 ))
             },
         )
@@ -4080,18 +4708,24 @@ fn reviewed_successor(
         return Ok(None);
     };
     let content_kind = ContentKind::parse(&kind).map_err(map_local_collab_error)?;
-    if matches!(input.resolution, ResolveConflictKind::ApplyIncoming) && full_state != claim {
+    // The archived note may be the one kept under the other name.
+    let two_names = conflict.current.path != conflict.incoming.path;
+    let takes_its_text = matches!(input.resolution, ResolveConflictKind::ApplyIncoming)
+        && path.is_none_or(|path| path == conflict.incoming.path);
+    if full_state != claim && (takes_its_text || two_names) {
         let doc = reviewed_doc(tx, &full_state)?;
         if !doc.has_pending_dependencies() {
-            let projection = doc
-                .project(content_kind)
-                .map_err(map_successor_collab_error)?;
-            let text = doc
-                .settled_markdown(projection, || Ok::<_, SyncError>(Some(stored_text)), None)?
-                .content;
-            if let Some(incoming) = conflict.incoming.snapshot.as_mut() {
-                incoming.blob_sha256 = dohc_engine_storage::hex_sha256(text.as_bytes());
-                incoming.text = text;
+            if takes_its_text {
+                let projection = doc
+                    .project(content_kind)
+                    .map_err(map_successor_collab_error)?;
+                let text = doc
+                    .settled_markdown(projection, || Ok::<_, SyncError>(Some(stored_text)), None)?
+                    .content;
+                if let Some(incoming) = conflict.incoming.snapshot.as_mut() {
+                    incoming.blob_sha256 = dohc_engine_storage::hex_sha256(text.as_bytes());
+                    incoming.text = text;
+                }
             }
             return Ok(Some(ReviewedSuccessor {
                 claim,

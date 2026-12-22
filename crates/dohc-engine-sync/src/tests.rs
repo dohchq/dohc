@@ -1243,6 +1243,7 @@ mod share_direct_write;
 mod share_proposal;
 mod share_view;
 mod shared_channel;
+mod two_renames;
 mod version;
 mod ydoc_base;
 mod ydoc_cache;

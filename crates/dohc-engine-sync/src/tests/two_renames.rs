@@ -1,0 +1,808 @@
+//! Devices rename one file apart. Whoever answers, one answer settles every
+//! device on the same file. Changes travel through one relay log.
+
+use super::record_file_edit::{a_journals, device, resolve_named};
+use super::ydoc_base::copy_seed_blobs;
+use super::*;
+use dohc_engine_collab::{DocKey, Ydoc};
+use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, KeepCurrent};
+use dohc_engine_domain::{RenameTextFile, ResolveConflictKind, WriteBinaryFile, WriteText};
+
+const FILE: &str = "shared-file";
+const PDF: &[u8] = b"%PDF-1.4\0\xff";
+const TEXT: &str = "Print 24 copies.";
+const ORIGINS: [&str; 3] = ["device-a", "device-b", "device-c"];
+const A: usize = 0;
+const B: usize = 1;
+const C: usize = 2;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Kind {
+    Text,
+    /// A note every device has open history for.
+    Note,
+    Pdf,
+}
+
+impl Kind {
+    fn path(self, name: &str) -> String {
+        match self {
+            Kind::Text => format!("{name}.txt"),
+            Kind::Note => format!("{name}.md"),
+            Kind::Pdf => format!("{name}.pdf"),
+        }
+    }
+}
+
+/// A and B change the file. The third device only listens.
+struct Devices {
+    kind: Kind,
+    stores: [EngineStore; 3],
+    relay: Vec<ReplicationEnvelope>,
+    /// Recovered copies every device keeps.
+    copies: usize,
+    _scratch: [ScratchDir; 3],
+}
+
+/// Every device holds the same settled file as `order`.
+fn devices(kind: Kind) -> Devices {
+    let [(a_scratch, a), (b_scratch, b), (c_scratch, c)] = ORIGINS.map(device);
+    let mut d = Devices {
+        kind,
+        stores: [a, b, c],
+        relay: Vec::new(),
+        copies: 0,
+        _scratch: [a_scratch, b_scratch, c_scratch],
+    };
+    if kind == Kind::Pdf {
+        d.replaces(A, "order", PDF, "created", 10);
+    } else {
+        d.writes(A, "order", TEXT, "created", 10);
+    }
+    d.sends(A);
+    if kind == Kind::Note {
+        d.starts_history("order");
+    }
+    d.syncs();
+    assert_eq!(d.open(), [0, 0, 0]);
+    d
+}
+
+impl Devices {
+    /// The same three devices again, so several answers can start here.
+    fn copy(&self) -> Devices {
+        let [(a_scratch, a), (b_scratch, b), (c_scratch, c)] =
+            self.stores.each_ref().map(|store| {
+                let scratch = ScratchDir::new().expect("scratch");
+                let path = engine_db_path(&scratch).expect("db path");
+                store
+                    .read_with(|conn| conn.execute("VACUUM INTO ?1", [path.to_str()]))
+                    .expect("copy the device");
+                let copy = EngineStore::open(&path, 2_000).expect("open the copy");
+                (scratch, copy)
+            });
+        Devices {
+            kind: self.kind,
+            stores: [a, b, c],
+            relay: self.relay.clone(),
+            copies: self.copies,
+            _scratch: [a_scratch, b_scratch, c_scratch],
+        }
+    }
+
+    /// Send the relay what `who` journaled since it last did.
+    fn sends(&mut self, who: usize) {
+        let origin = ORIGINS[who];
+        let sent = self.relay.iter().filter(|op| op.origin_id == origin);
+        let after = i64::try_from(sent.count()).expect("a short log") - 1;
+        let ops = list_replication_ops(&self.stores[who], "ws", origin, after, 500);
+        self.relay.extend(ops.expect("journal"));
+        self.stores[who]
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE sync_relay_push_state SET pushed_seq=( \
+                       SELECT IFNULL(MAX(origin_seq),-1) FROM replication_log WHERE origin_id=?1)",
+                    [origin],
+                )
+                .map_err(SyncError::persist)
+            })
+            .expect("record what was sent");
+    }
+
+    /// One pull pass on `who`, which retries what an earlier pass held.
+    fn pulls(&mut self, who: usize, leases: &dyn LeaseProbe) {
+        for from in (0..3).filter(|from| *from != who) {
+            let [source, target] = self
+                .stores
+                .get_disjoint_mut([from, who])
+                .expect("two devices");
+            copy_seed_blobs(source, target);
+        }
+        let store = &mut self.stores[who];
+        let end = i64::try_from(self.relay.len()).expect("a short log");
+        let pages = (0..=self.relay.len()).map(|from| {
+            let page = PullResponse {
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops: self.relay[from..].to_vec(),
+                next_cursor: end,
+                has_more: false,
+            };
+            (i64::try_from(from).expect("a short log"), page)
+        });
+        let mut relay = PagedRelay::new(pages);
+        for (relay_seq, op) in (1..).zip(&self.relay) {
+            let mut op = op.clone();
+            op.relay_seq = Some(relay_seq);
+            let (origin, seq) = (op.origin_id.clone(), op.origin_seq);
+            relay = relay.with_coordinate(&origin, seq, LogCoordinateResponse::Present(op));
+        }
+        let client = RelaySyncClient::new(relay);
+        let mut cache = WriterDocCache::new();
+        let outcome = client
+            .pull_chat_workspace(store, &mut cache, "ws", &NoFaults, leases, 2_100)
+            .expect("pull");
+        let SyncPassOutcome::Complete { pending_cursor, .. } = outcome else {
+            panic!("{outcome:?}");
+        };
+        if let Some(cursor) = pending_cursor {
+            client
+                .commit_pull_cursor(store, "ws", &cursor, &NoFaults, leases, 2_100)
+                .expect("commit the pull cursor");
+        }
+    }
+
+    /// Everyone sends, then pulls. The second round delivers what an answer in
+    /// the first one let go.
+    fn syncs(&mut self) {
+        for _ in 0..2 {
+            for who in 0..3 {
+                self.sends(who);
+            }
+            for who in 0..3 {
+                self.pulls(who, &NoLiveLeases);
+            }
+        }
+    }
+
+    /// Open history for the note under `name` reaches the relay.
+    fn starts_history(&mut self, name: &str) {
+        let doc = Ydoc::wire();
+        doc.plaintext_insert(0, TEXT);
+        let sha = self.stores[A]
+            .put_binary_blob(&doc.encode_full_state())
+            .expect("the note's history");
+        self.relay.push(envelope(
+            "device-d",
+            0,
+            "ydoc.update",
+            json!({
+                "versionId":"main", "objectId":FILE, "path":self.kind.path(name),
+                "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
+                "isBaseState":true,
+            }),
+        ));
+    }
+
+    fn renames(&mut self, who: usize, from: &str, to: &str, now_ms: i64) {
+        let kind = self.kind;
+        let input = RenameTextFile {
+            workspace_id: "ws".into(),
+            version_id: "main".into(),
+            from_path: kind.path(from),
+            to_path: kind.path(to),
+            moment_id: format!("renamed-{to}"),
+            request_id: None,
+            metadata_origin: "local-file".into(),
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            now_ms,
+        };
+        a_journals(&mut self.stores[who], &input.moment_id, |tx| {
+            let renamed = dohc_engine_domain::rename_text_in_tx(tx, &input, |_, _| Ok(()))
+                .map_err(SyncError::corrupt)?;
+            let resulting = if kind == Kind::Pdf {
+                ResultingHead::BinaryOrAbsent
+            } else {
+                ResultingHead::Text {
+                    path: &renamed.after.path,
+                    text: &renamed.after.text,
+                }
+            };
+            reconcile_local_resulting_head_in_tx(
+                tx, "ws", "main", FILE, resulting, None, None, now_ms,
+            )
+            .map(drop)
+        });
+    }
+
+    fn writes(&mut self, who: usize, name: &str, text: &str, moment: &str, now_ms: i64) {
+        let path = self.kind.path(name);
+        a_journals(&mut self.stores[who], moment, |tx| {
+            let input = WriteText {
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: FILE.into(),
+                moment_id: moment.into(),
+                path: path.clone(),
+                text: text.into(),
+                metadata_origin: "local-file".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms,
+                request_id: None,
+            };
+            dohc_engine_domain::write_text_in_tx(tx, &input).map_err(SyncError::corrupt)?;
+            let resulting = ResultingHead::Text { path: &path, text };
+            reconcile_local_resulting_head_in_tx(
+                tx, "ws", "main", FILE, resulting, None, None, now_ms,
+            )
+            .map(drop)
+        });
+    }
+
+    fn replaces(&mut self, who: usize, name: &str, bytes: &[u8], moment: &str, now_ms: i64) {
+        let binary_sha256 = self.stores[who].put_binary_blob(bytes).expect("the PDF");
+        let input = WriteBinaryFile {
+            workspace_id: "ws".into(),
+            version_id: "main".into(),
+            object_id: FILE.into(),
+            path: self.kind.path(name),
+            binary_sha256,
+            moment_id: moment.into(),
+            metadata_origin: "local-file".into(),
+            metadata_summary: None,
+            metadata_correlation_id: None,
+            author_json: None,
+            materialize: None,
+            now_ms,
+        };
+        a_journals(&mut self.stores[who], moment, |tx| {
+            dohc_engine_domain::write_binary_file_in_tx(tx, &input).map_err(SyncError::corrupt)
+        });
+    }
+
+    fn edits(&mut self, who: usize, name: &str, text: &str, moment: &str, now_ms: i64) {
+        if self.kind == Kind::Pdf {
+            let bytes = [PDF, text.as_bytes()].concat();
+            self.replaces(who, name, &bytes, moment, now_ms);
+        } else {
+            self.writes(who, name, text, moment, now_ms);
+        }
+    }
+
+    fn edits_each(&mut self, who: usize, name: &str, texts: &[&str]) {
+        for (now_ms, text) in (2_000..).zip(texts) {
+            self.edits(who, name, text, &format!("edit-{now_ms}"), now_ms);
+        }
+    }
+
+    /// B typed in its live note. The typing reaches everyone, but no saved
+    /// version of the file holds it.
+    fn b_types(&mut self, text: &str) {
+        let key = DocKey::new("ws", "main", FILE).expect("the note");
+        let (doc, claim) = self.stores[B]
+            .read_with(|conn| {
+                let marker = dohc_engine_collab::read_marker_in(conn, &key)?.expect("live note");
+                Ok::<_, dohc_engine_collab::CollabError>((
+                    dohc_engine_collab::load_doc_in(conn, &key)?,
+                    marker.lineage_claim_id.expect("its history"),
+                ))
+            })
+            .expect("the note");
+        let sha = self.stores[B]
+            .put_binary_blob(&doc.plaintext_insert(0, text))
+            .expect("the typing");
+        self.relay.push(envelope(
+            "device-d",
+            1,
+            "ydoc.update",
+            json!({
+                "versionId":"main", "objectId":FILE, "path":self.kind.path("right"),
+                "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":claim,
+                "isBaseState":false,
+            }),
+        ));
+    }
+
+    /// The path and content of each side of the question `who` has open.
+    fn sides(&self, who: usize) -> [(String, String); 2] {
+        self.stores[who]
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT current_path,COALESCE(current_blob_sha256,current_binary_sha256), \
+                       incoming_path,COALESCE(incoming_blob_sha256,incoming_binary_sha256) \
+                     FROM conflicts WHERE status='open'",
+                    [],
+                    |row| Ok([(row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)]),
+                )
+            })
+            .expect("one open question")
+    }
+
+    fn answers(&mut self, who: usize, answer: ResolveConflictKind, name: &str) {
+        resolve_named(&mut self.stores[who], answer, name, name);
+    }
+
+    /// The questions each device has open.
+    fn open(&self) -> [i64; 3] {
+        self.stores.each_ref().map(|store| {
+            store
+                .read_with(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM conflicts WHERE status='open'",
+                        [],
+                        |row| row.get(0),
+                    )
+                })
+                .expect("open questions")
+        })
+    }
+
+    #[track_caller]
+    fn settled_as(&self, kept: &str, case: &str) {
+        assert_eq!(self.settled(case).0, self.kind.path(kept), "{case}");
+    }
+
+    /// Nobody is asked anything, and every device holds the same recovered
+    /// copies and one file. Returns its path and content.
+    #[track_caller]
+    fn settled(&self, case: &str) -> (String, String) {
+        assert_eq!(self.open(), [0, 0, 0], "{case}: nobody is asked");
+        let [a, b, c] = self.stores.each_ref().map(files);
+        assert_eq!(a, b, "{case}: A and B");
+        assert_eq!(a, c, "{case}: A and the third device");
+        let (copies, file): (Vec<_>, Vec<_>) = a
+            .into_iter()
+            .partition(|(_, object, ..)| object.starts_with("ydoc-recovery-object-"));
+        assert_eq!(copies.len(), self.copies, "{case}: recovered copies");
+        let [(path, object, content, ..)] = file.try_into().expect("one file");
+        assert_eq!(object, FILE, "{case}");
+        (path, content)
+    }
+}
+
+/// Every file the device holds: its path, object and content, the paths that
+/// name it, and where its live document is.
+fn files(store: &EngineStore) -> Vec<(String, String, String, String, Option<String>)> {
+    store
+        .read_with(|conn| {
+            conn.prepare(
+                "SELECT s.path,s.object_id,COALESCE(s.blob_sha256,s.binary_sha256), \
+                   (SELECT group_concat(a.path) FROM path_aliases a WHERE a.object_id=s.object_id), \
+                   (SELECT d.path FROM ydoc_docs d WHERE d.object_id=s.object_id) \
+                 FROM snapshots s ORDER BY s.path",
+            )?
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+            })?
+            .collect()
+        })
+        .expect("files")
+}
+
+/// The name each answered question says was kept.
+fn decisions(store: &EngineStore) -> Vec<String> {
+    store
+        .read_with(|conn| {
+            conn.prepare(
+                "SELECT CASE WHEN chosen_from='current' AND resolution='kept-current' THEN current_path \
+                   WHEN chosen_from='incoming' AND resolution='applied-incoming' THEN incoming_path \
+                   ELSE resolution END FROM conflicts WHERE status='resolved'",
+            )?
+            .query_map([], |row| row.get(0))?
+            .collect()
+        })
+        .expect("decisions")
+}
+
+/// A renamed the file to `left` and B to `right`, and everyone is asked.
+/// `first` is whose rename reaches the relay first.
+fn renamed_apart(kind: Kind, first: usize) -> Devices {
+    let mut d = devices(kind);
+    d.renames(A, "order", "left", 100);
+    d.renames(B, "order", "right", 100);
+    d.sends(first);
+    d.syncs();
+    assert_eq!(d.open(), [1, 1, 1], "{kind:?}: everyone is asked");
+    d
+}
+
+fn one_answer_settles(kind: Kind) {
+    for first in [A, B] {
+        for (answer, kept) in [(KeepCurrent, "left"), (ApplyIncoming, "right")] {
+            let case = format!("{kind:?} {kept}, {} first", ORIGINS[first]);
+            let mut d = renamed_apart(kind, first);
+            d.answers(A, answer, "answer");
+            d.syncs();
+            d.settled_as(kept, &case);
+            for (who, store) in d.stores.iter().enumerate() {
+                let case = format!("{case}, {} records the decision", ORIGINS[who]);
+                assert_eq!(decisions(store), [kind.path(kept)], "{case}");
+            }
+
+            // The file still syncs both ways.
+            d.edits(B, kept, "Print 30.", "b-edit", 3_000);
+            d.syncs();
+            d.settled_as(kept, &format!("{case}, B edits"));
+            d.edits(A, kept, "Print 36.", "a-edit", 3_100);
+            d.syncs();
+            d.settled_as(kept, &format!("{case}, A edits"));
+        }
+    }
+}
+
+/// `meanwhile` leaves the names apart. Whoever of `answering` answers next
+/// settles it, on the version they chose.
+fn the_next_answer_settles(kind: Kind, answering: &[usize], meanwhile: impl Fn(&mut Devices)) {
+    let mut asked = renamed_apart(kind, A);
+    meanwhile(&mut asked);
+    asked.syncs();
+    assert_eq!(asked.open(), [1, 1, 1], "{kind:?}: everyone is asked");
+    for &who in answering {
+        let sides = asked.sides(who);
+        assert_ne!(sides[0].0, sides[1].0, "{kind:?}: about two names");
+        for (answer, kept) in [KeepCurrent, ApplyIncoming].into_iter().zip(sides) {
+            let case = format!("{kind:?}, {} {answer:?}", ORIGINS[who]);
+            let mut d = asked.copy();
+            d.answers(who, answer, "next-answer");
+            d.syncs();
+            assert_eq!(d.settled(&case), kept, "{case}");
+        }
+    }
+}
+
+fn both_keep_their_own_name(kind: Kind) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        d.answers(A, KeepCurrent, "a-answer");
+        d.answers(B, KeepCurrent, "b-answer");
+    });
+}
+
+fn both_take_the_other_name(kind: Kind) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        d.answers(A, ApplyIncoming, "a-answer");
+        d.answers(B, ApplyIncoming, "b-answer");
+    });
+}
+
+/// B edits its file before A's answer reaches it.
+fn an_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        d.answers(A, KeepCurrent, "a-answer");
+        // A's answer replaced the live note B was still editing.
+        d.copies = usize::from(kind == Kind::Note);
+        d.edits_each(B, "right", texts);
+    });
+}
+
+/// The same, and the edit reaches the third device before A's answer.
+fn an_earlier_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        d.edits_each(B, "right", texts);
+        d.sends(B);
+        d.answers(A, KeepCurrent, "a-answer");
+        d.copies = usize::from(kind == Kind::Note);
+    });
+}
+
+/// The third device edits its file, and A's answer for the other name misses
+/// it.
+fn a_third_edit_the_answer_missed(kind: Kind) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        let edits_left = d.sides(C)[0].0 == kind.path("left");
+        let (name, answer) = if edits_left {
+            ("left", ApplyIncoming)
+        } else {
+            ("right", KeepCurrent)
+        };
+        d.edits(C, name, "Print 30.", "c-edit", 2_000);
+        d.sends(C);
+        d.answers(A, answer, "a-answer");
+        d.copies = usize::from(kind == Kind::Note);
+    });
+}
+
+/// A and B both edit their own file before anyone answers.
+fn two_edits_before_the_answer(kind: Kind) {
+    the_next_answer_settles(kind, &[A, B, C], |d| {
+        d.edits(A, "left", "Print 36.", "a-edit", 2_000);
+        d.edits(B, "right", "Print 30.", "b-edit", 2_000);
+        // The live note merged both edits, which no saved version holds.
+        d.copies = usize::from(kind == Kind::Note);
+    });
+}
+
+/// A's answer misses B's edit, so A asks again under an id of its own. A edits
+/// its file before anyone answers that.
+fn an_edit_while_asked_again(kind: Kind) {
+    the_next_answer_settles(kind, &[B, C], |d| {
+        d.edits(B, "right", "Print 30.", "b-edit", 2_000);
+        d.sends(B);
+        d.answers(A, KeepCurrent, "a-answer");
+        d.syncs();
+        d.edits(A, "left", "Print 36.", "a-edit", 2_500);
+    });
+}
+
+/// B edits its file, and A's answer for that name misses the edit. The name is
+/// settled, so whoever is still asked chooses between two texts.
+fn an_edit_under_the_kept_name(kind: Kind) {
+    for first in [A, B] {
+        let mut d = renamed_apart(kind, first);
+        d.edits(B, "right", "Print 30.", "b-edit", 2_000);
+        d.sends(B);
+        d.answers(A, ApplyIncoming, "a-answer");
+        d.syncs();
+        let case = format!("{kind:?}, {} first", ORIGINS[first]);
+        for who in [A, B, C] {
+            let kept = kind.path("right");
+            let file = files(&d.stores[who])
+                .into_iter()
+                .find(|file| file.1 == FILE);
+            assert_eq!(file.expect("the file").0, kept, "{case}: {}", ORIGINS[who]);
+            if d.open()[who] > 0 {
+                let [current, incoming] = d.sides(who);
+                assert_eq!((&current.0, &incoming.0), (&kept, &kept), "{case}");
+                assert_ne!(current.1, incoming.1, "{case}");
+            }
+        }
+        assert_ne!(d.open(), [0, 0, 0], "{case}: somebody is asked");
+    }
+}
+
+/// B names its file again before A's answer reaches anyone. A question about
+/// the new name stays open.
+fn a_name_the_answer_missed(kind: Kind) {
+    for first in [A, B] {
+        let mut d = renamed_apart(kind, first);
+        d.renames(B, "right", "final", 2_000);
+        d.edits(B, "final", "Print 30.", "b-edit", 2_001);
+        d.sends(B);
+        d.answers(A, KeepCurrent, "a-answer");
+        d.syncs();
+        assert_eq!(d.open(), [1, 1, 1], "{kind:?}, {} first", ORIGINS[first]);
+        for who in [A, B, C] {
+            let [current, incoming] = d.sides(who).map(|side| side.0);
+            let mut names = [current, incoming];
+            names.sort();
+            assert_eq!(names, [kind.path("final"), kind.path("left")]);
+        }
+    }
+}
+
+/// The third device has another file under the kept name. Neither replaces
+/// the other, with or without an edit the answer missed.
+fn the_kept_name_is_taken(kind: Kind) {
+    for missed in [false, true] {
+        let mut d = renamed_apart(kind, A);
+        assert_eq!(d.sides(C)[0].0, kind.path("left"));
+        if missed {
+            d.edits(B, "right", "Print 30.", "b-edit", 2_000);
+            d.sends(B);
+            d.pulls(C, &NoLiveLeases);
+        }
+        let path = kind.path("right");
+        a_journals(&mut d.stores[C], "other-file", |tx| {
+            let input = WriteText {
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: "other-file".into(),
+                moment_id: "other-file".into(),
+                path: path.clone(),
+                text: "Another file.".into(),
+                metadata_origin: "local-file".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 2_100,
+                request_id: None,
+            };
+            dohc_engine_domain::write_text_in_tx(tx, &input)
+                .map(drop)
+                .map_err(SyncError::corrupt)
+        });
+        let case = format!("{kind:?}, missed an edit: {missed}");
+        d.answers(A, ApplyIncoming, "a-answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        let held = files(&d.stores[C]);
+        for (path, object, _, named, _) in &held {
+            assert_eq!(named, path, "{case}: {object}");
+        }
+        let names: Vec<_> = held.iter().map(|file| (&*file.0, &*file.1)).collect();
+        assert_eq!(
+            names,
+            [(&*kind.path("left"), FILE), (&*path, "other-file")],
+            "{case}"
+        );
+        assert_eq!(d.open()[C], 1, "{case}: C is asked");
+    }
+}
+
+/// B edits its file and the edit travels before anyone answers. B's own
+/// question still shows its file from before, so someone else answers.
+fn an_edit_before_the_answer(kind: Kind) {
+    the_next_answer_settles(kind, &[A, C], |d| {
+        d.edits(B, "right", "Print 30.", "b-edit", 2_000)
+    });
+}
+
+fn missed_edit(kind: Kind) {
+    an_edit_the_answer_missed(kind, &["Print 30."]);
+}
+
+fn earlier_edit(kind: Kind) {
+    an_earlier_edit_the_answer_missed(kind, &["Print 30."]);
+}
+
+/// The first bytes again are still a version nobody reviewed.
+fn missed_edit_and_back(kind: Kind) {
+    let first = if kind == Kind::Pdf { "" } else { TEXT };
+    an_edit_the_answer_missed(kind, &["Print 30.", first]);
+}
+
+macro_rules! for_each_kind {
+    ($($case:ident => [$text:ident, $note:ident, $pdf:ident];)*) => {$(
+        #[test]
+        fn $text() { $case(Kind::Text); }
+        #[test]
+        fn $note() { $case(Kind::Note); }
+        #[test]
+        fn $pdf() { $case(Kind::Pdf); }
+    )*};
+}
+
+for_each_kind! {
+    one_answer_settles => [
+        one_answer_settles_a_text_file,
+        one_answer_settles_a_note,
+        one_answer_settles_a_pdf
+    ];
+    both_keep_their_own_name => [
+        both_keep_their_own_name_for_a_text_file,
+        both_keep_their_own_name_for_a_note,
+        both_keep_their_own_name_for_a_pdf
+    ];
+    both_take_the_other_name => [
+        both_take_the_other_name_for_a_text_file,
+        both_take_the_other_name_for_a_note,
+        both_take_the_other_name_for_a_pdf
+    ];
+    earlier_edit => [
+        an_earlier_edit_the_answer_missed_in_a_text_file,
+        an_earlier_edit_the_answer_missed_in_a_note,
+        an_earlier_edit_the_answer_missed_in_a_pdf
+    ];
+    missed_edit => [
+        an_edit_the_answer_missed_in_a_text_file,
+        an_edit_the_answer_missed_in_a_note,
+        an_edit_the_answer_missed_in_a_pdf
+    ];
+    missed_edit_and_back => [
+        an_edit_and_back_the_answer_missed_in_a_text_file,
+        an_edit_and_back_the_answer_missed_in_a_note,
+        an_edit_and_back_the_answer_missed_in_a_pdf
+    ];
+    a_third_edit_the_answer_missed => [
+        a_third_edit_the_answer_missed_in_a_text_file,
+        a_third_edit_the_answer_missed_in_a_note,
+        a_third_edit_the_answer_missed_in_a_pdf
+    ];
+    two_edits_before_the_answer => [
+        two_edits_before_the_answer_in_a_text_file,
+        two_edits_before_the_answer_in_a_note,
+        two_edits_before_the_answer_in_a_pdf
+    ];
+    an_edit_under_the_kept_name => [
+        an_edit_under_the_kept_name_of_a_text_file,
+        an_edit_under_the_kept_name_of_a_note,
+        an_edit_under_the_kept_name_of_a_pdf
+    ];
+    a_name_the_answer_missed => [
+        a_name_the_answer_missed_for_a_text_file,
+        a_name_the_answer_missed_for_a_note,
+        a_name_the_answer_missed_for_a_pdf
+    ];
+    the_kept_name_is_taken => [
+        the_kept_name_is_taken_for_a_text_file,
+        the_kept_name_is_taken_for_a_note,
+        the_kept_name_is_taken_for_a_pdf
+    ];
+    an_edit_before_the_answer => [
+        an_edit_before_the_answer_in_a_text_file,
+        an_edit_before_the_answer_in_a_note,
+        an_edit_before_the_answer_in_a_pdf
+    ];
+}
+
+/// Text written from both sides keeps the name of the device that answers.
+#[test]
+fn a_merged_answer_settles() {
+    for kind in [Kind::Text, Kind::Note] {
+        let asked = renamed_apart(kind, A);
+        for who in [A, B, C] {
+            let mut d = asked.copy();
+            let text = "Print both.".to_owned();
+            d.answers(who, ResolveConflictKind::ApplyMerged { text }, "answer");
+            d.syncs();
+            let case = format!("{kind:?}, {} merges", ORIGINS[who]);
+            let [(name, _), _] = asked.sides(who);
+            let sha = dohc_engine_storage::hex_sha256(b"Print both.");
+            assert_eq!(d.settled(&case), (name, sha), "{case}");
+        }
+    }
+}
+
+/// Three devices with a live note may be asked once more here.
+#[test]
+fn an_edit_while_asked_again_in_a_text_file() {
+    an_edit_while_asked_again(Kind::Text);
+}
+
+#[test]
+fn an_edit_while_asked_again_in_a_pdf() {
+    an_edit_while_asked_again(Kind::Pdf);
+}
+
+/// Nobody's question shows typing that no file holds. Whoever answers, every
+/// device keeps it as a recovered copy.
+#[test]
+fn an_answer_keeps_typing_nobody_saved() {
+    let typed = dohc_engine_storage::hex_sha256(format!("Not saved. {TEXT}").as_bytes());
+    let mut asked = renamed_apart(Kind::Note, A);
+    asked.b_types("Not saved. ");
+    asked.syncs();
+    asked.copies = 1;
+    for who in [A, B, C] {
+        for (answer, kept) in [KeepCurrent, ApplyIncoming]
+            .into_iter()
+            .zip(asked.sides(who))
+        {
+            let case = format!("{} {answer:?}", ORIGINS[who]);
+            let mut d = asked.copy();
+            d.answers(who, answer, "answer");
+            d.syncs();
+            assert_eq!(d.settled(&case), kept, "{case}");
+            let held = files(&d.stores[A]).into_iter().any(|file| file.2 == typed);
+            assert!(held, "{case}: the typing");
+        }
+    }
+}
+
+/// Open history starts on another device as someone answers. The text is the
+/// same, so the answer still settles it.
+#[test]
+fn an_answer_crosses_new_history() {
+    let asked = renamed_apart(Kind::Text, A);
+    for who in [A, B, C] {
+        for (answer, kept) in [KeepCurrent, ApplyIncoming]
+            .into_iter()
+            .zip(asked.sides(who))
+        {
+            let case = format!("{} {answer:?}", ORIGINS[who]);
+            let mut d = asked.copy();
+            d.answers(who, answer, "answer");
+            d.starts_history(if who == B { "left" } else { "right" });
+            d.syncs();
+            assert_eq!(d.settled(&case), kept, "{case}");
+        }
+    }
+}
+
+/// The answer waits while B has the note open, then settles.
+#[test]
+fn an_answer_waits_for_an_open_note() {
+    let mut d = renamed_apart(Kind::Note, A);
+    let before = files(&d.stores[B]);
+    d.answers(A, KeepCurrent, "answer");
+    d.sends(A);
+    d.pulls(B, &AlwaysLive);
+    assert_eq!(d.open()[B], 1, "the answer waits");
+    assert_eq!(files(&d.stores[B]), before);
+    d.syncs();
+    d.settled_as("left", "after B closes the note");
+}

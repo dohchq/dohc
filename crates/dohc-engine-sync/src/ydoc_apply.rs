@@ -3232,7 +3232,7 @@ pub fn current_ydoc_content_matches_in_tx(
 }
 
 pub(crate) struct CompleteYdocLineage {
-    key: DocKey,
+    pub(crate) key: DocKey,
     pub(crate) state: Option<(dohc_engine_collab::Marker, dohc_engine_collab::Ydoc)>,
 }
 
@@ -5078,7 +5078,7 @@ fn lineage_has_content(marker: &dohc_engine_collab::Marker) -> bool {
 /// Whether an artifact already holds a closed lineage's projection: the
 /// lineage settled it, a moment of this file recorded exactly these bytes,
 /// or the lineage is still the untouched seed of the file's own bytes.
-fn projection_held_in_tx(
+pub(crate) fn projection_held_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     content: &str,
@@ -5428,7 +5428,8 @@ fn disposable_seed_in_tx(
 ///
 /// The invariant, stated once: an open sync conflict on a Y.Doc object
 /// freezes the visible head (`project_and_write_in_tx` coalesces the
-/// conflict's incoming side instead of writing) and the settle (the daemon
+/// conflict's incoming side instead of writing, or nothing when the question
+/// is about two names) and the settle (the daemon
 /// refuses with `ydoc-conflict-open`, the same shape as the refusal of
 /// the clobbering settle). Resolution lifts the freeze by making the choice
 /// durable here — one update that rewrites the lineage's projection to the
@@ -7294,6 +7295,22 @@ fn ydoc_holds_current_side_in_tx(
     .map_err(SyncError::corrupt)
 }
 
+/// Whether an open question is about two names for this document.
+pub(crate) fn asks_about_two_names_in_tx(
+    conn: &rusqlite::Connection,
+    key: &DocKey,
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
+           AND status='open' AND metadata_origin='sync' \
+           AND current_exists=1 AND incoming_exists=1 \
+           AND current_object_id=?3 AND incoming_object_id=?3 AND current_path<>incoming_path)",
+        params![key.workspace_id, key.version_id, key.object_id],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
+}
+
 /// Store projected content for the conflict UI to hydrate from `blobs`.
 fn put_projection_text_blob(
     tx: &rusqlite::Transaction<'_>,
@@ -7898,9 +7915,9 @@ pub fn project_and_write_in_tx(
         params![key.workspace_id, key.version_id, key.object_id], |row| row.get(0),
     ).optional().map_err(SyncError::corrupt)?.flatten();
     // An open sync conflict owns the head. Coalesce the Y.Doc's side to this
-    // projection. An incoming side leaves the head until resolution. A
-    // current side writes the head and moves with it, so the incoming file
-    // stays under review.
+    // projection, unless it asks about two names. An incoming side leaves the
+    // head until resolution. A current side writes the head and moves with it,
+    // so the incoming file stays under review.
     let mut ydoc_current_side = None;
     if let Some(conflict_id) = open_sync_conflict_id(tx, key)? {
         if ydoc_holds_current_side_in_tx(tx, &conflict_id)? {
@@ -7922,7 +7939,9 @@ pub fn project_and_write_in_tx(
                 .map_err(SyncError::corrupt)?;
             // A resolution rewrite names bytes the open conflict already shows.
             // Keep both side anchors stable for the ordered resolve that follows.
-            if !matches_reviewed_side {
+            // Typing doesn't say which of two names it belongs to, so that
+            // question shows saved versions only. An answer keeps the typing.
+            if !matches_reviewed_side && !asks_about_two_names_in_tx(tx, key)? {
                 crate::moment_apply::coalesce_conflict_side(
                     tx,
                     &key.workspace_id,

@@ -41,7 +41,7 @@ fn md(markdown: &str) -> String {
     projected(&richdoc(markdown))
 }
 
-fn device(origin: &str) -> (ScratchDir, EngineStore) {
+pub(super) fn device(origin: &str) -> (ScratchDir, EngineStore) {
     let (scratch, _path, mut a) = open_store();
     VersionedTextStore::new(&mut a)
         .ensure_main_version("ws", "main", 1, &NoFaults)
@@ -60,7 +60,7 @@ fn device(origin: &str) -> (ScratchDir, EngineStore) {
     (scratch, a)
 }
 
-fn a_journals(
+pub(super) fn a_journals(
     a: &mut EngineStore,
     moment: &str,
     change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
@@ -382,7 +382,7 @@ fn resolve(b: &mut EngineStore, resolution: ResolveConflictKind) {
     resolve_named(b, resolution, "apollo-resolved", "apollo-resolution-object");
 }
 
-fn resolve_named(b: &mut EngineStore, resolution: ResolveConflictKind, name: &str, object: &str) {
+pub(super) fn resolve_named(b: &mut EngineStore, resolution: ResolveConflictKind, name: &str, object: &str) {
     let conflict_id: String = b
         .read_with(|conn| {
             conn.query_row(
