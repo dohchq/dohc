@@ -913,6 +913,14 @@ Edit on a Collection permits validated changes to its `collection.yaml` and
 Collection with its first records inside a shared folder.
 Named recipients must choose to propose other file changes.
 Link holders cannot submit proposals, so unsupported changes are refused.
+A named recipient at Edit can also offer the canvas's owner a Personal app.
+It uses the same proposal route and grant, and carries only the new files the
+app is built from, read again from inside that app's own folder and checked
+against the captured hashes. An offer runs nothing and grants nothing. Before
+the owner accepts, their dohc names the lists the app asks for from their own
+approved Collections, never from the offer's words. The relay refuses to
+accept a new app whose files would share a name with the owner's. The
+accepted app then needs the owner's review like any other build.
 A dependent named grant needs promotion before it receives this direct lane.
 Edit link holders can change the Collection's own files, with their grant and
 server-minted link principal recorded as authors.

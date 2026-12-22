@@ -508,6 +508,12 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     open: z.boolean().optional(),
   }),
   appPublicationAction({
+    action: z.literal("offer"),
+    workspaceId: id,
+    appRoot: z.string().min(1).max(1024),
+    operationId: z.string().uuid(),
+  }),
+  appPublicationAction({
     action: z.literal("listLocal"),
     workspaceId: id,
     appRoot: z.string().min(1).max(1024),
@@ -667,6 +673,7 @@ export type OwnerAppPublicationRequest = z.infer<typeof OwnerAppPublicationReque
 /** The app actions a member may run in a joined workspace, for their Personal apps. */
 export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["action"]> = new Set([
   "personalFolder",
+  "offer",
   "prepareLocal",
   "approve",
   "cancel",
@@ -834,6 +841,16 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
       kind: z.literal("personalFolder"),
       path: z.string().min(1).max(4096),
       apps: z.array(z.object({ appRoot: z.string().min(1).max(1024) }).strict()).max(512),
+    })
+    .strict(),
+  // A Personal app sent to the canvas's owner as a change proposal. folder is where it lands if they accept.
+  z
+    .object({
+      kind: z.literal("offered"),
+      proposalId: id,
+      state: z.enum(["open", "accepted", "declined", "withdrawn"]),
+      folder: z.string().min(1).max(1024),
+      sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
     })
     .strict(),
   // An app's review state on this computer. review compares the approval with the source now: "unapproved" without an

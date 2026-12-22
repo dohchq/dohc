@@ -426,13 +426,20 @@ describe("owner dataset publication", () => {
     if (["source", "operations", "backend"].includes(kind)) expect(resolve).not.toHaveBeenCalled();
   });
 
-  it("asks the owner to name a list by its dataset.json path, not its id", async () => {
-    const resolve = vi.fn(async () => approved);
-    const h = harness(resolve);
-    h.sources.set("private/dataset.json", JSON.stringify(approved.definition));
+  it("finds a list an app names by its id among the ones set up here, and no other", async () => {
+    const known = vi.fn(async (binding: AppDatasetBinding) => {
+      if (binding.datasetId !== approved.datasetId) throw new Error("No such Collection here");
+      return approved;
+    });
+    const h = harness(known);
     h.setDeclaration({ ...declaration, dataset: { ...fields, datasetId: approved.datasetId } });
-    await expect(h.prepare()).rejects.toThrow(/names a Collection by datasetId/);
-    expect(resolve).not.toHaveBeenCalled();
+    const { candidate } = await h.prepare();
+    expect(candidate.capabilities).toEqual([
+      expect.objectContaining({ datasetId: approved.datasetId, name: approved.definition.name }),
+    ]);
+    h.compile.mockClear();
+    h.setDeclaration({ ...declaration, dataset: { ...fields, datasetId: id(99) } });
+    await expect(h.prepare()).rejects.toThrow("No such Collection here");
     expect(h.compile).not.toHaveBeenCalled();
   });
 

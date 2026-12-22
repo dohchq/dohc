@@ -373,10 +373,13 @@ export function createWorkspaceGraphConnections<W extends Workspace>(deps: {
       );
       const requested = [
         ...(manifest?.collection ? [`collection:${manifest.collection.collectionPath}`] : []),
-        // A list named by its id isn't a file here.
-        ...(manifest?.dataset?.datasetPath ? [`dataset:${manifest.dataset.datasetPath}`] : []),
-        ...(manifest?.datasets ?? []).flatMap((entry) =>
-          entry.reference.datasetPath ? [`dataset:${entry.reference.datasetPath}`] : [],
+        ...[
+          ...(manifest?.dataset ? [manifest.dataset] : []),
+          ...(manifest?.datasets ?? []).map((entry) => entry.reference),
+        ].flatMap((reference) =>
+          reference.datasetPath === undefined
+            ? (datasetIds.get(reference.datasetId) ?? [])
+            : [`dataset:${reference.datasetPath}`],
         ),
       ].filter((target) => nodes.has(target) && !(unchanged && approved.includes(target)));
       for (const node of approved)

@@ -961,6 +961,10 @@ const LISTED_CAPABILITIES = {
     "Show your Personal app folder on this computer for a joined workspace or a canvas shared with you, and the apps in it.",
     { mcp: publishAppTool },
   ),
+  "app.personal.offer": capability(
+    "Offer a Personal app to the owner of a canvas shared with you, who reviews it before it runs.",
+    { mcp: publishAppTool },
+  ),
   "app.local.list": capability("List an app's publications on this computer.", {
     mcp: publishAppTool,
   }),

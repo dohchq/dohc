@@ -979,6 +979,7 @@ import {
   listShareProposals,
   readShareProposal,
   readShareProposalOp,
+  sendShareProposal,
   settleShareProposal,
   withdrawShareProposal,
 } from "./workspaces/shareProposalRelay";
@@ -1517,8 +1518,9 @@ const shareDirectWriteDelivery = createShareDirectWriteDelivery<WebContents>({
   isSharedView: (workspaceId) => shareViewIsPresent(findWorkspace(workspaceId)?.shareView),
 });
 
-// Main's queue of direct pushes, once the IPC handlers are registered.
+// Main's queue of direct pushes and offered apps, once the IPC handlers are registered.
 let shareDirectWrites: {
+  proposeFiles: ReturnType<typeof createShareProposalsIpc>["proposeFiles"];
   shareViewEdited(workspaceId: string): void;
   pushNow(workspaceId: string): Promise<void>;
   recordCreated(workspaceId: string): void;
@@ -12764,6 +12766,10 @@ function registerIpcHandlers(): AgentDoors {
       const failure = await shell.openPath(path);
       if (failure) throw new Error(`dohc could not open your Personal app folder: ${failure}`);
     },
+    propose: (operation, input) => {
+      if (!shareDirectWrites) throw new Error("dohc is still starting. Try again.");
+      return shareDirectWrites.proposeFiles(operation, input);
+    },
   });
   personalMemberApps = personalPublication;
   const sharedVerifyFrontend = createSharedAppVerifier({
@@ -13958,6 +13964,14 @@ function registerIpcHandlers(): AgentDoors {
     settleShareProposal,
     listMyShareProposals,
     withdrawShareProposal,
+    sendShareProposal,
+    collectionName: async (operation, datasetId) => {
+      const data = await datasetDependencies.dataForWorkspace(
+        operation.workspace,
+        operation.signal,
+      );
+      return (await data.approvedArtifacts(datasetId)).revision.definition.name;
+    },
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles,
     receivedShareEngine,

@@ -9,6 +9,7 @@ import {
   resolveSubmitShareChangesResult,
   PushShareDirectWritesResult,
   MAX_DIRECT_WRITE_ROWS,
+  MAX_PROPOSED_APPS,
   type DirectWriteRow,
   ListMyShareChangesResult,
   WithdrawShareChangesResult,
@@ -27,6 +28,7 @@ import { relayUrlsMatch } from "../workspaces/syncCode";
 import { assertShareChangesJournalable } from "../workspaces/shareViewRecords";
 import { relayFetchWithTimeout, RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
 import { relayRequest } from "../workspaces/relayRequest";
+import { parseAppPublicationDeclaration } from "../workspaces/ownerAppPublication";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
 import {
   RelayConflictError,
@@ -53,6 +55,7 @@ import type {
   listShareProposals,
   readShareProposal,
   readShareProposalOp,
+  sendShareProposal,
   settleShareProposal,
   withdrawShareProposal,
 } from "../workspaces/shareProposalRelay";
@@ -112,6 +115,9 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   settleShareProposal: typeof settleShareProposal;
   listMyShareProposals: typeof listMyShareProposals;
   withdrawShareProposal: typeof withdrawShareProposal;
+  sendShareProposal: typeof sendShareProposal;
+  /** A Collection's name in the owner's own workspace, or null when none with this id is set up. */
+  collectionName(operation: Operation, datasetId: string): Promise<string | null>;
   withStaleSensitiveWorkspaceOperation: typeof withStaleSensitiveWorkspaceOperation;
   shareViewFiles: Pick<ShareViewFiles, "reconcile">;
   receivedShareEngine: Pick<ReturnType<typeof createReceivedShareEngineAccess>, "relayFor">;
@@ -367,6 +373,54 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     }
   }
 
+  // The new apps in a proposal and the lists each asks for, so the granter
+  // knows before accepting. The sender wrote app.publish.json, so an id is
+  // looked up here and never named by what they sent. Review reads it again
+  // before the app can open.
+  async function proposedApps(
+    relay: SyncRelayConnection,
+    workspaceId: string,
+    proposal: ShareProposal,
+    nameOf: (datasetId: string) => Promise<string | null>,
+  ) {
+    const created = proposal.ops.flatMap((op) =>
+      op.basedOnPath === null && op.operation === "write" && op.afterPath !== null
+        ? [{ op, path: op.afterPath }]
+        : [],
+    );
+    const manifests = created
+      .filter(({ path }) => path.endsWith("/app.publish.json"))
+      .slice(0, MAX_PROPOSED_APPS);
+    return Promise.all(
+      manifests.map(async ({ op, path }) => {
+        const folder = path.slice(0, -"/app.publish.json".length);
+        const text = await shareProposalIncomingText(relay, workspaceId, op);
+        try {
+          const declared = parseAppPublicationDeclaration(
+            new TextEncoder().encode(text ?? ""),
+            folder,
+            { folder: created.map((file) => file.path) },
+          );
+          const references = [
+            ...(declared.dataset ? [declared.dataset] : []),
+            ...(declared.datasets ?? []).map((entry) => entry.reference),
+          ];
+          const lists = await Promise.all([
+            ...references.map((reference) =>
+              reference.datasetPath === undefined
+                ? nameOf(reference.datasetId).catch(() => null)
+                : reference.datasetPath,
+            ),
+            ...(declared.collection ? [declared.collection.collectionPath] : []),
+          ]);
+          return { folder, lists };
+        } catch {
+          return { folder, lists: null };
+        }
+      }),
+    );
+  }
+
   // The opened proposal's file rows, from ops that name a path. An op naming
   // none describes no file this surface can show, and is left out rather than
   // rendered as a blank row. Only the review builds these; the polled listing
@@ -408,9 +462,9 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
 
   const readShareProposalChangesHandler: Handlers["readShareProposalChanges"] = async (
     input,
-    { operation },
+    { operation: owner },
   ) => {
-    return withShareProposalGranterOperation(operation, async (operation) => {
+    return withShareProposalGranterOperation(owner, async (operation) => {
       const scope = operation.resolve();
       const proposal = await readShareProposal({
         relay: scope.relay,
@@ -418,8 +472,13 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         proposalId: input.proposalId,
       });
       operation.assert(scope);
+      const apps = await proposedApps(scope.relay, scope.workspaceId, proposal, (datasetId) =>
+        dependencies.collectionName(owner, datasetId),
+      );
+      operation.assert(scope);
       return ReadShareProposalChangesResult.parse({
         proposedByEmail: proposal.proposedByEmail,
+        ...(apps.length ? { apps } : {}),
         files: shareProposalFileRows(proposal).map(({ op, path }) => ({
           opIndex: op.opIndex,
           path,
@@ -724,7 +783,33 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     );
   };
 
+  // A Personal app offered to the canvas's owner. Its files never enter this
+  // copy, so they go to the relay as they are, on the same grant and sign-in
+  // that Send changes uses.
+  const proposeFiles = (
+    operation: WorkspaceOperation,
+    input: Pick<Parameters<typeof sendShareProposal>[0], "submitId" | "files">,
+  ): ReturnType<typeof sendShareProposal> =>
+    withRecipientScope(
+      (inner) => inner(operation),
+      requireShareViewProposalScope,
+      async (operation) => {
+        const scope = operation.resolve();
+        refuseAnotherAccount(scope.workspaceId);
+        const sent = await dependencies.sendShareProposal({
+          relay: scope.relay,
+          shareId: scope.shareId,
+          ...input,
+          nowMs: Date.now(),
+          assertCurrent: () => operation.assert(scope),
+        });
+        operation.assert(scope);
+        return sent;
+      },
+    );
+
   return {
+    proposeFiles,
     handlers: {
       listShareProposals: listShareProposalsHandler,
       readShareProposalChanges: readShareProposalChangesHandler,

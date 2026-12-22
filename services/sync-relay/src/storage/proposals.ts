@@ -14,6 +14,8 @@ import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
 import { proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
+import { pathCollisionKey } from "../pathCollisionKey";
+import { newFileNameTaken } from "./collectionWrites";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 
 export function insertShareProposal(
@@ -29,7 +31,7 @@ export function insertShareProposal(
     ops: ShareProposalOpRow[];
     guard?: () => void;
   },
-): { proposalId: string; created: boolean } {
+): { proposalId: string; created: boolean; state: ShareProposalState; ops: number } {
   return storage.tx(() => {
     // The same posture appendLogBatch takes: the caller's authorization is
     // re-run under the write lock, so a revoke or a level narrowed
@@ -66,7 +68,10 @@ export function insertShareProposal(
     }
     const existing = storage.db
       .prepare(
-        `SELECT proposal_id, proposed_by_user_id FROM sync_relay_share_proposals
+        `SELECT proposal_id, proposed_by_user_id, state,
+                (SELECT COUNT(*) FROM sync_relay_share_proposal_ops o
+                  WHERE o.proposal_id = p.proposal_id) AS ops
+           FROM sync_relay_share_proposals p
           WHERE share_id = ? AND submit_id = ?`,
       )
       .get(input.shareId, input.submitId);
@@ -76,7 +81,12 @@ export function insertShareProposal(
       throw relayError("conflict", "this submit id is already in use; send with a new one");
     }
     if (existing) {
-      return { proposalId: String(existing.proposal_id), created: false };
+      return {
+        proposalId: String(existing.proposal_id),
+        created: false,
+        state: existing.state as ShareProposalState,
+        ops: Number(existing.ops),
+      };
     }
     storage.db
       .prepare(
@@ -116,7 +126,7 @@ export function insertShareProposal(
         Math.trunc(op.recordedAtMs),
       );
     }
-    return { proposalId: input.proposalId, created: true };
+    return { proposalId: input.proposalId, created: true, state: "open", ops: input.ops.length };
   });
 }
 
@@ -250,6 +260,51 @@ function assertAtomicCollectionCreateSelection(
   }
 }
 
+// An app the recipient built lands beside the owner's work as new files only.
+// If a file took one of their names after the offer was sent, accepting would
+// put two files in one place, so the owner clears the name or declines.
+function assertNewAppNamesFree(
+  storage: StorageContext,
+  workspaceId: string,
+  allOps: readonly ShareProposalOpRow[],
+  selectedOps: readonly ShareProposalOpRow[],
+): void {
+  const isCreate = (op: ShareProposalOpRow) =>
+    op.basedOnObjectId === null && op.operation === "write";
+  const appFolders = allOps.flatMap((op) =>
+    isCreate(op) && op.afterPath?.endsWith("/app.publish.json")
+      ? [op.afterPath.slice(0, -"app.publish.json".length)]
+      : [],
+  );
+  if (appFolders.length === 0) return;
+  const leaving = selectedOps.flatMap((op) =>
+    op.basedOnPath !== null && op.basedOnPath !== op.afterPath ? [op.basedOnPath] : [],
+  );
+  const claimed = new Set<string>();
+  const folders = new Set<string>();
+  for (const op of selectedOps) {
+    const path = op.afterPath;
+    if (!isCreate(op) || path === null) continue;
+    if (!appFolders.some((folder) => path.startsWith(folder))) continue;
+    const parts = pathCollisionKey(path).split("/");
+    const key = parts.join("/");
+    const above = parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join("/"));
+    if (
+      claimed.has(key) ||
+      folders.has(key) ||
+      above.some((folder) => claimed.has(folder)) ||
+      newFileNameTaken(storage, workspaceId, path, leaving)
+    ) {
+      throw relayError(
+        "conflict",
+        `dohc could not accept these changes because ${path} is already taken. Rename or move what is there and accept again, or decline.`,
+      );
+    }
+    claimed.add(key);
+    for (const folder of above) folders.add(folder);
+  }
+}
+
 export function acceptShareProposalOps(
   storage: StorageContext,
   input: {
@@ -295,6 +350,8 @@ export function acceptShareProposalOps(
       assertAtomicCollectionCreateSelection(openOps, selectedSet);
       selectedOps = openOps.filter((op) => selectedSet.has(op.opIndex));
     }
+
+    assertNewAppNamesFree(storage, input.workspaceId, proposal.ops, selectedOps);
 
     const versionId = proposal.versionId;
     const originId = `share:${proposal.shareId}:${PROPOSAL_ORIGIN_PREFIX}${input.proposalId}`;

@@ -69,6 +69,7 @@ import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { SecondaryButton } from "./ui/controls";
 import { TitlebarUpdateButton } from "./UpdateButton";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
+import { OfferApp } from "./OfferApp";
 import { NoticeCenter, type WorkspaceErrorNotice } from "./workbench/NoticeCenter";
 import { WorkspaceOpenFailure, workspaceOpenFailureFor } from "./WorkspaceOpenFailure";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
@@ -1104,6 +1105,17 @@ function View(props: SharedWorkspaceViewProps) {
                 >
                   {shareChangesSubmitting ? "Sending…" : "Send changes"}
                 </SecondaryButton>
+              ) : null}
+              {canSendChanges && view.canOfferApps ? (
+                <OfferApp
+                  session={session}
+                  workspaceId={workspaceId}
+                  owner={granter}
+                  disabled={!ready}
+                  onChanged={() => setSentRevision((value) => value + 1)}
+                  showSuccess={showSuccessNotice}
+                  reportError={reportShellError}
+                />
               ) : null}
               {!ended && !damaged ? (
                 <SecondaryButton

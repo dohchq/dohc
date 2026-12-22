@@ -272,6 +272,7 @@ export function createOwnerAppPublicationHandler<
       }
       if (
         input.action === "personalFolder" ||
+        input.action === "offer" ||
         (input.action === "verifyFrontend" && input.personal === true)
       )
         throw new Error(

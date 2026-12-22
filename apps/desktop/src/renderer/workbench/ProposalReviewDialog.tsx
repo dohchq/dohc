@@ -215,6 +215,23 @@ function fileList(paths: readonly string[]): string {
   return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
+// What an offered app asks for, in the owner's own names for their lists.
+function askedForWords(lists: readonly (string | null)[] | null): string {
+  if (lists === null)
+    return "dohc couldn’t read which lists it asks for. Check its app.publish.json below.";
+  const named = lists.filter((name) => name !== null);
+  const missing = lists.length - named.length;
+  if (lists.length === 0) return "It asks for none of your lists.";
+  return [
+    named.length ? `It asks to use ${fileList(named)}.` : null,
+    missing
+      ? `It asks for ${missing === 1 ? "a list" : `${missing} lists`} that dohc can’t find here.`
+      : null,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 function liveRefusalWords(paths: readonly string[]): string {
   const names = fileList(paths);
   return paths.length === 1
@@ -418,6 +435,18 @@ export function ProposalReviewDialog(props: {
           ) : null}
           {load.status === "ready" ? (
             <div className="flex flex-col gap-4">
+              {load.changes.apps?.map((app) => (
+                <p
+                  key={app.folder}
+                  data-testid="proposal-review-app"
+                  className="m-0 text-[13px] leading-5 text-ink"
+                >
+                  <strong className="font-semibold">{app.folder.split("/").at(-1)}</strong> is an
+                  app. {askedForWords(app.lists)} Accepting adds its files to this canvas, where
+                  everyone you share it with can read them. The app can’t run or use your data until
+                  you review it and open it.
+                </p>
+              ))}
               {files.length > 1 ? (
                 <div className="flex items-center justify-between text-[12px] text-muted">
                   <label className="flex cursor-pointer items-center gap-2">

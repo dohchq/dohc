@@ -40,7 +40,7 @@ The owner chose on 2026-12-22 to keep saved searches, filters and web widgets ou
 
 The person invited can't rearrange the canvas in the first version, even at Edit: the relay refuses a recipient's change to the layout file, because a raw layout edit can cut the owner's canvas off from its Room. Edit recipients still edit pages on the canvas and rows in included lists.
 
-A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share.
+A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share. At Edit, they can offer that app to the canvas's owner as a change proposal of its source. The offer runs nothing and grants nothing. The owner sees which lists it asks for, accepts or declines, and reviews the app before it opens.
 
 An app's live reload stops only for shares that reach it: an editing grant, a former editor, an ended grant, an ended link or an ended list whose paths cover the app's folder or a file its build reads. Sharing one canvas never stops live reload for the rest of the home. A synced edit anywhere in the home still sends running live reloads to review until the engine counts changes per path ([#5719](https://github.com/dohchq/dohc/issues/5719)).
 

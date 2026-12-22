@@ -117,7 +117,13 @@ vi.mock("./workbench/NoticeCenter", () => ({
   NoticeCenter: (props: {
     openRequest?: number;
     onDismissWorkspaceError?: (id: string) => void;
-    workspaceErrors?: readonly { id: string; message: string; target?: NoticeTarget }[];
+    onWorkspaceErrorAction?: (id: string) => void;
+    workspaceErrors?: readonly {
+      id: string;
+      message: string;
+      target?: NoticeTarget;
+      actionLabel?: string;
+    }[];
     onOpenTarget?: (target: NoticeTarget, signal: AbortSignal) => Promise<string | null>;
   }) => (
     <ul data-testid="notices" data-open={props.openRequest}>
@@ -125,6 +131,11 @@ vi.mock("./workbench/NoticeCenter", () => ({
         <li key={error.id}>
           {error.message}
           <button onClick={() => props.onDismissWorkspaceError?.(error.id)}>Dismiss row</button>
+          {error.actionLabel ? (
+            <button onClick={() => props.onWorkspaceErrorAction?.(error.id)}>
+              {error.actionLabel}
+            </button>
+          ) : null}
           {error.target && props.onOpenTarget ? (
             <button
               type="button"
@@ -1807,4 +1818,56 @@ it("does not restore a receipt or an action when a delayed send answers after re
   expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
   expect(screen.queryByTestId("share-changes-skipped")).toBeNull();
   expect(screen.queryByText(/Sent 1 change/)).toBeNull();
+});
+
+it("offers an app the person built to the canvas's owner, and takes it back", async () => {
+  fake("publishOwnerApp").mockImplementation(async (request: { action: string }) =>
+    request.action === "personalFolder"
+      ? { kind: "personalFolder", path: "C:/apps", apps: [{ appRoot: "trip" }] }
+      : {
+          kind: "offered",
+          proposalId: "proposal-1",
+          state: "open",
+          folder: "canvas/trip",
+          sourcePaths: ["canvas/trip/main.ts"],
+        },
+  );
+  fake("listMyShareChanges").mockResolvedValue({ proposals: [] });
+  fake("withdrawShareChanges").mockResolvedValue({ state: "withdrawn" });
+  const offers = () =>
+    called("publishOwnerApp")
+      .map(([request]) => request)
+      .filter((request) => request.action === "offer");
+  // Only a canvas main says takes offers shows the control.
+  render(show(withShare({ access: "edit", canSendChanges: true })));
+  await screen.findByTestId("shared-view-send-changes");
+  expect(screen.queryByTestId("shared-view-offer-app")).toBeNull();
+  cleanup();
+
+  render(show(withShare({ access: "edit", canSendChanges: true, canOfferApps: true })));
+  const button = await screen.findByTestId("shared-view-offer-app");
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  expect(called("publishOwnerApp")).toEqual([]);
+  fireEvent.click(button);
+  fake("publishOwnerApp").mockImplementationOnce(async () => {
+    throw new Error("offline");
+  });
+  // A failed try keeps its operation id, so the next one can't become a second offer.
+  await waitFor(() => expect(called("publishOwnerApp").length).toBeGreaterThan(0));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(offers()).toHaveLength(1));
+  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+  fireEvent.click(button);
+  fireEvent.click(await screen.findByRole("menuitem", { name: "trip" }));
+  await waitFor(() => expect(offers()).toHaveLength(2));
+  expect(offers()[1]).toEqual(offers()[0]);
+  expect(offers()[0]).toMatchObject({ workspaceId: ID, appRoot: "trip" });
+  const undo = await screen.findByRole("button", { name: "Undo" });
+  expect(screen.getByTestId("notices").textContent).not.toContain("could not offer");
+  fireEvent.click(undo);
+  await waitFor(() =>
+    expect(called("withdrawShareChanges")).toEqual([
+      [{ workspaceId: ID, proposalId: "proposal-1" }],
+    ]),
+  );
 });

@@ -4,6 +4,7 @@ import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { ShareSkippedOpsSummary, WorkspaceSummary } from "../ipc/bridgeContract";
 import type { RegistryEntry } from "./registryStore";
 import { usableShareMountRecord } from "./shareMounts";
+import { canOfferApps } from "./shareProposals";
 import {
   readableShareLevel,
   shareViewGranterEmail,
@@ -102,6 +103,7 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
       ...(damaged
         ? { damaged: true as const }
         : { access: level, canSendChanges, genericChatWritable }),
+      ...(canSendChanges && canOfferApps(raw) ? { canOfferApps: true as const } : {}),
       ...(!damaged && recordedShareSelector(raw.grantedSelector)?.wholeWorkspace === true
         ? {
             membership: true as const,

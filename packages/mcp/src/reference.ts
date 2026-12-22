@@ -114,6 +114,7 @@ export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   readiness: ["readiness"],
   createLink: ["linkCreated", "urlUnavailable"],
   personalFolder: ["personalFolder"],
+  offer: ["offered"],
   listLocal: ["localListed"],
   checkLocal: ["localChecked"],
   prepareLocal: ["prepared", "staged"],

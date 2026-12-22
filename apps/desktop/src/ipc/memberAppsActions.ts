@@ -85,7 +85,7 @@ function placeAppSource(appRoot: string, files: ReadonlyArray<SourceFile>) {
 }
 
 /**
- * Places a Member app's verified source at a new workspace folder, and refuses before anything is written when the
+ * Places an app's verified source at a new workspace folder, and refuses before anything is written when the
  * folder can't hold it or its app.publish.json can't be published there.
  */
 export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile>) {
@@ -96,14 +96,14 @@ export function promotedAppFiles(folder: string, files: ReadonlyArray<SourceFile
   for (const file of placed) {
     if (file.bytes.byteLength > MAX_VERSIONED_BINARY_FILE_BYTES)
       throw new Error(
-        `${file.rest} is ${mebibytes(file.bytes.byteLength)} MiB. dohc promotes files up to ${MAX_VERSIONED_BINARY_FILE_BYTES / 1024 / 1024} MiB.`,
+        `${file.rest} is ${mebibytes(file.bytes.byteLength)} MiB. dohc copies app files up to ${MAX_VERSIONED_BINARY_FILE_BYTES / 1024 / 1024} MiB.`,
       );
     if (
       !validateUserMaterializePath(file.path, { platform: process.platform }).ok ||
       workspaceDestinationError(file.path, process.platform)
     )
       throw new Error(
-        `${file.rest} has a name this computer can't save, so dohc can't promote this app.`,
+        `${file.rest} has a name this computer can't save, so dohc can't copy this app.`,
       );
     const parts = pathCollisionKey(file.path).split("/");
     parts.forEach((_, index) => {

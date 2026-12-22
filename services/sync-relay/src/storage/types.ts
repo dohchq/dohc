@@ -2219,7 +2219,12 @@ export interface SyncRelayStorage {
     createdAtMs: number;
     ops: ShareProposalOpRow[];
     guard?: () => void;
-  }): { proposalId: string; created: boolean };
+  }): {
+    proposalId: string;
+    created: boolean;
+    state: ShareProposalState;
+    ops: number;
+  };
   getShareProposal(proposalId: string): (ShareProposalRow & { ops: ShareProposalOpRow[] }) | null;
   listShareProposalsForShare(
     shareId: string,

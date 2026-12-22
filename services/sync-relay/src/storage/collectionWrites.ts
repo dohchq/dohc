@@ -736,9 +736,31 @@ function filesUnder(storage: StorageContext, workspaceId: string, folder: string
   );
 }
 
+/**
+ * Whether a new file at `path` would share a name with a file or folder the
+ * owner has, apart from the files in `leaving`, which the same write deletes
+ * or moves away.
+ */
+export function newFileNameTaken(
+  storage: StorageContext,
+  workspaceId: string,
+  path: string,
+  leaving: readonly string[],
+): boolean {
+  return (
+    spellingTaken(storage, workspaceId, path, leaving) ||
+    folderSpellingTaken(storage, workspaceId, path, leaving)
+  );
+}
+
 // A folder spelled another way than the folder the owner has. Its files
 // would land in one folder on a disk that ignores case.
-function folderSpellingTaken(storage: StorageContext, workspaceId: string, path: string): boolean {
+function folderSpellingTaken(
+  storage: StorageContext,
+  workspaceId: string,
+  path: string,
+  leaving: readonly string[] = [],
+): boolean {
   const parts = path.split("/").slice(0, -1);
   return parts.some((_, index) => {
     const folder = parts.slice(0, index + 1).join("/");
@@ -747,8 +769,10 @@ function folderSpellingTaken(storage: StorageContext, workspaceId: string, path:
     return (
       storage.db
         .prepare(`SELECT 1 FROM sync_relay_current_file_keys
-      WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ? LIMIT 1`)
-        .get(workspaceId, MAIN_VERSION_ID, `${key}/`, `${key}0`) !== undefined
+      WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?
+        AND path NOT IN (SELECT value FROM json_each(?)) LIMIT 1`)
+        .get(workspaceId, MAIN_VERSION_ID, `${key}/`, `${key}0`, JSON.stringify(leaving)) !==
+      undefined
     );
   });
 }
@@ -1249,25 +1273,35 @@ function approvedDatasetFolder(
 // folder must go would keep the new file from ever reaching a disk. Index
 // lookups only: "/" sorts just before "0", so the keys under `key/` fall
 // in [`key/`, `key0`).
-function spellingTaken(storage: StorageContext, workspaceId: string, path: string): boolean {
+function spellingTaken(
+  storage: StorageContext,
+  workspaceId: string,
+  path: string,
+  leaving: readonly string[] = [],
+): boolean {
+  const except = JSON.stringify(leaving);
   const key = pathCollisionKey(path);
   const parts = key.split("/");
   const atOrAbove = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
   const row = storage.db
     .prepare(
       `SELECT EXISTS (SELECT 1 FROM sync_relay_current_file_keys
-         WHERE workspace_id = ? AND version_id = ? AND collision_key IN (${atOrAbove.map(() => "?").join(", ")}))
+         WHERE workspace_id = ? AND version_id = ? AND collision_key IN (${atOrAbove.map(() => "?").join(", ")})
+           AND path NOT IN (SELECT value FROM json_each(?)))
        OR EXISTS (SELECT 1 FROM sync_relay_current_file_keys
-         WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?) AS taken`,
+         WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?
+           AND path NOT IN (SELECT value FROM json_each(?))) AS taken`,
     )
     .get(
       workspaceId,
       MAIN_VERSION_ID,
       ...atOrAbove,
+      except,
       workspaceId,
       MAIN_VERSION_ID,
       `${key}/`,
       `${key}0`,
+      except,
     );
   return Number(row?.taken) === 1;
 }

@@ -277,8 +277,8 @@ export function createProposalRoutes(
       return jsonResponse({
         ok: true,
         proposalId: result.proposalId,
-        state: "open",
-        ops: ops.length,
+        state: result.state,
+        ops: result.ops,
         created: result.created,
       });
     }

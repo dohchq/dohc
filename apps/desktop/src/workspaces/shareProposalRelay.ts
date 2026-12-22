@@ -1,6 +1,7 @@
 import { ProposalFileLiveError, type ProposalLiveFile } from "../ipc/errorWords";
 import { relayRequest } from "./relayRequest";
 import {
+  SharedFileReadOnlyError,
   ShareUnavailableError,
   type SentShareProposal,
   type ShareProposal,
@@ -77,7 +78,10 @@ async function proposalSettleRefusal(response: Response): Promise<Error> {
   if (
     typeof body?.error === "string" &&
     body.error.length > 0 &&
-    (body.code === "proposal-file-live" || body.code === "bad_request" || response.status === 400)
+    (body.code === "proposal-file-live" ||
+      body.code === "conflict" ||
+      body.code === "bad_request" ||
+      response.status === 400)
   ) {
     return new Error(body.error);
   }
@@ -394,6 +398,75 @@ export async function settleShareProposal(input: {
     }
     throw error;
   }
+}
+
+/** A new file one proposal adds to the owner's workspace. */
+export interface OfferedFile {
+  path: string;
+  bytes: Uint8Array;
+  sha256: string;
+  contentKind: "text" | "binary";
+}
+
+/**
+ * Send new files to the granter as one proposal. They aren't in this replica's
+ * journal, so the engine's own submit can't carry them. The relay checks each
+ * file's hash and this account's Edit grant again, and answers a resend of the
+ * same `submitId` with the proposal it already holds.
+ */
+export async function sendShareProposal(input: {
+  relay: SyncRelayConnection;
+  shareId: string;
+  submitId: string;
+  files: readonly OfferedFile[];
+  nowMs: number;
+  assertCurrent(): void;
+}): Promise<{ proposalId: string; state: ShareProposalState }> {
+  const share = `/sync/shares/${encodeURIComponent(input.shareId)}`;
+  const refusals = {
+    400: proposalSettleRefusal,
+    403: async () => new SharedFileReadOnlyError("You can't add files to this canvas now."),
+    409: proposalSettleRefusal,
+  };
+  for (const file of new Map(input.files.map((entry) => [entry.sha256, entry])).values()) {
+    input.assertCurrent();
+    await relayFetch(
+      input.relay,
+      `${share}/blobs/${file.sha256}`,
+      { method: "PUT", body: Uint8Array.from(file.bytes) },
+      refusals,
+    );
+  }
+  input.assertCurrent();
+  const body = record(
+    await relayFetch(
+      input.relay,
+      `${share}/proposals`,
+      {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          submitId: input.submitId,
+          ops: input.files.map((file) => ({
+            basedOnPath: null,
+            basedOnBlobSha256: null,
+            operation: "write",
+            afterPath: file.path,
+            afterBlobSha256: file.sha256,
+            afterContentKind: file.contentKind,
+            afterByteLength: file.bytes.byteLength,
+            recordedAtMs: input.nowMs,
+          })),
+        }),
+      },
+      refusals,
+    ),
+    "submit response",
+  );
+  return {
+    proposalId: text(body, "proposalId", "submit response"),
+    state: proposalState(body, "submit response"),
+  };
 }
 
 /**

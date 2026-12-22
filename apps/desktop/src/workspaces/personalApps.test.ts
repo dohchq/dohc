@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, rm, truncate, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, truncate, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -292,6 +292,13 @@ async function memberWorkspace() {
     throw new Error("Verified on the shared path.");
   });
   const openFolder = vi.fn(async () => {});
+  type Propose = Parameters<
+    typeof createPersonalAppPublication<typeof workspace, typeof operation>
+  >[0]["propose"];
+  const propose = vi.fn<Propose>(async () => ({
+    proposalId: "proposal-1",
+    state: "open",
+  }));
   const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
     stateDir: () => directory,
     hostFor: async () => ({ apps, launcher }),
@@ -299,6 +306,7 @@ async function memberWorkspace() {
     withAdapter: async (_workspace, work) => work(adapter),
     compile: (request) => compileClosedApp(request),
     openFolder,
+    propose,
     verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
   });
   const publish = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
@@ -371,6 +379,8 @@ async function memberWorkspace() {
     f,
     directory,
     shareView,
+    workspace,
+    propose,
     grantBudget,
     sources,
     operationSource,
@@ -729,3 +739,108 @@ it("runs a Comment member's Personal app actions at Comment access", async () =>
   ).toMatchObject({ ok: true });
   expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
 }, 60_000);
+
+const CANVAS = `canvas-${id(70)}`;
+
+/** A canvas shared with Ana by name at Edit, and one app they built on its list. */
+async function sharedCanvas() {
+  const m = await memberWorkspace();
+  m.shareView.grantedSelector = {
+    paths: [CANVAS],
+    versionId: null,
+    access: "edit",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  m.workspace.rootPath = join(m.directory, "synced");
+  await mkdir(join(m.workspace.rootPath, CANVAS), { recursive: true });
+  const folder = await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  const offer = (appRoot = "trip", operationId = id(80)) =>
+    m.invoke({ action: "offer", appRoot, operationId });
+  return { ...m, folder, offer };
+}
+
+it("offers the canvas's owner only the app's own source, and leaves nothing waiting for approval", async () => {
+  const m = await sharedCanvas();
+  await writeFile(join(m.folder, "trip", "diary.md"), "Not part of the app.");
+  await m.writeApp("other", { datasetId: id(1), operations: ["read"] });
+  expect(await m.offer()).toEqual({
+    kind: "offered",
+    proposalId: "proposal-1",
+    state: "open",
+    folder: `${CANVAS}/trip`,
+    sourcePaths: [`${CANVAS}/trip/app.publish.json`, `${CANVAS}/trip/main.ts`],
+  });
+  const [, sent] = m.propose.mock.calls[0]!;
+  expect(sent.files.map((file) => [file.path, file.contentKind])).toEqual([
+    [`${CANVAS}/trip/app.publish.json`, "text"],
+    [`${CANVAS}/trip/main.ts`, "text"],
+  ]);
+  expect(new TextDecoder().decode(sent.files[1]!.bytes)).toBe(
+    "document.body.textContent = 'trip';",
+  );
+  expect(await m.invoke({ action: "listLocal", appRoot: "trip" })).toMatchObject({
+    publications: [],
+  });
+  // The same files under the same operation are the same offer. Changed files are another.
+  await m.offer();
+  await writeFile(join(m.folder, "trip", "main.ts"), "document.body.textContent = 'new';");
+  await m.offer();
+  const [first, again, changed] = m.propose.mock.calls.map(([, input]) => input.submitId);
+  expect(again).toBe(first);
+  expect(changed).not.toBe(first);
+}, 60_000);
+
+it("sends nothing when an app holds a likely secret, reaches outside its folder, or has no app.publish.json", async () => {
+  const m = await sharedCanvas();
+  await writeFile(
+    join(m.folder, "trip", "main.ts"),
+    `const key = "ghp_${"a1B2".repeat(9)}"; document.body.textContent = key;`,
+  );
+  await expect(m.offer()).rejects.toThrow(/trip\/main\.ts looks like it holds a secret/);
+
+  await m.writeApp("other", { datasetId: id(1), operations: ["read"] });
+  await m.writeApp("linked", { datasetId: id(1), operations: ["read"] });
+  await rm(join(m.folder, "linked"), { recursive: true });
+  await symlink(join(m.folder, "other"), join(m.folder, "linked"), "junction");
+  await expect(m.offer("linked")).rejects.toThrow();
+
+  await mkdir(join(m.folder, "plain"));
+  await writeFile(join(m.folder, "plain", "index.html"), "<!doctype html><p>Hi</p>");
+  await expect(m.offer("plain")).rejects.toThrow(/Add an app\.publish\.json to plain/);
+  await expect(m.offer("../local")).rejects.toThrow();
+  await expect(m.offer("trip/main.ts")).rejects.toThrow(/folder name/);
+  expect(m.propose).not.toHaveBeenCalled();
+}, 60_000);
+
+it("refuses an offer when the canvas has something by that name, whatever its case", async () => {
+  const m = await sharedCanvas();
+  await mkdir(join(m.workspace.rootPath, CANVAS, "Trip"));
+  await expect(m.offer()).rejects.toThrow("The canvas already has something named trip.");
+  expect(m.propose).not.toHaveBeenCalled();
+}, 60_000);
+
+it("takes an offer only from a person the canvas is shared with by name at Edit", async () => {
+  const m = await sharedCanvas();
+  const before = structuredClone(m.shareView);
+  const selector = before.grantedSelector;
+  for (const [change, refusal] of [
+    [{ grantedSelector: { ...selector, access: "view" } }, /need Edit access/],
+    [{ grantedSelector: { ...selector, access: "comment" } }, /need Edit access/],
+    [{ grantedSelector: { ...selector, paths: ["trips"] } }, /by name/],
+    [{ grantedSelector: { ...selector, paths: [CANVAS, `canvas-${id(71)}`] } }, /by name/],
+    [{ grantedSelector: { ...selector, versionId: "v-1" } }, /by name/],
+    [{ fromLink: true }, /by name/],
+    [{ ended: true }, /by name/],
+    [
+      { grantedSelector: { ...selector, paths: [], wholeWorkspace: true } },
+      /share the app with its members instead/,
+    ],
+  ] as Array<[Partial<typeof m.shareView>, RegExp]>) {
+    Object.assign(m.shareView, change);
+    await expect(m.offer(), JSON.stringify(change)).rejects.toThrow(refusal);
+    Object.assign(m.shareView, structuredClone(before));
+    delete m.shareView.ended;
+  }
+  expect(m.propose).not.toHaveBeenCalled();
+});

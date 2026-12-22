@@ -680,3 +680,73 @@ describe("partial file acceptance (accept-selected)", () => {
     ]);
   });
 });
+
+describe("an app offered to the granter", () => {
+  const created = (path: string, text: string) =>
+    change({
+      basedOnPath: null,
+      basedOnBlobSha256: null,
+      afterPath: path,
+      afterBlobSha256: sha256(text),
+      afterByteLength: text.length,
+    });
+  async function offered(owned: string[]) {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const granter = new Granter(h);
+    for (const path of owned) await granter.write(`object-${path}`, path, `owned ${path}`);
+    const shareId = await createShare(h, "edit");
+    await uploadShareBlob(h, shareId, "{}");
+    await uploadShareBlob(h, shareId, "run()");
+    const send = () =>
+      submit(h, shareId, [
+        created("docs/board/app.publish.json", "{}"),
+        created("docs/board/main.ts", "run()"),
+      ]);
+    const sent = await send();
+    expect(sent.status, await sent.clone().text()).toBe(200);
+    const proposalId = String((await json(sent)).proposalId);
+    const acceptOnly = (opIndices: number[]) =>
+      h(
+        request(GRANTER, `/sync/${WORKSPACE}/proposals/${proposalId}/accept-selected`, {
+          method: "POST",
+          ...jsonBody({ opIndices }),
+        }),
+      );
+    return { h, granter, shareId, proposalId, send, acceptOnly };
+  }
+
+  it.each([
+    ["the same file", "docs/board/main.ts", "docs/board/main.ts"],
+    ["a folder that differs by case", "docs/Board/notes.md", "docs/board/app.publish.json"],
+    ["a file where the folder goes", "docs/board", "docs/board/app.publish.json"],
+  ])("lands nothing while the granter has %s", async (_name, owned, named) => {
+    const { h, granter, shareId, proposalId } = await offered(["docs/in.md", owned]);
+    const refused = await settle(h, proposalId, "accept");
+    expect(refused.status).toBe(409);
+    expect(JSON.stringify(await json(refused))).toContain(`${named} is already taken`);
+    expect(await granter.sharedMoments(shareId)).toEqual([]);
+    expect((await onlyReview(h)).proposalId).toBe(proposalId);
+    expect((await settle(h, proposalId, "decline")).status).toBe(200);
+  });
+
+  it("lands in parts, and says what happened to it when it is sent again", async () => {
+    const { h, granter, shareId, proposalId, send, acceptOnly } = await offered(["docs/in.md"]);
+    const first = await acceptOnly([0]);
+    expect(first.status, await first.clone().text()).toBe(200);
+    const rest = await settle(h, proposalId, "accept");
+    expect(rest.status, await rest.clone().text()).toBe(200);
+    expect((await granter.sharedMoments(shareId)).map((moment) => moment.path)).toEqual([
+      "docs/board/app.publish.json",
+      "docs/board/main.ts",
+    ]);
+    expect(await json(await send())).toEqual({
+      ok: true,
+      proposalId,
+      state: "accepted",
+      ops: 2,
+      created: false,
+    });
+  });
+});

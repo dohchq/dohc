@@ -80,6 +80,24 @@ function renderDialog(props: { proposalId?: string; onSettled?: () => void } = {
 }
 
 describe("ProposalReviewDialog", () => {
+  it("says an offered app is an app, what it asks for, and that accepting doesn't run it", async () => {
+    bridgeMock.readShareProposalChanges.mockResolvedValue(
+      changes({
+        apps: [
+          { folder: "canvas/trip", lists: ["Trips", null] },
+          { folder: "canvas/odd", lists: null },
+        ],
+      }),
+    );
+    renderDialog();
+    const [trip, odd] = await screen.findAllByTestId("proposal-review-app");
+    expect(trip!.textContent).toContain(
+      "trip is an app. It asks to use Trips. It asks for a list that dohc can’t find here.",
+    );
+    expect(trip!.textContent).toContain("can’t run or use your data until you review it");
+    expect(odd!.textContent).toContain("couldn’t read which lists it asks for");
+  });
+
   it("states drift on the file that drifted, and only on that file", async () => {
     bridgeMock.readShareProposalChanges.mockResolvedValue(
       changes({
