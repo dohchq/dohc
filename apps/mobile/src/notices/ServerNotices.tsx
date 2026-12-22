@@ -32,9 +32,12 @@ export function ServerNotices() {
   const theme = useTheme();
   const { notices, unread, confirmed, readFailed, dismiss, setRead, markAllRead, refresh, see } =
     useNotices();
-  const { bottom } = useSafeAreaInsets();
+  const { top, bottom } = useSafeAreaInsets();
   const list = useRef<LegendListRef>(null);
-  const { room, losing } = useEndRoom(list, Platform.OS === "ios" ? bottom : 0);
+  const { room, losing } = useEndRoom(
+    list,
+    Platform.OS === "ios" ? { top: top + BAR_HEIGHT, bottom } : { top: 0, bottom: 0 },
+  );
   const { rows, motion, layout } = useNoticeRows(notices, losing);
   const [pulling, setPulling] = useState(false);
   const pull = useCallback(() => {
@@ -134,6 +137,7 @@ export function ServerNotices() {
           paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) + room,
         }}
         contentInsetAdjustmentBehavior="automatic"
+        scrollToOverflowEnabled
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         onScrollBeginDrag={dismissKeyboardOnDrag}
         keyboardShouldPersistTaps="handled"
@@ -169,6 +173,8 @@ function AllClearCheck({ lands }: { lands: boolean }) {
   return landing ? <Landed>{check}</Landed> : check;
 }
 
+/** iOS's navigation bar with its large title folded away. */
+const BAR_HEIGHT = 54;
 const NO_RECORDS: readonly NoticeRecord[] = [];
 const noSubscribe = () => () => undefined;
 const noticeKey = (notice: PhoneNotice) => notice.id;

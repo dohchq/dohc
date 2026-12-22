@@ -7,9 +7,14 @@ const SCROLL_MS = 400;
 /**
  * Room under the last row while a list scrolled near its end loses a row. Without it the list is suddenly scrolled past
  * its end and the platform snaps every row down at once. With it the list glides to its new end, then the room goes.
- * `inset` is the list's bottom safe area, when the platform adds it to the rows' own padding.
+ * `insets` are what the platform adds around the rows: the bar it scrolls them under, and the bottom safe area. The list
+ * needs `scrollToOverflowEnabled`, or iOS won't scroll it under the bar.
  */
-export function useEndRoom(list: RefObject<LegendListRef | null>, inset: number) {
+export function useEndRoom(
+  list: RefObject<LegendListRef | null>,
+  insets: { readonly top: number; readonly bottom: number },
+) {
+  const { top, bottom } = insets;
   const [glide, setGlide] = useState({ room: 0, to: 0 });
   const room = useRef(0);
   room.current = glide.room;
@@ -20,11 +25,12 @@ export function useEndRoom(list: RefObject<LegendListRef | null>, inset: number)
       const state = list.current?.getState();
       if (!state) return;
       // The length already counts the keyboard's room.
-      const to = state.contentLength - room.current - height + inset - state.scrollLength;
-      // A list this short rests above 0, under its large title, where iOS won't scroll it.
-      if (to >= 0 && state.scroll > to) setGlide({ room: state.scroll - to, to });
+      const end = state.contentLength - room.current - height + bottom - state.scrollLength;
+      // A list that now fits rests under the bar.
+      const to = Math.max(-top, end);
+      if (state.scroll > to) setGlide({ room: state.scroll - end, to });
     },
-    [list, inset],
+    [list, top, bottom],
   );
 
   useLayoutEffect(() => {
