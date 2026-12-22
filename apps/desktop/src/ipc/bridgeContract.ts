@@ -367,6 +367,9 @@ export const WorkspaceSummary = z.object({
       // A workspace the account joined: the pin covers the whole workspace.
       // The shell names it as a membership; the relay's grant still decides.
       membership: z.literal(true).optional(),
+      // A share of one saved version: a fixed copy of its files, which carries
+      // none of their comments. The shell names it so and shows no comments.
+      savedVersion: z.literal(true).optional(),
       // A membership's role as the relay last named it. It shows admin actions
       // before the next check; the relay decides each one.
       role: z.enum(["admin", "member"]).optional(),
