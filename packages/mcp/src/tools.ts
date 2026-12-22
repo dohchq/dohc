@@ -286,9 +286,12 @@ const DEFAULT_SEARCH_MAX_RESULTS = 100;
 const HARD_SEARCH_MAX_RESULTS = 1000;
 const DEFAULT_SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
 const SEARCH_PREVIEW_CHARS = 200;
-// Files a search opens ahead of the one it is scanning. Their contents wait in
-// memory for their turn, so this times maxFileBytes is the most a search holds.
+// Files a search has open or waiting to be scanned. This times maxFileBytes
+// bounds the file contents it holds.
 const SEARCH_READ_AHEAD = 16;
+// A file is read this far first. A photo, video or archive shows a zero byte by
+// then, and the rest of it stays unread.
+const SEARCH_PROBE_BYTES = 8 * 1024;
 const SEARCH_MAX_SKIPPED = 100;
 
 async function isWithinRealRoot(root: string, absolute: string): Promise<boolean> {
@@ -994,6 +997,26 @@ function isBinaryType(path: string): boolean {
   );
 }
 
+// A text file's contents, or null for a binary one. Reads no further than
+// `size`, even if the file has grown since.
+async function readSearchText(absolute: string, size: number): Promise<Buffer | null> {
+  const file = await open(absolute, "r");
+  try {
+    const bytes = Buffer.allocUnsafe(size);
+    let filled = 0;
+    while (filled < size) {
+      const end = filled === 0 ? Math.min(size, SEARCH_PROBE_BYTES) : size;
+      const { bytesRead } = await file.read(bytes, filled, end - filled);
+      if (bytesRead === 0) break;
+      if (bytes.subarray(filled, filled + bytesRead).includes(0)) return null;
+      filled += bytesRead;
+    }
+    return bytes.subarray(0, filled);
+  } finally {
+    await file.close();
+  }
+}
+
 function pathMatchesQuery(
   path: string,
   query: string,
@@ -1147,8 +1170,8 @@ export async function searchWorkspaceFiles(
       }
       const binary = { path, named: true, skip: "binary or unsupported text encoding" };
       if (isBinaryType(path)) return binary;
-      const bytes = await readFile(absolute);
-      return bytes.includes(0) ? binary : { path, named: true, bytes };
+      const bytes = await readSearchText(absolute, info.size);
+      return bytes ? { path, named: true, bytes } : binary;
     } catch (error) {
       return { path, named: true, skip: failureReason(error, "read failed") };
     }
