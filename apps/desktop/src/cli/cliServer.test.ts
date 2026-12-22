@@ -10,6 +10,7 @@ import { stageDeleteRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { HistoryBehindDiskError } from "../workspaces/workspaceEngineCapture";
 import { writeWorkspaceFilesAs } from "../workspaces/workspaceFileWrites";
 import { finishMoveRecovery } from "../workspaces/workspaceMoveRecovery";
+import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
 import {
   readWorkspaceHistoryOperation,
   undoWorkspaceHistoryOperation,
@@ -2947,9 +2948,18 @@ describe("CLI socket server", () => {
     const app = "A".repeat(43);
     const datasetId = "0a1b2c3d-0000-4000-8000-000000000001";
     const tableId = "0a1b2c3d-0000-4000-8000-000000000002";
-    const [name, due, tags, secret, key] = [3, 4, 5, 6, 7].map(
-      (n) => `0a1b2c3d-0000-4000-8000-00000000000${n}`,
-    ) as [string, string, string, string, string];
+    const [name, due, tags, secret, key, supplier, suppliers, supplierId] = [
+      3, 4, 5, 6, 7, 8, 9, 0,
+    ].map((n) => `0a1b2c3d-0000-4000-8000-00000000000${n}`) as [
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+      string,
+    ];
     const bounds = (x: number) => ({ x, y: 0, width: 400, height: 300 });
     const cardId = (n: number) => `6f1d1f43-9a4e-4d3c-9f8e-00000000000${n}`;
     const list = {
@@ -3028,12 +3038,16 @@ describe("CLI socket server", () => {
                   field(due, "date"),
                   field(tags, "multi-select", { options: ["new"] }),
                   field(secret, "text"),
+                  field(supplier, "relation", {
+                    relation: { datasetId, tableId: suppliers, fieldId: supplierId, many: false },
+                  }),
                   field(key, "text", { generated: "record-id" }),
                 ],
               },
+              { tableId: suppliers, name: "Suppliers", fields: [field(supplierId, "number")] },
             ],
             operations: [
-              { tableId, kind: "read", readOnly: true, fieldIds: [name, due, tags, key] },
+              { tableId, kind: "read", readOnly: true, fieldIds: [name, due, tags, supplier, key] },
             ],
           },
         }) as unknown as DatasetResult;
@@ -3170,6 +3184,13 @@ describe("CLI socket server", () => {
         { kind: "table" as const, sort: { fieldId: secret, direction: "asc" as const } },
         { kind: "table" as const, filters: [{ fieldId: datasetId, value: "x" }] },
         { kind: "table" as const, filters: [{ fieldId: tags, value: ["old"] }] },
+        // The list's own read refuses these, so saving one would leave the list unable to load.
+        { kind: "table" as const, filters: [{ fieldId: tags, value: ["new", "new"] }] },
+        { kind: "table" as const, filters: [{ fieldId: tags, value: "" }] },
+        { kind: "table" as const, filters: [{ fieldId: due, value: "" }] },
+        { kind: "table" as const, filters: [{ fieldId: due, value: "2026-02-30" }] },
+        { kind: "table" as const, filters: [{ fieldId: due, value: "2026-12-23T00:00:00Z" }] },
+        { kind: "table" as const, filters: [{ fieldId: supplier, value: "7" }] },
       ]) {
         await expect(
           invokeAny("canvasUpdate", { ...owner(), widgetId: list.id, revision, view }),
@@ -3237,6 +3258,41 @@ describe("CLI socket server", () => {
       const { reference, view, bounds: at } = removed;
       await invokeAny("canvasPlace", { ...owner(), reference, view, bounds: at });
       expect((await saved()).cards.at(-1)).toMatchObject({ reference, view, bounds: at });
+    });
+
+    it("puts back a plain table beside another view of its list", async () => {
+      const { view: _view, ...plain } = list;
+      const board = { ...list, id: cardId(7), view: { kind: "board" as const, field: name } };
+      await writeFile(target, JSON.stringify({ ...layout, cards: [plain, board] }));
+      const { reference, view, bounds: at } = await invokeAny("canvasRemove", {
+        ...owner(),
+        widgetId: list.id,
+        revision: await revisionOf(list.id),
+      });
+      expect(view).toEqual({ kind: "table" });
+      await expect(
+        invokeAny("canvasPlace", { ...owner(), reference, view, bounds: at }),
+      ).resolves.toMatchObject({ status: "placed", bounds: at });
+      expect((await saved()).cards).toHaveLength(2);
+    });
+
+    it("refuses to grow a layout past what the window opens, and says both sizes", async () => {
+      const large = { ...newer, note: "" };
+      const grown = { ...layout, cards: [...layout.cards.slice(0, -1), large] };
+      large.note = "x".repeat(
+        WORKSPACE_TEXT_EDITOR_MAX_BYTES - Buffer.byteLength(JSON.stringify(grown, null, 2)) - 1,
+      );
+      await writeFile(target, JSON.stringify(grown));
+      const before = await readFile(target, "utf8");
+      await expect(
+        invokeAny("canvasPlace", {
+          ...owner(),
+          reference: stock,
+          view: { kind: "board", field: name },
+        }),
+      ).rejects.toThrow(new RegExp(`limit ${WORKSPACE_TEXT_EDITOR_MAX_BYTES} bytes, observed`));
+      expect(writes).toBe(0);
+      expect(await readFile(target, "utf8")).toBe(before);
     });
 
     it("removes an app only while it is known to be closed", async () => {

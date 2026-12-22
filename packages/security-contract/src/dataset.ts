@@ -319,7 +319,8 @@ function sourcePath(value: unknown, extensions: readonly string[], path = "path"
 function unique(values: string[], path = "dataset", label = "values"): void {
   if (new Set(values).size !== values.length) fail(`${path} contains duplicate ${label}.`);
 }
-function date(value: string): boolean {
+/** Whether text is a real day, written YYYY-MM-DD. */
+export function isDatasetDate(value: string): boolean {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
   const parsed = new Date(`${value}T00:00:00.000Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -357,7 +358,7 @@ function validDefault(field: DatasetColumnField, value: AppBackendJson): boolean
     case "checkbox":
       return typeof value === "boolean";
     case "date":
-      return typeof value === "string" && date(value);
+      return typeof value === "string" && isDatasetDate(value);
     case "url": {
       if (typeof value !== "string" || value.trim() !== value || /\s/u.test(value)) return false;
       try {

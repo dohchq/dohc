@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { datasetColumnFields, type DatasetDescription } from "@dohc/security-contract/dataset";
+import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import {
+  datasetColumnFields,
+  isDatasetDate,
+  type DatasetDescription,
+} from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { COLLECTION_ICON_MAX_LENGTH } from "@dohc/workspace-contracts/collection";
 import { CollectionTableView } from "@dohc/workspace-contracts/canvas";
@@ -37,6 +42,48 @@ export function parseTableViews(
   return value;
 }
 
+// Whether a list's read takes this filter value (`valid` in datasetOperations.ts). One it refuses
+// would leave the whole list unable to load. Null finds records with no value.
+function filterFits(
+  field: DatasetDescription["tables"][number]["fields"][number],
+  value: AppBackendJson,
+  dataset: DatasetDescription,
+): boolean {
+  if (inputProblem(field, value)) return false;
+  if (value === null) return true;
+  if (value === "") return field.type === "text";
+  switch (field.type) {
+    case "checkbox":
+      return typeof value === "boolean";
+    case "date":
+      return typeof value === "string" && isDatasetDate(value);
+    case "select":
+      return typeof value === "string" && !!field.options?.includes(value);
+    case "multi-select":
+      return (
+        Array.isArray(value) &&
+        value.every((item) => typeof item === "string" && field.options?.includes(item)) &&
+        new Set(value).size === value.length
+      );
+    case "relation": {
+      // The description leaves out a target this person can't see.
+      const target = dataset.tables
+        .find((table) => table.tableId === field.relation?.tableId)
+        ?.fields.find((other) => other.fieldId === field.relation?.fieldId);
+      const keys = Array.isArray(value) ? value : [value];
+      return !target || keys.every((key) => (typeof key === "number") === (target.type === "number"));
+    }
+    case "vector":
+      return false;
+    case "text":
+    case "url":
+    case "attachment":
+      return typeof value === "string";
+    default:
+      return true;
+  }
+}
+
 export function validateTableView(
   view: CollectionTableView,
   dataset: DatasetDescription,
@@ -60,20 +107,7 @@ export function validateTableView(
     const field = fields.find((field) => field.fieldId === filter.fieldId);
     if (!field)
       throw Error("This view uses a field you cannot read. Edit the view before opening it.");
-    const value = filter.value;
-    if (
-      inputProblem(field, value) ||
-      (value !== null &&
-        ((field.type === "checkbox" && typeof value !== "boolean") ||
-          (["text", "url", "date", "select", "attachment"].includes(field.type) &&
-            typeof value !== "string") ||
-          (field.type === "select" && !field.options?.includes(String(value))) ||
-          (field.type === "multi-select" &&
-            (!Array.isArray(value) ||
-              value.some(
-                (value) => typeof value !== "string" || !field.options?.includes(value),
-              )))))
-    )
+    if (!filterFits(field, filter.value, dataset))
       throw Error(`Choose a valid filter for ${field.name}.`);
   }
   if (view.sort) {

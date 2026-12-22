@@ -26,6 +26,10 @@ import {
   MAX_CANVAS_FILE_BYTES,
 } from "../workspaces/workspaceEngineCaptureLimits";
 import {
+  WORKSPACE_TEXT_EDITOR_MAX_BYTES,
+  workspaceTextLimitReason,
+} from "../workspaces/workspaceTextLimits";
+import {
   awaitingTitle,
   listCanvasLayouts,
   readCanvasLayout,
@@ -198,7 +202,7 @@ export async function withRoomLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+          contentBase64: layoutBase64(next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -259,6 +263,14 @@ export async function nameRoomCanvas(
     result: undefined,
     layout: awaitingTitle(layout) ? { ...layout, title, autoTitle: "generated" } : undefined,
   }));
+}
+
+// The window opens a layout only up to this size, so an agent never saves a larger one.
+function layoutBase64(layout: Layout): string {
+  const bytes = Buffer.from(print(layout));
+  if (bytes.length > WORKSPACE_TEXT_EDITOR_MAX_BYTES)
+    throw new CliCommandError(workspaceTextLimitReason(bytes.length));
+  return bytes.toString("base64");
 }
 
 async function withOwnedCanvasLayout<T>(
@@ -323,7 +335,7 @@ async function withOwnedCanvasLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: Buffer.from(print(next.layout)).toString("base64"),
+          contentBase64: layoutBase64(next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -555,7 +567,14 @@ export async function removeWidget(
     check();
     assertClosed();
     return {
-      result: { title: layout.title, widgetId: id, reference, ...(view ? { view } : {}), bounds },
+      result: {
+        title: layout.title,
+        widgetId: id,
+        reference,
+        // A plain table saves no view. Naming it keeps a put-back from matching another view of the list.
+        ...(view ? { view } : kind === "table" ? { view: { kind: "table" } } : {}),
+        bounds,
+      },
       layout: removeCard(layout, id),
       check: assertClosed,
     };
