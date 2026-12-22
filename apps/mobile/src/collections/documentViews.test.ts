@@ -16,7 +16,6 @@ import {
   sortViewRecords,
   viewReadsAll,
   pageAtEnd,
-  pageLimit,
   pageOffered,
 } from "./documentViews";
 
@@ -311,8 +310,4 @@ describe("the end of the records", () => {
     expect(pageOffered({ nextPath: next, reading: "changed", readsAll: true })).toBeNull();
     expect(pageOffered({ nextPath: next, reading: "refresh", readsAll: true })).toBeNull();
   });
-});
-
-it("asks for a page at a time, or for every record a view needs in one answer", () => {
-  expect([0, 50, 150, 200, 250].map(pageLimit)).toEqual([50, 50, 150, 200, 200]);
 });

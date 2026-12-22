@@ -51,8 +51,8 @@ export function recordsChanged(
 }
 
 /**
- * How many records the phone reads before it sorts, filters or groups them. It is also the most the relay reads for one
- * answer (its PHONE_DOC_COLLECTION_MAX_SCAN), so they come in one.
+ * How many records the phone reads before it sorts, filters or groups them. It is also the most files the relay reads
+ * for one answer (its PHONE_DOC_COLLECTION_MAX_SCAN), so one answer holds them all unless some of those are hidden.
  */
 export const SORT_SCAN_LIMIT = 200;
 
@@ -93,10 +93,6 @@ export function pageAtEnd(state: {
 
 /** How many records a plain list reads at a time. */
 export const RECORD_PAGE = 50;
-
-/** How many records to ask the relay for when `wanted` more are needed: at least a page, at most what one answer holds. */
-export const pageLimit = (wanted: number) =>
-  Math.min(SORT_SCAN_LIMIT, Math.max(RECORD_PAGE, wanted));
 
 /**
  * The page a sort, a filter, a board or a calendar offers to read below its records while more are unread. Records

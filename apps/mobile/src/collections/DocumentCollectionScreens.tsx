@@ -60,7 +60,6 @@ import {
   recordsChanged,
   shownType,
   pageAtEnd,
-  pageLimit,
   pageOffered,
   RECORD_PAGE,
   sampleNotice,
@@ -237,14 +236,14 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             {
               collectionPath,
               ...(afterPath ? { afterPath } : {}),
-              limit: pageLimit(count),
+              limit: Math.min(SORT_SCAN_LIMIT, count),
               ...(searchQuery ? { search: searchQuery } : {}),
             },
             abort.signal,
           )
         ).value;
       try {
-        const value = await read(after, wanted(known.current));
+        const value = await read(after, Math.max(RECORD_PAGE, wanted(known.current)));
         if (!lands()) return;
         if (value.kind === "missing") {
           setMissing(true);
