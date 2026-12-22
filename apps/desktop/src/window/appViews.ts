@@ -365,6 +365,9 @@ export function canvasInputPoint(
   return { x: (point.x - origin.x) / scale, y: (point.y - origin.y) / scale };
 }
 
+// The words a share link's page shows (services/share-web/src/appLaunch.ts).
+const RECEIVED_APP_CRASHED = "This app stopped working. Tell the person who shared it with you.";
+
 export function registerAppViews<Workspace extends { workspaceId: string }>(dependencies: {
   receivedApp?(
     operation: AppViewOperation<Workspace>,
@@ -1215,7 +1218,14 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           await guardPartition(entry.partition);
           operation.assertCurrent();
           if (entry.closed) throw Error("This app closed.");
-          return await opened(await received.launch(), received.publicationId, false, false);
+          const launched = await received.launch(() =>
+            emit(entry, {
+              kind: "app-crashed",
+              viewId: entry.viewId,
+              message: RECEIVED_APP_CRASHED,
+            }),
+          );
+          return await opened(launched, received.publicationId, false, false);
         }
         const { sessionDigest, appRoot, viewId } = input;
         let active;
