@@ -142,17 +142,32 @@ interface LaneRead extends ChatThreadShown {
   postMarks: readonly ReadMark[];
   reacted: readonly ReactionRead[];
   focus: { asked: string; found: boolean } | null;
+  // The host's sign-in when a lane's messages were read.
+  signIn?: number;
 }
 
-// The last read of each conversation a host showed, by workspace, account and
-// conversation. One opened again shows its read once a check finds nothing
-// changed, so an earlier version of it never shows.
-export type ChatThreadReads = Map<string, LaneRead>;
+// The last read of each lane a host showed, by workspace and conversation. One
+// opened again shows its read once a check finds nothing changed, so an
+// earlier version of it never shows.
+export interface ChatThreadReads {
+  lanes: Map<string, LaneRead>;
+  // Whose messages are the reader's own changes with the account, so a read
+  // from an earlier sign-in is never kept.
+  signIn: number;
+}
+
+export const emptyChatThreadReads = (): ChatThreadReads => ({ lanes: new Map(), signIn: 0 });
 
 export function useChatThreadReads(): ChatThreadReads {
-  const [reads] = useState<ChatThreadReads>(() => new Map());
-  // Whose messages are the reader's own changes with the account.
-  useEffect(() => bridge().onCloudSessionChanged(() => reads.clear()), [reads]);
+  const [reads] = useState(emptyChatThreadReads);
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(() => {
+        reads.signIn += 1;
+        reads.lanes.clear();
+      }),
+    [reads],
+  );
   return reads;
 }
 
@@ -289,6 +304,7 @@ export function useChatThreadView(input: {
       const force = ask.force;
       const previous = base.current;
       const askedFor = focus.current;
+      const signIn = keptReads?.signIn;
       // What this read answers, unless a newer one dropped it. The next read
       // compares with it even before it paints.
       const landed = (value: LaneRead) => {
@@ -299,13 +315,18 @@ export function useChatThreadView(input: {
         }
         return value;
       };
+      // Without an agent's runs the chat still shows.
+      const readRuns = (id: string) =>
+        desktop
+          .chatRunRecordsForThread({ workspaceId, threadId: id })
+          .then((read) => read.runs)
+          .catch(() => ({}));
       const readThread = async (id: string) => {
-        const [page, reacted, polled, ran, filed] = await Promise.all([
+        const [page, reacted, polled, runs, filed] = await Promise.all([
           desktop.listChatMessages({ workspaceId, threadId: id }),
           desktop.listChatReactions({ workspaceId, threadId: id }),
           desktop.listChatThreadDecisions({ workspaceId, threadId: id }),
-          // Without an agent's runs the chat still shows.
-          desktop.chatRunRecordsForThread({ workspaceId, threadId: id }).catch(() => null),
+          readRuns(id),
           id === postId ? desktop.listChatThreadAttachments({ workspaceId, threadId: id }) : null,
         ]);
         return {
@@ -314,7 +335,7 @@ export function useChatThreadView(input: {
           reacted,
           decisions: polled.decisions,
           attachments: filed?.attachments ?? [],
-          runs: ran?.runs ?? {},
+          runs,
         };
       };
 
@@ -462,10 +483,15 @@ export function useChatThreadView(input: {
           (run) => run.endedAtMs === undefined && run.runId !== liveRunId,
         );
       // Opened again with nothing unread, so there's no New divider to place.
-      const kept = previous ? undefined : keptReads?.get(key);
+      const kept = previous ? undefined : keptReads?.lanes.get(key);
       if (kept && unchanged(kept) && [...lane, ...posts].every((each) => each.unreadCount === 0))
         return landed({
           ...kept,
+          // A reply can be linked to its run late, and no revision says so.
+          runs: Object.assign(
+            {},
+            ...(await Promise.all([...lane, ...posts].map((each) => readRuns(each.id)))),
+          ),
           dispatch,
           firstUnreadMessageId: null,
           readAt: Object.fromEntries(Object.keys(kept.readAt).map((id) => [id, start])),
@@ -531,6 +557,7 @@ export function useChatThreadView(input: {
         }),
         reacted: reads.map((read) => ({ threadId: read.id, ...read.reacted, ticket })),
         focus: judged(messages),
+        signIn,
       });
     },
   });
@@ -730,7 +757,7 @@ export function useChatThreadView(input: {
   }, [channelId, open, postId, shown]);
 
   useEffect(() => {
-    if (keptReads && value && value.messages.length > 0) keepChatView(keptReads, key, value);
+    if (keptReads && value?.signIn === keptReads.signIn) keepChatView(keptReads.lanes, key, value);
   }, [key, keptReads, value]);
 
   // Reactions paint with the read that listed them.

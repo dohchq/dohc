@@ -5,6 +5,7 @@ import type {
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
+  ChatRunRecord,
   DohcDesktopBridge,
   JoinedSharedChannelRow,
   ListChatChannelSharesResult,
@@ -32,6 +33,7 @@ interface Thread {
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
   attachments: ChatAttachmentRecord[];
+  runs: Record<string, ChatRunRecord>;
 }
 
 const IDLE: ChatDispatchStateForThreadResult = {
@@ -105,6 +107,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       messages: [],
       decisions: [],
       attachments: [],
+      runs: {},
     });
   };
   const owns = (input: { workspaceId: string }) => {
@@ -184,7 +187,9 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         attachments: [...thread(input.threadId).attachments],
       })),
     chatRunRecordsForThread: (input) =>
-      answer("chatRunRecordsForThread", input, () => ({ runs: {} })),
+      answer("chatRunRecordsForThread", input, () => ({
+        runs: { ...thread(input.threadId).runs },
+      })),
     chatDispatchStateForThread: (input) =>
       answer("chatDispatchStateForThread", input, () => ({ ...dispatch })),
     markChatThreadRead: (input) =>
@@ -325,6 +330,19 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         each.id === messageId ? { ...each, body: "", deletedAtMs: at } : each,
       );
       saved.revision += 1;
+    },
+    // A message is linked to the finished run it came from. No revision says so.
+    linkRun(threadId: string, messageId: string) {
+      at += 1;
+      thread(threadId).runs[messageId] = {
+        runId: `run-${messageId}`,
+        threadId,
+        triggerMessageId: messageId,
+        command: "nova reply",
+        startedAtMs: at,
+        endedAtMs: at,
+        exitCode: 0,
+      };
     },
     // A question in a thread, answered elsewhere.
     settle(threadId: string, messageId: string, by: string, chosenOption?: string) {

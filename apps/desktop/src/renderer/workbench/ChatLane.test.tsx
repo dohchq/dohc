@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
 import { RoomLane } from "./ChatLane.testHarness";
+import { emptyChatThreadReads } from "./chatThreadView";
 import { agentMentionId } from "../../settings/userSettings";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
@@ -1851,7 +1852,7 @@ describe("ChatLane reads that fail", () => {
   });
 
   it("never shows one home's kept read in another home", async () => {
-    const reads = new Map();
+    const reads = emptyChatThreadReads();
     const first = render(withExtra({ reads }));
     await screen.findByText("Old message");
     first.unmount();

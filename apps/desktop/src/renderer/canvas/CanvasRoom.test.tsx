@@ -782,19 +782,67 @@ it("shows a question answered while its Room was hidden as answered", async () =
   expect(screen.queryByTestId("chats-lane-poll-send")).toBeNull();
 });
 
-it("reads a Room again after the account changes", async () => {
-  let changed = () => {};
-  vi.stubGlobal("dohcDesktop", {
-    ...bridgeMock,
-    ...chat.port,
-    onCloudSessionChanged: (listener: () => void) => {
-      changed = listener;
-      return () => {};
-    },
-  });
+it("shows run details linked to a reply while its Room was hidden", async () => {
   const view = await leaveShop();
-  act(() => changed());
+  chat.linkRun("shop-talk", "m2");
   view.rerender(room("Shop"));
   await screen.findByText("Order more");
-  expect(shopReads()).toHaveLength(2);
+  expect(shopReads()).toHaveLength(1);
+  fireEvent.click(screen.getByTestId("chats-lane-more"));
+  expect(await screen.findByTestId("chats-lane-more-run-details")).toBeTruthy();
 });
+
+it("shows a message sent in a Room opened again before it is read", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Stock is low");
+  const view = render(room("Shop"));
+  await screen.findByText("Stock is low");
+  write("Ordering now");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(shopReads()).toHaveLength(2));
+  await waitFor(() => expect(shopMarks()).toHaveLength(2));
+  view.rerender(room("Fair"));
+  await screen.findByText("Send a message to the Room");
+  view.rerender(room("Shop"));
+  await screen.findByText("Ordering now");
+  expect(shopReads()).toHaveLength(2);
+
+  const release = chat.hold("listChatMessages");
+  write("Ordered");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(shopReads()).toHaveLength(3));
+  expect(screen.getByText("Ordered").closest("[data-message-id]")).toBeTruthy();
+  await act(async () => release());
+  expect(screen.getAllByText("Ordered")).toHaveLength(1);
+});
+
+it.each(["while it was hidden", "while it was open"])(
+  "reads a Room again after the account changes %s",
+  async (when) => {
+    let changed = () => {};
+    vi.stubGlobal("dohcDesktop", {
+      ...bridgeMock,
+      ...chat.port,
+      onCloudSessionChanged: (listener: () => void) => {
+        changed = listener;
+        return () => {};
+      },
+    });
+    const view = await leaveShop();
+    if (when === "while it was open") {
+      view.rerender(room("Shop"));
+      await screen.findByText("Order more");
+      act(() => changed());
+      // The open Room lands a new state without reading its messages.
+      chat.setDispatch({ paused: true });
+      await act(async () => chat.emit());
+      expect(await screen.findByTestId("chats-lane-dispatch-status")).toBeTruthy();
+      expect(shopReads()).toHaveLength(1);
+      view.rerender(room("Fair"));
+      await screen.findByText("Book a stall");
+    } else act(() => changed());
+    view.rerender(room("Shop"));
+    await screen.findByText("Order more");
+    expect(shopReads()).toHaveLength(2);
+  },
+);
