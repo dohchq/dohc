@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { PortalOverlays } from "../Overlay";
+import { MODAL_CLASS, PortalOverlays } from "../Overlay";
 import { onOverlayClose, onOverlayOpen } from "../overlayStack";
 
 /**
@@ -16,6 +16,18 @@ import { onOverlayClose, onOverlayOpen } from "../overlayStack";
  * the whole window.
  */
 export const CanvasVisible = createContext(true);
+
+/**
+ * Whether a dialog that `box` is not in is open. Every editor on a canvas asks
+ * this at once, so it reads the browser's live list, which is searched once and
+ * never out of date. It stops at the first such dialog: reading the list back
+ * and forth would search the page again for each editor.
+ */
+function underDialog(box: Element): boolean {
+  for (const modal of document.getElementsByClassName(MODAL_CLASS))
+    if (!modal.contains(box)) return true;
+  return false;
+}
 
 /**
  * Holds popovers that place themselves with `position: fixed` in window
@@ -39,7 +51,7 @@ export function CanvasTopLayer(props: { children: ReactNode }) {
       const cover =
         !visible ||
         box.closest("[hidden], [inert]") !== null ||
-        [...document.querySelectorAll("[data-dohc-modal]")].some((modal) => !modal.contains(box));
+        underDialog(box);
       box.togglePopover?.(!cover);
       setCovered(cover);
     };
