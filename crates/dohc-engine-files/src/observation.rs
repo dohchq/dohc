@@ -4,7 +4,7 @@ mod folder;
 
 use crate::floor;
 use crate::scan::FailedPath;
-use folder::{Child, Folder, Kind};
+use folder::{Child, Folder, Kind, RelativeProbe};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
@@ -84,6 +84,7 @@ pub struct ObservationWalker {
     feed: ObservationFeed,
     #[cfg(target_vendor = "apple")]
     ignores_case: std::sync::OnceLock<bool>,
+    scoped_spelling_supported: std::sync::OnceLock<bool>,
 }
 
 impl ObservationWalker {
@@ -93,7 +94,14 @@ impl ObservationWalker {
             feed,
             #[cfg(target_vendor = "apple")]
             ignores_case: std::sync::OnceLock::new(),
+            scoped_spelling_supported: std::sync::OnceLock::new(),
         }
+    }
+
+    fn supports_scoped_spelling(&self, root: &std::path::Path) -> bool {
+        *self
+            .scoped_spelling_supported
+            .get_or_init(|| root_supports_scoped_spelling(root))
     }
 
     /// Whether names compare as the volume at `root` compares them: always on
@@ -154,6 +162,7 @@ impl ObservationWalker {
         let mut digests = BTreeMap::new();
         let mut stack: Vec<(Option<Pending>, String)> = vec![(None, String::new())];
         let folds = self.folds_names(root);
+        let mut has_hard_linked_files = false;
         let mut entries = 0;
         while let Some((pending, relative)) = stack.pop() {
             if listing.len() + failed.len() > self.bounds.max_files {
@@ -253,6 +262,9 @@ impl ObservationWalker {
                         continue;
                     }
                 };
+                if facts.hard_linked {
+                    has_hard_linked_files = true;
+                }
                 let mut entry = ObservedEntry {
                     #[cfg(any(windows, target_vendor = "apple"))]
                     key: if !folds {
@@ -290,14 +302,172 @@ impl ObservationWalker {
             &mut failed,
             &mut digests,
         );
-        self.feed.publish(
+        self.feed.publish_with_links(
             listing,
             folder_paths,
             digests,
             &failed,
             self.bounds.max_files,
             folds,
+            has_hard_linked_files,
         )?;
+        Ok(true)
+    }
+
+    /// Observe only a bounded set of hinted workspace-relative paths when every
+    /// hint is a proven single-link in-place modification of an existing
+    /// observed regular file (or a still-present single-link ignored/noise
+    /// file). Any membership change, vanished untracked hint, folder/symlink/
+    /// hard-link/dataless/spelling ambiguity, or pre-baseline state delegates
+    /// cleanly to a full [`Self::observe`].
+    pub fn observe_paths(
+        &self,
+        root: &std::path::Path,
+        hints: &[String],
+        token: &crate::CancellationToken,
+    ) -> Result<bool, crate::FilesError> {
+        if hints.is_empty() || !self.supports_scoped_spelling(root) {
+            return self.observe(root, token);
+        }
+        let folds = self.folds_names(root);
+        let started_ms = crate::reconcile::now_ms();
+        let (tracked_checks, ignored_or_noise_checks, previous_racy) = {
+            let state = self
+                .feed
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !state.listing_valid
+                || state.has_hard_linked_files
+                || state.has_failed_paths
+                || state
+                    .racy
+                    .keys()
+                    .any(|path| floor::has_ignored_segment(path))
+                || hints.len().saturating_add(state.racy.len())
+                    > crate::watch::MAX_SCOPED_WATCH_HINTS
+            {
+                drop(state);
+                return self.observe(root, token);
+            }
+            let mut tracked_checks: BTreeSet<String> = BTreeSet::new();
+            let mut ignored_or_noise_checks: BTreeSet<String> = BTreeSet::new();
+            for hint in hints {
+                if !is_valid_relative_hint(hint) || crate::watch::is_dohc_full_rescan_path(hint) {
+                    drop(state);
+                    return self.observe(root, token);
+                }
+                let key = entry_key(hint, folds);
+                if matches_known_folder(&state.folders, &state.folded_folders, hint, &key, folds) {
+                    drop(state);
+                    return self.observe(root, token);
+                }
+                if floor::has_ignored_segment(hint) {
+                    ignored_or_noise_checks.insert(hint.clone());
+                    continue;
+                }
+                let leaf = hint.rsplit('/').next().unwrap_or(hint);
+                if editor_noise(&floor::normalize_segment(leaf)) {
+                    if key_group_range(&state.listing, &key).is_some() {
+                        drop(state);
+                        return self.observe(root, token);
+                    }
+                    ignored_or_noise_checks.insert(hint.clone());
+                    continue;
+                }
+                if !all_ancestors_in_folders(&state.folders, hint)
+                    || !matches_single_regular_entry(&state.listing, hint, &key)
+                {
+                    drop(state);
+                    return self.observe(root, token);
+                }
+                tracked_checks.insert(hint.clone());
+            }
+            for racy_path in state.racy.keys() {
+                if !is_valid_relative_hint(racy_path)
+                    || crate::watch::is_dohc_full_rescan_path(racy_path)
+                {
+                    drop(state);
+                    return self.observe(root, token);
+                }
+                let key = entry_key(racy_path, folds);
+                if !all_ancestors_in_folders(&state.folders, racy_path)
+                    || !matches_single_regular_entry(&state.listing, racy_path, &key)
+                {
+                    drop(state);
+                    return self.observe(root, token);
+                }
+                tracked_checks.insert(racy_path.clone());
+            }
+            (
+                tracked_checks,
+                ignored_or_noise_checks,
+                state.racy.keys().cloned().collect::<BTreeSet<_>>(),
+            )
+        };
+
+        let root_folder = match Folder::root(root) {
+            Ok(folder) => folder,
+            Err(_) => return self.observe(root, token),
+        };
+        #[cfg(target_os = "macos")]
+        let canonical_root = std::fs::canonicalize(root).ok();
+        #[cfg(not(target_os = "macos"))]
+        let canonical_root: Option<std::path::PathBuf> = None;
+
+        for path in &ignored_or_noise_checks {
+            if token.is_cancelled() {
+                return Ok(false);
+            }
+            if !matches!(
+                root_folder.probe_relative(path),
+                RelativeProbe::File { facts, .. } if !facts.hard_linked
+            ) {
+                return self.observe(root, token);
+            }
+        }
+
+        let content = ContentRule {
+            started_ms,
+            previous_racy,
+            max_file_bytes: self.bounds.max_file_bytes,
+        };
+        let mut updates = Vec::with_capacity(tracked_checks.len());
+        let mut digests = BTreeMap::new();
+        for path in tracked_checks {
+            if token.is_cancelled() {
+                return Ok(false);
+            }
+            let (parent, child, facts) = match root_folder.probe_relative(&path) {
+                RelativeProbe::File {
+                    parent,
+                    child,
+                    facts,
+                } if !facts.hard_linked && !facts.dataless => (parent, child, facts),
+                _ => return self.observe(root, token),
+            };
+            if !exact_disk_spelling_matches(root, canonical_root.as_deref(), &path) {
+                return self.observe(root, token);
+            }
+            let mut entry = ObservedEntry {
+                #[cfg(any(windows, target_vendor = "apple"))]
+                key: entry_key(&path, folds),
+                path,
+                symlink: facts.symlink,
+                size: facts.size,
+                modified: facts.modified,
+                #[cfg(unix)]
+                changed: facts.changed,
+            };
+            if let Some(check) = content.check(&parent, &child, &mut entry) {
+                digests.insert(entry.path.clone(), check);
+            }
+            updates.push(entry);
+        }
+
+        if !self.feed.publish_scoped(updates, digests)? {
+            return self.observe(root, token);
+        }
         Ok(true)
     }
 }
@@ -515,15 +685,22 @@ struct State {
     listing: Vec<ObservedEntry>,
     /// The listing's folder paths, sorted.
     folders: Vec<String>,
+    /// Folded folder paths (when `folds == true`), so a case/NFC-variant folder
+    /// event never slips past scoped checks.
+    folded_folders: BTreeSet<String>,
     /// Digests of the listing's files whose times were recent when read.
     racy: BTreeMap<String, [u8; 32]>,
     listing_valid: bool,
+    has_hard_linked_files: bool,
+    has_failed_paths: bool,
     ready: bool,
     revision: u64,
     floor: u64,
     ring: VecDeque<Batch>,
     facts: usize,
     bytes: usize,
+    scoped_observations: u64,
+    full_observations: u64,
 }
 
 /// One bounded ring and coalescing wake per workspace binding. A slow reader
@@ -562,14 +739,19 @@ impl ObservationFeed {
             state: Arc::new(Mutex::new(State {
                 listing: Vec::new(),
                 folders: Vec::new(),
+                folded_folders: BTreeSet::new(),
                 racy: BTreeMap::new(),
                 listing_valid: false,
+                has_hard_linked_files: false,
+                has_failed_paths: false,
                 ready: false,
                 revision: 0,
                 floor: 0,
                 ring: VecDeque::new(),
                 facts: 0,
                 bytes: 0,
+                scoped_observations: 0,
+                full_observations: 0,
             })),
             wake,
         }
@@ -577,6 +759,22 @@ impl ObservationFeed {
 
     pub fn subscribe(&self) -> tokio::sync::watch::Receiver<ObservationCursor> {
         self.wake.subscribe()
+    }
+
+    /// Number of path-scoped incremental observations published by this feed.
+    pub fn scoped_observation_count(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .scoped_observations
+    }
+
+    /// Number of full workspace observations published by this feed.
+    pub fn full_observation_count(&self) -> u64 {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .full_observations
     }
 
     pub fn changes_since(&self, cursor: Option<&ObservationCursor>) -> ObservationChanges {
@@ -618,8 +816,11 @@ impl ObservationFeed {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.listing.clear();
         state.folders.clear();
+        state.folded_folders.clear();
         state.racy.clear();
         state.listing_valid = false;
+        state.has_hard_linked_files = false;
+        state.has_failed_paths = false;
         state.ready = true;
         state.revision += 1;
         state.floor = state.revision;
@@ -634,7 +835,21 @@ impl ObservationFeed {
 
     /// `folds` says whether `listing`'s keys fold names, so a failed path
     /// reads the same way.
+    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn publish(
+        &self,
+        listing: Vec<ObservedEntry>,
+        folders: Vec<String>,
+        digests: BTreeMap<String, ContentCheck>,
+        failed: &[FailedPath],
+        cap: usize,
+        folds: bool,
+    ) -> Result<(), crate::FilesError> {
+        self.publish_with_links(listing, folders, digests, failed, cap, folds, false)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn publish_with_links(
         &self,
         mut listing: Vec<ObservedEntry>,
         mut folders: Vec<String>,
@@ -642,6 +857,7 @@ impl ObservationFeed {
         failed: &[FailedPath],
         cap: usize,
         folds: bool,
+        has_hard_linked_files: bool,
     ) -> Result<(), crate::FilesError> {
         let mut state = self
             .state
@@ -751,8 +967,18 @@ impl ObservationFeed {
         folders.sort_unstable();
         folders.dedup();
         let folders_changed = state.listing_valid && state.folders != folders;
+        state.folded_folders = if folds {
+            folders
+                .iter()
+                .map(|folder| entry_key(folder, true))
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         state.listing = listing;
         state.folders = folders;
+        state.has_hard_linked_files = has_hard_linked_files;
+        state.has_failed_paths = !failed.is_empty();
         state.racy = digests
             .into_iter()
             .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
@@ -760,6 +986,7 @@ impl ObservationFeed {
         let baseline = !state.listing_valid;
         state.listing_valid = true;
         state.ready = true;
+        state.full_observations = state.full_observations.saturating_add(1);
         if baseline || overflow || folders_changed || !changes.is_empty() {
             state.revision += 1;
             if baseline || overflow {
@@ -797,6 +1024,282 @@ impl ObservationFeed {
         }
         Ok(())
     }
+
+    /// Apply in-place updates for a bounded set of existing single-entry
+    /// regular files without cloning, sorting, or diffing the whole listing.
+    /// Returns `Ok(false)` if the listing was invalidated or no longer matches
+    /// every update as a single-entry group, signaling the caller to run a full
+    /// observation.
+    pub(crate) fn publish_scoped(
+        &self,
+        updates: Vec<ObservedEntry>,
+        digests: BTreeMap<String, ContentCheck>,
+    ) -> Result<bool, crate::FilesError> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !state.listing_valid || state.has_hard_linked_files || state.has_failed_paths {
+            return Ok(false);
+        }
+        let mut indices = Vec::with_capacity(updates.len());
+        for entry in &updates {
+            let Some((start, end)) = key_group_range(&state.listing, entry.key()) else {
+                return Ok(false);
+            };
+            if end - start != 1 || state.listing[start].path != entry.path {
+                return Ok(false);
+            }
+            indices.push(start);
+        }
+        let rewritten: BTreeSet<&str> = digests
+            .iter()
+            .filter(|(path, check)| {
+                check.digest.is_some_and(|digest| {
+                    state
+                        .racy
+                        .get(*path)
+                        .is_some_and(|before| *before != digest)
+                })
+            })
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let mut changes = BTreeMap::new();
+        let mut bytes = 0;
+        let mut overflow = false;
+        for (&index, entry) in indices.iter().zip(&updates) {
+            let before = &state.listing[index];
+            if before != entry || rewritten.contains(entry.path.as_str()) {
+                let path = sidecar_base(&entry.path).unwrap_or(&entry.path);
+                if !changes.contains_key(path) {
+                    bytes += fact_bytes(path);
+                    if changes.len() == MAX_RING_FACTS || bytes > MAX_RING_BYTES {
+                        overflow = true;
+                        break;
+                    }
+                }
+                if let Some(base) = sidecar_base(&entry.path) {
+                    changes
+                        .entry(base.to_owned())
+                        .or_insert(FileChangeKind::Changed);
+                } else {
+                    changes.insert(entry.path.clone(), FileChangeKind::Changed);
+                }
+            }
+        }
+        for (index, entry) in indices.into_iter().zip(updates) {
+            state.listing[index] = entry;
+        }
+        state.racy = digests
+            .into_iter()
+            .filter_map(|(path, check)| Some((path, check.digest.filter(|_| check.recent)?)))
+            .collect();
+        state.scoped_observations = state.scoped_observations.saturating_add(1);
+        if overflow || !changes.is_empty() {
+            state.revision += 1;
+            if overflow {
+                state.ring.clear();
+                state.facts = 0;
+                state.bytes = 0;
+                state.floor = state.revision;
+            } else {
+                let facts: Vec<_> = changes
+                    .into_iter()
+                    .map(|(path, kind)| FileChange { path, kind })
+                    .collect();
+                state.facts += facts.len();
+                state.bytes += bytes;
+                let revision = state.revision;
+                state.ring.push_back(Batch {
+                    revision,
+                    facts,
+                    folders_changed: false,
+                    bytes,
+                });
+                while state.facts > MAX_RING_FACTS || state.bytes > MAX_RING_BYTES {
+                    let removed = state.ring.pop_front().expect("over budget ring");
+                    state.facts -= removed.facts.len();
+                    state.bytes -= removed.bytes;
+                    state.floor = removed.revision;
+                }
+            }
+            self.wake.send_replace(ObservationCursor {
+                generation: self.generation.clone(),
+                revision: state.revision,
+            });
+        }
+        Ok(true)
+    }
+}
+
+/// Whether `root` sits on a local filesystem where O(1) exact-spelling
+/// verification without `read_dir` is sound.
+pub(crate) fn root_supports_scoped_spelling(root: &std::path::Path) -> bool {
+    #[cfg(windows)]
+    {
+        let _ = root;
+        true
+    }
+    #[cfg(target_os = "macos")]
+    {
+        const MNT_LOCAL: u32 = 0x1000;
+        rustix::fs::statfs(root).is_ok_and(|stat| {
+            let name: Vec<u8> = stat
+                .f_fstypename
+                .iter()
+                .take_while(|&&byte| byte != 0)
+                .map(|&byte| byte as u8)
+                .collect();
+            stat.f_flags & MNT_LOCAL != 0 && matches!(name.as_slice(), b"apfs" | b"hfs")
+        })
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        const LOCAL_CASE_SENSITIVE: [u32; 4] = [0xef53, 0x9123_683e, 0x5846_5342, 0x0102_1994];
+        if !rustix::fs::statfs(root)
+            .is_ok_and(|stat| LOCAL_CASE_SENSITIVE.contains(&(stat.f_type as u32)))
+        {
+            return false;
+        }
+        // If `.dohc` is present, also confirm the root does not fold case.
+        if let Ok(own) = std::fs::symlink_metadata(root.join(".dohc"))
+            && let Ok(upper) = std::fs::symlink_metadata(root.join(".DOHC"))
+            && (upper.dev(), upper.ino()) == (own.dev(), own.ino())
+        {
+            return false;
+        }
+        true
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = root;
+        false
+    }
+}
+
+/// O(1) exact-spelling check for a path already verified symlink-free and
+/// single-linked under `root`.
+pub(crate) fn exact_disk_spelling_matches(
+    root: &std::path::Path,
+    canonical_root: Option<&std::path::Path>,
+    relative: &str,
+) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        let Some(canon_root) = canonical_root else {
+            return false;
+        };
+        let Ok(canon_file) = std::fs::canonicalize(root.join(relative)) else {
+            return false;
+        };
+        let Ok(stripped) = canon_file.strip_prefix(canon_root) else {
+            return false;
+        };
+        stripped.to_str() == Some(relative)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (root, canonical_root, relative);
+        true
+    }
+}
+
+fn is_valid_relative_hint(hint: &str) -> bool {
+    if hint.is_empty() {
+        return false;
+    }
+    for segment in hint.split('/') {
+        if segment.is_empty() || matches!(segment, "." | "..") || segment.contains(['\\', '\0']) {
+            return false;
+        }
+        #[cfg(windows)]
+        if segment.contains('~') {
+            return false;
+        }
+    }
+    true
+}
+
+fn entry_key(path: &str, folds: bool) -> String {
+    if !folds {
+        return path.to_owned();
+    }
+    path.split('/')
+        .map(floor::normalize_segment)
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+fn all_ancestors_in_folders(folders: &[String], path: &str) -> bool {
+    for (index, _) in path.match_indices('/') {
+        let ancestor = &path[..index];
+        if folders
+            .binary_search_by(|folder| folder.as_str().cmp(ancestor))
+            .is_err()
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn matches_known_folder(
+    folders: &[String],
+    folded_folders: &BTreeSet<String>,
+    hint: &str,
+    folded: &str,
+    folds: bool,
+) -> bool {
+    if folders
+        .binary_search_by(|folder| folder.as_str().cmp(hint))
+        .is_ok()
+    {
+        return true;
+    }
+    let prefix = format!("{hint}/");
+    let pos = folders.partition_point(|folder| folder.as_str() < prefix.as_str());
+    if folders
+        .get(pos)
+        .is_some_and(|folder| folder.starts_with(&prefix))
+    {
+        return true;
+    }
+    if folds {
+        if folded_folders.contains(folded) {
+            return true;
+        }
+        let folded_prefix = format!("{folded}/");
+        if folded_folders
+            .range(folded_prefix.clone()..)
+            .next()
+            .is_some_and(|folder| folder.starts_with(&folded_prefix))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Inclusive-exclusive slice bounds `[start, end)` of entries in sorted
+/// `listing` whose folded `key()` equals `key`.
+fn key_group_range(listing: &[ObservedEntry], key: &str) -> Option<(usize, usize)> {
+    let start = listing.partition_point(|entry| entry.key() < key);
+    if listing.get(start).is_none_or(|entry| entry.key() != key) {
+        return None;
+    }
+    let mut end = start + 1;
+    while listing.get(end).is_some_and(|entry| entry.key() == key) {
+        end += 1;
+    }
+    Some((start, end))
+}
+
+fn matches_single_regular_entry(listing: &[ObservedEntry], path: &str, key: &str) -> bool {
+    let Some((start, end)) = key_group_range(listing, key) else {
+        return false;
+    };
+    end - start == 1 && listing[start].path == path && !listing[start].symlink
 }
 
 /// Whether the volume holding `root` ignores case. The volume answers lookups
@@ -1134,6 +1637,235 @@ mod tests {
             feed.changes_since(Some(&cursor)).facts,
             vec![fact("dir/a", FileChangeKind::Disappeared)]
         );
+    }
+
+    #[test]
+    fn scoped_observation_handles_nested_edits_and_escalates_on_membership_and_aliases() {
+        let f = Fixture::new();
+        f.write("notes/a.md", "a1");
+        f.write("notes/b.md", "b1");
+        f.write(".dohc/chats/c.json", "{}");
+        f.scan(&f.cursor());
+        let full_after_baseline = f.feed.full_observation_count();
+        let scoped_before = f.feed.scoped_observation_count();
+
+        // In-place edit on a nested tracked file uses the scoped path.
+        let cursor = f.cursor();
+        f.write("notes/a.md", "a2-longer");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            f.feed.changes_since(Some(&cursor)).facts,
+            vec![fact("notes/a.md", FileChangeKind::Changed)]
+        );
+        assert_eq!(f.feed.full_observation_count(), full_after_baseline);
+        assert_eq!(f.feed.scoped_observation_count(), scoped_before + 1);
+
+        // Present single-link ignored file under `.dohc/chats/*` stays scoped (no full walk).
+        let cursor = f.cursor();
+        f.write(".dohc/chats/c.json", "{\"n\":1}");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &[".dohc/chats/c.json".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert!(f.feed.changes_since(Some(&cursor)).facts.is_empty());
+        assert_eq!(f.feed.full_observation_count(), full_after_baseline);
+
+        // Transient hard-link alias through editor noise that vanishes before
+        // settle must escalate to Full and observe the edit to `notes/a.md`.
+        let cursor = f.cursor();
+        let alias = f.root.path().join("notes/b.md.tmp");
+        std::fs::hard_link(f.root.path().join("notes/a.md"), &alias).unwrap();
+        std::fs::write(&alias, "a3-via-vanished-alias").unwrap();
+        std::fs::remove_file(alias).unwrap();
+        f.write("notes/b.md", "b2-changed");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/b.md.tmp".to_owned(), "notes/b.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            f.feed.changes_since(Some(&cursor)).facts,
+            vec![
+                fact("notes/a.md", FileChangeKind::Changed),
+                fact("notes/b.md", FileChangeKind::Changed),
+            ]
+        );
+        assert_eq!(f.feed.full_observation_count(), full_after_baseline + 1);
+
+        // Case-variant folder deletion escalates to Full and disappears descendants.
+        // Use a fresh folder name so the stored spelling is unambiguous on both
+        // case-sensitive (Linux) and case-folding (APFS/NTFS) volumes.
+        f.write("case_dir/sub.md", "sub");
+        f.scan(&f.cursor());
+        let full_before_dir = f.feed.full_observation_count();
+        let cursor = f.cursor();
+        std::fs::remove_dir_all(f.root.path().join("case_dir")).unwrap();
+        let folder_hint = if FOLDS { "CASE_DIR" } else { "case_dir" };
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &[folder_hint.to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert!(f.feed.full_observation_count() > full_before_dir);
+        assert!(
+            f.feed
+                .changes_since(Some(&cursor))
+                .facts
+                .contains(&fact("case_dir/sub.md", FileChangeKind::Disappeared))
+        );
+
+        // An incomplete baseline (`failed` non-empty) must disable scoping
+        // until a clean full observation succeeds.
+        let listing_snapshot = f.feed.state.lock().unwrap().listing.clone();
+        let folders_snapshot = f.feed.state.lock().unwrap().folders.clone();
+        f.feed
+            .publish(
+                listing_snapshot,
+                folders_snapshot,
+                BTreeMap::new(),
+                &[FailedPath {
+                    path: "notes".to_owned(),
+                    kind: std::io::ErrorKind::PermissionDenied,
+                }],
+                200_000,
+                FOLDS,
+            )
+            .unwrap();
+        let full_after_incomplete = f.feed.full_observation_count();
+        let scoped_after_incomplete = f.feed.scoped_observation_count();
+        f.write("notes/a.md", "a4-after-incomplete");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            f.feed.full_observation_count(),
+            full_after_incomplete + 1,
+            "incomplete observation must escalate subsequent observe_paths to Full"
+        );
+        assert_eq!(f.feed.scoped_observation_count(), scoped_after_incomplete);
+        // After the clean full walk recovers, scoped observation engages again.
+        f.write("notes/a.md", "a5-recovered-scoped");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert_eq!(f.feed.full_observation_count(), full_after_incomplete + 1);
+        assert_eq!(
+            f.feed.scoped_observation_count(),
+            scoped_after_incomplete + 1
+        );
+    }
+
+    #[test]
+    fn scoped_observation_preserves_racy_visibility_policy_and_multi_spelling_groups() {
+        let f = Fixture::new();
+        f.write("notes/a.md", "a1");
+        // Fixture caps reads at 4 bytes; keep policy within the cap so it enters `state.racy`.
+        f.write(".dohc/visibility.toml", "a=1\n");
+        f.scan(&f.cursor());
+        assert!(
+            f.feed
+                .state
+                .lock()
+                .unwrap()
+                .racy
+                .contains_key(".dohc/visibility.toml"),
+            "freshly written .dohc/visibility.toml should be tracked in state.racy"
+        );
+        let full_before = f.feed.full_observation_count();
+        let cursor = f.cursor();
+        f.write("notes/a.md", "a2!");
+        assert!(
+            f.scanner
+                .observe_paths(
+                    f.root.path(),
+                    &["notes/a.md".to_owned()],
+                    &CancellationToken::new(),
+                )
+                .unwrap()
+        );
+        assert!(
+            f.feed.full_observation_count() > full_before,
+            "racy .dohc/visibility.toml must escalate scoped observation to full"
+        );
+        assert_eq!(
+            f.feed.changes_since(Some(&cursor)).facts,
+            vec![fact("notes/a.md", FileChangeKind::Changed)]
+        );
+        assert!(
+            f.feed
+                .state
+                .lock()
+                .unwrap()
+                .listing
+                .iter()
+                .any(|e| e.path == ".dohc/visibility.toml")
+        );
+
+        // Multi-spelling folded key group (e.g. zero-width char twin on APFS):
+        // editing one spelling must never drop its twin.
+        let twin = "notes/a\u{200b}.md";
+        if std::fs::write(f.root.path().join(twin), "twin").is_ok() {
+            f.scan(&f.cursor());
+            let cursor = f.cursor();
+            f.write("notes/a.md", "a3-with-twin");
+            assert!(
+                f.scanner
+                    .observe_paths(
+                        f.root.path(),
+                        &["notes/a.md".to_owned()],
+                        &CancellationToken::new(),
+                    )
+                    .unwrap()
+            );
+            let facts = f.feed.changes_since(Some(&cursor)).facts;
+            assert!(
+                !facts.contains(&fact(twin, FileChangeKind::Disappeared)),
+                "twin must not be dropped: {facts:?}"
+            );
+            #[cfg(not(windows))]
+            assert!(
+                f.feed
+                    .state
+                    .lock()
+                    .unwrap()
+                    .listing
+                    .iter()
+                    .any(|e| e.path == twin)
+            );
+        }
     }
 
     #[test]

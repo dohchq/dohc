@@ -110,6 +110,165 @@ async fn native_watcher_create_and_delete_drive_dirty_reconcile_without_dropping
     watcher.stop().expect("stop");
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_watcher_single_nested_file_edit_uses_scoped_path_without_full_rescan() {
+    let ws = Scratch::new();
+    ws.write("notes/sub/a.md", b"alpha-v1");
+    ws.write("notes/sub/b.md", b"beta-v1");
+
+    let actor =
+        dohc_engine_files::FilesActor::spawn_async(ws.path().to_path_buf(), ScanBounds::default())
+            .await
+            .expect("actor");
+    let handle = actor.handle();
+    let ready = NativeWatcher::start(
+        ws.path().to_path_buf(),
+        handle.clone(),
+        CancellationToken::new(),
+    )
+    .await
+    .expect("watch start");
+    let mut watcher = ready.watcher;
+    apply_and_ack(&handle, ready.initial_reconcile).await;
+
+    // Warmup edit drains any delayed directory-creation FSEvents from setup
+    // before asserting scoped engagement on an in-place edit.
+    ws.write("notes/sub/a.md", b"alpha-v2");
+    wait_dirty(&handle).await;
+    apply_and_ack(
+        &handle,
+        handle
+            .reconcile_if_dirty(CancellationToken::new())
+            .await
+            .expect("warmup reconcile"),
+    )
+    .await;
+
+    let before = handle.stats().await.expect("stats before");
+    let scoped_flushes_before = watcher.scoped_flush_count();
+
+    // In-place modification of a single nested tracked file must stay scoped.
+    ws.write("notes/sub/a.md", b"alpha-v3-scoped");
+    wait_dirty(&handle).await;
+    let plan = apply_and_ack(
+        &handle,
+        handle
+            .reconcile_if_dirty(CancellationToken::new())
+            .await
+            .expect("scoped reconcile"),
+    )
+    .await;
+    let after = handle.stats().await.expect("stats after");
+
+    assert!(
+        matches!(
+            plan.ops.as_slice(),
+            [CaptureOp::Ingest {
+                path,
+                reason: IngestReason::Changed,
+                ..
+            }] if path == "notes/sub/a.md"
+        ),
+        "unexpected ops: {:?}",
+        plan.ops
+    );
+    assert!(
+        watcher.scoped_flush_count() > scoped_flushes_before,
+        "expected real OS watcher to emit WatchBurst::Paths on single-file edit (scoped={}, full={})",
+        watcher.scoped_flush_count(),
+        watcher.full_flush_count(),
+    );
+    assert!(
+        after.scoped_scans > before.scoped_scans,
+        "expected scoped capture scan (before={before:?}, after={after:?})"
+    );
+    assert_eq!(
+        after.full_scans, before.full_scans,
+        "single nested file edit must not trigger a full capture scan (before={before:?}, after={after:?})"
+    );
+    watcher.stop().expect("stop");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn native_watcher_metadata_single_nested_file_edit_uses_scoped_observation() {
+    use dohc_engine_files::WatchBurst;
+    use dohc_engine_files::observation::{FileChangeKind, ObservationFeed, ObservationWalker};
+    use std::sync::{Arc, mpsc};
+
+    let ws = Scratch::new();
+    ws.write("notes/sub/a.md", b"alpha-v1");
+    ws.write("notes/sub/b.md", b"beta-v1");
+
+    let feed = ObservationFeed::new();
+    let walker = ObservationWalker::new(ScanBounds::default(), feed.clone());
+    assert!(
+        walker
+            .observe(ws.path(), &CancellationToken::new())
+            .expect("initial observation")
+    );
+    let (tx, rx) = mpsc::channel::<WatchBurst>();
+    let mut watcher = NativeWatcher::start_metadata(
+        ws.path().to_path_buf(),
+        Arc::new(move |burst| {
+            let _ = tx.send(burst);
+        }),
+    )
+    .await
+    .expect("metadata watcher");
+
+    // Warmup edit drains any delayed directory-creation events from setup.
+    ws.write("notes/sub/a.md", b"alpha-v2");
+    let warmup = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("warmup burst");
+    match warmup {
+        WatchBurst::Full => {
+            assert!(
+                walker
+                    .observe(ws.path(), &CancellationToken::new())
+                    .expect("warmup observe")
+            );
+        }
+        WatchBurst::Paths(paths) => {
+            assert!(
+                walker
+                    .observe_paths(ws.path(), &paths, &CancellationToken::new())
+                    .expect("warmup observe_paths")
+            );
+        }
+    }
+
+    let cursor_before = feed.changes_since(None).cursor;
+    let full_before = feed.full_observation_count();
+    let scoped_before = feed.scoped_observation_count();
+
+    ws.write("notes/sub/a.md", b"alpha-v3-scoped-observation");
+    let burst = rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("scoped metadata burst");
+    let WatchBurst::Paths(paths) = burst else {
+        panic!(
+            "expected WatchBurst::Paths for single-file edit, got Full (scoped={}, full={})",
+            watcher.scoped_flush_count(),
+            watcher.full_flush_count()
+        );
+    };
+    assert!(
+        walker
+            .observe_paths(ws.path(), &paths, &CancellationToken::new())
+            .expect("scoped observe_paths")
+    );
+    let changes = feed.changes_since(Some(&cursor_before));
+    assert!(!changes.resync);
+    assert_eq!(changes.facts.len(), 1);
+    assert_eq!(changes.facts[0].path, "notes/sub/a.md");
+    assert_eq!(changes.facts[0].kind, FileChangeKind::Changed);
+    assert!(feed.scoped_observation_count() > scoped_before);
+    assert_eq!(feed.full_observation_count(), full_before);
+
+    watcher.stop().expect("stop");
+}
+
 /// A FAT32 volume stores a name that is not UTF-8 percent-encoded but reports
 /// its raw bytes to FSEvents. A panic in the FSEvents callback cannot unwind
 /// through CoreServices and aborts the engine, so the watcher must keep

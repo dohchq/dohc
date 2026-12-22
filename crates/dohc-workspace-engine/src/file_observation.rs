@@ -3,8 +3,11 @@ use crate::lock;
 use dohc_engine_files::observation::{
     ObservationChanges, ObservationCursor, ObservationFeed, ObservationWalker,
 };
-use dohc_engine_files::watch::{WATCH_STARTUP_DEADLINE, WatchMonitor};
+use dohc_engine_files::watch::{
+    MAX_SCOPED_WATCH_HINTS, WATCH_STARTUP_DEADLINE, WatchBurst, WatchMonitor,
+};
 use dohc_engine_files::{CancellationToken, FilesError, FilesHandle, NativeWatcher, ScanBounds};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{
     Arc, Mutex,
@@ -29,27 +32,90 @@ pub(crate) struct ObservationHandle {
     monitor: WatchMonitor,
 }
 
+#[derive(Default)]
+enum PendingObservation {
+    #[default]
+    Clean,
+    Paths(BTreeSet<String>),
+    Full,
+}
+
+impl PendingObservation {
+    fn mark_full(&mut self) -> bool {
+        let was_clean = matches!(self, PendingObservation::Clean);
+        *self = PendingObservation::Full;
+        was_clean
+    }
+
+    fn mark_paths(&mut self, paths: Vec<String>) -> bool {
+        if paths.is_empty() {
+            return false;
+        }
+        let was_clean = matches!(self, PendingObservation::Clean);
+        match self {
+            PendingObservation::Full => false,
+            PendingObservation::Clean => {
+                let mut set = BTreeSet::new();
+                for path in paths {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    set.insert(path);
+                    if set.len() > MAX_SCOPED_WATCH_HINTS {
+                        *self = PendingObservation::Full;
+                        return was_clean;
+                    }
+                }
+                if set.is_empty() {
+                    false
+                } else {
+                    *self = PendingObservation::Paths(set);
+                    was_clean
+                }
+            }
+            PendingObservation::Paths(set) => {
+                for path in paths {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    set.insert(path);
+                    if set.len() > MAX_SCOPED_WATCH_HINTS {
+                        *self = PendingObservation::Full;
+                        return false;
+                    }
+                }
+                false
+            }
+        }
+    }
+
+    fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
+}
+
 /// Serves one watcher: walks once for the reports since its last walk and
 /// once for each drain, until `stopped` or until a walk on the worker's own
 /// token fails.
 ///
-/// `stopped` is read after the flag and before each wait, never before the
-/// flag. A watcher that gives up its watch records that first and then raises
-/// the flag, and its report sends a wake only when it raised the flag. So a
-/// lost watch is either read here or wakes the wait. Read before the flag, a
-/// watch given up between the two reads would leave the worker waiting with
-/// nothing left to wake it.
+/// `stopped` is read after the pending state and before each wait, never before
+/// the pending state. A watcher that gives up its watch records that first and
+/// then raises pending, and its report sends a wake only on the clean-to-pending
+/// transition. So a lost watch is either read here or wakes the wait. Read
+/// before pending, a watch given up between the two reads would leave the
+/// worker waiting with nothing left to wake it.
 fn serve(
     requests: &std::sync::mpsc::Receiver<Wake>,
-    dirty: &AtomicBool,
+    pending: &Mutex<PendingObservation>,
     cancel: &CancellationToken,
     stopped: impl Fn() -> bool,
-    walk: impl Fn(&CancellationToken) -> Result<bool, FilesError>,
+    walk: impl Fn(PendingObservation, &CancellationToken) -> Result<bool, FilesError>,
 ) {
     loop {
         // Before each wait, so a report that found the queue full, or a
         // failed drain, is still walked.
-        if dirty.swap(false, Ordering::AcqRel) && !matches!(walk(cancel), Ok(true)) {
+        let work = lock(pending).take();
+        if !matches!(work, PendingObservation::Clean) && !matches!(walk(work, cancel), Ok(true)) {
             return;
         }
         if stopped() {
@@ -57,8 +123,8 @@ fn serve(
         }
         match requests.recv() {
             Ok(Wake::Drain(token, reply)) => {
-                dirty.swap(false, Ordering::AcqRel);
-                let result = walk(&token).and_then(|complete| {
+                let _ = lock(pending).take();
+                let result = walk(PendingObservation::Full, &token).and_then(|complete| {
                     if complete {
                         Ok(())
                     } else {
@@ -66,9 +132,9 @@ fn serve(
                     }
                 });
                 if result.is_err() {
-                    // A swap, as every other write of the flag is, so the
-                    // next read of it still follows a watch given up since.
-                    dirty.swap(true, Ordering::AcqRel);
+                    // Restore Full (never stale paths), synchronized under the
+                    // same mutex so the next read still follows any lost watch.
+                    let _ = lock(pending).mark_full();
                 }
                 let _ = reply.send(result);
             }
@@ -172,23 +238,35 @@ impl FileObservation {
                 let walker = ObservationWalker::new(ScanBounds::default(), feed);
                 let mut failures: u32 = 0;
                 while !cancel.is_cancelled() {
-                    let dirty = Arc::new(AtomicBool::new(true));
-                    let watch_dirty = Arc::clone(&dirty);
+                    let pending = Arc::new(Mutex::new(PendingObservation::Full));
+                    let watch_pending = Arc::clone(&pending);
                     let (tx, rx) = std::sync::mpsc::sync_channel::<Wake>(256);
                     let changed = tx.clone();
                     let capture = Arc::clone(&capture);
                     let started = runtime.block_on(NativeWatcher::start_metadata(
                         root.clone(),
-                        Arc::new(move || {
-                            // One wake for each time the flag is raised, so
+                        Arc::new(move |burst| {
+                            // One wake on each clean-to-pending transition, so
                             // reports never fill the queue that drains share.
                             // A full queue wakes the worker by itself, and the
-                            // worker reads the flag before each wait.
-                            if !watch_dirty.swap(true, Ordering::AcqRel) {
-                                let _ = changed.try_send(Wake::Changed);
-                            }
-                            if let Some((_, files)) = lock(&capture).as_ref() {
-                                files.notify_overflow();
+                            // worker reads pending state before each wait.
+                            match burst {
+                                WatchBurst::Full => {
+                                    if lock(&watch_pending).mark_full() {
+                                        let _ = changed.try_send(Wake::Changed);
+                                    }
+                                    if let Some((_, files)) = lock(&capture).as_ref() {
+                                        files.notify_overflow();
+                                    }
+                                }
+                                WatchBurst::Paths(paths) => {
+                                    if lock(&watch_pending).mark_paths(paths.clone()) {
+                                        let _ = changed.try_send(Wake::Changed);
+                                    }
+                                    if let Some((_, files)) = lock(&capture).as_ref() {
+                                        files.notify_paths(paths);
+                                    }
+                                }
                             }
                         }),
                     ));
@@ -201,15 +279,22 @@ impl FileObservation {
                             monitor: watcher.monitor(),
                         }));
                         startup_finished.send_replace(true);
-                        dirty.swap(false, Ordering::AcqRel);
+                        let _ = lock(&pending).take();
                         if matches!(walker.observe(&root, &cancel), Ok(true)) {
                             failures = 0;
                             serve(
                                 &rx,
-                                &dirty,
+                                &pending,
                                 &cancel,
                                 || cancel.is_cancelled() || watcher.is_unavailable(),
-                                |token| walker.observe(&root, token),
+                                |work, token| match work {
+                                    PendingObservation::Clean => Ok(true),
+                                    PendingObservation::Full => walker.observe(&root, token),
+                                    PendingObservation::Paths(paths) => {
+                                        let paths: Vec<String> = paths.into_iter().collect();
+                                        walker.observe_paths(&root, &paths, token)
+                                    }
+                                },
                             );
                         }
                         files.send_replace(None);
@@ -358,24 +443,24 @@ mod tests {
     #[test]
     fn a_watch_given_up_while_the_flag_is_raised_still_ends_the_wait() {
         let (tx, rx) = std::sync::mpsc::sync_channel(4);
-        let dirty = AtomicBool::new(true);
+        let pending = Mutex::new(PendingObservation::Full);
         let (ended, end) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
             let gave_up = AtomicBool::new(false);
             serve(
                 &rx,
-                &dirty,
+                &pending,
                 &CancellationToken::new(),
                 || {
                     let lost = gave_up.swap(true, Ordering::AcqRel);
                     // Right after the worker first looks, the watcher gives up
                     // and reports as its callback does.
-                    if !lost && !dirty.swap(true, Ordering::AcqRel) {
+                    if !lost && lock(&pending).mark_full() {
                         let _ = tx.try_send(Wake::Changed);
                     }
                     lost
                 },
-                |_| Ok(true),
+                |_, _| Ok(true),
             );
             let _ = ended.send(());
         });

@@ -21,7 +21,7 @@ use notify::event::{
     RenameMode,
 };
 use notify::{EventKind, RecursiveMode, Watcher};
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -33,6 +33,10 @@ use std::time::{Duration, Instant};
 pub const WATCH_SETTLE: Duration = Duration::from_millis(500);
 /// Hard deadline from the first event in a continuous burst (TS: settle * 8).
 pub const WATCH_HARD_DEADLINE: Duration = Duration::from_secs(4);
+/// Maximum number of unique workspace-relative path hints retained in one
+/// settled watcher burst (or pending scoped dirty set) before degrading
+/// cleanly to a full workspace rescan.
+pub const MAX_SCOPED_WATCH_HINTS: usize = 64;
 /// Bound on raw callback/control messages before further events coalesce into
 /// the already-queued evidence that the generation is dirty.
 pub const WATCH_EVENT_QUEUE_CAPACITY: usize = 256;
@@ -180,8 +184,22 @@ impl StubWatchSource {
     }
 }
 
+/// A settled watcher notification delivered to observation and capture.
+///
+/// Ordinary in-place file edits carry bounded workspace-relative path hints
+/// (`<= MAX_SCOPED_WATCH_HINTS`); any uncertainty, overflow, backend error,
+/// folder event, policy/secret/marker touch, hard-deadline flush, or shared
+/// filesystem degrades cleanly to [`WatchBurst::Full`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WatchBurst {
+    /// Uncertainty or broad change: consumers must run a full bounded walk.
+    Full,
+    /// Bounded, sorted, deduplicated workspace-relative forward-slash paths.
+    Paths(Vec<String>),
+}
+
 enum ThreadMessage {
-    Event,
+    Event(WatchBurst),
     Stop,
 }
 
@@ -198,15 +216,78 @@ struct WatchState {
     hard_deadline_flushes: AtomicU64,
     settle_flushes: AtomicU64,
     timed_reads: AtomicU64,
+    scoped_flushes: AtomicU64,
+    full_flushes: AtomicU64,
 }
 
 impl WatchState {
-    fn record_flush(&self, reason: FlushReason) {
+    fn record_flush(&self, reason: FlushReason, burst: &WatchBurst) {
         let counter = match reason {
             FlushReason::HardDeadline => &self.hard_deadline_flushes,
             FlushReason::Settle => &self.settle_flushes,
         };
         counter.fetch_add(1, Ordering::Relaxed);
+        self.record_burst_kind(burst);
+    }
+
+    fn record_burst_kind(&self, burst: &WatchBurst) {
+        let counter = match burst {
+            WatchBurst::Paths(_) => &self.scoped_flushes,
+            WatchBurst::Full => &self.full_flushes,
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+enum PendingBurst {
+    #[default]
+    Empty,
+    Paths(BTreeSet<String>),
+    Full,
+}
+
+impl PendingBurst {
+    fn merge(&mut self, incoming: WatchBurst) {
+        match incoming {
+            WatchBurst::Full => *self = Self::Full,
+            WatchBurst::Paths(paths) => {
+                if paths.is_empty() {
+                    *self = Self::Full;
+                    return;
+                }
+                match self {
+                    Self::Full => {}
+                    Self::Empty => {
+                        let set: BTreeSet<String> = paths.into_iter().collect();
+                        if set.len() > MAX_SCOPED_WATCH_HINTS {
+                            *self = Self::Full;
+                        } else {
+                            *self = Self::Paths(set);
+                        }
+                    }
+                    Self::Paths(existing) => {
+                        for path in paths {
+                            if existing.len() >= MAX_SCOPED_WATCH_HINTS && !existing.contains(&path)
+                            {
+                                *self = Self::Full;
+                                return;
+                            }
+                            existing.insert(path);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn take(&mut self) -> Option<WatchBurst> {
+        match std::mem::take(self) {
+            Self::Empty => None,
+            Self::Full => Some(WatchBurst::Full),
+            Self::Paths(paths) if paths.is_empty() => Some(WatchBurst::Full),
+            Self::Paths(paths) => Some(WatchBurst::Paths(paths.into_iter().collect())),
+        }
     }
 }
 
@@ -214,6 +295,7 @@ impl WatchState {
 struct Debounce {
     // First event and the quiet-period deadline for the current burst.
     burst: Option<(Instant, Instant)>,
+    pending: PendingBurst,
 }
 
 impl Debounce {
@@ -222,37 +304,48 @@ impl Debounce {
             .map(|(first, settle)| settle.min(first + WATCH_HARD_DEADLINE))
     }
 
-    /// Returns true when this event completes a burst at its hard deadline.
-    fn event(&mut self, now: Instant) -> bool {
+    /// Merge `incoming` into the current burst. Returns `Some(WatchBurst::Full)`
+    /// when this event completes a burst at its hard deadline (hard-deadline
+    /// flushes always escalate to `Full` so continuous bursts never split a
+    /// rename across two scoped passes).
+    fn event(&mut self, now: Instant, incoming: WatchBurst) -> Option<WatchBurst> {
+        self.pending.merge(incoming);
         if let Some((first, _)) = self.burst {
             if now.saturating_duration_since(first) >= WATCH_HARD_DEADLINE {
                 self.burst = None;
-                return true;
+                let _ = self.pending.take();
+                return Some(WatchBurst::Full);
             }
             self.burst = Some((first, now + WATCH_SETTLE));
         } else {
             self.burst = Some((now, now + WATCH_SETTLE));
         }
-        false
+        None
     }
 
-    fn flush(&mut self) -> bool {
-        self.burst.take().is_some()
+    fn flush(&mut self) -> Option<WatchBurst> {
+        if self.burst.take().is_some() {
+            Some(self.pending.take().unwrap_or(WatchBurst::Full))
+        } else {
+            self.pending.take()
+        }
     }
 
-    fn timeout(&mut self, now: Instant) -> Option<FlushReason> {
+    fn timeout(&mut self, now: Instant) -> Option<(FlushReason, WatchBurst)> {
         let (first, settle) = self.burst?;
         let hard_deadline = first + WATCH_HARD_DEADLINE;
         if now < settle.min(hard_deadline) {
             return None;
         }
         self.burst = None;
+        let pending = self.pending.take().unwrap_or(WatchBurst::Full);
         // Classify by the deadline that won, even if this thread woke late.
-        Some(if hard_deadline <= settle {
-            FlushReason::HardDeadline
+        // Hard-deadline flushes always escalate to Full.
+        if hard_deadline <= settle {
+            Some((FlushReason::HardDeadline, WatchBurst::Full))
         } else {
-            FlushReason::Settle
-        })
+            Some((FlushReason::Settle, pending))
+        }
     }
 }
 
@@ -309,7 +402,7 @@ impl NativeWatcher {
 
     pub async fn start_metadata(
         root: PathBuf,
-        dirty: Arc<dyn Fn() + Send + Sync>,
+        dirty: Arc<dyn Fn(WatchBurst) + Send + Sync>,
     ) -> Result<NativeWatcher, FilesError> {
         Self::start_thread(WATCH_STARTUP_DEADLINE, move |rx, tx, state, ready| {
             let timed_read = timed_read_interval(&root);
@@ -370,7 +463,10 @@ impl NativeWatcher {
             let timed_read = timed_read_interval(&root);
             watcher_thread(
                 root,
-                Arc::new(move || thread_handle.notify_overflow()),
+                Arc::new(move |burst| match burst {
+                    WatchBurst::Full => thread_handle.notify_overflow(),
+                    WatchBurst::Paths(paths) => thread_handle.notify_paths(paths),
+                }),
                 rx,
                 tx,
                 state,
@@ -431,6 +527,16 @@ impl NativeWatcher {
     /// event, because other computers write to it.
     pub fn timed_read_count(&self) -> u64 {
         self.state.timed_reads.load(Ordering::Relaxed)
+    }
+
+    /// Number of bursts published as path-scoped [`WatchBurst::Paths`] since startup.
+    pub fn scoped_flush_count(&self) -> u64 {
+        self.state.scoped_flushes.load(Ordering::Relaxed)
+    }
+
+    /// Number of bursts published as [`WatchBurst::Full`] since startup.
+    pub fn full_flush_count(&self) -> u64 {
+        self.state.full_flushes.load(Ordering::Relaxed)
     }
 
     /// Whether the OS watch is genuinely, permanently lost: either the
@@ -507,7 +613,61 @@ async fn await_ready_with_deadline(
     }
 }
 
-fn engine_storage_event(root: &Path, event: &notify::Event) -> bool {
+fn strip_root<'a>(root: &Path, canonical_root: Option<&Path>, path: &'a Path) -> Option<&'a Path> {
+    path.strip_prefix(root)
+        .ok()
+        .or_else(|| canonical_root.and_then(|canon| path.strip_prefix(canon).ok()))
+}
+
+fn is_dohc_segment_key(key: &str) -> bool {
+    key == crate::floor::ENGINE_STORAGE_SEGMENT
+        || crate::floor::is_reserved_83_alias(key, crate::floor::ENGINE_STORAGE_SEGMENT)
+}
+
+/// Whether a normalized workspace-relative path touches `.dohc` itself, policy
+/// files (`files.toml`, `visibility.toml`), `.dohc/engine` itself, or
+/// `.dohc/engine/secret.key` (matched case- and alias-insensitively) and must
+/// therefore force a full workspace rescan.
+///
+/// Ordinary files strictly below `.dohc/` (such as `.dohc/chats/*`,
+/// `.dohc/local/*`, `.dohc/manifest.json`) return `false` so writes there do
+/// not force full workspace walks.
+pub(crate) fn is_dohc_full_rescan_path(rel: &str) -> bool {
+    let mut segments = rel.split('/');
+    let Some(first) = segments.next() else {
+        return true;
+    };
+    let first_key = crate::floor::reserved_key(first);
+    if !is_dohc_segment_key(&first_key) {
+        return false;
+    }
+    let Some(second) = segments.next() else {
+        // `.dohc` directory itself (created, deleted, renamed, or swapped for a link).
+        return true;
+    };
+    let second_key = crate::floor::reserved_key(second);
+    let third = segments.next();
+    let fourth = segments.next();
+    if third.is_none() {
+        return matches!(
+            second_key.as_str(),
+            "files.toml" | "visibility.toml" | "engine"
+        ) || crate::floor::is_reserved_83_alias(&second_key, "files.toml")
+            || crate::floor::is_reserved_83_alias(&second_key, "visibility.toml")
+            || crate::floor::is_reserved_83_alias(&second_key, "engine");
+    }
+    if fourth.is_none()
+        && (second_key == "engine" || crate::floor::is_reserved_83_alias(&second_key, "engine"))
+        && let Some(third) = third
+    {
+        let third_key = crate::floor::reserved_key(third);
+        return third_key == "secret.key"
+            || crate::floor::is_reserved_83_alias(&third_key, "secret.key");
+    }
+    false
+}
+
+fn engine_storage_event(root: &Path, canonical_root: Option<&Path>, event: &notify::Event) -> bool {
     let ordinary = match event.kind {
         EventKind::Access(AccessKind::Any | AccessKind::Read)
         | EventKind::Create(CreateKind::Any | CreateKind::File | CreateKind::Folder)
@@ -536,7 +696,7 @@ fn engine_storage_event(root: &Path, event: &notify::Event) -> bool {
         return false;
     }
     event.paths.iter().all(|path| {
-        let Ok(relative) = path.strip_prefix(root) else {
+        let Some(relative) = strip_root(root, canonical_root, path) else {
             return false;
         };
         let mut components = relative.components();
@@ -568,6 +728,68 @@ fn engine_storage_event(root: &Path, event: &notify::Event) -> bool {
     })
 }
 
+fn classify_event_burst(
+    root: &Path,
+    canonical_root: Option<&Path>,
+    event: &notify::Event,
+) -> WatchBurst {
+    if event.need_rescan() || event.paths.is_empty() || !root.is_absolute() {
+        return WatchBurst::Full;
+    }
+    let escalates_kind = matches!(
+        event.kind,
+        EventKind::Any
+            | EventKind::Other
+            | EventKind::Create(_)
+            | EventKind::Remove(_)
+            | EventKind::Modify(ModifyKind::Name(_))
+    );
+    if escalates_kind {
+        return WatchBurst::Full;
+    }
+    let mut paths = BTreeSet::new();
+    for path in &event.paths {
+        let Some(relative) = strip_root(root, canonical_root, path) else {
+            return WatchBurst::Full;
+        };
+        let mut rel = String::new();
+        for component in relative.components() {
+            let Component::Normal(name) = component else {
+                return WatchBurst::Full;
+            };
+            let Some(segment) = name.to_str() else {
+                return WatchBurst::Full;
+            };
+            if segment.is_empty() || segment.contains(['/', '\\']) {
+                return WatchBurst::Full;
+            }
+            #[cfg(windows)]
+            if segment.contains('~') {
+                return WatchBurst::Full;
+            }
+            if !rel.is_empty() {
+                rel.push('/');
+            }
+            rel.push_str(segment);
+        }
+        if rel.is_empty()
+            || is_dohc_full_rescan_path(&rel)
+            || crate::reconcile::is_access_marker(&rel)
+        {
+            return WatchBurst::Full;
+        }
+        paths.insert(rel);
+        if paths.len() > MAX_SCOPED_WATCH_HINTS {
+            return WatchBurst::Full;
+        }
+    }
+    if paths.is_empty() {
+        WatchBurst::Full
+    } else {
+        WatchBurst::Paths(paths.into_iter().collect())
+    }
+}
+
 /// Whether an event says only that something was opened or read.
 ///
 /// Linux reports every open, and a scan opens each folder it walks. If an
@@ -593,32 +815,34 @@ fn reads_only(event: &notify::Event) -> bool {
 /// The callback remembers each unreadable folder and attaches again once a
 /// change names it or a folder above it, because only a new watch reaches
 /// inside it.
-fn watch_lost(root: &Path, error: &notify::Error) -> bool {
+fn watch_lost(root: &Path, canonical_root: Option<&Path>, error: &notify::Error) -> bool {
     matches!(error.kind, notify::ErrorKind::MaxFilesWatch)
         || error.paths.is_empty()
-        || error
-            .paths
-            .iter()
-            .any(|path| path == root || !path.starts_with(root))
+        || error.paths.iter().any(|path| {
+            path == root
+                || canonical_root.is_some_and(|canon| path == canon)
+                || strip_root(root, canonical_root, path).is_none()
+        })
 }
 
 fn event_callback(
     root: PathBuf,
-    dirty: Arc<dyn Fn() + Send + Sync>,
+    canonical_root: Option<PathBuf>,
+    dirty: Arc<dyn Fn(WatchBurst) + Send + Sync>,
     tx: SyncSender<ThreadMessage>,
     state: Arc<WatchState>,
     backend_error: Arc<AtomicBool>,
+    overflow_pending: Arc<AtomicBool>,
 ) -> impl FnMut(Result<notify::Event, notify::Error>) + Send {
     let mut unreadable: Vec<PathBuf> = Vec::new();
     move |event| {
-        if event
-            .as_ref()
-            .is_ok_and(|event| reads_only(event) || engine_storage_event(&root, event))
-        {
+        if event.as_ref().is_ok_and(|event| {
+            reads_only(event) || engine_storage_event(&root, canonical_root.as_deref(), event)
+        }) {
             return;
         }
         let attach_again = match &event {
-            Err(error) if watch_lost(&root, error) => true,
+            Err(error) if watch_lost(&root, canonical_root.as_deref(), error) => true,
             Err(error) => {
                 for path in &error.paths {
                     if !unreadable.contains(path) {
@@ -632,14 +856,24 @@ fn event_callback(
                 .iter()
                 .any(|path| unreadable.iter().any(|folder| folder.starts_with(path))),
         };
-        if attach_again {
+        let burst = if attach_again {
             unreadable.clear();
             state.disruptions.fetch_add(1, Ordering::AcqRel);
             backend_error.store(true, Ordering::Release);
-            dirty();
+            overflow_pending.store(true, Ordering::Release);
+            dirty(WatchBurst::Full);
+            WatchBurst::Full
+        } else {
+            match &event {
+                Ok(event) => classify_event_burst(&root, canonical_root.as_deref(), event),
+                Err(_) => WatchBurst::Full,
+            }
+        };
+        // A full queue drops the message, so escalate the non-droppable
+        // overflow bit so no dropped path can ever leave a partial burst.
+        if tx.try_send(ThreadMessage::Event(burst)).is_err() {
+            overflow_pending.store(true, Ordering::Release);
         }
-        // A full queue already contains evidence of a relevant change.
-        let _ = tx.try_send(ThreadMessage::Event);
     }
 }
 
@@ -650,32 +884,46 @@ fn event_callback(
 pub fn notify_settled_change_for_harness(root: PathBuf, path: PathBuf, handle: &FilesHandle) {
     let (tx, rx) = mpsc::sync_channel(1);
     let dirty_handle = handle.clone();
-    let dirty: Arc<dyn Fn() + Send + Sync> = Arc::new(move || dirty_handle.notify_overflow());
+    let dirty: Arc<dyn Fn(WatchBurst) + Send + Sync> = Arc::new(move |burst| match burst {
+        WatchBurst::Full => dirty_handle.notify_overflow(),
+        WatchBurst::Paths(paths) => dirty_handle.notify_paths(paths),
+    });
+    let canonical_root = std::fs::canonicalize(&root).ok();
+    let overflow_pending = Arc::new(AtomicBool::new(false));
     let mut callback = event_callback(
         root,
+        canonical_root,
         Arc::clone(&dirty),
         tx,
         Arc::new(WatchState::default()),
         Arc::new(AtomicBool::new(false)),
+        Arc::clone(&overflow_pending),
     );
     callback(Ok(
         notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(path)
     ));
     let mut debounce = Debounce::default();
     let now = Instant::now();
+    if overflow_pending.swap(false, Ordering::AcqRel)
+        && let Some(burst) = debounce.event(now, WatchBurst::Full)
+    {
+        dirty(burst);
+    }
     for message in rx.try_iter() {
-        if matches!(message, ThreadMessage::Event) && debounce.event(now) {
-            dirty();
+        if let ThreadMessage::Event(incoming) = message
+            && let Some(burst) = debounce.event(now, incoming)
+        {
+            dirty(burst);
         }
     }
-    if debounce.timeout(now + WATCH_SETTLE).is_some() {
-        dirty();
+    if let Some((_, burst)) = debounce.timeout(now + WATCH_SETTLE) {
+        dirty(burst);
     }
 }
 
 fn watcher_thread(
     root: PathBuf,
-    dirty: Arc<dyn Fn() + Send + Sync>,
+    dirty: Arc<dyn Fn(WatchBurst) + Send + Sync>,
     rx: Receiver<ThreadMessage>,
     callback_tx: SyncSender<ThreadMessage>,
     state: Arc<WatchState>,
@@ -684,20 +932,21 @@ fn watcher_thread(
 ) {
     let config = notify::Config::default().with_follow_symlinks(false);
     let unavailable = &state.unavailable;
-    // Sticky, NON-DROPPABLE backend-error signal. The bounded `callback_tx`
-    // event queue can drop a `try_send` under load, so a re-attach request
-    // must not ride on it: a dropped `Event` merely loses a wake (the health
-    // poll still fires within the interval), but a dropped re-attach request
-    // would leave a genuinely-dead watch un-reattached. This flag is set by
-    // the callback and consumed by the main loop each iteration.
+    // Sticky, NON-DROPPABLE backend-error and overflow signals. The bounded
+    // `callback_tx` event queue can drop a `try_send` under load, so neither
+    // a re-attach request nor a dropped path-hint escalation may ride on it.
     let backend_error_pending = Arc::new(AtomicBool::new(false));
+    let overflow_pending = Arc::new(AtomicBool::new(false));
+    let canonical_root = std::fs::canonicalize(&root).ok();
     let mut watcher = match notify::RecommendedWatcher::new(
         event_callback(
             root.clone(),
+            canonical_root,
             Arc::clone(&dirty),
             callback_tx,
             Arc::clone(&state),
             Arc::clone(&backend_error_pending),
+            Arc::clone(&overflow_pending),
         ),
         config,
     ) {
@@ -727,82 +976,92 @@ fn watcher_thread(
         return;
     }
 
+    let force_full = timed_read.is_some();
+    let publish = |reason: Option<FlushReason>, burst: WatchBurst| {
+        let burst = if force_full { WatchBurst::Full } else { burst };
+        match reason {
+            Some(reason) => state.record_flush(reason, &burst),
+            None => state.record_burst_kind(&burst),
+        }
+        dirty(burst);
+    };
+
     let mut debounce = Debounce::default();
-    let mut next_timed_read = timed_read.map(|interval| Instant::now() + interval);
+    let now = Instant::now();
+    let mut next_timed_read = timed_read.map(|interval| now + interval);
+    let mut next_health_check = now + WATCH_ROOT_HEALTH_POLL_INTERVAL;
     loop {
-        // Consume the non-droppable backend-error signal first, so a re-attach
-        // request set by the callback is never lost to a full event queue.
-        // During a burst we wake on each event; while idle the health poll
-        // wakes us within the interval -- so this fires within one interval
-        // even if every `Event` `try_send` was dropped under load.
+        // Consume non-droppable backend-error and overflow signals first.
         if backend_error_pending.swap(false, Ordering::AcqRel)
             && !unavailable.load(Ordering::Acquire)
         {
             watched_root = WatchedRoot::bind(&root);
-            attempt_reattach(&mut watcher, &root, unavailable, &*dirty);
+            attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
+            state.record_burst_kind(&WatchBurst::Full);
         }
-        let message = match debounce.next_deadline() {
-            Some(next) => match rx.recv_timeout(next.saturating_duration_since(Instant::now())) {
-                Ok(message) => Some(message),
-                Err(RecvTimeoutError::Timeout) => {
-                    if let Some(reason) = debounce.timeout(Instant::now()) {
-                        dirty();
-                        state.record_flush(reason);
-                    }
-                    None
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
-            // Idle: no burst in progress. Wake periodically (rather than
-            // blocking on `rx.recv()` forever) to independently verify the
-            // watched root is still the same directory object the watch was
-            // bound to -- see `WATCH_ROOT_HEALTH_POLL_INTERVAL`.
-            None => match rx.recv_timeout(next_timed_read.map_or(
-                WATCH_ROOT_HEALTH_POLL_INTERVAL,
-                |at| {
-                    at.saturating_duration_since(Instant::now())
-                        .min(WATCH_ROOT_HEALTH_POLL_INTERVAL)
-                },
-            )) {
-                Ok(message) => Some(message),
-                Err(RecvTimeoutError::Timeout) => {
-                    if let (Some(interval), Some(at)) = (timed_read, next_timed_read)
-                        && Instant::now() >= at
-                    {
-                        state.timed_reads.fetch_add(1, Ordering::Relaxed);
-                        dirty();
-                        next_timed_read = Some(Instant::now() + interval);
-                    }
-                    if !unavailable.load(Ordering::Acquire) && !watched_root.still_bound(&root) {
-                        state.disruptions.fetch_add(1, Ordering::AcqRel);
-                        // Rebind to the new directory object (so we don't
-                        // reattach every poll forever), then reattach -- same
-                        // bind-before-attach ordering as startup, and it also
-                        // releases the pin on the object we just lost. On
-                        // exhaustion `unavailable` is set and this branch stops
-                        // running entirely.
-                        watched_root = WatchedRoot::bind(&root);
-                        attempt_reattach(&mut watcher, &root, unavailable, &*dirty);
-                    }
-                    None
-                }
-                Err(RecvTimeoutError::Disconnected) => break,
-            },
+        if overflow_pending.swap(false, Ordering::AcqRel)
+            && let Some(burst) = debounce.event(Instant::now(), WatchBurst::Full)
+        {
+            publish(Some(FlushReason::HardDeadline), burst);
+        }
+        let now = Instant::now();
+        if let Some((reason, burst)) = debounce.timeout(now) {
+            publish(Some(reason), burst);
+        }
+        if let (Some(interval), Some(at)) = (timed_read, next_timed_read)
+            && now >= at
+        {
+            state.timed_reads.fetch_add(1, Ordering::Relaxed);
+            publish(None, WatchBurst::Full);
+            next_timed_read = Some(now + interval);
+        }
+        if now >= next_health_check {
+            next_health_check = now + WATCH_ROOT_HEALTH_POLL_INTERVAL;
+            if !unavailable.load(Ordering::Acquire) && !watched_root.still_bound(&root) {
+                state.disruptions.fetch_add(1, Ordering::AcqRel);
+                watched_root = WatchedRoot::bind(&root);
+                attempt_reattach(&mut watcher, &root, unavailable, dirty.as_ref());
+                state.record_burst_kind(&WatchBurst::Full);
+            }
+        }
+        let wait_until = [
+            debounce.next_deadline(),
+            next_timed_read,
+            Some(next_health_check),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+        .unwrap_or(next_health_check);
+        let message = match rx.recv_timeout(wait_until.saturating_duration_since(Instant::now())) {
+            Ok(message) => Some(message),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => break,
         };
         match message {
-            Some(ThreadMessage::Event) => {
-                if debounce.event(Instant::now()) {
+            Some(ThreadMessage::Event(incoming)) => {
+                let incoming = if overflow_pending.swap(false, Ordering::AcqRel) {
+                    WatchBurst::Full
+                } else {
+                    incoming
+                };
+                if let Some(burst) = debounce.event(Instant::now(), incoming) {
                     // A ready queued event must not postpone the hard bound:
-                    // publish the whole burst even when the queue never drains.
-                    dirty();
-                    state.record_flush(FlushReason::HardDeadline);
+                    // publish the whole burst as Full even when the queue never drains.
+                    publish(Some(FlushReason::HardDeadline), burst);
                 }
             }
             Some(ThreadMessage::Stop) => {
-                // Final-flush parity: pending evidence is published before the
-                // thread exits; join guarantees it cannot publish afterward.
-                if debounce.flush() {
-                    dirty();
+                // Final-flush parity: pending evidence (including any queued
+                // overflow) is published before the thread exits; join
+                // guarantees it cannot publish afterward.
+                let overflowed = overflow_pending.swap(false, Ordering::AcqRel);
+                match (overflowed, debounce.flush()) {
+                    (true, _) => dirty(WatchBurst::Full),
+                    (false, Some(burst)) => {
+                        dirty(if force_full { WatchBurst::Full } else { burst });
+                    }
+                    (false, None) => {}
                 }
                 break;
             }
@@ -816,7 +1075,7 @@ fn attempt_reattach(
     watcher: &mut notify::RecommendedWatcher,
     root: &Path,
     unavailable: &AtomicBool,
-    dirty: &dyn Fn(),
+    dirty: &dyn Fn(WatchBurst),
 ) {
     // Drop any stale watch first. On a delete-then-recreate the backend may
     // still hold a path-keyed watch bound to the DELETED directory object, so
@@ -836,7 +1095,7 @@ fn attempt_reattach(
     // Reported last, in both cases. A change made while no watch was attached
     // raised no event, so a scan must follow the new watch. And whoever waits
     // on this watcher must look again to find a lost watch unavailable.
-    dirty();
+    dirty(WatchBurst::Full);
 }
 
 /// The directory object the OS watch is bound to: its file identity, plus --
@@ -924,6 +1183,7 @@ mod callback_tests {
         dirty_calls: Arc<AtomicU64>,
         state: Arc<WatchState>,
         backend_error: Arc<AtomicBool>,
+        overflow_pending: Arc<AtomicBool>,
     }
 
     impl Callback {
@@ -933,30 +1193,36 @@ mod callback_tests {
             let calls = Arc::clone(&dirty_calls);
             let state = Arc::new(WatchState::default());
             let backend_error = Arc::new(AtomicBool::new(false));
+            let overflow_pending = Arc::new(AtomicBool::new(false));
+            let canonical_root = std::fs::canonicalize(root).ok();
             Self {
                 send: Box::new(event_callback(
                     root.to_path_buf(),
-                    Arc::new(move || {
+                    canonical_root,
+                    Arc::new(move |_| {
                         calls.fetch_add(1, Ordering::AcqRel);
                     }),
                     tx,
                     Arc::clone(&state),
                     Arc::clone(&backend_error),
+                    Arc::clone(&overflow_pending),
                 )),
                 messages,
                 dirty_calls,
                 state,
                 backend_error,
+                overflow_pending,
             }
         }
 
-        fn expect_queued(&mut self, event: notify::Event) {
+        fn expect_queued(&mut self, event: notify::Event) -> WatchBurst {
             (self.send)(Ok(event.clone()));
-            assert!(
-                matches!(self.messages.try_recv(), Ok(ThreadMessage::Event)),
-                "event was dropped: {event:?}"
-            );
+            let burst = match self.messages.try_recv() {
+                Ok(ThreadMessage::Event(burst)) => burst,
+                _ => panic!("event was dropped: {event:?}"),
+            };
             self.expect_quiet();
+            burst
         }
 
         fn expect_quiet(&self) {
@@ -1013,7 +1279,9 @@ mod callback_tests {
                 EventKind::Modify(ModifyKind::Data(DataChange::Content)),
                 EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions)),
             ] {
-                callback.expect_queued(notify::Event::new(kind).add_path(root.join(path)));
+                let burst =
+                    callback.expect_queued(notify::Event::new(kind).add_path(root.join(path)));
+                assert_eq!(burst, WatchBurst::Full, "{path} {kind:?}");
             }
         }
         for path in [
@@ -1027,6 +1295,147 @@ mod callback_tests {
             ));
             callback.expect_quiet();
         }
+    }
+
+    #[test]
+    fn scoped_burst_classification_escalates_policy_markers_folders_overflow_and_hard_deadline() {
+        let root = ScratchDir::new_named("watch-scoped-classify").unwrap();
+        let mut callback = Callback::new(root.path(), 4);
+
+        // Ordinary file edit -> Paths.
+        let edit = callback.expect_queued(
+            notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+                .add_path(root.join("notes/todo.md")),
+        );
+        assert_eq!(edit, WatchBurst::Paths(vec!["notes/todo.md".to_owned()]));
+
+        // Non-policy `.dohc/chats/*` stays in Paths (does not force Full).
+        let chat = callback.expect_queued(
+            notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+                .add_path(root.join(".dohc/chats/thread.json")),
+        );
+        assert_eq!(
+            chat,
+            WatchBurst::Paths(vec![".dohc/chats/thread.json".to_owned()])
+        );
+
+        // Policy files, `.dohc` itself, `.dohc/engine` itself, and access markers -> Full.
+        for path in [
+            ".dohc",
+            ".DOHC/files.toml",
+            ".do\u{200b}hc/visibility.toml",
+            ".dohc/engine",
+            "DOHC~1/files.toml",
+            "shared/.dohc-access",
+            "shared/.DOHC-ACCESS",
+        ] {
+            let burst = callback.expect_queued(
+                notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(path)),
+            );
+            assert_eq!(burst, WatchBurst::Full, "must escalate: {path}");
+        }
+
+        // Membership-changing events (create/remove/rename), Any, Other, and need_rescan -> Full.
+        for event in [
+            notify::Event::new(EventKind::Create(CreateKind::Folder))
+                .add_path(root.join("notes/sub")),
+            notify::Event::new(EventKind::Create(CreateKind::File))
+                .add_path(root.join("notes/new.md")),
+            notify::Event::new(EventKind::Remove(RemoveKind::Folder))
+                .add_path(root.join("notes/sub")),
+            notify::Event::new(EventKind::Remove(RemoveKind::File))
+                .add_path(root.join("notes/old.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::From)))
+                .add_path(root.join("notes/old.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::To)))
+                .add_path(root.join("notes/new.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Any)))
+                .add_path(root.join("notes/any.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+                .add_path(root.join("notes/old.md"))
+                .add_path(root.join("notes/new.md")),
+            notify::Event::new(EventKind::Any).add_path(root.join("notes/todo.md")),
+            notify::Event::new(EventKind::Other).add_path(root.join("notes/todo.md")),
+            notify::Event::new(EventKind::Modify(ModifyKind::Data(DataChange::Content)))
+                .add_path(root.join("notes/todo.md"))
+                .set_flag(notify::event::Flag::Rescan),
+        ] {
+            assert_eq!(callback.expect_queued(event), WatchBurst::Full);
+        }
+
+        // Recreated hard-link alias under an ignored directory: Create + Modify +
+        // Remove + Create within one debounce window must stay Full before dedup.
+        let alias = root.join("node_modules/alias.md");
+        let mut alias_debounce = Debounce::default();
+        let t_alias = Instant::now();
+        for kind in [
+            EventKind::Create(CreateKind::File),
+            EventKind::Modify(ModifyKind::Data(DataChange::Content)),
+            EventKind::Remove(RemoveKind::File),
+            EventKind::Create(CreateKind::File),
+        ] {
+            let burst = callback.expect_queued(notify::Event::new(kind).add_path(alias.clone()));
+            assert_eq!(alias_debounce.event(t_alias, burst), None);
+        }
+        assert_eq!(
+            alias_debounce.timeout(t_alias + WATCH_SETTLE),
+            Some((FlushReason::Settle, WatchBurst::Full))
+        );
+
+        // Queue saturation sets non-droppable overflow_pending.
+        let mut full_cb = Callback::new(root.path(), 1);
+        (full_cb.send)(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(root.join("notes/a.md"))));
+        assert!(!full_cb.overflow_pending.load(Ordering::Acquire));
+        (full_cb.send)(Ok(notify::Event::new(EventKind::Modify(ModifyKind::Data(
+            DataChange::Content,
+        )))
+        .add_path(root.join("notes/b.md"))));
+        assert!(full_cb.overflow_pending.load(Ordering::Acquire));
+
+        // Debounce cap (64 fits, 65 overflows) and hard-deadline always yields Full.
+        let mut debounce = Debounce::default();
+        let t0 = Instant::now();
+        for i in 0..MAX_SCOPED_WATCH_HINTS {
+            assert_eq!(
+                debounce.event(t0, WatchBurst::Paths(vec![format!("notes/f-{i}.md")])),
+                None
+            );
+        }
+        assert_eq!(
+            debounce.timeout(t0 + WATCH_SETTLE).map(|(_, b)| match b {
+                WatchBurst::Paths(p) => p.len(),
+                WatchBurst::Full => 0,
+            }),
+            Some(MAX_SCOPED_WATCH_HINTS)
+        );
+
+        let mut overflow_debounce = Debounce::default();
+        for i in 0..=MAX_SCOPED_WATCH_HINTS {
+            assert_eq!(
+                overflow_debounce.event(t0, WatchBurst::Paths(vec![format!("notes/f-{i}.md")])),
+                None
+            );
+        }
+        assert_eq!(
+            overflow_debounce.timeout(t0 + WATCH_SETTLE),
+            Some((FlushReason::Settle, WatchBurst::Full))
+        );
+
+        let mut hard_debounce = Debounce::default();
+        assert_eq!(
+            hard_debounce.event(t0, WatchBurst::Paths(vec!["notes/a.md".to_owned()])),
+            None
+        );
+        assert_eq!(
+            hard_debounce.event(
+                t0 + WATCH_HARD_DEADLINE,
+                WatchBurst::Paths(vec!["notes/b.md".to_owned()])
+            ),
+            Some(WatchBurst::Full)
+        );
     }
 }
 

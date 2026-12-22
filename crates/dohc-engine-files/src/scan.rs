@@ -177,6 +177,16 @@ impl Scanner {
         self
     }
 
+    /// Whether this scanner was restricted to an explicit fixed path list.
+    pub(crate) fn has_fixed_paths(&self) -> bool {
+        self.paths.is_some()
+    }
+
+    /// Whether this scanner has a test I/O fault injector installed.
+    pub(crate) fn has_io_faults(&self) -> bool {
+        self.io_faults.is_some()
+    }
+
     /// The bounds this scanner enforces.
     pub fn bounds(&self) -> &ScanBounds {
         &self.bounds
@@ -222,13 +232,26 @@ impl Scanner {
         oversized: &std::collections::BTreeSet<String>,
         token: &CancellationToken,
     ) -> Result<ScanOutcome, FilesError> {
+        let (outcome, _has_hard_linked_files) =
+            self.scan_for_capture_with_link_flag(root, prior, oversized, token)?;
+        Ok(outcome)
+    }
+
+    pub(crate) fn scan_for_capture_with_link_flag(
+        &self,
+        root: &Path,
+        prior: &ScanManifest,
+        oversized: &std::collections::BTreeSet<String>,
+        token: &CancellationToken,
+    ) -> Result<(ScanOutcome, bool), FilesError> {
         let root = canonical_dir(root)?;
-        let candidates = match self.enumerate(&root, token)? {
-            EnumOutcome::Cancelled => return Ok(ScanOutcome::Cancelled),
+        let (candidates, has_hard_linked_files) = match self.enumerate(&root, token)? {
+            EnumOutcome::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
             EnumOutcome::Completed {
                 mut files,
                 skipped,
                 failed,
+                has_hard_linked_files,
             } => {
                 // Deterministic order: sort by path before hashing so result
                 // indices are stable regardless of readdir order.
@@ -270,11 +293,14 @@ impl Scanner {
                 skipped.sort_by(|a, b| a.path.cmp(&b.path));
                 let mut failed = failed;
                 failed.sort_by(|a, b| a.path.cmp(&b.path));
-                Enumerated {
-                    files,
-                    skipped,
-                    failed,
-                }
+                (
+                    Enumerated {
+                        files,
+                        skipped,
+                        failed,
+                    },
+                    has_hard_linked_files,
+                )
             }
         };
 
@@ -329,7 +355,7 @@ impl Scanner {
             post_hash_probe,
             token,
         )? {
-            HashRun::Cancelled => return Ok(ScanOutcome::Cancelled),
+            HashRun::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
             HashRun::Completed { outcomes } => outcomes,
         };
 
@@ -406,7 +432,7 @@ impl Scanner {
                         reason: SkipReason::OverCap,
                     });
                 }
-                HashOutcome::Cancelled => return Ok(ScanOutcome::Cancelled),
+                HashOutcome::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
                 HashOutcome::Io { kind } => {
                     failed.push(FailedPath {
                         path: candidate.rel,
@@ -435,11 +461,51 @@ impl Scanner {
         // order; restore the by-path sort.
         skipped.sort_by(|a, b| a.path.cmp(&b.path));
         failed.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(ScanOutcome::Completed(ScanListing {
-            files,
-            skipped,
-            failed,
-        }))
+        Ok((
+            ScanOutcome::Completed(ScanListing {
+                files,
+                skipped,
+                failed,
+            }),
+            has_hard_linked_files,
+        ))
+    }
+
+    /// Scoped fast-path scan for already-tracked, single-link regular files.
+    ///
+    /// Probes metadata/attributes before opening content so dataless cloud
+    /// files are never downloaded and hard links, symlinks, directories,
+    /// missing files, over-cap files, spelling mismatches, and I/O errors on
+    /// hinted paths immediately escalate to [`ScopedScanOutcome::EscalateToFull`].
+    /// `ignored_or_noise_paths` must still exist on disk as single-link regular
+    /// files; any vanished or non-regular alias escalates to full. Unpaired
+    /// extras that fail a precondition are skipped for this pass rather than
+    /// escalating.
+    pub(crate) fn scan_scoped_existing_for_capture(
+        &self,
+        root: &Path,
+        prior: &ScanManifest,
+        tracked_paths: &[String],
+        extra_unpaired_paths: &[String],
+        ignored_or_noise_paths: &[String],
+        token: &CancellationToken,
+    ) -> Result<ScopedScanOutcome, FilesError> {
+        if self.paths.is_some()
+            || self.io_faults.is_some()
+            || !crate::observation::root_supports_scoped_spelling(root)
+        {
+            return Ok(ScopedScanOutcome::EscalateToFull);
+        }
+        let root = canonical_dir(root)?;
+        scoped::scan_existing(
+            &root,
+            &self.bounds,
+            prior,
+            tracked_paths,
+            extra_unpaired_paths,
+            ignored_or_noise_paths,
+            token,
+        )
     }
 
     /// Enumerate every tracked candidate under `root`, bounded and cancellable.
@@ -451,6 +517,7 @@ impl Scanner {
         let mut files: Vec<Candidate> = Vec::new();
         let mut skipped: Vec<SkippedPath> = Vec::new();
         let mut failed: Vec<FailedPath> = Vec::new();
+        let mut has_hard_linked_files = false;
         // Total filesystem entries traversed (files + skipped + directories +
         // anything else iterated). Bounds the DFS working set so a
         // directory-heavy tree cannot grow the stack unbounded.
@@ -594,6 +661,13 @@ impl Scanner {
                 if !metadata.is_file() {
                     continue;
                 }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if metadata.nlink() > 1 {
+                        has_hard_linked_files = true;
+                    }
+                }
                 let size = metadata.len();
                 if size > self.bounds.max_file_bytes {
                     match self.bounds.over_cap {
@@ -635,6 +709,7 @@ impl Scanner {
             files,
             skipped,
             failed,
+            has_hard_linked_files,
         })
     }
 
@@ -723,6 +798,7 @@ impl Scanner {
             files,
             skipped,
             failed,
+            has_hard_linked_files: false,
         })
     }
 
@@ -812,13 +888,644 @@ struct Enumerated {
     failed: Vec<FailedPath>,
 }
 
+/// Outcome of a scoped single-link regular-file capture scan.
+#[derive(Debug)]
+pub(crate) enum ScopedScanOutcome {
+    Completed(ScanListing),
+    EscalateToFull,
+    Cancelled,
+}
+
 enum EnumOutcome {
     Completed {
         files: Vec<Candidate>,
         skipped: Vec<SkippedPath>,
         failed: Vec<FailedPath>,
+        has_hard_linked_files: bool,
     },
     Cancelled,
+}
+
+mod scoped {
+    use super::{FileEntry, FilesError, ScanBounds, ScanListing, ScopedScanOutcome, mtime_ms};
+    use crate::diff::{ManifestEntry, ScanManifest};
+    use crate::identity::FileIdentity;
+    use crate::media::media_type_for_path;
+    use std::path::Path;
+    use tokio_util::sync::CancellationToken;
+
+    #[cfg(any(unix, windows))]
+    enum ProbeOne {
+        Entry(FileEntry),
+        Escalate,
+        Cancelled,
+    }
+
+    #[cfg(unix)]
+    pub(super) fn scan_existing(
+        root: &Path,
+        bounds: &ScanBounds,
+        prior: &ScanManifest,
+        tracked_paths: &[String],
+        extra_unpaired_paths: &[String],
+        ignored_or_noise_paths: &[String],
+        token: &CancellationToken,
+    ) -> Result<ScopedScanOutcome, FilesError> {
+        use rustix::fs::{Mode, OFlags};
+
+        let Ok(root_fd) = rustix::fs::open(
+            root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return Ok(ScopedScanOutcome::EscalateToFull);
+        };
+
+        for rel in ignored_or_noise_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some((_, _, stat)) = unix_open_parent_and_stat(&root_fd, rel) else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            if !unix_is_single_link_regular(&stat) {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            }
+        }
+
+        let canonical_root = if cfg!(target_os = "macos") {
+            std::fs::canonicalize(root).ok()
+        } else {
+            None
+        };
+        let mut buffer = vec![0u8; bounds.read_buffer_bytes()];
+        let mut files = Vec::with_capacity(tracked_paths.len() + extra_unpaired_paths.len());
+
+        for rel in tracked_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some(prior_entry) = prior.get(rel) else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            match unix_probe_and_read(
+                root,
+                canonical_root.as_deref(),
+                &root_fd,
+                bounds,
+                rel,
+                prior_entry,
+                &mut buffer,
+                token,
+            ) {
+                ProbeOne::Entry(entry) => files.push(entry),
+                ProbeOne::Escalate => return Ok(ScopedScanOutcome::EscalateToFull),
+                ProbeOne::Cancelled => return Ok(ScopedScanOutcome::Cancelled),
+            }
+        }
+
+        for rel in extra_unpaired_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some(prior_entry) = prior.get(rel) else {
+                continue;
+            };
+            match unix_probe_and_read(
+                root,
+                canonical_root.as_deref(),
+                &root_fd,
+                bounds,
+                rel,
+                prior_entry,
+                &mut buffer,
+                token,
+            ) {
+                ProbeOne::Entry(entry) => files.push(entry),
+                // Unpaired extras never force a full scan on precondition failure.
+                ProbeOne::Escalate => continue,
+                ProbeOne::Cancelled => return Ok(ScopedScanOutcome::Cancelled),
+            }
+        }
+
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(ScopedScanOutcome::Completed(ScanListing {
+            files,
+            skipped: Vec::new(),
+            failed: Vec::new(),
+        }))
+    }
+
+    #[cfg(unix)]
+    enum DirRef<'a> {
+        Root(&'a rustix::fd::OwnedFd),
+        Owned(rustix::fd::OwnedFd),
+    }
+
+    #[cfg(unix)]
+    impl DirRef<'_> {
+        fn as_fd(&self) -> rustix::fd::BorrowedFd<'_> {
+            use rustix::fd::AsFd;
+            match self {
+                DirRef::Root(fd) => fd.as_fd(),
+                DirRef::Owned(fd) => fd.as_fd(),
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn unix_open_parent_and_stat<'a>(
+        root_fd: &'a rustix::fd::OwnedFd,
+        rel: &str,
+    ) -> Option<(DirRef<'a>, std::ffi::CString, rustix::fs::Stat)> {
+        use rustix::fs::{AtFlags, Mode, OFlags};
+
+        let mut dir = DirRef::Root(root_fd);
+        let mut segments = rel.split('/').peekable();
+        while let Some(segment) = segments.next() {
+            if segment.is_empty() || matches!(segment, "." | "..") {
+                return None;
+            }
+            let cstr = std::ffi::CString::new(segment.as_bytes()).ok()?;
+            if segments.peek().is_some() {
+                let next = rustix::fs::openat(
+                    dir.as_fd(),
+                    &cstr,
+                    OFlags::RDONLY
+                        | OFlags::DIRECTORY
+                        | OFlags::NOFOLLOW
+                        | OFlags::NONBLOCK
+                        | OFlags::CLOEXEC,
+                    Mode::empty(),
+                )
+                .ok()?;
+                dir = DirRef::Owned(next);
+            } else {
+                let stat =
+                    rustix::fs::statat(dir.as_fd(), &cstr, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+                return Some((dir, cstr, stat));
+            }
+        }
+        None
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
+    fn unix_is_single_link_regular(stat: &rustix::fs::Stat) -> bool {
+        rustix::fs::FileType::from_raw_mode(stat.st_mode) == rustix::fs::FileType::RegularFile
+            && u64::try_from(stat.st_nlink).unwrap_or(u64::MAX) == 1
+    }
+
+    #[cfg(unix)]
+    fn unix_is_dataless(stat: &rustix::fs::Stat) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            const SF_DATALESS: u32 = 0x4000_0000;
+            stat.st_flags & SF_DATALESS != 0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = stat;
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
+    fn unix_stat_mtime_ms(stat: &rustix::fs::Stat) -> i64 {
+        let seconds = i64::from(stat.st_mtime);
+        if seconds < 0 {
+            return 0;
+        }
+        let nanos = i64::try_from(stat.st_mtime_nsec).unwrap_or(0).max(0);
+        let ms = i128::from(seconds)
+            .saturating_mul(1000)
+            .saturating_add(i128::from(nanos / 1_000_000));
+        ms.min(i128::from(i64::MAX)) as i64
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::unnecessary_fallible_conversions, clippy::useless_conversion)]
+    fn unix_stat_identity_tuple(stat: &rustix::fs::Stat) -> Option<(u64, u64, u64, i64)> {
+        if !unix_is_single_link_regular(stat) || unix_is_dataless(stat) {
+            return None;
+        }
+        Some((
+            u64::try_from(stat.st_dev).ok()?,
+            u64::try_from(stat.st_ino).ok()?,
+            u64::try_from(stat.st_size).ok()?,
+            unix_stat_mtime_ms(stat),
+        ))
+    }
+
+    #[cfg(unix)]
+    fn unix_metadata_is_dataless(metadata: &std::fs::Metadata) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            use std::os::macos::fs::MetadataExt;
+            const SF_DATALESS: u32 = 0x4000_0000;
+            metadata.st_flags() & SF_DATALESS != 0
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = metadata;
+            false
+        }
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::too_many_arguments)]
+    fn unix_probe_and_read(
+        root: &Path,
+        canonical_root: Option<&Path>,
+        root_fd: &rustix::fd::OwnedFd,
+        bounds: &ScanBounds,
+        rel: &str,
+        prior_entry: &ManifestEntry,
+        buffer: &mut [u8],
+        token: &CancellationToken,
+    ) -> ProbeOne {
+        use rustix::fs::{Mode, OFlags};
+        use sha2::Digest;
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+
+        let Some((parent, leaf, stat)) = unix_open_parent_and_stat(root_fd, rel) else {
+            return ProbeOne::Escalate;
+        };
+        let Some((stat_dev, stat_ino, stat_size, stat_mtime_ms)) = unix_stat_identity_tuple(&stat)
+        else {
+            return ProbeOne::Escalate;
+        };
+        if stat_size > bounds.max_file_bytes
+            || !crate::observation::exact_disk_spelling_matches(root, canonical_root, rel)
+        {
+            return ProbeOne::Escalate;
+        }
+
+        // Hash-reuse fast path: zero content open, preserving Unix birth-time identity refresh.
+        if stat_mtime_ms != 0
+            && prior_entry.mtime_ms == stat_mtime_ms
+            && prior_entry.size == stat_size
+        {
+            let Ok(md) = std::fs::symlink_metadata(root.join(rel)) else {
+                return ProbeOne::Escalate;
+            };
+            if !md.is_file()
+                || unix_metadata_is_dataless(&md)
+                || md.dev() != stat_dev
+                || md.ino() != stat_ino
+                || md.nlink() != 1
+                || md.len() != stat_size
+                || mtime_ms(&md) != stat_mtime_ms
+            {
+                return ProbeOne::Escalate;
+            }
+            return ProbeOne::Entry(FileEntry {
+                media_type: media_type_for_path(rel),
+                path: rel.to_owned(),
+                size: stat_size,
+                mtime_ms: stat_mtime_ms,
+                sha256: prior_entry.sha256.clone(),
+                file_identity: FileIdentity::of_metadata(&md),
+            });
+        }
+
+        let Ok(fd) = rustix::fs::openat(
+            parent.as_fd(),
+            &leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) else {
+            return ProbeOne::Escalate;
+        };
+        let mut file = std::fs::File::from(fd);
+        let Ok(open_md) = file.metadata() else {
+            return ProbeOne::Escalate;
+        };
+        if !open_md.is_file()
+            || unix_metadata_is_dataless(&open_md)
+            || open_md.dev() != stat_dev
+            || open_md.ino() != stat_ino
+            || open_md.nlink() != 1
+            || open_md.len() != stat_size
+            || mtime_ms(&open_md) != stat_mtime_ms
+        {
+            return ProbeOne::Escalate;
+        }
+
+        let mut hasher = sha2::Sha256::new();
+        let mut bytes: u64 = 0;
+        loop {
+            if token.is_cancelled() {
+                return ProbeOne::Cancelled;
+            }
+            let read = match file.read(buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return ProbeOne::Escalate,
+            };
+            bytes = bytes.saturating_add(read as u64);
+            if bytes > bounds.max_file_bytes {
+                return ProbeOne::Escalate;
+            }
+            if let Some(chunk) = buffer.get(..read) {
+                hasher.update(chunk);
+            }
+        }
+
+        // Post-hash race fence: verify both the hashed descriptor and a full
+        // ancestor re-walk from `root_fd` still name the same unchanged file.
+        let stable = file.metadata().is_ok_and(|fmd| {
+            fmd.is_file()
+                && !unix_metadata_is_dataless(&fmd)
+                && fmd.dev() == stat_dev
+                && fmd.ino() == stat_ino
+                && fmd.nlink() == 1
+                && fmd.len() == bytes
+                && fmd.len() == stat_size
+                && mtime_ms(&fmd) == stat_mtime_ms
+        }) && unix_open_parent_and_stat(root_fd, rel)
+            .and_then(|(_, _, post_stat)| unix_stat_identity_tuple(&post_stat))
+            .is_some_and(|post| post == (stat_dev, stat_ino, stat_size, stat_mtime_ms));
+
+        let (stable_mtime_ms, file_identity) = if stable && stat_mtime_ms != 0 {
+            (stat_mtime_ms, FileIdentity::of_file(&file))
+        } else {
+            (0, None)
+        };
+
+        ProbeOne::Entry(FileEntry {
+            media_type: media_type_for_path(rel),
+            path: rel.to_owned(),
+            size: bytes,
+            mtime_ms: stable_mtime_ms,
+            sha256: dohc_engine_storage::hex(&hasher.finalize()),
+            file_identity,
+        })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn scan_existing(
+        root: &Path,
+        bounds: &ScanBounds,
+        prior: &ScanManifest,
+        tracked_paths: &[String],
+        extra_unpaired_paths: &[String],
+        ignored_or_noise_paths: &[String],
+        token: &CancellationToken,
+    ) -> Result<ScopedScanOutcome, FilesError> {
+        let Some(resolved_root) = FileIdentity::resolve_root(root) else {
+            return Ok(ScopedScanOutcome::EscalateToFull);
+        };
+
+        for rel in ignored_or_noise_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some((full, _leaf)) = windows_join_relative(&resolved_root, rel) else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            let Ok((entry_file, found)) = dohc_windows_files::in_place::open_entry(&full) else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            let Ok(md) = entry_file.metadata() else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            if found != full || !md.is_file() || crate::identity::link_count(&entry_file) != Some(1)
+            {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            }
+        }
+
+        let mut buffer = vec![0u8; bounds.read_buffer_bytes()];
+        let mut files = Vec::with_capacity(tracked_paths.len() + extra_unpaired_paths.len());
+
+        for rel in tracked_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some(prior_entry) = prior.get(rel) else {
+                return Ok(ScopedScanOutcome::EscalateToFull);
+            };
+            match windows_probe_and_read(
+                &resolved_root,
+                bounds,
+                rel,
+                prior_entry,
+                &mut buffer,
+                token,
+            ) {
+                ProbeOne::Entry(entry) => files.push(entry),
+                ProbeOne::Escalate => return Ok(ScopedScanOutcome::EscalateToFull),
+                ProbeOne::Cancelled => return Ok(ScopedScanOutcome::Cancelled),
+            }
+        }
+
+        for rel in extra_unpaired_paths {
+            if token.is_cancelled() {
+                return Ok(ScopedScanOutcome::Cancelled);
+            }
+            let Some(prior_entry) = prior.get(rel) else {
+                continue;
+            };
+            match windows_probe_and_read(
+                &resolved_root,
+                bounds,
+                rel,
+                prior_entry,
+                &mut buffer,
+                token,
+            ) {
+                ProbeOne::Entry(entry) => files.push(entry),
+                // Unpaired extras never force a full scan on precondition failure.
+                ProbeOne::Escalate => continue,
+                ProbeOne::Cancelled => return Ok(ScopedScanOutcome::Cancelled),
+            }
+        }
+
+        files.sort_by(|a, b| a.path.cmp(&b.path));
+        Ok(ScopedScanOutcome::Completed(ScanListing {
+            files,
+            skipped: Vec::new(),
+            failed: Vec::new(),
+        }))
+    }
+
+    #[cfg(windows)]
+    fn windows_join_relative(
+        resolved_root: &Path,
+        rel: &str,
+    ) -> Option<(std::path::PathBuf, String)> {
+        let mut full = resolved_root.to_path_buf();
+        let mut leaf = None;
+        for segment in rel.split('/') {
+            if segment.is_empty()
+                || matches!(segment, "." | "..")
+                || segment.contains(['\\', ':', '\0'])
+            {
+                return None;
+            }
+            full.push(segment);
+            leaf = Some(segment);
+        }
+        Some((full, leaf?.to_owned()))
+    }
+
+    #[cfg(windows)]
+    fn windows_probe_and_read(
+        resolved_root: &Path,
+        bounds: &ScanBounds,
+        rel: &str,
+        prior_entry: &ManifestEntry,
+        buffer: &mut [u8],
+        token: &CancellationToken,
+    ) -> ProbeOne {
+        use sha2::Digest;
+        use std::io::Read;
+
+        let Some((full, leaf)) = windows_join_relative(resolved_root, rel) else {
+            return ProbeOne::Escalate;
+        };
+        let Ok((entry_file, found)) = dohc_windows_files::in_place::open_entry(&full) else {
+            return ProbeOne::Escalate;
+        };
+        if found != full {
+            return ProbeOne::Escalate;
+        }
+        let Ok(md) = entry_file.metadata() else {
+            return ProbeOne::Escalate;
+        };
+        if !md.is_file() || crate::identity::link_count(&entry_file) != Some(1) {
+            return ProbeOne::Escalate;
+        }
+        let Ok(stored_leaf) = dohc_windows_files::stored_leaf_name(&full) else {
+            return ProbeOne::Escalate;
+        };
+        if stored_leaf != std::ffi::OsStr::new(&leaf) {
+            return ProbeOne::Escalate;
+        }
+        let stat_size = md.len();
+        if stat_size > bounds.max_file_bytes {
+            return ProbeOne::Escalate;
+        }
+        let stat_mtime_ms = mtime_ms(&md);
+
+        // Hash-reuse fast path: attributes-only probe, zero content open.
+        if stat_mtime_ms != 0
+            && prior_entry.mtime_ms == stat_mtime_ms
+            && prior_entry.size == stat_size
+        {
+            return ProbeOne::Entry(FileEntry {
+                media_type: media_type_for_path(rel),
+                path: rel.to_owned(),
+                size: stat_size,
+                mtime_ms: stat_mtime_ms,
+                sha256: prior_entry.sha256.clone(),
+                file_identity: prior_entry.file_identity,
+            });
+        }
+
+        let Ok(mut content_file) = dohc_windows_files::in_place::open_file(&full) else {
+            return ProbeOne::Escalate;
+        };
+        let Ok(open_md) = content_file.metadata() else {
+            return ProbeOne::Escalate;
+        };
+        if !open_md.is_file()
+            || open_md.len() != stat_size
+            || mtime_ms(&open_md) != stat_mtime_ms
+            || crate::identity::link_count(&content_file) != Some(1)
+        {
+            return ProbeOne::Escalate;
+        }
+        let same_as_entry = content_file
+            .try_clone()
+            .ok()
+            .and_then(|cloned| {
+                Some((
+                    same_file::Handle::from_file(entry_file).ok()?,
+                    same_file::Handle::from_file(cloned).ok()?,
+                ))
+            })
+            .is_some_and(|(a, b)| a == b);
+        if !same_as_entry {
+            return ProbeOne::Escalate;
+        }
+
+        let mut hasher = sha2::Sha256::new();
+        let mut bytes: u64 = 0;
+        loop {
+            if token.is_cancelled() {
+                return ProbeOne::Cancelled;
+            }
+            let read = match content_file.read(buffer) {
+                Ok(0) => break,
+                Ok(read) => read,
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(_) => return ProbeOne::Escalate,
+            };
+            bytes = bytes.saturating_add(read as u64);
+            if bytes > bounds.max_file_bytes {
+                return ProbeOne::Escalate;
+            }
+            if let Some(chunk) = buffer.get(..read) {
+                hasher.update(chunk);
+            }
+        }
+
+        let stable = content_file.metadata().is_ok_and(|fmd| {
+            fmd.is_file()
+                && fmd.len() == bytes
+                && fmd.len() == stat_size
+                && mtime_ms(&fmd) == stat_mtime_ms
+        }) && dohc_windows_files::in_place::open_entry(&full)
+            .ok()
+            .filter(|(post_file, post_found)| {
+                *post_found == full
+                    && post_file.metadata().is_ok_and(|pmd| {
+                        pmd.is_file() && pmd.len() == stat_size && mtime_ms(&pmd) == stat_mtime_ms
+                    })
+                    && crate::identity::link_count(post_file) == Some(1)
+            })
+            .and_then(|(post_file, _)| {
+                let cloned = content_file.try_clone().ok()?;
+                Some((
+                    same_file::Handle::from_file(cloned).ok()?,
+                    same_file::Handle::from_file(post_file).ok()?,
+                ))
+            })
+            .is_some_and(|(a, b)| a == b);
+
+        let (stable_mtime_ms, file_identity) = if stable && stat_mtime_ms != 0 {
+            (stat_mtime_ms, FileIdentity::of_file(&content_file))
+        } else {
+            (0, None)
+        };
+
+        ProbeOne::Entry(FileEntry {
+            media_type: media_type_for_path(rel),
+            path: rel.to_owned(),
+            size: bytes,
+            mtime_ms: stable_mtime_ms,
+            sha256: dohc_engine_storage::hex(&hasher.finalize()),
+            file_identity,
+        })
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    pub(super) fn scan_existing(
+        _root: &Path,
+        _bounds: &ScanBounds,
+        _prior: &ScanManifest,
+        _tracked_paths: &[String],
+        _extra_unpaired_paths: &[String],
+        _ignored_or_noise_paths: &[String],
+        _token: &CancellationToken,
+    ) -> Result<ScopedScanOutcome, FilesError> {
+        Ok(ScopedScanOutcome::EscalateToFull)
+    }
 }
 
 /// Resolve the root to a readable directory. Mirrors the kernel's

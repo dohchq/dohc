@@ -880,6 +880,7 @@ pub(crate) struct DriverStatus {
     deferred_writes: std::sync::Mutex<DeferredWrites>,
     collection_lease_held: std::sync::atomic::AtomicBool,
     collection_release_generation: std::sync::atomic::AtomicU64,
+    lease_offer_seen: std::sync::atomic::AtomicU64,
     secret_key: std::sync::Mutex<SecretKeyStatus>,
 }
 
@@ -1242,6 +1243,10 @@ impl CaptureDriver {
         let cancel = CancellationToken::new();
         let status = Arc::new(DriverStatus::default());
         status.set_initial_phase(phase);
+        let initial_lease_generation = leases.release_generation(&workspace_id);
+        status
+            .lease_offer_seen
+            .store(initial_lease_generation, Ordering::Release);
         let author_json = Arc::new(Mutex::new(initial_author_json));
         let (open_ready_tx, open_ready) = tokio::sync::watch::channel(false);
         #[cfg(feature = "harness")]
@@ -1281,7 +1286,7 @@ impl CaptureDriver {
                 root,
                 initial_links_hold: Some(initial_links_hold),
                 actor,
-                lease_releases_seen: leases.release_generation(&workspace_id),
+                lease_releases_seen: initial_lease_generation,
                 workspace_id,
                 leases,
                 status: Arc::clone(&drive_status),
@@ -2948,15 +2953,16 @@ impl DriverEnv for RealEnv {
             return TickIo::RefreshRequired;
         }
         let files = layer.files.handle();
-        if offer_unrecorded_after_release(
+        let release_offer = offer_unrecorded_after_release_with_offer_cursor(
             &self.actor,
             &self.leases,
             &self.workspace_id,
             &mut self.lease_releases_seen,
+            &self.status.lease_offer_seen,
             &files,
         )
-        .await
-        {
+        .await;
+        if release_offer.woke {
             self.actor.offer_released_link_rewrites(&self.workspace_id);
         }
         let run = reconcile_if_dirty_bound(&self.root, &files, cancel.child_token()).await;
@@ -2996,7 +3002,7 @@ impl DriverEnv for RealEnv {
                 if applied.collection_busy_exhausted {
                     return TickIo::CollectionBusyExhausted;
                 }
-                if !applied.clean {
+                if !applied.clean || release_offer.offer_pending {
                     return TickIo::Applied { clean: false };
                 }
                 finish_first_import(
@@ -3036,7 +3042,7 @@ impl DriverEnv for RealEnv {
                 if applied.collection_busy_exhausted {
                     return TickIo::CollectionBusyExhausted;
                 }
-                let clean = applied.clean;
+                let clean = applied.clean && !release_offer.offer_pending;
                 if clean {
                     finish_first_import(
                         &self.actor,
@@ -4323,14 +4329,156 @@ async fn materialize_ydoc_recoveries(
         .collect())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LeaseReleaseOfferOutcome {
+    /// Whether a new lease-release generation arrived and woke deferred/
+    /// quarantined rescans and link-rewrite offers.
+    woke: bool,
+    /// Whether retire-candidate offering for the observed release generation
+    /// failed and remains pending retry (withholds `settled: true`).
+    offer_pending: bool,
+}
+
 /// Re-offer unrecorded paths when a document session releases its lease.
 /// New files, deleted files, and outside writes wait for sessions. All need a
 /// rescan even when nothing on disk changes after the session ends. Also wake
 /// quarantined paths: once the WAL is reused in place, nothing else will.
 ///
-/// A session can also settle a document whose file is deleted before capture
-/// records it, or one too large for capture to track. Offer every record a
-/// restart would seed, so a scan that finds its file gone retires it.
+/// Uses bounded lease-release object hints when available to query only the
+/// released object(s)' candidate paths inside one read-only snapshot
+/// transaction, falling back to the full capture manifest seed when capture
+/// file holds exist, the release log overflowed, or the narrow reader fails.
+///
+/// Two cursors separate one-shot wake delivery (`wake_seen`, advancing once per
+/// release generation so persistent lookup errors cannot rescan every tick) from
+/// durable retire-candidate offering (`offer_seen`, advancing only after lookup
+/// and `offer_retire_candidates` both succeed).
+async fn offer_unrecorded_after_release_with_offer_cursor(
+    actor: &ActorHandle,
+    leases: &LeaseRegistry,
+    workspace_id: &str,
+    wake_seen: &mut u64,
+    offer_seen: &std::sync::atomic::AtomicU64,
+    files: &FilesHandle,
+) -> LeaseReleaseOfferOutcome {
+    let current_offer_seen = offer_seen.load(Ordering::Acquire);
+    let releases = leases.releases_since(workspace_id, current_offer_seen);
+    let (generation, narrow_objects) = match releases {
+        dohc_engine_collab::lease::LeaseReleasesSince::None => {
+            let latest = leases.release_generation(workspace_id);
+            if latest != *wake_seen {
+                *wake_seen = latest;
+                if matches!(files.stats().await, Ok(stats) if stats.deferred > 0 || stats.quarantined > 0)
+                {
+                    files.request_rescan();
+                }
+                return LeaseReleaseOfferOutcome {
+                    woke: true,
+                    offer_pending: false,
+                };
+            }
+            return LeaseReleaseOfferOutcome {
+                woke: false,
+                offer_pending: false,
+            };
+        }
+        dohc_engine_collab::lease::LeaseReleasesSince::Objects {
+            generation,
+            object_ids,
+        } => (generation, Some(object_ids)),
+        dohc_engine_collab::lease::LeaseReleasesSince::Overflow { generation } => {
+            (generation, None)
+        }
+    };
+
+    let mut woke = false;
+    if generation != *wake_seen {
+        *wake_seen = generation;
+        if matches!(files.stats().await, Ok(stats) if stats.deferred > 0 || stats.quarantined > 0) {
+            files.request_rescan();
+        }
+        woke = true;
+    }
+
+    let Ok(version_id) = actor.active_version_id(workspace_id.to_owned()).await else {
+        return LeaseReleaseOfferOutcome {
+            woke,
+            offer_pending: true,
+        };
+    };
+
+    if let Some(object_ids) = narrow_objects {
+        enum NarrowReleaseLookup {
+            Paths(Vec<String>),
+            FallbackToSeed,
+        }
+        let location = actor.location();
+        let ws_id = workspace_id.to_owned();
+        let ver_id = version_id.clone();
+        // Reading directly through a WAL read-only connection bypasses the
+        // store actor queue; this is safe because `live_close` awaits document
+        // settle before dropping the session lease, so the settled head is
+        // already durable when `releases_since` observes the release.
+        let narrow = tokio::task::spawn_blocking(move || {
+            let Ok(store) = location.open_reader() else {
+                return NarrowReleaseLookup::FallbackToSeed;
+            };
+            store
+                .read_with(|conn| -> Result<NarrowReleaseLookup, rusqlite::Error> {
+                    let tx = conn.unchecked_transaction()?;
+                    let holds = dohc_engine_storage::capture_file_holds::list_in(&tx, &ws_id)
+                        .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    if !holds.is_empty() {
+                        return Ok(NarrowReleaseLookup::FallbackToSeed);
+                    }
+                    let paths = dohc_engine_domain::CaptureManifestSeedEntry::release_candidate_paths_for_objects(
+                        &tx,
+                        &ws_id,
+                        &ver_id,
+                        &object_ids,
+                    )
+                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                    Ok(NarrowReleaseLookup::Paths(paths))
+                })
+                .unwrap_or(NarrowReleaseLookup::FallbackToSeed)
+        })
+        .await
+        .unwrap_or(NarrowReleaseLookup::FallbackToSeed);
+
+        if let NarrowReleaseLookup::Paths(paths) = narrow {
+            let offered = paths.is_empty() || files.offer_retire_candidates(paths).await.is_ok();
+            if offered {
+                offer_seen.store(generation, Ordering::Release);
+            }
+            return LeaseReleaseOfferOutcome {
+                woke,
+                offer_pending: !offered,
+            };
+        }
+    }
+
+    let offered = if let Ok(seed) = actor
+        .capture_manifest_seed(workspace_id.to_owned(), version_id)
+        .await
+        && files
+            .offer_retire_candidates(release_offer_paths(seed))
+            .await
+            .is_ok()
+    {
+        offer_seen.store(generation, Ordering::Release);
+        true
+    } else {
+        false
+    };
+    LeaseReleaseOfferOutcome {
+        woke,
+        offer_pending: !offered,
+    }
+}
+
+/// Compatibility entry point for unit tests exercising release handling with a
+/// single cursor.
+#[cfg(test)]
 async fn offer_unrecorded_after_release(
     actor: &ActorHandle,
     leases: &LeaseRegistry,
@@ -4338,24 +4486,17 @@ async fn offer_unrecorded_after_release(
     releases_seen: &mut u64,
     files: &FilesHandle,
 ) -> bool {
-    let releases = leases.release_generation(workspace_id);
-    if releases == *releases_seen {
-        return false;
-    }
-    *releases_seen = releases;
-    if matches!(files.stats().await, Ok(stats) if stats.deferred > 0 || stats.quarantined > 0) {
-        files.request_rescan();
-    }
-    if let Ok(version_id) = actor.active_version_id(workspace_id.to_owned()).await
-        && let Ok(seed) = actor
-            .capture_manifest_seed(workspace_id.to_owned(), version_id)
-            .await
-    {
-        let _ = files
-            .offer_retire_candidates(release_offer_paths(seed))
-            .await;
-    }
-    true
+    let offer_seen = std::sync::atomic::AtomicU64::new(*releases_seen);
+    offer_unrecorded_after_release_with_offer_cursor(
+        actor,
+        leases,
+        workspace_id,
+        releases_seen,
+        &offer_seen,
+        files,
+    )
+    .await
+    .woke
 }
 
 /// The seed paths a release offers as retire candidates. Secret tips stay out:
@@ -4532,5 +4673,190 @@ mod moment_recorded_payload_tests {
         let wire_bytes = serde_json::to_vec(&payload).expect("serialize").len();
         assert!(wire_bytes <= 300 * 1024, "wire bytes {wire_bytes}");
         assert!(named(&payload).len() < MAX_EVENT_PATHS);
+    }
+}
+
+#[cfg(test)]
+mod lease_release_hint_tests {
+    use super::*;
+    use dohc_engine_collab::DocKey;
+    use dohc_engine_domain::derive_capture_object_id;
+    use dohc_engine_runtime::WorkspaceSupervisor;
+    use dohc_engine_testkit::ScratchDir;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn release_offer_retries_after_offer_failure_without_repeating_wake_and_handles_overflow()
+    {
+        let store_scratch = ScratchDir::new().expect("store scratch");
+        let root_scratch = ScratchDir::new().expect("root scratch");
+        let root = root_scratch.path().to_path_buf();
+        std::fs::create_dir_all(root.join("notes")).expect("notes dir");
+        std::fs::write(root.join("notes/doc.md"), b"hello").expect("write doc");
+
+        let db = dohc_engine_testkit::engine_db_path(&store_scratch).expect("db path");
+        let supervisor = WorkspaceSupervisor::new();
+        let actor = supervisor.open(&db, 1).expect("open actor").actor;
+        let leases = LeaseRegistry::new();
+        let status = Arc::new(DriverStatus::default());
+        let self_writes = SelfWriteSuppression::default();
+        let workspace_id = "ws-release-hint-tests";
+
+        // Capture `notes/doc.md` into the store first, then create a fresh
+        // untracked FilesActor (as if settled before capture recorded it).
+        let seed_files = FilesActor::spawn_async(root.clone(), ScanBounds::default())
+            .await
+            .expect("seed files");
+        let seed_files = FilesActorCloseGuard::new(seed_files);
+        let run = reconcile_if_dirty_bound(&root, &seed_files.handle(), CancellationToken::new())
+            .await
+            .expect("seed reconcile");
+        let ctx = ApplyRunContext {
+            root: &root,
+            actor: &actor,
+            workspace_id,
+            leases: &leases,
+            status: &status,
+            self_writes: &self_writes,
+            author_json: None,
+            provenance: CaptureProvenance::default(),
+            events: EngineEvents::default(),
+            apply_probe: None,
+            import_priority: None,
+            layer_rules: None,
+        };
+        assert!(
+            apply_run(ctx, &seed_files.handle(), run, &CancellationToken::new())
+                .await
+                .clean
+        );
+        seed_files.close().await;
+
+        // Remove the file on disk and start a fresh actor whose manifest does
+        // not track `notes/doc.md`, plus a closed handle to simulate offer failure.
+        std::fs::remove_file(root.join("notes/doc.md")).expect("remove doc");
+        let dead_actor = FilesActor::spawn_async(root.clone(), ScanBounds::default())
+            .await
+            .expect("dead actor");
+        let dead_handle = dead_actor.handle();
+        FilesActorCloseGuard::new(dead_actor).close().await;
+
+        let live_files = FilesActor::spawn_async(root.clone(), ScanBounds::default())
+            .await
+            .expect("live actor");
+        let live_files = FilesActorCloseGuard::new(live_files);
+        // Settle empty baseline so `live_files` starts clean.
+        let base_run =
+            reconcile_if_dirty_bound(&root, &live_files.handle(), CancellationToken::new())
+                .await
+                .expect("empty baseline");
+        let ReconcileRun::Completed(base_plan) = base_run.run else {
+            panic!("expected completed baseline");
+        };
+        live_files
+            .handle()
+            .acknowledge_capture(
+                *base_plan,
+                CaptureApplyResult {
+                    applied_paths: Vec::new(),
+                    captured: Vec::new(),
+                    not_owned_paths: Vec::new(),
+                    failed_applies: Vec::new(),
+                    deferred_paths: Vec::new(),
+                    deferred_retires: Vec::new(),
+                    deferred_writes: Vec::new(),
+                    held_observations: Vec::new(),
+                    crashed_after_durable_boundary: None,
+                    degraded: false,
+                },
+            )
+            .await
+            .expect("ack empty baseline");
+        assert!(!live_files.handle().stats().await.expect("stats").dirty);
+
+        // Acquire and release lease on `notes/doc.md`.
+        let object_id = derive_capture_object_id(workspace_id, "main", "notes/doc.md");
+        let key = DocKey::new(workspace_id, "main", object_id).expect("doc key");
+        let lease = leases.acquire(&key).expect("lease");
+        let mut wake_seen = leases.release_generation(workspace_id);
+        let offer_seen = std::sync::atomic::AtomicU64::new(wake_seen);
+        drop(lease);
+
+        // First attempt against closed FilesHandle: wakes once, fails offer,
+        // reports `offer_pending: true` (withholding settlement), and keeps
+        // `offer_seen` behind so the next tick retries without another release.
+        let first = offer_unrecorded_after_release_with_offer_cursor(
+            &actor,
+            &leases,
+            workspace_id,
+            &mut wake_seen,
+            &offer_seen,
+            &dead_handle,
+        )
+        .await;
+        assert_eq!(
+            first,
+            LeaseReleaseOfferOutcome {
+                woke: true,
+                offer_pending: true,
+            }
+        );
+        assert_eq!(wake_seen, leases.release_generation(workspace_id));
+        assert_eq!(offer_seen.load(Ordering::Acquire), 0);
+
+        // Retry against live handle: does NOT wake again, DOES offer `notes/doc.md`,
+        // marks `live_files` dirty, clears `offer_pending`, and advances `offer_seen`.
+        let second = offer_unrecorded_after_release_with_offer_cursor(
+            &actor,
+            &leases,
+            workspace_id,
+            &mut wake_seen,
+            &offer_seen,
+            &live_files.handle(),
+        )
+        .await;
+        assert_eq!(
+            second,
+            LeaseReleaseOfferOutcome {
+                woke: false,
+                offer_pending: false,
+            }
+        );
+        assert_eq!(
+            offer_seen.load(Ordering::Acquire),
+            leases.release_generation(workspace_id)
+        );
+        assert!(live_files.handle().stats().await.expect("stats").dirty);
+
+        // Overflow (>64 releases) falls back cleanly to full manifest seed and advances cursors.
+        for idx in 0..70 {
+            let overflow_key =
+                DocKey::new(workspace_id, "main", format!("overflow-{idx}")).expect("key");
+            let lease = leases.acquire(&overflow_key).expect("lease");
+            drop(lease);
+        }
+        let overflow = offer_unrecorded_after_release_with_offer_cursor(
+            &actor,
+            &leases,
+            workspace_id,
+            &mut wake_seen,
+            &offer_seen,
+            &live_files.handle(),
+        )
+        .await;
+        assert_eq!(
+            overflow,
+            LeaseReleaseOfferOutcome {
+                woke: true,
+                offer_pending: false,
+            }
+        );
+        assert_eq!(wake_seen, leases.release_generation(workspace_id));
+        assert_eq!(
+            offer_seen.load(Ordering::Acquire),
+            leases.release_generation(workspace_id)
+        );
+
+        live_files.close().await;
+        supervisor.close(&db).expect("close supervisor");
     }
 }

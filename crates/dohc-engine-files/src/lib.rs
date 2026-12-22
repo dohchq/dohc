@@ -85,8 +85,9 @@ pub use scan::{
     SkipReason, SkippedPath,
 };
 pub use watch::{
-    NativeWatcher, StubWatchSource, WATCH_EVENT_QUEUE_CAPACITY, WATCH_HARD_DEADLINE, WATCH_SETTLE,
-    WATCH_STARTUP_DEADLINE, WatchEvent, WatchStart, apply_event,
+    MAX_SCOPED_WATCH_HINTS, NativeWatcher, StubWatchSource, WATCH_EVENT_QUEUE_CAPACITY,
+    WATCH_HARD_DEADLINE, WATCH_SETTLE, WATCH_STARTUP_DEADLINE, WatchBurst, WatchEvent, WatchStart,
+    apply_event,
 };
 
 // The cancellation primitive the actor loop consumes, re-exported so a caller

@@ -22,10 +22,12 @@ use crate::reconcile::{
     ReconcileController, ReconcilePlan, ReconcileRun, ScanGeneration, StatHintEntry,
 };
 use crate::scan::{ScanOutcome, Scanner};
+use crate::watch::MAX_SCOPED_WATCH_HINTS;
+use std::collections::BTreeSet;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::sync_channel as std_sync_channel;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use tokio::sync::mpsc::{self, OwnedPermit};
 use tokio::sync::oneshot;
@@ -85,6 +87,65 @@ pub struct FilesStats {
     /// Paths the last run deferred to a live document session. They are not
     /// failures; the driver asks for a rescan once a session releases.
     pub deferred: usize,
+    /// Number of scoped single-link regular-file scans prepared.
+    pub scoped_scans: u64,
+    /// Number of full workspace scans prepared.
+    pub full_scans: u64,
+}
+
+#[derive(Default)]
+enum PendingDirty {
+    #[default]
+    Clean,
+    Paths(BTreeSet<String>),
+    Full,
+}
+
+impl PendingDirty {
+    fn mark_full(&mut self) {
+        *self = PendingDirty::Full;
+    }
+
+    fn mark_paths(&mut self, paths: Vec<String>) {
+        if paths.is_empty() {
+            return;
+        }
+        match self {
+            PendingDirty::Full => {}
+            PendingDirty::Clean => {
+                let mut set = BTreeSet::new();
+                for path in paths {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    set.insert(path);
+                    if set.len() > MAX_SCOPED_WATCH_HINTS {
+                        *self = PendingDirty::Full;
+                        return;
+                    }
+                }
+                if !set.is_empty() {
+                    *self = PendingDirty::Paths(set);
+                }
+            }
+            PendingDirty::Paths(set) => {
+                for path in paths {
+                    if path.is_empty() {
+                        continue;
+                    }
+                    set.insert(path);
+                    if set.len() > MAX_SCOPED_WATCH_HINTS {
+                        *self = PendingDirty::Full;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn take(&mut self) -> Self {
+        std::mem::take(self)
+    }
 }
 
 enum Command {
@@ -136,11 +197,12 @@ pub struct FilesActor {
     tx: mpsc::Sender<Command>,
     close_permit: Option<OwnedPermit<Command>>,
     state: Arc<AtomicU8>,
-    /// A sticky watcher-overflow flag, set by [`FilesHandle::notify_overflow`]
-    /// independent of the command channel so a dirty mark can never be lost to
-    /// backpressure. The worker folds it into the controller at the top of each
-    /// command, before any dirty-clearing capture acknowledgement runs.
-    pending_overflow: Arc<AtomicBool>,
+    /// Sticky watcher dirty state, updated by [`FilesHandle::notify_overflow`]
+    /// and [`FilesHandle::notify_paths`] independent of the command channel so
+    /// dirty marks can never be lost to backpressure. The worker folds it into
+    /// the controller at the top of each command, before any dirty-clearing
+    /// capture acknowledgement runs.
+    pending_dirty: Arc<Mutex<PendingDirty>>,
     worker: Option<JoinHandle<()>>,
     gauge: Arc<PoolGauge>,
 }
@@ -188,11 +250,11 @@ impl FilesActor {
         // this cannot fail).
         let close_permit = tx.clone().try_reserve_owned().ok();
         let state = Arc::new(AtomicU8::new(LifecycleState::Opening.as_u8()));
-        let pending_overflow = Arc::new(AtomicBool::new(false));
+        let pending_dirty = Arc::new(Mutex::new(PendingDirty::Clean));
         let (startup_tx, startup_rx) = std_sync_channel::<Result<Arc<PoolGauge>, FilesError>>(1);
 
         let worker_state = Arc::clone(&state);
-        let worker_overflow = Arc::clone(&pending_overflow);
+        let worker_dirty = Arc::clone(&pending_dirty);
         let worker = std::thread::Builder::new()
             .name("dohc-files-actor".to_owned())
             .spawn(move || {
@@ -203,7 +265,7 @@ impl FilesActor {
                     paths,
                     rx,
                     worker_state,
-                    worker_overflow,
+                    worker_dirty,
                     startup_tx,
                 )
             })
@@ -216,7 +278,7 @@ impl FilesActor {
                 tx,
                 close_permit,
                 state,
-                pending_overflow,
+                pending_dirty,
                 worker: Some(worker),
                 gauge,
             }),
@@ -275,7 +337,7 @@ impl FilesActor {
         FilesHandle {
             tx: self.tx.clone(),
             state: Arc::clone(&self.state),
-            pending_overflow: Arc::clone(&self.pending_overflow),
+            pending_dirty: Arc::clone(&self.pending_dirty),
         }
     }
 
@@ -325,7 +387,7 @@ impl Drop for FilesActor {
 pub struct FilesHandle {
     tx: mpsc::Sender<Command>,
     state: Arc<AtomicU8>,
-    pending_overflow: Arc<AtomicBool>,
+    pending_dirty: Arc<Mutex<PendingDirty>>,
 }
 
 impl FilesHandle {
@@ -375,13 +437,26 @@ impl FilesHandle {
     /// each command, before any dirty-clearing capture acknowledgement, so the forced full
     /// rescan is guaranteed. Infallible and non-blocking.
     pub fn notify_overflow(&self) {
-        self.pending_overflow.store(true, Ordering::Release);
+        self.pending_dirty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_full();
+    }
+
+    /// Notify the actor of a bounded set of changed workspace-relative paths.
+    /// Infallible and non-blocking; exceeding [`MAX_SCOPED_WATCH_HINTS`]
+    /// promotes cleanly to a full rescan.
+    pub fn notify_paths(&self, paths: Vec<String>) {
+        self.pending_dirty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_paths(paths);
     }
 
     /// Ask for a full rescan on the next command, through the same sticky
     /// flag an overflow sets. Infallible and non-blocking.
     pub fn request_rescan(&self) {
-        self.pending_overflow.store(true, Ordering::Release);
+        self.notify_overflow();
     }
 
     /// Offer paths whose record may exist without a manifest entry. See
@@ -517,7 +592,7 @@ fn worker_main(
     paths: Option<Vec<String>>,
     mut rx: mpsc::Receiver<Command>,
     state: Arc<AtomicU8>,
-    pending_overflow: Arc<AtomicBool>,
+    pending_dirty: Arc<Mutex<PendingDirty>>,
     startup_tx: std::sync::mpsc::SyncSender<Result<Arc<PoolGauge>, FilesError>>,
 ) {
     // Publish Closed on any exit (declared before the scanner so the scanner —
@@ -559,8 +634,14 @@ fn worker_main(
         // before any dirty-clearing capture acknowledgement in this command runs. An overflow
         // that arrives during a reconcile's scan re-sets the flag and is folded
         // at the next command, so a change is never dropped.
-        if pending_overflow.swap(false, Ordering::AcqRel) {
-            controller.mark_dirty();
+        let pending = pending_dirty
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        match pending {
+            PendingDirty::Clean => {}
+            PendingDirty::Full => controller.mark_dirty(),
+            PendingDirty::Paths(paths) => controller.mark_paths_dirty(paths),
         }
         match cmd {
             Command::Scan { token, reply } => {
@@ -582,6 +663,8 @@ fn worker_main(
                     tracked: controller.tracked_len(),
                     max_hash_concurrency: gauge.max_concurrent(),
                     hashed: gauge.hashed(),
+                    scoped_scans: controller.scoped_scan_count(),
+                    full_scans: controller.full_scan_count(),
                 });
             }
             Command::AcknowledgeCapture { receipt, reply } => {
