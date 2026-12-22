@@ -1,6 +1,8 @@
 import { useRequestSequence } from "./useRequestSequence";
 import { useContext, useEffect, useRef, useState } from "react";
-import { Menu } from "./ui/Menu";
+import { Copy, Download } from "lucide-react";
+import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
+import { Menu, type MenuItem } from "./ui/Menu";
 import { bridge } from "./bridge";
 import {
   ShellErrorReporter,
@@ -160,6 +162,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
       if (menus.size === 0 && openNotes.get(key) === menus) openNotes.delete(key);
     };
   }, [props.workspaceId, props.path]);
+  // A widget's one … menu holds these rows. It closes on a pick, so a
+  // failure goes to the notices.
+  const inWidget = useInWidget();
   const [open, setOpen] = useState(false);
   // The transient half: an item's label swaps for 1.2s to say what happened.
   const [feedback, setFeedback] = useState<Partial<Record<DocumentMenuItemId, string>>>({});
@@ -234,7 +239,8 @@ export function DocumentMenu(props: DocumentMenuProps) {
     } catch (error) {
       console.error(`${what} failed`, error);
       const speaks = actions.isCurrent(action) && attempts.isCurrent(attempt);
-      if (speaks) showFeedback(id, failureLabel);
+      if (speaks && inWidget) reportExportFailure(error);
+      else if (speaks) showFeedback(id, failureLabel);
       // A closed menu cancelled this Copy, so only an open one reports.
       if (id === "copy-markdown" && speaks && newest()) reportCopyFailure(error);
       return null;
@@ -295,6 +301,18 @@ export function DocumentMenu(props: DocumentMenuProps) {
     reportNoteCopyFailure(notices, failure, currentNote());
   }
 
+  function reportExportFailure(failure: unknown): void {
+    report?.({
+      message:
+        failure instanceof NoteNotOpen
+          ? `dohc could not export ${props.suggestedName} because it is not open.`
+          : `dohc could not export ${props.suggestedName}.`,
+      cause: failure,
+      identity: `export:${noteKey(currentNote())}`,
+      target: { to: "file", path: props.path },
+    });
+  }
+
   function currentNote(): CopiedNote {
     return {
       workspaceId: props.workspaceId,
@@ -320,6 +338,10 @@ export function DocumentMenu(props: DocumentMenuProps) {
     const documentMarkdown = serialized.markdown;
     if (documentMarkdown === null) {
       if (!attempts.isCurrent(attempt)) return;
+      if (inWidget) {
+        reportExportFailure(new NoteNotOpen());
+        return;
+      }
       // Before closing: the feedback replaces the item's label, so a refusal
       // shown into a closed menu is a refusal the user never sees — the
       // export would just appear to do nothing.
@@ -376,6 +398,36 @@ export function DocumentMenu(props: DocumentMenuProps) {
       id === "export-pdf" ? "pdf" : id === "export-html" ? "html" : "markdown",
       action,
       attempt,
+    );
+  }
+
+  if (inWidget) {
+    const row = ({ id, label }: (typeof ITEMS)[number]): MenuItem => ({
+      id,
+      label,
+      testId: `document-menu-item-${id}`,
+      onSelect: () =>
+        id === "copy-markdown" ? copyNoteAsMarkdown(currentNote(), notices) : runItem(id),
+    });
+    const [copy, ...exports] = ITEMS.map(row);
+    return (
+      <WidgetMenuItems
+        order={1}
+        entries={
+          props.disabled || !copy
+            ? []
+            : [
+                { ...copy, icon: <Copy size={15} /> },
+                {
+                  id: "export",
+                  label: "Export",
+                  icon: <Download size={15} />,
+                  items: exports,
+                  onSelect: () => {},
+                },
+              ]
+        }
+      />
     );
   }
 

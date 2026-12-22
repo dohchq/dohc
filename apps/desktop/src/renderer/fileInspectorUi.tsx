@@ -3,13 +3,14 @@ import { CopyButton } from "./ui/CopyButton";
 import { restoreRecoveryDraftText } from "./collab/recoverySnapshot";
 import { dismissOrphanedDraft, isOrphanedDraftStored, useOrphanedDrafts } from "./orphanedDrafts";
 import { DismissDraftControls } from "./RecoveryList";
-import { FilePenLine, LoaderCircle, Lock, Share2 } from "lucide-react";
+import { Code, FilePenLine, LoaderCircle, Lock, PenLine, Share2 } from "lucide-react";
 import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { bridge } from "./bridge";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { EngineRemovalInProgress } from "./collab/useEngineDoc";
 import { DocumentMenu } from "./DocumentMenu";
+import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
 import { IconButton, SecondaryButton } from "./ui/controls";
 import {
   NARROW_GROUP_HIDDEN,
@@ -17,6 +18,7 @@ import {
   useShareIntent,
   useTabRowActionsSlot,
 } from "./workbench/tabRowActions";
+import { SegmentedControl } from "./ui/SegmentedControl";
 import { useShownAfter } from "./ui/useShownAfter";
 import { PROPERTIES_READ_ONLY_REASON } from "./markdown/frontmatter";
 import { SAVE_STATE } from "./ui/StateMark";
@@ -38,7 +40,8 @@ import { useRequestSequence } from "./useRequestSequence";
 // list (NARROW_GROUP_HIDDEN). A status with nothing visible, such as a calm save
 // state or a quick open kept for screen readers, draws no box, so loading,
 // ready and failed views take the same width. Outside an editor group, they
-// draw in a row of their own.
+// draw in a row of their own. A widget has no row: its … menu holds the
+// actions, and only a status worth reading floats over the file's corner.
 export function ViewActions(props: {
   onShare?: () => void;
   status?: ReactNode;
@@ -47,6 +50,7 @@ export function ViewActions(props: {
   const slot = useTabRowActionsSlot();
   const plain = usePlainActionsRow();
   const onShareIntent = useShareIntent();
+  const inWidget = useInWidget();
   const content = (
     <>
       {/* 28px: the widest mark (12px), its gap and an ellipsis. A grid of
@@ -62,7 +66,20 @@ export function ViewActions(props: {
           {props.status}
         </div>
       ) : null}
-      {props.onShare ? (
+      {props.onShare && inWidget ? (
+        <WidgetMenuItems
+          order={2}
+          entries={[
+            {
+              id: "share-file",
+              label: "Share file",
+              icon: <Share2 size={15} />,
+              testId: "file-share",
+              onSelect: props.onShare,
+            },
+          ]}
+        />
+      ) : props.onShare ? (
         <IconButton
           data-testid="file-share"
           aria-label="Share file"
@@ -78,6 +95,7 @@ export function ViewActions(props: {
       {props.actions}
     </>
   );
+  if (inWidget) return <div className="cv-status">{content}</div>;
   if (slot === undefined) {
     return (
       <div
@@ -121,6 +139,8 @@ export function OpeningState() {
 // has the whole document to copy, so it has no menu, and the menu's place
 // stays empty instead of closing up. A level that allows no editing has no
 // toggle at all.
+// In a widget the toggle is a row of its … menu, except an Edit that nothing
+// but it can start, which stays in sight.
 // `mark` stands in the toggle's place when the level allows no editing, in the
 // recipe of StateMark's held "Read-only" chip.
 export function DocumentControls(props: {
@@ -131,12 +151,18 @@ export function DocumentControls(props: {
     pressed?: boolean;
     disabled?: boolean;
     title?: string;
+    // Without a press here, nothing in the page takes an edit.
+    startsEditing?: boolean;
     onIntent?: () => void;
     onClick?: () => void;
   } | null;
   menu: ComponentProps<typeof DocumentMenu> | null;
 }) {
-  const { toggle, mark } = props;
+  const { mark } = props;
+  const inWidget = useInWidget();
+  const row = inWidget && !props.toggle?.startsEditing;
+  // A widget shows no control that can't be used yet.
+  const toggle = inWidget && props.toggle?.disabled ? null : props.toggle;
   return (
     <>
       {mark && (
@@ -149,7 +175,20 @@ export function DocumentControls(props: {
           {mark.label}
         </span>
       )}
-      {toggle && (
+      {toggle && row && (
+        <WidgetMenuItems
+          entries={[
+            {
+              id: "toggle-source",
+              label: toggle.label,
+              icon: toggle.label === "Editor" ? <PenLine size={15} /> : <Code size={15} />,
+              testId: toggle.testId,
+              onSelect: () => toggle.onClick?.(),
+            },
+          ]}
+        />
+      )}
+      {toggle && !row && (
         <button
           type="button"
           data-testid={toggle.testId}
@@ -170,10 +209,29 @@ export function DocumentControls(props: {
       )}
       {props.menu ? (
         <DocumentMenu {...props.menu} />
-      ) : (
+      ) : inWidget ? null : (
         <span aria-hidden className="size-6 shrink-0" />
       )}
     </>
+  );
+}
+
+// Which way a file shows, such as Table or Raw. In a widget its … menu holds the choices.
+export function ViewModes<T extends string>(props: ComponentProps<typeof SegmentedControl<T>>) {
+  if (!useInWidget()) return <SegmentedControl {...props} />;
+  return (
+    <WidgetMenuItems
+      entries={
+        props.disabled
+          ? []
+          : props.options.map((option) => ({
+              id: `view-${option.value}`,
+              label: option.label,
+              checked: option.value === props.value,
+              onSelect: () => props.onChange(option.value),
+            }))
+      }
+    />
   );
 }
 

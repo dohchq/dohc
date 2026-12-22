@@ -165,6 +165,25 @@
   isolation: isolate;
 }
 
+/* A file's own status, such as a failed save, floats at its corner, so the
+   file keeps the whole widget and nothing moves when the status comes or goes. */
+.cv-status {
+  position: absolute;
+  z-index: 2;
+  right: 10px;
+  bottom: 10px;
+  display: flex;
+  max-width: calc(100% - 20px);
+  align-items: center;
+  gap: 8px;
+}
+.cv-status:has(> [data-view-status] > :not(.sr-only), > :not([data-view-status], .sr-only)) {
+  padding: 4px 8px;
+  border-radius: 10px;
+  background: var(--cv-card);
+  box-shadow: 0 0 0 1px var(--cv-line), 0 4px 12px -6px var(--cv-depth);
+}
+
 /* Set on the edges only: an inherited property on the plane would restyle
    every element in every card whenever the zoom crosses a step. */
 .cv-plane[data-cv-handle="1.25"] .cv-edge {

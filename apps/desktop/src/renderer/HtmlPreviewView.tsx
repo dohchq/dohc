@@ -6,7 +6,8 @@ import { hasBlockingModal } from "./modalFocus";
 import { SandboxedVisualFrame } from "./SandboxedVisualFrame";
 import { TextEditorView } from "./TextEditorView";
 import { PendingState } from "./ui/PendingState";
-import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
+import { ViewModes } from "./fileInspectorUi";
+import type { SegmentedOption } from "./ui/SegmentedControl";
 
 // Whether the workspace's latest files are known to be in an app or not:
 // pending while their list is on its way, unknown when it failed or cannot
@@ -69,7 +70,7 @@ export function HtmlPreviewView(
       <TextEditorView
         {...text}
         controls={
-          <SegmentedControl
+          <ViewModes
             testId="html-mode-toggle"
             label="Show as"
             value={mode}

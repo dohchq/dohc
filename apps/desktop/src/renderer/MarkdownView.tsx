@@ -1845,6 +1845,7 @@ export function MarkdownView(props: {
                           ? "Source"
                           : "Editor",
                     testId: "markdown-edit-toggle",
+                    startsEditing: surfaceMode === "read",
                     disabled: readOnly || opening,
                     title: opening ? OPENING_TITLE : readOnly ? editReason : undefined,
                     onIntent:
