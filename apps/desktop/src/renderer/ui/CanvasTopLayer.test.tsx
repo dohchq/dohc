@@ -3,7 +3,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { useEffect, useState } from "react";
 import { flushSync } from "react-dom";
 import { afterEach, expect, it } from "vitest";
-import { Overlay, PortalOverlays } from "../Overlay";
+import { MODAL_CLASS, Overlay, PortalOverlays } from "../Overlay";
 import { CanvasTopLayer, CanvasVisible } from "./CanvasTopLayer";
 
 afterEach(cleanup);
@@ -217,6 +217,8 @@ it("follows each dialog, even when one opens and closes in the same turn", () =>
     return (
       <PortalOverlays.Provider value>
         <Editor name="page" />
+        {/* A diagram in a note can name its own classes. It is no dialog. */}
+        <svg className={MODAL_CLASS} />
         {dialogs.added ? <Editor name="added" /> : null}
         {dialogs.outer ? (
           <Overlay>
@@ -231,8 +233,7 @@ it("follows each dialog, even when one opens and closes in the same turn", () =>
       </PortalOverlays.Provider>
     );
   }
-  const showing = () =>
-    ["page", "added", "outer"].filter((name) => screen.queryByTestId(name));
+  const showing = () => ["page", "added", "outer"].filter((name) => screen.queryByTestId(name));
   try {
     render(<Canvas />);
     expect(showing()).toEqual(["page"]);

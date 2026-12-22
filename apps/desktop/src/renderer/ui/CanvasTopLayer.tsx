@@ -19,15 +19,14 @@ export const CanvasVisible = createContext(true);
 
 /**
  * Whether a dialog that `box` is not in is open. Every editor on a canvas asks
- * this at once, so it reads the browser's live list, which is searched once and
- * never out of date. It stops at the first such dialog: reading the list back
- * and forth would search the page again for each editor.
+ * at once, so this reads the browser's live list, which is searched once and
+ * never out of date. A diagram in a note can use any class, so the attribute
+ * decides what is a dialog.
  */
-function underDialog(box: Element): boolean {
-  for (const modal of document.getElementsByClassName(MODAL_CLASS))
-    if (!modal.contains(box)) return true;
-  return false;
-}
+const underDialog = (box: Element): boolean =>
+  [...document.getElementsByClassName(MODAL_CLASS)].some(
+    (modal) => modal.hasAttribute("data-dohc-modal") && !modal.contains(box),
+  );
 
 /**
  * Holds popovers that place themselves with `position: fixed` in window
