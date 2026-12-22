@@ -372,7 +372,7 @@ export function isLiveEditShareSelector(
 }
 
 // A file side that names files: its paths, or the whole workspace. A version
-// share names none.
+// share with no paths names none.
 export function namesFiles(selector: ShareSelector): boolean {
   return selector.paths.length > 0 || selector.wholeWorkspace === true;
 }
@@ -1268,13 +1268,11 @@ function filterFileChatOpForPathShare(
 ): ShareOpDecision {
   // No resolver wired = no way to resolve a thread to a file = nothing served.
   if (!chat) return { allowed: false };
-  // Chat follows PATHS, or the whole workspace. Any other selector with no
-  // paths is a VERSION share: it grants one frozen version's files, and
-  // `pathVisibleThroughShare` reads its empty path list as "every tracked
-  // path" — which for chat would serve the live discussion about every file on
-  // main, including files created long after the version and never in it. A
-  // version share is a snapshot; the conversation is not in it.
-  if (!namesFiles(selector)) return { allowed: false };
+  // Comments are about the live files, so they travel through a file side that
+  // names files on main and through no share of one version, with or without
+  // paths: a version is a fixed copy of its files and the conversation is not
+  // in it. Reading follows the same rule as writing.
+  if (!takesFileComments(selector)) return { allowed: false };
   const record = asRecord(payload);
   if (!record) return { allowed: false };
   const threadId = collectString(record.threadId);
@@ -1500,8 +1498,8 @@ export function boundaryMove(
 // allowlist per selector kind. Path/version selector: moment.append (all
 // referenced paths visible, version matches), version.create for the shared
 // version (forkSnapshots redacted), the payload-free workspace.init bootstrap
-// op, and the seven file-chat kinds whose thread resolves to a file
-// inside the selector. Chat-channel selector: only the
+// op, and, for a selector of files on main, the seven file-chat kinds whose
+// thread resolves to a file inside it. Chat-channel selector: only the
 // granted channel's chat ops (see filterChatOpForChannelShare) — file, secret,
 // version, and bootstrap ops stay excluded. Everything unrecognized is
 // excluded either way.

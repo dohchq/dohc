@@ -1,7 +1,9 @@
+import { chatNoticeReached } from "./chatMessageInterest";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
 import {
   LINK_KEY,
   claimWorkspace as claim,
@@ -425,12 +427,8 @@ describe("chat over a file share", () => {
     expect(served.map((op) => op.payload.messageId)).not.toContain("m-view");
   });
 
-  // A version share has no paths, and `pathVisibleThroughShare` reads an
-  // empty path list as "every tracked path". For files that is bounded by the
-  // version check; chat has no version to check, so the same rule would serve
-  // the live discussion about every file on main, including files created
-  // long after the version and never in it. Chat follows paths, and only
-  // paths.
+  // A share of one version carries its files as they were saved and no
+  // comments, with or without paths: comments follow the live files.
   it("serves no chat at all through a version share, at any level", async () => {
     const storage = await testStorage();
     const h = handler(storage);
@@ -470,6 +468,49 @@ describe("chat over a file share", () => {
     expect(push.status).toBe(403);
     expect((await json(push)).code).toBe("share_read_only");
   });
+
+  // Comments follow the live files, so a share of one version that names paths
+  // carries none of them, whenever they were written, and no Notice reaches
+  // through it. A share of main carries them all.
+  for (const [versionId, access] of [
+    [null, "view"],
+    ...["v1", "main"].flatMap((pin) =>
+      (["view", "comment", "edit"] as const).map((level) => [pin, level] as const),
+    ),
+  ] as const) {
+    const shape =
+      versionId === null ? "a share of main" : `pinned to the id "${versionId}" at ${access}`;
+    it(`serves comments only through a share of main: ${shape}`, async () => {
+      const storage = await testStorage();
+      const h = handler(storage);
+      const log = await seedWorkspace(h);
+      const shareId = await createShare(h, access, ["docs"], versionId ?? undefined);
+      await log.append(
+        log.message("m-later", "thread-in", "later"),
+        log.threadCreate("thread-later", "object-in", "Another thread"),
+      );
+
+      const ops = await readShareLog(h, shareId);
+      const served = chatOps(ops).map((op) => op.payload.body ?? op.payload.title);
+      if (versionId !== null) {
+        expect(JSON.stringify(ops)).not.toContain("About the shared file");
+        expect(JSON.stringify(ops)).not.toContain("thread-later");
+      }
+      expect(served).toEqual(
+        versionId === null ? ["About the shared file", "inside", "later", "Another thread"] : [],
+      );
+      for (const threadId of ["thread-in", "thread-later"]) {
+        const reached = chatNoticeReached(
+          storage as unknown as StorageContext,
+          RECIPIENT,
+          shareId,
+          WORKSPACE,
+          threadId,
+        );
+        expect(reached, threadId).toBe(versionId === null);
+      }
+    });
+  }
 
   // Comments follow the live files, so only a share of main takes them: the
   // same rule the desktop and the engine apply to a received share.
