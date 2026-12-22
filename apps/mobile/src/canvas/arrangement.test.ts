@@ -240,13 +240,16 @@ it("offers each Document Collection, never its records or a Data Collection's en
     "draft/Idea.md",
     "shared-with-me/Theirs.md",
   ].map(file);
-  const choices = fileChoices(files, new Set(["Stops", "work/Clients"]));
+  const choices = fileChoices(files, [
+    { path: "Stops", name: "Delivery stops" },
+    { path: "work/Clients", name: "Clients" },
+  ]);
   expect(choices.map((c) => [c.source.kind === "file" && c.source.path, c.display])).toEqual([
     ["Notes.md", { kind: "page", name: "Notes" }],
     ["trip/Plan.md", { kind: "page", name: "Plan" }],
     ["trip/Map.excalidraw", { kind: "sketch", name: "Map" }],
     ["trip/ticket.pdf", { kind: "file", name: "ticket.pdf" }],
-    ["Stops/collection.yaml", { kind: "list", name: "Stops" }],
+    ["Stops/collection.yaml", { kind: "list", name: "Delivery stops" }],
     ["Stops/photo.jpg", { kind: "file", name: "photo.jpg" }],
     ["work/Clients/collection.yaml", { kind: "list", name: "Clients" }],
     // Not a Document Collection the server reads, so it is not offered as one, and its Markdown stays pages.
@@ -258,7 +261,7 @@ it("offers each Document Collection, never its records or a Data Collection's en
     objectId: "id:Stops/collection.yaml",
   });
   // Without the Document Collections, as after a failed read, records show as pages and no Collection is offered.
-  expect(
-    fileChoices(files, new Set()).map((c) => c.source.kind === "file" && c.source.path),
-  ).toContain("Stops/Stop 1.md");
+  expect(fileChoices(files, []).map((c) => c.source.kind === "file" && c.source.path)).toContain(
+    "Stops/Stop 1.md",
+  );
 });

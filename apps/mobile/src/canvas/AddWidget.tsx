@@ -96,10 +96,7 @@ export function AddWidget({
     // after a failed read or where nothing reads them (the sample build), records show as pages and each Collection is
     // left out; after a failure the sheet offers Try again.
     const known = documents.state.value ?? (documents.state.loading ? null : []);
-    if (known) {
-      const folders = new Set(known.map((c) => c.path));
-      items.push(...fileChoices(files.state.value ?? [], folders));
-    }
+    if (known) items.push(...fileChoices(files.state.value ?? [], known));
     return items;
   }, [
     catalog?.apps,
@@ -113,8 +110,11 @@ export function AddWidget({
     if ("datasetId" in item) return item.name.toLowerCase().includes(match);
     const key = widgetKey(item.source);
     if (key && placed.has(key)) return false;
-    if (item.source.kind === "file") return item.source.path.toLowerCase().includes(match);
-    return ("name" in item.display ? item.display.name : words.room).toLowerCase().includes(match);
+    const name = "name" in item.display ? item.display.name : words.room;
+    return (
+      name.toLowerCase().includes(match) ||
+      (item.source.kind === "file" && item.source.path.toLowerCase().includes(match))
+    );
   });
   const address = web && signIn && webChoice(query, signIn.client.origin);
   const submit = address && !checking ? () => add(address) : undefined;

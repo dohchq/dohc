@@ -53,6 +53,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     lists: true,
     android,
     closeLibrary: vi.fn(),
+    documentCollections: vi.fn((): { path: string; name: string }[] | null => null),
     loadBrowser: vi.fn(async () => browser),
     browserFailure: vi.fn(),
     push: vi.fn(),
@@ -484,6 +485,22 @@ it("distinguishes multiple placements of the same list switched to table", async
   expect(s.source("b")).not.toEqual(s.source("c"));
   expect(s.source("b")).toMatchObject({ presentation: "List 2" });
   close();
+});
+
+it("names a placed Document Collection as it names itself, once the list is read", async () => {
+  const s = setup();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: { kind: "file", path: "work/Stops/collection.yaml", objectId: "yaml" } }),
+  );
+  const stop = s.start();
+  expect(s.placesDocumentCollection()).toBe(false);
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Stops" }));
+  expect(s.placesDocumentCollection()).toBe(true);
+  s.documentCollections.mockReturnValue([{ path: "work/Stops", name: "Delivery stops" }]);
+  expect(s.source("one")).toEqual({ kind: "list", name: "Delivery stops" });
+  stop();
 });
 
 it("shows a placed Document Collection as a Collection and opens it in its workspace, percent sequences kept", async () => {
