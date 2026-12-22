@@ -17,7 +17,7 @@ Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` 
 - On a canvas you own, read it with `dohc_read_canvas`, then set widgets up yourself with `dohc_place_widget`, `dohc_update_widget` and `dohc_remove_widget` (`dohc canvas show|place|update|remove`) instead of telling the person what to click. Choose the view that answers their question, keep fields and words few, and set `bounds` that don’t overlap other widgets or `occupied`. If a `revision` is refused, someone changed that widget: read the canvas again before deciding.
 - Never read or copy secret files such as `.env*` into workspace apps or databases.
 
-In a received canvas, use the desktop’s MCP file tools while you have access. At Edit, change existing Markdown pages with `dohc_edit_document`. For one existing ordinary text file, pass the `sha256` from `dohc_read_file` as `expectedSha256` to `dohc_write_file`. A `recipientCopy` result means you saved a local draft. Tell the recipient to use **Send changes** to request the owner’s review. Leave the layout, app source and list files alone. Use granted list operations for records.
+In a received canvas, use the desktop’s MCP file tools while you have access. At Edit, change existing Markdown pages with `dohc_edit_document`. For one existing ordinary text file, pass the `sha256` from `dohc_read_file` as `expectedSha256` to `dohc_write_file`. A `recipientCopy` result means you saved a local draft. Tell the recipient to use **Send changes** to request the owner’s review. Leave the layout, app source and list setup files alone. Use granted list operations for a Data Collection’s records. A Document Collection’s records are Markdown pages directly in its folder. Change them like other pages.
 
 ## Choose storage
 

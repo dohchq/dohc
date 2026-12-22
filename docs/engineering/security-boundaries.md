@@ -112,7 +112,8 @@ told whether access changed or the check failed. A membership or a folder under
 `shared-with-me` cannot use this route.
 
 The agent sees only widget references that resolve to available files inside
-the share or lists with a current read operation for that table. Lists open
+the share, including the records of an included Document Collection, or lists
+with a current read operation for that table. Lists open
 by ID. The agent gets no private app paths, browser addresses, or Room
 conversations from these operations. It also gets no saved views, revisions,
 or Room and web-page bounds, so the owner's saved searches and filters are
@@ -993,6 +994,18 @@ verified Collection replica without contacting the relay. Only the owner's View
 as choice or the app's own pressed Sign in or Sign out changes the visitor. See
 the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
 and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.test.ts).
+
+## Document Collections in a canvas share
+
+A canvas share can include lists whose records are Markdown files. Their folders aren't paths of the grant. The relay keeps each folder with the share, pinned to the object that was its `collection.yaml` when the owner shared, and checks it on every read, comment, proposal and live edit.
+
+- Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
+- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share.
+- The list ends for good once the pinned object leaves `collection.yaml`. A different list at the same path isn't shared.
+- Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused until the owner makes their access independent.
+- The recipient's desktop keeps the folders with its copy and applies the same limits, but the relay decides. Files already delivered stay on the recipient's computer when access ends.
+
+The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
 ## Canvas layouts in a share
 
