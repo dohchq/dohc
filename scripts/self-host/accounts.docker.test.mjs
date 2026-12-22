@@ -518,3 +518,54 @@ test(
     });
   },
 );
+
+test(
+  "an account change whose replication wait was interrupted is never reported as done",
+  {
+    skip: process.env.DOHC_RECOVERY_STANDBY !== "1",
+    timeout: 300000,
+  },
+  async (t) => {
+    const { db, api, serve, credentials, owner, removed, copy, revoke, waiting } =
+      await synchronousAccounts(t);
+    const leaving = await api((host) => signIn(host, credentials));
+    const interrupt = async (pending, pattern) => {
+      const answer = pending.then((response) => response.status);
+      const backend = await waiting(pattern);
+      await db.query("postgres", "select pg_cancel_backend($1)", [backend]);
+      return answer;
+    };
+    const post = (url, headers, data) =>
+      fetch(url, {
+        method: "POST",
+        headers: { origin: new URL(url).origin, "content-type": "application/json", ...headers },
+        body: JSON.stringify(data),
+        signal: AbortSignal.timeout(30000),
+      });
+    await copy.detach();
+    await serve(async (host) => {
+      assert.equal(await interrupt(revoke(host), 'delete from "session"%'), 500);
+    });
+    await api(async (host) => {
+      const auth = host + "/api/auth";
+      assert.equal(
+        await interrupt(post(auth + "/sign-out", leaving.headers, {}), 'delete from "session"%'),
+        503,
+      );
+      const signedIn = await interrupt(
+        post(auth + "/sign-in/email", {}, credentials),
+        '%into "session"%',
+      );
+      assert.ok(signedIn >= 500, "sign-in answered " + signedIn);
+    });
+    // Each refusal is an unknown outcome: this database made the change and the copy did not.
+    const ended = [removed.session, leaving.session];
+    assert.deepEqual(
+      await db.query("current_accounts", 'select 1 from "session" where id = any($1)', [ended]),
+      [],
+    );
+    copy.losePrimary();
+    for (const device of [removed, leaving])
+      assert.equal(copy.evidence(owner, device).ended_device_present, true);
+  },
+);

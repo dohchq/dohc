@@ -62,7 +62,7 @@ function sessionTable(rows: StoredSession[]): HandlerOverrides {
   };
 }
 
-async function relay() {
+async function relay(revokeSession?: AccountSessions["revoke"]) {
   const rows: StoredSession[] = [
     {
       userId: "ana",
@@ -89,9 +89,11 @@ async function relay() {
   const storage = (await testStorage()) as StorageContext;
   const activity = new DiscussionActivityHub();
   const sockets = { stopSession: vi.fn(), stopPhoneWorkspace: vi.fn() };
+  const table = sessionTable(rows);
+  if (revokeSession) table.accountSessions = { ...table.accountSessions!, revoke: revokeSession };
   const h = testHandler(storage, {
     discussionActivity: activity,
-    ...sessionTable(rows),
+    ...table,
     ownerLiveSockets: () => sockets,
   });
   return { rows, storage, activity, h, sockets };
@@ -183,6 +185,15 @@ describe("revoking a session", () => {
     expect(sockets.stopSession).toHaveBeenCalledExactlyOnceWith("ana", "ana-phone");
     expect((await h(list(as("token-ana-phone")))).status).toBe(401);
     expect((await h(list(as("token-ana-desktop")))).status).toBe(200);
+  });
+
+  it("ends the session's live connections even when the account store can't confirm the change", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const { h, sockets } = await relay(async () => {
+      throw new Error("unconfirmed");
+    });
+    expect((await h(revoke("ana-desktop", as("token-ana-phone")))).status).toBe(500);
+    expect(sockets.stopSession).toHaveBeenCalledExactlyOnceWith("ana", "ana-desktop");
   });
 
   it("answers another account's session, a missing one, and an impossible ID with the same bytes", async () => {

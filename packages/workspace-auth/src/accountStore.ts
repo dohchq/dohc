@@ -1,4 +1,5 @@
 import type { ClientBase, QueryConfig } from "pg";
+import { refuseUnconfirmedCommits } from "./confirmedCommits";
 
 export class AccountStoreMismatch extends Error {
   constructor() {
@@ -51,6 +52,7 @@ export function accountStoreGuard(
   fatal: (message: string) => never,
 ) {
   return async (client: ClientBase) => {
+    refuseUnconfirmedCommits(client);
     try {
       await checkAccountStore(client, namespace);
     } catch (error) {
