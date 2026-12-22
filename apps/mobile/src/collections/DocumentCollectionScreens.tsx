@@ -102,6 +102,8 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
 ]);
 /** At most this many linked records show under a row. */
 const ROW_LINKS = 3;
+/** Rows, day headers and footers that fill the tallest screen. */
+const SCREEN_ROWS = 40;
 /** At most this many tries to scroll a calendar to today while its rows are still being measured. */
 const TODAY_RETRIES = 10;
 
@@ -190,6 +192,12 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
+  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
+  const scrollsToToday = useRef(true);
+  const laidOut = useRef(false);
+  // Counts the reads that ended with a calendar still to open at today. Each starts its list again: on iOS, day headers
+  // already drawn keep their old offsets when the list scrolls as days are added above them, and cover records.
+  const [calendarTurn, setCalendarTurn] = useState(0);
   const mounted = useMounted();
   const recordsRef = useRef(records);
   recordsRef.current = records;
@@ -292,6 +300,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           const held = new Set(cur.map((r) => r.path));
           return [...cur, ...found.filter((r) => !held.has(r.path))];
         });
+        if (scrollsToToday.current) {
+          laidOut.current = false;
+          setCalendarTurn((turn) => turn + 1);
+        }
         showReading(null);
         return { records: found, labels };
       } catch (error) {
@@ -386,10 +398,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     const { sections: list, todayIndex } = calendarSections(shownRecords, view.field, new Date());
     return { list, todayIndex };
   }, [view, shownRecords, relationLabels]);
-  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
   const sectionListRef = useRef<SectionList<DocumentCollectionRecord, RecordSection>>(null);
-  const scrollsToToday = useRef(true);
-  const laidOut = useRef(false);
   const scrollToToday = () => {
     if (
       !scrollsToToday.current ||
@@ -775,14 +784,22 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       {cappedNotice}
       {sections ? (
         <SectionList
-          key={view ? viewKeyOf(view) : ""}
+          key={
+            view?.kind === "calendar"
+              ? `${viewKeyOf(view)} ${calendarTurn}`
+              : view && viewKeyOf(view)
+          }
           ref={sectionListRef}
           sections={sections.list}
           renderSectionHeader={renderSectionHeader}
           stickySectionHeadersEnabled
-          // A calendar renders every row read, so it can open at any day.
+          // A calendar renders every row down to today and a screen more, so it can open there.
           {...(view?.kind === "calendar"
-            ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
+            ? {
+                initialNumToRender: sections.list
+                  .slice(0, sections.todayIndex)
+                  .reduce((rows, day) => rows + day.data.length + 2, SCREEN_ROWS),
+              }
             : {})}
           onContentSizeChange={() => {
             // Mid-read this waits: the read's end scrolls, even when it brought no new days to lay out.
