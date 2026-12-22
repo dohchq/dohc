@@ -382,7 +382,12 @@ fn resolve(b: &mut EngineStore, resolution: ResolveConflictKind) {
     resolve_named(b, resolution, "apollo-resolved", "apollo-resolution-object");
 }
 
-pub(super) fn resolve_named(b: &mut EngineStore, resolution: ResolveConflictKind, name: &str, object: &str) {
+pub(super) fn resolve_named(
+    b: &mut EngineStore,
+    resolution: ResolveConflictKind,
+    name: &str,
+    object: &str,
+) {
     let conflict_id: String = b
         .read_with(|conn| {
             conn.query_row(

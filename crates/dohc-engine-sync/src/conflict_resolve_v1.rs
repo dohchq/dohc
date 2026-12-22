@@ -2992,10 +2992,10 @@ fn reviewed_local_predecessor(
     let unedited =
         matches_stored_lineage_state(tx, &doc, &base_sha)? && local_vector_sha == vector_sha;
     // An edit since then is covered when the resolution reviewed that text.
-    if !unedited
-        && !(reviewed_names_apart(payload)
-            && note_shows_reviewed_side(tx, payload, key, &doc, marker.content_kind)?)
-    {
+    let covered = unedited
+        || reviewed_names_apart(payload)
+            && note_shows_reviewed_side(tx, payload, key, &doc, marker.content_kind)?;
+    if !covered {
         return Ok(None);
     }
     Ok(Some((claim.clone(), local_vector_sha)))
