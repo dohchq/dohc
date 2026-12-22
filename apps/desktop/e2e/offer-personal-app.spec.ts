@@ -3,11 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { connectDesktopMcp } from "@dohc/mcp/capability-exposure-fixture";
 import { withReceivedCanvas } from "./helpers/receivedCanvas";
-import {
-  closeCanvasSyncSettings,
-  openCanvasSyncSettings,
-  placeCanvasApp,
-} from "./helpers/workspace";
+import { openCanvasSyncSettings, placeCanvasApp } from "./helpers/workspace";
 
 // The app reads the list through the window's channel and shows its records.
 const appSource = (operation: string) => `
@@ -92,7 +88,12 @@ test("@canvas-cutover-shares a recipient offers the canvas's owner an app they b
         await home.screenshot({ path: info.outputPath("owner-review.png") });
         await review.getByTestId("proposal-review-accept").click();
         await expect(review).toBeHidden({ timeout: 30_000 });
-        await closeCanvasSyncSettings(home);
+        // Settings comes back once the review closes, so Escape can meet it at either step.
+        const settings = home.getByRole("dialog", { name: /^(?:Settings|Sync and sharing)$/ });
+        await expect(async () => {
+          if (await settings.count()) await home.keyboard.press("Escape");
+          await expect(settings).toHaveCount(0, { timeout: 1_000 });
+        }).toPass({ timeout: 30_000 });
         await expect
           .poll(
             () =>

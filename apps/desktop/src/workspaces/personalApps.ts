@@ -692,25 +692,6 @@ export function createPersonalAppPublication<
     if (result?.kind !== "prepared") throw new Error("dohc could not capture this app.");
     return handler.take(result.approvalId, callerKey, operation.signal);
   };
-  // Without a list of inputs, an app takes every data and image file in its folder. The owner needs
-  // only the ones its build uses, and the rest may be the person's own.
-  const strayFiles = (
-    { inputs, dependencies }: Awaited<ReturnType<typeof capture>>["candidate"],
-    manifest: Uint8Array,
-  ): ReadonlySet<string> => {
-    if (Object.hasOwn(JSON.parse(new TextDecoder().decode(manifest)) as object, "inputs"))
-      return new Set();
-    const used = new Set(dependencies);
-    return new Set(
-      inputs.flatMap(({ path }) =>
-        !used.has(path) &&
-        !path.endsWith("/app.publish.json") &&
-        !/\.(?:[cm]?[jt]sx?|css|html)$/iu.test(path)
-          ? [path]
-          : [],
-      ),
-    );
-  };
   // Every refusal comes before anything leaves this computer.
   const offer = async (
     operation: Operation,
@@ -722,8 +703,8 @@ export function createPersonalAppPublication<
     if (appRoot.includes("/") || !isShareablePath(appRoot))
       throw new Error("Set appRoot to the app's folder name, as personalFolder lists it.");
     const { candidate, likelySecrets } = await capture(operation, appRoot);
-    const manifest = candidate.inputs.find((file) => file.path === `${appRoot}/app.publish.json`);
-    if (!manifest)
+    const manifestPath = `${appRoot}/app.publish.json`;
+    if (!candidate.inputs.some((file) => file.path === manifestPath))
       throw new Error(
         `Add an app.publish.json to ${appRoot} before you offer it. It tells the owner what the app asks for.`,
       );
@@ -731,11 +712,24 @@ export function createPersonalAppPublication<
       throw new Error(
         `${likelySecrets[0]!.path} looks like it holds a secret, so dohc didn't send the app. Remove it and try again.`,
       );
-    const read = (file: { path: string; sha256: string }) =>
-      readOwnAppFile(folderOf(workspace), appRoot, file.path, file.sha256);
-    const stray = strayFiles(candidate, (await read(manifest)).bytes);
     const source = [];
-    for (const file of candidate.inputs) if (!stray.has(file.path)) source.push(await read(file));
+    for (const file of candidate.inputs)
+      source.push(await readOwnAppFile(folderOf(workspace), appRoot, file.path, file.sha256));
+    // Without a list of inputs, an app takes every data and image file in its folder, and one may
+    // be the person's own.
+    const manifest = source.find((file) => file.path === manifestPath)!;
+    const unlisted = Object.hasOwn(
+      JSON.parse(new TextDecoder().decode(manifest.bytes)) as object,
+      "inputs",
+    )
+      ? undefined
+      : source.find(
+          ({ path }) => path !== manifestPath && !/\.(?:[cm]?[jt]sx?|css|html)$/iu.test(path),
+        );
+    if (unlisted)
+      throw new Error(
+        `${unlisted.path} may not be part of the app, so dohc didn't send it. List the app's files in inputs in ${manifestPath}, then offer it again.`,
+      );
     const folder = `${canvas}/${appRoot}`;
     const files = promotedAppFiles(folder, source)
       .map(({ path, bytes }) => ({

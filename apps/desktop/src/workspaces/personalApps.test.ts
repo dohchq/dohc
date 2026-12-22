@@ -791,28 +791,37 @@ it("offers the canvas's owner only the app's own source, and leaves nothing wait
   expect(changed).not.toBe(first);
 }, 60_000);
 
-it("leaves out data and images an app doesn't use, unless the person listed them", async () => {
+it("sends data and images only when the person listed the app's files", async () => {
   const m = await sharedCanvas();
   const manifest = join(m.folder, "trip", "app.publish.json");
   const { inputs: _, ...unlisted } = JSON.parse(await readFile(manifest, "utf8"));
-  await writeFile(manifest, JSON.stringify(unlisted));
-  await writeFile(
-    join(m.folder, "trip", "main.ts"),
-    'import used from "./used.json"; document.body.textContent = used.name;',
-  );
-  await writeFile(join(m.folder, "trip", "used.json"), '{"name":"Trip"}');
-  await writeFile(join(m.folder, "trip", "export.json"), '{"mine":"private"}');
-  await writeFile(join(m.folder, "trip", "types.ts"), "export type Trip = string;");
-  const names = async () => {
+  const names = async (listed: Record<string, unknown>) => {
+    await writeFile(manifest, JSON.stringify(listed));
     await m.offer();
     return m.propose.mock.calls.at(-1)![1].files.map((file) => file.path.split("/").at(-1));
   };
-  expect(await names()).toEqual(["app.publish.json", "main.ts", "types.ts", "used.json"]);
+  await writeFile(join(m.folder, "trip", "types.ts"), "export type Trip = string;");
+  expect(await names(unlisted)).toEqual(["app.publish.json", "main.ts", "types.ts"]);
+
+  // Tailwind reads every JSON file in the folder, so what the build read doesn't tell them apart.
+  await writeFile(join(m.folder, "trip", "main.css"), '@import "tailwindcss";');
   await writeFile(
-    manifest,
-    JSON.stringify({ ...unlisted, inputs: ["main.ts", "used.json", "export.json"] }),
+    join(m.folder, "trip", "main.ts"),
+    'import "./main.css"; import used from "./used.json"; document.body.textContent = used.name;',
   );
-  expect(await names()).toEqual(["app.publish.json", "export.json", "main.ts", "used.json"]);
+  await writeFile(join(m.folder, "trip", "used.json"), '{"name":"Trip"}');
+  await writeFile(join(m.folder, "trip", "export.json"), '{"mine":"private"}');
+  m.propose.mockClear();
+  await expect(names(unlisted)).rejects.toThrow(
+    "trip/export.json may not be part of the app, so dohc didn't send it. List the app's files in inputs in trip/app.publish.json, then offer it again.",
+  );
+  expect(m.propose).not.toHaveBeenCalled();
+  expect(await names({ ...unlisted, inputs: ["main.ts", "main.css", "used.json"] })).toEqual([
+    "app.publish.json",
+    "main.css",
+    "main.ts",
+    "used.json",
+  ]);
 }, 60_000);
 
 it("sends nothing when an app holds a likely secret, reaches outside its folder, or has no app.publish.json", async () => {
@@ -828,6 +837,21 @@ it("sends nothing when an app holds a likely secret, reaches outside its folder,
   await rm(join(m.folder, "linked"), { recursive: true });
   await symlink(join(m.folder, "other"), join(m.folder, "linked"), "junction");
   await expect(m.offer("linked")).rejects.toThrow();
+
+  // A link inside the folder can point at a file the app may not send.
+  await m.writeApp("alias", { datasetId: id(1), operations: ["read"] });
+  await mkdir(join(m.folder, "alias", ".private"));
+  await writeFile(join(m.folder, "alias", ".private", "keys.json"), "{}");
+  await symlink(join(m.folder, "alias", ".private"), join(m.folder, "alias", "lib"), "junction");
+  const manifest = join(m.folder, "alias", "app.publish.json");
+  await writeFile(
+    manifest,
+    JSON.stringify({
+      ...JSON.parse(await readFile(manifest, "utf8")),
+      inputs: ["main.ts", "lib/keys.json"],
+    }),
+  );
+  await expect(m.offer("alias")).rejects.toThrow("alias/lib/keys.json is a link to another file.");
 
   await mkdir(join(m.folder, "plain"));
   await writeFile(join(m.folder, "plain", "index.html"), "<!doctype html><p>Hi</p>");

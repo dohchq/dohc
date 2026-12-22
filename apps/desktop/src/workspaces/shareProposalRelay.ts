@@ -400,10 +400,10 @@ export async function settleShareProposal(input: {
   }
 }
 
-/** A new file one proposal adds to the owner's workspace. */
 // An app's file can be far larger than the requests the relay's usual limit is for.
 const OFFERED_FILE_UPLOAD_MS = 120_000;
 
+/** A new file one proposal adds to the owner's workspace. */
 export interface OfferedFile {
   path: string;
   bytes: Uint8Array;

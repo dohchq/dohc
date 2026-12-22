@@ -15,7 +15,7 @@ import { badRequest, notFound, relayError } from "../errors";
 import { proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
 import { pathCollisionKey } from "../pathCollisionKey";
-import { newFolderTaken } from "./collectionWrites";
+import { folderNameTaken, pathsUnder } from "./collectionWrites";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 
 export function insertShareProposal(
@@ -277,31 +277,35 @@ function offeredAppFolder(ops: readonly ShareProposalOpRow[]): string | null {
   return keys.every((key) => key.startsWith(under)) ? folder : null;
 }
 
-// Two of these files that would share a name on a disk that ignores case, or a
-// file where another needs a folder. With "/" sorted first, everything in a
-// folder is together, so comparing neighbors finds any.
-function clashingPath(paths: readonly string[]): string | null {
-  const rows = paths
-    .map((path) => ({ path, key: pathCollisionKey(path).replaceAll("/", "\0") }))
+// The first added file that would share a name with another added file or one
+// the owner has, on a disk that ignores case, or need a folder where a file is.
+// With "/" sorted first, everything in a folder is together, so comparing
+// neighbors finds any.
+function clashingPath(added: readonly string[], owned: readonly string[]): string | null {
+  const rows = [
+    ...owned.map((path) => ({ path, added: false })),
+    ...added.map((path) => ({ path, added: true })),
+  ]
+    .map((row) => ({ ...row, key: pathCollisionKey(row.path).replaceAll("/", "\0") }))
     .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   for (const [index, row] of rows.entries()) {
     const before = rows[index - 1];
-    if (!before) continue;
+    if (!before || (!before.added && !row.added)) continue;
     const names = [before.path.split("/"), row.path.split("/")] as const;
     const keys = [before.key.split("\0"), row.key.split("\0")] as const;
+    const clash = row.added ? row.path : before.path;
     let same = 0;
     while (same < keys[0].length && keys[0][same] === keys[1][same]) {
-      if (names[0][same] !== names[1][same]) return row.path;
+      if (names[0][same] !== names[1][same]) return clash;
       same += 1;
     }
-    if (same === keys[0].length) return row.path;
+    if (same === keys[0].length) return clash;
   }
   return null;
 }
 
-// An offered app lands in a folder of its own. If something took the folder's
-// name after the offer was sent, accepting would mix the app into the owner's
-// work or put two files in one place, so the owner clears it or declines.
+// If something took one of an offered app's names after it was sent, accepting
+// would put two files in one place, so the owner clears it or declines.
 function assertOfferedAppFits(
   storage: StorageContext,
   workspaceId: string,
@@ -310,12 +314,12 @@ function assertOfferedAppFits(
 ): void {
   const folder = offeredAppFolder(allOps);
   if (folder === null) return;
-  const landed = allOps.flatMap((op) =>
-    op.state === "accepted" && op.afterPath !== null ? [op.afterPath] : [],
-  );
-  const taken = newFolderTaken(storage, workspaceId, folder, landed)
+  const taken = folderNameTaken(storage, workspaceId, folder)
     ? folder
-    : clashingPath([...landed, ...selectedOps.flatMap((op) => op.afterPath ?? [])]);
+    : clashingPath(
+        selectedOps.flatMap((op) => op.afterPath ?? []),
+        pathsUnder(storage, workspaceId, folder),
+      );
   if (taken !== null)
     throw relayError(
       "conflict",

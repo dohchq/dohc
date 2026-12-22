@@ -918,10 +918,12 @@ Link holders cannot submit proposals, so unsupported changes are refused.
 A named recipient at Edit can also offer the canvas's owner a Personal app.
 It uses the same proposal route and grant, and carries only the new files the
 app is built from, read again from inside that app's own folder and checked
-against the captured hashes. An offer runs nothing and grants nothing. Before
+against the captured hashes. An app folder with data or images must list its
+files in `inputs`, so none of the person's own files goes along unnoticed. An
+offer runs nothing and grants nothing. Before
 the owner accepts, their dohc names the lists the app asks for from their own
 approved Collections, never from the offer's words. The relay refuses to
-accept an offered app while its folder's name is taken. The accepted app then
+accept an offered app while one of its names is taken. The accepted app then
 needs the owner's review like any other build, before it opens on their
 computer or goes to their phone.
 A dependent named grant needs promotion before it receives this direct lane.

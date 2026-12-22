@@ -737,38 +737,39 @@ function filesUnder(storage: StorageContext, workspaceId: string, folder: string
 }
 
 /**
- * Whether a new folder at `folder` would share a name with something the owner
- * has: a file there or above it, the same folder in another spelling, or
- * anything in it apart from the files in `except`.
+ * Whether a folder at `folder` can't be made or added to: the owner has a file
+ * there or above it, or the same folder in another spelling.
  */
-export function newFolderTaken(
+export function folderNameTaken(
   storage: StorageContext,
   workspaceId: string,
   folder: string,
-  except: readonly string[],
 ): boolean {
+  const parts = pathCollisionKey(folder).split("/");
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_current_file_keys WHERE workspace_id = ? AND version_id = ?
+           AND collision_key IN (SELECT value FROM json_each(?)) LIMIT 1`,
+      )
+      .get(
+        workspaceId,
+        MAIN_VERSION_ID,
+        JSON.stringify(parts.map((_, index) => parts.slice(0, index + 1).join("/"))),
+      ) !== undefined || folderSpellingTaken(storage, workspaceId, `${folder}/`)
+  );
+}
+
+/** The files the owner has under `folder`, in any spelling. */
+export function pathsUnder(storage: StorageContext, workspaceId: string, folder: string): string[] {
   const key = pathCollisionKey(folder);
-  const parts = key.split("/");
-  const row = storage.db
+  return storage.db
     .prepare(
-      `SELECT EXISTS (SELECT 1 FROM sync_relay_current_file_keys
-         WHERE workspace_id = ? AND version_id = ?
-           AND collision_key IN (SELECT value FROM json_each(?)))
-       OR EXISTS (SELECT 1 FROM sync_relay_current_file_keys
-         WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?
-           AND path NOT IN (SELECT value FROM json_each(?))) AS taken`,
+      `SELECT path FROM sync_relay_current_file_keys
+        WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?`,
     )
-    .get(
-      workspaceId,
-      MAIN_VERSION_ID,
-      JSON.stringify(parts.map((_, index) => parts.slice(0, index + 1).join("/"))),
-      workspaceId,
-      MAIN_VERSION_ID,
-      `${key}/`,
-      `${key}0`,
-      JSON.stringify(except),
-    );
-  return Number(row?.taken) === 1 || folderSpellingTaken(storage, workspaceId, `${folder}/`);
+    .all(workspaceId, MAIN_VERSION_ID, `${key}/`, `${key}0`)
+    .map((row) => String(row.path));
 }
 
 // A folder spelled another way than the folder the owner has. Its files

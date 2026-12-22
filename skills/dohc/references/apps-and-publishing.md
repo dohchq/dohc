@@ -229,7 +229,8 @@ The share's level caps what the app does: changing records needs the share at Ed
 When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Offer an app** above the canvas.
 
 - It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app. In a joined workspace, share the app with members instead.
-- It sends only the files the app is built from, never list records or other files. It stops if one looks like it holds a secret or sits outside the app's folder.
+- It sends only the app's files, never list records. It stops if one looks like it holds a secret or sits outside the app's folder.
+- If the folder has data or images, list the app's files in `inputs`. Without that list, dohc can't tell them from the person's own files, so it refuses to send the app.
 - The owner sees which lists the app asks for, then accepts or declines. Accepting adds the files to the canvas. It runs nothing and grants nothing: the owner still reviews the app before opening it.
 - Keep `datasetId` in `app.publish.json`. It resolves to the same list in the owner's workspace.
 - `state` is `open` until the owner decides. Reuse `operationId` to retry. If you change the app, a retry sends a new offer.

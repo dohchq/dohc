@@ -457,11 +457,11 @@ export function ProposalReviewDialog(props: {
           ) : null}
           {load.status === "ready" ? (
             <div className="flex flex-col gap-4">
-              {load.changes.apps?.map((app) => {
+              {load.changes.apps?.map((app, index) => {
                 const own = files.filter((file) => file.path.startsWith(`${app.folder}/`));
                 return (
                   <ProposedAppSummary
-                    key={app.folder}
+                    key={`${index}:${app.folder}`}
                     app={app}
                     files={own.length}
                     selected={own.filter((file) => !deselected.has(file.opIndex)).length}

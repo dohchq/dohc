@@ -720,15 +720,16 @@ describe("an app offered to the granter", () => {
   }
 
   it.each([
-    ["the same file", ["docs/board/main.ts"]],
-    ["another file in that folder", ["docs/board/index.html"]],
-    ["a folder that differs by case", ["docs/Board/notes.md"]],
-    ["a file where the folder goes", ["docs/board"]],
-  ])("lands nothing while the granter has %s", async (_name, owned) => {
+    ["the same file", ["docs/board/main.ts"], "docs/board/main.ts"],
+    ["a file that differs by case", ["docs/board/Main.ts"], "docs/board/main.ts"],
+    ["a folder where a file goes", ["docs/board/main.ts/old.md"], "docs/board/main.ts"],
+    ["a folder that differs by case", ["docs/Board/notes.md"], "docs/board"],
+    ["a file where the folder goes", ["docs/board"], "docs/board"],
+  ])("lands nothing while the granter has %s", async (_name, owned, taken) => {
     const { h, granter, shareId, proposalId } = await offered(["docs/in.md", ...owned]);
     const refused = await settle(h, proposalId, "accept");
     expect(refused.status).toBe(409);
-    expect(JSON.stringify(await json(refused))).toContain("docs/board is already taken");
+    expect(JSON.stringify(await json(refused))).toContain(`because ${taken} is already taken`);
     expect(await granter.sharedMoments(shareId)).toEqual([]);
     expect((await onlyReview(h)).proposalId).toBe(proposalId);
     expect((await settle(h, proposalId, "decline")).status).toBe(200);
@@ -747,6 +748,19 @@ describe("an app offered to the granter", () => {
     );
     expect((await settle(h, proposalId, "accept")).status).toBe(409);
     expect(await granter.sharedMoments(shareId)).toEqual([]);
+  });
+
+  // Someone can turn a folder that's already there into an app.
+  it("lands beside other files in that folder", async () => {
+    const { h, granter, shareId, proposalId } = await offered([
+      "docs/in.md",
+      "docs/board/index.html",
+      "docs/board/a/notes.md",
+      "docs/board.md",
+    ]);
+    const accepted = await settle(h, proposalId, "accept");
+    expect(accepted.status, await accepted.clone().text()).toBe(200);
+    expect((await granter.sharedMoments(shareId)).map((moment) => moment.path)).toEqual(board);
   });
 
   it("lands in parts, and says what happened to it when it is sent again", async () => {

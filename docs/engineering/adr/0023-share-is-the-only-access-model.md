@@ -91,5 +91,4 @@ A Document Collection's records are the `.md` files directly in its folder. The 
   - Images in an included Document Collection's records, and changing which lists a share includes.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
   - Rearranging a shared canvas as a recipient, through a narrow arrange operation rather than raw layout edits.
-  - Sharing an app back to the owner. The nearest path today is a Change proposal of the app's folder.
   - A way to remove or detach a copy whose share or membership ended.
