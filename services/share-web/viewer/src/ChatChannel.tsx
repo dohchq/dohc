@@ -884,8 +884,12 @@ export function ChannelView({
     : open
       ? "Reply…"
       : lane === "posts"
-        ? `What's happening in #${name ?? "Group"}?`
-        : `Message #${name ?? "Group"}`;
+        ? name
+          ? `What's happening in #${name}?`
+          : "What's happening?"
+        : name
+          ? `Message #${name}`
+          : "Write a message…";
   const target: Omit<ChatPost, "id" | "body"> = !threads
     ? {}
     : open

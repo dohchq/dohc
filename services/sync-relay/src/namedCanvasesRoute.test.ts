@@ -275,6 +275,7 @@ async function fixture() {
 it("opens the newest canvas and says where each of its widgets opens", async () => {
   const { open, storage } = await fixture();
   const answer = await open();
+  expect(answer).toMatchObject({ userId: "ana", workspaceId: ws });
   expect(answer.canvases).toEqual([
     { id: ids.trip, title: "Trip", status: "ready" },
     { id: ids.older, title: "Older", status: "ready" },

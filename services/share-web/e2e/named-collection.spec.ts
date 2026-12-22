@@ -1,166 +1,21 @@
 import { test, expect, chromium, type Page } from "@playwright/test";
 import https from "node:https";
-import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getCookies } from "better-auth/cookies";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import type { StorageContext } from "../../sync-relay/src/storage/context";
-import { createRelayDatasetHost } from "../../sync-relay/src/datasetHost";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { createShareWebApplication } from "../src/server";
 import { testCertificate } from "./testCertificate";
-
-const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const [DATASET, TABLE, KEY, ITEM, AMOUNT, PAID, LIST, CREATE, EDIT] = [
-  1, 2, 3, 4, 5, 6, 7, 8, 9,
-].map(id) as [string, string, string, string, string, string, string, string, string];
-const field = (
-  fieldId: string,
-  name: string,
-  sqlColumn: string,
-  type: "text" | "number" | "checkbox",
-) => ({ fieldId, name, sqlColumn, type, required: false, unique: false }) as const;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: DATASET,
-  name: "Trip budget",
-  schemaPath: "trip/schema.sql",
-  operationsPath: "trip/operations.js",
-  tables: [
-    {
-      tableId: TABLE,
-      name: "Trip budget",
-      sqlName: "records",
-      primaryKey: "id",
-      fields: [
-        {
-          ...field(KEY, "Record ID", "id", "text"),
-          required: true,
-          unique: true,
-          generated: "record-id",
-        },
-        field(ITEM, "Item", "item", "text"),
-        field(AMOUNT, "Amount", "amount", "number"),
-        field(PAID, "Paid", "paid", "checkbox"),
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: LIST,
-      name: "records.list",
-      label: "View records",
-      tableId: TABLE,
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [KEY, ITEM, AMOUNT, PAID],
-    },
-    {
-      operationId: CREATE,
-      name: "records.create",
-      label: "Create record",
-      tableId: TABLE,
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fieldIds: [ITEM, AMOUNT, PAID],
-    },
-    {
-      operationId: EDIT,
-      name: "records.edit",
-      label: "Edit record",
-      tableId: TABLE,
-      kind: "edit",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [ITEM, AMOUNT, PAID],
-    },
-  ],
-};
-const schemaSql = `CREATE TABLE records(id TEXT PRIMARY KEY NOT NULL,item TEXT,amount REAL,paid INTEGER,"_record_version" INTEGER NOT NULL DEFAULT 1) STRICT;`;
-const operationSource = generateDatasetOperations(definition);
-const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
-const owner = { kind: "named", workspaceId: "w", userId: "owner" } as const;
-const stamp = {
-  workspaceId: "w",
-  datasetId: DATASET,
-  revision: 1,
-  revisionSha256: revision.revisionSha256,
-};
+import { AMOUNT, DATASET, EDIT, ITEM, LIST, openTripBudget, revision } from "./tripBudget";
 
 async function tripWorkspace(root: string) {
   const storage = openSyncRelayStorage(join(root, "relay.sqlite")) as StorageContext;
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  const host = await createRelayDatasetHost({
-    storage,
-    directory: join(root, "datasets"),
-    blobDirectory: join(root, "blobs"),
-    limits: { maxFiles: 20, maxMetadataBytes: 65536, maxBundleBytes: 65536 },
-    publicEditRelease: undefined,
-    onShutdownError(error) {
-      throw error;
-    },
-  });
-  await host.activate(owner, {
-    workspaceId: "w",
-    revision,
-    schemaSql,
-    operationSource,
-    capacityBytes: 1 << 20,
-  });
-  const manifest = JSON.stringify({ datasetId: DATASET });
-  storage.putBlob({
-    workspaceId: "w",
-    sha256: sha(manifest),
-    content: Buffer.from(manifest),
-    createdAtMs: 1,
-  });
-  storage.appendLogBatch({
-    workspaceId: "w",
-    originId: "desktop",
-    ops: [
-      {
-        originSeq: 0,
-        opKind: "moment.append",
-        recordedAtMs: 1,
-        payloadJson: JSON.stringify({
-          momentId: "manifest",
-          versionId: "main",
-          objectId: "dataset",
-          path: "trip/dataset.json",
-          recordedAtMs: 1,
-          operation: "write",
-          beforePresent: "null",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: sha(manifest),
-          payloadAfterPath: "trip/dataset.json",
-          payloadAfterContentKind: "text",
-          payloadAfterByteLength: Buffer.byteLength(manifest),
-          metadata: { origin: "api" },
-        }),
-      },
-    ],
-  });
-  for (const [key, item, amount] of [
-    ["flights", "Flights", 2560],
-    ["hotel", "Hotel", 960],
-    ["museum", "Museum passes", 120],
-  ] as const)
-    await host.invoke(owner, {
-      ...stamp,
-      operationId: CREATE,
-      input: { values: { [ITEM]: item, [AMOUNT]: amount, [PAID]: false } },
-      idempotencyKey: key,
-    });
+  const { host, owner, stamp, ownerRows } = await openTripBudget(storage, root, "w");
   for (const userId of ["ben", "cara"])
     storage.createShare({
       share: {
@@ -195,24 +50,13 @@ async function tripWorkspace(root: string) {
       revisionSha256: revision.revisionSha256,
     },
   });
-  const ownerRows = async () =>
-    (
-      (
-        await host.invoke(owner, {
-          ...stamp,
-          operationId: LIST,
-          input: {},
-          idempotencyKey: crypto.randomUUID(),
-        })
-      ).result as { rows: { id: string; version: number; values: Record<string, unknown> }[] }
-    ).rows;
-  return { storage, host, ownerRows };
+  return { storage, host, owner, stamp, ownerRows };
 }
 
 test("a teammate invited by name edits a Collection's records in the browser, and the owner sees each change", async ({}, testInfo) => {
   const viewer = "https://viewer.example.com";
   const root = mkdtempSync(join(tmpdir(), "dohc-named-collection-"));
-  const { storage, host, ownerRows } = await tripWorkspace(root);
+  const { storage, host, owner, stamp, ownerRows } = await tripWorkspace(root);
   const exchangeKey = "named-collection-relay-exchange-key-with-more-than-thirty-two-bytes";
   const account = getCookies({ baseURL: viewer });
   const cookies = {

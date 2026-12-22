@@ -3,6 +3,7 @@ import {
   accumulatorFromCurrentFiles,
   filesFromAccumulator,
   filesFromLog,
+  folderFile,
   foldLogOps,
   mergeDiscussionMessages,
   parseDiscussionAppendResult,
@@ -258,4 +259,15 @@ it("folds current notifications across renames, path reuse, and deletion without
     },
   ]);
   expect(filesFromAccumulator(files)).toEqual([file(second, "old.md")]);
+});
+
+it("opens a page of a folder before the Collection's own files", () => {
+  const at = (...paths: string[]) => paths.map((path) => ({ path }));
+  const own = at("notes/Packing/collection.yaml");
+  expect(folderFile([...own, ...at("notes/Packing/Shoes.md")], "notes/Packing")).toBe(
+    "notes/Packing/Shoes.md",
+  );
+  expect(folderFile([...own, ...at("notes/Packing list.md")], "notes/Packing")).toBe(own[0]!.path);
+  expect(folderFile(own, "notes/Pack")).toBeUndefined();
+  expect(folderFile(own, "")).toBeUndefined();
 });

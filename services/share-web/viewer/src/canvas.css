@@ -1,0 +1,127 @@
+/* An owner's canvas in a browser, drawn as the desktop draws it: dotted paper, cards and floating glass bars. */
+.cv-root {
+  --cv-ink: light-dark(#252722, #fffdf5);
+  --cv-muted: light-dark(#63665e, #c1beb5);
+  --cv-line: light-dark(#38352820, #edeae321);
+  --cv-hover: light-dark(#413d2e0e, #ffffff10);
+  --cv-card: light-dark(#fffefa, #30322e);
+  --cv-paper: light-dark(#fbfbf9, #17181b);
+  --cv-glass: light-dark(#fffef9ed, #30322ef2);
+  --cv-accent: light-dark(#295dbb, #92b9ff);
+  --cv-shadow: 0 0 0 1px var(--cv-line), 0 2px 4px -2px light-dark(#44311b2e, #0006), 0 12px 26px -15px light-dark(#44311b55, #000c);
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+  background: var(--cv-paper);
+  color: var(--cv-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cv-root .icon { display: block; flex: none; }
+.cv-root :is(button, a, select):focus-visible { outline: 2px solid var(--cv-accent); outline-offset: 1px; }
+.cv-glass { background: var(--cv-glass); box-shadow: var(--cv-shadow); backdrop-filter: blur(12px); }
+
+/* styles.css draws every other header with padding and a rule, stacked when narrow. */
+:is(.cv-bar, .cv-head) { flex-direction: row; align-items: flex-start; border: 0; padding: 0; }
+.cv-bar { position: absolute; inset: 14px 16px auto; z-index: 4; display: flex; align-items: center; justify-content: space-between; gap: 12px; pointer-events: none; }
+.cv-pill { display: flex; min-width: 0; height: 40px; align-items: center; gap: 2px; border-radius: 16px; padding: 0 6px; pointer-events: auto; }
+.cv-pill h1 { min-width: 0; margin: 0; overflow: hidden; padding-right: 10px; font-family: inherit; font-size: 14px; font-weight: 610; letter-spacing: -.02em; text-overflow: ellipsis; white-space: nowrap; }
+.cv-mark { display: grid; width: 32px; height: 32px; flex: none; place-items: center; border-radius: 10px; color: inherit; }
+.cv-item, .cv-tabs button, .cv-zoom button { display: inline-flex; height: 28px; flex: none; align-items: center; gap: 6px; border: 0; border-radius: 10px; padding: 0 10px; background: none; color: var(--cv-muted); cursor: pointer; font: inherit; font-weight: 500; text-decoration: none; white-space: nowrap; }
+:is(.cv-mark, .cv-item, .cv-tabs button, .cv-zoom button):hover { background: var(--cv-hover); color: var(--cv-ink); }
+.cv-item:disabled { cursor: default; opacity: .6; }
+.cv-dated { display: inline-flex; align-items: center; gap: 6px; padding: 0 8px; color: var(--cv-muted); font-size: 12px; white-space: nowrap; }
+.cv-picker { position: relative; display: flex; min-width: 0; align-items: center; }
+.cv-picker select { min-width: 0; max-width: 46vw; height: 36px; appearance: none; border: 0; border-radius: 10px; padding: 0 26px 0 6px; background: none; color: inherit; font: inherit; font-size: 16px; font-weight: 610; letter-spacing: -.02em; text-overflow: ellipsis; }
+.cv-picker option { background: var(--cv-card); color: var(--cv-ink); }
+.cv-picker .icon { position: absolute; right: 6px; pointer-events: none; }
+.cv-tabs { position: absolute; bottom: 16px; left: 50%; z-index: 4; display: flex; max-width: calc(100% - 420px); gap: 2px; overflow-x: auto; border-radius: 19px; padding: 6px; transform: translateX(-50%); scrollbar-width: none; }
+.cv-tabs button { max-width: 180px; display: block; overflow: hidden; border-radius: 13px; text-overflow: ellipsis; }
+.cv-tabs button[aria-current] { background: var(--cv-hover); color: var(--cv-ink); font-weight: 610; }
+.cv-zoom { position: absolute; right: 16px; bottom: 16px; z-index: 3; display: flex; border-radius: 16px; padding: 6px; }
+.cv-zoom span { min-width: 34px; color: var(--cv-muted); font-variant-numeric: tabular-nums; text-align: right; }
+.cv-alert { position: absolute; top: 60px; right: 16px; z-index: 4; margin: 0; color: var(--viewer-danger); }
+.cv-kept { position: absolute; top: 60px; left: 50%; z-index: 5; width: min(560px, calc(100% - 32px)); transform: translateX(-50%); }
+
+.cv-main { display: contents; }
+.cv-stage { position: absolute; inset: 0; overflow: hidden; background-image: radial-gradient(light-dark(#684e233b, #dcdfee22) .85px, transparent 1.1px); background-size: 19px 19px; cursor: grab; touch-action: none; }
+.cv-stage:active { cursor: grabbing; }
+.cv-world { position: absolute; inset: 0; transform-origin: 0 0; }
+.cv-card { position: absolute; cursor: default; }
+.cv-frame { display: flex; width: 100%; height: 100%; flex-direction: column; }
+.cv-head { height: 36px; flex: none; cursor: grab; }
+.cv-head h2 { display: flex; min-width: 0; margin: 0; font-family: inherit; }
+.cv-head :is(button, .cv-name) { display: flex; max-width: 100%; height: 28px; align-items: center; gap: 8px; border: 0; border-radius: 9px; padding: 0 8px; background: none; color: var(--cv-ink); font: inherit; font-size: 15px; font-weight: 610; letter-spacing: -.025em; }
+.cv-head button { cursor: pointer; }
+.cv-head button:hover { background: var(--cv-hover); }
+.cv-head span > span, .cv-head button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cv-head .icon { color: var(--cv-muted); }
+.cv-empty, .cv-none { position: absolute; inset: 0; display: grid; margin: 0; place-content: center; padding: 24px; color: var(--cv-muted); text-align: center; pointer-events: none; }
+.cv-drawing { position: absolute; bottom: 72px; left: 50%; z-index: 3; display: flex; width: max-content; max-width: calc(100% - 32px); align-items: center; gap: 6px; margin: 0; color: var(--cv-muted); font-size: 12px; transform: translateX(-50%); }
+
+/* A widget's contents are the same parts as the Files page, on the card's own surface. */
+.cv-body.link-page {
+  --viewer-paper: var(--cv-card);
+  --viewer-field: var(--cv-card);
+  --viewer-ink: var(--cv-ink);
+  --viewer-muted: var(--cv-muted);
+  --viewer-line: var(--cv-line);
+  position: relative;
+  display: flex;
+  height: auto;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  border-radius: 19px;
+  background: var(--cv-card);
+  box-shadow: var(--cv-shadow);
+  touch-action: pan-x pan-y;
+  user-select: text;
+}
+.cv-page { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 22px 26px; }
+.cv-body .cv-page .markdown { font-size: 15px; line-height: 1.6; }
+.cv-body .cv-page .markdown h1 { font-size: 26px; }
+.cv-body .cv-page .excalidraw-view { height: 100%; min-height: 240px; border: 0; }
+.cv-body .cv-page .preview-image { margin: 0 auto; }
+.cv-aside { margin: 16px 0 0; color: var(--cv-muted); font-size: 12px; }
+.cv-body.workspace-page .named-collection { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; padding: 14px 18px 18px; }
+/* The card's heading already names the list. */
+.cv-body .named-collection-header h2 { height: 0; overflow: hidden; }
+.cv-body .named-collection-header { margin-bottom: 8px; }
+.cv-body .chat-column { padding: 16px 18px; }
+.cv-body .chat-composer, .cv-body .chat-read-only { padding-inline: 14px; padding-bottom: 6px; border-radius: 0 0 19px 19px; }
+.cv-note { display: flex; flex: 1; flex-direction: column; align-items: flex-start; gap: 12px; overflow: auto; padding: 20px 22px; color: var(--cv-muted); }
+.cv-note p { margin: 0; overflow-wrap: anywhere; }
+.cv-note a { display: inline-flex; min-height: 32px; align-items: center; border-radius: 9px; padding: 0 12px; box-shadow: 0 0 0 1px var(--cv-line); color: var(--cv-accent); font-weight: 550; text-decoration: none; }
+.cv-note a:hover { background: var(--cv-hover); }
+
+/* One widget fills the view. The others stay as they were, out of sight. */
+.cv-stage[data-open] .cv-card:not([data-open]) { visibility: hidden; }
+.cv-stage[data-open]:not([data-narrow]) .cv-card[data-open] { position: absolute; inset: 68px 17px 74px; left: 17px !important; top: 68px !important; width: auto !important; height: auto !important; }
+.cv-stage[data-open]:not([data-narrow]) .cv-card[data-open] .cv-page > * { max-width: 760px; margin-inline: auto; }
+
+/* The narrow list. */
+.cv-stage[data-narrow] { overflow: hidden auto; overscroll-behavior: contain; padding: 68px 16px calc(24px + env(safe-area-inset-bottom)); cursor: auto; touch-action: pan-y; }
+.cv-stage[data-narrow][data-open] { overflow: hidden; }
+.cv-stage[data-narrow] .cv-world { position: static; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px 12px; }
+.cv-stage[data-narrow] .cv-card { position: static; height: 168px; grid-column: 1 / -1; }
+.cv-stage[data-narrow] .cv-card[data-opens] { height: 236px; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.cv-stage[data-narrow] .cv-card[data-half] { grid-column: auto; }
+.cv-stage[data-narrow] .cv-head { cursor: auto; }
+.cv-stage[data-narrow] .cv-card[data-open] .cv-frame { position: fixed; inset: 0; z-index: 6; height: auto; background: var(--cv-card); }
+.cv-stage[data-narrow] .cv-card[data-open] .cv-head { display: flex; height: calc(52px + env(safe-area-inset-top)); align-items: flex-end; border-bottom: 1px solid var(--cv-line); padding: 0 8px 4px; }
+.cv-stage[data-narrow] .cv-card[data-open] .cv-head button { height: 44px; padding-right: 16px; }
+.cv-stage[data-narrow] .cv-card[data-open] .cv-body { border-radius: 0; box-shadow: none; }
+.cv-stage[data-narrow] .cv-card[data-open] .cv-page { padding: 18px max(18px, env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(18px, env(safe-area-inset-left)); }
+.cv-stage[data-narrow] .cv-card[data-open] :is(.chat-composer, .chat-read-only) { padding-bottom: calc(6px + env(safe-area-inset-bottom)); border-radius: 0; }
+/* A preview shows what there is to read, not the controls it can't take yet. */
+.cv-stage[data-narrow] .cv-card[data-opens]:not([data-open]) :is(.chat-composer, .chat-read-only, .chat-delete, .named-collection-header, .chat-lanes) { display: none; }
+.cv-stage[data-narrow] .cv-note { padding: 16px 18px; }
+.cv-stage[data-narrow] .cv-note a { min-height: 44px; }
+.cv-stage[data-narrow] .cv-drawing { position: static; grid-column: 1 / -1; width: auto; max-width: none; transform: none; }
+/* The list scrolls under the bar, so the bar keeps its paper. */
+.cv-root[data-narrow] .cv-bar { inset: 0 0 auto; padding: calc(10px + env(safe-area-inset-top)) 12px 8px; }
+.cv-root[data-narrow][data-open] .cv-bar { visibility: hidden; }
+.cv-root[data-narrow] .cv-item { height: 36px; }
+.cv-root[data-narrow] .cv-dated { font-size: 0; gap: 0; }
+.cv-dialog.link-page { display: contents; }

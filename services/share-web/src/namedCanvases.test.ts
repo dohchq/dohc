@@ -8,6 +8,7 @@ const cookieName = getCookies({ baseURL: origin }).sessionToken.name;
 const layout = newCanvas("Trip", "11111111-1111-4111-8111-111111111111");
 const answer = {
   ok: true,
+  userId: "ana",
   workspaceId: "ws-1",
   cursor: 4,
   epochLogFloor: 0,

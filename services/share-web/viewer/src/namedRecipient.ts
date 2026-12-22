@@ -83,7 +83,7 @@ export async function namedRequest(
       response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
         "application/json"
     )
-      throw Error("Unavailable");
+      throw Error("Unavailable", { cause: response.status });
     const reader = response.body.getReader(),
       decoder = new TextDecoder("utf-8", { fatal: true });
     let length = 0,

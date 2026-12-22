@@ -553,3 +553,9 @@ export function isCollectionOwnFile(path: string): boolean {
   const name = path.slice(path.lastIndexOf("/") + 1);
   return path.includes("/") && (name === "collection.yaml" || name === "automations.yaml");
 }
+
+/** What an address that names a folder opens, as a canvas's Collection of pages does: a page of it before its own files. */
+export function folderFile(files: readonly { path: string }[], folder: string): string | undefined {
+  const inside = files.filter(({ path }) => folder && path.startsWith(`${folder}/`));
+  return (inside.find(({ path }) => !isCollectionOwnFile(path)) ?? inside[0])?.path;
+}

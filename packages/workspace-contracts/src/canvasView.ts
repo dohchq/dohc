@@ -54,6 +54,8 @@ export type BrowserCanvasSummary = z.infer<typeof BrowserCanvasSummary>;
 
 export const BrowserCanvases = z.strictObject({
   ok: z.literal(true),
+  /** The account this answers, which may not be the one a page opened with. */
+  userId: text,
   workspaceId: text,
   /** Taken with the layout. Following the log from here misses no later change. */
   cursor: seq,
