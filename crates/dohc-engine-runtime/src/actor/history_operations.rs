@@ -200,18 +200,7 @@ impl ActorHandle {
             })?;
             let available = store.read_with(|conn| -> Result<bool, DomainError> {
                 dohc_engine_domain::ensure_operation_published_in(conn, &ws, &version, &operation)?;
-                conn.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM moments m WHERE m.workspace_id=?1
-                        AND m.version_id=?2 AND m.metadata_correlation_id=?3
-                        AND coalesce(m.sync_record_only,0)=0
-                        AND NOT EXISTS(SELECT 1 FROM replication_log r
-                            WHERE r.workspace_id=m.workspace_id AND r.imported=1
-                            AND r.op_kind='moment.append'
-                            AND json_extract(r.payload_json,'$.momentId')=m.moment_id))",
-                    params![ws, version, operation],
-                    |r| r.get(0),
-                )
-                .map_err(|e| DomainError::Storage(StorageError::corrupt_public(e)))
+                Ok(!operation_moments_in(conn, &ws, &version, &operation)?.is_empty())
             })?;
             if !available {
                 return Err(DomainError::UndoRefused {
