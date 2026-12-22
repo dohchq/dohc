@@ -144,11 +144,48 @@ export async function collectUnreferencedBlobs(
   workspaceId: string,
   options: { nowMs: number },
 ): Promise<CollectUnreferencedBlobsResult> {
+  return collect(storage, workspaceId, options, false);
+}
+
+/** Internal only. Ordinary relay databases have no file layout tables. */
+export async function collectWithFileLayouts(
+  storage: StorageContext,
+  workspaceId: string,
+  options: { nowMs: number },
+): Promise<CollectUnreferencedBlobsResult> {
+  return collect(storage, workspaceId, options, true);
+}
+
+async function collect(
+  storage: StorageContext,
+  workspaceId: string,
+  options: { nowMs: number },
+  withLayouts: boolean,
+): Promise<CollectUnreferencedBlobsResult> {
   const reclaimable = reclaimableOwnerPublications(storage, workspaceId, options.nowMs);
   if (reclaimable.length)
     storage.tx(() => {
       for (const id of reclaimable) retirePublication(storage, id);
     });
+  // Release expired layouts first. The public inventory counts only raw blobs.
+  if (withLayouts) await sweep(storage, workspaceId, options, "sync_relay_file_layouts", false);
+  return sweep(storage, workspaceId, options, "sync_relay_blobs", withLayouts);
+}
+
+async function sweep(
+  storage: StorageContext,
+  workspaceId: string,
+  options: { nowMs: number },
+  table: "sync_relay_blobs" | "sync_relay_file_layouts",
+  checkPins: boolean,
+): Promise<CollectUnreferencedBlobsResult> {
+  const unpinned = (alias: string) =>
+    checkPins
+      ? `AND NOT EXISTS (
+    SELECT 1 FROM sync_relay_file_layout_parts pin
+    WHERE pin.workspace_id=${alias}.workspace_id AND pin.part_sha256=${alias}.sha256
+  )`
+      : "";
   // Grace window (item 4): never reclaim a blob younger than blobGraceMs, so
   // a blob uploaded just before its referencing log op is appended survives
   // the gap between the two phases. cutoff is the newest created_at_ms still
@@ -172,9 +209,10 @@ export async function collectUnreferencedBlobs(
   const agedRows = storage.db
     .prepare(
       `SELECT b.sha256
-         FROM sync_relay_blobs b
+         FROM ${table} b
          WHERE b.workspace_id = ?
            AND b.created_at_ms <= ?
+           ${unpinned("b")}
            AND NOT EXISTS (
              SELECT 1
              FROM sync_relay_share_proposal_ops o
@@ -198,8 +236,9 @@ export async function collectUnreferencedBlobs(
   // log roots before deletion and keeps proposal, publication, and age checks.
   const removedSha256s: string[] = [];
   const deleteStmt = storage.db.prepare(
-    `DELETE FROM sync_relay_blobs
+    `DELETE FROM ${table}
        WHERE workspace_id = ? AND sha256 = ? AND created_at_ms <= ?
+         ${unpinned(table)}
          AND NOT EXISTS (
            SELECT 1
            FROM sync_relay_log l
@@ -214,14 +253,15 @@ export async function collectUnreferencedBlobs(
          )
          AND NOT EXISTS (
            SELECT 1 FROM sync_relay_app_publication_blobs p
-           WHERE p.workspace_id = sync_relay_blobs.workspace_id AND p.sha256 = sync_relay_blobs.sha256
+           WHERE p.workspace_id = ${table}.workspace_id AND p.sha256 = ${table}.sha256
          )`,
   );
   const deleteScannedStmt =
     !smallInventory && candidates.length > 1
       ? storage.db.prepare(
-          `DELETE FROM sync_relay_blobs
+          `DELETE FROM ${table}
        WHERE workspace_id = ? AND sha256 = ? AND created_at_ms <= ?
+         ${unpinned(table)}
          AND NOT EXISTS (
            SELECT 1 FROM sync_relay_share_proposal_ops o
            JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
@@ -229,7 +269,7 @@ export async function collectUnreferencedBlobs(
          )
          AND NOT EXISTS (
            SELECT 1 FROM sync_relay_app_publication_blobs p
-           WHERE p.workspace_id = sync_relay_blobs.workspace_id AND p.sha256 = sync_relay_blobs.sha256
+           WHERE p.workspace_id = ${table}.workspace_id AND p.sha256 = ${table}.sha256
          )`,
         )
       : null;
