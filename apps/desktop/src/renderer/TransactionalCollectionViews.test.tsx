@@ -286,7 +286,11 @@ function widgetList(
     const { range, group, filters } = input as Record<string, AppBackendJson>;
     // As the real read does.
     if (Array.isArray(filters) && filters.length > 20) throw new Error("Too many filters.");
-    if (range) return { result: { ...empty, range, rows: dated ? rows : [] } };
+    if (range) {
+      const { start } = range as { start: string };
+      const inMonth = rows.map((row) => ({ ...row, values: { ...row.values, date: start } }));
+      return { result: { ...empty, range, rows: dated ? inMonth : [] } };
+    }
     if (group) {
       const { fieldId, value } = group as { fieldId: string; value: AppBackendJson };
       const matches = fieldId === "date" ? undated : value === "Todo";
@@ -318,7 +322,7 @@ const table: CollectionTableView = {
 
 it("shows only records in a widget and keeps every other control in its one menu", async () => {
   const onReviewSchema = vi.fn();
-  widgetList(table, { onReviewSchema });
+  widgetList(table, { onReviewSchema, onCustomize: vi.fn() });
   await screen.findByText("Rose");
   for (const name of ["New record", "Undo last edit", "Manage list", "Filter", "Add field"])
     expect(screen.queryByRole("button", { name })).toBeNull();
@@ -336,6 +340,13 @@ it("shows only records in a widget and keeps every other control in its one menu
   expect(screen.queryByRole("menuitem", { name: "Refresh", hidden: true })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "More", hidden: true }));
   expect(screen.getByRole("menuitem", { name: "Refresh", hidden: true })).toBeTruthy();
+  cleanup();
+  // More never holds a single row.
+  widgetList(table);
+  await screen.findByText("Rose");
+  fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+  expect(screen.getByRole("menuitem", { name: "Refresh", hidden: true })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "More", hidden: true })).toBeNull();
 });
 
 it("shows saved search, filters and sort on a widget, each with its own remove button", async () => {
