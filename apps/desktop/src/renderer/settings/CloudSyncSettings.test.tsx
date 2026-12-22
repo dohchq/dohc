@@ -552,6 +552,20 @@ describe("Turn on dohc Drive", () => {
     expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("stays paused when sync is paused outside Settings while the browser waits", async () => {
+    vi.useFakeTimers();
+    const settings = cloud(SIGNED_OUT_SYNCED);
+    const { rerender } = await startDrive(settings);
+    const status = { ...SIGNED_OUT, syncPause: PAUSE_BY_YOU };
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status }} />);
+    bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "complete" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(settings.onChanged).toHaveBeenCalled();
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+  });
+
   it("opens the browser again, and Cancel stops waiting", async () => {
     vi.useFakeTimers();
     await startDrive(cloud(SIGNED_OUT));

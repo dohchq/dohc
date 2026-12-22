@@ -421,7 +421,7 @@ export function CloudLogin(
     clearPollTimer();
     if (!failed) {
       // The panel was opened for a named server, so its field goes back to it.
-      setServerUrl((url) => props.initialServerUrl ?? (url === DRIVE_SERVER_ORIGIN ? "" : url));
+      setServerUrl((url) => props.initialServerUrl || (url === DRIVE_SERVER_ORIGIN ? "" : url));
       setPhase({ kind: "disconnected" });
       return;
     }
