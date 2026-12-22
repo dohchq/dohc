@@ -574,13 +574,17 @@ describe("a run that notifies someone through an included list", () => {
     expect(sent).toEqual([]);
   });
 
-  it("tries again, and sends once, when nobody can say who is there as the text is written", async () => {
+  it("fails, and sends once on Try again, when nobody can say who is there as the text is written", async () => {
     const { sent, live, run } = await scene();
     const people = live.people;
     live.onText = () => {
       live.people = { kind: "unknown", problem: { kind: "unchecked", next: "" } };
     };
-    expect(await run()).toEqual({ kind: "wait", reason: "roster" });
+    expect(await run()).toEqual({
+      kind: "failed",
+      error: "dohc could not check who this workspace is shared with.",
+      timedOut: false,
+    });
     expect(sent).toEqual([]);
     live.people = people;
     live.onText = () => {};

@@ -989,16 +989,21 @@ export async function prepareRecordBackend(
       // Marks the notices whose person could read the list through its
       // operations both before the step read it and once the text was written.
       const markRead = async (effects: StoredStep["effects"]): Promise<StoredStep["effects"]> => {
-        if (listBefore === null || !effects.some((effect) => effect.kind === "notice"))
-          return effects;
+        if (listBefore === null) return effects;
+        const readBefore = (effect: StoredStep["effects"][number]) =>
+          effect.kind === "notice" &&
+          readsNoticeList(stepRoster, effect.notice.recipientUserId, listBefore);
+        if (!effects.some(readBefore)) return effects;
         const listAfter = (await noticeListNow())!;
         const rosterAfter = (await deps.cachedRoster?.()) ?? roster;
+        // Fails before the text is saved, so the owner sees it and Try again
+        // writes it anew. A wait would last until a share or automation changes.
         if (rosterAfter.kind === "unknown")
-          throw new AutomationRunWait("The workspace roster is unavailable.", "roster");
+          throw new Error("dohc could not check who this workspace is shared with.");
         lastRoster = rosterAfter;
         return effects.map((effect) =>
           effect.kind === "notice" &&
-          readsNoticeList(stepRoster, effect.notice.recipientUserId, listBefore) &&
+          readBefore(effect) &&
           readsNoticeList(rosterAfter, effect.notice.recipientUserId, listAfter)
             ? { ...effect, readInList: true as const }
             : effect,
@@ -1979,8 +1984,8 @@ export async function prepareRecordBackend(
       }
       if (effect.kind === "message" || effect.kind === "notice" || effect.kind === "wake") {
         const noticeList = effect.kind === "notice" ? await noticeListNow() : null;
-        // A fresh step was checked with the roster its run began with. Access
-        // to a list through operations is checked again as each notice goes.
+        // A fresh step was just checked before its first effect. Access to a
+        // list through operations is checked again as each notice goes.
         if (currentRoster !== null && (current !== null || noticeList !== null)) {
           const reach: ReachStep[] =
             effect.kind === "message"
