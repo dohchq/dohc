@@ -1,3 +1,4 @@
+import { initializeLayoutRevisions } from "./layoutRevisions";
 import { initializeAccountPlanSchema } from "./accountPlans";
 import { initializeWorkReferenceSchema } from "./workReferenceSchema";
 import { initializeHostedSettlementSchema, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
@@ -1746,6 +1747,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeAccessRuleSchema(db);
   initializeAccountEmails(db);
   initializeWorkReferenceSchema(db);
+  initializeLayoutRevisions(db);
   initializeCollectionWriteSchema(db);
   initializeAutomationPressSchema(db);
   initializeAutomationWorkspaceSchema(db);

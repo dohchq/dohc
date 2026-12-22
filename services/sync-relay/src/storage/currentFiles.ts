@@ -1,3 +1,4 @@
+import { layoutSourceSql } from "./layoutRevisions";
 import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
 import type {
   SqliteDb,
@@ -597,6 +598,7 @@ export function listLinkRevisionLogRows(
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    source?: import("../sharedLayout").BlobSource;
     // Leave list folders out before the limit, for a share that leaves them out.
     outsideCanvasLists?: true;
   },
@@ -618,9 +620,10 @@ export function listLinkRevisionLogRows(
     .prepare(
       `WITH scanned AS MATERIALIZED (
            SELECT object_id, relay_seq, path
-           FROM sync_relay_object_moments
+           FROM sync_relay_object_moments AS m
              INDEXED BY idx_sync_relay_object_moments_blob_lookup
            WHERE workspace_id = ? AND version_id = ? AND blob_sha256 = ?
+           ${layoutSourceSql("m", input.source)}
            LIMIT ?
          ),
          revisions AS (

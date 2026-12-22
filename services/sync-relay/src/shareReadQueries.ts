@@ -335,8 +335,9 @@ export function createShareReadQueries(
           // current feed below uses the latest file, not this row's revision.
           if (!currentOnly && !owner) {
             const served = payload as Record<string, unknown>;
-            if (row.opKind === "moment.append" && !layouts.moment(served)) return null;
-            if (row.opKind === "version.create") layouts.snapshots(served);
+            if (row.opKind === "moment.append" && !layouts.moment(served, row.relaySeq))
+              return null;
+            if (row.opKind === "version.create") layouts.snapshots(served, row.relaySeq);
           }
           if (accountlessProjection) {
             payload = accountlessProjection.projectPayload(payload);
@@ -535,7 +536,8 @@ export function createShareReadQueries(
     if (level !== "edit") {
       // Page past rows the share filter refuses, so they cannot hide an admitted file.
       const produced = ({ path, row }: { path: string; row: SyncRelayLogRow }) => {
-        if (!matchesSource(storage, workspaceId, versionId, sha256, path, source)) return false;
+        if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, row.relaySeq))
+          return false;
         const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
         if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
         const served = decision.payload as Record<string, unknown>;
@@ -567,12 +569,11 @@ export function createShareReadQueries(
         sha256,
         semantics: "historical-log",
         ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
+        source,
         ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({ workspaceId, versionId, sha256 }),
-    ]
-      .sort((left, right) => right.relaySeq - left.relaySeq)
-      .slice(0, SHARED_BLOB_CANDIDATE_LIMIT);
+    ];
     const reachable = candidates.some((row) => {
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
@@ -581,10 +582,26 @@ export function createShareReadQueries(
         ? (Array.isArray(served.forkSnapshots) ? served.forkSnapshots : []).some(
             (snapshot: Record<string, unknown>) =>
               snapshot.blobSha256 === sha256 &&
-              matchesSource(storage, workspaceId, versionId, sha256, snapshot.path, source) &&
+              matchesSource(
+                storage,
+                workspaceId,
+                versionId,
+                sha256,
+                snapshot.path,
+                source,
+                row.relaySeq,
+              ) &&
               (level === "edit" || editAt(selector, snapshot.path)),
           )
-        : matchesSource(storage, workspaceId, versionId, sha256, served.payloadAfterPath, source) &&
+        : matchesSource(
+            storage,
+            workspaceId,
+            versionId,
+            sha256,
+            served.payloadAfterPath,
+            source,
+            row.relaySeq,
+          ) &&
             (level === "edit" || momentAtEdit(selector, served, row));
     });
     return reachable ? storage.getBlob(workspaceId, sha256) : null;
@@ -630,6 +647,7 @@ export function createShareReadQueries(
         selectorPaths: selector.paths,
         sha256,
         epochLogFloor,
+        source,
         ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
       }),
       ...storage.listVersionCreateLogRowsByBlob({
@@ -749,7 +767,7 @@ function revisionObjectIds(
   storage: Pick<SyncRelayStorage, "movedLayout">,
   workspaceId: string,
   selector: ShareSelector,
-  row: Pick<SyncRelayLogRow, "opKind" | "payloadJson">,
+  row: Pick<SyncRelayLogRow, "opKind" | "payloadJson" | "relaySeq">,
   sha256: string,
   source: BlobSource,
 ): string[] {
@@ -773,6 +791,7 @@ function revisionObjectIds(
       sha256,
       record.payloadAfterPath,
       source,
+      row.relaySeq,
     ) && objectId(record.objectId)
       ? [record.objectId]
       : [];
@@ -781,7 +800,7 @@ function revisionObjectIds(
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
     const snapshot = raw as Record<string, unknown>;
     return snapshot.blobSha256 === sha256 &&
-      matchesSource(storage, workspaceId, versionId, sha256, snapshot.path, source) &&
+      matchesSource(storage, workspaceId, versionId, sha256, snapshot.path, source, row.relaySeq) &&
       objectId(snapshot.objectId) &&
       typeof snapshot.path === "string" &&
       visibleSharePath(selector, snapshot.path) === snapshot.path

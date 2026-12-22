@@ -1,3 +1,4 @@
+import { layoutSourceSql } from "./layoutRevisions";
 import { type StorageContext } from "./context";
 import type {
   SyncRelayLogRow,
@@ -23,6 +24,7 @@ export function listObjectMomentLogRowsByBlob(
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    source?: import("../sharedLayout").BlobSource;
     // Leave list folders out before the limit, for a share that leaves them out.
     outsideCanvasLists?: true;
   },
@@ -85,6 +87,7 @@ export function listObjectMomentLogRowsByBlob(
                AND candidate_moment.blob_sha256 = ?
                ${selectorPathsCondition}
                ${outsideListsCondition}
+             ${layoutSourceSql("candidate_moment", input.source)}
              GROUP BY candidate_moment.object_id
              ORDER BY relay_seq DESC
              LIMIT ?

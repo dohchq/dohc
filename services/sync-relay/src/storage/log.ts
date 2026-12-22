@@ -1,3 +1,4 @@
+import { recordLayout, recordLayoutSnapshots } from "./layoutRevisions";
 import { canvasListFolderOf } from "../canvasPaths";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
 import {
@@ -565,6 +566,7 @@ export function appendLogBatchInTransaction(
           moment.byteLength,
           moment.recordedAtMs,
         );
+        recordLayout(storage.db, input.workspaceId, moment);
         const listFolder =
           moment.versionId === "main" && moment.path !== null
             ? canvasListFolderOf(moment.path)
@@ -575,6 +577,7 @@ export function appendLogBatchInTransaction(
     if (op.opKind === "version.create") {
       const versionId = versionIdFromVersionCreatePayload(op.payloadJson);
       if (versionId) {
+        recordLayoutSnapshots(storage.db, input.workspaceId, op.payloadJson);
         const shas = referencedBlobShas(op.opKind, op.payloadJson, {
           workspaceId: input.workspaceId,
           recordedAtMs: op.recordedAtMs,

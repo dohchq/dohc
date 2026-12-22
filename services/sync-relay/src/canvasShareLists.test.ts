@@ -208,13 +208,17 @@ async function propose(
 }
 
 // A link on a share of the canvas, exchanged for its capability token.
-async function canvasLink(h: SyncRelayHandler, access = "view"): Promise<string> {
+async function canvasLink(
+  h: SyncRelayHandler,
+  access = "view",
+  versionId?: string,
+): Promise<string> {
   const share = await json(
     await h(
       request(
         OWNER,
         `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: RECIPIENT, paths: [CANVAS], access }),
+        jsonBody({ recipientUserId: RECIPIENT, paths: [CANVAS], access, versionId }),
       ),
     ),
   );
@@ -262,6 +266,130 @@ async function changeSearch(h: SyncRelayHandler) {
 }
 
 describe("recipient canvas layouts", () => {
+  it.each(["before", "after"])(
+    "keeps a layout renamed %s saving a version private",
+    async (timing) => {
+      const { h, storage } = await seedCanvas();
+      const versionId = "version-1";
+      const backup = CANVAS + "/backup.json";
+      const before = timing === "before";
+      const objectId = before ? "object-layout" : "fork-layout";
+      const rename = () =>
+        moment(backup, original, {
+          operation: "rename",
+          objectId,
+          versionId: before ? "main" : versionId,
+          beforePath: LAYOUT,
+          beforeContent: original,
+        });
+      const fork = () =>
+        logOp("version.create", {
+          versionId,
+          name: "Copy",
+          kind: "named",
+          createdAtMs: 1,
+          forkSnapshots: [
+            {
+              path: before ? backup : LAYOUT,
+              objectId,
+              blobSha256: sha256(original),
+              updatedAtMs: 1,
+              latestMomentId: "m1",
+              metadata: {},
+            },
+          ],
+        });
+      await appendLog(h, OWNER, WORKSPACE, before ? [rename(), fork()] : [fork(), rename()]);
+      const id = await createShare(h, OWNER, WORKSPACE, {
+        recipientUserId: RECIPIENT,
+        paths: [CANVAS],
+        access: "edit",
+        versionId,
+      });
+      const token = await canvasLink(h, "view", versionId);
+      const linked = (route: string) => h(linkRequest(token, "/sync/link" + route));
+      const { clean } = example("Shop");
+      const log = await readLog(h, id);
+      expect(log.text).toContain(sha256(clean));
+      expect(log.text).not.toContain(sha256(original));
+      expect(await blobStatus(h, id, original)).toBe(404);
+      expect(await blobStatus(h, id, clean)).toBe(200);
+      expect(await (await linked("/current")).text()).toContain(sha256(clean));
+      expect((await linked("/blobs/" + sha256(original))).status).toBe(404);
+      expect((await linked("/blobs/" + sha256(clean))).status).toBe(200);
+      // Upgrade an existing relay with the same share and saved version.
+      const path = storagePath(storage);
+      closeTestStorage(storage);
+      const db = inspectDatabase(path);
+      db.exec(
+        "DROP TABLE sync_relay_layout_revisions; DELETE FROM sync_relay_migrations WHERE migration_id='canvas-layout-revisions-v1'",
+      );
+      db.close();
+      const fresh = testHandler(reopenTestStorage(path));
+      expect((await readLog(fresh, id)).text).not.toContain(sha256(original));
+      expect(await blobStatus(fresh, id, original)).toBe(404);
+      expect(await blobStatus(fresh, id, clean)).toBe(200);
+    },
+  );
+  it("keeps a replacement file independent from the renamed layout it replaces", async () => {
+    const { h } = await seedCanvas();
+    const backup = CANVAS + "/backup.json";
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(backup, original, {
+        operation: "rename",
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+      moment(backup, original, {
+        operation: "delete",
+        objectId: "object-layout",
+        beforePath: backup,
+        beforeContent: original,
+        afterPath: null,
+        afterContent: null,
+      }),
+      moment(backup, original, { objectId: "new-file" }),
+    ]);
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const { ops } = await readLog(h, id);
+    expect.soft(ops.at(-1)?.payload.payloadAfterBlobSha256).toBe(sha256(original));
+    expect.soft(await blobStatus(h, id, original)).toBe(200);
+    expect(await blobStatus(h, id, example("Shop").clean)).toBe(200);
+  });
+  it("serves earlier layouts even when 65 newer ordinary files have the same contents", async () => {
+    const { storage } = await seedCanvas();
+    const h = editHandler(storage);
+    const newer = example("New").raw;
+    await putBlob(h, OWNER, WORKSPACE, newer);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(LAYOUT, newer, {
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+      ...Array.from({ length: 65 }, (_, i) =>
+        moment(CANVAS + "/copy" + i + ".json", original, { objectId: "copy" + i }),
+      ),
+    ]);
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const clean = example("Shop").clean;
+    expect((await readLog(h, id)).text).toContain(sha256(clean));
+    expect.soft(await blobStatus(h, id, clean), "named").toBe(200);
+    const token = await canvasLink(h, "edit");
+    expect
+      .soft((await h(linkRequest(token, "/sync/link/blobs/" + sha256(clean)))).status, "link")
+      .toBe(200);
+  });
+
   it("keeps Edit history available after private changes in another version", async () => {
     const { h } = await seedCanvas();
     const versionId = "version-1";

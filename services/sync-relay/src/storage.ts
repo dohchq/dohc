@@ -1,4 +1,3 @@
-import { isCanvasLayoutPath } from "./canvasPaths";
 import type { MemberFolders } from "./shareFilter";
 import { memberReach } from "./storage/memberReach";
 import { readCanvasListFolders } from "./storage/canvasListFolders";
@@ -457,19 +456,40 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   // A rename keeps the object and content. A separate file containing the
   // same bytes has a different object, so it stays independently shareable.
-  movedLayout(workspaceId: string, versionId: string, path: string, sha256: string) {
-    const otherPaths = this.db
-      .prepare(
-        `WITH objects AS (
-        SELECT DISTINCT object_id FROM sync_relay_object_moments
-        WHERE workspace_id=? AND version_id=? AND path=? AND blob_sha256=?
-      )
-      SELECT DISTINCT path FROM sync_relay_object_moments
-      WHERE workspace_id=? AND object_id IN (SELECT object_id FROM objects)
-        AND blob_sha256=? AND path<>?`,
-      )
-      .all(workspaceId, versionId, path, sha256, workspaceId, sha256, path);
-    return otherPaths.some((row) => isCanvasLayoutPath(String(row.path)));
+  movedLayout(
+    workspaceId: string,
+    versionId: string,
+    path: string,
+    sha256: string,
+    relaySeq?: number,
+  ) {
+    // Filtered payloads omit object IDs. Use the exact source row, or the
+    // current file's producing row when reading a listing or a file by path.
+    return !!this.db
+      .prepare(`WITH revision(seq) AS (
+      SELECT coalesce(?, (SELECT state_relay_seq FROM sync_relay_current_files
+        WHERE workspace_id=? AND version_id=? AND path=? AND blob_sha256=?))
+    )
+    SELECT 1 FROM sync_relay_layout_revisions
+      WHERE workspace_id=? AND blob_sha256=? AND object_id IN (
+        SELECT json_extract(payload_json, '$.objectId') FROM sync_relay_log
+          WHERE relay_seq=(SELECT seq FROM revision) AND op_kind='moment.append'
+        UNION ALL
+        SELECT object_id FROM sync_relay_work_reference_snapshot_objects
+          WHERE workspace_id=? AND version_id=? AND path=? AND relay_seq=(SELECT seq FROM revision)
+      ) LIMIT 1`)
+      .get(
+        relaySeq ?? null,
+        workspaceId,
+        versionId,
+        path,
+        sha256,
+        workspaceId,
+        sha256,
+        workspaceId,
+        versionId,
+        path,
+      );
   }
   sharedLayoutHash(workspaceId: string, original: string) {
     const row = this.db
@@ -2188,6 +2208,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     sha256: string;
     semantics: "historical-log" | "current-state";
     selectorPaths?: readonly string[];
+    source?: import("./sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return objectIndexStorage.listObjectMomentLogRowsByBlob(this, input);
@@ -2486,6 +2507,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     selectorPaths: readonly string[];
     sha256: string;
     epochLogFloor: number;
+    source?: import("./sharedLayout").BlobSource;
     outsideCanvasLists?: true;
   }): SyncRelayLogRow[] {
     return currentFilesStorage.listLinkRevisionLogRows(this, input);

@@ -14,10 +14,12 @@ export const matchesSource = (
   sha256: string,
   path: unknown,
   source: BlobSource,
+  relaySeq?: number,
 ) =>
   typeof path === "string" &&
   (source === "owner" ||
-    (isCanvasLayoutPath(path) || storage.movedLayout(workspaceId, versionId, path, sha256)) ===
+    (isCanvasLayoutPath(path) ||
+      storage.movedLayout(workspaceId, versionId, path, sha256, relaySeq)) ===
       (source === "layout"));
 
 // Only the owner's copy carries browser cards, future widget data, and private
@@ -52,8 +54,11 @@ type Store = Pick<
 // old layouts on first delivery, avoiding a full history scan at startup.
 export function projectLayouts(storage: Store, workspaceId: string, owner = false) {
   const pending = new Map<string, { sha256: string; byteLength: number }>();
-  function project(path: string, original: string, versionId: string) {
-    if (owner || matchesSource(storage, workspaceId, versionId, original, path, "ordinary"))
+  function project(path: string, original: string, versionId: string, relaySeq?: number) {
+    if (
+      owner ||
+      matchesSource(storage, workspaceId, versionId, original, path, "ordinary", relaySeq)
+    )
       return original;
     const cached = pending.get(original)?.sha256 ?? storage.sharedLayoutHash(workspaceId, original);
     if (cached) return cached;
@@ -64,7 +69,7 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
     pending.set(original, { sha256, byteLength: bytes.byteLength });
     return sha256;
   }
-  function moment(payload: Record<string, unknown>) {
+  function moment(payload: Record<string, unknown>, relaySeq: number) {
     const {
       payloadBeforePath: before,
       payloadAfterPath: after,
@@ -72,7 +77,7 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       payloadAfterBlobSha256: next,
     } = payload;
     if (typeof before === "string" && typeof old === "string")
-      payload.payloadBeforeBlobSha256 = project(before, old, String(payload.versionId));
+      payload.payloadBeforeBlobSha256 = project(before, old, String(payload.versionId), relaySeq);
     if (
       payload.operation === "delete" &&
       typeof before === "string" &&
@@ -82,18 +87,18 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       delete payload.payloadAfterBlobSha256;
       delete payload.payloadAfterContentKind;
     } else if (typeof next === "string" && typeof after === "string") {
-      const sha = project(after, next, String(payload.versionId));
+      const sha = project(after, next, String(payload.versionId), relaySeq);
       if (!sha) return false;
       payload.payloadAfterBlobSha256 = sha;
     }
     return true;
   }
-  function snapshots(payload: Record<string, unknown>) {
+  function snapshots(payload: Record<string, unknown>, relaySeq: number) {
     if (Array.isArray(payload.forkSnapshots))
       payload.forkSnapshots = payload.forkSnapshots.filter(
         (file: { path: string; blobSha256?: string }) => {
           if (!file.blobSha256) return true;
-          const sha = project(file.path, file.blobSha256, String(payload.versionId));
+          const sha = project(file.path, file.blobSha256, String(payload.versionId), relaySeq);
           if (!sha) return false;
           file.blobSha256 = sha;
           return true;
