@@ -276,7 +276,6 @@ export async function startTestRelay(
           signal,
           assertCurrent() {},
           relayResponse: (_credentials, path, init) => send(path, init),
-          onAccessLost() {},
         });
         return copy.data(remote, source, signal);
       };

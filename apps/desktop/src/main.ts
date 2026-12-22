@@ -7833,7 +7833,6 @@ async function openOwnerCopy(
     currentCredentialGeneration: () => credentialCacheGeneration,
     assertCurrent: () => sourceSignal.throwIfAborted(),
     relayResponse: relayShareResponseWithCredentials,
-    onAccessLost: () => copy.accessLost(),
     onCollectionFileMissing: (missing) => copy.setCollectionFileMissing(missing),
   });
   return { copy, source };
