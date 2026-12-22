@@ -574,6 +574,12 @@ function ScopedPreview(props: MigrationDataPreviewProps) {
       (field) =>
         field !== restored && field.sqlColumn !== table.primaryKey && field.type === "text",
     );
+    if (restored && !page.changes.length)
+      return (
+        <p className="m-0 text-[13px] text-muted">
+          This list has no records. Only the field will be restored.
+        </p>
+      );
     if (restored)
       return (
         <section aria-label="Record changes" aria-busy={busy} className="flex flex-col gap-3">

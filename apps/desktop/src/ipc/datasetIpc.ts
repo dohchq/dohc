@@ -1504,7 +1504,7 @@ export function createDatasetHandler<
               if (table && removed) {
                 if (changed.revision.revisionSha256 !== approved.revision.revisionSha256)
                   throw new Error(
-                    "History can only restore a field from the latest change to this list’s rules.",
+                    "This list’s rules changed again. You can add a blank field in Fields and names.",
                   );
                 const host = await privateHost(input.datasetId, operation.signal);
                 const field = {

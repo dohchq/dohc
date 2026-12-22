@@ -687,7 +687,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       )
         throw new DatasetHostError(
           "conflict",
-          "History can only restore a single optional, owner-only field from the latest list change.",
+          "History can only restore one optional, owner-only field from the latest list change. You can add a blank field in Fields and names.",
         );
       return { fieldRecovery: { ...field, before } };
     }

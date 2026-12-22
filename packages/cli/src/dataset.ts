@@ -398,8 +398,9 @@ export const DatasetMigrationCandidate = z
     changeSha256: sha256,
     expiresAtMs: z.number().int().positive(),
     preview: migrationPreview,
-    /** Set when approving restores the records saved at this journal revision, undoing the latest rules change. */
+    /** The saved field whose values return to surviving records in this review. */
     restoredField: identity.optional(),
+    /** Set when approving restores the records saved at this journal revision, undoing the latest rules change. */
     restore: z.object({ revision: z.number().int().nonnegative() }).strict().optional(),
   })
   .strict();

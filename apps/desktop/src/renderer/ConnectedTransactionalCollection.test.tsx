@@ -14,7 +14,9 @@ import { deferred } from "../testing/deferred";
 import { type ReactElement, type ReactNode } from "react";
 import type { AutomationRunSettledEvent, FindDatasetCollectionResult } from "../ipc/bridgeContract";
 import { ConnectedTransactionalCollection } from "./ConnectedTransactionalCollection";
-import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { useCanvasFieldRemoval } from "./fieldRemoval";
+import { base as savedList } from "./collections/collectionChangeFlow.testHarness";
+import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
 import { resetKeptAutomationDraftsForTests } from "./collections/AutomationsPanel";
 import type {
@@ -137,6 +139,7 @@ vi.mock("./CreateDatasetFormDialog", () => ({
   ),
 }));
 vi.mock("./TransactionalCollectionPage", () => ({
+  hasKeptRecordDraft: () => false,
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
     automations?: { open: boolean; count: number; onToggle(): void; close(then: () => void): void };
@@ -300,6 +303,146 @@ afterEach(() => {
   vi.clearAllMocks();
   backend.settled.length = 0;
   handoff.opened = 0;
+});
+
+describe("History recovery", () => {
+  function Canvas() {
+    useCanvasFieldRemoval(
+      useWorkspaceSession(),
+      () => true,
+      async () => {},
+    );
+    return (
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />
+    );
+  }
+  it.each(["close", "refresh", "draft during preparation", "draft during review", "exact undo"])(
+    "handles %s",
+    async (mode) => {
+      const reply = deferred();
+      const previousRevision = structuredClone(savedList);
+      previousRevision.definition.tables[0]!.fields.pop();
+      previousRevision.revisionSha256 = dataset.revisionSha256;
+      const expected = {
+        workspaceId: "workspace-a",
+        datasetId: id(1),
+        hostEpoch: "epoch",
+        approvedRevisionHash: dataset.revisionSha256,
+        revision: 6,
+        digest: "b".repeat(64),
+      };
+      const expiresAtMs = Date.now() + 60_000;
+      backend.dataset.mockImplementation(async (input) => {
+        switch (input.action) {
+          case "describe":
+            return { kind: "description", dataset };
+          case "history":
+            return {
+              kind: "history",
+              datasetId: id(1),
+              headRevision: 6,
+              nextBeforeRevision: null,
+              entries: [
+                {
+                  revision: 5,
+                  operation: "Fields and rules",
+                  callerReference: null,
+                  recordedAtMs: null,
+                  changesetBytes: 0,
+                  attachmentCount: 0,
+                  approvedRevisionHash: dataset.revisionSha256,
+                  schema: {
+                    previousRevisionHash: savedList.revisionSha256,
+                    revisionHash: dataset.revisionSha256,
+                  },
+                },
+              ],
+            };
+          case "historyRevision":
+            return {
+              kind: "history-revision",
+              revision:
+                input.revisionSha256 === dataset.revisionSha256 ? previousRevision : savedList,
+            };
+          case "prepareHistoryRestore":
+            await reply.promise;
+            return {
+              kind: "migration-prepared",
+              preparationId: id(20),
+              previousRevision,
+              revision: savedList,
+              expected,
+              expiresAtMs,
+              preservesAccess: true,
+              approvalDigest: "d".repeat(64),
+              candidate: {
+                candidateId: id(21),
+                expected,
+                expiresAtMs,
+                approvedRevisionHash: savedList.revisionSha256,
+                checkpointSha256: "e".repeat(64),
+                changeSha256: "f".repeat(64),
+                preview: { tables: [], firstPage: { changes: [], nextCursor: null } },
+                ...(mode === "exact undo"
+                  ? { restore: { revision: 4 } }
+                  : { restoredField: id(6) }),
+              },
+            };
+          case "discardMigration":
+            return { kind: "migration-discarded" };
+          case "approveMigration":
+            return { kind: "migrated" };
+        }
+      });
+      render(<Canvas />);
+      const click = async (name: string) =>
+        fireEvent.click(await screen.findByRole("button", { name }));
+      await click("History");
+      fireEvent.click(await screen.findByText("Fields and rules"));
+      await click("Compare change");
+      await click("Review reversal");
+      expect(backend.dataset).toHaveBeenCalledWith(
+        expect.objectContaining({ action: "prepareHistoryRestore", reviewRemovedField: true }),
+      );
+      const draft = () =>
+        renderBare(<input data-new-record="" aria-label="Other placement draft" />);
+      if (mode === "close") await click("Close history");
+      if (mode === "refresh") await click("Refresh records");
+      if (mode === "draft during preparation" || mode === "exact undo") draft();
+      await act(async () => reply.resolve());
+      if (mode === "exact undo") {
+        await click("Undo change");
+        expect(backend.dataset).toHaveBeenCalledWith(
+          expect.objectContaining({ action: "approveMigration" }),
+        );
+        return;
+      }
+      if (mode === "draft during review") {
+        await screen.findByRole("dialog", { name: "Restore Notes" });
+        draft();
+        await click("Restore Notes");
+      }
+      expect(backend.dataset).toHaveBeenCalledWith({
+        action: "discardMigration",
+        workspaceId: "workspace-a",
+        preparationId: id(20),
+      });
+      expect(backend.dataset).not.toHaveBeenCalledWith(
+        expect.objectContaining({ action: "approveMigration" }),
+      );
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog", { name: "Restore Notes" })).toBeNull(),
+      );
+    },
+  );
 });
 
 describe("a dataset table's saved views", () => {

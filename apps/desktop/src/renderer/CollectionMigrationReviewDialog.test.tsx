@@ -172,6 +172,16 @@ describe("CollectionMigrationReviewDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Restore Receipt" }));
     await waitFor(() => expect(onApprove).toHaveBeenCalledOnce());
   });
+  it("explains why restoring a field will bring back no values on an empty list", () => {
+    const review = prep();
+    review.preservesAccess = true;
+    review.candidate.restoredField = id(4);
+    review.candidate.preview = { tables: [], firstPage: { changes: [], nextCursor: null } };
+    setup({ initialPreparation: review });
+    expect(
+      screen.getByText("This list has no records. Only the field will be restored."),
+    ).toBeTruthy();
+  });
   it("requires fresh preparation after an uncertain approval instead of replaying migration SQL", async () => {
     const onApprove = vi
       .fn<CollectionMigrationReviewDialogProps["onApprove"]>()

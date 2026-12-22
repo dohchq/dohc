@@ -1513,6 +1513,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
           throw new Error("These records do not match the list before the field was removed.");
         // openRestoreWorker closes the first worker before reserving the next.
+        worker = undefined;
         worker = await openRestoreWorker(lane, input, captured.cursor, {
           before,
           snapshot: {
@@ -1539,7 +1540,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         migrationSql: input.migrationSql,
       });
       // A restore worker holds earlier records, so no later work may reuse it.
-      if (input.restoreThrough || input.fieldRecovery) await stopWorker(lane);
+      if (input.restoreThrough || input.fieldRecovery) {
+        worker = undefined;
+        await stopWorker(lane);
+      }
       if (priorDirectory) {
         await removeDirectory(priorDirectory);
         priorDirectory = undefined;
@@ -1655,13 +1659,29 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     } finally {
       preparingCandidates--;
       input.signal?.removeEventListener("abort", abort);
-      if (priorDirectory) await removeDirectory(priorDirectory);
-      if (directory) await removeDirectory(directory);
+      // A locked file keeps its own reservation until exclusive startup cleanup.
+      // Still remove the other folder and preserve the original preparation error.
+      async function removePreview(path: string | undefined) {
+        if (!path) return true;
+        try {
+          await removeDirectory(path);
+          return true;
+        } catch (error) {
+          reportMaintenanceError(lane.scope, error);
+          return false;
+        }
+      }
+      const priorRemoved = await removePreview(priorDirectory);
+      const candidateRemoved = await removePreview(directory);
       if (options.maintenanceStorage)
-        for (const stage of reservations)
+        for (const [index, stage] of reservations.entries()) {
+          if (index === 2 ? !priorRemoved : !candidateRemoved) continue;
           try {
             options.journal.discardCheckpoint({ stage, ...options.maintenanceStorage });
-          } catch {}
+          } catch (error) {
+            reportMaintenanceError(lane.scope, error);
+          }
+        }
     }
   }
 

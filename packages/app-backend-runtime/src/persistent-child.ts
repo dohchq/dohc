@@ -534,7 +534,10 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     progress("closing the records");
     rollback();
     sidecar?.close();
+    sidecar = undefined;
     prior?.close();
+    prior = undefined;
+    recovery = undefined;
     db.close();
     db = undefined;
     lease?.close();
@@ -985,6 +988,8 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     if ((transaction || queryOnly) && !pending) rollback();
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
       prior?.close();
+      prior = undefined;
+      recovery = undefined;
       sidecar?.close();
       sidecar = undefined;
       db?.setAuthorizer(null);
