@@ -1690,6 +1690,17 @@ mod tests {
         std::fs::hard_link(f.root.path().join("notes/a.md"), &alias).unwrap();
         std::fs::write(&alias, "a3-via-vanished-alias").unwrap();
         std::fs::remove_file(alias).unwrap();
+        #[cfg(windows)]
+        {
+            // NTFS caches each hard link's `$FILE_NAME` size/mtime in its
+            // directory index entry until that link is opened, so directory
+            // listings (`FileIdBothDirectoryInfo`) keep the old size until
+            // `notes/a.md` is opened once.
+            let _ = std::fs::File::open(f.root.path().join("notes/a.md"))
+                .unwrap()
+                .metadata()
+                .unwrap();
+        }
         f.write("notes/b.md", "b2-changed");
         assert!(
             f.scanner
