@@ -1,0 +1,520 @@
+//! Files dohc itself last wrote, edited or deleted while dohc is closed after
+//! a version switch. Capture's startup list leaves such a file off when no
+//! job of the version on disk shows it placed there, so the change used to be
+//! missed. dohc's own last look at the file (its stat hint) now vouches for
+//! it when that look saw exactly the head dohc wrote last.
+use crate::common;
+
+use common::*;
+use dohc_engine_protocol::{
+    transport::{InProcessTransport, RequestContext},
+    wire::WorkspaceHandle,
+};
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
+use serde_json::{Value, json};
+use sha2::Digest as _;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+const WS: &str = "ws-capture-after-switch";
+const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
+
+struct Home {
+    scratch: ScratchDir,
+    transport: InProcessTransport<EngineService>,
+    handle: WorkspaceHandle,
+    id: std::sync::atomic::AtomicU64,
+}
+
+impl Home {
+    async fn new() -> Self {
+        let scratch = ScratchDir::new().expect("scratch");
+        write_root_binding(scratch.path(), TOKEN).expect("root binding");
+        let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+        let handle = Self::open_on(&transport, &scratch).await;
+        let home = Self {
+            scratch,
+            transport,
+            handle,
+            id: 100.into(),
+        };
+        home.look().await;
+        home
+    }
+
+    async fn open_on(
+        transport: &InProcessTransport<EngineService>,
+        scratch: &ScratchDir,
+    ) -> WorkspaceHandle {
+        let opened = call_with_busy_retry(
+            transport,
+            RequestContext::unbounded(),
+            request(
+                1,
+                "workspace.open",
+                None,
+                json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS}),
+            ),
+        )
+        .await
+        .expect("open");
+        serde_json::from_value(opened.result["workspace"].clone()).expect("handle")
+    }
+
+    fn root(&self) -> &std::path::Path {
+        self.scratch.path()
+    }
+
+    async fn call(&self, method: &str, params: Value) -> Value {
+        let id = self.id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        call(&self.transport, &self.handle, id, method, params).await
+    }
+
+    async fn try_call(&self, method: &str, params: Value) -> Result<Value, String> {
+        let id = self.id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        call_with_busy_retry(
+            &self.transport,
+            RequestContext::unbounded(),
+            request(id, method, Some(self.handle.clone()), params),
+        )
+        .await
+        .map(|response| response.result)
+        .map_err(|error| format!("{error:?}"))
+    }
+
+    /// A forced rescan, as the window asks for after a sync pull or a merge:
+    /// capture rebuilds its list and looks at the disk again.
+    async fn look(&self) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let result = self.call("capture.reconcile", json!({})).await;
+            let status = self.call("watcher.status", json!({})).await;
+            if status["phase"] != "starting"
+                && status["phase"] != "importing"
+                && (result["settled"] == true || status["degraded"] == true)
+            {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "no settle: {status}"
+            );
+        }
+    }
+
+    async fn close(&self) {
+        self.call("workspace.close", json!({})).await;
+    }
+
+    async fn reopen(&mut self) {
+        self.transport = InProcessTransport::new(Arc::new(EngineService::new()));
+        self.handle = Self::open_on(&self.transport, &self.scratch).await;
+        self.look().await;
+    }
+
+    /// A save through dohc: `api` is an agent's `dohc_write_file`,
+    /// `local-file` a person's save in the window.
+    async fn write_text(&self, version: &str, path: &str, text: &str, origin: &str) {
+        self.try_call(
+            "versionedText.write",
+            json!({"versionId": version, "path": path, "text": text, "origin": origin, "publish": true}),
+        )
+        .await
+        .expect("write text");
+    }
+
+    async fn write_binary(&self, version: &str, path: &str, bytes: &[u8]) {
+        self.try_call(
+            "versionedBinary.write",
+            json!({"versionId": version, "path": path, "bytes": bytes, "origin": "api"}),
+        )
+        .await
+        .expect("write binary");
+    }
+
+    /// `dohc_create_version`: fork the active version and switch to it.
+    async fn create_version(&self, name: &str) -> String {
+        let created = self
+            .call(
+                "versions.createNamed",
+                json!({"workspaceId": WS, "name": name, "fromVersionId": self.active().await}),
+            )
+            .await;
+        let id = created["id"].as_str().expect("version id").to_owned();
+        self.switch(&id).await.expect("switch to the new version");
+        id
+    }
+
+    async fn active(&self) -> String {
+        let active = self
+            .call("versions.active", json!({"workspaceId": WS}))
+            .await;
+        active["id"]
+            .as_str()
+            .or_else(|| active["versionId"].as_str())
+            .expect("active version")
+            .to_owned()
+    }
+
+    async fn switch(&self, version: &str) -> Result<Value, String> {
+        self.try_call(
+            "versions.setActive",
+            json!({"workspaceId": WS, "versionId": version}),
+        )
+        .await
+    }
+
+    /// Age files past the racy-write fence, as the seconds after a save do,
+    /// so capture's next look pairs them with their bytes.
+    fn settle(&self, paths: &[&str]) {
+        for path in paths {
+            std::fs::File::options()
+                .write(true)
+                .open(self.root().join(path))
+                .expect("open settled file")
+                .set_modified(SystemTime::now() - Duration::from_secs(3_600))
+                .expect("age file");
+        }
+    }
+
+    fn disk(&self, path: &str) -> Option<Vec<u8>> {
+        std::fs::read(self.root().join(path)).ok()
+    }
+
+    /// Names in the folder, so a stray conflict copy shows.
+    fn listing(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.root())
+            .expect("list root")
+            .filter_map(Result::ok)
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| !name.starts_with('.'))
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// History's head at `path` in `version`: its content's SHA-256 and the
+    /// origin of its last change.
+    fn head(&self, version: &str, path: &str) -> Option<(String, String)> {
+        let conn =
+            rusqlite::Connection::open(engine_db_path(&self.scratch).expect("db")).expect("db");
+        conn.query_row(
+            "SELECT CASE COALESCE(s.content_kind, 'text') \
+                    WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END, \
+                    s.metadata_origin \
+             FROM path_aliases a JOIN snapshots s USING (workspace_id, version_id, object_id) \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+            rusqlite::params![WS, version, path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+    }
+}
+
+fn sha(bytes: &[u8]) -> String {
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn captured(bytes: &[u8]) -> Option<(String, String)> {
+    Some((sha(bytes), "capture".to_owned()))
+}
+
+fn saved(bytes: &[u8], origin: &str) -> Option<(String, String)> {
+    Some((sha(bytes), origin.to_owned()))
+}
+
+/// Saves through dohc in `version`: an agent's text, a person's window save
+/// and an agent's binary file, plus one file to delete. Settled and looked at.
+async fn save_through_dohc(home: &Home, version: &str, label: &str) {
+    home.write_text(version, "plan.md", &format!("{label} plan\n"), "api")
+        .await;
+    home.write_text(version, "gone.md", &format!("{label} gone\n"), "api")
+        .await;
+    home.write_text(
+        version,
+        "rec.yaml",
+        &format!("title: {label}\n"),
+        "local-file",
+    )
+    .await;
+    home.write_binary(version, "pic.bin", label.as_bytes())
+        .await;
+    home.settle(&["plan.md", "gone.md", "rec.yaml", "pic.bin"]);
+    home.look().await;
+}
+
+/// While dohc is closed: edit three of the files and delete the fourth.
+fn change_while_closed(home: &Home) {
+    write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    write_file(home.root(), "rec.yaml", b"title: edited while closed\n");
+    write_file(home.root(), "pic.bin", &[0, 1, 2, 3]);
+    std::fs::remove_file(home.root().join("gone.md")).expect("delete gone.md");
+}
+
+fn assert_changes_recorded(home: &Home, version: &str) {
+    assert_eq!(
+        home.head(version, "plan.md"),
+        captured(b"plan edited while closed\n")
+    );
+    assert_eq!(
+        home.head(version, "rec.yaml"),
+        captured(b"title: edited while closed\n")
+    );
+    assert_eq!(home.head(version, "pic.bin"), captured(&[0, 1, 2, 3]));
+    assert_eq!(home.head(version, "gone.md"), None, "the deletion");
+}
+
+/// `dohc_create_version` forks the version on disk and switches to it. Its
+/// heads keep the moments of the version they came from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_while_closed_after_create_and_switch_reaches_history() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+    home.close().await;
+    change_while_closed(&home);
+    home.reopen().await;
+
+    assert_changes_recorded(&home, &draft);
+    assert_eq!(home.head("main", "plan.md"), saved(b"Main plan\n", "api"));
+    assert_eq!(home.head("main", "gone.md"), saved(b"Main gone\n", "api"));
+
+    // The next switch puts main's own files back, and nothing is left over.
+    home.switch("main").await.expect("switch back to main");
+    home.look().await;
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main plan\n"[..]));
+    assert_eq!(home.disk("gone.md").as_deref(), Some(&b"Main gone\n"[..]));
+    assert_eq!(
+        home.listing(),
+        ["gone.md", "pic.bin", "plan.md", "rec.yaml"]
+    );
+    assert_eq!(home.head("main", "plan.md"), saved(b"Main plan\n", "api"));
+    assert_changes_recorded(&home, &draft);
+    home.switch(&draft).await.expect("switch to the draft");
+    home.look().await;
+    assert_eq!(
+        home.disk("plan.md").as_deref(),
+        Some(&b"plan edited while closed\n"[..])
+    );
+    assert_eq!(home.disk("gone.md"), None);
+    home.close().await;
+}
+
+/// Back to main after the draft saved the same paths: the draft's newer jobs
+/// there hide main's own, and the switch wrote main's files back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_while_closed_after_switching_back_reaches_history() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    save_through_dohc(&home, &draft, "Draft").await;
+    home.switch("main").await.expect("switch back to main");
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main plan\n"[..]));
+    home.settle(&["plan.md", "gone.md", "rec.yaml", "pic.bin"]);
+    home.look().await;
+    home.close().await;
+    change_while_closed(&home);
+    home.reopen().await;
+
+    assert_changes_recorded(&home, "main");
+    assert_eq!(home.head(&draft, "plan.md"), saved(b"Draft plan\n", "api"));
+
+    home.switch(&draft).await.expect("switch to the draft");
+    home.look().await;
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Draft plan\n"[..]));
+    assert_eq!(home.disk("gone.md").as_deref(), Some(&b"Draft gone\n"[..]));
+    assert_eq!(
+        home.listing(),
+        ["gone.md", "pic.bin", "plan.md", "rec.yaml"]
+    );
+    assert_eq!(home.head(&draft, "gone.md"), saved(b"Draft gone\n", "api"));
+    assert_changes_recorded(&home, "main");
+    home.close().await;
+}
+
+/// A draft head written while main was on disk, as a change synced from
+/// another device is, reaches the disk only through the switch.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_while_closed_to_a_file_only_a_switch_placed_reaches_history() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let created = home
+        .call(
+            "versions.createNamed",
+            json!({"workspaceId": WS, "name": "Draft", "fromVersionId": "main"}),
+        )
+        .await;
+    let draft = created["id"].as_str().expect("version id").to_owned();
+    home.close().await;
+    {
+        let db = engine_db_path(&home.scratch).expect("db");
+        let mut store = dohc_engine_storage::EngineStore::open(&db, 5).expect("store");
+        for (path, text) in [
+            ("plan.md", "Draft plan\n"),
+            ("gone.md", "Draft gone\n"),
+            ("rec.yaml", "title: Draft\n"),
+        ] {
+            let object_id: String = store
+                .read_with(|conn| {
+                    conn.query_row(
+                        "SELECT object_id FROM path_aliases \
+                         WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3",
+                        rusqlite::params![WS, draft, path],
+                        |row| row.get(0),
+                    )
+                })
+                .expect("object");
+            dohc_engine_domain::VersionedTextStore::new(&mut store)
+                .write_text(
+                    &dohc_engine_domain::WriteText {
+                        workspace_id: WS.into(),
+                        version_id: draft.clone(),
+                        object_id,
+                        path: path.into(),
+                        text: text.into(),
+                        moment_id: format!("synced-{path}"),
+                        metadata_origin: "sync".into(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 5_000,
+                        request_id: None,
+                    },
+                    &dohc_engine_storage::NoFaults,
+                )
+                .expect("synced write");
+        }
+    }
+    home.reopen().await;
+    home.switch(&draft).await.expect("switch to the draft");
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Draft plan\n"[..]));
+    home.settle(&["plan.md", "gone.md", "rec.yaml", "pic.bin"]);
+    home.look().await;
+    home.close().await;
+    change_while_closed(&home);
+    home.reopen().await;
+
+    assert_changes_recorded(&home, &draft);
+    assert_eq!(home.head("main", "plan.md"), saved(b"Main plan\n", "api"));
+    home.close().await;
+}
+
+/// An edit followed at once by a forced rescan, before the watcher reports
+/// it: the rescan rebuilds capture's list, and the edit reaches History.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_edit_then_an_immediate_rescan_after_a_switch_reaches_history() {
+    let home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+    write_file(home.root(), "rec.yaml", b"title: edited then rescanned\n");
+    write_file(home.root(), "pic.bin", &[7, 7, 7]);
+    home.look().await;
+
+    assert_eq!(
+        home.head(&draft, "rec.yaml"),
+        captured(b"title: edited then rescanned\n")
+    );
+    assert_eq!(home.head(&draft, "pic.bin"), captured(&[7, 7, 7]));
+    assert_eq!(
+        home.head("main", "rec.yaml"),
+        saved(b"title: Main\n", "local-file")
+    );
+    home.close().await;
+}
+
+/// Without a last look that saw dohc's own bytes, the change stays missed,
+/// as before: History keeps dohc's head and the disk keeps the change. A
+/// file dohc wrote moments before close is not paired yet, a missing hints
+/// file holds no look, and a path the files policy narrowed while dohc was
+/// closed is not capture's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn without_a_last_look_a_change_while_closed_stays_missed() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    home.write_text("main", "fresh.md", "Main fresh\n", "api")
+        .await;
+    home.write_text("main", "narrowed.md", "Main narrowed\n", "api")
+        .await;
+    home.settle(&["narrowed.md"]);
+    // Inside the racy-write fence however slowly the test runs.
+    std::fs::File::options()
+        .write(true)
+        .open(home.root().join("fresh.md"))
+        .expect("open fresh.md")
+        .set_modified(SystemTime::now() + Duration::from_secs(60))
+        .expect("stamp fresh.md");
+    home.look().await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+    home.close().await;
+    write_file(home.root(), "fresh.md", b"fresh edited while closed\n");
+    write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    write_file(
+        home.root(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"narrowed.md\"\ntracked = false\n",
+    );
+    home.reopen().await;
+    assert_eq!(home.head(&draft, "fresh.md"), saved(b"Main fresh\n", "api"));
+    assert_eq!(
+        home.head(&draft, "narrowed.md"),
+        saved(b"Main narrowed\n", "api")
+    );
+    assert_eq!(
+        home.head(&draft, "plan.md"),
+        captured(b"plan edited while closed\n"),
+        "a file with a last look"
+    );
+    assert_eq!(
+        home.disk("fresh.md").as_deref(),
+        Some(&b"fresh edited while closed\n"[..])
+    );
+    home.close().await;
+
+    std::fs::remove_file(home.root().join(STAT_HINTS)).expect("drop hints");
+    write_file(home.root(), "rec.yaml", b"title: edited with no hints\n");
+    home.reopen().await;
+    assert_eq!(
+        home.head(&draft, "rec.yaml"),
+        saved(b"title: Main\n", "local-file")
+    );
+    assert_eq!(
+        home.disk("rec.yaml").as_deref(),
+        Some(&b"title: edited with no hints\n"[..])
+    );
+    home.close().await;
+}
+
+/// A hints file older than the switch that last wrote the files, as when dohc
+/// is killed seconds after switching back: the look it holds saw the other
+/// version's bytes, so the change stays missed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_last_look_from_before_a_switch_leaves_a_change_missed() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    let draft = home.create_version("Draft").await;
+    save_through_dohc(&home, &draft, "Draft").await;
+    home.close().await;
+    let before_switch = std::fs::read(home.root().join(STAT_HINTS)).expect("hints");
+    home.reopen().await;
+    home.switch("main").await.expect("switch back to main");
+    home.settle(&["plan.md", "gone.md", "rec.yaml", "pic.bin"]);
+    home.look().await;
+    home.close().await;
+    std::fs::write(home.root().join(STAT_HINTS), before_switch).expect("old hints");
+    write_file(home.root(), "plan.md", b"plan edited while closed\n");
+    home.reopen().await;
+
+    assert_eq!(home.head("main", "plan.md"), saved(b"Main plan\n", "api"));
+    assert_eq!(
+        home.disk("plan.md").as_deref(),
+        Some(&b"plan edited while closed\n"[..])
+    );
+    home.close().await;
+}

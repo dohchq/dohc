@@ -21,8 +21,9 @@ use dohc_engine_domain::{
     CaptureSecretRetire, DomainError, SecretFileStore, SecretMomentRecord, SecretWriteResult,
     VersionedTextStore, WriteResult, capture_ingest_binary_with_admission_in_tx,
     capture_ingest_in_batch_with_admission_in_tx, capture_ingest_with_admission_in_tx,
-    capture_manifest_seed, capture_retire_absent_in_tx, capture_retire_in_tx,
-    capture_retire_respelled_in_tx, capture_secret_retire_with, ensure_main_version_in_tx,
+    capture_manifest_seed, capture_manifest_seed_with_last_look, capture_retire_absent_in_tx,
+    capture_retire_in_tx, capture_retire_respelled_in_tx, capture_secret_retire_with,
+    ensure_main_version_in_tx,
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
@@ -472,6 +473,37 @@ pub struct CapturePassSettlement {
 fn names_path(path: &str) -> impl Fn(&str) -> bool {
     let path = path_collision_key(path);
     move |target| path_collision_key(target) == path
+}
+
+/// The startup list's last steps: drop secrets a switch has yet to write,
+/// and give each held path the bytes its hold saw instead of its head.
+fn finish_manifest_seed(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    mut entries: Vec<CaptureManifestSeedEntry>,
+) -> Result<Vec<CaptureManifestSeedEntry>, RuntimeError> {
+    let unwritten =
+        store.read_with(|conn| unwritten_switch_secrets(conn, workspace_id, version_id))?;
+    entries.retain(|entry| {
+        entry.sha256 != dohc_engine_domain::SECRET_SEED_SENTINEL_SHA
+            || !unwritten.contains(&entry.path)
+    });
+    let holds = store.read_with(|conn| capture_file_holds::list_in(conn, workspace_id))?;
+    let held_paths = dohc_engine_files::PlacementHolds::from_holds(workspace_id, &holds);
+    entries.retain(|entry| !held_paths.blocks(&entry.path));
+    for hold in holds {
+        entries.push(CaptureManifestSeedEntry {
+            path: hold.path,
+            size: hold.observed_size,
+            sha256: if hold.retry_requested {
+                "held-retry".to_owned()
+            } else {
+                hold.observed_sha256
+            },
+        });
+    }
+    Ok(entries)
 }
 
 fn select_released_switch_jobs(
@@ -1174,28 +1206,26 @@ impl ActorHandle {
         version_id: String,
     ) -> Result<Vec<CaptureManifestSeedEntry>, RuntimeError> {
         self.run(move |store, _| {
-            let mut entries = capture_manifest_seed(store, &workspace_id, &version_id)?;
-            let unwritten = store
-                .read_with(|conn| unwritten_switch_secrets(conn, &workspace_id, &version_id))?;
-            entries.retain(|entry| {
-                entry.sha256 != dohc_engine_domain::SECRET_SEED_SENTINEL_SHA
-                    || !unwritten.contains(&entry.path)
-            });
-            let holds = store.read_with(|conn| capture_file_holds::list_in(conn, &workspace_id))?;
-            let held_paths = dohc_engine_files::PlacementHolds::from_holds(&workspace_id, &holds);
-            entries.retain(|entry| !held_paths.blocks(&entry.path));
-            for hold in holds {
-                entries.push(CaptureManifestSeedEntry {
-                    path: hold.path,
-                    size: hold.observed_size,
-                    sha256: if hold.retry_requested {
-                        "held-retry".to_owned()
-                    } else {
-                        hold.observed_sha256
-                    },
-                });
-            }
-            Ok(entries)
+            let entries = capture_manifest_seed(store, &workspace_id, &version_id)?;
+            finish_manifest_seed(store, &workspace_id, &version_id, entries)
+        })
+        .await
+    }
+
+    /// [`Self::capture_manifest_seed`], and the heads off it that dohc's own
+    /// last look at the disk may vouch for (see
+    /// [`dohc_engine_domain::capture_manifest_seed_with_last_look`]). Only the
+    /// capture layer's startup uses them, and only beside its stat hints.
+    pub async fn capture_manifest_seed_with_last_look(
+        &self,
+        workspace_id: String,
+        version_id: String,
+    ) -> Result<(Vec<CaptureManifestSeedEntry>, Vec<CaptureManifestSeedEntry>), RuntimeError> {
+        self.run(move |store, _| {
+            let (entries, last_look) =
+                capture_manifest_seed_with_last_look(store, &workspace_id, &version_id)?;
+            let entries = finish_manifest_seed(store, &workspace_id, &version_id, entries)?;
+            Ok((entries, last_look))
         })
         .await
     }

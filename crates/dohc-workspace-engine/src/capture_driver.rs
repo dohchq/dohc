@@ -1681,6 +1681,14 @@ impl ManifestSeed {
 /// head, so the first scan reuses that hash for a file nobody touched, and
 /// the identity of the file it read then. See [`crate::capture_stat_hints`]
 /// and [`crate::capture_file_ids`]. An undo seed never uses them.
+///
+/// With hints, the seed also lists a head the store leaves off when dohc's
+/// last write at its path put exactly that head there and capture's last
+/// look there saw exactly those bytes (see
+/// [`dohc_engine_domain::capture_manifest_seed_with_last_look`]). A file
+/// that differs now was then changed outside dohc, so the scan records the
+/// edit or the deletion like any other. Such a head is one dohc wrote and
+/// capture has not claimed, for example after a version switch.
 async fn manifest_seed(
     root: &Path,
     actor: &ActorHandle,
@@ -1695,20 +1703,26 @@ async fn manifest_seed(
         }
         Err(error) => return Err(error),
     };
-    let entries = if let Some((operation, excluded)) = undo {
+    let (mut entries, last_look) = if let Some((operation, excluded)) = undo {
         // Include authored heads so outside edits reconcile into the affected objects.
-        actor
+        let entries = actor
             .history_operation_capture_seed(workspace_id.to_owned(), operation.to_owned())
             .await?
             .into_iter()
             .filter(|entry| !excluded.contains(&entry.path))
-            .collect()
-    } else {
+            .collect();
+        (entries, Vec::new())
+    } else if hints.is_some_and(|hints| !hints.stat_hints.is_empty()) {
         actor
-            .capture_manifest_seed(workspace_id.to_owned(), version_id)
+            .capture_manifest_seed_with_last_look(workspace_id.to_owned(), version_id)
             .await?
+    } else {
+        let entries = actor
+            .capture_manifest_seed(workspace_id.to_owned(), version_id)
+            .await?;
+        (entries, Vec::new())
     };
-    if entries.is_empty() {
+    if entries.is_empty() && last_look.is_empty() {
         return Ok(ManifestSeed::Existing(None));
     }
     // Every capture-owned entry is seeded — including paths the current
@@ -1727,6 +1741,20 @@ async fn manifest_seed(
     // be read.
     let hints = hints.filter(|_| undo.is_none() && !snapshot.holds_file_capture());
     let policy = snapshot.files_policy;
+    if let Some(hints) = hints {
+        // A narrowed head would seed the sentinel and could then be retired,
+        // so only a tracked one capture last paired with these exact bytes.
+        entries.extend(last_look.into_iter().filter(|entry| {
+            !policy_excludes(&policy, &entry.path)
+                && hints
+                    .stat_hints
+                    .seed_mtime_ms(&entry.path, entry.size, &entry.sha256)
+                    > 0
+        }));
+    }
+    if entries.is_empty() {
+        return Ok(ManifestSeed::Existing(None));
+    }
     let manifest = ScanManifest::from_entries(entries.into_iter().map(|entry| {
         let (size, sha256, mtime_ms) =
             seed_identity(&policy, hints.map(|hints| &hints.stat_hints), &entry);
