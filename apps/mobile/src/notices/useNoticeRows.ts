@@ -42,7 +42,8 @@ export interface NoticeRowMotion {
   returns(id: string): boolean;
 }
 
-export function useNoticeRows(notices: readonly PhoneNotice[]) {
+/** `onLosing` hears how tall a dismissed row was just before the list loses it, unless motion is reduced. */
+export function useNoticeRows(notices: readonly PhoneNotice[], onLosing: (height: number) => void) {
   const reduced = useReducedMotion();
   const [rows, setRows] = useState(notices);
   const shown = useRef(notices);
@@ -63,6 +64,7 @@ export function useNoticeRows(notices: readonly PhoneNotice[]) {
     const now = new Set(next.map((row) => row.id));
     let by = 0;
     for (const id of was) if (!now.has(id)) by += heights.current.get(id) ?? 0;
+    if (by > 0 && !reduced) onLosing(by);
     const back = [...now].filter((id) => !was.has(id) && heights.current.has(id));
     for (const id of back) {
       by += heights.current.get(id) ?? 0;
@@ -79,7 +81,7 @@ export function useNoticeRows(notices: readonly PhoneNotice[]) {
       }, by);
     shown.current = next;
     setRows(next);
-  }, [gap, reduced]);
+  }, [gap, reduced, onLosing]);
 
   useLayoutEffect(() => {
     latest.current = notices;

@@ -20,6 +20,7 @@ import { useNotices } from "./NoticesState";
 import type { NoticeRecord } from "../server/notices";
 import { noticePages, type PhoneNotice } from "./phoneNotice";
 import { freeAnswer, useAnswerReveal } from "./useAnswerReveal";
+import { useEndRoom } from "./useEndRoom";
 import { useNoticeRows } from "./useNoticeRows";
 
 // The account's Notices, and failures held on this phone. The header shows at once. An empty list says All clear only
@@ -31,7 +32,10 @@ export function ServerNotices() {
   const theme = useTheme();
   const { notices, unread, confirmed, readFailed, dismiss, setRead, markAllRead, refresh, see } =
     useNotices();
-  const { rows, motion, layout } = useNoticeRows(notices);
+  const { bottom } = useSafeAreaInsets();
+  const list = useRef<LegendListRef>(null);
+  const { room, see: seeList, losing } = useEndRoom(list, Platform.OS === "ios" ? bottom : 0);
+  const { rows, motion, layout } = useNoticeRows(notices, losing);
   // The check lands when the list empties here, and is simply there on a visit that finds it empty.
   const listed = useRef(false);
   useEffect(() => {
@@ -43,7 +47,6 @@ export function ServerNotices() {
     void refresh().finally(() => setPulling(false));
   }, [refresh]);
   const focused = useIsFocused();
-  const { bottom } = useSafeAreaInsets();
   const unreachable = useServerUnreachable() !== null;
   const onScreen = useRef<readonly string[]>([]);
   const isFocused = useRef(focused);
@@ -67,11 +70,11 @@ export function ServerNotices() {
     ({ viewableItems }: OnViewableItemsChangedInfo<PhoneNotice>) => {
       onScreen.current = viewableItems.map(({ item }) => item.id);
       if (isFocused.current) see(onScreen.current);
+      seeList();
     },
-    [see],
+    [see, seeList],
   );
   // The list's keyboard view keeps the keyboard's room under the rows; this brings the open free answer's row above it.
-  const list = useRef<LegendListRef>(null);
   const answering = freeAnswer(rows);
   const { onItemSizeChanged } = useAnswerReveal({
     list,
@@ -129,7 +132,9 @@ export function ServerNotices() {
         keyExtractor={noticeKey}
         estimatedItemSize={128}
         style={{ backgroundColor: theme.bg }}
-        contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
+        contentContainerStyle={{
+          paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) + room,
+        }}
         contentInsetAdjustmentBehavior="automatic"
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
         onScrollBeginDrag={dismissKeyboardOnDrag}
