@@ -217,8 +217,10 @@ export function connectedCanvases(
    */
   async function recheck() {
     if (!data || !current()) return;
+    const { problem, loading } = data.state(views.chats);
     data.retryFailed();
-    if (!data.state(views.chats).loading) await data.refresh(views.chats);
+    // One already on its way may have been answered before the folder's sharing changed, so this replaces it.
+    if (!problem || loading) await data.refresh(views.chats);
   }
   return { snapshot, subscribe, refresh, recheck };
 }

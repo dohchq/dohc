@@ -250,6 +250,20 @@ it("reads only the Groups on a return, plus what failed, and everything on a ref
   server.on("POST", prefix + "groupsFull", chats({ ...group, fileFolder: null }), chats(group));
   await reads(model.recheck);
   expect(rows()).toEqual([{ id, status: "locked" }]);
+  // A read already on its way can hold an answer from before the change.
+  const old = deferred<Answer>();
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    () => old.promise,
+    chats({ ...group, fileFolder: null }),
+    chats(group),
+  );
+  void data.refresh(views.chats);
+  await model.recheck();
+  old.resolve(chats(group));
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  expect(rows()).toEqual([{ id, status: "locked" }]);
   server.on("POST", prefix + "readText", "offline", read(layout));
   expect(await reads(model.refresh)).toEqual(["listFiles", "groupsFull", "readText"]);
   expect(rows()[0]?.status).toBe("error");
