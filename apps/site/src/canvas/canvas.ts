@@ -87,6 +87,25 @@ export function startCanvas(shell: HTMLElement) {
     return [(event.clientX - box.left - x) / zoom, (event.clientY - box.top - y) / zoom];
   }
 
+  /** Moves the camera to a control that is off screen. */
+  function reveal(target: HTMLElement, card: HTMLElement) {
+    const at = target.getBoundingClientRect();
+    const box = shell.getBoundingClientRect();
+    const across = at.left < box.left || at.right > box.right;
+    if (!across && at.top >= box.top && at.bottom <= box.bottom) return;
+    const [x, y, zoom] = camera();
+    if (phone()) {
+      // Start at the widget's edge, or further along when the control is past the screen.
+      const start = 16 - boxOf(card)[0];
+      look(start - Math.max(0, at.right - x + start - box.right + 16), y, zoom);
+    } else
+      look(
+        x + (box.left + box.right - at.left - at.right) / 2,
+        y + (box.top + box.bottom - at.top - at.bottom) / 2,
+        zoom,
+      );
+  }
+
   // Widgets ----------------------------------------------------------------
 
   const DESKTOP = ["--x", "--y", "--w", "--h"];
@@ -212,7 +231,9 @@ export function startCanvas(shell: HTMLElement) {
       if (open !== home.id) show(home.id);
       const body = card.querySelector(".cx-body");
       if (body && widget.kind !== "note") body.innerHTML = bodyHtml(widget, home, lists);
-      card.querySelector<HTMLElement>(".cx-grip")?.focus({ preventScroll: true });
+      const grip = card.querySelector<HTMLElement>(".cx-grip")!;
+      grip.focus({ preventScroll: true });
+      reveal(grip, card);
     });
     toast.querySelector("button")?.focus({ preventScroll: true });
   }
@@ -519,21 +540,7 @@ export function startCanvas(shell: HTMLElement) {
     const target = event.target as HTMLElement;
     const card = cardOf(target);
     if (!tabbing || !card) return;
-    const at = target.getBoundingClientRect();
-    const box = shell.getBoundingClientRect();
-    const across = at.left < box.left || at.right > box.right;
-    if (!across && at.top >= box.top && at.bottom <= box.bottom) return;
-    const [x, y, zoom] = camera();
-    if (phone()) {
-      // Start at the widget's edge, or further along when the control is past the screen.
-      const start = 16 - boxOf(card)[0];
-      look(start - Math.max(0, at.right - x + start - box.right + 16), y, zoom);
-    } else
-      look(
-        x + (box.left + box.right - at.left - at.right) / 2,
-        y + (box.top + box.bottom - at.top - at.bottom) / 2,
-        zoom,
-      );
+    reveal(target, card);
   });
 
   shell.addEventListener("click", (event) => {
