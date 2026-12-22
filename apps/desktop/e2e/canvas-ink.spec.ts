@@ -6,7 +6,7 @@ import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
-import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+import { cameraStill, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
   test.setTimeout(120_000);
@@ -192,6 +192,7 @@ test("@canvas-ink-room a private Room agent reads the selected image and suggest
     const widget = page.locator('[data-cv-kind="file"]');
     await expect(widget).toContainText("Bring seedlings");
     for (let i = 0; i < 3; i++) await button("Zoom out").click();
+    await cameraStill(page);
     const frame = (await widget.boundingBox())!;
     const x = frame.x + frame.width,
       y = frame.y + frame.height / 2;
@@ -291,6 +292,7 @@ test("@canvas-ink arrows follow a file widget through pan, zoom, move and restor
     await button("Draw on canvas").click();
     const tools = page.getByRole("group", { name: "Drawing tools" });
     await tools.getByRole("button", { name: "Arrow", exact: true }).click();
+    await cameraStill(page);
     const r = (await widget.boundingBox())!;
     const start = { x: r.x + r.width, y: r.y + r.height / 2 };
     await page.mouse.move(start.x, start.y);
@@ -319,6 +321,7 @@ test("@canvas-ink arrows follow a file widget through pan, zoom, move and restor
     await expect.poll(aligned).toBe(true);
     await tools.getByRole("button", { name: "Done drawing" }).click();
     const grip = widget.locator(".cv-grip");
+    await cameraStill(page);
     const before = (await widget.boundingBox())!.x;
     await grip.press("Shift+ArrowLeft");
     await expect.poll(async () => (await widget.boundingBox())!.x).toBeLessThan(before);

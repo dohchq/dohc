@@ -10,6 +10,7 @@ import {
   newRecordPanel,
 } from "./helpers/dataCollection";
 import {
+  cameraStill,
   createCanvas,
   activeWorkspace,
   manageList,
@@ -472,6 +473,7 @@ test("canvas Undo brings back a removed table beside another table of the same l
     // Compare the two tables from the same view even when Undo pans to the restored one.
     await button(page, "Fit to canvas").click();
     await expect(stock.nth(0)).toBeInViewport({ ratio: 1 });
+    await cameraStill(page);
     const before = await stock.nth(0).boundingBox();
 
     await settings(stock.nth(0), "Remove from canvas");
@@ -543,6 +545,7 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     type Box = { x: number; y: number; width: number; height: number };
     const boxOf = async (locator: Locator): Promise<Box> => {
       await expect(locator).toBeVisible();
+      await cameraStill(page);
       const box = await locator.boundingBox();
       if (!box) throw new Error("no box");
       return box;

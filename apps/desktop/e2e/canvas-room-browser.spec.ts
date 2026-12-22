@@ -10,6 +10,7 @@ import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createCanvas,
   createSiblingWorkspaceDir,
@@ -107,6 +108,7 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
     if (PICTURE) {
       // Drag the Room off the page and fit both in view.
       const roomCard = page.locator('[data-current-canvas] [data-cv-kind="room"]');
+      await cameraStill(page);
       const grip = (await roomCard.locator(".cv-grip").first().boundingBox())!;
       const page1 = (await card.boundingBox())!;
       const dx = page1.x + page1.width + 32 - (await roomCard.boundingBox())!.x;
@@ -117,6 +119,7 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
       await page.getByRole("button", { name: "Fit to canvas" }).click();
       await page.mouse.move(4, 4);
       await expect(card.getByText("Agent active")).toBeVisible({ timeout: 1000 });
+      await cameraStill(page);
       await page.screenshot({ path: PICTURE });
     }
     expect(dohc.hits).toEqual([]);

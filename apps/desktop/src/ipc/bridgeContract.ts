@@ -4204,7 +4204,8 @@ const CanvasInputEvent = z.strictObject({
   kind: z.literal("canvas-input"),
   viewId: AppViewId,
   placementId: AppViewId,
-  phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom"]),
+  // "stop" is a scroll or a key that stays in the page. It only stops a canvas that is coasting.
+  phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom", "stop"]),
   x: z.number(),
   y: z.number(),
   delta: z.number(),

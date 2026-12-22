@@ -42,7 +42,7 @@ import {
 type Profile = Extract<BrowserViewRequest, { action: "open" }>["profile"];
 type CanvasPhase = Extract<BrowserViewEvent, { kind: "canvas-input" }>["phase"];
 export const BROWSER_DEFAULT_PARTITION = "persist:dohc-browser:default";
-/** browserViewPreload.ts sends [screenX, screenY, deltaY in pixels] on this channel. */
+/** browserViewPreload.ts sends [screenX, screenY, deltaY in pixels] on this channel, or nothing for an ordinary scroll. */
 export const BROWSER_WHEEL_CHANNEL = "dohc:browser-view-wheel";
 /** browserViewPreload.ts sends the link an Alt or Option click opens beside the page. */
 export const BROWSER_LINK_CHANNEL = "dohc:browser-view-link";
@@ -595,6 +595,7 @@ export function registerBrowserViews(
     });
     guest.on("before-input-event", (event, input) => {
       if (input.type !== "keyDown" || expected(entry, `key:${input.key}`)) return;
+      if (!input.isAutoRepeat && !NOT_A_PRESS.has(input.key)) canvasInput(entry, "stop");
       if (!input.isComposing && input.key === "Escape") canvasInput(entry, "cancel");
       const shortcut = appViewShortcut(input, process.platform);
       if (shortcut) {
@@ -604,6 +605,10 @@ export function registerBrowserViews(
       } else if (!NOT_A_PRESS.has(input.key)) human();
     });
     guest.ipc.on(BROWSER_WHEEL_CHANNEL, (_event, ...values: unknown[]) => {
+      if (!values.length) {
+        if (!entry.synthetic.includes("mouseWheel")) canvasInput(entry, "stop");
+        return;
+      }
       if (values.length !== 3 || !values.every((value) => Number.isFinite(value))) return;
       const [globalX, globalY, delta] = values as [number, number, number];
       canvasInput(entry, "zoom", delta, { globalX, globalY });

@@ -1706,7 +1706,7 @@ function Desk({
           }),
         })),
       );
-      if (selected.current === canvas) stage.current?.restore(before);
+      if (selected.current === canvas) stage.current?.restore(before, "glide");
     });
   }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
@@ -3617,7 +3617,7 @@ const CanvasLayer = memo(function CanvasLayer({
             canAsk,
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !d.position.current && !expandedId) d.stage.current?.fit();
+              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             cards,

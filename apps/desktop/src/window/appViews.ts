@@ -265,8 +265,9 @@ interface Entry {
 }
 const issuedByOwner = new Map<number, Map<string, Entry>>();
 
-// Electron's native mouse hook omits the wheel delta. Keep this listener and
+// Electron's native mouse hook omits wheel events. Keep this listener and
 // its binding in an isolated world, out of the app's JavaScript environment.
+// An ordinary scroll stays in the app and reports only that it happened, at most every 50 ms.
 const wheelWorld = "dohc-canvas-wheel";
 const wheelBinding = "__dohcCanvasWheel";
 async function listenForCanvasZoom(guest: WebContents, sessionId?: string) {
@@ -278,8 +279,15 @@ async function listenForCanvasZoom(guest: WebContents, sessionId?: string) {
   await send("Page.addScriptToEvaluateOnNewDocument", {
     worldName: wheelWorld,
     runImmediately: true,
-    source: `addEventListener("wheel", event => {
-      if (!event.isTrusted || !(event.ctrlKey || event.metaKey) || !event.deltaY) return;
+    source: `let told = -50;
+    addEventListener("wheel", event => {
+      if (!event.isTrusted) return;
+      if (!(event.ctrlKey || event.metaKey)) {
+        if (event.timeStamp - told < 50) return;
+        told = event.timeStamp;
+        return void ${wheelBinding}("");
+      }
+      if (!event.deltaY) return;
       const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? innerHeight : 1;
       ${wheelBinding}([event.screenX, event.screenY, event.deltaY * unit].join(","));
       event.preventDefault();
@@ -722,6 +730,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       if (input.type === "touchEnd" || input.type === "gestureTap") press(input);
     });
     guest.on("before-input-event", (event, input) => {
+      if (input.type === "keyDown" && !input.isAutoRepeat && !NOT_A_PRESS.has(input.key))
+        canvasInput("stop");
       if (placementId && input.type === "keyDown" && !input.isComposing && input.key === "Escape")
         canvasInput("cancel");
       // An app received through a share has no canvases to switch, so it keeps those keys.
@@ -762,10 +772,11 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
         if (method === "Runtime.bindingCalled" && placementId && params.name === wheelBinding) {
           if (
             (sender && !entry.frames.has(sender)) ||
-            !params.payload ||
+            params.payload === undefined ||
             params.payload.length > 96
           )
             return;
+          if (!params.payload) return canvasInput("stop");
           const values = params.payload.split(",").map(Number);
           if (values.length !== 3 || !values.every(Number.isFinite)) return;
           const [globalX, globalY, delta] = values;

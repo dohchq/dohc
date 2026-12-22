@@ -592,7 +592,7 @@ A web page on a canvas runs in a `<webview>` like a Chrome tab with less reach
 - **Input.** dohc attaches no debugger to a page. Middle-drag panning, Escape and
   dohc's shortcuts reach the canvas from `before-*-event`. Ctrl or Cmd+wheel zoom
   comes from a sandboxed preload in every frame (`browserViewPreload.ts`) that
-  sends only a screen point and a delta. A press or key lets the page open one
+  sends only a screen point and a delta, or that the page scrolled. A press or key lets the page open one
   window, tab or mail link within 5 seconds, until the page navigates.
 
 ## A phone runs an app in a locked web view
