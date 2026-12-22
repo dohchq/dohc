@@ -95,11 +95,10 @@ function AppSession({
       void retry();
     };
     const unsubscribe = bridge().onAppViewEvent((event) => {
-      if (
-        event.viewId === viewId &&
-        (event.kind === "approval-ended" || event.kind === "session-ended")
-      )
+      if (event.viewId !== viewId) return;
+      if (event.kind === "approval-ended" || event.kind === "session-ended")
         end("This app session ended.");
+      else if (event.kind === "app-crashed") end(event.message);
     });
     void bridge()
       .appView({

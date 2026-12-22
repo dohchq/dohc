@@ -335,6 +335,42 @@ it("isolates two received widgets, denies outside links and never asks for local
   expect(ends[1]!.signal.aborted).toBe(false);
 });
 
+it("says a received app stopped working in dohc's own words, in its widget alone", async () => {
+  const publicationId = "a".repeat(64);
+  const crashes: Array<() => void> = [];
+  const f = fixture({
+    receivedApp: async () => ({
+      publicationId,
+      launch: async (onCrash) => {
+        crashes.push(onCrash);
+        return {
+          url: `http://127.0.0.1:${43000 + crashes.length}/bootstrap#${"a".repeat(43)}`,
+          ended: new AbortController().signal,
+          isAlive: () => true,
+          stop: async () => {},
+        };
+      },
+    }),
+  });
+  for (const viewId of ["one", "two"])
+    await f.invoke({
+      action: "openReceived",
+      workspaceId: "w",
+      reference: "b".repeat(43),
+      viewId,
+      publicationId,
+      canvasPlacementId: viewId,
+      colorScheme: "light",
+    });
+  expect(f.owner.send).not.toHaveBeenCalled();
+  crashes[0]!();
+  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
+    kind: "app-crashed",
+    viewId: "one",
+    message: "This app stopped working. Tell the person who shared it with you.",
+  });
+});
+
 it("opens the version's approved app in that version's partition", async () => {
   const f = fixture();
   f.activePublication.mockResolvedValueOnce({ publicationId: "approved", versionId: "feature" });
