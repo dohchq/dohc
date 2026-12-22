@@ -664,23 +664,30 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
-    it("leaves a running read and a stuck wait alone when an ordinary pull finds nothing", async () => {
+    it("leaves a running read and a stuck wait alone when a recovered sync finds nothing", async () => {
       const waits = relayWaits();
       const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      const failAndRecover = async () => {
+        pushMock.mockRejectedValueOnce(new Error("fetch failed"));
+        await sync.retryNow({ countsAsAttempt: false });
+        expect(sync.snapshot().syncFailure).not.toBeNull();
+        await sync.retryNow({ countsAsAttempt: false });
+        expect(sync.snapshot().syncFailure).toBeNull();
+      };
       await sync.start();
       await vi.advanceTimersByTimeAsync(0);
       // A retry read runs while the pull ends.
       waits.fail(new Error("fetch failed"));
       await vi.advanceTimersByTimeAsync(500);
       expect(waits.sinces()).toHaveLength(2);
-      await sync.retryNow({ countsAsAttempt: false });
+      await failAndRecover();
       await vi.advanceTimersByTimeAsync(0);
       expect(waits.read(1).signal.aborted).toBe(false);
       expect(waits.sinces()).toHaveLength(2);
 
       waits.answer(true);
       await vi.advanceTimersByTimeAsync(0);
-      await sync.retryNow({ countsAsAttempt: false });
+      await failAndRecover();
       await vi.advanceTimersByTimeAsync(499);
       expect(waits.sinces()).toHaveLength(2);
       await sync.stop();
@@ -751,17 +758,25 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
-    it("waits on the relay again after a pull works in an outage the status never showed", async () => {
+    it("keeps backing off while the relay answers pulls but refuses held reads", async () => {
       const waits = relayWaits();
       const sync = engine({ capture: capture(), waitForChange: waits.wait });
       await sync.start();
       await vi.advanceTimersByTimeAsync(0);
+      // The next read is due 2,000 ms from here.
       await outage(waits);
       expect(sync.snapshot().syncFailure).toBeNull();
       const reads = waits.sinces().length;
 
-      await sync.retryNow({ countsAsAttempt: false });
-      await vi.advanceTimersByTimeAsync(0);
+      for (const pulls of [2, 3, 4]) {
+        await vi.advanceTimersByTimeAsync(500);
+        await sync.retryNow({ countsAsAttempt: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(pullMock).toHaveBeenCalledTimes(pulls);
+      }
+      await vi.advanceTimersByTimeAsync(499);
+      expect(waits.sinces()).toHaveLength(reads);
+      await vi.advanceTimersByTimeAsync(1);
       expect(waits.sinces()).toHaveLength(reads + 1);
       await sync.stop();
     });

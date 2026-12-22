@@ -197,7 +197,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // What the pass that just pulled reached. The wait restarts from it once
   // that pass ends: a change reported while the pass still runs would
   // otherwise yield to a pass that has already pulled.
-  let pulled: { cursor: number; servedChange: number | undefined } | undefined;
+  let pulled: { cursor: number; servedChange: number | undefined; recovered: boolean } | undefined;
   let retryQueued = false;
   // Passes queued on the chain or running. Each of them pulls, except a
   // guard pass whose move stopped waiting.
@@ -407,9 +407,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // Wait past the cursor a successful pull reached. A pull that served a
   // reported change and did not move past it would see the same change at
   // once, so that wait backs off instead of turning into a loop of passes.
-  function watchPast(cursor: number, servedChange: number | undefined): void {
+  function watchPast(cursor: number, servedChange: number | undefined, recovered: boolean): void {
     forgetOwnAppends();
-    watch?.watchPast(cursor, servedChange !== undefined && cursor <= servedChange);
+    watch?.watchPast(cursor, servedChange !== undefined && cursor <= servedChange, recovered);
   }
 
   function countOwnAppends(rows: number): void {
@@ -644,7 +644,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
     bootstrapPullPending = false;
-    pulled = { cursor: pullResult.nextCursor, servedChange };
+    pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
     if (options.afterSuccessfulPull) {
       try {
         await options.afterSuccessfulPull({
@@ -813,9 +813,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         passesPending -= 1;
         if (guard) guardPassesPending -= 1;
         if (pulled !== undefined) {
-          const { cursor, servedChange } = pulled;
+          const { cursor, servedChange, recovered } = pulled;
           pulled = undefined;
-          watchPast(cursor, servedChange);
+          watchPast(cursor, servedChange, recovered);
         }
         scheduleIdlePull();
         scheduleWatchedUpload();

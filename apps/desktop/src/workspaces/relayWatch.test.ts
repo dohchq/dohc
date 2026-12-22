@@ -21,7 +21,7 @@ it("reads the same cursor again when a probe replaces a recheck of this device's
     failed: () => {},
     watched: () => {},
   });
-  watch.watchPast(3, false);
+  watch.watchPast(3, false, false);
   await vi.waitFor(() => expect(waits).toHaveLength(1));
   waits[0]!.answer({ hasMore: true, watched: false, known: 1 });
   await vi.waitFor(() => expect(rechecks).toHaveLength(1));

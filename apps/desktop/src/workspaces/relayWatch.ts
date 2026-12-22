@@ -176,12 +176,13 @@ export function startRelayWatch(input: {
 
   return {
     // A cursor the watch already waits past changes nothing unless it is
-    // stuck. A pull that reached it again shows that the relay answers, so it
-    // ends a wait that a failed read left.
-    watchPast(since: number, stuck: boolean): void {
+    // stuck. A sync that recovered shows that the outage is over, so it ends a
+    // wait that a failed read left. Any other pull leaves that wait alone: a
+    // relay too full to hold reads still answers pulls.
+    watchPast(since: number, stuck: boolean, recovered: boolean): void {
       if (lifetime.signal.aborted) return;
       if (!stuck && watching === since) {
-        if (failing && wake !== undefined) probe();
+        if (recovered && failing && wake !== undefined) probe();
         return;
       }
       watching = since;
