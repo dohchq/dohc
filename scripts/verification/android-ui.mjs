@@ -1,6 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page.
+// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page. When a page's
+// words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -20,6 +21,12 @@ const screens = [
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
 const shell = (command) => adb("shell", command);
 const alive = () => shell(`pidof ${app} || true`).trim() !== "";
+// The first line of what went wrong, preferring adb's own words over Node's "Command failed".
+const reason = (error) =>
+  (error?.stderr?.toString().trim() || (error instanceof Error ? error.message : String(error)))
+    .trim()
+    .split("\n")[0];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // The last screen read, and why the last read failed, for a check that fails.
 let lastScreen = "";
 let lastReadError = "";
@@ -65,9 +72,9 @@ async function waitFor(label, ms = 30_000) {
       if (typeof label === "string" ? text.includes(label) : text.match(label)) return "";
     } catch (error) {
       // uiautomator fails while the screen changes; read it again.
-      lastReadError = error instanceof Error ? error.message.trim().split("\n")[0] : String(error);
+      lastReadError = reason(error);
     }
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    await sleep(500);
   }
   return `"${label}" never appeared${lastReadError ? ` (last read failed: ${lastReadError})` : ""}`;
 }
@@ -91,13 +98,314 @@ function tap(label) {
   shell(`input tap ${(left + right) / 2} ${(top + bottom) / 2}`);
 }
 
-async function backToCanvas() {
+// A shell command for a record, which says what went wrong instead of throwing.
+const ask = (command) => {
+  try {
+    return shell(command).trim();
+  } catch (error) {
+    return `(${reason(error)})`;
+  }
+};
+// What the device runs, printed on every run, so a failing run can be compared with a passing one.
+const deviceFacts = () =>
+  [
+    `Android ${ask("getprop ro.build.version.release")} (API ${ask("getprop ro.build.version.sdk")}),` +
+      ` ${ask("getprop ro.build.type")} build, ${ask("nproc")} cores`,
+    ask("dumpsys webviewupdate | grep -m1 'Current WebView package' || true") ||
+      "WebView not reported",
+    ask("dumpsys SurfaceFlinger | grep -m1 GLES || true") || "GLES not reported",
+    `WebView flags: ${ask("cat /data/local/tmp/webview-command-line 2>&1")}`,
+  ].join("\n");
+const accessibilityState = () =>
+  `accessibility on: ${ask("settings get secure accessibility_enabled")},` +
+  ` services: ${ask("settings get secure enabled_accessibility_services")},` +
+  ` touch exploration: ${ask("settings get secure touch_exploration_enabled")}`;
+
+// The nodes of a uiautomator dump in order, each with its depth, id, class, and the words it carries itself.
+function nodesOf(xml) {
+  const nodes = [];
+  let depth = 0;
+  for (const [, attributes, closed] of xml.matchAll(/<node ([^>]*?)(\/?)>|<\/node>/gu)) {
+    if (attributes === undefined) {
+      depth -= 1;
+      continue;
+    }
+    const value = (name) =>
+      attributes.match(new RegExp(`(?:^| )${name}="([^"]*)"`, "u"))?.[1] ?? "";
+    nodes.push({
+      depth,
+      id: value("resource-id"),
+      kind: value("class"),
+      words: value("text") + value("content-desc"),
+    });
+    if (!closed) depth += 1;
+  }
+  return nodes;
+}
+
+// One line on what a read of the page found: a web view or not, the page's editor element, and what it holds.
+function pageRead(xml) {
+  const nodes = nodesOf(xml);
+  const shown = xml.includes(packingItem);
+  const webViews = nodes.filter((node) => node.kind === "android.webkit.WebView").length;
+  const at = nodes.findIndex((node) => node.id === "editor");
+  if (at < 0)
+    return {
+      shown,
+      line: `${webViews ? `${webViews} web view nodes, no editor` : "no web view"}${shown ? ", item shown" : ""}`,
+    };
+  let end = at + 1;
+  while (end < nodes.length && nodes[end].depth > nodes[at].depth) end += 1;
+  const inside = nodes.slice(at + 1, end);
+  const characters = inside.reduce((sum, node) => sum + node.words.length, nodes[at].words.length);
+  return {
+    shown,
+    line: `editor with ${inside.length} nodes inside, ${characters} characters${shown ? ", item shown" : ""}`,
+  };
+}
+
+// The words the page's editor holds, read from inside each of the app's web views, so a record can tell a page that is
+// fine with an empty accessibility tree from an empty page.
+const pageProbe = `(() => {
+  const editor = document.getElementById("editor");
+  const text = editor ? editor.innerText : "";
+  return JSON.stringify({
+    page: location.pathname.split("/").pop(),
+    warm: window.__dohcWarm === true,
+    ready: document.readyState,
+    visibility: document.visibilityState,
+    editor: Boolean(editor),
+    children: editor ? editor.children.length : 0,
+    characters: text.length,
+    item: text.includes(${JSON.stringify(packingItem)}),
+    start: text.slice(0, 60),
+    hidden: document.querySelectorAll("#editor [aria-hidden=true], #editor [hidden], [inert], [aria-hidden=true] #editor").length,
+    focus: document.activeElement ? document.activeElement.id || document.activeElement.tagName : null,
+  });
+})()`;
+const evaluate = (expression) => ({
+  method: "Runtime.evaluate",
+  params: { expression, returnByValue: true },
+  read: (answer) =>
+    String(
+      answer.result?.result?.value ??
+        answer.result?.exceptionDetails?.text ??
+        JSON.stringify(answer.error),
+    ),
+});
+
+// Runs calls in turn over one DevTools connection and returns what each read from its answer.
+function devtools(url, calls) {
+  return new Promise((resolve, reject) => {
+    const socket = new WebSocket(url);
+    const results = [];
+    const timer = setTimeout(() => {
+      socket.close();
+      reject(new Error("no answer in 15 s"));
+    }, 15_000);
+    const next = () => {
+      const call = calls[results.length];
+      if (!call) {
+        clearTimeout(timer);
+        socket.close();
+        resolve(results);
+        return;
+      }
+      socket.send(
+        JSON.stringify({ id: results.length + 1, method: call.method, params: call.params ?? {} }),
+      );
+    };
+    socket.addEventListener("open", next);
+    socket.addEventListener("error", () => {
+      clearTimeout(timer);
+      reject(new Error("could not connect"));
+    });
+    socket.addEventListener("message", ({ data }) => {
+      const answer = JSON.parse(String(data));
+      if (answer.id !== results.length + 1) return;
+      results.push(
+        calls[results.length].read?.(answer) ??
+          (answer.error ? JSON.stringify(answer.error) : "ok"),
+      );
+      next();
+    });
+  });
+}
+
+// Runs calls in each of the app's web views, through the debugging socket WebView opens for every app on a userdebug
+// or eng system image, as the emulator's is. One line per web view, or why it could not.
+async function inWebViews(calls) {
+  const pid = ask(`pidof ${app} || true`).split(/\s+/u)[0];
+  const socket =
+    pid &&
+    ask("cat /proc/net/unix").match(new RegExp(`@(webview_devtools_remote_${pid})\\b`, "u"))?.[1];
+  if (!socket) return [`no web view debugging socket for process ${pid || "(none)"}`];
+  let port = "";
+  try {
+    port = adb("forward", "tcp:0", `localabstract:${socket}`).trim();
+    const listed = await fetch(`http://127.0.0.1:${port}/json/list`, {
+      signal: AbortSignal.timeout(5_000),
+    });
+    const lines = [];
+    for (const target of (await listed.json()).filter((found) => found.type === "page")) {
+      const results = await devtools(target.webSocketDebuggerUrl, calls).catch((error) => [
+        `failed: ${reason(error)}`,
+      ]);
+      lines.push(`${target.description || target.url}: ${results.join("; ")}`);
+    }
+    return lines.length ? lines : ["no page in the web view debugger"];
+  } catch (error) {
+    return [`web view debugger: ${reason(error)}`];
+  } finally {
+    if (port) {
+      try {
+        adb("forward", "--remove", `tcp:${port}`);
+      } catch {
+        // The forward ends with the adb server anyway.
+      }
+    }
+  }
+}
+
+// A record of a page whose words never showed, for the next failure to answer: do the words reach the accessibility
+// tree later, or never; does the page itself hold them meanwhile; and does a scroll, a focus, or the page's own
+// accessibility tree being read change that. It watches only after the check has already failed, for at most two
+// pages a run, and writes <tag>-watch.txt, the dump where the item first showed or the last one, and a last screenshot.
+// Returns one line for the check's verdict.
+let pagesRecorded = 0;
+async function recordPage(tag) {
+  if (pagesRecorded >= 2) return "";
+  pagesRecorded += 1;
+  const started = Date.now();
+  const at = () => `${((Date.now() - started) / 1000).toFixed(1).padStart(5)} s`;
+  const lines = [accessibilityState()];
+  // Runs of the same read collapse into one line, so a minute of reads stays a few lines.
+  let run = null;
+  const settle = () => {
+    if (run)
+      lines.push(
+        `${run.from}${run.count > 1 ? ` to ${run.to}, ${run.count} reads` : ""}: ${run.line}`,
+      );
+    run = null;
+  };
+  let shownAfter = "";
+  let last = "";
+  const readOnce = (step) => {
+    let line;
+    try {
+      const xml = screenText();
+      last = xml;
+      const read = pageRead(xml);
+      line = read.line;
+      if (read.shown && !shownAfter) {
+        shownAfter = at();
+        writeFileSync(`${out}/${tag}-shown-ui.xml`, xml);
+      }
+    } catch (error) {
+      line = `read failed: ${reason(error)}`;
+    }
+    line = `${step}${line}`;
+    if (run && run.line === line) {
+      run.to = at();
+      run.count += 1;
+    } else {
+      settle();
+      run = { from: at(), to: at(), count: 1, line };
+    }
+  };
+  const note = (line) => {
+    settle();
+    lines.push(`${at()}: ${line}`);
+  };
+  const inPage = async (what, calls) => {
+    for (const line of await inWebViews(calls)) note(`${what}: ${line}`);
+  };
+
+  await inPage("web view", [evaluate(pageProbe)]);
+  // Watch for 90 s more, reading as fast as uiautomator allows.
+  while (Date.now() - started < 90_000 && !shownAfter) {
+    if (!alive()) {
+      note("the app is not running");
+      break;
+    }
+    readOnce("");
+    await sleep(1_000);
+  }
+  if (!shownAfter && alive()) {
+    await inPage("web view", [evaluate(pageProbe)]);
+    const [, width, height] = shell("wm size")
+      .match(/(\d+)x(\d+)/u)
+      .map(Number);
+    const nudges = [
+      [
+        "a scroll down and back",
+        async () => {
+          shell(`input swipe ${width / 2} ${height * 0.65} ${width / 2} ${height * 0.45} 300`);
+          await sleep(1_000);
+          shell(`input swipe ${width / 2} ${height * 0.45} ${width / 2} ${height * 0.65} 300`);
+        },
+      ],
+      [
+        "focus on the editor",
+        () =>
+          inPage("focus", [
+            evaluate(
+              `(() => { const editor = document.getElementById("editor"); editor?.focus(); return String(document.activeElement === editor); })()`,
+            ),
+          ]),
+      ],
+      [
+        "a read of the page's own accessibility tree",
+        () =>
+          inPage("the page's tree", [
+            { method: "Accessibility.enable" },
+            {
+              method: "Accessibility.getFullAXTree",
+              read: ({ result }) => {
+                const nodes = result?.nodes ?? [];
+                const named = nodes.some((node) =>
+                  String(node.name?.value ?? "").includes(packingItem),
+                );
+                return `${nodes.length} nodes, ${nodes.filter((node) => !node.ignored).length} not ignored, item ${named ? "named" : "missing"}`;
+              },
+            },
+            { method: "Accessibility.disable" },
+          ]),
+      ],
+    ];
+    for (const [name, nudge] of nudges) {
+      if (shownAfter) break;
+      note(`after ${name}`);
+      await nudge().catch((error) => note(`${name} failed: ${reason(error)}`));
+      for (let read = 0; read < 3 && !shownAfter; read += 1) {
+        await sleep(1_000);
+        readOnce("  ");
+      }
+    }
+  }
+  settle();
+  if (!shownAfter && last) writeFileSync(`${out}/${tag}-last-ui.xml`, last);
+  writeFileSync(
+    `${out}/${tag}-last.png`,
+    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+  );
+  writeFileSync(`${out}/${tag}-watch.txt`, `${lines.join("\n")}\n`);
+  console.log(`  ${tag}-watch.txt:${lines.map((line) => `\n    ${line}`).join("")}`);
+  return shownAfter
+    ? `the item showed ${shownAfter.trim()} after the check gave up`
+    : `the item still had not shown ${at().trim()} after the check gave up`;
+}
+
+async function backToCanvas(mode) {
   const page = 'content-desc="packing-list"';
   const missing = await waitFor(page);
   if (missing) return missing;
   tap(page);
   const unopened = await waitFor(packingItem);
-  if (unopened) return unopened;
+  if (unopened) {
+    if (lastScreen) writeFileSync(`${out}/canvas-page-${mode}-ui.xml`, lastScreen);
+    return [unopened, await recordPage(`canvas-page-${mode}`)].filter(Boolean).join("; ");
+  }
   // Back can background the activity while its process stays alive.
   shell("input keyevent KEYCODE_BACK");
   return waitFor('content-desc="Switch canvas, Travel plans"', 10_000);
@@ -136,7 +444,7 @@ adb("install", "-r", apk);
 // Chromium can also turn the tree off again after taps and key presses. Either leaves a page's web view without the
 // words the check looks for. An emulator that is not a user build reads WebView flags from this file at app start,
 // so force the tree on for the whole run.
-console.log(`build type ${shell("getprop ro.build.type").trim()}`);
+console.log(deviceFacts());
 shell(
   "echo '_ --force-renderer-accessibility=basic --disable-features=AutoDisableAccessibility --webview-verbose-logging'" +
     " > /data/local/tmp/webview-command-line",
@@ -158,7 +466,9 @@ for (const mode of ["light", "dark"]) {
         execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
       );
     shot();
-    const back = name === "canvas" && !missing ? await backToCanvas().catch(String) : "";
+    const recorded =
+      name === "page" && missing ? await recordPage(`page-${mode}`).catch(reason) : "";
+    const back = name === "canvas" && !missing ? await backToCanvas(mode).catch(String) : "";
     const jumped =
       name === "chat" && !missing
         ? await jumpToLatest(() => shot("-scrolled-up")).catch((error) => String(error))
@@ -169,6 +479,7 @@ for (const mode of ["light", "dark"]) {
     const running = alive();
     const verdict = [
       missing,
+      recorded,
       back,
       jumped,
       missing || running ? "" : "the app stopped",
@@ -204,8 +515,9 @@ async function wikilink() {
   const [, left, top, right, bottom] = [...ui.matchAll(link)]
     .map((found) => found.map(Number))
     .sort((a, b) => (a[3] - a[1]) * (a[4] - a[2]) - (b[3] - b[1]) * (b[4] - b[2]))[0];
-  // Near the text's start, as a paragraph's node can be wider than its words.
-  const x = Math.min(left + 24, (left + right) / 2);
+  // Near the text's start, as a paragraph's node can be wider than its words: 24 px on the check's 160 dpi screen.
+  const density = Number(shell("wm density").match(/(\d+)\s*$/u)?.[1] ?? 160);
+  const x = Math.min(left + Math.round((24 * density) / 160), (left + right) / 2);
   const y = (top + bottom) / 2;
   console.log(`  tapping ${x},${y} in [${left},${top}][${right},${bottom}]`);
   shell(`input tap ${x} ${y}`);
