@@ -83,7 +83,7 @@ pub use update_inspection::{inspect_update, StructuralHold, UpdateInspection};
 
 /// The structural identity of one live non-string clock. String units are
 /// stored directly in [`IdentitySpan::StringRun`]. The kind tag plus canonical
-/// payload fingerprint covers JSON, binary, embed, format, type, doc, and any.
+/// payload fingerprint covers binary, embed, format, type, doc, and any.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ClockIdentity {
     kind: u8,
@@ -451,7 +451,7 @@ struct WireStructure {
     deletion_boundaries: Vec<ID>,
     claimed_clocks: BTreeMap<ClientID, u32>,
     /// The structural identity every payload-bearing block in this wire claims, by
-    /// `(client, clock)`. Covers all live content kinds (string, JSON, binary,
+    /// `(client, clock)`. Covers all live content kinds (string, binary,
     /// embed, format, type, doc, any) — the content-parity check compares these
     /// across wires at overlapping clocks so a candidate cannot redefine an
     /// already-known clock's kind or payload. `ContentDeleted` tombstones are
@@ -839,7 +839,6 @@ impl IntegratedFrontier {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn matches_doc(&self, doc: &Ydoc) -> Result<bool, CollabError> {
         let fresh = scan_v1(&doc.encode_full_state())?;
         Ok(self.identities.semantically_equal(&fresh.identities)
@@ -1743,16 +1742,16 @@ pub(crate) fn prevalidate_update_bytes(bytes: &[u8]) -> Result<(), CollabError> 
 /// same unchecked 53-bit behavior [`safe_read_client`] guards against (release:
 /// silent high-bit aliasing of an honest client), and pre-allocates a
 /// `HashMap` sized to the attacker-controlled `clients_len`. This walk applies
-/// the 53-bit bound and reads every field with the ordinary bounds-checked
-/// varint (no unsafe cast, no up-front allocation), rejecting a malformed or
+/// the 53-bit bound and reads every count and clock with [`safe_read_u32`]
+/// (no unsafe cast, no up-front allocation), rejecting a malformed or
 /// out-of-range state vector fail-closed first.
 pub(crate) fn prevalidate_state_vector_bytes(bytes: &[u8]) -> Result<(), CollabError> {
     let mut decoder = DecoderV1::from(bytes);
-    let clients_len: u32 = decoder.read_var().map_err(parity_decode_error)?;
+    let clients_len = safe_read_u32(&mut decoder)?;
     for _ in 0..clients_len {
         // Bounds + 53-bit range checked; the clock is read but unconstrained.
         let _client = safe_read_client(&mut decoder)?;
-        let _clock: u32 = decoder.read_var().map_err(parity_decode_error)?;
+        let _clock = safe_read_u32(&mut decoder)?;
     }
     if !decoder
         .read_to_end()
@@ -1791,13 +1790,13 @@ pub(crate) fn prevalidate_state_vector_bytes(bytes: &[u8]) -> Result<(), CollabE
 /// Every string-bearing field this module reads therefore goes through this
 /// function instead of yrs's own `read_string`/`read_key`/`read_json`/
 /// `read_any`/`TypeRef::decode`/`Options::decode`. It reads the raw bytes
-/// with the bounds-checked `read_buf` (yrs' `Read` trait makes only the string
+/// with the bounds-checked [`safe_read_buf`] (yrs' `Read` trait makes only the string
 /// cast unsafe) and validates them with the checked `std::str::from_utf8`.
 /// Well-formed UTF-8 cannot encode a surrogate (0xD800..=0xDFFF) or an
 /// out-of-range scalar (> 0x10FFFF), so no later `.chars()` iteration over
 /// these bytes, by this module or by yrs's `Update::decode_v1`, can hit the UB.
 fn safe_read_string<'b>(decoder: &'b mut DecoderV1<'_>) -> Result<&'b str, CollabError> {
-    let raw = decoder.read_buf().map_err(parity_decode_error)?;
+    let raw = safe_read_buf(decoder)?;
     std::str::from_utf8(raw).map_err(|_| CollabError::ReplayParityViolation {
         reason: "the update contains a string field with invalid UTF-8 bytes".to_owned(),
     })
@@ -1828,7 +1827,8 @@ const MAX_ANY_DEPTH: usize = 128;
 /// `DecoderV1`. Cannot reuse `decoder.read_any()` / `Any::decode` directly:
 /// both bottom out in yrs' unsafe `Read::read_string` for the String and
 /// Map-key cases (see [`safe_read_string`]). Every primitive used here
-/// (`read_u8`, `read_var`, `read_f32`/`read_f64`/`read_i64`, `read_buf`) is
+/// (`read_u8`, `read_f32`/`read_f64`/`read_i64`, [`safe_read_u32`],
+/// [`safe_read_integer`], [`safe_read_buf`]) is
 /// bounds-checked with no unsafe casts, so this can never reach the UB
 /// regardless of input. Collections grow incrementally rather than
 /// pre-allocating an attacker-controlled `len` (bounded-everything: a huge
@@ -1852,16 +1852,7 @@ fn safe_read_any(decoder: &mut DecoderV1<'_>, depth: usize) -> Result<Any, Colla
     Ok(match tag {
         127 => Any::Undefined,
         126 => Any::Null,
-        125 => {
-            let value = decoder
-                .read_var_signed::<i64>()
-                .map_err(parity_decode_error)?;
-            Any::Number(if value.value() == 0 && value.is_negative() {
-                -0.0
-            } else {
-                value.value() as f64
-            })
-        }
+        125 => Any::Number(safe_read_integer(decoder)?),
         124 => Any::Number(decoder.read_f32().map_err(parity_decode_error)? as f64),
         123 => Any::Number(decoder.read_f64().map_err(parity_decode_error)?),
         122 => Any::BigInt(decoder.read_i64().map_err(parity_decode_error)?),
@@ -1869,7 +1860,7 @@ fn safe_read_any(decoder: &mut DecoderV1<'_>, depth: usize) -> Result<Any, Colla
         120 => Any::Bool(true),
         119 => Any::String(Arc::from(safe_read_string(decoder)?)),
         118 => {
-            let len: usize = decoder.read_var().map_err(parity_decode_error)?;
+            let len = safe_read_u32(decoder)?;
             let mut map = HashMap::new();
             for _ in 0..len {
                 let key = safe_read_string(decoder)?.to_owned();
@@ -1879,14 +1870,14 @@ fn safe_read_any(decoder: &mut DecoderV1<'_>, depth: usize) -> Result<Any, Colla
             Any::Map(Arc::new(map))
         }
         117 => {
-            let len: usize = decoder.read_var().map_err(parity_decode_error)?;
+            let len = safe_read_u32(decoder)?;
             let mut arr = Vec::new();
             for _ in 0..len {
                 arr.push(safe_read_any(decoder, depth + 1)?);
             }
             Any::Array(Arc::from(arr))
         }
-        116 => Any::Buffer(Arc::from(decoder.read_buf().map_err(parity_decode_error)?)),
+        116 => Any::Buffer(Arc::from(safe_read_buf(decoder)?)),
         _ => {
             return Err(CollabError::ReplayParityViolation {
                 reason: "the update contains an unsupported Any value tag".to_owned(),
@@ -2010,8 +2001,73 @@ const MAX_CLIENT_ID: u64 = (1u64 << 53) - 1;
 /// no range check (see [`safe_read_client`]).
 fn safe_read_id(decoder: &mut DecoderV1<'_>) -> Result<ID, CollabError> {
     let client = safe_read_client(decoder)?;
-    let clock: u32 = decoder.read_var().map_err(parity_decode_error)?;
+    let clock = safe_read_u32(decoder)?;
     Ok(ID::new(client, clock))
+}
+
+/// Read a count, clock or length as Yjs reads it. yrs' `read_var::<u32>`
+/// reads on past 32 bits, dropping the bits that do not fit and wrapping the
+/// shift, so a wider number is a smaller one there and itself in Yjs. yrs
+/// holds nothing wider, so none is admitted: five bytes hold 32 bits, the
+/// fifth the top four.
+fn safe_read_u32(decoder: &mut DecoderV1<'_>) -> Result<u32, CollabError> {
+    let mut value: u32 = 0;
+    let mut shift: u32 = 0;
+    loop {
+        let byte = decoder.read_u8().map_err(parity_decode_error)?;
+        let group = u32::from(byte & 0x7f);
+        let last = byte & 0x80 == 0;
+        if shift == 28 && (group > 0x0f || !last) {
+            return Err(CollabError::ReplayParityViolation {
+                reason: "a count, clock or length is written wider than the 32 bits yrs reads"
+                    .to_owned(),
+            });
+        }
+        value |= group << shift;
+        if last {
+            return Ok(value);
+        }
+        shift += 7;
+    }
+}
+
+/// `Read::read_buf`, with its length read by [`safe_read_u32`].
+fn safe_read_buf<'b>(decoder: &'b mut DecoderV1<'_>) -> Result<&'b [u8], CollabError> {
+    let len = safe_read_u32(decoder)?;
+    decoder
+        .read_exact(len as usize)
+        .map_err(parity_decode_error)
+}
+
+/// The largest integer Yjs holds exactly, and the largest yrs writes as one.
+const MAX_EXACT_INTEGER: u64 = (1 << 53) - 1;
+
+/// Read a plain value's integer as Yjs reads it. Past 53 bits Yjs rounds and
+/// yrs wraps, so the two read a wider integer as different numbers.
+fn safe_read_integer(decoder: &mut DecoderV1<'_>) -> Result<f64, CollabError> {
+    let wider = || CollabError::ReplayParityViolation {
+        reason: "a plain integer is written wider than the 53 bits Yjs holds".to_owned(),
+    };
+    let first = decoder.read_u8().map_err(parity_decode_error)?;
+    let negative = first & 0x40 != 0;
+    let mut magnitude = u64::from(first & 0x3f);
+    let mut more = first & 0x80 != 0;
+    let mut shift: u32 = 6;
+    while more {
+        // The eighth byte reaches bit 54. A ninth is past what either holds.
+        if shift > 48 {
+            return Err(wider());
+        }
+        let byte = decoder.read_u8().map_err(parity_decode_error)?;
+        magnitude |= u64::from(byte & 0x7f) << shift;
+        more = byte & 0x80 != 0;
+        shift += 7;
+    }
+    if magnitude > MAX_EXACT_INTEGER {
+        return Err(wider());
+    }
+    let value = magnitude as f64;
+    Ok(if negative { -value } else { value })
 }
 
 /// Walk the v1 wire structure with yrs' own public `DecoderV1` primitives,
@@ -2138,25 +2194,33 @@ pub(crate) fn reader_metadata_only(checkpoint: &[u8], delta: &[u8]) -> Result<bo
 fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError> {
     let mut decoder = DecoderV1::from(bytes);
     let mut structure = WireStructure::default();
-    let clients_len: u32 = decoder.read_var().map_err(parity_decode_error)?;
+    let clients_len = safe_read_u32(&mut decoder)?;
     // yrs' decode appends a repeated client's blocks to its first section,
     // while yjs keeps only the last. No honest encoder repeats a client, so
     // a repeat is rejected rather than mirrored either way.
     for _ in 0..clients_len {
-        let blocks_len: u32 = decoder.read_var().map_err(parity_decode_error)?;
+        let blocks_len = safe_read_u32(&mut decoder)?;
         let client = safe_read_client(&mut decoder)?;
         if structure.claimed_clocks.contains_key(&client) {
             return Err(CollabError::ReplayParityViolation {
                 reason: "the update repeats a client's block section".to_owned(),
             });
         }
-        let mut clock: u32 = decoder.read_var().map_err(parity_decode_error)?;
+        let mut clock = safe_read_u32(&mut decoder)?;
+        // No encoder writes a client it has no blocks for. yrs keeps the
+        // empty section and, when it already knows the client, reads the
+        // section's first block without looking for one.
+        if blocks_len == 0 {
+            return Err(CollabError::ReplayParityViolation {
+                reason: "the update holds a client section with no blocks".to_owned(),
+            });
+        }
         for _ in 0..blocks_len {
             let id = ID::new(client, clock);
             let info = decoder.read_info().map_err(parity_decode_error)?;
             let scanned = match info {
                 BLOCK_SKIP_REF_NUMBER => ScannedBlock {
-                    len: decoder.read_var().map_err(parity_decode_error)?,
+                    len: safe_read_u32(&mut decoder)?,
                     kind: BlockKind::Skip,
                     left_origin: None,
                     right_origin: None,
@@ -2164,7 +2228,7 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
                     parent_sub: None,
                 },
                 BLOCK_GC_REF_NUMBER => ScannedBlock {
-                    len: decoder.read_len().map_err(parity_decode_error)?,
+                    len: safe_read_u32(&mut decoder)?,
                     kind: BlockKind::Gc,
                     left_origin: None,
                     right_origin: None,
@@ -2211,6 +2275,9 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
             clock = clock
                 .checked_add(scanned.len)
                 .ok_or_else(parity_clock_overflow)?;
+            if clock > MAX_BLOCK_END_CLOCK {
+                return Err(past_ordered_clocks());
+            }
         }
         structure.claimed_clocks.insert(client, clock);
     }
@@ -2222,7 +2289,7 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
     // is a wire claim no honest encoder produces, and mirroring that discard
     // here would let a hostile update smuggle delete claims this scan sees but
     // yrs drops (or vice versa), so it is rejected outright instead.
-    let ds_clients: u32 = decoder.read_var().map_err(parity_decode_error)?;
+    let ds_clients = safe_read_u32(&mut decoder)?;
     for _ in 0..ds_clients {
         let client = safe_read_client(&mut decoder)?;
         if structure.deleted_ranges.contains_key(&client) {
@@ -2230,13 +2297,17 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
                 reason: "the update delete-set repeats a client section".to_owned(),
             });
         }
-        let ranges_len: u32 = decoder.read_var().map_err(parity_decode_error)?;
+        let ranges_len = safe_read_u32(&mut decoder)?;
         let coverage = structure.deleted_ranges.entry(client).or_default();
         for _ in 0..ranges_len {
-            let start: u32 = decoder.read_var().map_err(parity_decode_error)?;
-            let len: u32 = decoder.read_var().map_err(parity_decode_error)?;
+            let start = safe_read_u32(&mut decoder)?;
+            let len = safe_read_u32(&mut decoder)?;
             // yrs delete-set ranges are half-open `start..end` (Rust `Range`).
             let end = start.checked_add(len).ok_or_else(parity_clock_overflow)?;
+            // A delete of a clock no block can hold would wait for it for good.
+            if end > MAX_BLOCK_END_CLOCK {
+                return Err(past_ordered_clocks());
+            }
             structure.deletion_boundaries.push(ID::new(client, start));
             structure.deletion_boundaries.push(ID::new(client, end));
             coverage.push((start, end));
@@ -2264,6 +2335,34 @@ fn scan(bytes: &[u8], version: ScanVersion) -> Result<WireStructure, CollabError
         normalize_ranges(ranges);
     }
     Ok(structure)
+}
+
+/// The last clock a block may end at. yrs places an arriving block against
+/// its client's stored blocks through a signed 32-bit difference. Past this
+/// bound the difference turns over: yrs stores the block as though that
+/// client's earlier clocks were all in place, and discards them when they
+/// arrive. Yjs keeps such a block waiting instead. No writer reaches the
+/// bound, which is two billion of one client's edits.
+///
+/// The bound holds for what an update names as well as what it holds. A
+/// block ends at this clock at the latest, so a delete of a later clock, or
+/// an item placed beside or under one, would wait for it for good.
+const MAX_BLOCK_END_CLOCK: u32 = i32::MAX as u32;
+
+fn past_ordered_clocks() -> CollabError {
+    CollabError::ReplayParityViolation {
+        reason: "the update holds or names a clock past the clocks yrs orders".to_owned(),
+    }
+}
+
+/// Read the id of an item this update is placed beside or under. It names a
+/// clock some block holds, so it lies below [`MAX_BLOCK_END_CLOCK`].
+fn read_stored_id(decoder: &mut DecoderV1<'_>) -> Result<ID, CollabError> {
+    let id = safe_read_id(decoder)?;
+    if id.clock >= MAX_BLOCK_END_CLOCK {
+        return Err(past_ordered_clocks());
+    }
+    Ok(id)
 }
 
 /// Compare the canonical wire structure that the replay-parity gate consumes.
@@ -2323,7 +2422,7 @@ fn scan_item(
     let has_origin = info & HAS_ORIGIN != 0;
     let has_right_origin = info & HAS_RIGHT_ORIGIN != 0;
     let left_origin = if has_origin {
-        let origin = safe_read_id(decoder)?;
+        let origin = read_stored_id(decoder)?;
         let boundary_clock = origin
             .clock
             .checked_add(1)
@@ -2336,18 +2435,19 @@ fn scan_item(
         None
     };
     let right_origin = if has_right_origin {
-        let origin = safe_read_id(decoder)?;
+        let origin = read_stored_id(decoder)?;
         structure.insertion_boundaries.push(origin);
         Some(origin)
     } else {
         None
     };
     let (parent, parent_sub) = if !has_origin && !has_right_origin {
-        let parent = if decoder.read_parent_info().map_err(parity_decode_error)? {
+        // One names a root, as in yrs and Yjs. Any other number names an item.
+        let parent = if safe_read_u32(decoder)? == 1 {
             let root = safe_read_string(decoder)?;
             (version == ScanVersion::V2).then(|| ParentDescriptor::Root(root.to_owned()))
         } else {
-            let parent = safe_read_id(decoder)?;
+            let parent = read_stored_id(decoder)?;
             (version == ScanVersion::V2).then_some(ParentDescriptor::Item(parent))
         };
         let parent_sub = if info & HAS_PARENT_SUB != 0 {
@@ -2389,7 +2489,7 @@ fn scan_content(
             // out-of-memory DoS on this untrusted pre-validator). Track the
             // half-open `[clock, clock + len)` range instead — the parity check
             // queries membership rather than materializing every clock.
-            let len = decoder.read_len().map_err(parity_decode_error)?;
+            let len = safe_read_u32(decoder)?;
             let end = id
                 .clock
                 .checked_add(len)
@@ -2402,29 +2502,18 @@ fn scan_content(
             Ok(len)
         }
         BLOCK_ITEM_JSON_REF_NUMBER => {
-            // `ContentJson` decodes `read_len() + 1` pre-serialized JSON strings
-            // (yrs loops `while remaining >= 0`), one clock each; the item
-            // length is that string count. The stored string IS the canonical
-            // form (yjs stores ContentJSON serialized).
-            let count = decoder.read_len().map_err(parity_decode_error)?;
-            let strings = count.checked_add(1).ok_or_else(parity_clock_overflow)?;
-            for i in 0..strings {
-                let text = safe_read_string(decoder)?;
-                let clock = id.clock.checked_add(i).ok_or_else(parity_clock_overflow)?;
-                record_identity(
-                    structure,
-                    id.client,
-                    clock,
-                    ClockIdentity {
-                        kind: content_ref,
-                        payload: crate::hex_sha256(text.as_bytes()),
-                    },
-                );
-            }
-            Ok(strings)
+            // Yjs reads this item as `len` strings. yrs reads `len + 1` and
+            // writes `len`, so the two take the same bytes for different
+            // items, and yrs cannot read back the state it writes for one.
+            // Yjs builds none of its own. It keeps the item to carry forward
+            // documents older than its plain values, which no dohc note is.
+            Err(CollabError::ReplayParityViolation {
+                reason: "the update holds a legacy JSON item, which Yjs and yrs read differently"
+                    .to_owned(),
+            })
         }
         BLOCK_ITEM_BINARY_REF_NUMBER => {
-            let bytes = decoder.read_buf().map_err(parity_decode_error)?;
+            let bytes = safe_read_buf(decoder)?;
             record_identity(
                 structure,
                 id.client,
@@ -2514,7 +2603,7 @@ fn scan_content(
             Ok(1)
         }
         BLOCK_ITEM_ANY_REF_NUMBER => {
-            let len = decoder.read_len().map_err(parity_decode_error)?;
+            let len = safe_read_u32(decoder)?;
             for i in 0..len {
                 let value = safe_read_any(decoder, 0)?;
                 let clock = id.clock.checked_add(i).ok_or_else(parity_clock_overflow)?;
@@ -2564,6 +2653,227 @@ fn parity_clock_overflow() -> CollabError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `value` plus 2^32, which yrs' own reader takes for `value`.
+    fn widened(value: u8) -> [u8; 5] {
+        [value | 0x80, 0x80, 0x80, 0x80, 0x10]
+    }
+
+    /// `bytes` with the one-byte number at `place` written wide.
+    fn widened_at(bytes: &[u8], place: usize) -> Vec<u8> {
+        let mut wide = bytes[..place].to_vec();
+        wide.extend_from_slice(&widened(bytes[place]));
+        wide.extend_from_slice(&bytes[place + 1..]);
+        wide
+    }
+
+    fn refuses_a_wide_number<T>(result: Result<T, CollabError>) -> bool {
+        matches!(
+            result,
+            Err(CollabError::ReplayParityViolation { reason }) if reason.contains("32 bits")
+        )
+    }
+
+    #[test]
+    fn a_number_of_32_bits_reads_whole_in_five_bytes_and_no_more() {
+        let read = |bytes: &[u8]| safe_read_u32(&mut DecoderV1::from(bytes));
+        assert_eq!(read(&[0xFF, 0xFF, 0xFF, 0xFF, 0x0F]).ok(), Some(u32::MAX));
+        assert_eq!(read(&[0x80, 0x00]).ok(), Some(0));
+        assert!(refuses_a_wide_number(read(&[0x80, 0x80, 0x80, 0x80, 0x10])));
+        assert!(refuses_a_wide_number(read(&[
+            0x80, 0x80, 0x80, 0x80, 0x80, 0x00
+        ])));
+    }
+
+    #[test]
+    fn a_number_written_wider_than_32_bits_is_refused_wherever_an_update_holds_one() {
+        let seven = widened(7);
+        assert_eq!(
+            DecoderV1::from(&seven[..]).read_var::<u32>().ok(),
+            Some(7),
+            "yrs read the wide number whole"
+        );
+
+        let under_root = |info: u8, content: &[u8]| {
+            let mut update = vec![1, 1, 9, 0, info, 1, 9];
+            update.extend_from_slice(b"plainText");
+            update.extend_from_slice(content);
+            update.push(0);
+            update
+        };
+        // Each update, and where it holds a count, a clock or a length.
+        let cases: [(&str, Vec<u8>, &[usize]); 11] = [
+            (
+                "text under a root",
+                under_root(0x04, &[1, b'a']),
+                &[0, 1, 3, 5, 6, 16, 18],
+            ),
+            ("removed text", under_root(0x01, &[3]), &[16]),
+            ("bytes", under_root(0x03, &[2, 0xAA, 0xBB]), &[16]),
+            (
+                "nested plain values",
+                under_root(0x08, &[1, 117, 1, 118, 1, 1, b'k', 119, 1, b'v']),
+                &[16, 18, 20, 21, 24],
+            ),
+            (
+                "a plain buffer",
+                under_root(0x08, &[1, 116, 1, 0xAA]),
+                &[18],
+            ),
+            ("a collected block", vec![1, 1, 9, 0, 0, 3, 0], &[5]),
+            ("a gap", vec![1, 1, 9, 0, 10, 3, 0], &[5]),
+            (
+                "text after an item",
+                vec![1, 1, 9, 1, 0x84, 9, 0, 1, b'b', 0],
+                &[6],
+            ),
+            (
+                "text before an item",
+                vec![1, 1, 9, 1, 0x44, 9, 0, 1, b'b', 0],
+                &[6],
+            ),
+            (
+                "text under an item",
+                vec![1, 1, 9, 1, 0x04, 0, 9, 0, 1, b'b', 0],
+                &[5, 7],
+            ),
+            ("a delete", vec![0, 1, 5, 1, 0, 1], &[0, 1, 3, 4, 5]),
+        ];
+        for (name, update, places) in cases {
+            if let Err(error) = scan_v1(&update) {
+                panic!("{name} does not scan as written: {error:?}");
+            }
+            for &place in places {
+                assert!(
+                    refuses_a_wide_number(scan_v1(&widened_at(&update, place))),
+                    "{name}, byte {place}"
+                );
+            }
+        }
+
+        // A state vector's count and clock.
+        let vector = [1, 9, 5];
+        prevalidate_state_vector_bytes(&vector).expect("a state vector as written");
+        for place in [0, 2] {
+            assert!(
+                refuses_a_wide_number(prevalidate_state_vector_bytes(&widened_at(&vector, place))),
+                "state vector, byte {place}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_plain_integer_reads_up_to_the_53_bits_yjs_holds_and_no_wider() {
+        let read = |bytes: &[u8]| safe_read_integer(&mut DecoderV1::from(bytes));
+        // 2^53 - 1 is the widest.
+        let widest = [0xBF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x1F];
+        assert_eq!(read(&widest).ok(), Some(9_007_199_254_740_991.0));
+        for bytes in [&[0x05][..], &[0x45], &widest] {
+            let theirs = DecoderV1::from(bytes)
+                .read_var_signed::<i64>()
+                .expect("yrs reads it");
+            assert_eq!(read(bytes).ok(), Some(theirs.value() as f64));
+        }
+        assert!(read(&[0x40]).is_ok_and(|zero| zero == 0.0 && zero.is_sign_negative()));
+        // 2^53, then a ninth byte that adds nothing.
+        let wider = [0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x20];
+        assert!(read(&wider).is_err());
+        assert!(read(&[0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00]).is_err());
+
+        // The same two integers as an update's plain value.
+        let plain = |integer: &[u8]| {
+            let mut update = vec![1, 1, 9, 0, 0x08, 1, 9];
+            update.extend_from_slice(b"plainText");
+            update.extend_from_slice(&[1, 125]);
+            update.extend_from_slice(integer);
+            update.push(0);
+            update
+        };
+        scan_v1(&plain(&widest)).expect("the widest integer in an update");
+        assert!(matches!(
+            scan_v1(&plain(&wider)),
+            Err(CollabError::ReplayParityViolation { reason }) if reason.contains("53 bits")
+        ));
+    }
+
+    #[test]
+    fn a_block_may_end_at_the_last_clock_yrs_orders_and_no_later() {
+        // One letter of client 9 under the plain text root, at `clock`.
+        let letter_at = |clock: [u8; 5]| {
+            let mut update = vec![1, 1, 9];
+            update.extend_from_slice(&clock);
+            update.extend_from_slice(&[0x04, 1, 9]);
+            update.extend_from_slice(b"plainText");
+            update.extend_from_slice(&[1, b'a', 0]);
+            update
+        };
+        // Clock 0x7FFF_FFFE: the letter ends at 0x7FFF_FFFF.
+        let last = scan_v1(&letter_at([0xFE, 0xFF, 0xFF, 0xFF, 0x07])).expect("inside the bound");
+        assert_eq!(
+            last.claimed_clocks.values().copied().max(),
+            Some(i32::MAX as u32)
+        );
+        // Clock 0x7FFF_FFFF: the letter ends one clock later.
+        assert!(matches!(
+            scan_v1(&letter_at([0xFF, 0xFF, 0xFF, 0xFF, 0x07])),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
+    }
+
+    #[test]
+    fn an_update_may_name_the_last_clock_a_block_holds_and_no_later() {
+        // The last clock a block holds, and the clock after it.
+        let (last, past) = (
+            [0xFE, 0xFF, 0xFF, 0xFF, 0x07],
+            [0xFF, 0xFF, 0xFF, 0xFF, 0x07],
+        );
+        let refused = |update: Vec<u8>| {
+            matches!(
+                scan_v1(&update),
+                Err(CollabError::ReplayParityViolation { .. })
+            )
+        };
+        // A delete of one clock of client 9.
+        let delete_of = |clock: [u8; 5]| {
+            let mut update = vec![0, 1, 9, 1];
+            update.extend_from_slice(&clock);
+            update.push(1);
+            update
+        };
+        assert!(scan_v1(&delete_of(last)).is_ok());
+        assert!(refused(delete_of(past)));
+        // One letter of client 3 placed after, before, and under an item of
+        // client 9 at that clock.
+        let letter = |info: u8, named: [u8; 5]| {
+            let mut update = vec![1, 1, 3, 0, info];
+            if info == 0x04 {
+                update.push(0);
+            }
+            update.push(9);
+            update.extend_from_slice(&named);
+            update.extend_from_slice(&[1, b'a', 0]);
+            update
+        };
+        for info in [0x84, 0x44, 0x04] {
+            assert!(scan_v1(&letter(info, last)).is_ok(), "info {info:#x}");
+            assert!(refused(letter(info, past)), "info {info:#x}");
+        }
+    }
+
+    #[test]
+    fn a_client_section_with_no_blocks_is_refused_before_yrs_reads_it() {
+        let empty = vec![1, 0, 9, 1, 0];
+        assert!(matches!(
+            scan_v1(&empty),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
+        // A note that already knows the client answers, where yrs would
+        // read a first block the section does not hold.
+        let known = Ydoc::with_client_id(9);
+        known.plaintext_insert(0, "a");
+        assert!(known.apply(&empty).is_err());
+        assert!(Ydoc::validate_update(&empty).is_err());
+    }
 
     fn doc_from_update(bytes: &[u8]) -> Ydoc {
         let doc = Ydoc::wire();
@@ -2815,34 +3125,41 @@ mod tests {
         assert_v1_blind_to_document_v2_difference(&pending_subset, &pending_full);
     }
 
-    /// A `ContentDeleted` block legitimately spans up to `u32::MAX` tombstone
+    /// A `ContentDeleted` block spans up to [`MAX_BLOCK_END_CLOCK`] tombstone
     /// clocks in a handful of wire bytes (yrs stores the whole item as a single
     /// count, O(1)). The pre-validator must record it as one range, not one
-    /// identity per clock: a hostile peer could otherwise set the length to
-    /// `u32::MAX` in ~10 bytes and drive `scan_v1` into ~4.29 billion `BTreeMap`
+    /// identity per clock: a hostile peer could otherwise set the length that
+    /// high in ~10 bytes and drive `scan_v1` into billions of `BTreeMap`
     /// inserts — a multi-gigabyte out-of-memory blow-up on the untrusted decode
-    /// path (the regression this hotfix closes). This scan must complete
-    /// near-instantly, accept the structurally-valid block, and record exactly
-    /// one tombstone range.
+    /// path. This scan must complete near-instantly, accept the longest block
+    /// the bound allows, and record exactly one tombstone range. A longer one
+    /// is refused, as quickly.
     #[test]
     fn deleted_content_with_huge_len_scans_in_constant_memory() {
-        let bytes: Vec<u8> = vec![
-            0x01, // clients_len
-            0x01, // blocks_len
-            0x09, // client
-            0x00, // clock
-            0x01, // info: BLOCK_ITEM_DELETED_REF_NUMBER, no origins
-            0x01, // parent_info: named root follows
-            0x01, b'r', // root name "r"
-            0xff, 0xff, 0xff, 0xff, 0x0f, // ContentDeleted len = u32::MAX (varint)
-            0x00, // empty delete set
-        ];
-        let structure =
-            scan_v1(&bytes).expect("a huge ContentDeleted length must scan, not exhaust memory");
+        let deleted_of_len = |len: [u8; 5]| {
+            let mut bytes: Vec<u8> = vec![
+                0x01, // clients_len
+                0x01, // blocks_len
+                0x09, // client
+                0x00, // clock
+                0x01, // info: BLOCK_ITEM_DELETED_REF_NUMBER, no origins
+                0x01, // parent_info: named root follows
+                0x01, b'r', // root name "r"
+            ];
+            bytes.extend_from_slice(&len); // ContentDeleted len (varint)
+            bytes.push(0x00); // empty delete set
+            bytes
+        };
+        let structure = scan_v1(&deleted_of_len([0xff, 0xff, 0xff, 0xff, 0x07]))
+            .expect("a huge ContentDeleted length must scan, not exhaust memory");
         let ranges = &structure.tombstone_ranges[&ClientID::new(9)];
-        assert_eq!(ranges, &vec![(0u32, u32::MAX)]);
+        assert_eq!(ranges, &vec![(0u32, MAX_BLOCK_END_CLOCK)]);
         // Recorded as a single range, never materialized per clock.
         assert!(structure.identities.is_empty());
+        assert!(matches!(
+            scan_v1(&deleted_of_len([0xff, 0xff, 0xff, 0xff, 0x0f])),
+            Err(CollabError::ReplayParityViolation { .. })
+        ));
     }
 
     /// A `ContentAny` block (content-ref 8) whose `Any` payload is a chain of

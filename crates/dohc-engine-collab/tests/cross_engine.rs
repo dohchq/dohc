@@ -379,7 +379,7 @@ fn compaction_preserves_parked_updates_until_dependency_arrives() {
 // content-parity) --------------------------------------------------------------
 //
 // A hostile peer can re-encode an existing STRING clock `(client, clock)` as a
-// different content KIND — JSON, binary, embed, format, a Type, or deleted —
+// different content KIND — binary, embed, format, a Type, or deleted —
 // evading a string-only units comparison (no string units to compare) while
 // the scratch state vector still marks the clock covered (union-coverage
 // passes). yrs dedup-by-ID vs a from-scratch yjs peer can render it
@@ -427,8 +427,8 @@ fn redefine_string_clock_as(base: &[u8], content_ref: u8, content_payload: &[u8]
 fn cross_type_redefinition_cases() -> Vec<(&'static str, u8, Vec<u8>)> {
     let deleted = vec![0x01u8]; // ContentDeleted: read_len = 1 (one tombstone clock)
     let json = {
-        // ContentJSON decodes `read_len + 1` strings; read_len=0 → one JSON
-        // string → one clock (colliding with the base's clock 0).
+        // A legacy JSON item. The scan refuses one wherever it sits, so this
+        // case is refused before the clock it names is compared.
         let mut p = vec![0x00u8];
         p.extend_from_slice(&lib0_string("\"b\""));
         p
