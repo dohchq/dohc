@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { Card } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
@@ -51,10 +52,11 @@ afterEach(() => {
 });
 
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome() {
+async function openHome(cards: Card[] = []) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
+    cards,
   }));
   const texts = new Map(
     layouts.map((layout) => [
@@ -62,7 +64,8 @@ async function openHome() {
       JSON.stringify(layout),
     ]),
   );
-  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0 };
+  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
+  const known = new Map<string, string>();
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -101,6 +104,20 @@ async function openHome() {
       if (text === undefined) throw new Error(`No ${relativePath}`);
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
+    },
+    describeWorkReferences: async ({ references }: { references: string[] }) => {
+      reads.links += 1;
+      return {
+        links: references.map((reference) => {
+          const path = known.get(reference);
+          return {
+            reference,
+            kind: path ? "file" : null,
+            label: path ?? "",
+            open: path ? { to: "file", path } : null,
+          };
+        }),
+      };
     },
     listChatUnread: async () => {
       reads.runs += 1;
@@ -182,10 +199,12 @@ async function openHome() {
       listings: reads.listings - before.listings,
       walks: reads.walks - before.walks,
       runs: reads.runs - before.runs,
+      links: reads.links - before.links,
     };
   };
   return {
     after,
+    known,
     notifyRenderer,
     statusChanged: callbacks.notifyStatusChanged,
     sync: callbacks.createRelayOnChange(entry),
@@ -195,9 +214,24 @@ async function openHome() {
 
 it("rereads run status, and no layout or file listing, when only a message, a run or the sync status changed", async () => {
   const home = await openHome();
-  const quiet = { layouts: 0, listings: 0, walks: 0, runs: 1 };
+  const quiet = { layouts: 0, listings: 0, walks: 0, runs: 1, links: 0 };
   expect(await home.after(() => home.statusChanged(home.entry))).toEqual(quiet);
   expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
+});
+
+it("looks again for a widget's missing file on a status change, until it is found", async () => {
+  const reference = "a".repeat(43);
+  const home = await openHome([
+    { id: crypto.randomUUID(), reference, z: 0, bounds: { x: 0, y: 0, width: 400, height: 300 } },
+  ]);
+  // The canvas asks once more by itself, then waits.
+  await home.after(() => undefined);
+  expect(await home.after(() => undefined)).toMatchObject({ links: 0 });
+  const looked = { layouts: 0, listings: 0, walks: 0, links: 1 };
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
+  home.known.set(reference, "Notes/late.md");
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

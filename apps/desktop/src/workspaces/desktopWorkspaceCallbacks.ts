@@ -67,7 +67,7 @@ export function createDesktopWorkspaceCallbacks<State>(
     });
   }
 
-  /** Tells chat, run and sync views to read again. Whatever writes a file reports that file itself. */
+  /** Tells chat, run and sync views to read again. Never for a change that may have written a file. */
   function notifyStatusChanged(workspace: { workspaceId: string; attachmentId?: symbol }): void {
     withWorkspaceAttachment(workspace, () =>
       notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true, paths: [] }),

@@ -629,7 +629,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // would have served waits for the next pull.
     const skipPull = () => {
       changeReported ??= servedChange;
-      return false;
+      return rebased;
     };
     if (guard?.signal.aborted) return skipPull();
     let pullResult: PullWorkspaceFromRelayResult;
@@ -723,10 +723,14 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         guard ? debounceMs : 0,
       );
     }
+    // Work held from an earlier pull, or a retry of one cut off, writes files
+    // while every op it fetched counts as skipped.
     return (
       rebased ||
       pullResult.applied > 0 ||
       pullResult.fetched > pullResult.skipped ||
+      pullResult.fastForwardedPaths.length > 0 ||
+      pullResult.conflictsOpened > 0 ||
       sharedChannelsApplied
     );
   }

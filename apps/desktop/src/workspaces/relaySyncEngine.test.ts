@@ -522,6 +522,43 @@ describe("relaySyncEngine", () => {
     pushMock.mockRejectedValueOnce(new RelayOriginDivergedError());
     expect(await save()).toEqual([false, false, true]);
 
+    // Held work and a retried page write files while every fetched op counts as skipped.
+    const late = {
+      versionId: "v",
+      path: "Notes/late.md",
+      operation: "write",
+      contentKind: "text",
+    } as const;
+    const lateWrite = pullResult({ fetched: 1, skipped: 1, fastForwardedPaths: [late] });
+    pullMock.mockResolvedValueOnce(lateWrite);
+    expect(await save()).toEqual([false, false, true]);
+    // A quiet pull says so too, and one that only skipped says nothing.
+    const quietPull = async () => {
+      onChange.mockClear();
+      await sync.catchUp({ signal: new AbortController().signal });
+      return onChange.mock.calls.map(([change]) => change.files);
+    };
+    pullMock.mockResolvedValueOnce(lateWrite);
+    expect(await quietPull()).toEqual([true]);
+    pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1 }));
+    expect(await quietPull()).toEqual([]);
+
+    // Recovering the origin can open conflicts before the pass gives up its pull.
+    const move = new AbortController();
+    pushMock.mockRejectedValueOnce(new RelayOriginDivergedError());
+    recoverMock.mockImplementationOnce(async () => {
+      move.abort();
+      return {
+        oldOriginId: "origin_old",
+        newOriginId: "origin_new",
+        sharedPrefixLength: 0,
+        preservedOps: 0,
+      };
+    });
+    onChange.mockClear();
+    await sync.catchUp({ signal: move.signal });
+    expect(onChange.mock.calls.map(([change]) => change.files)).toEqual([true]);
+
     // The pull can fail after it wrote some of its pages.
     pullMock.mockRejectedValueOnce(new Error("cut off"));
     expect((await save()).at(-1)).toBe(true);

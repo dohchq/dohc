@@ -1001,6 +1001,10 @@ function Desk({
     const timer = setTimeout(() => void lookup.retry(), 1000);
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
+  const waitingForSource = useRef(unresolved);
+  useLayoutEffect(() => {
+    waitingForSource.current = unresolved;
+  }, [unresolved]);
   const sourceFor = (card: Card): Source | undefined =>
     isBrowserCard(card)
       ? browserCardSource(card)
@@ -1267,7 +1271,11 @@ function Desk({
     const stop = bridge().onWorkspaceActivity((e) => {
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
-      if (!activityAffectsFiles(e)) return;
+      if (!activityAffectsFiles(e)) {
+        // A sync pass can bring what a widget points to without writing a file.
+        if (waitingForSource.current) refs.schedule();
+        return;
+      }
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
       const shown = new Set<string>();
