@@ -6009,7 +6009,6 @@ fn preserve_incomplete_base_in_tx(
                     .as_deref()
                     .unwrap_or(&payload.lineage_claim_id),
                 &prior,
-                0,
                 now_ms,
                 search_policy,
             )?;

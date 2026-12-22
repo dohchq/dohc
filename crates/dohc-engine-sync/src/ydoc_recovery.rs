@@ -313,6 +313,35 @@ impl RecoveryFormat {
             }
         }
     }
+
+    /// Split a recovered file name into its stem, number and extension. An
+    /// extension has one dot, at its start, so marker text elsewhere in the
+    /// name is not taken for the marker.
+    fn split_name<'a>(
+        self,
+        name: &'a str,
+        losing_claim_id: &str,
+        projection_sha256: &str,
+    ) -> Option<(&'a str, u64, &'a str)> {
+        let marker = self.marker(losing_claim_id, projection_sha256);
+        name.match_indices(&marker).find_map(|(start, _)| {
+            let (number, extension) = name[start + marker.len()..].split_once(')')?;
+            let ordinal = if number.is_empty() {
+                1
+            } else {
+                number
+                    .strip_prefix(' ')?
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|ordinal| *ordinal >= 2)?
+            };
+            (extension.is_empty() || extension.rfind('.') == Some(0)).then_some((
+                &name[..start],
+                ordinal,
+                extension,
+            ))
+        })
+    }
 }
 
 fn recovery_identity(
@@ -424,13 +453,11 @@ impl<'a> RecoveredNameParts<'a> {
             .rsplit_once('/')
             .map_or(("", recovered_path), |(parent, name)| (parent, name));
         RecoveryFormat::ALL.into_iter().find_map(|format| {
-            let marker = format.marker(losing_claim_id, projection_sha256);
-            let marker_start = name.rfind(&marker)?;
-            let rest = &name[marker_start + marker.len()..];
-            let (number, extension) = rest.split_once(')')?;
-            (number.is_empty() || number.starts_with(' ')).then_some(Self {
+            let (stem, _, extension) =
+                format.split_name(name, losing_claim_id, projection_sha256)?;
+            Some(Self {
                 parent,
-                stem: &name[..marker_start],
+                stem,
                 extension,
             })
         })
@@ -538,25 +565,8 @@ fn is_recovered_path_candidate(
     projection_sha256: &str,
     recovered_path: &str,
 ) -> Result<bool, SyncError> {
-    if recovered_path_candidate(format, original_path, losing_claim_id, projection_sha256, 1)?
-        == recovered_path
-    {
-        return Ok(true);
-    }
-    let recovered_name = recovered_path.rsplit('/').next().unwrap_or(recovered_path);
-    let marker = format!("{} ", format.marker(losing_claim_id, projection_sha256));
-    let Some(marker_start) = recovered_name.rfind(&marker) else {
-        return Ok(false);
-    };
-    let ordinal_start = marker_start + marker.len();
-    let Some(ordinal_end) = recovered_name[ordinal_start..].find(')') else {
-        return Ok(false);
-    };
-    let Some(ordinal) = recovered_name[ordinal_start..ordinal_start + ordinal_end]
-        .parse::<u64>()
-        .ok()
-        .filter(|ordinal| *ordinal >= 2)
-    else {
+    let name = recovered_path.rsplit('/').next().unwrap_or(recovered_path);
+    let Some((_, ordinal, _)) = format.split_name(name, losing_claim_id, projection_sha256) else {
         return Ok(false);
     };
     Ok(recovered_path_candidate(
@@ -588,13 +598,13 @@ fn identity_available(
     .map_err(SyncError::corrupt)
 }
 
-/// The identity a decision's copy must have: its name and ids together match
-/// one format, so neither can be changed alone.
+/// The format and identity a decision's copy must have: its name and ids
+/// together match one format, so neither can be changed alone.
 fn decision_identity(
     key: &DocKey,
     decision: &RecoveryDecision,
     markdown: &str,
-) -> Result<RecoveryIdentity, SyncError> {
+) -> Result<(RecoveryFormat, RecoveryIdentity), SyncError> {
     if !valid_claim_id(&decision.losing_claim_id) {
         return Err(SyncError::CoordinateDiverged);
     }
@@ -619,7 +629,7 @@ fn decision_identity(
                 &decision.recovered_path,
             )?
         {
-            return Ok(identity);
+            return Ok((format, identity));
         }
     }
     Err(SyncError::CoordinateDiverged)
@@ -631,7 +641,10 @@ fn verify_recovery(
     decision: &RecoveryDecision,
     markdown: &str,
 ) -> Result<(), SyncError> {
-    let identity = decision_identity(key, decision, markdown)?;
+    let (format, identity) = decision_identity(key, decision, markdown)?;
+    // The builds that wrote long names dropped the author from a copy they
+    // moved and kept it here. The next move writes it on the copy again.
+    let author_dropped = format == RecoveryFormat::Long && decision.collision_ordinal > 0;
     let markdown_sha = dohc_engine_storage::hex_sha256(markdown.as_bytes());
     let exact: bool = conn
         .query_row(
@@ -645,7 +658,8 @@ fn verify_recovery(
                    AND moment.after_blob_sha256=?7 AND moment.after_binary_sha256 IS NULL
                    AND moment.metadata_origin='sync' AND moment.metadata_summary=?8
                    AND moment.metadata_correlation_id=?9
-                   AND moment.author_json IS ?11 AND moment.sync_record_only IS NULL
+                   AND (moment.author_json IS ?11 OR (?12 AND moment.author_json IS NULL))
+                   AND moment.sync_record_only IS NULL
                    AND blob.byte_length=?10
              )",
             params![
@@ -660,6 +674,7 @@ fn verify_recovery(
                 identity.correlation_id,
                 markdown.len() as i64,
                 decision.recovery_author_json,
+                author_dropped,
             ],
             |row| row.get(0),
         )
@@ -887,7 +902,6 @@ pub(crate) fn create_recovery_in_tx(
     original_path: &str,
     losing_claim_id: &str,
     markdown: &str,
-    first_collision_ordinal: u64,
     recorded_at_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<CreatedRecovery, SyncError> {
@@ -897,7 +911,7 @@ pub(crate) fn create_recovery_in_tx(
         original_path,
         losing_claim_id,
         markdown,
-        first_collision_ordinal,
+        0,
         recorded_at_ms,
         search_policy,
         None,
