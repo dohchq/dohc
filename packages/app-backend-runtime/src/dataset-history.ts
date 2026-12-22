@@ -60,50 +60,56 @@ export function readDatasetHistory(
   const receipt = metadataOnly
     ? "NULL"
     : "CASE WHEN length(CAST(e.result_json AS BLOB)) <= 16384 THEN e.result_json END";
-  const changes = `WITH changes AS (
-    SELECT e.revision,e.operation,e.caller_key,e.recorded_at_ms,e.approved_revision_hash,
+  const part = [scope.workspaceId, scope.datasetId, before];
+  // Each part stops at the changes a page can use instead of sorting all of History. Rule
+  // checkpoints that changed nothing are still read on the way.
+  const rows = historyStatement(
+    db,
+    `WITH changes AS (
+    SELECT * FROM (SELECT e.revision,e.operation,e.caller_key,e.recorded_at_ms,e.approved_revision_hash,
       length(e.changeset) AS changeset_bytes,json_array_length(e.attached_file_ids) AS attachment_count,
       ${receipt} AS undo_receipt,
       NULL AS previous_hash,a.automation_id,a.depth AS automation_depth,${metadataOnly ? "NULL" : "r.actor"} AS actor FROM dohc_dataset_events e
       LEFT JOIN dohc_dataset_automation_revisions a ON a.workspace_id=e.workspace_id AND a.dataset_id=e.dataset_id AND a.revision=e.revision
       ${metadataOnly ? "" : "LEFT JOIN dohc_dataset_revision_actors r ON r.workspace_id=e.workspace_id AND r.dataset_id=e.dataset_id AND r.revision=e.revision"}
-      WHERE e.workspace_id=? AND e.dataset_id=? AND e.revision<?
+      WHERE e.workspace_id=? AND e.dataset_id=? AND e.revision<? ORDER BY e.revision DESC LIMIT ?)
     UNION ALL
-    SELECT h.revision,'Fields and rules',NULL,t.recorded_at_ms,json_extract(h.cursor_json,'$.approvedRevisionHash'),0,0,NULL,
+    SELECT * FROM (SELECT h.revision,'Fields and rules',NULL,t.recorded_at_ms,json_extract(h.cursor_json,'$.approvedRevisionHash'),0,0,NULL,
       json_extract(h.previous_json,'$.approvedRevisionHash'),NULL,NULL,NULL FROM dohc_dataset_checkpoint_history h
       LEFT JOIN dohc_dataset_checkpoint_times t ON t.workspace_id=h.workspace_id AND t.dataset_id=h.dataset_id AND t.revision=h.revision
       WHERE h.workspace_id=? AND h.dataset_id=? AND h.revision<? AND h.previous_json IS NOT NULL
         AND json_extract(h.previous_json,'$.approvedRevisionHash') != json_extract(h.cursor_json,'$.approvedRevisionHash')
+      ORDER BY h.revision DESC LIMIT ?)
     UNION ALL
     SELECT j.checkpoint_revision,'Fields and rules',NULL,t.recorded_at_ms,j.approved_revision_hash,0,0,NULL,
       json_extract(j.checkpoint_previous_json,'$.approvedRevisionHash'),NULL,NULL,NULL FROM dohc_dataset_journals j
       LEFT JOIN dohc_dataset_checkpoint_times t ON t.workspace_id=j.workspace_id AND t.dataset_id=j.dataset_id AND t.revision=j.checkpoint_revision
       WHERE j.workspace_id=? AND j.dataset_id=? AND j.checkpoint_revision<? AND j.checkpoint_previous_json IS NOT NULL
         AND json_extract(j.checkpoint_previous_json,'$.approvedRevisionHash') != j.approved_revision_hash
-   )`;
-  const bindings = [
-    scope.workspaceId,
-    scope.datasetId,
-    before,
-    scope.workspaceId,
-    scope.datasetId,
-    before,
-    scope.workspaceId,
-    scope.datasetId,
-    before,
-  ];
-  const rows = historyStatement(
-    db,
-    `${changes} SELECT * FROM changes ORDER BY revision DESC LIMIT ?`,
-  ).all(...bindings, limit + 1);
+   ) SELECT * FROM changes ORDER BY revision DESC LIMIT ?`,
+  ).all(...part, limit + 1, ...part, limit + 1, ...part, limit + 1);
   let olderRecordedAtMs = rows.find((row) => row.recorded_at_ms !== null)?.recorded_at_ms ?? null;
-  if (metadataOnly && rows[0]?.recorded_at_ms === null && olderRecordedAtMs === null) {
+  if (metadataOnly && rows[0]?.recorded_at_ms === null && olderRecordedAtMs === null)
+    // Rule changes start from their times, so ones without a time are never read.
     olderRecordedAtMs =
       historyStatement(
         db,
-        `${changes} SELECT recorded_at_ms FROM changes WHERE recorded_at_ms IS NOT NULL ORDER BY revision DESC LIMIT 1`,
-      ).get(...bindings)?.recorded_at_ms ?? null;
-  }
+        `SELECT recorded_at_ms FROM (
+    SELECT * FROM (SELECT revision,recorded_at_ms FROM dohc_dataset_events
+      WHERE workspace_id=? AND dataset_id=? AND revision<? ORDER BY revision DESC LIMIT 1)
+    UNION ALL
+    SELECT * FROM (SELECT t.revision,t.recorded_at_ms FROM dohc_dataset_checkpoint_times t
+      CROSS JOIN dohc_dataset_checkpoint_history h ON h.workspace_id=t.workspace_id AND h.dataset_id=t.dataset_id AND h.revision=t.revision
+      WHERE t.workspace_id=? AND t.dataset_id=? AND t.revision<? AND h.previous_json IS NOT NULL
+        AND json_extract(h.previous_json,'$.approvedRevisionHash') != json_extract(h.cursor_json,'$.approvedRevisionHash')
+      ORDER BY t.revision DESC LIMIT 1)
+    UNION ALL
+    SELECT t.revision,t.recorded_at_ms FROM dohc_dataset_journals j
+      JOIN dohc_dataset_checkpoint_times t ON t.workspace_id=j.workspace_id AND t.dataset_id=j.dataset_id AND t.revision=j.checkpoint_revision
+      WHERE j.workspace_id=? AND j.dataset_id=? AND j.checkpoint_revision<? AND j.checkpoint_previous_json IS NOT NULL
+        AND json_extract(j.checkpoint_previous_json,'$.approvedRevisionHash') != j.approved_revision_hash
+   ) ORDER BY revision DESC LIMIT 1`,
+      ).get(...part, ...part, ...part)?.recorded_at_ms ?? null;
   const entries = [];
   let undoBytes = 0;
   for (const row of rows.slice(0, limit)) {
