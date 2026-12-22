@@ -16,7 +16,7 @@ One private home, many [canvases](CONTEXT.md#desktop-canvas). Start immediately 
 
 - Create reusable lists and apps in the home’s Library. Keep existing sources in place. Widgets reference sources with per-placement settings. Placing one grants no access. Removal and settlement preserve sources. Conversations stay per canvas.
 - Check [DesktopRoot](apps/desktop/src/renderer/DesktopRoot.tsx). Owned local and connected homes use [CanvasShell](apps/desktop/src/renderer/canvas/CanvasShell.tsx). Received shares and joined workspaces use the isolated [shared view](apps/desktop/src/renderer/SharedWorkspaceView.tsx).
-- [Test](apps/desktop/e2e/verification-smoke.spec.ts) existing work, creation from empty, switching and reopening. Verify support on each target before claiming it.
+- [Test](apps/desktop/e2e/verification-smoke.spec.ts) the paths your change affects: existing work, creation from empty, switching or reopening. Verify support on each target before claiming it.
 
 ## Product boundaries
 
@@ -41,6 +41,6 @@ Get human approval before breaking a boundary or invariant.
 - Isolate parallel changes in worktrees containing their dependencies. Check entry points. Hand off commit, verified action and gaps.
 - Replace obsolete contracts and update callers, tests and docs together. Shipped engine migrations are append-only.
 - Follow [verification](docs/engineering/verify-agent-work.md). Isolate builds, profiles and test data. Stop only your processes. Never run fork code on maintainer hosts.
-- Reproduce bugs before fixing. Test observable behavior afterward. Wait for conditions. Typecheck affected packages, run focused tests, `pnpm fmt` for JS/TS and `pnpm test:repo:source`. Use [rust-gate](.agents/skills/rust-gate/SKILL.md), never bare Cargo.
+- Reproduce bugs before fixing. Test observable behavior afterward. Wait for conditions. After your last edit, typecheck affected packages, run focused tests, `pnpm fmt` for JS/TS and `pnpm test:repo:source` once. Rerun what later edits or failures affect. Cloud checks on ready, non-fork PRs are the full run. Use [rust-gate](.agents/skills/rust-gate/SKILL.md), never bare Cargo.
 
 See [phone](apps/mobile/AGENTS.md), [terms](CONTEXT.md), [shared app playtest](docs/engineering/shared-app-playtest.md) and [security boundaries](docs/engineering/security-boundaries.md).
