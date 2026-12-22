@@ -47,11 +47,7 @@ describe("mobile architectural invariants", () => {
   it("opens every file by its path through fileRoute", () => {
     // The sample build has one workspace, and its test routes open a page before any screen has read it.
     // A canvas card's link also names its store instance.
-    const allowed = new Set([
-      "src/workspace/fileRoute.ts",
-      "src/testRoute/sample.ts",
-      "src/canvas/sources/sources.ts",
-    ]);
+    const allowed = new Set(["src/testRoute/sample.ts", "src/canvas/sources/sources.ts"]);
     const link =
       /pathname:[^,]*"\/(?:page|sketch|file|document-collection)"[^,]*,\s*params:\s*(\{(?:[^{}]|\{[^{}]*\})*\})/g;
     const handWritten: string[] = [];

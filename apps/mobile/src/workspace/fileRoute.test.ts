@@ -38,7 +38,7 @@ it("keeps the object and the heading a link names", () => {
   ).toMatchObject({ workspace: "ws-1", path: "a.md", objectId: "obj%2D1", heading: "50%25 off" });
 });
 
-it.each(["Save 50%25 now", "100%", "%7B", ["a%20b"]])(
+it.each(["Save 50%25 now", "100%", "%22", "%7B", ["a%20b"]])(
   "gives the field editor the value %j exactly as it was entered",
   (value) => {
     const { value: sent } = received(fieldEditorRoute("discount", value)) as { value: string };
