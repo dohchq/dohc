@@ -4,6 +4,7 @@ import { createRef, Profiler, useState, type ReactNode } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Placement } from "./types";
 
@@ -588,10 +589,42 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
     }),
   );
   expect(stage.querySelector(".cv-drop")).toBeNull();
-  fireEvent.click(within(app).getByRole("button", { name: "Widget settings" }));
-  expect(screen.getByRole("menuitem", { name: "Zoom to widget", hidden: true })).toBeTruthy();
-  expect(screen.queryByRole("menuitem", { name: "Reset size", hidden: true })).toBeNull();
-  expect(screen.queryByRole("menuitem", { name: "Remove from canvas", hidden: true })).toBeNull();
+  // Nothing here can change, so the widget has no menu.
+  expect(within(app).queryByRole("button", { name: "Widget settings" })).toBeNull();
+});
+
+it("offers Reset size only on a resized widget and keeps the grip's full instructions for assistive tech", () => {
+  const { width, height } = widgetSize({ kind: "app" });
+  const onMove = vi.fn();
+  const stage = (bounds: Placement["bounds"]) => (
+    <CanvasStage
+      placements={[{ ...placements[0]!, bounds }]}
+      camera={initial}
+      activeId={null}
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onExpand={vi.fn()}
+      onMove={onMove}
+      onRemove={vi.fn()}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />
+  );
+  const { rerender } = render(stage({ x: 10, y: 20, width, height }));
+  const settings = screen.getByRole("button", { name: "Widget settings" });
+  fireEvent.click(settings);
+  expect(screen.getAllByRole("menuitem", { hidden: true }).map((row) => row.textContent)).toEqual([
+    "Remove from canvas",
+  ]);
+  fireEvent.click(settings);
+  rerender(stage({ x: 10, y: 20, width: width + 80, height }));
+  fireEvent.click(settings);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Reset size", hidden: true }));
+  expect(onMove).toHaveBeenCalledWith("stock", { x: 10, y: 20, width, height });
+  const grip = screen.getByRole("group", { name: "stock" });
+  expect(grip.title).toBe("Double-click to expand");
+  expect(grip.getAttribute("aria-description")).toContain("Alt plus arrow keys to resize");
 });
 
 it("brings a widget into view only when part of it is out of view, framing what it is given", () => {

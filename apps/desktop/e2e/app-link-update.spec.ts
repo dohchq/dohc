@@ -20,7 +20,6 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  manageList,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -184,7 +183,7 @@ test("@app-link-update a copied app link opens each new version of a Collection 
         await review.getByRole("button", { name: "Approve change", exact: true }).click();
         await expect(review).toBeHidden();
         await expect(fields).toBeHidden();
-        await manageList(collection, "Create form");
+        await widgetMenu(collection, "Create form");
         const formDialog = page.getByTestId("create-dataset-form-dialog");
         await formDialog.getByRole("button", { name: "Create form", exact: true }).click();
         await expect(formDialog).toBeHidden();

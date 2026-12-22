@@ -650,10 +650,15 @@ export async function createCanvasList(
   return list;
 }
 
-/** Picks an item from a widget's Widget settings menu. */
+/** Picks an item from a widget's Widget settings menu, or from the rows its More row opens. */
 export async function widgetMenu(widget: Locator, item: string): Promise<void> {
   await widget.getByRole("button", { name: "Widget settings", exact: true }).click();
-  const entry = widget.page().getByRole("menuitem", { name: item, exact: true });
+  const menu = widget.page().getByRole("menu", { name: "Widget settings", exact: true });
+  await expect(menu).toBeVisible();
+  const entry = menu.getByRole("menuitem", { name: item, exact: true });
+  const more = menu.getByRole("menuitem", { name: "More", exact: true });
+  await expect(entry.or(more).first()).toBeVisible();
+  if (!(await entry.isVisible())) await more.click();
   await expect(entry).toBeEnabled();
   await entry.click();
 }
@@ -710,12 +715,4 @@ export function placeCanvasFile(page: Page, path: string, folderLabel?: string):
       `^Add (${escapeRegExp(title)})${markdown ? escapeRegExp(name.slice(-3)) : ""}, file${folder}$`,
     ),
   );
-}
-
-/** Picks an item from a list widget's Manage list menu. */
-export async function manageList(list: Locator, item: string): Promise<void> {
-  await list.getByRole("button", { name: "Manage list", exact: true }).click();
-  const entry = list.page().getByRole("menuitem", { name: item, exact: true });
-  await expect(entry).not.toHaveAttribute("aria-disabled", "true");
-  await entry.click();
 }

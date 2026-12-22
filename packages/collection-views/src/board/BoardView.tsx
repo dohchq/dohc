@@ -68,6 +68,8 @@ export interface BoardViewProps {
   groupFooter?: (group: CollectionRecordGroup, index: number) => ReactNode;
   /** Receives the records the column draws, which include cards moved there and not yet read. */
   groupCount?: (group: CollectionRecordGroup, index: number) => string;
+  /** Leaves out the empty column of records with no value, except while a card is dragged, which can land there. That column comes last. */
+  hideEmptyNoValue?: boolean;
   /** Changes the host has not confirmed, shown in place of stored values, so a card stays where it was dropped. */
   cellStatuses?: TableCellStatuses;
 }
@@ -731,6 +733,7 @@ export function BoardView({
   recordName,
   groupFooter,
   groupCount,
+  hideEmptyNoValue = false,
   cellStatuses: statuses = NO_STATUSES,
 }: BoardViewProps) {
   const changes = useStatusesChange(statuses);
@@ -744,10 +747,13 @@ export function BoardView({
     [schema, groupBy],
   );
   const paged = groupFooter !== undefined;
-  const columns = useMemo(
-    () => withMoves(boardColumns(groups, groupField, paged), groupBy, statuses),
-    [groups, groupField, paged, groupBy, statuses, changes],
-  );
+  const columns = useMemo(() => {
+    const all = withMoves(boardColumns(groups, groupField, paged), groupBy, statuses);
+    // Last, so showing it as a drag starts moves no other column.
+    return hideEmptyNoValue
+      ? [...all.filter((c) => c.value !== null), ...all.filter((c) => c.value === null)]
+      : all;
+  }, [groups, groupField, paged, groupBy, statuses, changes, hideEmptyNoValue]);
   const cardIndex = useMemo(() => {
     const map = new Map<string, { record: CollectionRecord; columnIndex: number }>();
     columns.forEach((column, columnIndex) => {
@@ -796,6 +802,19 @@ export function BoardView({
           const option =
             typeof column.value === "string" && options?.has(column.value) ? column.value : null;
           const label = columnLabel(column.value, groupField, personLabel, fieldLabel);
+          const footer =
+            group && column.groupIndex !== null
+              ? groupFooter?.(group, column.groupIndex)
+              : undefined;
+          if (
+            hideEmptyNoValue &&
+            column.value === null &&
+            !column.records.length &&
+            !footer &&
+            draggingId === null &&
+            columns.length > 1
+          )
+            return null;
           return (
             <BoardColumn
               key={valueKey(column.value)}
@@ -824,11 +843,7 @@ export function BoardView({
               personLabel={personLabel}
               fieldLabel={fieldLabel}
               recordName={recordName}
-              footer={
-                group && column.groupIndex !== null
-                  ? groupFooter?.(group, column.groupIndex)
-                  : undefined
-              }
+              footer={footer}
               count={
                 group && column.groupIndex !== null
                   ? groupCount?.({ ...group, records: column.records }, column.groupIndex)

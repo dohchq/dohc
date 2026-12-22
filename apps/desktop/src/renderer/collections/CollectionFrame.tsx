@@ -156,6 +156,8 @@ export interface CollectionFrameProps extends Omit<HTMLAttributes<HTMLElement>, 
   /** What the page says beside the name: a failed read with its Retry, paused writes, a failed write. */
   status?: ReactNode;
   showTabs?: boolean;
+  /** A canvas widget's head and … menu hold every control but Filter and search, which show with `tools`. */
+  widget?: { tools: boolean };
   tabs: readonly CollectionFrameTab[];
   activeTabId: string;
   onSelectTab: (id: string) => void;
@@ -192,6 +194,7 @@ export function CollectionFrame({
   count,
   status,
   showTabs = true,
+  widget,
   tabs,
   activeTabId,
   onSelectTab,
@@ -229,112 +232,116 @@ export function CollectionFrame({
       aria-label={name}
       className={`@container/collection flex min-h-0 min-w-0 flex-1 flex-col bg-bg${className ? ` ${className}` : ""}`}
     >
-      <header
-        data-collection-heading=""
-        className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4"
-      >
-        <div className="flex min-w-0 flex-[999_1_224px] items-center gap-x-2.5 @max-[520px]/collection:grid @max-[520px]/collection:flex-[999_1_125px] @max-[520px]/collection:grid-cols-[auto_minmax(0,1fr)] @max-[520px]/collection:gap-x-2">
-          {onSetIcon ? (
-            <>
-              <button
-                ref={iconButtonRef}
-                type="button"
+      {!widget && (
+        <header
+          data-collection-heading=""
+          className="flex shrink-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 pt-3 @min-[520px]/collection:px-4 @min-[520px]/collection:pt-4"
+        >
+          <div className="flex min-w-0 flex-[999_1_224px] items-center gap-x-2.5 @max-[520px]/collection:grid @max-[520px]/collection:flex-[999_1_125px] @max-[520px]/collection:grid-cols-[auto_minmax(0,1fr)] @max-[520px]/collection:gap-x-2">
+            {onSetIcon ? (
+              <>
+                <button
+                  ref={iconButtonRef}
+                  type="button"
+                  data-testid="collection-icon"
+                  aria-label={icon ? "Change icon" : "Set icon"}
+                  title={icon ? "Change icon" : "Set icon"}
+                  aria-expanded={iconPickerAt !== null}
+                  aria-haspopup="dialog"
+                  onClick={openIconPicker}
+                  className="dohc-focus-row row-span-2 grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal transition-colors hover:bg-hover hover:text-ink"
+                >
+                  <ObjectGlyph kind="collection" icon={icon} size={16} />
+                </button>
+                {iconPickerAt
+                  ? createPortal(
+                      <IconPicker
+                        icon={icon}
+                        style={{
+                          position: "fixed",
+                          left: Math.max(8, Math.min(iconPickerAt.x, window.innerWidth - 280)),
+                          top: Math.max(8, Math.min(iconPickerAt.y, window.innerHeight - 280)),
+                        }}
+                        onChoose={(next) => {
+                          setIconPickerAt(null);
+                          onSetIcon(next);
+                        }}
+                        onRemove={() => {
+                          setIconPickerAt(null);
+                          onSetIcon(undefined);
+                        }}
+                        onClose={() => setIconPickerAt(null)}
+                        returnFocus={() => iconButtonRef.current}
+                      />,
+                      document.body,
+                    )
+                  : null}
+              </>
+            ) : (
+              <span
+                aria-hidden
                 data-testid="collection-icon"
-                aria-label={icon ? "Change icon" : "Set icon"}
-                title={icon ? "Change icon" : "Set icon"}
-                aria-expanded={iconPickerAt !== null}
-                aria-haspopup="dialog"
-                onClick={openIconPicker}
-                className="dohc-focus-row row-span-2 grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal transition-colors hover:bg-hover hover:text-ink"
+                className="row-span-2 grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal"
               >
                 <ObjectGlyph kind="collection" icon={icon} size={16} />
-              </button>
-              {iconPickerAt
-                ? createPortal(
-                    <IconPicker
-                      icon={icon}
-                      style={{
-                        position: "fixed",
-                        left: Math.max(8, Math.min(iconPickerAt.x, window.innerWidth - 280)),
-                        top: Math.max(8, Math.min(iconPickerAt.y, window.innerHeight - 280)),
-                      }}
-                      onChoose={(next) => {
-                        setIconPickerAt(null);
-                        onSetIcon(next);
-                      }}
-                      onRemove={() => {
-                        setIconPickerAt(null);
-                        onSetIcon(undefined);
-                      }}
-                      onClose={() => setIconPickerAt(null)}
-                      returnFocus={() => iconButtonRef.current}
-                    />,
-                    document.body,
-                  )
-                : null}
-            </>
-          ) : (
-            <span
-              aria-hidden
-              data-testid="collection-icon"
-              className="row-span-2 grid size-8 shrink-0 place-items-center rounded-lg bg-hue-teal/10 text-hue-teal"
-            >
-              <ObjectGlyph kind="collection" icon={icon} size={16} />
-            </span>
-          )}
-          <h1 className="m-0 flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight text-ink @max-[520px]/collection:text-base">
-            <span className="truncate" title={name}>
-              {name}
-            </span>
-          </h1>
-          {count !== undefined ? (
-            <span
-              data-testid="collection-record-count"
-              className="shrink-0 text-[12px] tabular-nums text-muted @max-[520px]/collection:col-start-2"
-            >
-              {count}
-            </span>
-          ) : null}
-        </div>
-        <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          {actions
-            ?.filter((action) => action.atTitle)
-            .map((action) => (
-              <SecondaryButton
-                key={action.id}
-                aria-label={action.label}
-                title={action.label}
-                disabled={action.disabled}
-                onClick={(event) => action.onClick(event.currentTarget)}
-                className="inline-flex shrink-0 items-center gap-1.5 @max-[540px]/collection:px-2"
+              </span>
+            )}
+            <h1 className="m-0 flex min-w-0 items-center gap-2 text-xl font-semibold tracking-tight text-ink @max-[520px]/collection:text-base">
+              <span className="truncate" title={name}>
+                {name}
+              </span>
+            </h1>
+            {count !== undefined ? (
+              <span
+                data-testid="collection-record-count"
+                className="shrink-0 text-[12px] tabular-nums text-muted @max-[520px]/collection:col-start-2"
               >
-                {action.icon}
-                <span className={action.icon ? "@max-[540px]/collection:sr-only" : ""}>
-                  {action.label}
-                </span>
-              </SecondaryButton>
-            ))}
-          {newRecord ? (
-            <PrimaryButton
-              data-testid="collection-new-record"
-              aria-label="New record"
-              title="New record"
-              // A table with a new row open keeps the row through this press, and moves the cursor to it.
-              data-starts-new-record=""
-              disabled={newRecord.disabled}
-              onClick={(event) => newRecord.onClick(event.currentTarget)}
-              className="inline-flex shrink-0 items-center gap-1.5 pl-2"
-            >
-              <Plus size={14} strokeWidth={1.9} aria-hidden />
-              <span className="@max-[380px]/collection:sr-only">New record</span>
-            </PrimaryButton>
-          ) : null}
+                {count}
+              </span>
+            ) : null}
+          </div>
+          <div className="ml-auto flex shrink-0 items-center gap-1.5">
+            {actions
+              ?.filter((action) => action.atTitle)
+              .map((action) => (
+                <SecondaryButton
+                  key={action.id}
+                  aria-label={action.label}
+                  title={action.label}
+                  disabled={action.disabled}
+                  onClick={(event) => action.onClick(event.currentTarget)}
+                  className="inline-flex shrink-0 items-center gap-1.5 @max-[540px]/collection:px-2"
+                >
+                  {action.icon}
+                  <span className={action.icon ? "@max-[540px]/collection:sr-only" : ""}>
+                    {action.label}
+                  </span>
+                </SecondaryButton>
+              ))}
+            {newRecord ? (
+              <PrimaryButton
+                data-testid="collection-new-record"
+                aria-label="New record"
+                title="New record"
+                // A table with a new row open keeps the row through this press, and moves the cursor to it.
+                data-starts-new-record=""
+                disabled={newRecord.disabled}
+                onClick={(event) => newRecord.onClick(event.currentTarget)}
+                className="inline-flex shrink-0 items-center gap-1.5 pl-2"
+              >
+                <Plus size={14} strokeWidth={1.9} aria-hidden />
+                <span className="@max-[380px]/collection:sr-only">New record</span>
+              </PrimaryButton>
+            ) : null}
 
-          <ActionsMenu label={menuLabel} sections={menu} />
-        </div>
-      </header>
+            <ActionsMenu label={menuLabel} sections={menu} />
+          </div>
+        </header>
+      )}
       {status ? (
-        <div className="flex min-w-0 shrink-0 items-center gap-2 px-4 pt-1.5 empty:hidden">
+        <div
+          className={`flex min-w-0 shrink-0 items-center gap-2 px-4 empty:hidden ${widget ? "py-1.5" : "pt-1.5"}`}
+        >
           {status}
         </div>
       ) : null}
@@ -343,63 +350,69 @@ export function CollectionFrame({
         fewer than 192px would be left for the tabs. The tabs take the row's spare room, so they scroll last.
         Each part draws the hairline under itself, so the line is whole on one row and on two.
       */}
-      <div data-view-tools="" className="flex shrink-0 flex-wrap items-stretch pt-2">
-        {(showTabs || viewField) && (
-          <div className="flex min-w-48 flex-[999_1_0%] items-center gap-1 border-b border-line pl-3">
-            {showTabs && (
-              <ViewTabs
-                tabs={tabs}
-                activeId={activeTabId}
-                onSelect={onSelectTab}
-                onPoint={onTabPointed}
-                disabled={tabsDisabled}
-                views={views}
-              />
+      {(!widget || widget.tools) && (
+        <div data-view-tools="" className="flex shrink-0 flex-wrap items-stretch pt-2">
+          {(showTabs || viewField) && (
+            <div className="flex min-w-48 flex-[999_1_0%] items-center gap-1 border-b border-line pl-3">
+              {showTabs && (
+                <ViewTabs
+                  tabs={tabs}
+                  activeId={activeTabId}
+                  onSelect={onSelectTab}
+                  onPoint={onTabPointed}
+                  disabled={tabsDisabled}
+                  views={views}
+                />
+              )}
+              {showTabs && <span className="flex-1" />}
+              {viewField && viewField.options.length > 0 ? (
+                <ViewFieldControl field={viewField} disabled={tabsDisabled} />
+              ) : null}
+            </div>
+          )}
+          <div className="flex grow flex-wrap items-center justify-end gap-1 border-b border-line py-1 pl-2 pr-3">
+            {actions
+              ?.filter((action) => !action.atTitle)
+              .map((action) => (
+                <GhostButton
+                  key={action.id}
+                  size="toolbar"
+                  disabled={action.disabled}
+                  onClick={(event) => action.onClick(event.currentTarget)}
+                  title={action.label}
+                  aria-label={action.label}
+                  className="inline-flex shrink-0 items-center gap-1.5"
+                >
+                  {action.icon}
+                  <span className={action.icon ? "@max-[740px]/collection:sr-only" : ""}>
+                    {action.label}
+                  </span>
+                </GhostButton>
+              ))}
+            {automations && (automations.count > 0 || automations.open) ? (
+              <GhostButton
+                size="toolbar"
+                data-testid="collection-automations-button"
+                aria-pressed={automations.open}
+                disabled={automations.disabled}
+                onClick={automations.onToggle}
+              >
+                <Zap size={14} strokeWidth={1.9} aria-hidden />
+                Automations
+                {automations.count > 0 ? (
+                  <span className="text-[12px] tabular-nums text-subtle">{automations.count}</span>
+                ) : null}
+              </GhostButton>
+            ) : null}
+            {!widget && tabs.some((tab) => tab.id === activeTabId && tab.kind === "table") && (
+              <TableShortcuts />
             )}
-            {showTabs && <span className="flex-1" />}
-            {viewField && viewField.options.length > 0 ? (
-              <ViewFieldControl field={viewField} disabled={tabsDisabled} />
+            {search ? (
+              <SearchBox search={search} contextKey={activeTabId} autoFocus={!!widget} />
             ) : null}
           </div>
-        )}
-        <div className="flex grow flex-wrap items-center justify-end gap-1 border-b border-line py-1 pl-2 pr-3">
-          {actions
-            ?.filter((action) => !action.atTitle)
-            .map((action) => (
-              <GhostButton
-                key={action.id}
-                size="toolbar"
-                disabled={action.disabled}
-                onClick={(event) => action.onClick(event.currentTarget)}
-                title={action.label}
-                aria-label={action.label}
-                className="inline-flex shrink-0 items-center gap-1.5"
-              >
-                {action.icon}
-                <span className={action.icon ? "@max-[740px]/collection:sr-only" : ""}>
-                  {action.label}
-                </span>
-              </GhostButton>
-            ))}
-          {automations && (automations.count > 0 || automations.open) ? (
-            <GhostButton
-              size="toolbar"
-              data-testid="collection-automations-button"
-              aria-pressed={automations.open}
-              disabled={automations.disabled}
-              onClick={automations.onToggle}
-            >
-              <Zap size={14} strokeWidth={1.9} aria-hidden />
-              Automations
-              {automations.count > 0 ? (
-                <span className="text-[12px] tabular-nums text-subtle">{automations.count}</span>
-              ) : null}
-            </GhostButton>
-          ) : null}
-          {tabs.some((tab) => tab.id === activeTabId && tab.kind === "table") && <TableShortcuts />}
-          {search ? <SearchBox search={search} contextKey={activeTabId} /> : null}
         </div>
-      </div>
+      )}
       {activeQuery && activeQuery.items.length > 0 ? (
         <div
           data-testid="collection-active-query"
@@ -440,7 +453,7 @@ export function CollectionFrame({
               ) : null}
             </span>
           ))}
-          {activeQuery.onClearAll ? (
+          {activeQuery.onClearAll && !(widget && activeQuery.items.length === 1) ? (
             <button
               type="button"
               disabled={activeQuery.disabled}
@@ -528,9 +541,11 @@ function TableShortcuts() {
 function SearchBox({
   search,
   contextKey,
+  autoFocus,
 }: {
   search: NonNullable<CollectionFrameProps["search"]>;
   contextKey: string;
+  autoFocus: boolean;
 }) {
   const timer = useRef<number | null>(null);
   const pendingValue = useRef<string | null>(null);
@@ -567,6 +582,7 @@ function SearchBox({
       }}
     >
       <input
+        autoFocus={autoFocus}
         aria-label={search.label ?? "Search records"}
         title={search.hint}
         placeholder={search.label ?? "Search records"}

@@ -952,7 +952,7 @@ it("builds a page's right-click menu from what Chromium reported, never a passwo
     "Forward",
     "Reload",
     "—",
-    "Clip to Note",
+    "Clip to note",
     "Add to Room draft",
     "—",
     "Inspect element",
@@ -960,7 +960,7 @@ it("builds a page's right-click menu from what Chromium reported, never a passwo
   expect(page.find((i) => i.label === "Forward")!.enabled).toBe(false);
   click(page, "Open link beside");
   expect(actions.link).toHaveBeenCalledWith("beside", "https://example.com/next");
-  click(page, "Clip to Note");
+  click(page, "Clip to note");
   expect(actions.handoff).toHaveBeenCalledWith("clip-to-note", "a".repeat(8000));
 
   // A link the canvas browser won't open, and a password field's selection, are left out.

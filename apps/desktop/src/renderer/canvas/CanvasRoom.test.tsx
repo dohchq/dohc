@@ -227,6 +227,18 @@ it("drops an explicit request when sharing changes and never restores it", async
   expect(started()[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("says who can read a Room only while its canvas may be shared", async () => {
+  const audience = () => screen.queryByText("Others may read past messages.");
+  const view = render(room("Shop"));
+  expect(audience()).toBeNull();
+  for (const shared of [true, "canvas"] as const) {
+    view.rerender(room("Shop", nova, undefined, shared));
+    expect(audience()).toBeTruthy();
+  }
+  view.rerender(room("Shop"));
+  expect(audience()).toBeNull();
+});
+
 it("chooses a local agent for just one post and keeps the model per Room", async () => {
   const view = render(room("Shop"));
   await screen.findByText("Send a message to the Room");

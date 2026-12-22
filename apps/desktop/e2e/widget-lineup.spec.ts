@@ -119,6 +119,7 @@ test("widget lineup", async () => {
 
     await blankCanvas(page);
     await placeCanvasApp(page, "Counter");
+    await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
     await shoot(page, "10-app");
 
     await blankCanvas(page);

@@ -61,6 +61,8 @@ interface Props {
   recordDay?: AppBackendJson;
   /** Day shown by the calendar, for the host's New record button. */
   calendarDay?: React.RefObject<string | null>;
+  /** Shown in a canvas widget, which keeps only what its records need. */
+  widget: boolean;
   onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
   canMove(fieldId: string): boolean;
   cellStatuses: TableCellStatuses;
@@ -75,6 +77,8 @@ type Loaded = {
   columns: Column[];
   calendar: TransactionalPage | null;
   nearby: string[];
+  /** A widget's calendar is empty because its records have no date. */
+  undated: boolean;
   moreGroups: boolean;
   nextGroup: GroupCursor | null;
 };
@@ -147,7 +151,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
   );
   /** Reads what the view shows now, at this render's months, groups, and pages. */
   async function readView(signal: AbortSignal): Promise<Loaded> {
-    const { view, fields, read } = latest.current;
+    const { view, fields, read, widget } = latest.current;
     const base: Record<string, AppBackendJson> = {};
     if (view.search) base.search = view.search;
     if (view.filters.length) base.filters = view.filters;
@@ -160,6 +164,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     let columns: Column[] = [],
       calendar: TransactionalPage | null = null,
       nearby: string[] = [],
+      undated = false,
       moreGroups = false,
       nextGroup: GroupCursor | null = null;
     if (view.kind === "calendar") {
@@ -200,6 +205,17 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               nearest(range.end, "9999-12-31", "asc"),
             ])
           ).flat();
+          if (widget && !nearby.length)
+            undated =
+              parsePage(
+                await readPage({
+                  ...base,
+                  limit: 1,
+                  filters: [...view.filters, { fieldId: range.fieldId, value: null }],
+                }),
+                fields.map((field) => field.fieldId),
+                1,
+              ).rows.length > 0;
         } catch {
           signal.throwIfAborted();
         }
@@ -266,7 +282,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         columns.push({ value, page });
       }
     }
-    return { columns, calendar, nearby, moreGroups, nextGroup };
+    return { columns, calendar, nearby, undated, moreGroups, nextGroup };
   }
   const readLatest = useRef(readView);
   readLatest.current = readView;
@@ -422,6 +438,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               schema={schema}
               cellStatuses={props.cellStatuses}
               groups={groups}
+              hideEmptyNoValue={props.widget}
               groupBy={props.view.groupBy!}
               fieldLabel={fieldLabel}
               visibleFields={visibleFields}
@@ -466,16 +483,18 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
             />
           </div>
           {groups.length === 0 && (
-            <p className="m-0 px-5 text-sm text-muted">
-              No records match this board. Change the filters or add a record.
-            </p>
+            <p className="m-0 px-5 text-sm text-muted">No matching records.</p>
           )}
           {groupHistory.length > 0 || loaded.moreGroups ? (
             <footer className="flex items-center gap-2 px-5 pb-2 text-[12px] text-muted">
               <span className="mr-auto">
-                {groups.length} {groups.length === 1 ? "group" : "groups"} · Card counts are for
-                this page
-                {loaded.moreGroups ? " · More groups" : ""}
+                {!props.widget && (
+                  <>
+                    {groups.length} {groups.length === 1 ? "group" : "groups"} · Card counts are for
+                    this page
+                    {loaded.moreGroups ? " · More groups" : ""}
+                  </>
+                )}
               </span>
               <IconButton
                 aria-label="Previous groups"
@@ -538,10 +557,10 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
               }
             />
           </div>
-          <div className="px-5 pb-3">
-            <span className="text-[12px] text-muted">
-              Records without a date appear in the table.
-            </span>
+          <div className="px-5 pb-3 empty:hidden">
+            {!props.widget || loaded.undated ? (
+              <span className="text-[12px] text-muted">See undated records in Table.</span>
+            ) : null}
             {calendarPosition.history.length > 0 || loaded.calendar!.nextCursor
               ? pageControls(
                   calendarPosition,

@@ -8,7 +8,7 @@ import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
 import { ImageView } from "../ImageView";
-import { basenameOf, extensionOf } from "../path";
+import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
 import { chatFileLook } from "../workbench/chatFileLook";
@@ -200,16 +200,12 @@ export function FileWidget(props: Props) {
 
 function FileDetails({ ctx, path, retry }: Pick<Props, "ctx" | "path"> & { retry?: () => void }) {
   const name = basenameOf(path);
-  const suffix = name.lastIndexOf(".") > 0 ? extensionOf(name) : "";
   const Icon = retry ? (chatFileLook(path) === "video" ? Video : Headphones) : File;
   const reveal = useRevealFile(ctx, path);
   return (
     <div className="cv-empty overflow-auto px-4 py-3">
       <Icon size={26} strokeWidth={1.6} aria-hidden />
       <strong className="max-w-full font-medium text-ink wrap-anywhere">{name}</strong>
-      <span className="max-w-full wrap-anywhere">
-        {suffix ? suffix.toUpperCase() + " file" : "File"}
-      </span>
       {retry && <span role="alert">Could not play this file.</span>}
       <div className="flex flex-wrap justify-center">
         {retry && (

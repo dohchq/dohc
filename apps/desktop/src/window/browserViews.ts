@@ -164,7 +164,7 @@ export function browserContextMenuTemplate(
       item("Reload", () => actions.history("reload")),
     ],
     [
-      item("Clip to Note", () => actions.handoff("clip-to-note", selection || undefined)),
+      item("Clip to note", () => actions.handoff("clip-to-note", selection || undefined)),
       item("Add to Room draft", () => actions.handoff("add-to-room-draft", selection || undefined)),
     ],
     [item("Inspect element", actions.inspect)],

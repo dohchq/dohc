@@ -1,5 +1,5 @@
-import { ArrowUp, ExternalLink, GitBranch, LockKeyhole, RefreshCw, UserPlus } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, ArrowUp, ExternalLink, LockKeyhole, UserPlus } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { CanvasThreadLink, T3CodeModelChoice } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -9,11 +9,13 @@ import {
   useT3CodeAccess,
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
+import type { MenuEntry } from "../ui/Menu";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { AgentThreadAnswerDialog } from "../workbench/AgentThreadAnswerDialog";
 import type { Bounds } from "./types";
+import { WidgetMenuItems } from "./WidgetSettings";
 import "./threads.css";
 
 type Scope = { workspaceId: string; canvasId: string };
@@ -36,7 +38,6 @@ export function CanvasThreadPicker(
   const [projectId, project] = useState("");
   const [model, setModel] = useState<T3CodeModelChoice | null>(null);
   const [effort, setEffort] = useState<NewSource["effort"]>();
-  const [title, setTitle] = useState("");
   const [message, setMessage] = useState("");
   const { busy, setBusy } = props;
   useEffect(() => () => setBusy(false), [setBusy]);
@@ -45,12 +46,12 @@ export function CanvasThreadPicker(
   const last = useRef<{ key: string; id: string } | null>(null);
   async function submit() {
     if (busy || !ready) return;
-    const key = JSON.stringify([projectId, model, effort, title, message]);
+    const key = JSON.stringify([projectId, model, effort, message]);
     if (key !== last.current?.key) last.current = { key, id: crypto.randomUUID() };
     const source: LinkInput["source"] | null = create
       ? {
           kind: "new",
-          title: title.trim() || message.trim().split("\n")[0]!.slice(0, 80),
+          title: message.trim().split("\n")[0]!.slice(0, 80),
           message,
           projectId,
           model: model ?? undefined,
@@ -84,8 +85,7 @@ export function CanvasThreadPicker(
   return (
     <div className="cv-thread-picker">
       <p>
-        <LockKeyhole size={14} /> This widget stays on this device. Sharing the canvas leaves it
-        out.
+        <LockKeyhole size={14} /> This widget stays on this device, even when you share the canvas.
       </p>
       <fieldset disabled={busy}>
         <T3CodeChoice
@@ -99,7 +99,7 @@ export function CanvasThreadPicker(
               ? {
                   created: false,
                   picked: true,
-                  title,
+                  title: "",
                   onPick: project,
                   model,
                   onModel: setModel,
@@ -117,34 +117,16 @@ export function CanvasThreadPicker(
           }
         />
         {ready && create && (
-          <>
-            <label>
-              Thread name
-              <input
-                value={title}
-                maxLength={200}
-                placeholder="Use the first line"
-                onChange={(e) => setTitle(e.currentTarget.value)}
-              />
-            </label>
-            <label>
-              First message
-              <textarea
-                rows={4}
-                value={message}
-                placeholder="What should this thread work on?"
-                onChange={(e) => setMessage(e.currentTarget.value)}
-              />
-            </label>
-          </>
+          <label>
+            First message
+            <textarea
+              rows={4}
+              value={message}
+              onChange={(e) => setMessage(e.currentTarget.value)}
+            />
+          </label>
         )}
       </fieldset>
-      {ready && (
-        <p>
-          T3 Code works in its project with its own permissions. Only the text you send goes to the
-          thread.
-        </p>
-      )}
       {error && <p role="alert">{error}</p>}
       {ready && (
         <button
@@ -176,11 +158,22 @@ function Reconnect({ retry }: { retry: () => Promise<void> }) {
   );
 }
 
+// What a thread's status tells the person. One at rest says nothing.
+const statusOf = (thread: { status: string; waiting: boolean; readOnly?: boolean }) =>
+  thread.waiting
+    ? "Needs you"
+    : thread.readOnly
+      ? "Read only"
+      : thread.status === "idle" || thread.status === "completed"
+        ? undefined
+        : thread.status;
+
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
 export type ThreadDrafts = Map<string, { message: string; requestId: string }>;
 export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: ThreadDrafts }) {
   const { workspaceId, canvasId, link } = props;
-  const [childId, select] = useState<string>();
+  const [child, setChild] = useState<{ id: string; title: string }>();
+  const childId = child?.id;
   const target = { workspaceId, canvasId, linkId: link.id, childId };
   const session = useWorkspaceSession();
   const read = useWorkspaceQuery(session, {
@@ -200,6 +193,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const draftKey = JSON.stringify([link.id, childId]);
   const [, setDraftVersion] = useState(0);
   const draft = props.drafts.get(draftKey);
+  const root = useRef<HTMLDivElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const follow = useRef(true);
   useLayoutEffect(() => {
@@ -242,81 +236,96 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       if (sends.isCurrent(token)) setBusy(false);
     }
   }
-  const children = view?.children ?? [];
-  const waiting = children.filter((c) => c.waiting).length;
+  function show(next?: { id: string; title: string }) {
+    setChild(next);
+    setError("");
+    share(false);
+    follow.current = true;
+    // The button that switched can go away with the thread it was on.
+    root.current?.focus({ preventScroll: true });
+  }
+  const latest = useRef({ open, show });
+  latest.current = { open, show };
+  const menu = useMemo<MenuEntry[]>(() => {
+    const children = view?.children ?? [];
+    return [
+      ...(childId || children.length
+        ? [
+            {
+              id: "thread-main",
+              label: "Main thread",
+              checked: !childId,
+              disabled: busy,
+              onSelect: () => latest.current.show(),
+            },
+            ...children.map((c) => ({
+              id: "thread-child:" + c.id,
+              label: c.title,
+              title: c.title,
+              description: statusOf(c),
+              checked: c.id === childId,
+              disabled: busy,
+              onSelect: () => latest.current.show(c),
+            })),
+            "separator" as const,
+          ]
+        : []),
+      {
+        id: "thread-open",
+        label: "Open in T3 Code",
+        description: view?.model,
+        icon: <ExternalLink size={15} />,
+        onSelect: () => void latest.current.open(),
+      },
+      {
+        id: "thread-guest",
+        label: "How to share",
+        icon: <UserPlus size={15} />,
+        onSelect: () => share(true),
+      },
+    ];
+  }, [view, childId, busy]);
+  const status = view && statusOf(view);
+  const waiting = view?.children.filter((c) => c.waiting && c.id !== childId) ?? [];
   return (
-    <div className="cv-thread">
-      <div className="cv-thread-tools">
-        <span title="Only you see this widget on the canvas. Guest access is separate.">
-          <LockKeyhole size={13} /> Your thread
-        </span>
-        <button
-          className="cv-icon"
-          aria-label="Refresh thread"
-          title="Refresh thread"
-          disabled={pending}
-          onClick={() => void retry()}
-        >
-          <RefreshCw size={14} />
-        </button>
-        <button
-          className="cv-icon"
-          aria-label="Share with guest"
-          title="Share with guest"
-          aria-expanded={guest}
-          onClick={() => share(!guest)}
-        >
-          <UserPlus size={15} />
-        </button>
-        <button className="cv-btn" onClick={() => void open()}>
-          Open in T3 Code <ExternalLink size={13} />
-        </button>
-      </div>
+    <div
+      className="cv-thread"
+      ref={root}
+      role="group"
+      aria-label={view?.title ?? child?.title ?? link.title}
+      tabIndex={-1}
+    >
+      <WidgetMenuItems entries={menu} />
       {guest && (
-        <section className="cv-thread-guest">
-          <strong>Share with a guest in T3 Code</strong>
+        <section className="cv-thread-guest" aria-label="How to share">
           <p>
-            Open this thread in T3 Code and choose Share with guest. This needs T3 Connect and guest
-            links in Labs.
+            In T3 Code, open this thread and choose <strong>Share with guest</strong>. You need T3
+            Connect and guest links enabled in Labs.
           </p>
           <p>
-            One guest in one browser can see messages, files and output for 24 hours. You choose
-            Send or Dismiss in T3 Code for each suggestion.
+            For 24 hours, one guest in one browser can see messages, files and output. Each
+            suggestion waits for you to choose <strong>Send</strong> or <strong>Dismiss</strong> in
+            T3 Code.
           </p>
-          <button className="cv-btn" onClick={() => share(false)}>
-            Got it
+          <button className="cv-btn" autoFocus onClick={() => share(false)}>
+            Close
           </button>
         </section>
       )}
-      {(childId || children.length > 0) && (
-        <label className="cv-thread-children">
-          <GitBranch size={14} />
-          <select
-            aria-label="Thread and children"
-            disabled={busy}
-            value={childId ?? ""}
-            onChange={(e) => {
-              select(e.currentTarget.value || undefined);
-              setError("");
-              share(false);
-              follow.current = true;
-            }}
-          >
-            <option value="">Main thread{waiting ? " · " + waiting + " need you" : ""}</option>
-            {childId && !children.some((c) => c.id === childId) && (
-              <option value={childId}>Child thread</option>
-            )}
-            {children.map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.title} · {c.waiting ? "Needs you" : c.status}
-              </option>
-            ))}
-          </select>
-          <small>
-            {children.length}
-            {view?.more ? "+" : ""} related
-          </small>
-        </label>
+      {waiting.length > 0 && (
+        <div className="cv-thread-needs">
+          {waiting.map((c) => (
+            <button
+              key={c.id}
+              className="cv-btn"
+              title={c.title}
+              disabled={busy}
+              onClick={() => show(c)}
+            >
+              <span>{c.title}</span> · Needs you
+            </button>
+          ))}
+        </div>
       )}
       {failed && (
         <div className="cv-thread-notice" role="alert">
@@ -330,15 +339,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
           )}
         </div>
       )}
-      {!view && !failed && <div className="cv-empty">Reading thread…</div>}
+      {!view && !failed && <div className="cv-empty">Loading…</div>}
       {view && (
         <>
-          <div className="cv-thread-status">
-            <strong>
-              {view.waiting ? "Needs you" : view.readOnly ? "Read only" : view.status}
-            </strong>
-            <span>{view.model}</span>
-          </div>
+          {status && <div className="cv-thread-status">{status}</div>}
           <div
             className="cv-thread-log"
             ref={log}
@@ -349,8 +353,12 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
           >
             {view.messages.length === 0 && <div className="cv-empty">No messages yet</div>}
             {view.messages.map((m) => (
-              <div key={m.id} data-author={m.author}>
-                <b>{m.author === "user" ? "You" : "Agent"}</b>
+              <div
+                key={m.id}
+                role="group"
+                aria-label={m.author === "user" ? "You" : "Agent"}
+                data-author={m.author}
+              >
                 <p>
                   {m.text}
                   {m.truncated ? "…" : ""}
@@ -358,6 +366,18 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
               </div>
             ))}
           </div>
+        </>
+      )}
+      {child && (
+        <div className="cv-thread-child">
+          <button className="cv-btn" disabled={busy} onClick={() => show()}>
+            <ArrowLeft size={14} /> Main thread
+          </button>
+          <strong title={view?.title ?? child.title}>{view?.title ?? child.title}</strong>
+        </div>
+      )}
+      {view && (
+        <>
           {view.waiting ? (
             <div className="cv-thread-notice">
               {view.questionId ? (
@@ -366,18 +386,22 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
                 </button>
               ) : (
                 <button className="cv-btn" onClick={() => void open()}>
-                  Continue in T3 Code <ExternalLink size={14} />
+                  Open in T3 Code <ExternalLink size={14} />
                 </button>
               )}
             </div>
           ) : view.readOnly ? (
-            <p className="cv-thread-notice">Open in T3 Code to continue.</p>
+            <div className="cv-thread-notice">
+              <button className="cv-btn" onClick={() => void open()}>
+                Open in T3 Code <ExternalLink size={14} />
+              </button>
+            </div>
           ) : (
             <div className="cv-thread-send">
               <textarea
                 rows={2}
                 aria-label={"Message " + view.title}
-                placeholder={"Message " + view.title + "…"}
+                placeholder="Message…"
                 disabled={busy}
                 value={draft?.message ?? ""}
                 onChange={(e) => {

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BoardViewProps, CalendarViewProps } from "@dohc/collection-views";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
@@ -122,6 +123,20 @@ const dataset: TransactionalDatasetDescription = {
     },
   ],
 };
+const adding: TransactionalDatasetDescription = {
+  ...dataset,
+  operations: [
+    ...dataset.operations,
+    {
+      ...dataset.operations[1]!,
+      operationId: "add",
+      kind: "create",
+      label: "Add",
+      name: "add",
+      fieldIds: ["name", "status", "date"],
+    },
+  ],
+};
 const board: CollectionTableView = {
   viewId: "board",
   name: "Board",
@@ -207,17 +222,7 @@ function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Tod
             : field,
       ),
     })),
-    operations: [
-      ...dataset.operations,
-      {
-        ...dataset.operations[1]!,
-        operationId: "add",
-        kind: "create",
-        label: "Add",
-        name: "add",
-        fieldIds: ["name", "status", "date"],
-      },
-    ],
+    operations: adding.operations,
   };
   const props = {
     workspaceId: "w",
@@ -254,6 +259,189 @@ function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Tod
   };
 }
 
+/** Picks a row of a widget's … menu once its list has read. jsdom hides the menu's popover from roles. */
+async function pick(name: string, role: "menuitem" | "menuitemradio" = "menuitem", widget = 0) {
+  fireEvent.click(screen.getAllByRole("button", { name: "Widget settings" })[widget]!);
+  const row = () => screen.getByRole(role, { name, hidden: true });
+  await waitFor(() => expect(row().getAttribute("aria-disabled")).not.toBe("true"));
+  fireEvent.click(row());
+}
+/** A list in a canvas widget, holding one record. Its read answers `undated` to a search for records with no date. */
+function widgetList(
+  view: CollectionTableView,
+  more: Partial<ComponentProps<typeof TransactionalCollectionPage>> & {
+    undated?: boolean;
+    compact?: boolean;
+  } = {},
+) {
+  const { undated = false, compact, ...props } = more;
+  const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } }];
+  const invoke = async ({
+    operationId,
+    input,
+  }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit")
+      return { result: { id: 1, version: 2, priorValues: { status: "Todo" } } };
+    const { range, group, filters } = input as Record<string, AppBackendJson>;
+    if (range) return { result: { ...empty, range } };
+    if (group) {
+      const { value } = group as { value: AppBackendJson };
+      return { result: { ...empty, group, rows: value === "Todo" ? rows : [] } };
+    }
+    const forDates = JSON.stringify(filters ?? []).includes('"value":null');
+    return { result: { ...empty, rows: forDates && !undated ? [] : rows } };
+  };
+  const change = vi.fn((next: CollectionTableView) => {
+    view = next;
+    rerender(show());
+  });
+  const page = { workspaceId: "w", dataset, tableId: "table", invoke, onError: vi.fn(), ...props };
+  openCollectionChangeShell("w", page);
+  admitCollectionChanges("w");
+  const show = () => (
+    <WidgetFrame title="Orders" actions={[]}>
+      <TransactionalCollectionPage {...page} placementView={{ value: view, compact, change }} />
+    </WidgetFrame>
+  );
+  const { rerender } = render(show());
+  return { change };
+}
+const table: CollectionTableView = {
+  ...board,
+  viewId: "table",
+  kind: "table",
+  groupBy: undefined,
+};
+
+it("shows only records in a widget and keeps every other control in its one menu", async () => {
+  const onReviewSchema = vi.fn();
+  widgetList(table, { onReviewSchema });
+  await screen.findByText("Rose");
+  for (const name of ["New record", "Undo last edit", "Manage list", "Filter", "Add field"])
+    expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(screen.queryByRole("button", { name: /shortcuts/i })).toBeNull();
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  expect(screen.queryByTestId("collection-record-count")).toBeNull();
+  await pick("Fields and names");
+  expect(onReviewSchema).toHaveBeenCalledOnce();
+  await pick("Search and filter");
+  expect(document.activeElement).toBe(screen.getByRole("searchbox"));
+  expect(screen.getByRole("button", { name: "Filter" })).toBeTruthy();
+  await pick("Search and filter");
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+  expect(screen.queryByRole("menuitem", { name: "Refresh", hidden: true })).toBeNull();
+  fireEvent.click(screen.getByRole("menuitem", { name: "More", hidden: true }));
+  expect(screen.getByRole("menuitem", { name: "Refresh", hidden: true })).toBeTruthy();
+});
+
+it("shows saved search, filters and sort on a widget, each with its own remove button", async () => {
+  const saved: CollectionTableView = {
+    ...table,
+    search: "Ro",
+    filters: [{ fieldId: "status", value: "Todo" }],
+    sort: { fieldId: "name", direction: "asc" },
+  };
+  const { change } = widgetList(saved);
+  const remove = async (name: string) => {
+    await enabled(name);
+    fireEvent.click(screen.getByRole("button", { name }));
+  };
+  await enabled("Remove Sorted by Name, ascending");
+  await remove("Remove “Ro”");
+  expect(change).toHaveBeenLastCalledWith({ ...saved, search: "" });
+  await waitFor(() => expect(screen.queryByText("“Ro”")).toBeNull());
+  await remove("Remove Status is Todo");
+  expect(change).toHaveBeenLastCalledWith({ ...saved, search: "", filters: [] });
+  await waitFor(() => expect(screen.queryByText("Status is Todo")).toBeNull());
+  await remove("Remove Sorted by Name, ascending");
+  expect(change).toHaveBeenLastCalledWith({ ...saved, search: "", filters: [], sort: null });
+});
+
+it("offers Undo in a widget's head only after an edit", async () => {
+  widgetList(board);
+  await enabled("Move 1");
+  expect(screen.queryByRole("button", { name: "Undo last edit" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Move 1" }));
+  expect(await screen.findByRole("button", { name: "Undo last edit" })).toBeTruthy();
+});
+
+it("adds a record from a narrow list of notes", async () => {
+  const text = { type: "text", required: false, unique: false } as const;
+  widgetList(table, {
+    owner: true,
+    compact: true,
+    dataset: {
+      ...adding,
+      tables: [
+        {
+          ...adding.tables[0]!,
+          fields: [
+            { ...text, fieldId: "name", name: "Name", required: true },
+            { ...text, fieldId: "note", name: "Note" },
+          ],
+        },
+      ],
+      operations: adding.operations.map((operation) => ({
+        ...operation,
+        fieldIds: ["name", "note"],
+      })),
+    },
+  });
+  await screen.findByText("Rose");
+  expect(screen.queryByRole("grid")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "New record" }));
+  expect(await screen.findByRole("complementary", { name: "New record" })).toBeTruthy();
+});
+
+it("offers the date fields when a widget's calendar has none chosen", async () => {
+  const { change } = widgetList(
+    { ...table, kind: "calendar" },
+    {
+      dataset: {
+        ...dataset,
+        tables: dataset.tables.map((entry) => ({
+          ...entry,
+          fields: [
+            ...entry.fields,
+            { fieldId: "due", name: "Due", type: "date", required: false, unique: false },
+          ],
+        })),
+        operations: dataset.operations.map((operation) => ({
+          ...operation,
+          fieldIds: [...operation.fieldIds, "due"],
+        })),
+      },
+    },
+  );
+  await enabled("Due");
+  expect(screen.getByRole("button", { name: "Date" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Due" }));
+  expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ dateField: "due" }));
+  expect(await screen.findByTestId("calendar")).toBeTruthy();
+});
+
+it("mentions records without a date only when they explain an empty calendar", async () => {
+  const calendar: CollectionTableView = { ...table, kind: "calendar", dateField: "date" };
+  const words = "See undated records in Table.";
+  widgetList(calendar, { undated: true });
+  expect(await screen.findByText(words)).toBeTruthy();
+  cleanup();
+  widgetList(calendar);
+  await screen.findByTestId("calendar");
+  await viewIdle("calendar");
+  expect(screen.queryByText(words)).toBeNull();
+});
+
+it("says when a widget's list is offline, and nothing while its copy is current", async () => {
+  widgetList(table, { copy: { offline: false, savedAtMs: 1 } });
+  await screen.findByText("Rose");
+  expect(screen.queryByText(/on this device/)).toBeNull();
+  cleanup();
+  widgetList(table, { copy: { offline: true, savedAtMs: 1 } });
+  expect(await screen.findByText(/^Offline/)).toBeTruthy();
+});
+
 it("locks card entry until Add is confirmed", async () => {
   const pending = Promise.withResolvers<void>();
   const { writes } = writableBoard(false, pending.promise);
@@ -280,6 +468,7 @@ it("keeps a draft accessible when new rules reset the board to its first eight g
     "Done",
   ]);
   await viewIdle("board");
+  expect(screen.queryByText(/Card counts/)).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Next groups" }));
   await screen.findByRole("region", { name: "Done" });
   await viewIdle("board");
@@ -439,15 +628,14 @@ it("keeps layout, search and grouping independent for two placements of the same
   const { rerender } = render(show());
   const first = within(screen.getAllByTestId("collection-page")[0]!);
   const second = within(screen.getAllByTestId("collection-page")[1]!);
+  await pick("Search and filter");
   const search = first.getByRole<HTMLInputElement>("searchbox");
   await waitFor(() => expect(search.disabled).toBe(false));
   fireEvent.change(search, { target: { value: "River" } });
   fireEvent.submit(first.getByRole("search"));
   await waitFor(() => expect(search.disabled).toBe(false));
-  const settings = screen.getAllByRole("button", { name: "Widget settings" });
   expect(first.queryByRole("button", { name: "Calendar" })).toBeNull();
-  fireEvent.click(settings[0]!);
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Calendar", hidden: true }));
+  await pick("Calendar", "menuitemradio");
   await first.findByTestId("calendar");
   expect(views[0]).toMatchObject({
     kind: "calendar",
@@ -457,16 +645,14 @@ it("keeps layout, search and grouping independent for two placements of the same
     sort: { fieldId: "name", direction: "asc" },
   });
   await viewIdle("calendar");
-  fireEvent.click(settings[0]!);
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Board", hidden: true }));
+  await pick("Board", "menuitemradio");
   await first.findByTestId("board");
   expect(views[0]).toMatchObject({ kind: "board", groupBy: "status", search: "River" });
   await viewIdle("board");
-  fireEvent.click(first.getByRole("button", { name: "Group by Status" }));
-  fireEvent.click(screen.getByRole("menuitemradio", { name: "Date" }));
+  await pick("Date", "menuitemradio");
   expect(views[0]).toMatchObject({ kind: "board", groupBy: "date", search: "River" });
-  expect(second.getByRole<HTMLInputElement>("searchbox").value).toBe("other");
-  fireEvent.click(settings[1]!);
+  expect(second.getByText("“other”")).toBeTruthy();
+  fireEvent.click(screen.getAllByRole("button", { name: "Widget settings" })[1]!);
   expect(
     screen.getByRole("menuitemradio", { name: "Table", hidden: true }).getAttribute("aria-checked"),
   ).toBe("true");

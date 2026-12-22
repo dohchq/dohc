@@ -126,7 +126,7 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
 
     // Clip to Note writes a note beside the page that cites it, its words as plain text.
     await beside.getByRole("button", { name: "Widget settings" }).click();
-    await again.getByRole("menuitem", { name: "Clip to Note" }).click();
+    await again.getByRole("menuitem", { name: "Clip to note" }).click();
     const folder = (await readdir(workspace.rootPath)).find((name) => name.startsWith("canvas-"))!;
     await expect
       .poll(() =>

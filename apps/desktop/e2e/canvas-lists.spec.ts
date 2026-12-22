@@ -12,7 +12,6 @@ import {
 import {
   createCanvas,
   activeWorkspace,
-  manageList,
   cleanupDesktopWorkspace,
   createTempWorkspace,
   seedWorkspaceManifest,
@@ -149,7 +148,7 @@ test("History restores a removed field and keeps later records across restarts",
     page = desktop.page;
     const reopened = widget(page, "Orders");
     await expect((await fieldCells(reopened, "Price")).first()).toHaveText("12");
-    await manageList(reopened, "History");
+    await settings(reopened, "History");
     const history = page.getByTestId("collection-history-panel");
     const removal = history
       .locator("details")
@@ -459,6 +458,7 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await page.keyboard.press("Escape");
     const names = await fieldCells(searched, "Name");
     await expect(names).toHaveText(["Blue shirt", "Red shirt"]);
+    await settings(searched, "Search and filter");
     await searched.getByRole("searchbox", { name: "Search records" }).fill("Blue");
     await expect(names).toHaveText(["Blue shirt"]);
 
@@ -478,14 +478,8 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await expect(stock).toHaveCount(1);
     await button(page.getByTestId("workspace-shell-notice"), "Undo").click();
     await expect(stock).toHaveCount(2);
-    const searches = stock.getByRole("searchbox", { name: "Search records" });
-    await expect
-      .poll(() => searches.evaluateAll((all) => all.map((e) => (e as HTMLInputElement).value)))
-      .toEqual(expect.arrayContaining(["Blue", ""]));
-    const kept = await searches.evaluateAll((all) =>
-      all.findIndex((e) => (e as HTMLInputElement).value === "Blue"),
-    );
-    const restored = stock.nth(kept);
+    const restored = stock.filter({ has: button(page, "Remove “Blue”") });
+    await expect(restored).toHaveCount(1);
     await expect(await fieldCells(restored, "Name")).toHaveText(["Blue shirt"]);
     await button(page, "Fit to canvas").click();
     await expect.poll(() => restored.boundingBox()).toEqual(before);
@@ -505,7 +499,7 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await expect(gone).toHaveCount(2, { timeout: 15_000 });
     await expect(gone.first()).toContainText("This item is unavailable.");
     await button(gone.first(), "Widget settings").click();
-    await expect(page.getByRole("menuitem", { name: "Zoom to widget" })).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: "Remove from canvas" })).toBeVisible();
     await expect(page.getByRole("menuitem", { name: "Reset size" })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath("unavailable.png") });
     await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
@@ -582,10 +576,14 @@ test("canvas widget menus and popovers open beside their trigger after panning a
       await page.keyboard.press("Escape");
       await expect(records).toBeHidden();
 
-      const manage = button(list, "Manage list");
+      const manage = button(list, "Widget settings");
       const manageBox = await boxOf(manage);
       await manage.click();
-      await beside(page.getByRole("menu", { name: "Manage list" }), manageBox, step + "-manage");
+      await beside(
+        page.getByRole("menu", { name: "Widget settings" }),
+        manageBox,
+        step + "-manage",
+      );
       await page.keyboard.press("Escape");
 
       const filter = button(list, "Filter");
@@ -617,17 +615,11 @@ test("canvas widget menus and popovers open beside their trigger after panning a
     await page.mouse.move(bare.x, bare.y);
     await page.mouse.wheel(-40, -30);
     await expect.poll(async () => (await list.boundingBox())?.x).not.toBe(before.x);
+    await settings(list, "Search and filter");
     await checkAll("panned");
     await button(page, "Zoom out").click();
     await expect(page.locator(".cv-plane")).not.toHaveAttribute("style", /scale\(1\)/);
     await checkAll("zoomed");
-
-    await settings(list, "Board", "menuitemradio");
-    const group = list.getByRole("button", { name: /^(Group board by|Group by )/ });
-    const groupBox = await boxOf(group);
-    await group.click();
-    await beside(page.getByRole("menu").last(), groupBox, "group-by");
-    await page.keyboard.press("Escape");
 
     // The editor's own popovers place themselves at the caret.
     await button(page, "Add").click();

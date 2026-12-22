@@ -1,0 +1,197 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CanvasThreadView } from "../../ipc/bridgeContract";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { CanvasThread, CanvasThreadPicker } from "./CanvasThreads";
+import { WidgetFrame } from "./WidgetSettings";
+
+const canvasId = "22222222-2222-4222-8222-222222222222";
+const link = {
+  id: "11111111-1111-4111-8111-111111111111",
+  title: "Review the launch",
+  bounds: { x: 0, y: 0, width: 430, height: 400 },
+};
+const main: CanvasThreadView = {
+  title: "Review the launch",
+  model: "Codex",
+  status: "idle",
+  readOnly: false,
+  questionId: null,
+  waiting: false,
+  messages: [
+    { id: "1", author: "user", text: "Review the shop", truncated: false },
+    { id: "2", author: "agent", text: "The shop is ready.", truncated: false },
+  ],
+  children: [],
+  more: false,
+};
+const views: { main: CanvasThreadView; child: CanvasThreadView } = { main, child: main };
+const bridgeMock = {
+  readCanvasThread: vi.fn(async ({ childId }: { childId?: string }) =>
+    childId ? views.child : views.main,
+  ),
+  sendCanvasThread: vi.fn(async () => undefined),
+  openCanvasThread: vi.fn(async () => undefined),
+  linkCanvasThread: vi.fn(async () => link),
+  readT3CodeConnection: vi.fn(async () => ({
+    canKeep: true,
+    signedInUntilMs: Date.UTC(2099, 11, 13),
+    access: null,
+    canAllowHere: false,
+  })),
+  cancelAllowDohcInT3Code: vi.fn(async () => undefined),
+  listT3CodeProjects: vi.fn(async () => ({ projects: [{ id: "shop", title: "Shop" }] })),
+  listT3CodeModels: vi.fn(async () => ({
+    providers: [
+      {
+        instanceId: "codex",
+        name: "Codex",
+        models: [
+          {
+            id: "test",
+            name: "Test model",
+            effort: { id: "reasoningEffort", values: ["low", "high"] },
+          },
+        ],
+      },
+    ],
+  })),
+};
+vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  views.main = main;
+  views.child = main;
+});
+afterEach(cleanup);
+
+const thread = () =>
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <WidgetFrame title="Thread" actions={[]}>
+        <CanvasThread workspaceId="home" canvasId={canvasId} link={link} drafts={new Map()} />
+      </WidgetFrame>
+    </WorkspaceSessionProvider>,
+  );
+const pick = (role: "menuitem" | "menuitemradio", name: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+  fireEvent.click(screen.getByRole(role, { name, hidden: true }));
+};
+
+it("shows only messages and the composer while a thread is at rest", async () => {
+  thread();
+  expect((await screen.findByRole("group", { name: "You" })).textContent).toBe("Review the shop");
+  expect(screen.getByRole("group", { name: "Agent" }).textContent).toBe("The shop is ready.");
+  expect(screen.queryByText("idle")).toBeNull();
+  expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
+    "Widget settings",
+    "Send to thread",
+  ]);
+  pick("menuitem", "How to share");
+  expect(screen.getByText(/one guest in one browser/)).toBeTruthy();
+  pick("menuitem", "Open in T3 Code");
+  expect(bridgeMock.openCanvasThread).toHaveBeenCalledOnce();
+});
+
+it("shows a child that needs an answer, and says whose thread a message goes to", async () => {
+  const child = { id: "research", title: "Check shipping", status: "waiting", waiting: true };
+  views.main = { ...main, status: "running", children: [child] };
+  views.child = { ...views.main, title: "Check shipping", status: "idle" };
+  thread();
+  expect(await screen.findByText("running")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Check shipping · Needs you" }));
+  const composer = await screen.findByLabelText("Message Check shipping");
+  expect(screen.getByText("Check shipping", { selector: "strong" })).toBeTruthy();
+  fireEvent.change(composer, { target: { value: "How much?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Send to thread" }));
+  await waitFor(() =>
+    expect(bridgeMock.sendCanvasThread).toHaveBeenCalledWith(
+      expect.objectContaining({ childId: "research", message: "How much?" }),
+    ),
+  );
+  await waitFor(() =>
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Main thread" }).disabled).toBe(
+      false,
+    ),
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Main thread" }));
+  expect(await screen.findByLabelText("Message Review the launch")).toBeTruthy();
+  pick("menuitemradio", "Check shipping");
+  expect(await screen.findByLabelText("Message Check shipping")).toBeTruthy();
+});
+
+it("keeps the way back when a child can't be read", async () => {
+  const child = { id: "research", title: "Check shipping", status: "idle", waiting: false };
+  views.main = { ...main, children: [child] };
+  thread();
+  await screen.findByLabelText("Message Review the launch");
+  bridgeMock.readCanvasThread.mockRejectedValueOnce(new Error("gone"));
+  pick("menuitemradio", "Check shipping");
+  expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Main thread" }));
+  expect(await screen.findByLabelText("Message Review the launch")).toBeTruthy();
+});
+
+it("opens a read-only thread in T3 Code instead of taking a message", async () => {
+  views.main = { ...main, readOnly: true };
+  thread();
+  expect(await screen.findByText("Read only")).toBeTruthy();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Open in T3 Code" }));
+  expect(bridgeMock.openCanvasThread).toHaveBeenCalledOnce();
+});
+
+it("starts a thread from a first message, with the model and effort someone picks", async () => {
+  const placed = vi.fn();
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasThreadPicker
+        workspaceId="home"
+        canvasId={canvasId}
+        create
+        busy={false}
+        setBusy={vi.fn()}
+        bounds={link.bounds}
+        placed={placed}
+      />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.change(await screen.findByLabelText("First message"), {
+    target: { value: "Review the shop\nStart with prices" },
+  });
+  const start = screen.getByRole<HTMLButtonElement>("button", { name: "Start thread" });
+  await waitFor(() => expect(start.disabled).toBe(false));
+  fireEvent.click(start);
+  await waitFor(() => expect(placed).toHaveBeenCalledWith(link));
+  const source = {
+    kind: "new",
+    title: "Review the shop",
+    message: "Review the shop\nStart with prices",
+    projectId: "shop",
+    requestId: expect.any(String),
+  };
+  expect(bridgeMock.linkCanvasThread).toHaveBeenLastCalledWith({
+    workspaceId: "home",
+    canvasId,
+    bounds: link.bounds,
+    source,
+  });
+  fireEvent.change(await screen.findByLabelText("Model"), {
+    target: { value: JSON.stringify(["codex", "test"]) },
+  });
+  fireEvent.change(screen.getByLabelText("Effort"), { target: { value: "high" } });
+  fireEvent.click(start);
+  await waitFor(() =>
+    expect(bridgeMock.linkCanvasThread).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        source: {
+          ...source,
+          model: { instanceId: "codex", model: "test" },
+          effort: { id: "reasoningEffort", value: "high" },
+        },
+      }),
+    ),
+  );
+});
