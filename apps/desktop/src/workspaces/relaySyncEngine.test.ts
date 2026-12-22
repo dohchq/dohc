@@ -43,6 +43,7 @@ function pullResult(
     applied: 0,
     skipped: 0,
     conflictsOpened: 0,
+    refetched: false,
     fastForwardedPaths: [],
     nextCursor: 0,
     ...overrides,
@@ -454,6 +455,25 @@ describe("relaySyncEngine", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(listRoster).toHaveBeenCalledTimes(2);
     expect(rosters.observation("w").freshness).toBe("fresh");
+    await sync.stop();
+  });
+
+  // The first try can apply a page and then fail. The page then comes back
+  // all skipped, and what waits for its changes must still hear of them.
+  it("reports changes from a page that was fetched again", async () => {
+    const heard: boolean[] = [];
+    const sync = engine({
+      capture: capture(),
+      afterSuccessfulPull: async ({ applied }) => void heard.push(applied),
+    });
+    await sync.start();
+    heard.length = 0;
+    pullMock.mockImplementationOnce(async () =>
+      pullResult({ fetched: 1, skipped: 1, refetched: true }),
+    );
+    await sync.retryNow({ countsAsAttempt: true });
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(heard).toEqual([true, false]);
     await sync.stop();
   });
 

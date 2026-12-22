@@ -776,11 +776,35 @@ describe("EngineRelayClient", () => {
     const { sessions, client } = await harness(daemon);
     try {
       const pulled = await client.pull(async (apply) => apply(async () => undefined));
-      expect(pulled).toMatchObject({ fetched: 4, nextCursor: 9 });
+      expect(pulled).toMatchObject({ fetched: 4, nextCursor: 9, refetched: true });
       expect(fetches()).toBe(2);
       expect(daemon.requests.filter(({ method }) => method === "sync.commitCursor")).toHaveLength(
         1,
       );
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
+  it("fetches again when a busy store used up the cursor it was saving", async () => {
+    let commits = 0;
+    const daemon = new MockDaemon((request) => {
+      if (request.method !== "sync.commitCursor") return undefined;
+      commits += 1;
+      if (commits > 2) return undefined;
+      throw new DaemonRefusalError(
+        commits === 1
+          ? { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" }
+          : { code: "INVALID_PARAMS", message: "invalid-pending-cursor", retry: "no" },
+        undefined,
+      );
+    });
+    const { sessions, client } = await harness(daemon);
+    try {
+      const pulled = await client.pull(async (apply) => apply(async () => undefined));
+      expect(pulled).toMatchObject({ nextCursor: 9, refetched: true });
+      expect(pulled.fastForwardedPaths).toHaveLength(2);
+      expect(daemon.requests.filter(({ method }) => method === "sync.fetchPull")).toHaveLength(2);
     } finally {
       await sessions.closeAll();
     }
