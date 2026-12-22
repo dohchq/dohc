@@ -23,6 +23,8 @@ import {
   cleanupDesktopWorkspace,
   closeHomeFile,
   createTempWorkspace,
+  closeCanvasSyncSettings,
+  openCanvasSyncSettings,
   openHomeFile,
   openHomeHistory,
   openWorkspaceFromFirstRun,
@@ -825,6 +827,155 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     } finally {
       try {
         await left?.close();
+      } finally {
+        try {
+          await relay?.stop();
+        } finally {
+          await first.cleanup();
+        }
+      }
+    }
+  }
+});
+
+/** Copies the workspace the server lost, opens the copy and turns sync on there. */
+async function copyLostWorkspace(desktop: Desktop, shot: (name: string) => string) {
+  const settings = await openCanvasSyncSettings(desktop.page);
+  const row = settings.getByTestId("settings-row-copy-workspace");
+  await expect(row).toContainText("This server doesn't have this workspace", { timeout: 90_000 });
+  await settings.screenshot({ path: shot("notice") });
+  await row.getByRole("button", { name: "Copy…" }).click();
+  const dialog = desktop.page.getByTestId("copy-workspace-dialog");
+  await expect(dialog.getByTestId("copy-workspace-destination")).toBeVisible({ timeout: 60_000 });
+  const before = await dialog.innerText();
+  await dialog.screenshot({ path: shot("before") });
+  await dialog.getByTestId("copy-workspace-confirm").click();
+  const open = dialog.getByTestId("copy-workspace-open-new");
+  await expect(open).toBeVisible({ timeout: 120_000 });
+  const after = await dialog.innerText();
+  await dialog.screenshot({ path: shot("after") });
+  const opening = desktop.app.waitForEvent("window");
+  await open.click();
+  const page = await opening;
+  await waitForWorkspaceReady(page);
+  const sync = await openCanvasSyncSettings(page);
+  const code = sync.getByTestId("cloud-sync-code-block");
+  await expect(code).toHaveCount(0);
+  await sync.getByRole("switch", { name: "Sync this workspace" }).click();
+  await expect(code).toBeVisible({ timeout: 60_000 });
+  await closeCanvasSyncSettings(page);
+  await expect(page.getByTestId("sync-status")).toHaveAccessibleName(/Files synced as of/, {
+    timeout: 90_000,
+  });
+  const { workspaces } = await page.evaluate(() => window.dohcDesktop!.getWorkspaceRegistry());
+  return { before, after, page, workspaces };
+}
+
+test("@two-client a server that lost everything gets each computer's work back in a new workspace", async () => {
+  test.setTimeout(480_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const third = await createTempWorkspace();
+  const workspaceId = "two-desktop-lost-server";
+  const shot = (computer: string) => (name: string) =>
+    test.info().outputPath(`${computer}-${name}.png`);
+  const madeBy = (workspaces: { workspaceId: string; rootPath: string }[]) => {
+    const made = workspaces.filter((workspace) => workspace.workspaceId !== workspaceId);
+    expect(made).toHaveLength(1);
+    return made[0]!;
+  };
+  let left: Desktop | null = null;
+  let right: Desktop | null = null;
+  let fresh: Desktop | null = null;
+  let relay: Relay | null = null;
+  try {
+    relay = await seedSharedWorkspace(workspaceId, first, second);
+    await seedCloudCredentials(third, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      userId: "e2e-user",
+      email: "studio-owner@example.test",
+    });
+    left = await joinWorkspace(first, workspaceId, relay.baseUrl);
+    const stockCanvas = await createCanvas(left.page);
+    const list = await createCanvasList(left.page, "Stock");
+    await createRecord(list, "Lantern");
+    await left.page.keyboard.press("Escape");
+    const names = await fieldCells(list, "Name");
+    await expect(names).toHaveText(["Lantern"]);
+    await expect(left.page.locator(".cv-saving")).toBeEmpty();
+    await expect(left.page.getByTestId("sync-status")).toHaveAccessibleName(/Files synced as of/, {
+      timeout: 60_000,
+    });
+    right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+    await expect(canvasWidget(right.page, "Stock")).toContainText("Lantern", { timeout: 60_000 });
+
+    // Each computer changes the note, and one changes a record, while the server is away.
+    const { port, baseUrl } = relay;
+    await relay.stop();
+    relay = null;
+    await expect(list).toContainText(/Offline .*changes sync when/, { timeout: 60_000 });
+    await editCell(list, names.first(), "Brass lantern");
+    await expect(list).toContainText("1 change queued");
+    await openLiveDocument(left.page);
+    await typeAtEnd(left.page, " Left offline.");
+    await closeHomeFile(left.page);
+    await openLiveDocument(right.page);
+    await typeAtEnd(right.page, " Right offline.");
+    await closeHomeFile(right.page);
+
+    // The server comes back at its old address with none of its data.
+    relay = await spawnSyncRelay({ dbPath: join(first.baseDir, "emptied", "relay.sqlite"), port });
+
+    const leftCopy = await copyLostWorkspace(left, shot("left"));
+    expect(leftCopy.before).toContain("1 canvas and 1 Collection come along.");
+    expect(leftCopy.before).toMatch(/Stock: records saved .+\. 1 unsent change stays here\./);
+    expect(leftCopy.after).toContain("1 canvas and 1 Collection came along.");
+    const leftMade = madeBy(leftCopy.workspaces);
+    const rightCopy = await copyLostWorkspace(right, shot("right"));
+    const rightMade = madeBy(rightCopy.workspaces);
+    expect(rightMade.workspaceId).not.toBe(leftMade.workspaceId);
+
+    // Neither computer's copy took anything from the other's, and the old folders are as they were.
+    const note = (rootPath: string) => readFile(join(rootPath, "shared.md"), "utf8");
+    for (const rootPath of [first.rootPath, leftMade.rootPath]) {
+      expect(await note(rootPath)).toContain("Left offline.");
+      expect(await note(rootPath)).not.toContain("Right offline.");
+    }
+    for (const rootPath of [second.rootPath, rightMade.rootPath]) {
+      expect(await note(rootPath)).toContain("Right offline.");
+      expect(await note(rootPath)).not.toContain("Left offline.");
+    }
+    await expect(canvasWidget(leftCopy.page, "Stock")).toContainText("Lantern", {
+      timeout: 60_000,
+    });
+    await leftCopy.page.screenshot({ path: shot("left")("new-workspace") });
+
+    // A computer that never had the work gets it from the server.
+    fresh = await joinWorkspace(third, leftMade.workspaceId, baseUrl);
+    expect(await note(third.rootPath)).toContain("Left offline.");
+    await expect(
+      fresh.page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name: stockCanvas, exact: true }),
+    ).toBeVisible({ timeout: 60_000 });
+    const stock = canvasWidget(fresh.page, "Stock");
+    await expect(stock).toContainText("Lantern", { timeout: 60_000 });
+    await expect(stock).not.toContainText("Brass lantern");
+    await createRecord(stock, "Rope");
+    await expect(canvasWidget(leftCopy.page, "Stock")).toContainText("Rope", { timeout: 90_000 });
+    await fresh.page.screenshot({ path: shot("fresh")("joined") });
+  } finally {
+    try {
+      await logSyncStatus(workspaceId, [
+        ["left", left],
+        ["right", right],
+      ]);
+    } finally {
+      await cleanupDesktopWorkspace(fresh, third);
+      await cleanupDesktopWorkspace(right, second);
+      try {
+        if (left) await left.close();
       } finally {
         try {
           await relay?.stop();
