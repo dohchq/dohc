@@ -634,8 +634,6 @@ export interface ReadCache {
   /** Hydrates one non-listing view from disk by primary key, returning null if absent or overtaken. */
   hydrate?(scope: string, viewId: string): Promise<Cached | null> | null;
   drop(scope: string): void;
-  /** Drops a scope that left the phone, with its pictures. Pictures outlast a `drop`: each open checks its own. */
-  leave(scope: string): void;
   clear(): void;
   /**
    * Reads the scope's listing views (and metadata for non-listing views) into memory, unless a drop or clear
@@ -904,6 +902,7 @@ export function createReadCache(
       return done;
     },
     drop(scope) {
+      pictures?.drop(scope);
       forget(scope);
       if (!files) return;
       const expected = generation(scope);
@@ -915,10 +914,6 @@ export function createReadCache(
           dirtyWatermark.delete(scope);
         }
       });
-    },
-    leave(scope) {
-      cache.drop(scope);
-      pictures?.drop(scope);
     },
     clear() {
       pictures?.clear();
@@ -1588,7 +1583,7 @@ export function createWorkspaceData(options: {
    */
   function gone() {
     hasGone = true;
-    cache.leave(scope);
+    cache.drop(scope);
     store.stop();
     for (const target of entries.values()) {
       target.onDisk = false;

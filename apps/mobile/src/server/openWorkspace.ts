@@ -137,7 +137,7 @@ export function createOpenWorkspace(options: {
     },
     setShowOnPhone(workspaceId, showOnPhone) {
       list.setShowOnPhone(workspaceId, showOnPhone);
-      if (!showOnPhone) cache.leave(cacheScope(signIn, workspaceId, roleNow(workspaceId)));
+      if (!showOnPhone) cache.drop(cacheScope(signIn, workspaceId, roleNow(workspaceId)));
     },
     resume() {
       active = true;
