@@ -102,6 +102,7 @@ The benchmark opens five workers in sequence from the same checkpoint and checks
 Compare the first search of 4,096 documents and the first search of 49,152 archived records separately. Each search builds its own table's index. `textIndexBytes` measures the checkpointed search database file after the document search.
 
 For warm operations, compare p50, p95, and calls per second. One bulk call runs 1,000 parameterized statements. The write measurement includes worker finalization. These timings include the worker round trip and exclude the host journal and network.
+`v8Comparison` pairs persistent QuickJS Wasm worker round-trip timings (IPC, snapshot reset, and guest execution) against direct in-process Node V8 execution of the exact same JavaScript functions for `computePure`, `queryAndCompute`, and final-state `read` (`readCompare` vs `readCompareV8`), wrapping each native SQL call in one read transaction to match the worker and asserting identical results.
 For a regression check, alternate the two builds twice. Investigate a rise above 10% in both pairs for median first-search latency, bulk latency, or index size.
 Run `pnpm --filter @dohc/app-backend-runtime bench:team-roadmap` for mixed traffic through the host and journal.
 
