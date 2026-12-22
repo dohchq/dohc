@@ -1,7 +1,7 @@
 //! What a person or agent is told when files stop a version change, and what
 //! History then holds. The runtime's `switch_unwritten_files` covers each
 //! reason; these go through the engine's own commands, with capture running.
-use crate::capture_after_switch::{Home, WS, captured, secret, write_secret};
+use crate::capture_after_switch::{Home, captured, secret, write_secret};
 use dohc_workspace_engine::{CaptureApplyProbe, EngineService};
 use serde_json::{Value, json};
 
@@ -75,6 +75,7 @@ async fn files_saved_during_a_switch_stop_it_and_stay_in_the_version_on_disk() {
 #[cfg(windows)]
 mod held_open {
     use super::*;
+    use crate::capture_after_switch::WS;
     use crate::capture_after_switch::store;
     use std::os::windows::fs::OpenOptionsExt as _;
 
