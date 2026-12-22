@@ -132,8 +132,15 @@
   .cv-strip {grid-column:1;justify-self:start;max-width:100%}
   .cv-actions {grid-column:2}
 }
+/* Too narrow for a tab beside the tools, so the tabs get their own row above them.
+   viewport() in stageGeometry.ts keeps widgets clear of both rows at this width. */
+@media (max-width:660px) {
+  .cv-footer {grid-template-columns:minmax(0,1fr)}
+  .cv-actions {grid-column:1}
+}
 .cv-tabs .cv-btn {
-  flex:none;font-size:14px;letter-spacing:-.015em;gap:9px;border-radius:13px;
+  /* A long title shortens so the current tab always fits. */
+  flex:none;max-width:100%;font-size:14px;letter-spacing:-.015em;gap:9px;border-radius:13px;
   & span {max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   &[aria-current] {background:var(--cv-hover);font-weight:600}
   &[data-cv-reuse] {box-shadow:inset 0 0 0 2px var(--cv-accent);background:var(--cv-hover)}
@@ -185,13 +192,6 @@
     }
   }
   & .cv-focus-toggle {background:transparent;color:var(--cv-ink)}
-  /* A long title shortens so the current tab always fits. */
-  & .cv-tabs .cv-btn {max-width:100%}
-  /* Too narrow for a tab beside the tools, so the tabs get their own row. */
-  @media (max-width:660px) {
-    & .cv-footer {grid-template-columns:minmax(0,1fr)}
-    & .cv-actions {grid-column:1;justify-self:end}
-  }
 }
 @media (prefers-reduced-motion:no-preference) {
   .cv-bar,.cv-tools {transition:opacity 130ms ease}
@@ -200,6 +200,7 @@
   bottom:74px;right:24px;
   border-radius:13px;color:var(--dohc-ink);background:var(--dohc-panel);
   box-shadow:0 1px 3px #0002;
+  @media (max-width:660px) {bottom:134px}
 }
 .cv-quick {
   position:fixed;inset:auto 19px 70px auto;margin:0;overflow:visible;
@@ -221,7 +222,10 @@
 .cv-pop {position:absolute;border-radius:16px;padding:6px;width:276px;max-height:calc(100vh - 100px);overflow:auto;outline:none}
 .cv-top .cv-pop {left:16px;top:58px}
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top .cv-pop {left:84px}
-.cv-strip .cv-pop {left:0;bottom:calc(100% + 9px)}
+.cv-strip .cv-pop {
+  left:0;bottom:calc(100% + 9px);
+  @media (max-width:660px) {max-height:calc(100vh - 160px)}
+}
 .cv-list-heading {display:flex;align-items:center;gap:5px;padding:6px 10px;font-weight:600}
 .cv-shell .cv-row {
   width:100%;padding:0 10px;gap:10px;min-height:35px;text-align:left;

@@ -96,6 +96,14 @@ it.each([undefined, { x: 205, y: -300 }])(
     }
   },
 );
+it.each([
+  { width: 661, footer: 74 },
+  { width: 660, footer: 134 },
+])("keeps a fitted view above the footer at $width px", ({ width, footer }) => {
+  const area = viewport({ width, height: 620 });
+  expect(area.center.y + area.height / 2).toBe(620 - footer - 16);
+  expect(area.center.y - area.height / 2).toBe(56 + 16);
+});
 it("keeps the room composer above the dock when added after the form, board and table", () => {
   let layout = newCanvas("Shop");
   const sources = [

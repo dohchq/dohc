@@ -17,10 +17,12 @@ export function zoomAt(camera: Camera, pivot: Point, factor: number): Camera {
 }
 
 export function viewport(rect: Pick<DOMRect, "width" | "height">) {
+  // The footer takes a second row at this width (shell.css).
+  const footer = rect.width <= 660 ? 134 : 74;
   return {
-    center: { x: rect.width / 2, y: (rect.height + 56 - 74) / 2 },
+    center: { x: rect.width / 2, y: (rect.height + 56 - footer) / 2 },
     width: rect.width - 48,
-    height: rect.height - 56 - 74 - 32,
+    height: rect.height - 56 - footer - 32,
   };
 }
 
