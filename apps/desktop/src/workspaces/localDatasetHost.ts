@@ -143,7 +143,7 @@ import {
 
 /**
  * How many of a home's Collections keep a running worker. Using more than this in turn restarts workers, so it covers
- * a canvas of twelve lists. Each worker holds about 48 MiB until it has been idle for 30 seconds.
+ * a canvas of twelve lists. With small lists each worker holds about 48 MiB until it has been idle for 30 seconds.
  */
 const COLLECTION_WORKERS = 12;
 

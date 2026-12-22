@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { DatabaseSync } from "node:sqlite";
@@ -315,15 +315,20 @@ describe("local Collection storage", () => {
     }
   };
 
-  it("keeps a worker for each of twelve lists read in turn", async () => {
+  it("keeps a worker for each of twelve lists read together", async () => {
     const started: string[] = [];
     const launch: AppRuntimeLauncher = (options) => {
-      const child = fork(options.entryPath, [], {
-        cwd: options.cwd,
-        env: options.env,
-        stdio: ["ignore", "ignore", "ignore", "ipc"],
-        serialization: "advanced",
-      });
+      const child = spawn(
+        process.execPath,
+        ["--disable-warning=ExperimentalWarning", options.entryPath],
+        {
+          cwd: options.cwd,
+          env: options.env,
+          stdio: ["ignore", "ignore", "ignore", "ipc"],
+          serialization: "advanced",
+          windowsHide: true,
+        },
+      );
       child.on("message", options.onMessage);
       child.on("error", options.onError);
       child.on("close", options.onExit);

@@ -238,6 +238,11 @@ type Lane = {
 };
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const REOPEN_WAIT_MS = 5_000;
+/**
+ * Collections saving a checkpoint at once, however many workers run. Each save reserves its Collection's whole size
+ * limit, 128 MiB by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
+ */
+const MAX_CHECKPOINT_SAVES = 4;
 /** A dataset whose reopen ran out of time or CPU refuses to reopen until its wait ends. */
 export class DatasetReopenWaitError extends Error {
   readonly code = "dataset_reopen_wait";
@@ -495,8 +500,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         ),
         { cause },
       );
-    if (afterCostlyReplay) await maintenance.get(key)?.done;
-    if (blockedMaintenance.has(key) || maintenance.has(key) || maintenance.size >= maxWorkers) {
+    const full = () => maintenance.size >= Math.min(maxWorkers, MAX_CHECKPOINT_SAVES);
+    if (afterCostlyReplay) {
+      await maintenance.get(key)?.done;
+      // A save never waits for another Collection, so one of these always ends.
+      while (full()) await Promise.race([...maintenance.values()].map((task) => task.done));
+    }
+    if (blockedMaintenance.has(key) || maintenance.has(key) || full()) {
       if (reason === "replay-checkpoint") throw notSaved();
       return false;
     }

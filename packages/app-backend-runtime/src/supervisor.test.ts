@@ -604,6 +604,94 @@ it.each(["full hash", "schema"])(
   },
 );
 
+it(
+  "saves four Collections at once while others that replayed wait their turn",
+  workerWait,
+  async () => {
+    const f = await fixture(),
+      datasetIds = [..."ABCDEF"];
+    for (const datasetId of datasetIds) {
+      f.initialize(datasetId);
+      for (const id of ["one", "two"])
+        await f.invoke(
+          { id, value: datasetId },
+          { scope: { ...f.scope, datasetId }, idempotencyKey: id },
+        );
+    }
+    await f.supervisor.close();
+    const held: Array<() => void> = [],
+      // Workers number their own messages, so six pending batches can share one id.
+      batches: unknown[] = [],
+      errors: unknown[] = [];
+    let holding = true,
+      replayed = 0;
+    const reopened = await createDatasetSupervisor({
+      journal: f.journal,
+      directory: privateFolder(join(f.directory, "workers")),
+      maxWorkers: datasetIds.length,
+      // Every replayed event counts as costly, so each is saved before the next.
+      replayCacheMs: 0,
+      maintenanceStorage: { authorize() {}, account() {} },
+      onMaintenanceError: (_scope, error) => errors.push(error),
+      runtime: {
+        launch: launcher(
+          (message, controls) => {
+            if (message.command.kind === "applyBatch") batches.push(message.id);
+            if (message.command.kind === "snapshot" && holding) held.push(controls.deliver);
+            else controls.deliver();
+          },
+          (message) => {
+            const reply = message as { id?: unknown; ok?: boolean };
+            const batch = batches.indexOf(reply.id);
+            if (!reply.ok || batch < 0) return;
+            batches.splice(batch, 1);
+            replayed++;
+          },
+        ),
+      },
+    });
+    cleanups.push(() => reopened.close());
+    const reads = Promise.all(
+      datasetIds.map((datasetId) =>
+        reopened.invoke({
+          scope: { ...f.scope, datasetId },
+          tables: ["items"],
+          operation: "run",
+          caller: { kind: "owner" },
+          callerKey: "owner",
+          input: {},
+          idempotencyKey: "read",
+          payloadSha256: hash("{}"),
+          readOnly: true,
+          authorize: f.authorize,
+        }),
+      ),
+    );
+    await vi.waitFor(() => {
+      expect(replayed).toBe(datasetIds.length);
+      expect(held).toHaveLength(4);
+    }, workerWait);
+    await new Promise(setImmediate);
+    expect(
+      f.journal.checkpointStages({ workspaceId: f.scope.workspaceId, authorize: f.authorize }),
+    ).toHaveLength(4);
+    holding = false;
+    for (const deliver of held) deliver();
+    expect((await reads).map((read) => read.result)).toEqual(
+      datasetIds.map((value) => [
+        { id: "one", value },
+        { id: "two", value },
+      ]),
+    );
+    for (const datasetId of datasetIds)
+      expect(
+        f.journal.materialization({ scope: { ...f.scope, datasetId }, authorize: f.authorize })
+          ?.cursor.revision,
+      ).toBe(2);
+    expect(errors).toEqual([]);
+  },
+);
+
 it("refuses cache installation after authority transfers during the snapshot", async () => {
   let release: (() => void) | undefined;
   const errors: unknown[] = [];
