@@ -90,10 +90,6 @@ import {
   type StagedDatasetFiles,
   type StagingLimits,
 } from "@dohc/app-backend-runtime/dataset-blobs";
-import {
-  createLocalDatasetMigrations,
-  type PrepareLocalDatasetMigration,
-} from "./localDatasetMigration";
 import { createLocalDatasetRecovery } from "./localDatasetRecovery";
 import { createLocalDatasetTransfers, type DatasetTransferTarget } from "./localDatasetTransfer";
 import {
@@ -1230,16 +1226,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           release();
         });
     };
-    const migrations = createLocalDatasetMigrations({
-      workspaceId,
-      sourceWorkspaceId: workspaceId,
-      assertCurrent,
-      approvedArtifacts: (datasetId) => host.approvedArtifacts(owner, { workspaceId, datasetId }),
-      prepareMigrationCandidate: (input) => host.prepareMigration(owner, input),
-      approveMigrationCandidate: (input) =>
-        trackDatasetOperation(input.datasetId, () => host.approveMigration(owner, input)),
-      discardMigrationCandidate: (input) => host.discardMigration(owner, input),
-    });
     const transfers = createLocalDatasetTransfers({
       db,
       journal,
@@ -1514,17 +1500,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         });
       },
       prepare,
-      prepareMigration(input: PrepareLocalDatasetMigration) {
-        return tracked(() =>
-          migrations.prepareMigration({ ...input, signal: signal(input.signal) }),
-        );
-      },
-      approveMigration(input: Parameters<typeof migrations.approveMigration>[0]) {
-        return tracked(() =>
-          migrations.approveMigration({ ...input, signal: signal(input.signal) }),
-        ).then(changed);
-      },
-      discardMigration: migrations.discardMigration,
 
       discard(preparationId: string) {
         assertCurrent();
@@ -2294,7 +2269,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }
           changeListeners.clear();
           pending.clear();
-          migrations.clear();
           lifetime.abort();
           // Admitted Collection responses settle within their own deadline and still record their outcomes.
           await localApps.close();
