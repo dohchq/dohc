@@ -96,8 +96,10 @@ export function personalAppsAllowed(shareView: unknown) {
   const selector = recordedShareSelector(shareView.grantedSelector);
   return (
     (shareView.ended === undefined || shareView.ended === false) &&
-    (shareView.fromLink === undefined || shareView.fromLink === false) &&
     selector !== null &&
+    // A joined workspace is a membership. Any other share builds them once the server says a
+    // person was named on it, not handed its link.
+    (selector.wholeWorkspace === true || shareView.fromLink === false) &&
     selector.versionId === null &&
     shareViewIdentityIsIntact(shareView)
   );

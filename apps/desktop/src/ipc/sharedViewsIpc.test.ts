@@ -3,6 +3,7 @@ import { sharedViewAccessOperations } from "./bridgeContract";
 import { requireShareViewProposalScope } from "../workspaces/shareProposals";
 import { workspaceSummaryFor } from "../workspaces/workspaceSummaryProjection";
 import { buildShareCode } from "../workspaces/syncCode";
+import { personalAppsAllowed } from "../workspaces/shareViewMarker";
 import {
   createSharedViewsIpcHarness as harness,
   credentials,
@@ -48,24 +49,35 @@ it.each(["background", "manual"] as const)(
 );
 
 it("keeps whether the copy came from a share link, as the relay says on each refresh", async () => {
-  const h = await harness();
-  const refresh = async (fromLink: boolean) => {
-    h.fetchInfo.mockResolvedValue({ ...info, fromLink });
+  const refresh = async (fromLink: boolean | undefined) => {
+    const { fromLink: _unsaid, ...stated } = { ...info, fromLink };
+    h.fetchInfo.mockResolvedValue(fromLink === undefined ? stated : { ...stated, fromLink });
     await h.invoke(sharedViewAccessOperations.refreshSharedView.channel, {
       workspaceId: "existing",
       trigger: "manual",
     });
     return h.workspace.shareView!.fromLink;
   };
-  h.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
-  await h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload);
-  expect(h.setView).toHaveBeenCalledWith(
-    expect.any(String),
-    expect.objectContaining({ fromLink: true }),
-  );
+  const opened = async (fromLink: boolean) => {
+    const opening = await harness();
+    opening.fetchInfo.mockResolvedValue({ ...info, fromLink });
+    await opening.invoke(sharedViewAccessOperations.openSharedView.channel, opening.openPayload);
+    return opening.setView.mock.calls.at(-1)![1] as { fromLink?: boolean };
+  };
+  // A person named on the share builds Personal apps as soon as it opens.
+  const named = await opened(false);
+  expect(named).toMatchObject({ fromLink: false });
+  expect(personalAppsAllowed(named)).toBe(true);
+  const linked = await opened(true);
+  expect(linked).toMatchObject({ fromLink: true });
+  expect(personalAppsAllowed(linked)).toBe(false);
+  const h = await harness();
   expect(await refresh(true)).toBe(true);
+  // A relay that doesn't say leaves the last answer.
+  expect(await refresh(undefined)).toBe(true);
   // The owner named the person who opened the link.
   expect(await refresh(false)).toBe(false);
+  expect(await refresh(undefined)).toBe(false);
 });
 
 describe("a received canvas's Room", () => {

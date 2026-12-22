@@ -76,6 +76,19 @@ describe("forgotten share views", () => {
     expect(registered[0]?.shareView).toMatchObject({ shareId: "share-1", ended: true, skippedOps });
   });
 
+  it("opens a share with whether it came from a share link, or leaves that unknown", async () => {
+    for (const fromLink of [true, false, undefined]) {
+      const { file, workspace, register, registered } = await setup();
+      const store = createForgottenShareViews({ file });
+      await store.remember(workspace, {
+        ...shareView,
+        ...(fromLink === undefined ? {} : { fromLink }),
+      });
+      await store.reopen(workspace, register);
+      expect(registered[0]?.shareView?.fromLink, String(fromLink)).toBe(fromLink);
+    }
+  });
+
   // Without the reach it was built under, the next refresh would take the
   // listed reach as a first one and never rebuild a copy whose visible items
   // changed while it was forgotten.

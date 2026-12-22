@@ -533,6 +533,7 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     access: "edit",
     wholeWorkspace: undefined,
   };
+  m.shareView.fromLink = false;
   // A named share builds them too, until it ends. A copy that lost its recipient builds none.
   expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
   m.shareView.recipientUserId = undefined;
@@ -540,12 +541,13 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     "Only the original workspace",
   );
   m.shareView.recipientUserId = "ana";
-  // Nor does a share that ended or reads as ended, a copy opened from a share link, or a saved
-  // version, since Personal apps run on Main.
+  // Nor does a share that ended or reads as ended, a copy opened from a share link or one the
+  // server hasn't said wasn't, or a saved version, since Personal apps run on Main.
   const refused: Array<Partial<typeof m.shareView>> = [
     { ended: true },
     { ended: "yes" as unknown as boolean },
     { fromLink: true },
+    { fromLink: undefined },
     { grantedSelector: { ...m.shareView.grantedSelector, versionId: "v-1" } },
   ];
   const before = structuredClone(m.shareView);
@@ -561,10 +563,8 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     ).rejects.toThrow("Only the original workspace");
     Object.assign(m.shareView, structuredClone(before));
     delete m.shareView.ended;
-    delete m.shareView.fromLink;
   }
   // The owner naming the person who opened the link lets them build again.
-  m.shareView.fromLink = false;
   expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
   expect(m.localPublication).not.toHaveBeenCalled();
   expect(m.sharedVerifyFrontend).not.toHaveBeenCalled();
@@ -578,6 +578,7 @@ it("builds a Personal app in a canvas share on a list the share includes, named 
     access: "view",
     wholeWorkspace: undefined,
   };
+  m.shareView.fromLink = false;
   for (const [appRoot, dataset, refusal] of [
     ["writes", { datasetId: id(1), operations: ["read", "edit"] }, /you can only view Trips/],
     ["ungranted", { datasetId: id(1), operations: ["remove"] }, /remove is not an action/],
@@ -645,6 +646,7 @@ it("looks up a Collection's folder for its edit level only in a joined workspace
     access: "edit",
     wholeWorkspace: undefined,
   };
+  m.shareView.fromLink = false;
   expect(await personalAppEdits(m.shareView, path)).toBe(true);
   expect(path).not.toHaveBeenCalled();
 });

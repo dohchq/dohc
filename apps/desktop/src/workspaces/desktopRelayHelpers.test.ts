@@ -174,7 +174,10 @@ describe("desktop relay helpers", () => {
         shareId: "share-a",
       });
     expect((await read({ fromLink: true })).fromLink).toBe(true);
-    for (const extra of [{ fromLink: false }, {}]) expect((await read(extra)).fromLink).toBe(false);
+    expect((await read({ fromLink: false })).fromLink).toBe(false);
+    // A relay that doesn't say leaves it unknown.
+    for (const extra of [{}, { fromLink: "no" }])
+      expect(await read(extra)).not.toHaveProperty("fromLink");
   });
 
   it("reads a group grant as its folder half, at the access the group states", async () => {

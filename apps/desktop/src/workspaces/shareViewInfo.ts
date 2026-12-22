@@ -208,7 +208,8 @@ export async function fetchShareViewInfo(input: {
     sharerName: normalizeShareLabel(body.sharerName, 320),
     granterEmail: typeof body.granterEmail === "string" ? body.granterEmail : null,
     genericChatWritable: body.genericChatWritable,
-    fromLink: body.fromLink === true,
+    // A relay older than this field says nothing, and the copy's provenance stays unknown.
+    ...(typeof body.fromLink === "boolean" ? { fromLink: body.fromLink } : {}),
     ...(selector?.wholeWorkspace
       ? { role: readWorkspaceRole(body.selector)!, membersWorkspaceId: body.workspaceId as string }
       : {}),

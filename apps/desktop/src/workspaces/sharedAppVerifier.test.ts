@@ -347,8 +347,12 @@ it("refuses everything else a received share asks of app publication", async () 
   ] as const)
     await expect(share.invoke(request)).rejects.toThrow(refusal);
   const joined = receivedShare({ paths: [], wholeWorkspace: true, files: app({}) });
+  // Without "personal", an app root names an app in the shared folder.
   await expect(joined.invoke({ action: "verifyFrontend", appRoot: "trip" })).rejects.toThrow(
-    /Only the original workspace/,
+    'To verify a Personal app, add "personal": true.',
+  );
+  await expect(share.invoke({ action: "verifyFrontend", appRoot: "board" })).rejects.toThrow(
+    `board isn't in this share. To verify a Personal app, add "personal": true.`,
   );
   const external = receivedShare({
     paths: ["trip"],

@@ -595,11 +595,16 @@ it("lets Personal apps run in a joined workspace or a named share, until it ends
   const f = fixture();
   expect((await f.create().openCliWorkspace(f.workspace)).personalApps).toBe(false);
   const canvas = { paths: ["canvas-1"], versionId: null, access: "view" };
+  const named = { grantedSelector: canvas, fromLink: false };
   for (const [change, allowed] of [
+    // A joined member needs no word on links.
     [{}, true],
-    [{ grantedSelector: canvas }, true],
-    [{ grantedSelector: canvas, ended: true }, false],
-    [{ grantedSelector: canvas, recipientUserId: undefined }, false],
+    [named, true],
+    [{ ...named, ended: true }, false],
+    [{ ...named, recipientUserId: undefined }, false],
+    [{ ...named, fromLink: true }, false],
+    // Until the server says whether the copy came from a link, it builds none.
+    [{ grantedSelector: canvas }, false],
   ] as const) {
     const j = joinedFixture("view");
     Object.assign(j.joined.shareView!, change);

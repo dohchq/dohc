@@ -594,7 +594,7 @@ export function registerSharedViewsIpcHandlers<
           subjectName: info.subjectName,
           sharerName: info.sharerName,
           genericChatWritable: info.genericChatWritable,
-          ...(info.fromLink ? { fromLink: true } : {}),
+          ...(info.fromLink !== undefined ? { fromLink: info.fromLink } : {}),
           // Pin the selector the relay just stated, so later pulls enforce it
           // instead of trusting the relay's selection each time. A share
           // stated at Edit is pinned at View until its identity is recorded.
@@ -1146,7 +1146,7 @@ export function registerSharedViewsIpcHandlers<
                     info,
                   ),
                   genericChatWritable: info.genericChatWritable,
-                  fromLink: info.fromLink === true,
+                  ...(info.fromLink !== undefined ? { fromLink: info.fromLink } : {}),
                   // Forget clears the email, so a reopened share takes the server's. A share that has one keeps it.
                   granterEmail: current.shareView.granterEmail ?? info.granterEmail,
                   subjectName: info.subjectName,
