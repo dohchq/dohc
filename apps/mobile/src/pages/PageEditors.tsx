@@ -86,7 +86,9 @@ function EditorView({ editor }: { editor: Editor }) {
   return (
     // Inactive: while hidden, the web view never takes a status-bar tap from the screen in front.
     <PageScrollTop active={false} ready={started} style={StyleSheet.absoluteFill}>
-      <Portal hostName={editorHost(id)} style={styles.fill}>
+      {/* Pinned to every edge: until a page takes it, the portal is positioned absolutely and `flex` gives it no size,
+          so a page given to the spare would first lay out at no width and open away from its heading. */}
+      <Portal hostName={editorHost(id)} style={StyleSheet.absoluteFill}>
         <WebView
           ref={web}
           // Every URL goes through onShouldStartLoadWithRequest; a narrow originWhitelist would hand one to
