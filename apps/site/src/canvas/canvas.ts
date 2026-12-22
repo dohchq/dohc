@@ -1,0 +1,623 @@
+// The live canvas on the home page. It starts from HTML the build rendered and
+// keeps everything in memory: nothing is saved or sent.
+
+import {
+  canvases as seed,
+  GUEST_STATUSES,
+  words,
+  type Canvas,
+  type GuestStatus,
+  type ListView,
+  type PaperStyle,
+  type Widget,
+  type WidgetKind,
+} from "./content.ts";
+import { fitCanvas } from "./fit.ts";
+import { changed, lists, onListChange, repaint, resetLists, sell } from "./store.ts";
+import {
+  arrowPath,
+  bodyHtml,
+  esc,
+  icon,
+  messageHtml,
+  planeHtml,
+  tabHtml,
+  widgetHtml,
+  type IconName,
+} from "./view.ts";
+
+const PAPERS: readonly PaperStyle[] = ["Paper", "Mint", "Dusk", "Lakeside"];
+const VIEWS: readonly [ListView, string][] = [
+  ["table", "Table"],
+  ["board", "Board"],
+  ["calendar", "Calendar"],
+];
+const SVG = "http://www.w3.org/2000/svg";
+const STEP = 19;
+
+export function startCanvas(shell: HTMLElement) {
+  let canvases: Canvas[] = structuredClone(seed);
+  const stage = shell.querySelector<HTMLElement>(".cx-stage")!;
+  const pop = shell.querySelector<HTMLElement>(".cx-pop")!;
+  const toast = shell.querySelector<HTMLElement>(".cx-toast")!;
+  const tabs = shell.querySelector<HTMLElement>(".cx-tabs")!;
+  const zoomOut = shell.querySelector<HTMLOutputElement>(".cx-zoom output")!;
+  const planes = new Map<string, HTMLElement>();
+  let open = canvases[0]!.id;
+  let made = 0;
+  let front = 1;
+  let popOwner: HTMLElement | undefined;
+  let toastTimer = 0;
+  planes.set(open, stage.querySelector<HTMLElement>(".cx-plane")!);
+
+  const canvas = () => canvases.find((c) => c.id === open)!;
+  const plane = () => planes.get(open)!;
+  const phone = () => shell.clientWidth <= 720;
+  const cardOf = (target: Element) => target.closest<HTMLElement>(".cx-card");
+  const widgetOf = (card: HTMLElement) =>
+    canvas().widgets.find((w) => w.id === card.dataset.widget);
+
+  // Camera -----------------------------------------------------------------
+
+  const camera = () =>
+    (plane().dataset.camera ?? "16 62 1").split(" ").map(Number) as [number, number, number];
+  function look(x: number, y: number, zoom: number) {
+    if (phone()) {
+      const right = Math.max(
+        ...canvas().widgets.map(({ phone: [px, , pw] }) => px + pw),
+        shell.clientWidth - 32,
+      );
+      x = Math.min(16, Math.max(shell.clientWidth - right - 16, x));
+      y = 62;
+      zoom = 1;
+    }
+    plane().dataset.camera = [x, y, zoom].join(" ");
+    shell.style.setProperty("--cx", `${x}px`);
+    shell.style.setProperty("--cy", `${y}px`);
+    shell.style.setProperty("--cz", String(zoom));
+    zoomOut.textContent = `${Math.round(zoom * 100)}%`;
+  }
+  function zoomBy(by: number, at = [shell.clientWidth / 2, shell.clientHeight / 2]) {
+    const [x, y, zoom] = camera();
+    const next = Math.min(2, Math.max(0.35, zoom * by));
+    const [ax, ay] = at as [number, number];
+    look(ax - ((ax - x) / zoom) * next, ay - ((ay - y) / zoom) * next, next);
+  }
+  function toWorld(event: PointerEvent): [number, number] {
+    const [x, y, zoom] = camera();
+    const box = shell.getBoundingClientRect();
+    return [(event.clientX - box.left - x) / zoom, (event.clientY - box.top - y) / zoom];
+  }
+
+  // Widgets ----------------------------------------------------------------
+
+  const names = () => (phone() ? ["--px", "--py", "--pw", "--ph"] : ["--x", "--y", "--w", "--h"]);
+  const boxOf = (card: HTMLElement) =>
+    names().map((name) => Number(card.style.getPropertyValue(name))) as [
+      number,
+      number,
+      number,
+      number,
+    ];
+  function place(card: HTMLElement, box: readonly number[]) {
+    names().forEach((name, i) => card.style.setProperty(name, String(Math.round(box[i]!))));
+    for (const path of plane().querySelectorAll<SVGPathElement>("path[data-from]")) {
+      const ends = [path.dataset.from, path.dataset.to].map((id) =>
+        plane().querySelector<HTMLElement>(`[data-widget="${id}"]`),
+      );
+      path.toggleAttribute("hidden", ends.includes(null));
+      if (ends[0] && ends[1]) path.setAttribute("d", arrowPath(boxOf(ends[0]), boxOf(ends[1])));
+    }
+  }
+  const raise = (card: HTMLElement) => (card.style.zIndex = String(++front));
+
+  function redraw(kinds: readonly WidgetKind[]) {
+    for (const [id, element] of planes) {
+      const owner = canvases.find((c) => c.id === id);
+      for (const widget of owner?.widgets ?? []) {
+        if (!kinds.includes(widget.kind)) continue;
+        const body = element.querySelector(`[data-widget="${widget.id}"] .cx-body`);
+        if (body) repaint(body, bodyHtml(widget, owner!, lists));
+      }
+    }
+  }
+  onListChange((name) => redraw(name === "stock" ? ["stock"] : ["guests", "planner"]));
+
+  function say(text: string, undo?: () => void) {
+    clearTimeout(toastTimer);
+    toast.textContent = text;
+    if (undo) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = words.undo;
+      button.addEventListener("click", () => {
+        undo();
+        toast.replaceChildren();
+      });
+      toast.append(button);
+    }
+    toastTimer = window.setTimeout(
+      () => {
+        if (!toast.contains(document.activeElement)) toast.replaceChildren();
+      },
+      undo ? 9000 : 3500,
+    );
+  }
+
+  function addWidget(kind: WidgetKind, title: string, extra: Partial<Widget> = {}) {
+    const size =
+      kind === "guests" || kind === "stock"
+        ? [500, 312]
+        : kind === "room"
+          ? [288, 300]
+          : [270, 220];
+    const [x, y, zoom] = camera();
+    const shift = (made++ % 5) * 26;
+    const [w, h] = size as [number, number];
+    const phoneRight = Math.max(-22, ...canvas().widgets.map((o) => o.phone[0] + o.phone[2]));
+    const widget: Widget = {
+      id: `added-${made}`,
+      kind,
+      title,
+      box: [
+        (shell.clientWidth / 2 - x) / zoom - w / 2 + shift,
+        (shell.clientHeight / 2 - y) / zoom - h / 2 + shift,
+        w,
+        h,
+      ],
+      phone: [phoneRight + 22, 0, 300, kind === "note" || kind === "photo" ? 238 : 462],
+      ...extra,
+    };
+    canvas().widgets.push(widget);
+    plane().insertAdjacentHTML("beforeend", widgetHtml(widget, canvas(), lists));
+    const card = plane().lastElementChild as HTMLElement;
+    raise(card);
+    if (phone()) look(16 - widget.phone[0], 62, 1);
+    say(words.added.replace("{name}", title));
+    const first = card.querySelector<HTMLElement>(kind === "note" ? ".cx-note" : ".cx-grip");
+    first?.focus({ preventScroll: true });
+  }
+
+  function removeWidget(card: HTMLElement) {
+    const widget = widgetOf(card);
+    if (!widget) return;
+    const home = canvas();
+    const at = home.widgets.indexOf(widget);
+    const next = card.nextElementSibling;
+    const parent = card.parentElement!;
+    const arrows = [...parent.querySelectorAll<SVGPathElement>("path[data-from]")].filter((p) =>
+      [p.dataset.from, p.dataset.to].includes(widget.id),
+    );
+    home.widgets.splice(at, 1);
+    card.remove();
+    for (const arrow of arrows) arrow.style.display = "none";
+    say(words.removed.replace("{name}", widget.title), () => {
+      home.widgets.splice(at, 0, widget);
+      parent.insertBefore(card, next);
+      for (const arrow of arrows) arrow.style.display = "";
+      const body = card.querySelector(".cx-body");
+      if (body && widget.kind !== "note") body.innerHTML = bodyHtml(widget, home, lists);
+      card.querySelector<HTMLElement>(".cx-grip")?.focus({ preventScroll: true });
+    });
+    toast.querySelector("button")?.focus({ preventScroll: true });
+  }
+
+  // Canvases ---------------------------------------------------------------
+
+  function setPaper(paper: PaperStyle) {
+    canvas().paper = paper;
+    shell.dataset.paper = paper;
+    tabs.querySelector(`[data-tab="${open}"] i`)?.setAttribute("data-swatch", paper);
+  }
+
+  function show(id: string) {
+    closePop();
+    plane().hidden = true;
+    open = id;
+    let next = planes.get(id);
+    if (!next) {
+      const holder = document.createElement("div");
+      holder.innerHTML = planeHtml(canvas(), lists);
+      next = holder.firstElementChild as HTMLElement;
+      stage.prepend(next);
+      planes.set(id, next);
+    }
+    next.hidden = false;
+    // The open canvas comes first so fitCanvas finds it.
+    if (stage.firstElementChild !== next) stage.prepend(next);
+    shell.dataset.open = id;
+    setPaper(canvas().paper);
+    for (const tab of tabs.querySelectorAll<HTMLElement>("[data-tab]"))
+      if (tab.dataset.tab === id) {
+        tab.setAttribute("aria-current", "true");
+        const box = tab.getBoundingClientRect();
+        const row = tabs.getBoundingClientRect();
+        if (box.right > row.right || box.left < row.left)
+          tabs.scrollLeft += box.left - row.left - 8;
+      } else tab.removeAttribute("aria-current");
+    if (next.dataset.camera) look(...camera());
+    else fitCanvas(shell);
+  }
+
+  function newCanvas() {
+    const id = `new-${++made}`;
+    const count = canvases.filter((c) => c.id.startsWith("new-")).length;
+    const next: Canvas = {
+      id,
+      name: count ? `Canvas ${count + 1}` : "Canvas",
+      paper: PAPERS[(count + 2) % 4]!,
+      widgets: [],
+      arrows: [],
+      room: [],
+    };
+    canvases.push(next);
+    tabs.insertAdjacentHTML("beforeend", tabHtml(next, false));
+    show(id);
+  }
+
+  function reset() {
+    closePop();
+    canvases = structuredClone(seed);
+    for (const element of planes.values()) element.remove();
+    planes.clear();
+    open = canvases[0]!.id;
+    stage.insertAdjacentHTML(
+      "afterbegin",
+      planeHtml(canvas(), lists).split('<div class="cx-empty">')[0]!,
+    );
+    planes.set(open, stage.firstElementChild as HTMLElement);
+    tabs.innerHTML = canvases.map((c, i) => tabHtml(c, i === 0)).join("");
+    toast.replaceChildren();
+    stopDrawing();
+    show(open);
+    resetLists();
+  }
+
+  // Popover ----------------------------------------------------------------
+
+  function closePop(refocus = false) {
+    if (pop.hidden) return;
+    pop.hidden = true;
+    popOwner?.setAttribute("aria-expanded", "false");
+    if (refocus) popOwner?.focus({ preventScroll: true });
+    popOwner = undefined;
+  }
+  function openPop(owner: HTMLElement, html: string, kind: string) {
+    const same = popOwner === owner;
+    closePop();
+    if (same) return;
+    popOwner = owner;
+    owner.setAttribute("aria-expanded", "true");
+    pop.innerHTML = html;
+    pop.dataset.kind = kind;
+    pop.hidden = false;
+    const at = owner.getBoundingClientRect();
+    const box = shell.getBoundingClientRect();
+    const left = Math.min(
+      Math.max(10, at.right - box.left - pop.offsetWidth),
+      box.width - pop.offsetWidth - 10,
+    );
+    const below = at.bottom - box.top + 8;
+    const top =
+      below + pop.offsetHeight < box.height - 10
+        ? below
+        : Math.max(10, at.top - box.top - pop.offsetHeight - 10);
+    pop.style.left = `${left}px`;
+    pop.style.top = `${top}px`;
+    pop.querySelector<HTMLElement>("button")?.focus({ preventScroll: true });
+  }
+  const option = (data: string, name: IconName, label: string, on = false) =>
+    `<button type="button" ${data}${on ? ' aria-pressed="true"' : ""}>${icon(name)}${esc(label)}</button>`;
+
+  function widgetMenu(owner: HTMLElement) {
+    const widget = widgetOf(cardOf(owner)!);
+    if (!widget) return;
+    const views =
+      widget.kind === "guests"
+        ? `<p>View as</p>${VIEWS.map(([view, label]) => option(`data-view="${view}"`, view, label, (widget.view ?? "table") === view)).join("")}<hr>`
+        : "";
+    openPop(owner, `${views}${option("data-remove", "close", "Remove from canvas")}`, "menu");
+  }
+
+  function library(owner: HTMLElement) {
+    const items: [WidgetKind, IconName, string, string][] = [
+      ["note", "note", "Note", ""],
+      ["room", "room", "Room", ""],
+      ["guests", "table", "Guests", "table"],
+      ["guests", "board", "Guests", "board"],
+      ["guests", "calendar", "Guests", "calendar"],
+      ["stock", "table", "Stock", ""],
+      ["planner", "app", "Trip planner", ""],
+      ["photo", "photo", "Cat", ""],
+    ];
+    const label = (name: string, view: string) =>
+      `<span>${esc(name)}${view ? `<small>${view[0]!.toUpperCase()}${view.slice(1)}</small>` : ""}</span>`;
+    openPop(
+      owner,
+      `<p>${esc(words.library)}</p><div class="cx-library">${items
+        .map(
+          ([kind, name, title, view]) =>
+            `<button type="button" data-add="${kind}" data-title="${esc(title)}" data-as="${view}"><i>${icon(name, 20)}</i>${label(title, view)}</button>`,
+        )
+        .join("")}</div>`,
+      "library",
+    );
+  }
+
+  function looks(owner: HTMLElement) {
+    openPop(
+      owner,
+      `<p>Canvas style</p><div class="cx-looks">${PAPERS.map((paper) => `<button type="button" data-look="${paper}" aria-pressed="${canvas().paper === paper}"><i data-look-of="${paper}"></i>${paper}</button>`).join("")}</div>`,
+      "looks",
+    );
+  }
+
+  // Drawing ----------------------------------------------------------------
+
+  const pen = shell.querySelector<HTMLElement>('[data-do="draw"]')!;
+  const drawing = () => shell.hasAttribute("data-drawing");
+  function stopDrawing() {
+    shell.removeAttribute("data-drawing");
+    pen.setAttribute("aria-pressed", "false");
+  }
+  function startStroke(down: PointerEvent) {
+    const path = document.createElementNS(SVG, "path");
+    path.setAttribute("class", "cx-stroke");
+    const points = [toWorld(down)];
+    plane().querySelector(".cx-ink")!.append(path);
+    follow(
+      down,
+      (move) => {
+        points.push(toWorld(move));
+        path.setAttribute("d", smooth(points));
+      },
+      () => {
+        if (points.length < 3) path.remove();
+      },
+    );
+  }
+
+  // Pointer ----------------------------------------------------------------
+
+  function follow(down: PointerEvent, move: (e: PointerEvent) => void, end: () => void) {
+    const stop = (event: PointerEvent) => {
+      if (event.pointerId !== down.pointerId) return;
+      removeEventListener("pointermove", onMove);
+      removeEventListener("pointerup", stop);
+      removeEventListener("pointercancel", stop);
+      end();
+    };
+    const onMove = (event: PointerEvent) => {
+      if (event.pointerId === down.pointerId) move(event);
+    };
+    addEventListener("pointermove", onMove);
+    addEventListener("pointerup", stop);
+    addEventListener("pointercancel", stop);
+  }
+
+  function startPan(down: PointerEvent) {
+    const [x, y, zoom] = camera();
+    shell.toggleAttribute("data-panning", true);
+    follow(
+      down,
+      (move) => look(x + move.clientX - down.clientX, y + move.clientY - down.clientY, zoom),
+      () => shell.removeAttribute("data-panning"),
+    );
+  }
+
+  function startDrag(down: PointerEvent, card: HTMLElement, resize: boolean) {
+    const [x, y, w, h] = boxOf(card);
+    const zoom = camera()[2];
+    raise(card);
+    card.toggleAttribute("data-lift", true);
+    follow(
+      down,
+      (move) => {
+        const dx = (move.clientX - down.clientX) / zoom;
+        const dy = (move.clientY - down.clientY) / zoom;
+        place(
+          card,
+          resize ? [x, y, Math.max(200, w + dx), Math.max(130, h + dy)] : [x + dx, y + dy, w, h],
+        );
+      },
+      () => card.removeAttribute("data-lift"),
+    );
+  }
+
+  function startGuest(down: PointerEvent, chip: HTMLElement) {
+    const guest = lists.guests[Number(chip.dataset.guest)];
+    if (!guest) return;
+    const zoom = camera()[2];
+    let column: HTMLElement | null | undefined;
+    follow(
+      down,
+      (move) => {
+        chip.toggleAttribute("data-lift", true);
+        chip.style.translate = `${(move.clientX - down.clientX) / zoom}px ${(move.clientY - down.clientY) / zoom}px`;
+        const under = document
+          .elementsFromPoint(move.clientX, move.clientY)
+          .map((el) => el.closest<HTMLElement>("[data-column]"))
+          .find(Boolean);
+        if (under === column) return;
+        column?.removeAttribute("data-over");
+        column = under;
+        column?.toggleAttribute("data-over", true);
+      },
+      () => {
+        chip.removeAttribute("data-lift");
+        chip.style.translate = "";
+        column?.removeAttribute("data-over");
+        if (column && column.dataset.column !== guest.status) {
+          guest.status = column.dataset.column as GuestStatus;
+          changed("guests");
+        }
+      },
+    );
+  }
+
+  shell.addEventListener("pointerdown", (event) => {
+    const target = event.target as Element;
+    if (event.button !== 0) return;
+    if (!pop.hidden && !pop.contains(target) && !popOwner?.contains(target)) closePop();
+    if (!stage.contains(target)) return;
+    if (drawing()) {
+      event.preventDefault();
+      startStroke(event);
+      return;
+    }
+    const card = cardOf(target);
+    const chip = target.closest<HTMLElement>("[data-guest]");
+    if (chip) startGuest(event, chip);
+    else if (card && target.closest(".cx-grip")) startDrag(event, card, false);
+    else if (card && target.closest(".cx-resize")) {
+      event.preventDefault();
+      startDrag(event, card, true);
+    } else if (!card) startPan(event);
+    else {
+      raise(card);
+      if (phone() && event.pointerType !== "mouse" && !target.closest("input,select,button,label"))
+        startPan(event);
+    }
+  });
+
+  // A trackpad pinch or Ctrl with the wheel zooms. A plain scroll moves the page.
+  shell.addEventListener(
+    "wheel",
+    (event) => {
+      if (!event.ctrlKey || phone()) return;
+      event.preventDefault();
+      const box = shell.getBoundingClientRect();
+      zoomBy(Math.exp(-event.deltaY / 240), [event.clientX - box.left, event.clientY - box.top]);
+    },
+    { passive: false },
+  );
+
+  // Clicks, keys and forms -------------------------------------------------
+
+  shell.addEventListener("click", (event) => {
+    const button = (event.target as Element).closest<HTMLElement>("button");
+    if (!button) return;
+    const { tab, do: action, view, add, title, as, look: paper, stock, by } = button.dataset;
+    if (tab) show(tab);
+    else if (stock) sell(Number(stock), Number(by));
+    else if ("more" in button.dataset) widgetMenu(button);
+    else if (view) {
+      const card = cardOf(popOwner!)!;
+      const widget = widgetOf(card)!;
+      widget.view = view as ListView;
+      card.querySelector(".cx-body")!.innerHTML = bodyHtml(widget, canvas(), lists);
+      card.querySelector(".cx-grip svg")!.outerHTML = icon(widget.view);
+      closePop(true);
+    } else if ("remove" in button.dataset) {
+      const card = cardOf(popOwner!)!;
+      closePop();
+      removeWidget(card);
+    } else if (add) {
+      closePop();
+      addWidget(add as WidgetKind, title!, {
+        ...(as ? { view: as as ListView } : {}),
+        ...(add === "photo"
+          ? { image: { src: "/library.png", alt: "A cat asleep by a stack of books" } }
+          : {}),
+      });
+    } else if (paper) {
+      setPaper(paper as PaperStyle);
+      for (const each of pop.querySelectorAll("[data-look]"))
+        each.setAttribute("aria-pressed", String(each === button));
+    } else if (action === "new") newCanvas();
+    else if (action === "add") library(button);
+    else if (action === "look") looks(button);
+    else if (action === "reset") reset();
+    else if (action === "in") zoomBy(1.2);
+    else if (action === "out") zoomBy(1 / 1.2);
+    else if (action === "fit") fitCanvas(shell);
+    else if (action === "draw") {
+      const on = shell.toggleAttribute("data-drawing");
+      button.setAttribute("aria-pressed", String(on));
+    }
+  });
+
+  shell.addEventListener("change", (event) => {
+    const control = event.target as HTMLInputElement | HTMLSelectElement;
+    const guest = lists.guests[Number(control.dataset.paid ?? control.dataset.status ?? -1)];
+    if (!guest) return;
+    if (control instanceof HTMLInputElement) guest.paid = control.checked;
+    else guest.status = control.value as GuestStatus;
+    changed("guests");
+  });
+
+  shell.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const form = event.target as HTMLElement;
+    const input = form.querySelector("input")!;
+    const text = input.value.trim();
+    if (!text) return;
+    const time = new Date().toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    const message = { who: "You", text, time };
+    canvas().room.push(message);
+    for (const list of plane().querySelectorAll('[data-kind="room"] ul')) {
+      list.insertAdjacentHTML("beforeend", messageHtml(message));
+      list.scrollTop = list.scrollHeight;
+    }
+    input.value = "";
+  });
+
+  shell.addEventListener("keydown", (event) => {
+    const target = event.target as HTMLElement;
+    if (event.key === "Escape") {
+      if (!pop.hidden) closePop(true);
+      else if (drawing()) stopDrawing();
+      return;
+    }
+    const move = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[
+      event.key
+    ];
+    if (!move) return;
+    const [dx, dy] = move as [number, number];
+    const chip = target.closest<HTMLElement>("[data-guest]");
+    if (chip && dx) {
+      const guest = lists.guests[Number(chip.dataset.guest)]!;
+      const next = GUEST_STATUSES[GUEST_STATUSES.indexOf(guest.status) + dx];
+      if (next) {
+        event.preventDefault();
+        guest.status = next;
+        changed("guests");
+      }
+    } else if (target.closest(".cx-grip")) {
+      event.preventDefault();
+      const card = cardOf(target)!;
+      const [x, y, w, h] = boxOf(card);
+      raise(card);
+      place(
+        card,
+        event.shiftKey
+          ? [x, y, Math.max(200, w + dx * STEP), Math.max(130, h + dy * STEP)]
+          : [x + dx * STEP, y + dy * STEP, w, h],
+      );
+    }
+  });
+
+  document.addEventListener("pointerdown", (event) => {
+    if (!shell.contains(event.target as Node)) closePop();
+  });
+
+  let width = shell.clientWidth;
+  new ResizeObserver(() => {
+    if (shell.clientWidth === width) return;
+    width = shell.clientWidth;
+    closePop();
+    for (const element of planes.values()) delete element.dataset.camera;
+    fitCanvas(shell);
+  }).observe(shell);
+}
+
+function smooth(points: readonly (readonly [number, number])[]): string {
+  const f = (n: number) => n.toFixed(1);
+  let d = `M${f(points[0]![0])} ${f(points[0]![1])}`;
+  for (let i = 1; i < points.length - 1; i++) {
+    const [x, y] = points[i]!;
+    const [nx, ny] = points[i + 1]!;
+    d += `Q${f(x)} ${f(y)} ${f((x + nx) / 2)} ${f((y + ny) / 2)}`;
+  }
+  return d;
+}

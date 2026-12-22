@@ -1,7 +1,7 @@
 ## Try it
 
 1. Open **Golden hour in Positano**, the sample shoot.
-2. Select a photo and press **E** to see it up close. Press **N** to pin a note.
+2. Select a published photo and press **E** to see it up close. Press **N**, click a spot on the photo and save a note.
 3. Press **G** to go back to the grid. The photo now shows an open note.
 
 ## The studio
@@ -12,10 +12,10 @@ Use **1–5** to rate photos and **C** to compare two shots. Your ratings and co
 
 ## The client gallery
 
-Open the second app, `lightbox/portal`. Enter the sample code `GOLD-HOUR-2026`.
+Choose **+ → Apps** and select `lightbox/portal`. Review the gallery's **… → App access** and choose **Approve and open**. Enter the sample code `GOLD-HOUR-2026`.
 
-- Press **H** to pick a favorite.
-- Click a spot on a photo to leave a comment there.
+- In the grid, use the arrow keys to move to a photo and press **H** to pick a favorite.
+- Open the photo and click a spot on it to leave a comment there.
 - Send the selection. In the studio, **Final picks** lists the files the client chose.
 
 ## Who can do what

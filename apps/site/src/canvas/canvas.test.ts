@@ -1,0 +1,104 @@
+// @vitest-environment jsdom
+import { beforeEach, expect, it, vi } from "vitest";
+import page from "../../index.html?raw";
+import { canvases, guests, stock } from "./content.ts";
+import { standHtml } from "./stand.ts";
+import { shellHtml } from "./view.ts";
+
+const get = <T extends Element = HTMLElement>(selector: string) => {
+  const found = document.querySelector<T>(selector);
+  if (!found) throw new Error(`Nothing matches ${selector}`);
+  return found;
+};
+const click = (selector: string) => get(selector).click();
+const card = (id: string) => `.cx [data-widget="${id}"]`;
+
+// The page as the build writes it, with the scripts that run on it.
+beforeEach(async () => {
+  vi.resetModules();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+    },
+  );
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      observe() {}
+    },
+  );
+  vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
+  const built = new DOMParser().parseFromString(
+    page
+      .replace("<!-- canvas-demo -->", shellHtml(canvases, { guests, stock }))
+      .replace("<!-- stand-shop -->", standHtml(stock, "shop"))
+      .replace("<!-- stand-fair -->", standHtml(stock, "fair")),
+    "text/html",
+  );
+  document.body.innerHTML = built.body.innerHTML;
+  await import("../main.ts");
+});
+
+it("updates the guest list when the planner marks a deposit as paid", () => {
+  const leo = guests.findIndex((guest) => guest.name === "Leo");
+  expect(get(card("planner")).textContent).toContain("2 of 4");
+  click(`${card("planner")} [data-paid="${leo}"]`);
+  expect(get<HTMLInputElement>(`${card("guests")} [data-paid="${leo}"]`).checked).toBe(true);
+  expect(get(card("planner")).textContent).toContain("3 of 4");
+});
+
+it("changes the stock everywhere it shows when a print sells", () => {
+  const left = stock[0]!.left;
+  click('[data-tab="shop"]');
+  click('[data-stand="fair"] [data-sell="0"]');
+  expect(get('[data-stand="shop"] output').textContent).toBe(`${left - 1} left`);
+  expect(get(`${card("stock")} output`).textContent).toBe(String(left - 1));
+});
+
+it("puts a removed widget back with Undo", () => {
+  click(`${card("guests")} [data-more]`);
+  click(".cx-pop [data-remove]");
+  expect(document.querySelector(card("guests"))).toBeNull();
+  expect(document.querySelector(card("arrivals"))).toBeTruthy();
+  click(".cx-toast button");
+  expect(get(card("guests")).textContent).toContain("Maya");
+});
+
+it("moves a guest and a widget with the arrow keys and keeps focus", () => {
+  const press = (key: string) =>
+    document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
+  click(`${card("guests")} [data-more]`);
+  click('.cx-pop [data-view="board"]');
+  const jo = guests.findIndex((guest) => guest.name === "Jo");
+  get(`${card("guests")} [data-guest="${jo}"]`).focus();
+  press("ArrowRight");
+  expect(document.activeElement!.closest("section")!.dataset.column).toBe("Going");
+  expect(get(card("planner")).textContent).toContain("2 of 5");
+
+  const plan = get(card("plan"));
+  const x = Number(plan.style.getPropertyValue("--x"));
+  plan.querySelector<HTMLElement>(".cx-grip")!.focus();
+  press("ArrowRight");
+  expect(Number(plan.style.getPropertyValue("--x"))).toBeGreaterThan(x);
+});
+
+it("shows a Room message as text and clears everything on reset", () => {
+  const input = get<HTMLInputElement>(`${card("room")} input`);
+  input.value = "<img src=x>";
+  input.form!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+  expect(get(`${card("room")} li:last-child`).textContent).toContain("<img src=x>");
+  click('[data-do="new"]');
+  click('[data-do="reset"]');
+  expect(document.querySelectorAll(".cx [data-tab]")).toHaveLength(canvases.length);
+  expect(get(card("room")).textContent).not.toContain("<img");
+});
+
+it("says what each level of sharing allows", () => {
+  const levels = get(".levels");
+  const edit = levels.querySelectorAll("button")[2]!;
+  edit.click();
+  expect(edit.getAttribute("aria-pressed")).toBe("true");
+  expect(levels.querySelectorAll('[aria-pressed="true"]')).toHaveLength(1);
+  expect(levels.querySelector('[role="status"]')!.textContent).toBe(edit.dataset.says);
+});

@@ -1,6 +1,6 @@
 ## The books
 
-Start with sample numbers. Under **Periods**, open a fiscal year that includes today. Under **Accounts**, check which account you want to use for bank transactions.
+Start with sample numbers. Under **Periods**, open a fiscal year that includes today. Under **Accounts**, check which account you want to use for bank transactions. In a narrow widget, look under **More** for both pages.
 
 Each entry has equal debits and credits. Once you post an entry, you can reverse it to correct a mistake. You can't edit it in place.
 
@@ -26,11 +26,16 @@ When a payment arrives, choose **Record payment**. For a partial payment, the in
 
 The report app uses files from its parent folder. [Connect a server](/docs/share-an-app#connect-a-server) and check the whole `accounting` folder for anything you want to keep private.
 
-1. Open **Share** for `accounting`, select **Can view**, then **Create link**.
-2. Open `accounting/portal` and select **Review app**.
-3. Under **Anyone with the link**, select **Choose a link**. Under **Who can open it**, pick the link you just created.
-4. Select **Prepare app**. Review the files and data access, then select **Publish**.
-5. Use **Copy app link** to send the reports to your accountant.
+Create a view link for the folder. Anyone with it can read the files in `accounting`. Keep dohc open and run this command from the folder that contains `accounting`. Replace `WORKSPACE_ID` with `workspaceId` from `.dohc/manifest.json` and `NEW_UUID` with a fresh UUID. Reuse it if you retry. [Using PowerShell?](/docs/app-backend#using-powershell)
+
+```sh
+dohc app createLink '{"workspaceId":"WORKSPACE_ID","appRoot":"accounting/portal","paths":["accounting"],"access":"view","operationId":"NEW_UUID"}'
+```
+
+1. Choose **+ → Apps** and select `accounting/portal`. On the report widget, choose **… → Publish app**.
+2. Under **Anyone with the link**, select **Choose a link**. Under **Who can open it**, pick the view link for `accounting`.
+3. Select **Prepare app**. Review the files and data access, then select **Publish**.
+4. Choose **Copy app link** and check the reports in a private browser window before sending the link.
 
 The accountant can read the ledger, trial balance, income statement, and balance sheet. They can't post entries.
 

@@ -1,35 +1,34 @@
 # Get started
 
-dohc keeps your notes, data, and apps in a folder on your computer. You can use it offline without an account.
+dohc keeps your canvases in one folder on your computer. You can work offline without an account or an agent.
 
 ## Open a folder
 
-1. [Download dohc](/#downloads) and open the desktop app.
-2. Choose **Open folder** and pick an empty folder. That's your **workspace**.
-3. Choose **New page**, name it **Trip plan**, and write down a few places to visit.
+1. [Download dohc](/#downloads) and open it.
+2. Check where dohc will save your work. To pick a different name or location, choose **Change**, then **Save changes**. Choose **Create folder and canvas**.
+3. On the dotted canvas, choose **+ → Note** and write down a few places to visit.
 
-Look in that folder. Your new page is a Markdown file you can open in any text editor.
+Your note is a Markdown file in the canvas folder. You can open it in any text editor.
 
-> **Bringing your own notes?** Use a copy first. dohc is in alpha and may change the formatting when you save.
+Already have notes? Try a copy first. dohc is in alpha and saving a note can change its formatting. Choose **Open an existing folder** on the welcome screen or **dohc → Settings → Open folder** from a canvas. If the folder has no canvas yet, choose **New canvas**.
 
-## Try a personal app
+[Set up your first canvas](/docs/canvas) to put a list beside your note or draw a route between stops.
 
-An app can work with the same data you edit in dohc. Try it in the [Lisbon demo](/#demo).
+## Try the Lisbon trip
 
-1. Open **Trip planner** and mark Priya's deposit as paid.
-2. Open **Guests**. The **Paid** box next to Priya is now checked.
+In the [demo](/#demo), the **Lisbon trip** canvas has a **Guests** list, a small planner, a note and a Room. Check Leo's name in **Trip planner** to mark his deposit as paid. His **Paid** box in **Guests** changes too.
 
-**Guests** is a Collection, a set of records you can edit as a table. The planner can update those records because its owner gave it permission.
+The planner can update that list because its owner allowed it. An app can send what it reads over the internet, so check its code and access before you approve it.
 
 ## Make your own
 
-- [Run an example](/examples) with sample data. You can change any of the code.
-- [Build with an agent](/docs/build-with-agents) if you'd rather describe what you want.
-- [Connect a Collection](/docs/app-backend) to give your app a place to save data.
+- [Run an example](/examples) with sample data and edit the code.
+- [Ask your agent to build a planner](/docs/build-with-agents).
+- [Make a signup form](/docs/app-backend) that saves answers in a list.
 
 ## Share your work
 
-Local apps stay on your computer. To let friends use one in a browser, [publish it to a share link](/docs/share-an-app). While [dohc Drive](/#drive) is paused, you'll need [your own server](/docs/self-host).
+[Share a canvas](/docs/canvas#invite-someone) to work together or [publish an app](/docs/share-an-app) for friends to use in a browser. While [dohc Drive](/#drive) is paused, both need [your own server](/docs/self-host).
 
 ## Requirements and privacy
 

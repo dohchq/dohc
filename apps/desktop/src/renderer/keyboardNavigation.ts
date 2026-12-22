@@ -1,6 +1,5 @@
 // Focus shows only while the person moves with the keyboard. These keys set
 // data-keyboard-nav on the root, and styles.css draws focus only inside it.
-// The site's demo passes its own root, because it renders in a shadow root.
 // A pointer press or any other key clears it, so a click, a shortcut such as
 // Ctrl+P, or Enter opening a dialog leaves the focus dohc moves unmarked.
 // A confirm dialog's buttons are the exception: they show the ring whenever

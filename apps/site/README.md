@@ -1,17 +1,21 @@
 # dohc marketing site
 
-The dohc marketing site is mostly plain HTML and CSS, with one deliberately
-real product surface: the interactive demo mounts real dohc views and the
-desktop app's WYSIWYG editor inside an isolated shadow root. The demo's bridge
-(`src/demoDesktopBridge.ts`) answers the calls those views make, in the
-browser.
+The dohc marketing site is plain HTML and CSS with a little TypeScript. It has no
+framework.
 
-`src/renderer` holds the old workbench views that only the demo mounts: the
-Chats view, Explorer, Graph, Search, the palettes and the editor tabs. They
-moved here from `apps/desktop/src/renderer`, which now mounts the canvas
-instead, and keep its folder layout. They and the rest of the demo import
-everything else from the desktop renderer by relative path. Their tests run
-with the desktop's renderer test setup (`vite.config.ts`).
+The canvas on the home page is a small demo written for this site in `src/canvas`.
+It doesn't use the desktop app's code. The build renders the first canvas into the
+HTML, so it shows before any script loads. Everything people do in it stays in
+memory until they reload the page.
+
+| File | What it holds |
+| --- | --- |
+| `content.ts` | The sample canvases, lists and wording |
+| `view.ts` | The functions that draw a canvas as HTML, in the build and in the browser |
+| `canvas.ts` | Moving, adding and removing widgets, drawing and switching canvases |
+| `store.ts` | The guest and stock lists that every widget on the page shares |
+
+When the desktop canvas changes, check that the demo still matches it.
 
 ## Run locally
 
@@ -34,8 +38,8 @@ Discord invite with `Cache-Control: no-store`. Other methods on those paths
 return `405` with `Allow: GET, HEAD`.
 
 The [Site deploy workflow](../../.github/workflows/site-deploy.yml)
-tests, builds and deploys it after a change on `main` reaches the site, the
-desktop source its demo imports, or a shared package.
+tests, builds and deploys it after a change on `main` reaches the site,
+the docs or the examples.
 
 The workflow runs only while the repository variable `SITE_DEPLOY_ENABLED` is
 `true`. A build job without secrets tests and builds the site. A deploy job
@@ -65,9 +69,14 @@ workflow pins.
 The site uses local Inter and IBM Plex Mono fonts.
 The site's accent follows the desktop palette.
 
+`styles.css` holds the colors and everything the pages share. `canvas.css` styles the demo
+and the widgets around the home page. `home.css` styles the rest of the home page.
+
+The home page works like one long canvas. Its sections are widgets, the tabs at the bottom
+jump between them, and the background follows the current tab's canvas style.
+
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The car links to the workbench. Lifting the covers reveals Trip planner's Collection
-permissions. The Lisbon shortcuts open real tabs in the demo once it mounts.
+The garage links to the engine. Lifting the covers shows what Trip planner can access.
 The site header and footer come from `pages.ts`. Vite inserts them at the markers in
 the home, privacy, and 404 pages. The generated pages use the same markup.
 
