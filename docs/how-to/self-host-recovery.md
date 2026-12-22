@@ -190,6 +190,7 @@ node tools/self-host/bootstrap.mjs start
 ```
 
 The job takes the first snapshot after the relay is healthy, then one every hour.
+If a snapshot fails, the job tries again after 5 minutes. It doubles the wait after each further failure, up to an hour.
 Each upload uses a new object name, `hourly/NAMESPACE/FILE` or `daily/NAMESPACE/FILE`, where `NAMESPACE` is the deployment's namespace.
 The storage provider can read each object name, which holds the deployment's namespace, the time and the stamp.
 The stamp counts the relay's accepted writes.
