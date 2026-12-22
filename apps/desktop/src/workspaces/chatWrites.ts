@@ -770,6 +770,15 @@ export function createChatWrites(dependencies: {
     input: { lane?: ChatThreadLane; signal?: AbortSignal } = {},
   ) {
     if (writer.via !== "cli" || writer.actor !== "agent") return undefined;
+    // A received canvas's Room is shared by its nature. It is found by its
+    // grant, not by the folder this device's copy records for its channel.
+    const linked = admission.linkedRoom;
+    if (linked) {
+      const pin = recordedShareSelector(
+        findWorkspace(place.workspaceId)?.shareView?.grantedSelector,
+      );
+      return { room: { wireId: linked.channelWireId, folder: pin!.paths[0]! } };
+    }
     const room = await roomAt(place, admission, target, input);
     if (!room || writer.ownRoom?.wireId === room.wireId) return undefined;
     await roomChecked(place.workspaceId, input.signal);

@@ -1011,6 +1011,62 @@ describe("chat writes", () => {
       expectNothingWritten(test);
     });
 
+    it.each([
+      ["names the canvas", CANVAS],
+      ["names no folder", undefined],
+    ])(
+      "refuses an agent on this computer there, whose post, reply, thread and reaction send nothing, when its channel %s",
+      async (_folder, folderPath) => {
+        const agentWrites = {
+          post: (test: Test) =>
+            test.writes.sendMessage(test.place, {
+              writer: AGENT,
+              threadId: "thread",
+              body: "Done",
+              resolveAttachments: test.attachments,
+            }),
+          reply: (test: Test) =>
+            test.writes.sendMessage(test.place, {
+              writer: AGENT,
+              threadId: "thread",
+              parentMessageId: "message",
+              body: "Done",
+              resolveAttachments: test.attachments,
+            }),
+          thread: (test: Test) =>
+            test.writes.startThread(test.place, {
+              writer: AGENT,
+              channelId: "channel",
+              lane: "chat",
+              body: "Done",
+              resolveAttachments: test.attachments,
+            }),
+          reaction: (test: Test) =>
+            test.writes.setReaction(test.place, {
+              writer: AGENT,
+              threadId: "thread",
+              messageId: "message",
+              emoji: "👍",
+              state: "added",
+            }),
+        };
+        for (const [kind, write] of Object.entries(agentWrites)) {
+          const test = recipient();
+          test.channel.folderPath = folderPath;
+          // As this device's copy has it: the thread sits in the Room's channel.
+          const thread = test.store.getThread.getMockImplementation()!;
+          test.store.getThread.mockImplementation(async (input) => ({
+            ...(await thread(input)),
+            channel: test.channel,
+          }));
+          await expect(write(test), kind).rejects.toThrow(
+            "Agent doesn't take part in shared Rooms.",
+          );
+          expectNothingWritten(test);
+        }
+      },
+    );
+
     it("reacts there as the recipient, until the Room goes to View", async () => {
       const test = recipient();
       await test.writeEach.react();
