@@ -17,7 +17,9 @@ use crate::store::{
     write_text_in_tx,
 };
 use dohc_engine_storage::text;
-use dohc_engine_storage::{FaultInjector, Preimage, StorageError, TxnOutcome};
+use dohc_engine_storage::{
+    FaultInjector, Preimage, StorageError, TxnOutcome, is_large_file, track_large_file,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -462,6 +464,10 @@ impl VersionedTextStore<'_> {
                         reason: "binary merge moment vanished within its transaction",
                     },
                 )?;
+                // A tracked file stays tracked in the version it is merged into.
+                if is_large_file(tx, &input.workspace_id, &incoming.snapshot.object_id)? {
+                    track_large_file(tx, &input.workspace_id, &moment.object_id)?;
+                }
                 let write = binary_merge_write_from_moment(tx, &input.workspace_id, moment, false)?;
                 let result = MergeTextFileResult::BinaryWrite { comparison, write };
                 return finish_merge(tx, input, &payload_hash, result, &after);

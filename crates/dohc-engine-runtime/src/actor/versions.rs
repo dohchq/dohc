@@ -1002,6 +1002,7 @@ fn plan_plaintext_switch(
     workspace_id: &str,
     target_version_id: &str,
     previous_version_id: &str,
+    disk_version_id: &str,
     additional_previous_paths: &[(&str, i64)],
     root_dir: &std::path::Path,
     probe: Option<&ProjectionProbe>,
@@ -1053,24 +1054,15 @@ fn plan_plaintext_switch(
         previous_paths.iter().map(|(path, _)| path.as_str()),
         &target_paths,
     );
-    // The switch replaces what it reads, so only a file the previous version
+    // This replaces what it reads, so only a file that the version on disk
     // tracks may read past the capture cap.
-    let large_file_key = |path: &str| {
-        if cfg!(windows) {
-            path_collision_key(path)
-        } else {
-            path.to_owned()
-        }
-    };
-    let large_files: HashSet<String> = store
-        .read_with(|conn| {
-            dohc_engine_storage::large_file_paths(conn, workspace_id, previous_version_id)
-        })?
-        .iter()
-        .map(|path| large_file_key(path))
-        .collect();
-    let kind = |path: &str| {
-        if !large_files.is_empty() && large_files.contains(&large_file_key(path)) {
+    let large_files = store.read_with(|conn| {
+        dohc_engine_storage::large_file_paths(conn, workspace_id, disk_version_id)
+    })?;
+    let large_files: HashSet<&str> = large_files.iter().map(String::as_str).collect();
+    let mut large_case_files = None;
+    let mut kind = |path: &str| {
+        if projection_target_contains(root_dir, path, &large_files, &mut large_case_files) {
             ProjectionTargetKind::LargeFile
         } else {
             ProjectionTargetKind::Plaintext
@@ -1444,6 +1436,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         workspace_id,
         active_version_id,
         inactive_version_id,
+        active_version_id,
         rollback_paths,
         root_dir,
         probe.as_ref(),
@@ -1562,6 +1555,7 @@ pub(super) fn switch_active_version_on_store(
             store,
             workspace_id,
             version_id,
+            &previous.version_id,
             &previous.version_id,
             &[],
             root_dir,

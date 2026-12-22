@@ -2318,7 +2318,7 @@ fn materialize_cross_volume(
     }
     let recorded_preimage = match &job.preimage {
         Preimage::Present(expected) => {
-            expected == &hex_sha256(b"") || store.holds_content(expected)?
+            expected == &hex_sha256(b"") || store.holds_whole_content(expected)?
         }
         Preimage::Absent => true,
     };
@@ -3199,7 +3199,7 @@ fn inspect_displaced(
     let known = if bytes.is_empty() {
         expected == hex_sha256(b"")
     } else {
-        expected_bytes && store.holds_content(&sha256)?
+        expected_bytes && store.holds_whole_content(&sha256)?
     };
     if known {
         Ok(Inspected::Known {

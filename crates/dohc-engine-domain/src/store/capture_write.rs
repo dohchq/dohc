@@ -1025,7 +1025,12 @@ where
     let over_cap = DomainError::InvalidInput {
         reason: "binary bytes exceed the capture cap",
     };
-    if input.bytes.len() > dohc_engine_storage::MAX_BLOB_BYTES {
+    let is_large = input.bytes.len() > MAX_CAPTURE_BINARY_FILE_BYTES;
+    if input.bytes.len() > dohc_engine_storage::MAX_BLOB_BYTES
+        || is_large
+            && !input.track_large
+            && !dohc_engine_storage::has_large_file_tables(tx).map_err(DomainError::from)?
+    {
         return Err(over_cap.into());
     }
     if !version_exists(tx, &input.workspace_id, &input.version_id)? {
@@ -1103,6 +1108,10 @@ where
         .unwrap_or_else(|| derive_capture_object_id(&input.workspace_id, &input.version_id, &path));
     admit(&input.workspace_id, &input.version_id, &target_object_id)?;
 
+    // A new object at a tracked file's name is tracked from its first byte.
+    let track_large = input.track_large
+        || (is_large || existing_alias.is_none())
+            && captures_large_file(tx, &input.workspace_id, &input.version_id, &path)?;
     let ResolvedCaptureObject {
         object_id,
         reserved_moment_order,
@@ -1116,18 +1125,14 @@ where
         existing_alias,
         None,
     )?;
-    let is_large = input.bytes.len() > MAX_CAPTURE_BINARY_FILE_BYTES;
     if is_large && is_text_media_type(media_type_for_path(&path), &path) {
         // Text keeps its cap, and capture would stop tracking this file again.
         return Err(over_cap.into());
     }
-    if input.track_large {
+    if track_large {
         dohc_engine_storage::track_large_file(tx, &input.workspace_id, &object_id)
             .map_err(DomainError::from)?;
-    } else if is_large
-        && !dohc_engine_storage::is_large_file(tx, &input.workspace_id, &object_id)
-            .map_err(DomainError::from)?
-    {
+    } else if is_large {
         return Err(over_cap.into());
     }
     let before = get_snapshot(tx, &input.workspace_id, &input.version_id, &object_id)?;
@@ -2968,18 +2973,41 @@ pub fn captures_large_file(
     version_id: &str,
     path: &str,
 ) -> Result<bool, DomainError> {
-    let object_id = match alias_object_id(conn, workspace_id, version_id, path)? {
-        Some(object_id) => object_id,
-        // A deleted file that came back takes its old object again.
-        None => {
-            let object_id = derive_capture_object_id(workspace_id, version_id, path);
-            if object_has_live_alias(conn, workspace_id, &object_id)? {
-                return Ok(false);
-            }
-            object_id
+    use dohc_engine_storage::{
+        capture_file_holds, deleted_large_file_paths, has_large_file_tables, is_large_file,
+    };
+    if !has_large_file_tables(conn)? {
+        return Ok(false);
+    }
+    // A held file belongs to the version it was left from.
+    let object_id = match capture_file_holds::hold_in(conn, workspace_id, path)? {
+        Some(hold) => Some(hold.object_id),
+        None => alias_object_id(conn, workspace_id, version_id, path)?,
+    };
+    if let Some(object_id) = object_id {
+        return Ok(is_large_file(conn, workspace_id, &object_id)?);
+    }
+    // A deleted file that came back takes its old object again, or a new one
+    // when another version still has the old one.
+    let object_id = derive_capture_object_id(workspace_id, version_id, path);
+    if is_large_file(conn, workspace_id, &object_id)?
+        && !object_has_live_alias(conn, workspace_id, &object_id)?
+    {
+        return Ok(true);
+    }
+    // Where disks ignore case, a name that changed only in case is the same
+    // file, and capture deletes the old spelling first.
+    let key = |path: &str| {
+        if cfg!(any(windows, target_os = "macos")) {
+            dohc_engine_files::floor::path_collision_key(path)
+        } else {
+            path.to_owned()
         }
     };
-    dohc_engine_storage::is_large_file(conn, workspace_id, &object_id).map_err(DomainError::from)
+    let wanted = key(path);
+    Ok(deleted_large_file_paths(conn, workspace_id, version_id)?
+        .iter()
+        .any(|deleted| key(deleted) == wanted))
 }
 
 /// Derive the stable workspace-scoped object id for a captured version-local

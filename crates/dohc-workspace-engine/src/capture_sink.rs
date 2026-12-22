@@ -2196,7 +2196,7 @@ fn read_contained_current(
     path: &str,
     media_type: &str,
     moved: Option<&MovePair>,
-    is_large_file: impl FnOnce() -> Result<bool, CaptureError>,
+    is_large_file: impl Fn() -> Result<bool, CaptureError>,
 ) -> Result<CurrentContent, CaptureError> {
     let absolute = root.join(path);
     // Advisory lstat mirror of the TS refusal (symlink leaf and non-file
@@ -2240,15 +2240,24 @@ fn read_contained_current(
     } else {
         MAX_CAPTURE_BINARY_BYTES
     };
+    // A tracked file that grew after the scan listed it keeps its last version
+    // until the next look.
+    let too_large = || {
+        if !text_media && is_large_file()? {
+            Err(READ_FAILED)
+        } else {
+            Ok(CurrentContent::NonOwnable)
+        }
+    };
     if metadata.len() > content_cap {
-        return Ok(CurrentContent::NonOwnable);
+        return too_large();
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(content_cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| READ_FAILED)?;
     if bytes.len() as u64 > content_cap {
-        return Ok(CurrentContent::NonOwnable);
+        return too_large();
     }
     if !text_media {
         return Ok(CurrentContent::Binary(bytes));

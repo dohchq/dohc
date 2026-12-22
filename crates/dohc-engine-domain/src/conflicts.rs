@@ -14,7 +14,7 @@ use crate::store::{
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     FaultInjector, MaterializationJobSpec, Preimage, StorageError, TxnOutcome, enqueue_delete_job,
-    enqueue_job, has_binary_blob, put_binary_blob_verified,
+    enqueue_job, has_binary_blob, is_stored_in_parts, put_binary_blob_verified, track_large_file,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -1539,6 +1539,10 @@ pub(crate) fn write_binary_file_with_reuse_in_tx(
         .map_err(DomainError::sql_persist)?;
         (input.object_id.clone(), None)
     };
+    // Only a tracked file's content is in parts, so its copies are tracked too.
+    if is_stored_in_parts(tx, &input.binary_sha256)? {
+        track_large_file(tx, &input.workspace_id, &object_id)?;
+    }
 
     let moment_order = persist_binary_head_in_tx(
         tx,

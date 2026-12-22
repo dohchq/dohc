@@ -3,10 +3,14 @@
 
 use dohc_engine_domain::{
     CaptureIngestBinary, CaptureIngestBinaryResult, CaptureRetire, CreateNamedVersion, DomainError,
-    ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MomentRecord, NoFaults, RenameTextFile,
-    VersionedTextStore, WriteBinary, write_published_binary_in_tx,
+    DuplicateFile, ListMomentsQuery, MAX_CAPTURE_BINARY_FILE_BYTES, MergeTextFileFromVersion,
+    MergeTextFileResult, MomentRecord, NoFaults, RenameTextFile, VersionedTextStore, WriteBinary,
+    captures_large_file, duplicate_file_in_tx, write_published_binary_in_tx,
 };
-use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, is_large_file, is_stored_in_parts};
+use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
+use dohc_engine_storage::{
+    EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts,
+};
 use dohc_engine_testkit::{ScratchDir, engine_db_path, open_empty_store};
 
 const WS: &str = "ws";
@@ -60,7 +64,12 @@ fn capture(
 }
 
 fn track(store: &mut EngineStore, bytes: &[u8]) -> CaptureIngestBinaryResult {
+    track_in(store, "main", bytes)
+}
+
+fn track_in(store: &mut EngineStore, version: &str, bytes: &[u8]) -> CaptureIngestBinaryResult {
     let input = CaptureIngestBinary {
+        version_id: version.into(),
         track_large: true,
         ..ingest(PATH, bytes, 10)
     };
@@ -88,6 +97,43 @@ fn delete(store: &mut EngineStore, path: &str, now_ms: i64) {
         )
         .unwrap();
     assert!(retired.retired.is_some());
+}
+
+fn fork(store: &mut EngineStore) {
+    VersionedTextStore::new(store)
+        .create_named_version(
+            &CreateNamedVersion {
+                workspace_id: WS.into(),
+                new_version_id: "draft".into(),
+                name: "Draft".into(),
+                from_version_id: "main".into(),
+                now_ms: 13,
+                request_id: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+}
+
+fn rename(store: &mut EngineStore, from: &str, to: &str, now_ms: i64) {
+    VersionedTextStore::new(store)
+        .rename_text_file(
+            &RenameTextFile {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                from_path: from.into(),
+                to_path: to.into(),
+                moment_id: "rename".into(),
+                request_id: None,
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms,
+            },
+            &NoFaults,
+        )
+        .unwrap();
 }
 
 fn history(store: &mut EngineStore) -> Vec<MomentRecord> {
@@ -210,19 +256,7 @@ fn tracking_follows_the_file_and_no_other() {
     assert!(!in_parts(&store, &beside.binary_sha256));
     assert!(!is_tracked(&store, &beside.object_id));
 
-    VersionedTextStore::new(&mut store)
-        .create_named_version(
-            &CreateNamedVersion {
-                workspace_id: WS.into(),
-                new_version_id: "draft".into(),
-                name: "Draft".into(),
-                from_version_id: "main".into(),
-                now_ms: 13,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    fork(&mut store);
     let draft = CaptureIngestBinary {
         version_id: "draft".into(),
         ..ingest(PATH, &content(LARGE, 3), 14)
@@ -232,24 +266,7 @@ fn tracking_follows_the_file_and_no_other() {
         .unwrap();
     assert_eq!(head(&mut store, "draft", PATH).0, tracked.object_id);
 
-    VersionedTextStore::new(&mut store)
-        .rename_text_file(
-            &RenameTextFile {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                from_path: PATH.into(),
-                to_path: "final.mov".into(),
-                moment_id: "rename".into(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 15,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    rename(&mut store, PATH, "final.mov", 15);
     capture(&mut store, "final.mov", &content(LARGE, 4), 16).unwrap();
     // Another file at the old name is another file.
     let error = capture(&mut store, PATH, &bytes, 17).unwrap_err();
@@ -276,29 +293,172 @@ fn a_deleted_file_comes_back_tracked() {
 }
 
 #[test]
+fn a_name_deleted_here_stays_tracked_when_the_file_lives_elsewhere() {
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(LARGE, 1));
+    fork(&mut store);
+    delete(&mut store, PATH, 20);
+    // Small first, as a program that writes in steps leaves it.
+    let small = capture(&mut store, PATH, &content(9, 2), 21).unwrap();
+    assert!(is_tracked(&store, &small.object_id));
+    capture(&mut store, PATH, &content(LARGE, 3), 22).unwrap();
+
+    rename(&mut store, PATH, "final.mov", 30);
+    delete(&mut store, "final.mov", 31);
+    capture(&mut store, "final.mov", &content(LARGE, 4), 32).unwrap();
+    assert_eq!(head(&mut store, "draft", PATH).1, content(LARGE, 1));
+}
+
+/// Capture sees a name that changed only in case as a deletion and a new file.
+#[test]
+fn a_name_that_changed_in_case_stays_tracked_where_disks_ignore_case() {
+    let (_scratch, mut store) = enabled_store();
+    track(&mut store, &content(LARGE, 1));
+    delete(&mut store, PATH, 20);
+    let respelled = capture(&mut store, "Film.mov", &content(LARGE, 1), 21);
+    assert_eq!(respelled.is_ok(), cfg!(any(windows, target_os = "macos")));
+}
+
+#[test]
+fn a_merge_and_a_duplicate_are_tracked_at_any_size() {
+    for length in [9, LARGE] {
+        let (_scratch, mut store) = enabled_store();
+        fork(&mut store);
+        track_in(&mut store, "draft", &content(length, 1));
+        let merged = VersionedTextStore::new(&mut store)
+            .merge_text_file_from_version_with(
+                &MergeTextFileFromVersion {
+                    workspace_id: WS.into(),
+                    target_version_id: "main".into(),
+                    source_version_id: "draft".into(),
+                    path: PATH.into(),
+                    object_id: "object-merge".into(),
+                    moment_id: "merge".into(),
+                    request_id: None,
+                    conflict_id: "conflict".into(),
+                    metadata_origin: "merge".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 20,
+                },
+                &NoFaults,
+                |_, _| Ok(()),
+            )
+            .unwrap();
+        assert!(matches!(merged, MergeTextFileResult::BinaryWrite { .. }));
+        assert!(is_tracked(&store, "object-merge"));
+        capture(&mut store, PATH, &content(LARGE, 2), 100).unwrap();
+
+        store
+            .write_with(&NoFaults, |tx| {
+                duplicate_file_in_tx(
+                    tx,
+                    &DuplicateFile {
+                        workspace_id: WS.into(),
+                        version_id: "main".into(),
+                        from_path: PATH.into(),
+                        to_path: "copy.mov".into(),
+                        operation_id: "dohc-operation:copy".into(),
+                        author_json: None,
+                        now_ms: 110,
+                    },
+                )
+            })
+            .unwrap();
+        capture(&mut store, "copy.mov", &content(LARGE, 3), 120).unwrap();
+    }
+}
+
+/// Text has its own cap, so capture would drop such a file on its next look.
+#[test]
+fn large_content_is_not_written_to_a_text_path() {
+    let (_scratch, mut store) = enabled_store();
+    let bytes = content(LARGE, 1);
+    track(&mut store, &bytes);
+    let input = WriteBinary {
+        workspace_id: WS.into(),
+        version_id: "main".into(),
+        object_id: "object-notes".into(),
+        path: "notes.md".into(),
+        bytes,
+        moment_id: "notes".into(),
+        metadata_origin: "api".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 20,
+        request_id: None,
+    };
+    let error = store
+        .write_with(&NoFaults, |tx| {
+            write_published_binary_in_tx(tx, &input, None, None, true)
+        })
+        .unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
+}
+
+/// A held file belongs to the version it was left from, not the active one.
+#[test]
+fn a_held_file_is_tracked_as_the_file_it_was_held_for() {
+    let (_scratch, mut store) = enabled_store();
+    fork(&mut store);
+    let tracked = track_in(&mut store, "draft", &content(LARGE, 1));
+    let captures = |store: &EngineStore| {
+        store
+            .read_with(|conn| captures_large_file(conn, WS, "main", PATH))
+            .unwrap()
+    };
+    assert!(!captures(&store));
+    store
+        .write_with(&NoFaults, |tx| {
+            capture_file_holds::record_in(
+                tx,
+                &CaptureFileHold {
+                    workspace_id: WS.into(),
+                    source_version_id: "draft".into(),
+                    object_id: tracked.object_id.clone(),
+                    path: PATH.into(),
+                    observed_sha256: tracked.binary_sha256.clone(),
+                    observed_size: LARGE as u64,
+                    reason: capture_file_holds::NOT_REPRESENTABLE.into(),
+                    observed_at_ms: 20,
+                    attempt_count: 1,
+                    retry_requested: false,
+                },
+            )
+        })
+        .unwrap();
+    assert!(captures(&store));
+}
+
+#[test]
+fn an_emptied_row_is_damage_in_a_store_without_large_files() {
+    let scratch = ScratchDir::new().unwrap();
+    let mut plain = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
+    VersionedTextStore::new(&mut plain)
+        .ensure_main_version(WS, "main", 1, &NoFaults)
+        .unwrap();
+    capture(&mut plain, PATH, &content(2 * FILE_PART_BYTES, 1), 10).unwrap();
+    plain
+        .write_with(&NoFaults, |tx| {
+            tx.execute_batch("UPDATE binary_blobs SET bytes = X''")
+                .map_err(StorageError::persist_public)
+        })
+        .unwrap();
+    let error = VersionedTextStore::new(&mut plain)
+        .read_binary_inband(WS, "main", PATH, 1024)
+        .unwrap_err();
+    assert!(matches!(error, DomainError::StateCorrupt { .. }), "{error}");
+}
+
+#[test]
 fn an_old_version_restored_as_a_copy_is_tracked_too() {
     let (_scratch, mut store) = enabled_store();
     let small = content(100, 1);
     let tracked = track(&mut store, &small);
     let grown = capture(&mut store, PATH, &content(LARGE, 1), 20).unwrap();
-    VersionedTextStore::new(&mut store)
-        .rename_text_file(
-            &RenameTextFile {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                from_path: PATH.into(),
-                to_path: "final.mov".into(),
-                moment_id: "rename".into(),
-                request_id: None,
-                metadata_origin: "api".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 30,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    rename(&mut store, PATH, "final.mov", 30);
     // The file lives on under its new name, so this is a second file.
     let copy = restore(&mut store, PATH, &grown.moment_id, &small, "copy");
     assert_ne!(copy, tracked.object_id);
@@ -327,4 +487,14 @@ fn nothing_passes_the_storage_limit_or_a_store_without_large_files() {
         .capture_ingest_binary(&input, &NoFaults)
         .unwrap_err();
     assert_eq!(plain.table_row_count("binary_blobs").unwrap(), 0);
+
+    // As before large files existed, the size is refused before anything else.
+    let nowhere = CaptureIngestBinary {
+        version_id: "nowhere".into(),
+        ..ingest(PATH, &content(LARGE, 1), 10)
+    };
+    let error = VersionedTextStore::new(&mut plain)
+        .capture_ingest_binary(&nowhere, &NoFaults)
+        .unwrap_err();
+    assert!(matches!(error, DomainError::InvalidInput { .. }));
 }

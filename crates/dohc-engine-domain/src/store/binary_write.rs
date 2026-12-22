@@ -8,6 +8,7 @@ use super::{
 use crate::conflicts::{WriteBinaryFile, write_binary_file_with_reuse_in_tx};
 use crate::error::DomainError;
 use crate::records::{BinaryWriteResult, MomentOp, WriteBinary};
+use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_storage::{
     FaultInjector, Preimage, is_large_file, is_stored_in_parts, put_binary_blob, put_file_blob,
     track_large_file,
@@ -143,15 +144,21 @@ pub fn write_published_binary_in_tx(
         }
         None => None,
     };
-    // Content held in parts, and anything from a tracked file's History, stays
-    // with a tracked file wherever it is put back.
-    let track_large = is_stored_in_parts(tx, &sha256).map_err(DomainError::from)?
-        || match &history_source {
-            Some(source) => is_large_file(tx, &input.workspace_id, &source.object_id)
-                .map_err(DomainError::from)?,
-            None => false,
-        };
-    if track_large && input.bytes.len() > super::MAX_CAPTURE_BINARY_FILE_BYTES {
+    // Anything from a tracked file's History stays tracked where it is put
+    // back. The writer below tracks content in parts by itself.
+    let from_tracked = match &history_source {
+        Some(source) => {
+            is_large_file(tx, &input.workspace_id, &source.object_id).map_err(DomainError::from)?
+        }
+        None => false,
+    };
+    if is_stored_in_parts(tx, &sha256).map_err(DomainError::from)? {
+        if is_text_media_type(media_type_for_path(&path), &path) {
+            // Text keeps its cap, and capture would record a deletion here.
+            return Err(DomainError::InvalidInput {
+                reason: "a large file cannot take the name of a text file",
+            });
+        }
         put_file_blob(
             tx,
             &sha256,
@@ -262,7 +269,7 @@ pub fn write_published_binary_in_tx(
         },
         revived,
     )?;
-    if track_large {
+    if from_tracked {
         track_large_file(tx, &input.workspace_id, &object_id).map_err(DomainError::from)?;
     }
     if let Some(source) = &history_source {

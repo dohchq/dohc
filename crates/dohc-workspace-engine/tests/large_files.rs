@@ -4,7 +4,7 @@
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::common::wait_for_undo_placement;
 use dohc_engine_domain::{CaptureIngestBinary, RenameTextFile, VersionedTextStore};
-use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults};
+use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults, StorageError, TxnOutcome};
 use dohc_engine_testkit::engine_db_path;
 use serde_json::json;
 
@@ -169,6 +169,74 @@ async fn a_large_file_keeps_its_last_version_past_the_limit_and_its_name_changes
     wait_for_undo_placement(&home.transport, &home.handle, operation, "undo-move").await;
     assert_eq!(home.disk("final.mov"), Some(content(3)));
     assert_eq!(home.listing(), ["beside.mov", "final.mov"]);
+}
+
+/// The active version decides what a rollback elsewhere may take off the disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rollback_in_another_version_leaves_the_file_on_disk() {
+    let home = home_with_film().await;
+    let draft = home.create_version("Draft").await;
+    home.switch("main").await.unwrap();
+    std::fs::remove_file(home.root().join(FILM)).unwrap();
+    home.look().await;
+    assert_eq!(head(&home, "main", FILM), None);
+    // Back on disk, and dohc has not looked yet.
+    std::fs::write(home.root().join(FILM), content(1)).unwrap();
+    home.call(
+        "versionedText.write",
+        json!({"versionId": draft, "path": "notes.md", "text": "a\n", "origin": "api"}),
+    )
+    .await;
+    let moment: String = store(&home)
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT moment_id FROM moments WHERE path = 'notes.md'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    home.call(
+        "versionedText.rollback",
+        json!({"versionId": draft, "path": "notes.md", "mutationMomentId": moment, "origin": "api"}),
+    )
+    .await;
+    assert_eq!(home.disk(FILM), Some(content(1)));
+}
+
+/// Windows and macOS disks keep one file under both spellings.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_new_case_in_the_name_keeps_the_file_tracked() {
+    let home = home_with_film().await;
+    std::fs::rename(home.root().join(FILM), home.root().join("Film.mov")).unwrap();
+    home.look().await;
+    assert_eq!(head(&home, "main", FILM), None);
+    assert_eq!(head(&home, "main", "Film.mov"), Some(sha(&content(1))));
+    save(&home, "Film.mov", &content(2)).await;
+    assert_eq!(head(&home, "main", "Film.mov"), Some(sha(&content(2))));
+}
+
+/// The file on disk is the only whole copy once its stored parts are damaged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_keeps_a_file_whose_stored_parts_are_damaged() {
+    let mut home = home_with_film().await;
+    home.create_version("Draft").await;
+    save(&home, FILM, &content(2)).await;
+    home.close().await;
+    let damaged = store(&home)
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE file_parts SET bytes = X'00' WHERE sha256 = ?1",
+                [sha(&content(2)[..FILE_PART_BYTES])],
+            )
+            .map_err(StorageError::persist_public)
+        })
+        .unwrap();
+    assert!(matches!(damaged, TxnOutcome::Committed(1)));
+    home.reopen().await;
+    let _ = home.switch("main").await;
+    assert_eq!(home.disk(FILM), Some(content(2)));
 }
 
 /// A switch replaces what it can read, and no History holds this file.
