@@ -43,7 +43,8 @@ it("reads 401 as a session that cannot be used and 404 as an ended share", async
   await expect(lookup(new Response(null, { status: 404 })).result).rejects.toBeInstanceOf(
     ShareUnavailableError,
   );
-  await expect(lookup(new Response(null, { status: 503 })).result).rejects.toThrow(
-    new Error("Share request failed (503)"),
-  );
+  await expect(lookup(new Response(null, { status: 503 })).result).rejects.toMatchObject({
+    message: "Share request failed (503)",
+    status: 503,
+  });
 });
