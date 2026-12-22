@@ -1,11 +1,12 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { haptics } from "../haptics";
 import { CalendarDays, List, ListFilter, SquareKanban, X } from "../icons";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { viewKeyOf, type PhoneView, type RecordFilter } from "./documentViews";
+import { SpringPressable } from "../SpringPressable";
 
 const VIEW_ICONS = { list: List, board: SquareKanban, calendar: CalendarDays } as const;
 
@@ -20,7 +21,7 @@ function Pill(props: {
   const theme = useTheme();
   return (
     <View style={styles.clip}>
-      <Pressable
+      <SpringPressable
         onPress={props.onPress}
         android_ripple={ripple(theme, false, props.chosen ? theme.bg : theme.ink)}
         style={({ pressed }) => [
@@ -40,7 +41,7 @@ function Pill(props: {
         >
           {props.label}
         </Text>
-      </Pressable>
+      </SpringPressable>
     </View>
   );
 }
@@ -96,7 +97,7 @@ export function DocumentViewBar(props: {
             onPress={props.onPickFilter}
           />
           {filter ? (
-            <Pressable
+            <SpringPressable
               onPress={() => {
                 haptics.tick();
                 props.onClearFilter();
@@ -107,7 +108,7 @@ export function DocumentViewBar(props: {
               accessibilityLabel={collectionWords.clearFilter}
             >
               <X size={18} color={theme.muted} strokeWidth={2} />
-            </Pressable>
+            </SpringPressable>
           ) : null}
         </View>
       ) : null}
@@ -129,7 +130,7 @@ export function RelationPills(props: {
     <View style={styles.links}>
       {props.links.map((link) => (
         <View key={link.id} style={styles.linkClip}>
-          <Pressable
+          <SpringPressable
             onPress={() => props.onOpen(link.path)}
             android_ripple={ripple(theme)}
             style={({ pressed }) => [
@@ -143,7 +144,7 @@ export function RelationPills(props: {
             <Text style={[styles.linkText, { color: theme.accent }]} numberOfLines={1}>
               {link.label}
             </Text>
-          </Pressable>
+          </SpringPressable>
         </View>
       ))}
     </View>

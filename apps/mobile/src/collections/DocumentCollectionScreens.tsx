@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   FlatList,
   Platform,
-  Pressable,
   RefreshControl,
   ScrollView,
   SectionList,
@@ -78,6 +77,7 @@ import {
 } from "./documentViews";
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
+import { SpringPressable } from "../SpringPressable";
 
 function openedDraft(field: FieldDefinition, value: RecordValue): Draft {
   const spec = fieldSpec(field);
@@ -698,7 +698,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => void pickSort.current()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -711,10 +711,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {canEdit ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => setCreating(true)}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -723,7 +723,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
               </View>
             )
@@ -863,7 +863,7 @@ type RowField = {
 function CapAction(props: { readonly label: string; readonly onPress: () => void }) {
   const theme = useTheme();
   return (
-    <Pressable
+    <SpringPressable
       onPress={props.onPress}
       hitSlop={8}
       android_ripple={ripple(theme)}
@@ -872,7 +872,7 @@ function CapAction(props: { readonly label: string; readonly onPress: () => void
       accessibilityLabel={props.label}
     >
       <Text style={[styles.sortCapAction, { color: theme.accent }]}>{props.label}</Text>
-    </Pressable>
+    </SpringPressable>
   );
 }
 
@@ -935,7 +935,7 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
               <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
             </View>
           ) : (
-            <Pressable
+            <SpringPressable
               onPress={() => props.onActions(record)}
               android_ripple={ripple(theme, true)}
               style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
@@ -943,7 +943,7 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
               accessibilityLabel={collectionWords.actionsFor(record.title)}
             >
               <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-            </Pressable>
+            </SpringPressable>
           )
         ) : null}
       </View>

@@ -1,6 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords } from "@dohc/interface-words/workspace";
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useColorScheme } from "react-native";
+import { ActivityIndicator, StyleSheet, Text, View, useColorScheme } from "react-native";
 import {
   AppWindow,
   CircleAlert,
@@ -14,6 +14,7 @@ import {
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { useCanvasSources } from "./sources/useCanvasSources";
+import { SpringPressable, WIDE_GIVE } from "../SpringPressable";
 
 export type Source = ReturnType<ReturnType<typeof useCanvasSources>["source"]> | { kind: "room" };
 
@@ -91,13 +92,16 @@ export function Widget({
     list?.presentation ??
     ("name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null);
   return (
-    <Pressable
+    <SpringPressable
+      give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
       accessibilityLabel={caption ? name + ", " + caption : name}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
       onPress={onPress}
+      // The canvas scrolls under it, so a scroll's start doesn't press it.
+      unstable_pressDelay={60}
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
         compact ? styles.line : styles.widget,
@@ -124,7 +128,7 @@ export function Widget({
         </Text>
         {caption ? <Text style={[styles.kind, { color: theme.muted }]}>{caption}</Text> : null}
       </View>
-    </Pressable>
+    </SpringPressable>
   );
 }
 

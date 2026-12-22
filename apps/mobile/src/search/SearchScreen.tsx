@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -35,6 +34,7 @@ import { compileMatchPattern, splitMatchSegments } from "./searchHighlight";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { EmptyLine, NoWorkspace, useHeld } from "../workspace/ListStates";
 import { RowPressable } from "../useRowPress";
+import { SpringPressable } from "../SpringPressable";
 
 export function SearchScreen() {
   const theme = useTheme();
@@ -196,7 +196,7 @@ export function SearchScreen() {
                 style={[styles.input, { color: theme.ink }]}
               />
               {query.length > 0 ? (
-                <Pressable
+                <SpringPressable
                   onPress={() => setQuery("")}
                   android_ripple={ripple(theme, true)}
                   style={({ pressed }) => [styles.clear, pressOpacity(pressed)]}
@@ -204,7 +204,7 @@ export function SearchScreen() {
                   accessibilityLabel={workspaceWords.clearSearch}
                 >
                   <X size={16} color={theme.muted} strokeWidth={2} />
-                </Pressable>
+                </SpringPressable>
               ) : null}
             </View>
           </View>

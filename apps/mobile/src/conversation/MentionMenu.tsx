@@ -44,6 +44,7 @@ export function MentionMenu({
           candidate.handle.toLocaleLowerCase() !== candidate.label.toLocaleLowerCase();
         return (
           <RipplePressable
+            give={0}
             key={candidate.id}
             radius={10}
             accessibilityRole="button"

@@ -46,6 +46,7 @@ import { useBackCloses } from "../backCloses";
 import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import { RipplePressable } from "../RipplePressable";
 import { delayedPress, useRowPress } from "../useRowPress";
+import { SpringPressable } from "../SpringPressable";
 
 // One message, as in Slack: an author line starts a group; follow-ups from the same author within a few minutes don't repeat it.
 // Its words are selectable, and Copy under it copies them, unless its outbox footer offers Copy message.
@@ -788,7 +789,7 @@ function MessageActions({
             if (picker.current) reveal?.(picker.current);
           }}
         >
-          <Pressable
+          <SpringPressable
             onPress={close}
             accessibilityRole="button"
             accessibilityLabel={confirmWords.cancel}
@@ -802,9 +803,9 @@ function MessageActions({
               tintColor={theme.muted}
               fallback={<X size={16} color={theme.muted} strokeWidth={2.5} />}
             />
-          </Pressable>
+          </SpringPressable>
           {REACTION_CHOICES.map((emoji) => (
-            <Pressable
+            <SpringPressable
               key={emoji}
               disabled={locked(emoji)}
               onPress={() => {
@@ -821,10 +822,10 @@ function MessageActions({
               style={({ pressed }) => [styles.choice, pressFill(theme, pressed)]}
             >
               <Text style={styles.choiceEmoji}>{emoji}</Text>
-            </Pressable>
+            </SpringPressable>
           ))}
           {onRoster && message.reactions?.some((reaction) => reaction.authors?.length) ? (
-            <Pressable
+            <SpringPressable
               onPress={() => {
                 const first = message.reactions?.find((reaction) => reaction.authors?.length);
                 close();
@@ -840,7 +841,7 @@ function MessageActions({
                   {chatWords.whoReacted}
                 </Text>
               </View>
-            </Pressable>
+            </SpringPressable>
           ) : null}
         </ScrollView>
       ) : null}

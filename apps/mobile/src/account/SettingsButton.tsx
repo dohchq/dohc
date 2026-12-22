@@ -1,16 +1,17 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { useRouter } from "expo-router";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useSignIn } from "./AccountProvider";
+import { SpringPressable } from "../SpringPressable";
 
 export function SettingsButton() {
   const theme = useTheme();
   const router = useRouter();
   const { email } = useSignIn();
   return (
-    <Pressable
+    <SpringPressable
       style={({ pressed }) => [styles.action, pressOpacity(pressed)]}
       android_ripple={ripple(theme, true)}
       onPress={() => router.push("/settings")}
@@ -18,7 +19,7 @@ export function SettingsButton() {
       accessibilityLabel={accountWords.settings}
     >
       <Mark color={theme.accent} ink={theme.bg} initial={[...email][0]?.toUpperCase() ?? ""} />
-    </Pressable>
+    </SpringPressable>
   );
 }
 

@@ -1,9 +1,10 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
 import { X } from "../icons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { SpringPressable } from "../SpringPressable";
 
 /** The message a reply answers, as the composer names it. */
 export interface ReplyTo {
@@ -54,7 +55,7 @@ export function ReplyContext({ to, onCancel }: { to: ReplyTo; onCancel(): void }
           </Text>
         ) : null}
       </View>
-      <Pressable
+      <SpringPressable
         accessibilityRole="button"
         accessibilityLabel={chatWords.cancelReply}
         onPress={onCancel}
@@ -68,7 +69,7 @@ export function ReplyContext({ to, onCancel }: { to: ReplyTo; onCancel(): void }
           tintColor={theme.muted}
           fallback={<X size={18} color={theme.muted} strokeWidth={2.5} />}
         />
-      </Pressable>
+      </SpringPressable>
     </View>
   );
 }

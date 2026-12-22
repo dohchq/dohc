@@ -1,7 +1,7 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords } from "@dohc/interface-words/notices";
 import { memo, useMemo, type ReactNode } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text, View } from "react-native";
 import { copyText, useCopiedMark } from "../copy";
 import { Check, Copy } from "../icons";
 import { Landed } from "../Landed";
@@ -17,6 +17,7 @@ import {
 import { FileChip } from "./MessageFiles";
 import type { Segment } from "./types";
 import { WorkChip } from "./WorkLinks";
+import { SpringPressable } from "../SpringPressable";
 
 // A message's words with the desktop chat's Markdown. Text with no Markdown draws as one Text, as before.
 
@@ -140,7 +141,7 @@ function CodeBlock({ code, lang, theme }: { code: string; lang?: string; theme: 
         <Text style={[styles.lang, { color: theme.subtle }]} numberOfLines={1}>
           {lang ?? ""}
         </Text>
-        <Pressable
+        <SpringPressable
           onPress={() => {
             copyText(code);
             markCopied();
@@ -157,7 +158,7 @@ function CodeBlock({ code, lang, theme }: { code: string; lang?: string; theme: 
           ) : (
             <Copy size={15} color={theme.muted} strokeWidth={2} />
           )}
-        </Pressable>
+        </SpringPressable>
       </View>
       <ScrollView horizontal showsHorizontalScrollIndicator={false}>
         <Text selectable style={[styles.codeText, { color: theme.ink }]}>

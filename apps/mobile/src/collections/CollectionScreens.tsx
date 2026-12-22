@@ -63,6 +63,7 @@ import {
   type WorkspaceCollections,
 } from "./collectionStore";
 import { NewRecordSheet } from "./NewRecordSheet";
+import { SpringPressable } from "../SpringPressable";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
 // a time, the next page as it nears its end. Pulling down, and a return to the foreground, read the Collection again.
@@ -298,7 +299,7 @@ function Records({
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.pickSort()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -311,14 +312,14 @@ function Records({
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {!showCreate ? null : savingNew ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.create()}
                     disabled={createDisabled}
                     hitSlop={8}
@@ -328,7 +329,7 @@ function Records({
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 )}
               </View>
             )
@@ -413,7 +414,7 @@ function Records({
             const chosen = each.tableId === view.tableId;
             return (
               <View key={each.tableId} style={styles.tableClip}>
-                <Pressable
+                <SpringPressable
                   onPress={() => {
                     haptics.tick();
                     setSearchInput("");
@@ -432,7 +433,7 @@ function Records({
                   <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
                     {each.name}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               </View>
             );
           })}
@@ -936,7 +937,7 @@ function RecordHeader({
           ? () => (
               <View style={styles.headerButtons}>
                 {undo ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.undo()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -945,14 +946,14 @@ function RecordHeader({
                     accessibilityLabel={collectionWords.undoLastEdit}
                   >
                     <Undo2 size={22} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {!canDelete ? null : deleting ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => void headerActions.current.askDelete()}
                     disabled={deleteBlocked}
                     hitSlop={8}
@@ -962,7 +963,7 @@ function RecordHeader({
                     accessibilityLabel={collectionWords.deleteRecord}
                   >
                     <Trash2 size={22} color={theme.danger} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 )}
               </View>
             )

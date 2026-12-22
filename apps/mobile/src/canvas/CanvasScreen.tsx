@@ -50,6 +50,7 @@ import { targetOf, matches, type ReadyCanvas, type Target } from "./connected/wi
 import { useAddWidget } from "./useAddWidget";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
+import { SpringPressable } from "../SpringPressable";
 
 const Arrange = lazy(() => import("./Arrange"));
 
@@ -101,7 +102,7 @@ function Menu() {
     if (route && stillHere() && signIn.isCurrent()) router.push(route.href);
   };
   return (
-    <Pressable
+    <SpringPressable
       accessibilityRole="button"
       testID="canvas-menu"
       accessibilityLabel={words.menu}
@@ -124,7 +125,7 @@ function Menu() {
       {chats + notices > 0 ? (
         <View style={[styles.unread, { backgroundColor: theme.danger }]} />
       ) : null}
-    </Pressable>
+    </SpringPressable>
   );
 }
 
@@ -365,7 +366,7 @@ function Overview() {
     >
       <Paper />
       <View style={[styles.bar, side, { paddingTop: insets.top + 8 }]}>
-        <Pressable
+        <SpringPressable
           disabled={sampleBuild}
           accessibilityRole={sampleBuild ? "header" : "button"}
           accessibilityLabel={
@@ -384,7 +385,7 @@ function Overview() {
             {active ? workspaceName(active) : accountWords.workspaces}
           </Text>
           {sampleBuild ? null : <ChevronDown size={16} color={theme.muted} />}
-        </Pressable>
+        </SpringPressable>
         <Menu />
       </View>
       <ScrollView
@@ -471,7 +472,7 @@ function Overview() {
           style={[styles.bar, side, { paddingBottom: insets.bottom + 12 }]}
         >
           {title ? (
-            <Pressable
+            <SpringPressable
               disabled={!more}
               accessibilityRole={more ? "button" : "header"}
               accessibilityLabel={more ? words.switchCanvas(title) : title}
@@ -490,12 +491,12 @@ function Overview() {
                 {title}
               </Text>
               {more ? <ChevronDown size={16} color={theme.muted} /> : null}
-            </Pressable>
+            </SpringPressable>
           ) : (
             <View />
           )}
           {canvas && writable ? (
-            <Pressable
+            <SpringPressable
               accessibilityRole="button"
               accessibilityLabel={words.arrange}
               onPress={() => edit(canvas)}
@@ -503,10 +504,10 @@ function Overview() {
               style={({ pressed }) => [styles.float, styles.circle, colors, pressOpacity(pressed)]}
             >
               <Move size={22} color={theme.ink} />
-            </Pressable>
+            </SpringPressable>
           ) : null}
           {canvas || !sampleBuild ? (
-            <Pressable
+            <SpringPressable
               accessibilityRole="button"
               accessibilityLabel={words.library}
               android_ripple={ripple(theme, false, theme.bg)}
@@ -524,7 +525,7 @@ function Overview() {
                 tintColor={theme.bg}
                 fallback={<Plus color={theme.bg} size={26} />}
               />
-            </Pressable>
+            </SpringPressable>
           ) : null}
         </View>
       ) : null}

@@ -1,18 +1,11 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { X } from "../icons";
 import { KindGlyph } from "../KindGlyph";
-import {
-  ActivityIndicator,
-  Image,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { ActivityIndicator, Image, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useTheme } from "../theme";
 import type { AddedFile } from "./useChatFiles";
 import { pressOpacity, ripple } from "../touch";
+import { SpringPressable } from "../SpringPressable";
 
 const TILE = 56;
 
@@ -61,7 +54,7 @@ export function ComposerFiles({
               <ActivityIndicator color="#ffffff" />
             </View>
           ) : null}
-          <Pressable
+          <SpringPressable
             onPress={() => onRemove(file.id)}
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.removeFile(file.name)}
@@ -70,7 +63,7 @@ export function ComposerFiles({
             style={({ pressed }) => [styles.remove, pressOpacity(pressed)]}
           >
             <X size={12} color="#ffffff" strokeWidth={2.6} />
-          </Pressable>
+          </SpringPressable>
         </View>
       ))}
     </ScrollView>

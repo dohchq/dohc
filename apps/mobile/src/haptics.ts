@@ -27,6 +27,13 @@ export const haptics = {
     const android14 = on ? AndroidHaptics.Toggle_On : AndroidHaptics.Toggle_Off;
     play(Haptics.selectionAsync, androidSdk >= ANDROID_14 ? android14 : AndroidHaptics.Clock_Tick);
   },
+  /** Something came up off the surface under the finger, as a canvas card does to be moved. */
+  lifted() {
+    play(
+      () => Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium),
+      androidSdk >= ANDROID_14 ? AndroidHaptics.Drag_Start : AndroidHaptics.Long_Press,
+    );
+  },
   /** The person's own action took effect: copied, kept. One light beat, since it plays often. */
   landed() {
     play(
@@ -34,7 +41,7 @@ export const haptics = {
       androidSdk >= ANDROID_11 ? AndroidHaptics.Confirm : AndroidHaptics.Context_Click,
     );
   },
-  /** The action was refused, as a field that won't save. */
+  /** The action was refused, as a field that won't save or a message the phone couldn't keep. */
   refused() {
     play(
       () => Haptics.notificationAsync(Haptics.NotificationFeedbackType.Error),

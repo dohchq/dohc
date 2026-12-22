@@ -75,6 +75,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
     if (outcome.kind === "kept") haptics.landed();
     settle(outcome);
     if (outcome.kind === "not-kept") {
+      haptics.refused();
       setProblem(chatWords.notKept);
       AccessibilityInfo.announceForAccessibility(chatWords.notKept);
     }
