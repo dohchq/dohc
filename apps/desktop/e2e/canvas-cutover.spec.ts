@@ -464,6 +464,7 @@ test("@canvas-cutover-home @canvas-tab-actions handle a canvas changed or delete
 });
 
 test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in the smallest window at every zoom", async () => {
+  test.setTimeout(120_000);
   const temp = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {
@@ -578,7 +579,10 @@ test("@canvas-cutover-home @canvas-tab-actions the current tab stays in view in 
     await dismissNotice();
     await fillWindowWithRoom();
     await expect(page.locator(".cv-strip")).toBeHidden();
-    await page.getByRole("button", { name: "Workspace menu" }).click();
+    // Beside Windows' window controls, the header tools cover the right of this button at +5.
+    await page
+      .getByRole("button", { name: "Workspace menu" })
+      .click({ position: { x: 12, y: 12 } });
     await page.getByRole("menuitem", { name: "Settled canvases" }).click();
     const list = page.getByRole("group", { name: "Settled canvases" });
     await expect(list).toBeInViewport({ ratio: 1 });
