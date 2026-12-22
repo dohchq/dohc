@@ -1082,6 +1082,15 @@ export function createDatasetHandler<
               migrationAuthority.assertCurrent();
               if (!data.prepareMigrationCandidate)
                 throw new Error("Collection rule changes are unavailable on this host.");
+              // The host keeps one review per Collection and drops the earlier one as
+              // it starts the next, even if the next then fails. Only the entry ends
+              // here: undoing its source files would overwrite the ones just captured.
+              for (const pending of [...migrations.values()])
+                if (
+                  pending.workspaceId === input.workspaceId &&
+                  pending.review.revision.datasetId === value.revision.datasetId
+                )
+                  pending.clear();
               return data.prepareMigrationCandidate(value);
             },
             approveMigrationCandidate: (

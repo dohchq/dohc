@@ -669,6 +669,34 @@ it("captures remote schema changes without opening the fenced local store and bi
   await expect(f.handler("owner", input)).rejects.toThrow(/review expired/);
 });
 
+it("previews one list again and again, and approves only the latest preview", async () => {
+  const f = await fixture();
+  const rename = (n: number) => f.prepare({ kind: "renameCollection", name: `Guests ${n}` });
+  const earlier: Array<Awaited<ReturnType<typeof rename>>> = [];
+  for (let n = 1; n <= 8; n++) earlier.push(await rename(n));
+  const latest = await rename(9);
+  for (const review of earlier) await expect(approve(f, review)).rejects.toThrow(/review expired/);
+  expect(f.host.describe(id(1)).revision).toBe(1);
+  const changed = await approve(f, latest);
+  expect(changed.revision.definition.name).toBe("Guests 9");
+});
+
+it("keeps a review when preparing the next one stops before the host is asked", async () => {
+  const f = await fixture();
+  const review = await f.prepare({ kind: "renameCollection", name: "Guests" });
+  const prepareFromFiles = () =>
+    f.handler("owner", {
+      action: "prepareMigration",
+      workspaceId: "w",
+      datasetId: id(1),
+      datasetPath: "people/dataset.json",
+      migrationPath: "people/missing.sql",
+    });
+  await expect(prepareFromFiles()).rejects.toThrow();
+  const changed = await approve(f, review);
+  expect(changed.revision.definition.name).toBe("Guests");
+});
+
 it.each(["changeCredentials"] as const)("refuses a saved review after %s", async (change) => {
   const f = await fixture(definition, true);
   const review = await f.prepare({ kind: "renameCollection", name: "Remote people" });
