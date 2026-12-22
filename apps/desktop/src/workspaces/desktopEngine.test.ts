@@ -189,6 +189,7 @@ function fixture() {
     notifyRenderer: vi.fn(),
     noteNoAtomicPlacement: vi.fn(),
     noteWriteDeferred: vi.fn(),
+    noteOpenFileMoved: vi.fn(),
     launchMarks: { daemonReady: vi.fn() },
     desktopMarks: { markOnce: vi.fn() },
     logLaunchMarksOnce: vi.fn(),

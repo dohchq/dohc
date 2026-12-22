@@ -3937,11 +3937,9 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
         capture?.removalInProgress(event.path) !== false
       )
         continue;
-      // Only a file still gone when checked: an editor's replace-on-save is not a delete.
-      void lstat(join(workspace.rootPath, event.path)).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === "ENOENT" || error.code === "ENOTDIR")
-          engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path);
-      });
+      whenFileGone(workspace.rootPath, event.path, () =>
+        engineYDocSessionIpc.noteDeletedOutside(attachmentId, event.path),
+      );
     }
     const paths = events.map((event) => event.path);
     phoneAppSender?.filesChanged(workspace.workspaceId, paths);
@@ -3972,6 +3970,14 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
     );
   },
 });
+
+// An editor's replace-on-save takes a file away for a moment, so only one
+// still gone when checked is gone.
+function whenFileGone(rootPath: string, path: string, act: () => void): void {
+  void lstat(join(rootPath, path)).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") act();
+  });
+}
 
 function withWorkspaceActivityState<Result>(
   workspaceId: string,
@@ -9466,6 +9472,17 @@ const desktopEngine = createDesktopEngine({
   collectionAutomations: { current: collectionAutomationsOf },
   noteWriteDeferred: (workspaceId, path) =>
     activity.engineCaptureFor(workspaceId)?.noteWriteDeferred(path),
+  noteOpenFileMoved: (workspaceId, path) => {
+    try {
+      withWorkspaceActivityState(workspaceId, (_lease, { rootPath, attachmentId }) =>
+        whenFileGone(rootPath, path, () =>
+          engineYDocSessionIpc.noteMovedOutside(attachmentId, path),
+        ),
+      );
+    } catch {
+      // The workspace closed; it has no pages open.
+    }
+  },
   backgroundLiveStart,
   launchMarks,
   desktopMarks,

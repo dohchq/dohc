@@ -120,22 +120,23 @@ pub fn capture_move_admit_in_tx(
     }))
 }
 
-/// Which of `moves`, each an old and a new path, History could still record
-/// as a rename: a file at the old path and none at the new one. A move made
-/// in dohc has already renamed the file, so capture's look at it finds none.
+/// For each of `moves`, an old and a new path, the file History could still
+/// record as renamed: one at the old path, with none at the new one. A move
+/// made in dohc has already renamed the file, so capture's look at it finds
+/// none.
 pub fn capture_moves_unrecorded_in(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     moves: &[(String, String)],
-) -> Result<Vec<bool>, DomainError> {
+) -> Result<Vec<Option<String>>, DomainError> {
     moves
         .iter()
         .map(|(from, to)| {
-            Ok(
-                alias_object_id(conn, workspace_id, version_id, from)?.is_some()
-                    && alias_object_id(conn, workspace_id, version_id, to)?.is_none(),
-            )
+            if alias_object_id(conn, workspace_id, version_id, to)?.is_some() {
+                return Ok(None);
+            }
+            alias_object_id(conn, workspace_id, version_id, from)
         })
         .collect()
 }

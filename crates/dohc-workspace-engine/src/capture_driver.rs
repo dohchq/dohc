@@ -27,13 +27,14 @@ use crate::capture_file_ids::FileIds;
 use crate::capture_sink::{
     CaptureProvenance, CapturedRoot, CarriedPass, DeferredWrites, FIRST_IMPORT_SUMMARY,
     PolicyState, SecretKeyHealth, SelfWriteSuppression, StoreCaptureSink, StoreCaptureSinkParams,
+    absent_error,
 };
 use crate::capture_stat_hints::StatHints;
 use crate::{
-    CAPTURE_MOMENT_RECORDED_EVENT, CAPTURE_NO_ATOMIC_PLACEMENT_EVENT, CAPTURE_WRITE_DEFERRED_EVENT,
-    EngineEvents,
+    CAPTURE_MOMENT_RECORDED_EVENT, CAPTURE_NO_ATOMIC_PLACEMENT_EVENT,
+    CAPTURE_OPEN_FILE_MOVED_EVENT, CAPTURE_WRITE_DEFERRED_EVENT, EngineEvents,
 };
-use dohc_engine_collab::LeaseRegistry;
+use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_domain::{
     COLLECTION_SCHEMA_FILENAME, CaptureManifestSeedEntry, MAX_SECRET_FILE_BYTES,
 };
@@ -751,6 +752,8 @@ const EARLY_IMPORT_APPLY_DEADLINE: std::time::Duration = std::time::Duration::fr
 /// that renames the old file aside and then writes the new one has written
 /// it by then, so the sink finds the old path back and records no move.
 const MOVE_SECOND_LOOK: std::time::Duration = std::time::Duration::from_secs(1);
+/// How much longer that plan waits for an open page to let a moved file go.
+const MOVED_PAGE_CLOSE: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// What one driver tick observed about the files layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3878,6 +3881,7 @@ async fn apply_bound_run_with_handle(
     };
     // A move made in dohc has already renamed the file in History, so it is
     // two separate paths to capture, and needs no second look.
+    let mut held_by_pages = Vec::new();
     if !plan.moves.is_empty() {
         let moves: Vec<(String, String)> = plan
             .moves
@@ -3888,9 +3892,15 @@ async fn apply_bound_run_with_handle(
             .capture_moves_unrecorded(workspace_id.to_owned(), version_id.clone(), moves.clone())
             .await
         {
-            for ((_, to), unrecorded) in moves.iter().zip(unrecorded) {
-                if !unrecorded {
-                    plan.moves.remove(to);
+            for ((from, to), object_id) in moves.into_iter().zip(unrecorded) {
+                let Some(object_id) = object_id else {
+                    plan.moves.remove(&to);
+                    continue;
+                };
+                if let Ok(page) = DocKey::new(workspace_id, version_id.as_str(), object_id)
+                    && leases.is_held_by_session(&page)
+                {
+                    held_by_pages.push((from, page));
                 }
             }
         }
@@ -3902,10 +3912,32 @@ async fn apply_bound_run_with_handle(
         if let Some(probe) = &apply_probe {
             probe.record_second_look();
         }
+        let settled = async {
+            tokio::time::sleep(MOVE_SECOND_LOOK).await;
+            // An open page holds its file at the old path, so it is asked to
+            // let the file go, unless a save has put the file back by now.
+            held_by_pages.retain(|(from, _)| {
+                std::fs::symlink_metadata(root.join(from)).is_err_and(|error| absent_error(&error))
+            });
+            for (from, _) in &held_by_pages {
+                events.emit(
+                    CAPTURE_OPEN_FILE_MOVED_EVENT,
+                    serde_json::json!({ "workspaceId": workspace_id, "path": from }),
+                );
+            }
+            let give_up = tokio::time::Instant::now() + MOVED_PAGE_CLOSE;
+            while held_by_pages
+                .iter()
+                .any(|(_, page)| leases.is_held_by_session(page))
+                && tokio::time::Instant::now() < give_up
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        };
         tokio::select! {
             biased;
             () = cancel.cancelled() => {}
-            () = tokio::time::sleep(MOVE_SECOND_LOOK) => {}
+            () = settled => {}
         }
     }
     let apply_actor = actor.clone();
