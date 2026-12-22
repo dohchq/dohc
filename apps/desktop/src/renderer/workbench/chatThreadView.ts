@@ -142,8 +142,8 @@ interface LaneRead extends ChatThreadShown {
   postMarks: readonly ReadMark[];
   reacted: readonly ReactionRead[];
   focus: { asked: string; found: boolean } | null;
-  // The host's sign-in when a lane's messages were read.
-  signIn?: number;
+  // The host's reads version when a lane's messages were read.
+  version?: number;
 }
 
 // The last read of each lane a host showed, by workspace and conversation. One
@@ -151,23 +151,32 @@ interface LaneRead extends ChatThreadShown {
 // earlier version of it never shows.
 export interface ChatThreadReads {
   lanes: Map<string, LaneRead>;
-  // Whose messages are the reader's own changes with the account, so a read
-  // from an earlier sign-in is never kept.
-  signIn: number;
+  // Main adds to each message what no revision covers: whose it is, its
+  // colour, and the folder of the automation that wrote it. This moves when
+  // those may have changed, and a read from an earlier version is never kept.
+  version: number;
 }
 
-export const emptyChatThreadReads = (): ChatThreadReads => ({ lanes: new Map(), signIn: 0 });
+export const emptyChatThreadReads = (): ChatThreadReads => ({ lanes: new Map(), version: 0 });
 
-export function useChatThreadReads(): ChatThreadReads {
+// `linked`: the workspace has a server, which names its people.
+export function useChatThreadReads(linked: boolean): ChatThreadReads {
   const [reads] = useState(emptyChatThreadReads);
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(() => {
-        reads.signIn += 1;
-        reads.lanes.clear();
-      }),
-    [reads],
-  );
+  useEffect(() => {
+    const drop = () => {
+      reads.version += 1;
+      reads.lanes.clear();
+    };
+    const stops = [
+      bridge().onCloudSessionChanged(drop),
+      bridge().onCollectionAutomationsChanged(drop),
+    ];
+    return () => {
+      for (const stop of stops) stop();
+      // The workspace gained or lost its server.
+      drop();
+    };
+  }, [reads, linked]);
   return reads;
 }
 
@@ -304,7 +313,7 @@ export function useChatThreadView(input: {
       const force = ask.force;
       const previous = base.current;
       const askedFor = focus.current;
-      const signIn = keptReads?.signIn;
+      const version = keptReads?.version;
       // What this read answers, unless a newer one dropped it. The next read
       // compares with it even before it paints.
       const landed = (value: LaneRead) => {
@@ -557,7 +566,7 @@ export function useChatThreadView(input: {
         }),
         reacted: reads.map((read) => ({ threadId: read.id, ...read.reacted, ticket })),
         focus: judged(messages),
-        signIn,
+        version,
       });
     },
   });
@@ -757,7 +766,8 @@ export function useChatThreadView(input: {
   }, [channelId, open, postId, shown]);
 
   useEffect(() => {
-    if (keptReads && value?.signIn === keptReads.signIn) keepChatView(keptReads.lanes, key, value);
+    if (keptReads && value?.version === keptReads.version)
+      keepChatView(keptReads.lanes, key, value);
   }, [key, keptReads, value]);
 
   // Reactions paint with the read that listed them.

@@ -48,8 +48,11 @@ async function askNova() {
 }
 
 // The desk keeps its Rooms' last reads while it switches between them.
-function DeskRoom(props: Omit<ComponentProps<typeof CanvasRoom>, "reads">) {
-  return <CanvasRoom {...props} reads={useChatThreadReads()} />;
+function DeskRoom({
+  linked,
+  ...props
+}: Omit<ComponentProps<typeof CanvasRoom>, "reads"> & { linked: boolean }) {
+  return <CanvasRoom {...props} reads={useChatThreadReads(linked)} />;
 }
 
 function room(
@@ -60,12 +63,14 @@ function room(
   shared: boolean | "canvas" = false,
   open: CanvasContext["open"] = vi.fn(),
   revision = 0,
+  linked = false,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <DeskRoom
+            linked={linked}
             focusComposer={focusComposer}
             ctx={{
               workspaceId: "home",
@@ -771,7 +776,7 @@ it("shows a question answered while its Room was hidden as answered", async () =
   await screen.findByTestId("chats-lane-poll-send");
   await waitFor(() => expect(shopMarks()).toHaveLength(1));
   view.rerender(room("Fair"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   chat.settle("shop-talk", "m1", "elsewhere", "Middle");
   const release = chat.hold("listChatMessages");
   view.rerender(room("Shop"));
@@ -792,6 +797,34 @@ it("shows run details linked to a reply while its Room was hidden", async () => 
   expect(await screen.findByTestId("chats-lane-more-run-details")).toBeTruthy();
 });
 
+it.each(["while it was hidden", "while it was open"])(
+  "opens an automation in the folder its Collection moved to %s",
+  async (when) => {
+    const open = vi.fn();
+    const view = await leaveShop();
+    chat.automate("shop-talk", "m2", "Stock");
+    view.rerender(room("Shop"));
+    await screen.findByRole("button", { name: "Open automation" });
+    if (when === "while it was open")
+      await act(async () => chat.automate("shop-talk", "m2", "Shelf"));
+    view.rerender(room("Fair"));
+    await screen.findByText("Book a stall");
+    if (when === "while it was hidden") chat.automate("shop-talk", "m2", "Shelf");
+    view.rerender(room("Shop", nova, undefined, false, open));
+    fireEvent.click(await screen.findByRole("button", { name: "Open automation" }));
+    expect(open.mock.lastCall?.[0]).toEqual({ kind: "file", path: "Shelf/automations.yaml" });
+  },
+);
+
+it("reads a Room again after its home connects to a server", async () => {
+  const view = await leaveShop();
+  const linked = (id: string) => room(id, nova, undefined, false, undefined, 0, true);
+  view.rerender(linked("Fair"));
+  view.rerender(linked("Shop"));
+  await screen.findByText("Order more");
+  expect(shopReads()).toHaveLength(2);
+});
+
 it("shows a message sent in a Room opened again before it is read", async () => {
   chat.addThread("shop-talk", "Shop");
   chat.post("shop-talk", "m1", "Stock is low");
@@ -802,7 +835,7 @@ it("shows a message sent in a Room opened again before it is read", async () => 
   await waitFor(() => expect(shopReads()).toHaveLength(2));
   await waitFor(() => expect(shopMarks()).toHaveLength(2));
   view.rerender(room("Fair"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   view.rerender(room("Shop"));
   await screen.findByText("Ordering now");
   expect(shopReads()).toHaveLength(2);

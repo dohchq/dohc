@@ -744,7 +744,7 @@ function Desk({
   const [placingThread, setPlacingThread] = useState(false);
   const threadDrafts = useRef<ThreadDrafts>(new Map());
   // A Room unmounts when its canvas is hidden, so the desk keeps its last read.
-  const roomReads = useChatThreadReads();
+  const roomReads = useChatThreadReads(!!workspace.sync);
   const localThreads = threads.value;
   const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);

@@ -14,7 +14,7 @@ import type {
 } from "../../ipc/bridgeContract";
 import type { ChatThreadPort } from "./chatThreadView";
 
-// The Room also starts threads and follows the signed-in account.
+// The Room also starts threads and follows the signed-in account and automations.
 type Port = ChatThreadPort &
   Pick<
     DohcDesktopBridge,
@@ -23,6 +23,7 @@ type Port = ChatThreadPort &
     | "listJoinedSharedChannels"
     | "startChannelThread"
     | "onCloudSessionChanged"
+    | "onCollectionAutomationsChanged"
   >;
 type Method = keyof Port;
 
@@ -56,6 +57,7 @@ interface NextSend {
 export function inMemoryChat(workspaceId = "workspace-a") {
   const threads = new Map<string, Thread>();
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+  const automationListeners = new Set<(event: { workspaceId: string }) => void>();
   const calls: { method: Method; input: unknown }[] = [];
   const held = new Map<Method, Promise<void>>();
   const failing = new Map<Method, Error>();
@@ -284,6 +286,10 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     },
     // The signed-in account never changes here.
     onCloudSessionChanged: () => () => {},
+    onCollectionAutomationsChanged: (listener) => {
+      automationListeners.add(listener);
+      return () => void automationListeners.delete(listener);
+    },
     listChatChannels: (input) =>
       answer("listChatChannels", input, () => {
         owns(input);
@@ -343,6 +349,21 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         endedAtMs: at,
         exitCode: 0,
       };
+    },
+    // An automation on this computer wrote a message, and its Collection is in
+    // `collectionPath` now. No revision says so, only the automations notice.
+    automate(threadId: string, messageId: string, collectionPath: string | null) {
+      const saved = thread(threadId);
+      saved.messages = saved.messages.map((each) =>
+        each.id === messageId
+          ? {
+              ...each,
+              authorKind: "automation",
+              automation: { automationId: "restock", collectionPath },
+            }
+          : each,
+      );
+      for (const listener of automationListeners) listener({ workspaceId });
     },
     // A question in a thread, answered elsewhere.
     settle(threadId: string, messageId: string, by: string, chosenOption?: string) {
