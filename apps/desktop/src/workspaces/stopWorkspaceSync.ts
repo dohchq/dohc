@@ -2,6 +2,7 @@ import { runInKeyedLane } from "../keyedLane";
 import type { CloudStopSyncResult, SyncStatusResult } from "../ipc/bridgeContract";
 import type { RegistryEntry } from "./registryStore";
 import { shareViewIsPresent } from "./shareViewMarker";
+import { UNFINISHED_DOWNLOAD } from "./unfinishedDownloadWords";
 import type { ChangeAuthor } from "@dohc/workspace-contracts/change-author";
 import type {
   WorkspaceSyncPause,
@@ -97,9 +98,7 @@ export function createWorkspaceSyncStop(
       operation.assertCurrent();
       const workspace = operation.workspace;
       if (workspace.joinBootstrapPending) {
-        throw new Error(
-          "This workspace is still joining. Wait for it to finish, then stop sync. If it doesn't finish, remove it from the list in Manage workspaces and join again.",
-        );
+        throw new Error(UNFINISHED_DOWNLOAD);
       }
       let status = dependencies.status(workspaceId);
       const result = (): CloudStopSyncResult => ({
