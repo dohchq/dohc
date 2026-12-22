@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   constants,
   copyFileSync,
@@ -14,10 +15,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { build, parseAst } from "vite";
 import * as launchers from "./build-cli-bin.mjs";
+import { lazySchemas } from "./lazy-schemas.mjs";
 import { agentResourceFailures } from "./package-smoke.mjs";
 import {
   agentRuntimeTarget,
@@ -239,10 +245,16 @@ test("runtime targets agree across launchers and resource checks", () => {
     }
   }
 });
-test("the build emits two modules and four target-specific wrappers", async () => {
-  assert.equal(typeof launchers.buildCliBin, "function");
+
+let building;
+function builtCli() {
   const outputDir = join(scratch, "built");
-  await launchers.buildCliBin({ outputDir, platform: "win32", arch: "x64" });
+  building ??= launchers.buildCliBin({ outputDir, platform: "win32", arch: "x64" });
+  return building.then(() => outputDir);
+}
+
+test("the build emits two modules and four target-specific wrappers", async () => {
+  const outputDir = await builtCli();
   for (const name of ["dohc.mjs", "dohc-mcp.mjs", "dohc", "dohc.cmd", "dohc-mcp", "dohc-mcp.cmd"]) {
     assert.ok(readFileSync(join(outputDir, name)).length > 0, name);
   }
@@ -252,6 +264,189 @@ test("the build emits two modules and four target-specific wrappers", async () =
     assert.ok(/^[\x00-\x7f]*$/.test(source));
     assert.ok(!/(?<!\r)\n/.test(source));
   }
+});
+
+// Every command once built all 10,766 schemas, which took most of its time. A
+// count doesn't vary with the machine. If this fails, something reads schemas
+// while the bundle starts. Read them where they are used, as lazy-schemas.mjs says.
+test("a packaged command builds only the schemas it reads", async (t) => {
+  const outputDir = await builtCli();
+  // A socket's path can hold 103 bytes on a Mac, so keep its folder's name short.
+  const stateDir = mkdtempSync(join(tmpdir(), "dohc-"));
+  const counter = join(scratch, "count-schemas.mjs");
+  writeFileSync(
+    counter,
+    `const define = Object.defineProperty;
+let built = 0;
+Object.defineProperty = (target, key, descriptor) => {
+  if (key === "_zod") built += 1;
+  return define(target, key, descriptor);
+};
+process.on("exit", () => console.error("schemas built: " + built));`,
+  );
+  const run = async (limit, bundle, args, input = "") => {
+    const running = promisify(execFile)(
+      process.execPath,
+      ["--import", pathToFileURL(counter).href, join(outputDir, bundle), ...args],
+      {
+        env: { ...process.env, DOHC_STATE_DIR: stateDir, NODE_OPTIONS: "" },
+        maxBuffer: 16 * 1024 * 1024,
+        timeout: 15000,
+      },
+    );
+    running.child.stdin.end(input);
+    const { stdout, stderr } = await running;
+    const built = Number(/schemas built: (\d+)/.exec(stderr)?.[1]);
+    const command = [bundle, ...args].join(" ");
+    t.diagnostic(`${command} built ${built} schemas`);
+    assert.ok(built > 0, "the counter saw no schemas");
+    assert.ok(built < limit, `${command} built ${built} schemas; the limit is ${limit}`);
+    return stdout;
+  };
+  const socket = windows
+    ? `\\\\.\\pipe\\dohc-cli-${randomBytes(16).toString("hex")}`
+    : join(stateDir, "dohc-cli.sock");
+  if (windows) writeFileSync(join(stateDir, "dohc-cli-endpoint"), `${socket}\n`);
+  writeFileSync(join(stateDir, "dohc-cli-token"), "a".repeat(64));
+  const server = createServer((connection) => {
+    connection.once("data", (line) => {
+      const { protocolVersion, verb } = JSON.parse(line);
+      assert.equal(verb, "groups");
+      connection.end(`${JSON.stringify({ protocolVersion, ok: true, result: { groups: [] } })}\n`);
+    });
+  });
+  await new Promise((listening) => server.listen(socket, listening));
+  try {
+    await run(1200, "dohc.mjs", ["--help"]);
+    const groups = await run(1200, "dohc.mjs", ["chat", "groups", "--json"]);
+    assert.deepEqual(JSON.parse(groups).groups, []);
+
+    // An agent starts the MCP server and lists its tools, which reads each tool's schema.
+    const messages = [
+      {
+        id: 1,
+        method: "initialize",
+        params: {
+          protocolVersion: "2024-11-05",
+          capabilities: {},
+          clientInfo: { name: "count-schemas", version: "1" },
+        },
+      },
+      { method: "notifications/initialized" },
+      { id: 2, method: "tools/list", params: {} },
+    ].map((message) => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
+    const replies = await run(6000, "dohc-mcp.mjs", [], messages.join(""));
+    const { result } = replies
+      .split("\n")
+      .filter(Boolean)
+      .map(JSON.parse)
+      .find(({ id }) => id === 2);
+    const pinned = JSON.parse(
+      readFileSync(
+        resolve(import.meta.dirname, "../../../packages/mcp/src/toolsList.main.json"),
+        "utf8",
+      ),
+    );
+    const byName = (tools) => tools.sort((a, b) => (a.name < b.name ? -1 : 1));
+    assert.deepEqual(
+      byName(result.tools),
+      byName(pinned.flatMap(({ levels, ...tool }) => (levels.includes("owner") ? [tool] : []))),
+    );
+  } finally {
+    server.close();
+    rmSync(stateDir, { recursive: true, force: true });
+  }
+});
+
+test("a lazy schema is found where a scope hides its name in only one part", async () => {
+  const { code } = lazySchemas().renderChunk.call(
+    { parse: parseAst },
+    `const Note = __lazySchema(() => ({ kind: "note", Made: class {} }));
+export const uses = {
+  switchValue() {
+    switch (Note.kind) {
+      case "note":
+        return true;
+      default:
+        const Note = 0;
+        return Note;
+    }
+  },
+  defaultArgument(kind = Note.kind) {
+    var Note = kind;
+    return Note === "note";
+  },
+  staticBlock() {
+    return class {
+      static { var Note = 0; }
+      static kind = Note.kind;
+    }.kind === "note";
+  },
+  shorthand: () => ({ Note }).Note.kind === "note",
+  constructed: () => typeof new Note.Made() === "object",
+};`,
+  );
+  const { uses } = await import(`data:text/javascript,${encodeURIComponent(code)}`);
+  for (const [name, use] of Object.entries(uses)) assert.equal(use(), true, name);
+});
+
+// The tests of the CLI and MCP server run its source, where no schema is lazy.
+test("every lazy schema in a bundle is the schema its source defines", async () => {
+  const repo = resolve(import.meta.dirname, "../../..");
+  const source = (path) => JSON.stringify(join(repo, "packages", path));
+  const describeAll = async (name, plugins) => {
+    const entry = "\0every-schema";
+    await build({
+      configFile: false,
+      root: repo,
+      logLevel: "error",
+      plugins: [
+        {
+          name: "every-schema",
+          resolveId(id, importer) {
+            if (id === "every-schema") return entry;
+            return importer === entry && id === "zod"
+              ? this.resolve(id, join(repo, "packages/cli/src/protocol.ts"))
+              : null;
+          },
+          load: (id) =>
+            id === entry
+              ? `import { z } from "zod";
+import { cliRequestSchema, cliRequestSchemas, cliResultSchemas } from ${source("cli/src/protocol.ts")};
+import { CLI_COMMANDS } from ${source("cli/src/args.ts")};
+const describe = (schema) => z.toJSONSchema(schema, { io: "input", unrepresentable: "any" });
+const each = (schemas) => Object.entries(schemas).map(([name, schema]) => [name, describe(schema)]);
+export const schemas = () => ({
+  request: describe(cliRequestSchema),
+  requests: each(cliRequestSchemas),
+  results: each(cliResultSchemas),
+  fields: Object.values(CLI_COMMANDS).flatMap(({ verbs }) =>
+    Object.values(verbs).map(({ fields = {} }) => each(fields))),
+});`
+              : null,
+        },
+        ...plugins,
+      ],
+      build: {
+        ssr: true,
+        minify: "esbuild",
+        outDir: join(scratch, name),
+        rollupOptions: {
+          input: "every-schema",
+          output: { entryFileNames: "schemas.mjs", inlineDynamicImports: true },
+        },
+      },
+      ssr: { noExternal: true },
+    });
+    const { schemas } = await import(pathToFileURL(join(scratch, name, "schemas.mjs")).href);
+    return schemas();
+  };
+  const [eager, lazy] = [
+    await describeAll("eager", []),
+    await describeAll("lazy", [lazySchemas()]),
+  ];
+  assert.ok(eager.requests.length > 100 && eager.results.length > 100);
+  assert.deepEqual(lazy, eager);
 });
 
 test("resource closure rejects an omitted chat module or bundled runtime", () => {

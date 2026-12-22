@@ -396,26 +396,14 @@ export type DeclaredRequestInput<Verb extends DeclaredVerb> =
       : never);
 type DeclaredArgs<Verb extends DeclaredVerb> = z.output<z.ZodObject<typeof argsBase>> &
   DeclaredRequestInput<Verb>;
-type DeclaredRequestSchema = {
-  [Verb in DeclaredVerb]: z.ZodObject<
-    typeof requestBase & { verb: z.ZodLiteral<Verb>; args: z.ZodType<DeclaredArgs<Verb>> },
-    z.core.$strict
-  >;
-}[DeclaredVerb];
 
-const declaredRequestSchemas = declaredOperations.map(({ cli: { verb }, input }) => {
+const declaredRequestArgs = mapNamed(DECLARED_VERBS, ({ cli: { verb }, input }) => {
   const args = input.extend(argsBase).strict();
   const alternate: z.ZodObject | undefined = Object.hasOwn(DECLARED_ALTERNATE_INPUTS, verb)
     ? DECLARED_ALTERNATE_INPUTS[verb as keyof typeof DECLARED_ALTERNATE_INPUTS]
     : undefined;
-  return z
-    .object({
-      ...requestBase,
-      verb: z.literal(verb),
-      args: alternate ? z.union([args, alternate.extend(argsBase).strict()]) : args,
-    })
-    .strict();
-}) as DeclaredRequestSchema[];
+  return alternate ? z.union([args, alternate.extend(argsBase).strict()]) : args;
+}) as unknown as { readonly [Verb in DeclaredVerb]: z.ZodType<DeclaredArgs<Verb>> };
 
 // Each declared write, by its socket verb. Its request, capability, and result derive from it.
 type WriteFamilies = typeof WRITE_DECLARATION_FAMILIES;
@@ -449,23 +437,9 @@ type DeclaredWriteArgs<Verb extends DeclaredWriteVerb> = z.output<z.ZodObject<ty
   (DeclaredWriteOf<Verb>["socket"]["admission"]["run"] extends "may-name-its-run"
     ? z.output<z.ZodObject<typeof runArgs>>
     : unknown);
-type DeclaredWriteRequestSchema = {
-  [Verb in DeclaredWriteVerb]: z.ZodObject<
-    typeof requestBase & { verb: z.ZodLiteral<Verb>; args: z.ZodType<DeclaredWriteArgs<Verb>> },
-    z.core.$strict
-  >;
-}[DeclaredWriteVerb];
-const declaredWriteRequestSchemas = declaredWrites.map(({ socket: { verb, input, admission } }) =>
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal(verb),
-      args: input
-        .extend({ ...argsBase, ...(admission.run === "may-name-its-run" ? runArgs : {}) })
-        .strict(),
-    })
-    .strict(),
-) as unknown as DeclaredWriteRequestSchema[];
+const declaredWriteRequestArgs = mapNamed(DECLARED_WRITES, ({ socket: { input, admission } }) =>
+  input.extend({ ...argsBase, ...(admission.run === "may-name-its-run" ? runArgs : {}) }).strict(),
+) as unknown as { readonly [Verb in DeclaredWriteVerb]: z.ZodType<DeclaredWriteArgs<Verb>> };
 
 const documentPathArg = z.string().min(1).max(4096);
 // Each side of an edit is at most 256 KiB as UTF-8. The socket still refuses a
@@ -1045,353 +1019,145 @@ const automationPressArgsSchema = z
 const accountDeletePreviewArgsSchema = z.object(argsBase).strict();
 const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).strict();
 
-export const cliRequestSchema = z.discriminatedUnion("verb", [
-  z
+// The args of every request that is not declared, by its verb.
+const writtenRequestArgs = {
+  shareCopy: ShareCopyInput.extend(argsBase).strict(),
+  shareAgents: ShareLinkAgentsInput.extend(argsBase).strict(),
+  shareDisconnect: ShareLinkAgentDisconnectInput.extend(argsBase).strict(),
+  shareCanvas: ShareCanvasInput.extend(argsBase).strict(),
+  shareLevel: ShareLevelInput.extend(argsBase).strict(),
+  shareEnd: ShareGrantInput.extend(argsBase).strict(),
+  members: z.object({ ...argsBase, request: AgentMembersRequest }).strict(),
+  accountDeletePreview: accountDeletePreviewArgsSchema,
+  accountDelete: accountDeleteArgsSchema,
+  accessRefresh: z.object(argsBase).strict(),
+  accessObject: ObjectAccessInput.extend(argsBase).strict(),
+  accessSharing: SharingAccessInput.extend(argsBase).strict(),
+  automationButtons: z
     .object({
-      ...requestBase,
-      verb: z.literal("stopSync"),
-      args: z.object({ ...argsBase, agent: documentAgentNameSchema.optional() }).strict(),
+      ...argsBase,
+      collectionPath: collectionPathArg,
+      table: z.string().min(1).max(256).optional(),
     })
     .strict(),
-  ...declaredRequestSchemas,
-  ...declaredWriteRequestSchemas,
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareCopy"),
-      args: ShareCopyInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareAgents"),
-      args: ShareLinkAgentsInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareDisconnect"),
-      args: ShareLinkAgentDisconnectInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareCanvas"),
-      args: ShareCanvasInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareLevel"),
-      args: ShareLevelInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("shareEnd"),
-      args: ShareGrantInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("members"),
-      args: z.object({ ...argsBase, request: AgentMembersRequest }).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("accountDeletePreview"),
-      args: accountDeletePreviewArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("accountDelete"), args: accountDeleteArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("accessRefresh"), args: z.object(argsBase).strict() })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("accessObject"),
-      args: ObjectAccessInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("accessSharing"),
-      args: SharingAccessInput.extend(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("automationButtons"),
-      args: z
-        .object({
-          ...argsBase,
-          collectionPath: collectionPathArg,
-          table: z.string().min(1).max(256).optional(),
-        })
-        .strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("dataset"),
-      args: z.object({ ...argsBase, request: CliDatasetRequest }).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("appPublication"),
-      args: z.object({ ...argsBase, request: OwnerAppPublicationRequest }).strict(),
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("ownerAppResponses"),
-      args: z.object({ ...argsBase, request: OwnerAppResponsesRequest }).strict(),
-    })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("groups"), args: groupsArgsSchema }).strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("canvasPlace"),
-      args: z.strictObject({
-        ...argsBase,
-        reference: WorkReference,
-        canvas: CanvasFolder.optional(),
-        view: WidgetView.optional(),
-        bounds: WidgetBounds.optional(),
-      }),
-    })
-    .strict(),
-  z.strictObject({
-    ...requestBase,
-    verb: z.literal("browser"),
-    args: z.strictObject({ ...argsBase, request: BrowserRequest }),
+  dataset: z.object({ ...argsBase, request: CliDatasetRequest }).strict(),
+  appPublication: z.object({ ...argsBase, request: OwnerAppPublicationRequest }).strict(),
+  ownerAppResponses: z.object({ ...argsBase, request: OwnerAppResponsesRequest }).strict(),
+  groups: groupsArgsSchema,
+  canvasPlace: z.strictObject({
+    ...argsBase,
+    reference: WorkReference,
+    canvas: CanvasFolder.optional(),
+    view: WidgetView.optional(),
+    bounds: WidgetBounds.optional(),
   }),
-  z.object({ ...requestBase, verb: z.literal("link"), args: linkArgsSchema }).strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("groupCreate"), args: groupCreateArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("threads"), args: threadsArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("watch"), args: watchArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("inbox"), args: inboxArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("notices"), args: noticesArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("show"), args: showArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("post"), args: postArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("reply"), args: replyArgsSchema }).strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("nothingToReport"), args: nothingToReportArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("react"), args: reactArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("chatDelete"), args: chatDeleteArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("grep"), args: grepArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("export"), args: exportArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("moments"), args: momentsArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("moment"), args: momentArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("fileChats"), args: fileChatsArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("chat"), args: chatArgsSchema }).strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("groupsFull"),
-      args: groupsFullArgsSchema,
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("collectionQuery"),
-      args: collectionQueryArgsSchema,
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("collectionRecord"),
-      args: collectionRecordArgsSchema,
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("collectionSetFields"),
-      args: collectionSetFieldsArgsSchema,
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("collectionCreateRecord"),
-      args: collectionCreateRecordArgsSchema,
-    })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("fileList"),
-      args: z.object({ ...argsBase, shareId: z.string().min(1) }).strict(),
-    })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("fileWrite"), args: fileWriteArgsSchema }).strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("historyOperation"),
-      args: historyOperationArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("historyUndo"), args: historyUndoArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("fileDuplicate"), args: fileDuplicateArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("fileMove"), args: fileMoveArgsSchema }).strict(),
-  z.object({ ...requestBase, verb: z.literal("fileDelete"), args: fileDeleteArgsSchema }).strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("documentRead"), args: documentReadArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("documentHeld"), args: documentReadArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionList"), args: versionListArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionCompare"), args: versionCompareArgsSchema })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("versionConflicts"),
-      args: versionConflictsArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionCreate"), args: versionCreateArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionSwitch"), args: versionSwitchArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionMerge"), args: versionMergeArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionUpdate"), args: versionUpdateArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionArchive"), args: versionArchiveArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("versionResolve"), args: versionResolveArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("keptCopies"), args: keptCopiesArgsSchema }).strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("workspaceStatus"),
-      args: z.object(argsBase).strict(),
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("saveKeptCopy"), args: saveKeptCopyArgsSchema })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("discardProtectedCopy"),
-      args: discardProtectedCopyArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("retainedCopies"), args: retainedCopiesArgsSchema })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("deleteRetainedCopies"),
-      args: deleteRetainedCopiesArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("liveKeptEdits"), args: liveKeptEditsArgsSchema })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("saveRecoveryCopy"),
-      args: saveRecoveryCopyArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("retryKeptEdits"), args: retryKeptEditsArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("stopAgain"), args: stopAgainArgsSchema }).strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("keepOutsideChange"),
-      args: keepOutsideChangeArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("heldNoteChange"), args: heldNoteChangeArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("liveDocuments"), args: liveDocumentsArgsSchema })
-    .strict(),
-  z.object({ ...requestBase, verb: z.literal("liveStop"), args: liveStopArgsSchema }).strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("documentEdit"), args: documentEditArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("documentCreate"), args: documentCreateArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("fileChatStart"), args: fileChatStartArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("automationRuns"), args: automationRunsArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("automationList"), args: automationListArgsSchema })
-    .strict(),
-  z
-    .object({
-      ...requestBase,
-      verb: z.literal("automationSwitch"),
-      args: automationSwitchArgsSchema,
-    })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("automationRun"), args: automationRunArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("automationRetry"), args: automationRetryArgsSchema })
-    .strict(),
-  z
-    .object({ ...requestBase, verb: z.literal("automationPress"), args: automationPressArgsSchema })
-    .strict(),
-]);
+  browser: z.strictObject({ ...argsBase, request: BrowserRequest }),
+  link: linkArgsSchema,
+  groupCreate: groupCreateArgsSchema,
+  threads: threadsArgsSchema,
+  watch: watchArgsSchema,
+  inbox: inboxArgsSchema,
+  notices: noticesArgsSchema,
+  show: showArgsSchema,
+  post: postArgsSchema,
+  reply: replyArgsSchema,
+  nothingToReport: nothingToReportArgsSchema,
+  react: reactArgsSchema,
+  chatDelete: chatDeleteArgsSchema,
+  grep: grepArgsSchema,
+  export: exportArgsSchema,
+  moments: momentsArgsSchema,
+  moment: momentArgsSchema,
+  fileChats: fileChatsArgsSchema,
+  chat: chatArgsSchema,
+  groupsFull: groupsFullArgsSchema,
+  collectionQuery: collectionQueryArgsSchema,
+  collectionRecord: collectionRecordArgsSchema,
+  collectionSetFields: collectionSetFieldsArgsSchema,
+  collectionCreateRecord: collectionCreateRecordArgsSchema,
+  fileList: z.object({ ...argsBase, shareId: z.string().min(1) }).strict(),
+  fileWrite: fileWriteArgsSchema,
+  historyOperation: historyOperationArgsSchema,
+  historyUndo: historyUndoArgsSchema,
+  fileDuplicate: fileDuplicateArgsSchema,
+  fileMove: fileMoveArgsSchema,
+  fileDelete: fileDeleteArgsSchema,
+  documentRead: documentReadArgsSchema,
+  documentHeld: documentReadArgsSchema,
+  versionList: versionListArgsSchema,
+  versionCompare: versionCompareArgsSchema,
+  versionConflicts: versionConflictsArgsSchema,
+  versionCreate: versionCreateArgsSchema,
+  versionSwitch: versionSwitchArgsSchema,
+  versionMerge: versionMergeArgsSchema,
+  versionUpdate: versionUpdateArgsSchema,
+  versionArchive: versionArchiveArgsSchema,
+  versionResolve: versionResolveArgsSchema,
+  keptCopies: keptCopiesArgsSchema,
+  workspaceStatus: z.object(argsBase).strict(),
+  saveKeptCopy: saveKeptCopyArgsSchema,
+  discardProtectedCopy: discardProtectedCopyArgsSchema,
+  retainedCopies: retainedCopiesArgsSchema,
+  deleteRetainedCopies: deleteRetainedCopiesArgsSchema,
+  liveKeptEdits: liveKeptEditsArgsSchema,
+  saveRecoveryCopy: saveRecoveryCopyArgsSchema,
+  retryKeptEdits: retryKeptEditsArgsSchema,
+  stopAgain: stopAgainArgsSchema,
+  keepOutsideChange: keepOutsideChangeArgsSchema,
+  heldNoteChange: heldNoteChangeArgsSchema,
+  liveDocuments: liveDocumentsArgsSchema,
+  liveStop: liveStopArgsSchema,
+  documentEdit: documentEditArgsSchema,
+  documentCreate: documentCreateArgsSchema,
+  fileChatStart: fileChatStartArgsSchema,
+  automationRuns: automationRunsArgsSchema,
+  automationList: automationListArgsSchema,
+  automationSwitch: automationSwitchArgsSchema,
+  automationRun: automationRunArgsSchema,
+  automationRetry: automationRetryArgsSchema,
+  automationPress: automationPressArgsSchema,
+} as const;
+
+const stopSyncRequestArgs = {
+  stopSync: z.object({ ...argsBase, agent: documentAgentNameSchema.optional() }).strict(),
+} as const;
+// An unknown verb's error lists the verbs in this order.
+const cliRequestArgs = distinct(
+  distinct(distinct(stopSyncRequestArgs, declaredRequestArgs), declaredWriteRequestArgs),
+  writtenRequestArgs,
+);
+type CliRequestSchemas = {
+  readonly [Verb in keyof typeof cliRequestArgs]: z.ZodObject<
+    typeof requestBase & { verb: z.ZodLiteral<Verb>; args: (typeof cliRequestArgs)[Verb] },
+    z.core.$strict
+  >;
+};
+/** Each verb's request. One is built when it is first read, so a command builds only its own. */
+export const cliRequestSchemas = mapNamed(cliRequestArgs, (args, verb) =>
+  z.object({ ...requestBase, verb: z.literal(verb), args }).strict(),
+) as unknown as CliRequestSchemas;
+
+export const cliRequestSchema = z.discriminatedUnion(
+  "verb",
+  Object.values(cliRequestSchemas) as [
+    CliRequestSchemas[keyof CliRequestSchemas],
+    ...CliRequestSchemas[keyof CliRequestSchemas][],
+  ],
+);
 
 export type CliRequest = z.infer<typeof cliRequestSchema>;
 export type CliVerb = CliRequest["verb"];
+
+/** Answers as cliRequestSchema.parse does, and builds only this verb's schema. */
+export function parseCliRequest(request: {
+  readonly verb: CliVerb;
+  readonly [field: string]: unknown;
+}): CliRequest {
+  const schema = Object.hasOwn(cliRequestSchemas, request.verb)
+    ? cliRequestSchemas[request.verb]
+    : cliRequestSchema;
+  return schema.parse(request) as CliRequest;
+}
 
 export const APP_PUBLICATION_CAPABILITIES = {
   verifyFrontend: "app.frontend.verify",
@@ -3065,6 +2831,244 @@ const automationPressResultSchema = z.union([
   rawFailureSchema,
 ]);
 
+const writtenResultSchemas = {
+  stopSync: z.union([
+    z
+      .object({
+        ok: z.literal(true),
+        workspaceId: z.string().min(1),
+        workspaceSynced: z.literal(false),
+        syncPause: WorkspaceSyncPauseStatus.optional(),
+      })
+      .strict(),
+    rawFailureSchema,
+  ]),
+  canvasPlace: z.strictObject({
+    title: z.string(),
+    widgetId: z.uuid(),
+    status: z.enum(["placed", "already-present"]),
+    bounds: WidgetBounds,
+    revision: WidgetRevision,
+    link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
+  }),
+  // `link` goes in a message body as it is, and shows as a chip that opens
+  // what it names for anyone who can see it.
+  link: z
+    .object({
+      reference: WorkReference,
+      link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
+      kind: z.enum(["chat", "thread", "message", "file", "app", "collection", "record"]),
+    })
+    .strict(),
+  shareCopy: ShareCopyResult,
+  shareAgents: ListRelayShareLinkAgentsResult,
+  shareDisconnect: DisconnectRelayShareLinkAgentResult,
+  shareCanvas: ShareCanvasResult,
+  shareLevel: ShareGrantResult,
+  shareEnd: ShareGrantResult,
+  members: MembersResult,
+  accountDeletePreview: ServerAccountDeletionPreview,
+  accountDelete: ServerAccountDeleteResult,
+  accessRefresh: AccessRefreshResult,
+  accessObject: AccessAnswer,
+  accessSharing: AccessAnswer,
+  automationList: z.discriminatedUnion("ok", [
+    z
+      .object({
+        ok: z.literal(true),
+        definitions: z.custom<AutomationDefinitionList>(
+          (value) =>
+            value !== null &&
+            typeof value === "object" &&
+            "file" in value &&
+            "canSwitch" in value &&
+            "contentHash" in value,
+        ),
+      })
+      .strict(),
+    z.object({ ok: z.literal(false), reason: z.string() }).strict(),
+  ]),
+  automationSwitch: z.discriminatedUnion("ok", [
+    z
+      .object({
+        ok: z.literal(true),
+        result: z.custom<AutomationSwitchResult>(
+          (value) => value !== null && typeof value === "object" && "status" in value,
+        ),
+      })
+      .strict(),
+    z.object({ ok: z.literal(false), reason: z.string() }).strict(),
+  ]),
+  fileWrite: fileWriteResultSchema,
+  historyOperation: HistoryOperationReadResult,
+  historyUndo: HistoryOperationUndoResult,
+  fileDuplicate: z.discriminatedUnion("ok", [
+    z
+      .object({
+        ok: z.literal(true),
+        ...OperationRecovery.shape,
+        path: z.string(),
+        materialized: z.boolean(),
+      })
+      .strict(),
+    z.object({ ok: z.literal(false), reason: z.string() }).strict(),
+  ]),
+  fileMove: fileMoveResultSchema,
+  fileDelete: fileDeleteResultSchema,
+  dataset: DatasetResult,
+  appPublication: OwnerAppPublicationResult,
+  browser: BrowserResult,
+  ownerAppResponses: OwnerAppResponsesResult,
+  groups: groupsResultSchema,
+  groupCreate: z.object({ group: cliGroupSchema }).strict(),
+  threads: threadsResultSchema,
+  watch: z
+    .object({
+      messages: z.array(cliInboxMentionSchema),
+      cursor: z.string().min(1).max(1_048_576),
+    })
+    .strict(),
+  inbox: inboxResultSchema,
+  notices: noticesResultSchema,
+  show: showResultSchema,
+  post: postResultSchema,
+  reply: replyResultSchema,
+  nothingToReport: z
+    .object({ threadId: z.string().min(1), nothingToReport: z.literal(true) })
+    .strict(),
+  react: reactResultSchema,
+  chatDelete: z
+    .object({
+      threadId: z.string().min(1),
+      messageId: z.string().min(1),
+      deleted: z.literal(true),
+    })
+    .strict(),
+  grep: grepResultSchema,
+  export: exportResultSchema,
+  moments: momentsResultSchema,
+  moment: momentResultSchema,
+  fileChats: fileChatsResultSchema,
+  chat: chatResultSchema,
+  groupsFull: groupsFullResultSchema,
+  collectionQuery: collectionQueryResultSchema,
+  collectionRecord: collectionRecordResultSchema,
+  collectionSetFields: collectionSetFieldsResultSchema,
+  collectionCreateRecord: collectionCreateRecordResultSchema,
+  fileList: z.object({ paths: z.array(z.string().min(1)) }).strict(),
+  documentRead: documentReadResultSchema,
+  documentHeld: documentHeldResultSchema,
+  versionList: versionListResultSchema,
+  versionCompare: versionCompareResultSchema,
+  versionConflicts: versionConflictsResultSchema,
+  versionCreate: versionCreateResultSchema,
+  versionSwitch: versionSwitchResultSchema,
+  versionMerge: versionMergeResultSchema,
+  versionUpdate: versionUpdateResultSchema,
+  versionArchive: versionArchiveResultSchema,
+  versionResolve: versionResolveResultSchema,
+  keptCopies: keptCopiesResultSchema,
+  workspaceStatus: z.discriminatedUnion("ok", [
+    z
+      .object({
+        ok: z.literal(true),
+        workspaceId: cliWorkspaceIdSchema,
+        role: z.enum(["owner", "joined", "shared-view"]),
+        synced: z.boolean(),
+        scope: z.enum(["local", "cloud"]),
+        serverUrl: z.string().min(1).optional(),
+        syncPause: WorkspaceSyncPauseStatus.optional(),
+        sync: z
+          .object({
+            state: z.enum([
+              "synced",
+              "syncing",
+              "local-changes",
+              "conflict",
+              "sync-failed",
+              "not-connected",
+              "account-unconfirmed",
+              "sign-in-expired",
+              "update-required",
+              "not-running",
+            ]),
+            pendingChangeCount: z.number().int().nonnegative(),
+            lastSyncedAtMs: z.number().int().nonnegative().nullable(),
+            conflictCount: z.number().int().nonnegative(),
+            caughtUp: z.boolean(),
+            updateRequired: z.enum(["app", "server"]).optional(),
+          })
+          .strict()
+          .optional(),
+        syncFailure: z
+          .object({ code: z.string().min(1), message: z.string().min(1), detail: z.string() })
+          .strict()
+          .optional(),
+        collectionsWaiting: z.boolean().optional(),
+        heldFiles: z
+          .object({
+            count: z.number().int().positive(),
+            files: z.array(
+              z
+                .object({
+                  path: z.string().min(1),
+                  reason: z.enum(["local-collision", "spelling-collision"]),
+                  owner: z.string().min(1).optional(),
+                })
+                .strict(),
+            ),
+            message: z.string().min(1),
+          })
+          .strict()
+          .optional(),
+      })
+      .strict(),
+    rawFailureSchema,
+  ]),
+  saveKeptCopy: saveKeptCopyResultSchema,
+  discardProtectedCopy: discardProtectedCopyResultSchema,
+  retainedCopies: retainedCopiesResultSchema,
+  deleteRetainedCopies: deleteRetainedCopiesResultSchema,
+  liveKeptEdits: liveKeptEditsResultSchema,
+  saveRecoveryCopy: saveRecoveryCopyResultSchema,
+  retryKeptEdits: retryKeptEditsResultSchema,
+  stopAgain: stopAgainResultSchema,
+  keepOutsideChange: keepOutsideChangeResultSchema,
+  heldNoteChange: heldNoteChangeResultSchema,
+  liveDocuments: liveDocumentsResultSchema,
+  liveStop: liveStopResultSchema,
+  documentEdit: documentEditResultSchema,
+  documentCreate: documentCreateResultSchema,
+  fileChatStart: fileChatStartResultSchema,
+  automationRuns: automationRunsResultSchema,
+  automationRun: automationRunResultSchema,
+  automationRetry: automationRetryResultSchema,
+  automationButtons: z.union([
+    z.object({
+      ok: z.literal(true),
+      buttons: z.array(
+        z.object({
+          field: z.string(),
+          table: z.string().optional(),
+          state: z.union([
+            z.object({
+              kind: z.literal("ready"),
+              automationId: z.string(),
+              irreversible: z.array(z.object({ name: z.string(), label: z.string() })).optional(),
+            }),
+            z.object({
+              kind: z.enum(["disabled", "unchecked", "no-automation"]),
+              reason: z.string(),
+            }),
+          ]),
+        }),
+      ),
+    }),
+    rawFailureSchema,
+  ]),
+  automationPress: automationPressResultSchema,
+} as const;
+
 export const cliResultSchemas = distinct(
   distinct(
     mapNamed(DECLARED_VERBS, (operation) => operation.result) as {
@@ -3074,243 +3078,7 @@ export const cliResultSchemas = distinct(
       readonly [Verb in DeclaredWriteVerb]: DeclaredWriteOf<Verb>["socket"]["result"];
     },
   ),
-  {
-    stopSync: z.union([
-      z
-        .object({
-          ok: z.literal(true),
-          workspaceId: z.string().min(1),
-          workspaceSynced: z.literal(false),
-          syncPause: WorkspaceSyncPauseStatus.optional(),
-        })
-        .strict(),
-      rawFailureSchema,
-    ]),
-    canvasPlace: z.strictObject({
-      title: z.string(),
-      widgetId: z.uuid(),
-      status: z.enum(["placed", "already-present"]),
-      bounds: WidgetBounds,
-      revision: WidgetRevision,
-      link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
-    }),
-    // `link` goes in a message body as it is, and shows as a chip that opens
-    // what it names for anyone who can see it.
-    link: z
-      .object({
-        reference: WorkReference,
-        link: z.string().regex(/^@\[work:[A-Za-z0-9_-]{43}\]$/),
-        kind: z.enum(["chat", "thread", "message", "file", "app", "collection", "record"]),
-      })
-      .strict(),
-    shareCopy: ShareCopyResult,
-    shareAgents: ListRelayShareLinkAgentsResult,
-    shareDisconnect: DisconnectRelayShareLinkAgentResult,
-    shareCanvas: ShareCanvasResult,
-    shareLevel: ShareGrantResult,
-    shareEnd: ShareGrantResult,
-    members: MembersResult,
-    accountDeletePreview: ServerAccountDeletionPreview,
-    accountDelete: ServerAccountDeleteResult,
-    accessRefresh: AccessRefreshResult,
-    accessObject: AccessAnswer,
-    accessSharing: AccessAnswer,
-    automationList: z.discriminatedUnion("ok", [
-      z
-        .object({
-          ok: z.literal(true),
-          definitions: z.custom<AutomationDefinitionList>(
-            (value) =>
-              value !== null &&
-              typeof value === "object" &&
-              "file" in value &&
-              "canSwitch" in value &&
-              "contentHash" in value,
-          ),
-        })
-        .strict(),
-      z.object({ ok: z.literal(false), reason: z.string() }).strict(),
-    ]),
-    automationSwitch: z.discriminatedUnion("ok", [
-      z
-        .object({
-          ok: z.literal(true),
-          result: z.custom<AutomationSwitchResult>(
-            (value) => value !== null && typeof value === "object" && "status" in value,
-          ),
-        })
-        .strict(),
-      z.object({ ok: z.literal(false), reason: z.string() }).strict(),
-    ]),
-    fileWrite: fileWriteResultSchema,
-    historyOperation: HistoryOperationReadResult,
-    historyUndo: HistoryOperationUndoResult,
-    fileDuplicate: z.discriminatedUnion("ok", [
-      z
-        .object({
-          ok: z.literal(true),
-          ...OperationRecovery.shape,
-          path: z.string(),
-          materialized: z.boolean(),
-        })
-        .strict(),
-      z.object({ ok: z.literal(false), reason: z.string() }).strict(),
-    ]),
-    fileMove: fileMoveResultSchema,
-    fileDelete: fileDeleteResultSchema,
-    dataset: DatasetResult,
-    appPublication: OwnerAppPublicationResult,
-    browser: BrowserResult,
-    ownerAppResponses: OwnerAppResponsesResult,
-    groups: groupsResultSchema,
-    groupCreate: z.object({ group: cliGroupSchema }).strict(),
-    threads: threadsResultSchema,
-    watch: z
-      .object({
-        messages: z.array(cliInboxMentionSchema),
-        cursor: z.string().min(1).max(1_048_576),
-      })
-      .strict(),
-    inbox: inboxResultSchema,
-    notices: noticesResultSchema,
-    show: showResultSchema,
-    post: postResultSchema,
-    reply: replyResultSchema,
-    nothingToReport: z
-      .object({ threadId: z.string().min(1), nothingToReport: z.literal(true) })
-      .strict(),
-    react: reactResultSchema,
-    chatDelete: z
-      .object({
-        threadId: z.string().min(1),
-        messageId: z.string().min(1),
-        deleted: z.literal(true),
-      })
-      .strict(),
-    grep: grepResultSchema,
-    export: exportResultSchema,
-    moments: momentsResultSchema,
-    moment: momentResultSchema,
-    fileChats: fileChatsResultSchema,
-    chat: chatResultSchema,
-    groupsFull: groupsFullResultSchema,
-    collectionQuery: collectionQueryResultSchema,
-    collectionRecord: collectionRecordResultSchema,
-    collectionSetFields: collectionSetFieldsResultSchema,
-    collectionCreateRecord: collectionCreateRecordResultSchema,
-    fileList: z.object({ paths: z.array(z.string().min(1)) }).strict(),
-    documentRead: documentReadResultSchema,
-    documentHeld: documentHeldResultSchema,
-    versionList: versionListResultSchema,
-    versionCompare: versionCompareResultSchema,
-    versionConflicts: versionConflictsResultSchema,
-    versionCreate: versionCreateResultSchema,
-    versionSwitch: versionSwitchResultSchema,
-    versionMerge: versionMergeResultSchema,
-    versionUpdate: versionUpdateResultSchema,
-    versionArchive: versionArchiveResultSchema,
-    versionResolve: versionResolveResultSchema,
-    keptCopies: keptCopiesResultSchema,
-    workspaceStatus: z.discriminatedUnion("ok", [
-      z
-        .object({
-          ok: z.literal(true),
-          workspaceId: cliWorkspaceIdSchema,
-          role: z.enum(["owner", "joined", "shared-view"]),
-          synced: z.boolean(),
-          scope: z.enum(["local", "cloud"]),
-          serverUrl: z.string().min(1).optional(),
-          syncPause: WorkspaceSyncPauseStatus.optional(),
-          sync: z
-            .object({
-              state: z.enum([
-                "synced",
-                "syncing",
-                "local-changes",
-                "conflict",
-                "sync-failed",
-                "not-connected",
-                "account-unconfirmed",
-                "sign-in-expired",
-                "update-required",
-                "not-running",
-              ]),
-              pendingChangeCount: z.number().int().nonnegative(),
-              lastSyncedAtMs: z.number().int().nonnegative().nullable(),
-              conflictCount: z.number().int().nonnegative(),
-              caughtUp: z.boolean(),
-              updateRequired: z.enum(["app", "server"]).optional(),
-            })
-            .strict()
-            .optional(),
-          syncFailure: z
-            .object({ code: z.string().min(1), message: z.string().min(1), detail: z.string() })
-            .strict()
-            .optional(),
-          collectionsWaiting: z.boolean().optional(),
-          heldFiles: z
-            .object({
-              count: z.number().int().positive(),
-              files: z.array(
-                z
-                  .object({
-                    path: z.string().min(1),
-                    reason: z.enum(["local-collision", "spelling-collision"]),
-                    owner: z.string().min(1).optional(),
-                  })
-                  .strict(),
-              ),
-              message: z.string().min(1),
-            })
-            .strict()
-            .optional(),
-        })
-        .strict(),
-      rawFailureSchema,
-    ]),
-    saveKeptCopy: saveKeptCopyResultSchema,
-    discardProtectedCopy: discardProtectedCopyResultSchema,
-    retainedCopies: retainedCopiesResultSchema,
-    deleteRetainedCopies: deleteRetainedCopiesResultSchema,
-    liveKeptEdits: liveKeptEditsResultSchema,
-    saveRecoveryCopy: saveRecoveryCopyResultSchema,
-    retryKeptEdits: retryKeptEditsResultSchema,
-    stopAgain: stopAgainResultSchema,
-    keepOutsideChange: keepOutsideChangeResultSchema,
-    heldNoteChange: heldNoteChangeResultSchema,
-    liveDocuments: liveDocumentsResultSchema,
-    liveStop: liveStopResultSchema,
-    documentEdit: documentEditResultSchema,
-    documentCreate: documentCreateResultSchema,
-    fileChatStart: fileChatStartResultSchema,
-    automationRuns: automationRunsResultSchema,
-    automationRun: automationRunResultSchema,
-    automationRetry: automationRetryResultSchema,
-    automationButtons: z.union([
-      z.object({
-        ok: z.literal(true),
-        buttons: z.array(
-          z.object({
-            field: z.string(),
-            table: z.string().optional(),
-            state: z.union([
-              z.object({
-                kind: z.literal("ready"),
-                automationId: z.string(),
-                irreversible: z.array(z.object({ name: z.string(), label: z.string() })).optional(),
-              }),
-              z.object({
-                kind: z.enum(["disabled", "unchecked", "no-automation"]),
-                reason: z.string(),
-              }),
-            ]),
-          }),
-        ),
-      }),
-      rawFailureSchema,
-    ]),
-    automationPress: automationPressResultSchema,
-  } as const,
+  writtenResultSchemas,
 );
 
 export type CliResultByVerb = {
