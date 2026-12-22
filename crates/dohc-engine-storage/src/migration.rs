@@ -3894,7 +3894,39 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sql: V2_COLLECTION_RECONCILE_STATE_DDL,
         sets_user_version: None,
     },
+    // Deleting a blob checks every table that can name it, and reading a body
+    // by its hash looks for the moment that recorded it. These tables grow with
+    // each edit or save, so both read all of History without an index.
+    Migration {
+        ordinal: 123,
+        id: "v2-history-reference-indexes",
+        sql: V2_HISTORY_REFERENCE_INDEXES_DDL,
+        sets_user_version: None,
+    },
 ];
+
+const V2_HISTORY_REFERENCE_INDEXES_DDL: &str = "\
+CREATE INDEX moments_after_blob
+    ON moments(after_blob_sha256) WHERE after_blob_sha256 IS NOT NULL;
+CREATE INDEX moments_after_binary
+    ON moments(after_binary_sha256) WHERE after_binary_sha256 IS NOT NULL;
+CREATE INDEX moments_before_binary
+    ON moments(before_binary_sha256) WHERE before_binary_sha256 IS NOT NULL;
+CREATE INDEX snapshots_binary
+    ON snapshots(binary_sha256) WHERE binary_sha256 IS NOT NULL;
+CREATE INDEX fork_base_snapshots_binary
+    ON fork_base_snapshots(binary_sha256) WHERE binary_sha256 IS NOT NULL;
+CREATE INDEX materialization_jobs_content
+    ON materialization_jobs(content_sha256);
+CREATE INDEX owner_ydoc_outbox_entries_update
+    ON owner_ydoc_outbox_entries(update_blob_digest) WHERE update_blob_digest IS NOT NULL;
+CREATE INDEX live_device_update_applications_update
+    ON live_device_update_applications(update_digest);
+CREATE INDEX live_accepted_updates_update
+    ON live_accepted_updates(update_sha256);
+CREATE INDEX live_settlement_publication_states_blob
+    ON live_settlement_publication_states(state_blob_sha256);
+";
 
 /// A lineage keeps its one immutable adoption. Each activation that held the
 /// document since has a row: at most one unreleased per document lineage, at
@@ -6262,6 +6294,10 @@ mod tests {
                 "v2-collection-reconcile-state",
                 "e992e54bffcc8e4551b8a702c3137052c54c303d690da33d78743691602ebcd7",
             ),
+            (
+                "v2-history-reference-indexes",
+                "52f463dcf8ec50e2dc8d98f766c1938e0fb40a102517d4d7d470acccbf251615",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         for (migration, (id, checksum)) in BASELINE_MIGRATIONS.iter().zip(pinned) {
@@ -7819,6 +7855,52 @@ mod tests {
                 && plan[0].contains("path=?"),
             "{plan:?}"
         );
+    }
+
+    /// Releasing a sent live edit deletes its bytes on the engine's one
+    /// writer. The foreign keys and triggers that keep bytes still in use look
+    /// in every table that can name them, so the tables that grow with each
+    /// edit or save need an index for that look.
+    #[test]
+    fn deleting_a_binary_blob_scans_no_table_that_grows_with_edits() {
+        let dir = tempdir();
+        let mut conn = open_bare(&dir.join("engine.db"));
+        let ctx = MigrationContext::current(1_000);
+        run_migrations(&mut conn, BASELINE_MIGRATIONS, &ctx, &NoFaults).unwrap();
+        // Without this, SQLite leaves triggers and foreign keys out of a plan.
+        conn.set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRIGGER_EQP,
+            true,
+        )
+        .unwrap();
+        let plan: Vec<Option<String>> = conn
+            .prepare("EXPLAIN QUERY PLAN DELETE FROM binary_blobs WHERE sha256=?1")
+            .unwrap()
+            .query_map(["hash"], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let steps: Vec<&str> = plan.iter().flatten().map(String::as_str).collect();
+        for table in [
+            "moments",
+            "snapshots",
+            "fork_base_snapshots",
+            "materialization_jobs",
+            "owner_ydoc_outbox_entries",
+            "live_device_update_applications",
+            "live_accepted_updates",
+            "live_settlement_publication_states",
+        ] {
+            let reads: Vec<&&str> = steps
+                .iter()
+                .filter(|step| step.split(' ').nth(1) == Some(table))
+                .collect();
+            assert!(!reads.is_empty(), "the plan names no read of {table}");
+            assert!(
+                reads.iter().all(|step| step.starts_with("SEARCH ")),
+                "{table}: {reads:?}"
+            );
+        }
     }
 
     #[test]

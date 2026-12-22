@@ -523,7 +523,7 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
 }
 
 /// `moment` arrived by sync.
-fn imported(moment: &str) -> String {
+pub(super) fn imported(moment: &str) -> String {
     // `+moment_id` drops the column's text affinity, so `replication_log_moment` serves this.
     // Without it SQLite scans the log once per moment.
     format!(

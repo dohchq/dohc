@@ -162,6 +162,43 @@ pub struct VersionedTextStore<'a> {
     pub(crate) store: &'a mut EngineStore,
 }
 
+/// Whether the workspace `?1` holds the text body `?2`: the access check of a
+/// read by hash, so every branch names the workspace. `CASE` stops at the first
+/// branch that holds. Nearly every body has the moment that recorded it, so that
+/// branch goes first. Only a hash no other branch holds reaches the last one,
+/// which has no index and reads the workspace's History.
+const TEXT_BODY_HELD_SQL: &str = "SELECT CASE \
+     WHEN EXISTS(SELECT 1 FROM moments \
+         WHERE workspace_id = ?1 AND after_blob_sha256 = ?2) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM snapshots \
+         WHERE workspace_id = ?1 AND blob_sha256 = ?2) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM fork_base_snapshots \
+         WHERE workspace_id = ?1 AND blob_sha256 = ?2) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM conflicts \
+         WHERE workspace_id = ?1 \
+           AND (base_blob_sha256 = ?2 \
+                OR current_blob_sha256 = ?2 \
+                OR incoming_blob_sha256 = ?2)) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM moments \
+         WHERE workspace_id = ?1 AND before_blob_sha256 = ?2) THEN 1 \
+     ELSE 0 END";
+
+/// [`TEXT_BODY_HELD_SQL`] for a binary body. A fork base alone opens none, and
+/// every moment branch has an index.
+const BINARY_BODY_HELD_SQL: &str = "SELECT CASE \
+     WHEN EXISTS(SELECT 1 FROM moments \
+         WHERE workspace_id = ?1 AND after_binary_sha256 = ?2) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM snapshots \
+         WHERE workspace_id = ?1 AND binary_sha256 = ?2) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM conflicts \
+         WHERE workspace_id = ?1 \
+           AND (base_binary_sha256 = ?2 \
+                OR current_binary_sha256 = ?2 \
+                OR incoming_binary_sha256 = ?2)) THEN 1 \
+     WHEN EXISTS(SELECT 1 FROM moments \
+         WHERE workspace_id = ?1 AND before_binary_sha256 = ?2) THEN 1 \
+     ELSE 0 END";
+
 impl<'a> VersionedTextStore<'a> {
     /// Bind the domain to a storage writer.
     pub fn new(store: &'a mut EngineStore) -> Self {
@@ -342,24 +379,9 @@ impl<'a> VersionedTextStore<'a> {
         validate_identifier(workspace_id, "workspace_id")?;
         self.store.read_with(|conn| {
             let referenced: bool = conn
-                .query_row(
-                    "SELECT EXISTS(\
-                         SELECT 1 FROM snapshots \
-                         WHERE workspace_id = ?1 AND binary_sha256 = ?2\
-                     ) OR EXISTS(\
-                         SELECT 1 FROM moments \
-                         WHERE workspace_id = ?1 \
-                           AND (after_binary_sha256 = ?2 OR before_binary_sha256 = ?2)\
-                     ) OR EXISTS(\
-                         SELECT 1 FROM conflicts \
-                         WHERE workspace_id = ?1 \
-                           AND (base_binary_sha256 = ?2 \
-                                OR current_binary_sha256 = ?2 \
-                                OR incoming_binary_sha256 = ?2)\
-                     )",
-                    params![workspace_id, sha256],
-                    |row| row.get(0),
-                )
+                .query_row(BINARY_BODY_HELD_SQL, params![workspace_id, sha256], |row| {
+                    row.get(0)
+                })
                 .map_err(DomainError::sql_corrupt)?;
             if !referenced {
                 return Ok(None);
@@ -437,27 +459,9 @@ impl<'a> VersionedTextStore<'a> {
         validate_identifier(workspace_id, "workspace_id")?;
         self.store.read_with(|conn| {
             let referenced: bool = conn
-                .query_row(
-                    "SELECT EXISTS(\
-                         SELECT 1 FROM snapshots \
-                         WHERE workspace_id = ?1 AND blob_sha256 = ?2\
-                     ) OR EXISTS(\
-                         SELECT 1 FROM fork_base_snapshots \
-                         WHERE workspace_id = ?1 AND blob_sha256 = ?2\
-                     ) OR EXISTS(\
-                         SELECT 1 FROM moments \
-                         WHERE workspace_id = ?1 \
-                           AND (after_blob_sha256 = ?2 OR before_blob_sha256 = ?2)\
-                     ) OR EXISTS(\
-                         SELECT 1 FROM conflicts \
-                         WHERE workspace_id = ?1 \
-                           AND (base_blob_sha256 = ?2 \
-                                OR current_blob_sha256 = ?2 \
-                                OR incoming_blob_sha256 = ?2)\
-                     )",
-                    params![workspace_id, sha256],
-                    |row| row.get(0),
-                )
+                .query_row(TEXT_BODY_HELD_SQL, params![workspace_id, sha256], |row| {
+                    row.get(0)
+                })
                 .map_err(DomainError::sql_corrupt)?;
             if !referenced {
                 return Ok(None);
@@ -2447,8 +2451,11 @@ pub fn ensure_no_pending_undo_in(conn: &Connection, ws: &str) -> Result<(), Doma
 
 #[cfg(test)]
 mod tests {
-    use super::next_moment_order;
-    use crate::DomainError;
+    use super::{
+        BINARY_BODY_HELD_SQL, TEXT_BODY_HELD_SQL, next_moment_order, operations, text_blob_sha256,
+    };
+    use crate::{DomainError, EngineStore, NoFaults, VersionedTextStore};
+    use dohc_engine_testkit::ScratchDir;
     use rusqlite::Connection;
 
     fn moment_order_semantics_connection() -> Connection {
@@ -2476,5 +2483,205 @@ mod tests {
                 reason: "moment order high water is exhausted"
             })
         ));
+    }
+
+    /// A store with two workspaces, each with one file.
+    fn two_workspaces() -> (ScratchDir, EngineStore) {
+        let scratch = ScratchDir::new().expect("scratch");
+        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("db path");
+        let mut store = EngineStore::open(&db, 1).expect("open store");
+        for ws in ["ours", "theirs"] {
+            VersionedTextStore::new(&mut store)
+                .ensure_main_version(ws, "main", 1, &NoFaults)
+                .expect("main version");
+            insert(
+                &mut store,
+                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                 VALUES (?1, 'object-' || ?1, 1)",
+                &[ws],
+            );
+        }
+        (scratch, store)
+    }
+
+    fn insert(store: &mut EngineStore, sql: &str, values: &[&str]) {
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(sql, rusqlite::params_from_iter(values))
+                    .map(|_| ())
+                    .map_err(DomainError::sql_corrupt)
+            })
+            .expect("insert");
+    }
+
+    /// Every place a workspace can hold a body.
+    const HOLDERS: [&str; 7] = [
+        "head",
+        "fork base",
+        "moment after",
+        "moment before",
+        "conflict base",
+        "conflict current",
+        "conflict incoming",
+    ];
+
+    /// The workspace `theirs` holds the body `sha` in `holder` and nowhere else.
+    fn hold(store: &mut EngineStore, holder: &str, kind: &str, sha: &str, other: &str) {
+        let digest = if kind == "text" { "blob" } else { "binary" };
+        let head = |table: &str| {
+            format!(
+                "INSERT INTO {table} (workspace_id, version_id, object_id, path, content_kind, \
+                     {digest}_sha256, updated_at_ms, latest_moment_id, metadata_origin) \
+                 VALUES ('theirs', 'main', 'object-theirs', 'a.md', '{kind}', '{sha}', 1, 'none', \
+                     'test')"
+            )
+        };
+        let moment = |after: &str, before: &str| {
+            format!(
+                "INSERT INTO moments (workspace_id, moment_order, moment_id, version_id, \
+                     object_id, path, recorded_at_ms, operation, after_content_kind, \
+                     after_{digest}_sha256, before_present, before_content_kind, \
+                     before_{digest}_sha256, metadata_origin) \
+                 VALUES ('theirs', 1, 'moment', 'main', 'object-theirs', 'a.md', 1, 'write', \
+                     '{kind}', '{after}', 1, '{kind}', '{before}', 'test')"
+            )
+        };
+        let conflict = |side: &str| {
+            format!(
+                "INSERT INTO conflicts (workspace_id, conflict_id, path, target_version_id, \
+                     source_version_id, created_at_ms, updated_at_ms, status, chosen_from, \
+                     metadata_origin, base_exists, base_path, current_exists, current_path, \
+                     incoming_exists, incoming_path, {side}_content_kind, {side}_{digest}_sha256) \
+                 VALUES ('theirs', 'conflict', 'a.md', 'main', 'main', 1, 1, 'open', 'current', \
+                     'test', 1, 'a.md', 1, 'a.md', 1, 'a.md', '{kind}', '{sha}')"
+            )
+        };
+        let sql = match holder {
+            "head" => head("snapshots"),
+            "fork base" => head("fork_base_snapshots"),
+            "moment after" => moment(sha, other),
+            "moment before" => moment(other, sha),
+            _ => conflict(holder.trim_start_matches("conflict ")),
+        };
+        insert(store, &sql, &[]);
+    }
+
+    fn put_text(store: &mut EngineStore, text: &str) -> String {
+        let sha = text_blob_sha256(text);
+        let length = text.len().to_string();
+        insert(
+            store,
+            "INSERT INTO blobs (sha256, byte_length, text) VALUES (?1, CAST(?2 AS INTEGER), ?3)",
+            &[&sha, &length, text],
+        );
+        sha
+    }
+
+    fn put_binary(store: &mut EngineStore, text: &str) -> String {
+        store
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_binary_blob(tx, text.as_bytes())
+                    .map(|_| ())
+                    .map_err(DomainError::from)
+            })
+            .expect("put binary");
+        dohc_engine_storage::hex_sha256(text.as_bytes())
+    }
+
+    /// Reading a body by its hash is an access check. Whatever holds the hash,
+    /// only the workspace that holds it may read the body.
+    #[test]
+    fn a_body_is_read_only_by_a_workspace_that_holds_it() {
+        for holder in HOLDERS {
+            let (_scratch, mut store) = two_workspaces();
+            let sha = put_text(&mut store, holder);
+            let other = put_text(&mut store, "another body");
+            hold(&mut store, holder, "text", &sha, &other);
+            let versions = VersionedTextStore::new(&mut store);
+            let read = versions.read_text_blob("theirs", &sha).expect("their read");
+            assert_eq!(
+                read.and_then(|body| body.text).as_deref(),
+                Some(holder),
+                "text {holder}"
+            );
+            let refused = versions.read_text_blob("ours", &sha).expect("our read");
+            assert!(refused.is_none(), "text {holder} crossed workspaces");
+
+            let (_scratch, mut store) = two_workspaces();
+            let sha = put_binary(&mut store, holder);
+            let other = put_binary(&mut store, "another body");
+            hold(&mut store, holder, "binary", &sha, &other);
+            let versions = VersionedTextStore::new(&mut store);
+            let read = versions
+                .read_binary_blob("theirs", &sha)
+                .expect("their read");
+            // A fork base alone opens a text body, not a binary one.
+            let expected = (holder != "fork base").then_some(holder.as_bytes());
+            assert_eq!(
+                read.and_then(|body| body.bytes).as_deref(),
+                expected,
+                "binary {holder}"
+            );
+            let refused = versions.read_binary_blob("ours", &sha).expect("our read");
+            assert!(refused.is_none(), "binary {holder} crossed workspaces");
+        }
+    }
+
+    /// The steps of a statement's plan that read `table`.
+    fn reads_of(store: &EngineStore, sql: &str, table: &str) -> Vec<String> {
+        store
+            .read_with(|conn| {
+                let mut statement = conn
+                    .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                    .map_err(DomainError::sql_corrupt)?;
+                let values = vec!["value"; statement.parameter_count()];
+                statement
+                    .query_map(rusqlite::params_from_iter(values), |row| {
+                        row.get::<_, String>(3)
+                    })
+                    .and_then(Iterator::collect::<Result<Vec<_>, _>>)
+                    .map_err(DomainError::sql_corrupt)
+            })
+            .expect("plan")
+            .into_iter()
+            .filter(|step| step.split(' ').nth(1) == Some(table))
+            .collect()
+    }
+
+    /// History only grows, so finding a stored body by its hash has to seek the
+    /// moment that recorded it.
+    #[test]
+    fn a_stored_body_is_found_without_reading_history() {
+        let (_scratch, store) = two_workspaces();
+        for (sql, column) in [
+            (TEXT_BODY_HELD_SQL, "after_blob_sha256=?"),
+            (BINARY_BODY_HELD_SQL, "after_binary_sha256=?"),
+            (BINARY_BODY_HELD_SQL, "before_binary_sha256=?"),
+        ] {
+            let reads = reads_of(&store, sql, "moments");
+            assert!(
+                reads.iter().any(|step| step.contains(column)),
+                "{column}: {reads:?}"
+            );
+        }
+    }
+
+    /// Undo names one operation. It has to seek that operation's moments, and
+    /// seek the sync log for each of them.
+    #[test]
+    fn undo_finds_its_moments_without_reading_history() {
+        let (_scratch, store) = two_workspaces();
+        let sql = operations::operation_moments_sql();
+        let moments = reads_of(&store, &sql, "m");
+        assert!(
+            moments.len() == 1 && moments[0].contains("metadata_correlation_id=?"),
+            "{moments:?}"
+        );
+        let log = reads_of(&store, &sql, "r");
+        assert!(
+            log.len() == 1
+                && log[0].contains("replication_log_moment (workspace_id=? AND <expr>=?)"),
+            "{log:?}"
+        );
     }
 }
