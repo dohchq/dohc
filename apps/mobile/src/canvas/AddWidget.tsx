@@ -34,11 +34,13 @@ const browser = {
 } as const;
 export function AddWidget({
   placed,
+  checking,
   library,
   add,
   close,
 }: {
   placed: Set<string>;
+  checking?: boolean;
   library?: ReactNode;
   add(choice: Choice): void;
   close(): void;
@@ -100,7 +102,7 @@ export function AddWidget({
     return ("name" in item.display ? item.display.name : words.room).toLowerCase().includes(match);
   });
   const address = web && signIn && webChoice(query, signIn.client.origin);
-  const submit = address ? () => add(address) : undefined;
+  const submit = address && !checking ? () => add(address) : undefined;
   const back = () => {
     if (browse) return setBrowse(false);
     search("");
@@ -120,7 +122,11 @@ export function AddWidget({
       avoidKeyboard
     >
       {browse ? (
-        library
+        checking ? (
+          <ActivityIndicator />
+        ) : (
+          library
+        )
       ) : (
         <View style={{ padding: 16, flex: 1, gap: 8 }}>
           {library && !web && !collection ? (
@@ -166,7 +172,9 @@ export function AddWidget({
               minHeight: TOUCH,
             }}
           />
-          {web ? (
+          {checking ? (
+            <ActivityIndicator />
+          ) : web ? (
             <Text numberOfLines={3} style={{ color: theme.muted }}>
               {address && address.source.kind === "browser" ? address.source.url : words.publicUrl}
             </Text>

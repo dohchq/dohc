@@ -174,6 +174,37 @@ it("checks the original canvas, sign-in and marker object across a placement", a
   data.stop();
 });
 
+it.each([false, true])("rechecks a loading marker before Undo (moved: %s)", async (moved) => {
+  const { open, server, signIn } = fixture();
+  server.on("POST", prefix + "readText", withWidget());
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const pending = deferred<Answer>();
+  server.on(
+    "POST",
+    prefix + "readText",
+    () => pending.promise,
+    withWidget(moved ? { ...widget, z: 12 } : widget),
+    read(layout),
+  );
+  server.on("POST", arrange, op({ ok: true, path, objectId: "a" }));
+  server.on("GET", feedPath(1), change(2, { files: ["a"] }));
+  server.on("GET", feedPath(2), () => deferred<Answer>().promise);
+  data.resume();
+  await expect.poll(() => rows()[0]?.status).toBe("loading");
+  const undo = {
+    ...target,
+    requestId: crypto.randomUUID(),
+    changes: [{ before: widget, to: null }],
+  };
+  const result = await changeWidget(data, signIn, undo);
+  pending.resolve(withWidget());
+  expect(result.status).toBe(moved ? "refused" : "removed");
+  expect(server.calls.filter((call) => call.path === arrange)).toHaveLength(moved ? 0 : 1);
+  close();
+  data.stop();
+});
+
 it("keeps repeated placements and binds only the exact wire, folder and chat Group", async () => {
   const { open, server } = fixture();
   const { model, rows } = open();

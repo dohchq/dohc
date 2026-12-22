@@ -9,24 +9,31 @@ import { useLatest } from "../useLatest";
 import { useFailureReport } from "../workspace/useView";
 import { additions, place, type Choice } from "./arrangement";
 import { shownCards, type CanvasCard } from "./connected/model";
-import { changeWidget, matches, type ReadyCanvas, type Target } from "./connected/widget";
+import {
+  changeWidget,
+  matches,
+  unchanged,
+  type ReadyCanvas,
+  type Target,
+} from "./connected/widget";
 
 export function useAddWidget(
   canvas: ReadyCanvas | null,
   allowed: boolean,
   picker: Target | null,
   close: (sheet: null) => void,
+  loadingId: string | null,
 ) {
   const { data, signIn, apps } = useAccountStores();
   const show = useShowToast();
   const { report, clear } = useFailureReport();
-  const latest = useLatest({ canvas, allowed, picker });
+  const latest = useLatest({ canvas, allowed, picker, loadingId });
   const notice = "canvas-widget-" + data?.instance;
   // A fast save can dismiss the sheet between taps of one double tap.
   const ignoreUntil = useRef(0);
   const [saving, setSaving] = useState(false);
   const busy = useRef<Target | null>(null);
-  const undo = useRef<Target | null>(null);
+  const undo = useRef<{ target: Target; original: CanvasCard } | null>(null);
   const [toastHeight, setToastHeight] = useState(0);
   const [added, setAdded] = useState<string | null>(null);
   useLayoutEffect(
@@ -38,22 +45,28 @@ export function useAddWidget(
     [data, signIn, clear, notice],
   );
   useLayoutEffect(() => {
-    if (picker && (!allowed || !matches(picker, canvas))) close(null);
-    if (undo.current && (!allowed || !matches(undo.current, canvas))) {
+    if (picker && (!allowed || (loadingId !== picker.id && !matches(picker, canvas)))) close(null);
+    const held = undo.current;
+    if (
+      held &&
+      (!allowed ||
+        (loadingId !== held.target.id &&
+          (!matches(held.target, canvas) || !unchanged(canvas, held.original))))
+    ) {
       undo.current = null;
       clear(notice);
     }
-  }, [allowed, picker, canvas, clear, close, notice]);
+  }, [allowed, picker, canvas, clear, close, notice, loadingId]);
 
-  async function save(target: Target, choice: Choice, before?: CanvasCard) {
+  async function save(target: Target, choice: Choice, title: string, before?: CanvasCard) {
     const current = latest.current;
     if (
       !data?.isOpen() ||
       !signIn?.isCurrent() ||
       busy.current ||
       !current.allowed ||
-      !matches(target, current.canvas) ||
-      (before ? undo.current : current.picker) !== target
+      (before ? undo.current?.target : current.picker) !== target ||
+      (!matches(target, current.canvas) && !(before && current.loadingId === target.id))
     )
       return;
     busy.current = target;
@@ -64,17 +77,21 @@ export function useAddWidget(
     close(null);
     const id = before?.id ?? randomUUID();
     const name = "name" in choice.display ? choice.display.name : words.room;
-    const title = current.canvas.layout.title;
-    const result = await changeWidget(data, signIn, {
-      ...target,
-      requestId: randomUUID(),
-      ...(before
-        ? { changes: [{ before, to: null }] }
-        : {
-            changes: [],
-            additions: additions([place(shownCards(current.canvas.layout), choice, id)]),
-          }),
-    });
+    const result = await changeWidget(
+      data,
+      signIn,
+      {
+        ...target,
+        requestId: randomUUID(),
+        ...(before
+          ? { changes: [{ before, to: null }] }
+          : {
+              changes: [],
+              additions: additions([place(shownCards(current.canvas!.layout), choice, id)]),
+            }),
+      },
+      () => busy.current === target && latest.current.allowed,
+    );
     if (busy.current !== target) return;
     busy.current = null;
     setSaving(false);
@@ -86,7 +103,7 @@ export function useAddWidget(
         before
           ? words.undoUnconfirmed
           : result.status === "refused"
-            ? words.outdated
+            ? words.addRefused(name)
             : words.checkPlacement,
         undefined,
       );
@@ -99,10 +116,11 @@ export function useAddWidget(
     }
     setAdded(id);
     const original =
-      latest.current.allowed && matches(target, latest.current.canvas)
+      latest.current.allowed &&
+      (latest.current.loadingId === target.id || matches(target, latest.current.canvas))
         ? result.original
         : undefined;
-    if (original) undo.current = target;
+    if (original) undo.current = { target, original };
     show({
       id: notice,
       tone: "success",
@@ -114,7 +132,7 @@ export function useAddWidget(
             holdsUndo: true,
             action: {
               label: confirmWords.undo,
-              onPress: () => void save(target, choice, original),
+              onPress: () => void save(target, choice, title, original),
             },
           }
         : { body: words.checkWidget }),
@@ -123,11 +141,18 @@ export function useAddWidget(
 
   return {
     saving,
+    beginCreation() {
+      if (busy.current) return false;
+      undo.current = null;
+      clear(notice);
+      close(null);
+      return true;
+    },
     captureRepeat: () => performance.now() < ignoreUntil.current,
     added,
     toastHeight,
     add(choice: Choice) {
-      if (picker) void save(picker, choice);
+      if (picker && canvas) void save(picker, choice, canvas.layout.title);
     },
   };
 }

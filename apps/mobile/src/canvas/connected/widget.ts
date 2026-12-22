@@ -26,6 +26,11 @@ export function matches(
   );
 }
 
+export function unchanged(canvas: ReadyCanvas, before: CanvasCard) {
+  const card = canvas.layout.cards.find((card) => card.id === before.id);
+  return JSON.stringify(card) === JSON.stringify(before);
+}
+
 type Result =
   | { status: "added"; original?: CanvasCard }
   | { status: "removed" | "closed" | "refused" | "unconfirmed" };
@@ -36,22 +41,45 @@ export async function changeWidget(
   data: WorkspaceData,
   signIn: Pick<SignIn, "client" | "isCurrent">,
   input: Model<typeof ArrangeCanvas>,
+  allowed = () => true,
 ): Promise<Result> {
-  const current = () => writesIn(data) && data.isOpen() && signIn.isCurrent();
+  const current = () => allowed() && writesIn(data) && data.isOpen() && signIn.isCurrent();
   const home = connectedCanvases(data, signIn);
   const read = () => home.snapshot().canvases.find((entry) => entry.id === input.id);
   if (!current()) return { status: "closed" };
-  if (!matches(input, read())) return { status: "refused" };
+  const view = views.canvas(input.id, input.objectId);
+  async function refresh() {
+    await Promise.all([data.refresh(views.files), data.refresh(views.chats), data.refresh(view)]);
+    if (!current()) return;
+    // A live feed change during a read can supersede the marker response.
+    if (data.state(view).loading || data.state(view).stale) await data.refresh(view);
+  }
+  // A feed echo can withhold the marker or leave a prior edit on screen.
+  // Resolve that read and recheck the original binding before sending anything.
+  const before = input.changes[0]?.before;
+  let initial = read();
+  if (
+    before &&
+    (initial?.status === "loading" ||
+      home.snapshot().status === "loading" ||
+      (matches(input, initial) && !unchanged(initial, before)))
+  ) {
+    try {
+      await refresh();
+    } catch {
+      return { status: "unconfirmed" };
+    }
+    if (!current()) return { status: "closed" };
+    initial = read();
+  }
+  if (!matches(input, initial) || (before && !unchanged(initial, before)))
+    return { status: "refused" };
   const response = await fileWriteOperations(signIn.client, data.workspaceId)
     .arrangeCanvas(input)
     .catch(() => null);
   if (!current()) return { status: "closed" };
-  const view = views.canvas(input.id, input.objectId);
   try {
-    await Promise.all([data.refresh(views.files), data.refresh(views.chats), data.refresh(view)]);
-    if (!current()) return { status: "closed" };
-    // A live feed change during a read can supersede the marker response.
-    if (data.state(view).loading || data.state(view).stale) await data.refresh(view);
+    await refresh();
   } catch {
     return { status: "unconfirmed" };
   }
@@ -73,7 +101,7 @@ export async function changeWidget(
     // The relay chooses the opaque reference and z. The first read can
     // already include a desktop edit, so never use it as Undo's before.
     const original = response?.ok && response.insertedCard;
-    return original && JSON.stringify(original) === JSON.stringify(found)
+    return original && original.id === id && unchanged(canvas, original)
       ? { status: "added", original }
       : { status: "added" };
   }

@@ -152,6 +152,8 @@ export const canvasWords = {
   widgetAdded: (name: string, title: string) => `Added “${name}” to “${title}”.`,
   widgetRemoved: (name: string, title: string) => `Removed “${name}” from “${title}”.`,
   checkWidget: "To remove a widget, open Arrange widgets.",
+  addRefused: (name: string) =>
+    `dohc could not add “${name}”. Open the Library to check what’s available.`,
   undoUnconfirmed: "dohc could not confirm Undo. Check Arrange widgets before removing anything.",
   address: "Web address",
   publicUrl: "Enter a public HTTPS address.",

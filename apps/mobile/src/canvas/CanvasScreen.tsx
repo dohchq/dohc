@@ -239,14 +239,22 @@ function Overview() {
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
   const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
   const picker = typeof sheet === "object" ? sheet : null;
-  const widget = useAddWidget(canvas, writable && !editing && !choosingWorkspace, picker, setSheet);
+  const loadingId =
+    selected?.status === "loading" ? selected.id : home.status === "loading" ? selection : null;
+  const widget = useAddWidget(
+    canvas,
+    writable && !editing && !choosingWorkspace,
+    picker,
+    setSheet,
+    loadingId,
+  );
   const [reveal, setReveal] = useState<{ id: string; y: number } | null>(null);
   useEffect(() => {
     if (!reveal || reveal.id !== widget.added || !widget.toastHeight) return;
     stage.current?.scrollTo({ y: Math.max(0, reveal.y - 24), animated: true });
     setReveal(null);
   }, [reveal, widget.added, widget.toastHeight]);
-  const create = useNewCanvas(writable && !widget.saving, home, setSheet, setSelection);
+  const create = useNewCanvas(writable && !widget.saving, home, widget.beginCreation, setSelection);
   const unfinished = selected?.status === "unfinished" ? selected : null;
   const canCreate = create.canStart;
   const more = entries.length > 1 || canCreate;
@@ -491,8 +499,9 @@ function Overview() {
           ) : null}
         </View>
       ) : null}
-      {visible && writable && picker && matches(picker, canvas) ? (
+      {visible && writable && picker && (loadingId === picker.id || matches(picker, canvas)) ? (
         <AddWidget
+          checking={loadingId === picker.id}
           placed={placedKeys(cards, sources.target)}
           library={library}
           add={widget.add}

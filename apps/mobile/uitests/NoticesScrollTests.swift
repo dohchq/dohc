@@ -132,8 +132,9 @@ final class NoticesScrollTests: XCTestCase {
     tap("Library")
     tap("packing-list")
     XCTAssertTrue(app.buttons["Undo"].waitForExistence(timeout: 10))
-    XCTAssertTrue(app.buttons["Switch canvas, Canvas"].isHittable)
-    XCTAssertTrue(app.buttons["packing-list"].isHittable)
+    XCTAssertTrue(waitUntil(10) {
+      app.buttons["Switch canvas, Canvas"].isHittable && app.buttons["packing-list"].isHittable
+    })
     XCTAssertFalse(app.buttons["Save"].exists)
     keep(app, "added-widget")
     tap("Undo")
