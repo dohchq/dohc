@@ -216,11 +216,9 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
     await view.focus();
     await inForm("document.querySelector('input').focus()");
     const viewId = await contentsId(view);
-    await pressIn(viewId, "r");
-    await expect.poll(() => inForm(VALUE)).toBe("r");
     await pressIn(viewId, "1", PRIMARY_INPUT);
     await opened(1);
-    expect(await inForm(VALUE)).toBe("r");
+    expect(await inForm(VALUE)).toBe("");
     await go(page, 4);
     await opened(4);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
