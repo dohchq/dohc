@@ -106,8 +106,8 @@ export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
 
 /**
  * The files the Library offers, as the desktop's Add offers them: each page, sketch and other file, and each Document
- * Collection (one of `documentCollections`) by its collection.yaml, under its own name. A Collection's own files show only through
- * it, so neither a Document Collection's records nor a Data Collection's engine files show here.
+ * Collection (one of `documentCollections`) by its collection.yaml, under its own name. A Collection's own files show
+ * only through it, so neither a Document Collection's records nor a Data Collection's engine files show here.
  */
 export function fileChoices(
   files: readonly WorkspaceFile[],
