@@ -87,11 +87,17 @@ export function nameSlug(value: string, maxBytes = 200): string {
   return slug;
 }
 
-// For app source paths, after the caller's workspace/permission checks.
+// For folder names dohc makes, such as a form app's, after the caller's workspace/permission checks.
 export function isPortableNamePath(value: string, maxBytes = 1024): boolean {
+  return !/ /u.test(value) && isAppSourcePath(value, maxBytes);
+}
+
+// For app source paths, after the caller's workspace/permission checks. A name may hold a space, as a folder a person
+// names often does, but not at its start or end.
+export function isAppSourcePath(value: string, maxBytes = 1024): boolean {
   return (
     nameByteLength(value) <= maxBytes &&
-    /^[\p{L}\p{N}\p{M}_@./-]+$/u.test(value) &&
+    /^[\p{L}\p{N}\p{M}_@./ -]+$/u.test(value) &&
     value
       .split("/")
       .every(

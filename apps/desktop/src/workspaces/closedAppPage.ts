@@ -1,5 +1,5 @@
 import {
-  isPortableNamePath,
+  isAppSourcePath,
   isReservedWindowsName,
   nameByteLength,
 } from "@dohc/workspace-contracts/names";
@@ -315,7 +315,7 @@ export function compileClosedAppPage(
       posix.join(decoded.startsWith("/") ? posix.dirname(entry) : base, decoded),
     );
     if (!decoded || path === ".." || path.startsWith("../")) throw new Error(outside(value));
-    if (!isPortableNamePath(path))
+    if (!isAppSourcePath(path))
       throw new Error(`${entry} links ${decoded}. ${appSourceNameAdvice(path)}`);
     const expected = kinds[kind];
     if (!(expected.test as readonly string[]).includes(extension(path)))
@@ -603,7 +603,7 @@ export function compileClosedAppPage(
 }
 
 export function appSourceNameAdvice(path: string): string {
-  if (/[^\p{L}\p{N}\p{M}_@./-]/u.test(path))
+  if (/[^\p{L}\p{N}\p{M}_@./ -]/u.test(path))
     return "Rename it without spaces or symbols, then publish again.";
   const parts = path.split("/");
   if (parts.some(isReservedWindowsName))

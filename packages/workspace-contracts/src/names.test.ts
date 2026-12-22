@@ -6,6 +6,7 @@ import {
   isSingleEmoji,
   nameSlug,
   nameByteLength,
+  isAppSourcePath,
   isPortableNamePath,
   truncateName,
 } from "./names";
@@ -51,7 +52,14 @@ it("rejects unsafe source paths", () => {
     "a/" + "界".repeat(86),
   ]) {
     expect(isPortableNamePath(path)).toBe(false);
+    expect(isAppSourcePath(path)).toBe(false);
   }
+});
+it("lets an app source name hold a space, but not at its start or end, nor a folder name dohc makes", () => {
+  expect(isAppSourcePath("Stock board/tide styles.css")).toBe(true);
+  for (const path of ["Stock board /a.js", " Stock board/a.js", "a/b ", "Q&A board/a.js"])
+    expect(isAppSourcePath(path)).toBe(false);
+  expect(isPortableNamePath("My Form")).toBe(false);
 });
 it("keeps complete mention offsets and normalizes lookup keys", () => {
   const body = "Hi @हिन्दी @Cafe\u0301 @𐐀𐐁.";

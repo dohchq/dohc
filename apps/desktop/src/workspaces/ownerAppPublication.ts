@@ -6,7 +6,7 @@ import {
 import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { resolveDatasetAddress } from "./datasetAddress";
 import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
-import { isPortableNamePath, nameSlug } from "@dohc/workspace-contracts/names";
+import { isAppSourcePath, nameSlug } from "@dohc/workspace-contracts/names";
 import {
   parseAppPublicationCandidate,
   parseAppCollectionCapability,
@@ -94,7 +94,7 @@ function discoverAppInputs(
     return false;
   };
   const discovered = folder.filter(
-    (path) => isPortableNamePath(path) && staticAppFile.test(path) && !excluded(path),
+    (path) => isAppSourcePath(path) && staticAppFile.test(path) && !excluded(path),
   );
   return [...new Set([entryPath, ...discovered, ...packageMapTargets])].sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0,
@@ -220,8 +220,8 @@ export function parseAppPublicationDeclaration(
     const resolved = posix.normalize(`${appRoot}/${path}`);
     if (resolved === ".." || resolved.startsWith("../"))
       throw new Error(`${manifestPath} lists ${path}, which is outside the workspace.`);
-    if (!isShareablePath(resolved) || !isPortableNamePath(resolved)) {
-      const folder = appRoot.split("/").find((part) => !isPortableNamePath(part));
+    if (!isShareablePath(resolved) || !isAppSourcePath(resolved)) {
+      const folder = appRoot.split("/").find((part) => !isAppSourcePath(part));
       const portable = folder === undefined ? "" : nameSlug(folder);
       throw new Error(
         folder === undefined

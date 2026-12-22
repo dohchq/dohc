@@ -126,6 +126,32 @@ describe("the starter app New app creates", () => {
       expect(candidate.entryPath).toBe(`${appRoot}/src/App.tsx`);
     }
   });
+
+  it("prepares an app in a folder whose name has a space, with or without app.publish.json", async () => {
+    const sources = new Map<string, string>();
+    starter(sources, "Stock board");
+    expect((await review(sources, "Stock board")).candidate.entryPath).toBe(
+      "Stock board/src/App.tsx",
+    );
+    sources.set(
+      "Tide clock/index.html",
+      '<!doctype html><link rel="stylesheet" href="tide styles.css">',
+    );
+    sources.set("Tide clock/tide styles.css", "body { color: teal; }");
+    const { candidate } = await review(sources, "Tide clock");
+    expect(candidate.inputs.map((file) => file.path)).toEqual([
+      "Tide clock/index.html",
+      "Tide clock/tide styles.css",
+    ]);
+  });
+
+  it("still names the rename for a folder whose name has a symbol", async () => {
+    const sources = new Map<string, string>();
+    starter(sources, "Q&A board");
+    await expect(review(sources, "Q&A board")).rejects.toThrow(
+      "Rename the folder Q&A board without spaces or symbols, such as qa-board",
+    );
+  });
 });
 
 describe("local app source revision", () => {
@@ -215,7 +241,7 @@ describe("app without app.publish.json", () => {
       "app/App.JS": "document.title = 'Trip';",
       "app/notes.md": "# Notes",
       "app/dohc.json": "{}",
-      "app/my notes.js": "",
+      "app/my&notes.js": "",
       "other/index.html": "<p>Other</p>",
     });
     const { candidate, files } = await h.prepare();
