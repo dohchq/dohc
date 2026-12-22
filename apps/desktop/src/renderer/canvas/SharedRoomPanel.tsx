@@ -90,22 +90,21 @@ export function SharedRoomPanel(props: {
   const writable = room.access === "read-write";
   const delivery = useCallback(
     (message: ChatMessageRecord) =>
-      message.delivery === "waiting" ? (
+      message.delivery === "unanswered" && writable ? (
         // The relay may hold it, so it's never called not sent. Try again
         // sends it once more.
-        writable ? (
-          <div
-            className="mt-1 flex flex-wrap items-center gap-2"
-            data-testid="shared-room-post-waiting"
-          >
-            <span className="text-[12px] text-muted">Waiting to send</span>
-            <SecondaryButton size="compact" disabled={sending} onClick={() => void sendAgain()}>
-              Try again
-            </SecondaryButton>
-          </div>
-        ) : (
-          line("shared-room-post-waiting", "Waiting to send")
-        )
+        <div
+          className="mt-1 flex flex-wrap items-center gap-2"
+          data-testid="shared-room-post-waiting"
+        >
+          <span className="text-[12px] text-muted">Waiting to send</span>
+          <SecondaryButton size="compact" disabled={sending} onClick={() => void sendAgain()}>
+            Try again
+          </SecondaryButton>
+        </div>
+      ) : message.delivery === "waiting" || message.delivery === "unanswered" ? (
+        // Its send is still running, or at View a Try again could only set it aside.
+        line("shared-room-post-waiting", "Waiting to send")
       ) : message.delivery === "not-sent" ? (
         // At View a Try again could only set it aside, so it waits for Comment.
         writable ? (

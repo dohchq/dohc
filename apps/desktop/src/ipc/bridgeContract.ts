@@ -2732,7 +2732,7 @@ export const ChatMessageRecord = z
     deletedAtMs: z.number().int().optional(),
     // Where this person's own post in a received canvas's Room stands on this
     // device, until it's sent. See workspaces/linkedRoomPosts.ts.
-    delivery: z.enum(["waiting", "not-sent", "withheld", "refused"]).optional(),
+    delivery: z.enum(["waiting", "unanswered", "not-sent", "withheld", "refused"]).optional(),
   })
   .refine((message) => message.body !== "" || message.deletedAtMs !== undefined, {
     message: "Only a deleted message has an empty body.",

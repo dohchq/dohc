@@ -438,13 +438,13 @@ test("@canvas-cutover-shares a reaction after a Room post that wasn't sent sends
     await expect(notSent).toHaveCount(0, { timeout: 30_000 });
     await expect(ownerRoom).toContainText("The banner is up.", { timeout: 60_000 });
 
-    // A post whose send hasn't finished waits to send, with Try again.
+    // A post whose send hasn't finished waits to send, with no Try again: the
+    // send is still running.
     await holdRoomSend(d.recipient, shared.shareId);
     await post(room(page), "Chairs are out.");
     const waiting = room(page).getByTestId("shared-room-post-waiting");
-    await expect(waiting.getByRole("button", { name: "Try again" })).toBeVisible({
-      timeout: 30_000,
-    });
+    await expect(waiting).toHaveText("Waiting to send", { timeout: 30_000 });
+    await expect(room(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
     await shoot(page, "shared-room-waiting");
     await restoreRoomSend(d.recipient);
     await expect(waiting).toHaveCount(0, { timeout: 30_000 });

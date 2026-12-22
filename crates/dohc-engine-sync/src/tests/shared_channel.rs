@@ -2183,6 +2183,29 @@ fn a_room_the_relay_calls_read_only_sets_aside_the_posts_it_never_took() {
     );
 }
 
+/// A Room the relay calls closed while a post is on its way takes nothing:
+/// the post is set aside for good, and the next post reaches the owner.
+#[test]
+fn a_room_the_relay_calls_closed_sets_aside_the_posts_it_never_took() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["thread"]);
+    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
+    room_post(&mut engine, "thread", "m-first", 1_000);
+    fail_next_push(&client, RelayError::ShareUnavailable);
+
+    let closed = push_room_naming(&mut engine, &client, false, &["m-first"])
+        .expect("the relay's closed answer");
+    assert_eq!(
+        (closed.failed.clone(), states(&closed)),
+        (None, vec![("m-first", SharedPostState::Withheld)])
+    );
+    assert_eq!(set_aside_messages(&engine), ["m-first"]);
+
+    room_post(&mut engine, "thread", "m-next", 1_001);
+    push_room(&mut engine, &client, false).expect("the Room takes posts again");
+    assert_eq!(relay_ops(&client), [op("chat.message.append", "m-next")]);
+}
+
 /// A comment's thread set aside at View is set aside with it: a later push at
 /// Comment sends no empty thread.
 #[test]

@@ -26,20 +26,31 @@ function sync(answers: Array<LinkedRoom | null | Error> = [ROOM]) {
     if (answer instanceof Error) throw answer;
     return answer;
   });
+  // The posts saved in the Room, and where the engine has them.
+  const saved = new Map<string, "unsent" | "sent" | "withheld">();
   const client = {
     pullSharedChannel: vi.fn(async () => ({ fetched: 1, applied: 1, skipped: 0, nextCursor: 1 })),
-    // As the engine does, it says where each named post stands.
+    // As the engine does, a send sends every unsent post, a withhold sets
+    // every one aside, and it says where each named post stands.
     pushSharedChannel: vi.fn(
       async (input: {
         mode?: RoomPushMode;
         withhold?: true;
         posts?: string[];
       }): Promise<PushSharedChannelResult> => {
-        const sends = !input.withhold && input.mode !== "setAsideOnly";
-        const state = input.withhold ? "withheld" : sends ? "sent" : "unsent";
+        const moves = input.withhold ? "withheld" : input.mode === "send" ? "sent" : null;
+        let pushed = 0;
+        for (const [id, state] of saved)
+          if (moves && state === "unsent") {
+            saved.set(id, moves);
+            if (moves === "sent") pushed++;
+          }
         return {
-          pushed: sends ? (input.posts?.length ?? 0) : 0,
-          posts: (input.posts ?? []).map((messageId) => ({ messageId, state })),
+          pushed,
+          posts: (input.posts ?? []).map((messageId) => ({
+            messageId,
+            state: saved.get(messageId) ?? "unsent",
+          })),
         };
       },
     ),
@@ -55,7 +66,10 @@ function sync(answers: Array<LinkedRoom | null | Error> = [ROOM]) {
   const room = {
     read: (view: string) => sync.read(view, relay),
     send: (view: string, mode: RoomPushMode = "send") => sync.send(view, mode),
-    queued: (view: string, id: string) => sync.queued(view, id, ROOM),
+    queued: (view: string, id: string) => {
+      saved.set(id, "unsent");
+      sync.queued(view, id, ROOM);
+    },
     delivery: sync.delivery,
     deliveryChanges: sync.deliveryChanges,
   };
@@ -121,7 +135,7 @@ describe("a received canvas's Room on this device", () => {
     await expect(room.send("view")).rejects.toBeInstanceOf(SharedChannelPushError);
     expect(room.delivery("view", "m1")).toBeUndefined();
     expect(room.delivery("view", "m2")).toBe("refused");
-    expect(room.delivery("view", "m3")).toBe("waiting");
+    expect(room.delivery("view", "m3")).toBe("unanswered");
     expect(room.delivery("view", "m4")).toBe("not-sent");
     // The engine no longer has it, so it isn't called sent.
     expect(room.delivery("view", "m5")).toBe("not-sent");
@@ -133,7 +147,20 @@ describe("a received canvas's Room on this device", () => {
     room.queued("view", "m1");
     await expect(room.send("view")).rejects.toThrow("engine closed");
     // The relay may have it.
-    expect(room.delivery("view", "m1")).toBe("waiting");
+    expect(room.delivery("view", "m1")).toBe("unanswered");
+  });
+
+  it("asks again about a post the relay may hold, and settles it when Try again sends it", async () => {
+    const { room, client } = sync();
+    client.pushSharedChannel.mockRejectedValueOnce(
+      failedWith([{ messageId: "m1", state: "unanswered" }]),
+    );
+    room.queued("view", "m1");
+    await expect(room.send("view")).rejects.toBeInstanceOf(SharedChannelPushError);
+    expect(room.delivery("view", "m1")).toBe("unanswered");
+    await room.send("view");
+    expect(client.pushSharedChannel).toHaveBeenLastCalledWith({ ...SEND, posts: ["m1"] });
+    expect(room.delivery("view", "m1")).toBeUndefined();
   });
 
   it("keeps a post the relay may hold waiting when a later send can't check the Room", async () => {
@@ -143,9 +170,9 @@ describe("a received canvas's Room on this device", () => {
     );
     room.queued("view", "m1");
     await expect(room.send("view")).rejects.toBeInstanceOf(SharedChannelPushError);
-    expect(room.delivery("view", "m1")).toBe("waiting");
+    expect(room.delivery("view", "m1")).toBe("unanswered");
     await expect(room.send("view")).rejects.toBeInstanceOf(RoomUncheckedError);
-    expect(room.delivery("view", "m1")).toBe("waiting");
+    expect(room.delivery("view", "m1")).toBe("unanswered");
   });
 
   it("marks a post not sent when this account no longer reaches the canvas to send it", async () => {
@@ -251,7 +278,7 @@ describe("a received canvas's Room on this device", () => {
     expect(room.delivery("view", "m1")).toBe("withheld");
   });
 
-  it("asks about at most 1,000 posts in each push, and labels every one", async () => {
+  it("asks about at most 1,000 posts in each push, and settles every one", async () => {
     const { room, client } = sync();
     const ids = Array.from({ length: 1001 }, (_, index) => `m${index}`);
     for (const id of ids) room.queued("view", id);
@@ -261,7 +288,9 @@ describe("a received canvas's Room on this device", () => {
     // Only the first sends; the rest ask where their posts stand.
     expect(calls.map((input) => input.mode)).toEqual(["send", "setAsideOnly"]);
     expect(calls.flatMap((input) => input.posts)).toEqual(ids);
-    expect(ids.filter((id) => room.delivery("view", id) === "not-sent")).toEqual(["m1000"]);
+    // The first push sent all 1,001, and the second says the last one went.
+    expect(ids.filter((id) => room.delivery("view", id) !== undefined)).toEqual([]);
+    expect(room.deliveryChanges("view")).toBe(1002);
   });
 
   it("labels each post by where the engine says it stands", async () => {
@@ -285,7 +314,7 @@ describe("a received canvas's Room on this device", () => {
     expect(room.delivery("view", "m1")).toBeUndefined();
     expect(room.delivery("view", "m2")).toBe("refused");
     // The relay may hold it, so it's never called not sent.
-    expect(room.delivery("view", "m3")).toBe("waiting");
+    expect(room.delivery("view", "m3")).toBe("unanswered");
     expect(room.delivery("view", "m4")).toBe("not-sent");
     expect(room.delivery("view", "m5")).toBe("withheld");
     // The engine doesn't have it, so it isn't called sent.

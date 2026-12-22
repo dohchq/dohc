@@ -8,12 +8,13 @@ import {
 
 /**
  * Where a post this person wrote in a received canvas's Room stands on this
- * device: waiting for its send or for the relay's answer, not sent after one
+ * device: waiting for its send, unanswered because a push carried it and no
+ * answer said where it stands so the relay may hold it, not sent after a send
  * failed, set aside because the Room wasn't taking their posts when dohc
  * tried to send it, or set aside because the server refused it. A sent post
  * has none.
  */
-export type RoomPostDelivery = "waiting" | "not-sent" | "withheld" | "refused";
+export type RoomPostDelivery = "waiting" | "unanswered" | "not-sent" | "withheld" | "refused";
 
 // The engine reports on at most this many posts in one push.
 const POSTS_PER_PUSH = 1_000;
@@ -40,9 +41,6 @@ export function createLinkedRoomSync(dependencies: {
   reach(viewWorkspaceId: string, push: (relay: LinkedRoomRelay) => Promise<void>): Promise<unknown>;
 }) {
   const posts = new Map<string, Map<string, RoomPostDelivery>>();
-  // The posts the relay may hold: a push carried them and no answer said where
-  // they stand. Only the engine moves them on.
-  const mayHold = new Map<string, Set<string>>();
   // The Room each view's latest post was written in, to set posts aside under
   // once it ends.
   const known = new Map<string, LinkedRoom>();
@@ -51,15 +49,11 @@ export function createLinkedRoomSync(dependencies: {
   const changes = new Map<string, number>();
   const sending = new Map<string, Promise<void>>();
   const postsOf = (view: string) => posts.get(view) ?? new Map<string, RoomPostDelivery>();
-  const heldOf = (view: string) => {
-    const held = mayHold.get(view) ?? new Set<string>();
-    mayHold.set(view, held);
-    return held;
-  };
-  // The posts a push still asks about: waiting, or not sent after an earlier try.
+  // The posts a push still asks about: waiting, unanswered, or not sent after
+  // an earlier try.
   const unsent = (view: string) =>
     [...postsOf(view)]
-      .filter(([, delivery]) => delivery === "waiting" || delivery === "not-sent")
+      .filter(([, delivery]) => delivery !== "withheld" && delivery !== "refused")
       .map(([id]) => id);
 
   function settle(
@@ -69,7 +63,6 @@ export function createLinkedRoomSync(dependencies: {
   ) {
     if (ids.length === 0) return;
     const labels = postsOf(view);
-    const held = heldOf(view);
     let moved = false;
     for (const id of ids) {
       const now = labels.get(id);
@@ -78,7 +71,6 @@ export function createLinkedRoomSync(dependencies: {
       moved = true;
       if (next) labels.set(id, next);
       else labels.delete(id);
-      if (next !== "waiting") held.delete(id);
     }
     posts.set(view, labels);
     if (!moved) return;
@@ -88,10 +80,8 @@ export function createLinkedRoomSync(dependencies: {
 
   // Where the engine says a post stands. One it doesn't name isn't sent. Only
   // a send says a post it didn't send is not sent; anything else leaves it to
-  // that post's own send.
+  // that post's own send. Every post a push carries has a label.
   function label(
-    view: string,
-    id: string,
     state: SharedPostState | undefined,
     mode: RoomPushMode,
     now: RoomPostDelivery | undefined,
@@ -100,14 +90,13 @@ export function createLinkedRoomSync(dependencies: {
       case "sent":
         return null;
       case "unanswered":
-        heldOf(view).add(id);
-        return "waiting";
+        return "unanswered";
       case "withheld":
         return "withheld";
       case "refused":
         return "refused";
       case "unsent":
-        return mode === "send" || !now ? "not-sent" : now;
+        return mode === "send" ? "not-sent" : (now ?? null);
     }
   }
 
@@ -149,22 +138,17 @@ export function createLinkedRoomSync(dependencies: {
         }
       }
     }
-    settle(view, going.ids, (id, now) => {
-      if (states.has(id) || !unknown.has(id)) return label(view, id, states.get(id), mode, now);
-      heldOf(view).add(id);
-      return "waiting";
-    });
+    settle(view, going.ids, (id, now) =>
+      states.has(id) || !unknown.has(id) ? label(states.get(id), mode, now) : "unanswered",
+    );
     if (failure) throw failure.error;
   }
 
   // A push that never reached the engine leaves a post the relay may hold
-  // waiting, and says any other it was to carry is not sent.
+  // unanswered, and says any other it was to carry is not sent.
   function notPushed(view: string, ids: string[]) {
-    const held = heldOf(view);
-    settle(view, ids, (id, now) =>
-      held.has(id) || !now || (now !== "waiting" && now !== "not-sent")
-        ? (now ?? null)
-        : "not-sent",
+    settle(view, ids, (_id, now) =>
+      now === "waiting" || now === "not-sent" ? "not-sent" : (now ?? null),
     );
   }
 

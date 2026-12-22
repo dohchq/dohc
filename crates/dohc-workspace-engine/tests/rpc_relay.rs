@@ -2172,8 +2172,9 @@ async fn a_withheld_channel_push_sets_its_posts_aside_without_the_relay() {
     close(&transport, &handle, &mut id).await;
 }
 
-/// A Room push the relay refuses still says where each post stands, and a
-/// reaction behind the post that wasn't sent sends nothing.
+/// A Room push the relay refuses still says where each post stands, a
+/// reaction behind the post that wasn't sent sends nothing, and a
+/// set-aside-only push sends nothing once the Room takes posts again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_refused_room_push_says_where_each_post_stands_and_holds_a_reaction() {
     let relay = FakeRelay::start(RelayState {
@@ -2292,5 +2293,23 @@ async fn a_refused_room_push_says_where_each_post_stands_and_holds_a_reaction() 
     );
     assert!(held.get("failed").is_none(), "{held}");
     assert_eq!(sends(), tried, "the reaction sent nothing");
+
+    // Without a withhold, a set-aside-only push sends nothing, even once the
+    // Room takes posts again.
+    relay.state.lock().expect("relay state").refuse_share_pushes = false;
+    let set_aside_only = call(
+        &transport,
+        &handle,
+        &mut id,
+        "share.channel.push",
+        push("setAsideOnly"),
+    )
+    .await;
+    assert_eq!(
+        set_aside_only["posts"],
+        json!([{ "messageId": "m-refused", "state": "unsent" }])
+    );
+    assert_eq!(set_aside_only["pushed"], json!(0));
+    assert_eq!(sends(), tried, "a set-aside-only push sent nothing");
     close(&transport, &handle, &mut id).await;
 }
