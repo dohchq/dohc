@@ -1401,7 +1401,11 @@ function Desk({
     return true;
   }
   function openCanvasNumber(number: number) {
-    if (sheet || hasBlockingModal() || document.activeElement?.closest('[role="dialog"]')) return;
+    // A list's filter or another small dialog holds unfinished input too, even
+    // with focus out of it.
+    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    if (sheet || hasBlockingModal()) return;
+    if (dialogs.some((dialog) => dialog.checkVisibility({ visibilityProperty: true }))) return;
     const tab = tabs[number - 1];
     if (!tab) return;
     if (tab.id === id) return setExpanded(null);
