@@ -135,6 +135,17 @@ describe("CloudLogin", () => {
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ["the server a link named", { initialServerUrl: "https://dohc.example.test" }],
+    ["no address when none was named", { ownServer: true }],
+  ])("goes back to %s after disconnecting from Drive", async (_name, props) => {
+    bridgeMock.cloudStatus.mockResolvedValue({ ...CONNECTED, serverUrl: DRIVE_SERVER_ORIGIN });
+    render(<CloudLogin {...props} />);
+    fireEvent.click(await screen.findByTestId("cloud-disconnect"));
+    const address = (await screen.findByTestId("cloud-server-url")) as HTMLInputElement;
+    expect(address.value).toBe(props.initialServerUrl ?? "");
+  });
+
   it("keeps your own server reachable when an embedded panel opens on Drive", async () => {
     bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
     render(<CloudLogin embedded initialServerUrl={DRIVE_SERVER_ORIGIN} />);

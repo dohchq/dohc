@@ -1084,8 +1084,7 @@ export function CanvasRuntimeHost(props: {
         return;
       }
       if (dialog.cloud) {
-        shareAfterSetup.cancel();
-        closeDialog("cloud");
+        closeCloudSignIn();
         return;
       }
       if (dialog.settings) {

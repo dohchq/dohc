@@ -531,7 +531,7 @@ describe("Turn on dohc Drive", () => {
     expect(bridgeMock.cloudEnableSync).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps waiting for the browser, with its controls, when sync is paused meanwhile", async () => {
+  it("signs in but stays paused when sync is paused while the browser waits", async () => {
     vi.useFakeTimers();
     await startDrive(cloud(SIGNED_OUT_SYNCED));
     await act(async () => {
@@ -547,10 +547,7 @@ describe("Turn on dohc Drive", () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
-    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      loginAttempt: 7,
-    });
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
     expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
   });

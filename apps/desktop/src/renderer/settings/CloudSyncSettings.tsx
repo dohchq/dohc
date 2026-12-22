@@ -149,8 +149,9 @@ export function CloudSyncSettings(props: {
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
   // Drive's sign-in waits on the browser, so it counts apart: pausing sync
-  // meanwhile neither ends it nor leaves it hanging.
+  // meanwhile doesn't end it. This home then stays paused once it finishes.
   const driveRequests = useRequestSequence([props.workspaceId]);
+  const syncsAfterDrive = useRef(false);
   // Read between polls: a sign-in finished elsewhere ends Drive's wait.
   const connected = useRef(status?.connected === true);
   connected.current = status?.connected === true;
@@ -322,6 +323,7 @@ export function CloudSyncSettings(props: {
       if (here()) driveRequests.next();
       setDrive({ kind: "idle" });
     };
+    syncsAfterDrive.current = !props.sharedView;
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
@@ -354,7 +356,7 @@ export function CloudSyncSettings(props: {
       }
       setDrive({ kind: "idle" });
       cloud.onChanged();
-      if (!props.sharedView) await enableSync({ loginAttempt: started.attempt });
+      if (syncsAfterDrive.current) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
@@ -392,6 +394,7 @@ export function CloudSyncSettings(props: {
     const workspaceId = props.workspaceId;
     const here = () => requests.isCurrent(request);
     const secretState = sync.workspaceSecretState;
+    syncsAfterDrive.current = false;
     setSyncBusy("stop");
     setSyncError(null);
     try {
