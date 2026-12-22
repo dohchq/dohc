@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
-import { createSnapshotJob, saveSnapshotJobState } from "./relaySnapshotJob";
+import { createSnapshotJob, repeatSnapshots, saveSnapshotJobState } from "./relaySnapshotJob";
 
 const hour = 60 * 60 * 1000;
 const cleanups: (() => void)[] = [];
@@ -135,5 +135,37 @@ describe("snapshot job prefixes", () => {
     j.fail(undefined);
     await j.pass();
     expect(j.emails[0]!.text).toContain("failed since 2026-10-16T20:00:00.000Z");
+  });
+});
+
+describe("snapshot job schedule", () => {
+  it("retries a failed snapshot within minutes, backs off to hourly and starts over after a success", async () => {
+    const minute = 60 * 1000,
+      took = 2 * minute,
+      stopped = new Error("stopped"),
+      results = [true, false, false, new Error("broken"), false, false, false, true, false];
+    const waits: number[] = [];
+    let clock = 0,
+      passes = 0;
+    await expect(
+      repeatSnapshots(
+        async () => {
+          clock += took;
+          const result = results[passes++]!;
+          if (result instanceof Error) throw result;
+          return result;
+        },
+        {
+          wait: async (milliseconds) => {
+            waits.push(milliseconds / minute);
+            clock += milliseconds;
+            if (passes === results.length) throw stopped;
+          },
+          now: () => clock,
+          log: () => {},
+        },
+      ),
+    ).rejects.toBe(stopped);
+    expect(waits).toEqual([58, 5, 10, 20, 40, 60, 60, 58, 5]);
   });
 });
