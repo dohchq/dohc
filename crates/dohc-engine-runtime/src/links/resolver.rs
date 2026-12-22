@@ -192,13 +192,15 @@ impl Resolver {
     }
 
     pub(crate) fn new(paths: impl IntoIterator<Item = String>) -> Self {
+        let paths = paths.into_iter();
+        let count = paths.size_hint().0;
         let mut index = Self {
             text: String::new(),
-            ends: Vec::new(),
+            ends: Vec::with_capacity(count),
             hasher: RandomState::new(),
-            folded: Vec::new(),
-            stems: Vec::new(),
-            extensionless: Vec::new(),
+            folded: Vec::with_capacity(count),
+            stems: Vec::with_capacity(count),
+            extensionless: Vec::with_capacity(count),
         };
         for path in paths {
             let number = u32::try_from(index.ends.len()).expect("fewer than 2^32 paths");
@@ -248,9 +250,10 @@ impl Resolver {
         &slots[..slots.partition_point(|slot| slot.0 == hash)]
     }
 
+    /// The one path among `slots` whose `key_of` is `key`.
     fn unique(&self, slots: &[Slot], key_of: fn(&str) -> String, key: &str) -> Match<'_> {
         let mut found = Match::Missing;
-        for &(_, number) in self.slots(slots, key) {
+        for &(_, number) in slots {
             let path = self.path(number);
             if key_of(path) != key {
                 continue;
@@ -273,11 +276,12 @@ impl Resolver {
         }
         let key = folded_key(&path);
         // An exact path has the same folded key, so it is among these slots.
-        self.slots(&self.folded, &key)
+        let slots = self.slots(&self.folded, &key);
+        slots
             .iter()
             .map(|slot| self.path(slot.1))
             .find(|known| *known == path)
-            .or_else(|| self.unique(&self.folded, folded_key, &key).one())
+            .or_else(|| self.unique(slots, folded_key, &key).one())
     }
 
     fn family(&self, candidate: &str) -> Option<&str> {
@@ -291,10 +295,11 @@ impl Resolver {
                 }
             }
         }
+        let key = candidate.to_lowercase();
         self.unique(
-            &self.extensionless,
+            self.slots(&self.extensionless, &key),
             extensionless_key,
-            &candidate.to_lowercase(),
+            &key,
         )
         .one()
     }
@@ -337,7 +342,8 @@ impl Resolver {
             if let Some(path) = self.family(&relative) {
                 return Some(path);
             }
-            match self.unique(&self.stems, stem_key, &target.to_lowercase()) {
+            let key = target.to_lowercase();
+            match self.unique(self.slots(&self.stems, &key), stem_key, &key) {
                 Match::Missing => {}
                 found => return found.one(),
             }
@@ -409,6 +415,20 @@ mod tests {
             creation_path("source.md", "shared-with-me/new", "wikilink"),
             None
         );
+    }
+
+    #[test]
+    fn an_ambiguous_name_resolves_to_nothing_instead_of_falling_back() {
+        let paths = ["sub/a.md", "report.md", "x/report.md.md", "y/report.md.md"];
+        let resolve = |paths: &[&str]| {
+            Resolver::new(paths.iter().map(|path| (*path).to_owned()))
+                .resolve("sub/a.md", "report.md")
+                .map(str::to_owned)
+        };
+        assert_eq!(resolve(&paths), None);
+        assert_eq!(resolve(&paths[..3]).as_deref(), Some("x/report.md.md"));
+        assert_eq!(resolve(&paths[..2]).as_deref(), Some("report.md"));
+        assert_eq!(resolve(&[]), None);
     }
 
     #[test]

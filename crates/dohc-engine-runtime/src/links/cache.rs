@@ -25,7 +25,7 @@ pub(crate) struct Prepared {
     paths: Vec<String>,
 }
 impl Prepared {
-    // Map construction and eviction (including map destruction) stay off the actor.
+    // Building and evicting lookups stay off the actor.
     pub(crate) fn build(self) -> Arc<Resolver> {
         if let Some(resolver) = self.resolver {
             return resolver;
@@ -106,7 +106,9 @@ pub(crate) fn prepare(
 mod tests {
     use super::*;
     fn conn() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
+        filled(Connection::open_in_memory().unwrap())
+    }
+    fn filled(c: Connection) -> Connection {
         c.execute_batch("CREATE TABLE path_aliases(workspace_id TEXT,version_id TEXT,path TEXT,object_id TEXT); INSERT INTO path_aliases VALUES('ws','main','a.md','a'),('ws','fork','b.md','b');").unwrap();
         c
     }
@@ -160,5 +162,21 @@ mod tests {
             get(&c, &cache, "main").resolve("s.md", "new"),
             Some("new.md")
         );
+    }
+    #[test]
+    fn a_write_from_another_connection_is_seen() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let db = scratch.join("links.db");
+        let writer = filled(Connection::open(&db).unwrap());
+        let reader = Connection::open(&db).unwrap();
+        let cache = Arc::default();
+        let first = get(&reader, &cache, "main");
+        assert!(Arc::ptr_eq(&first, &get(&reader, &cache, "main")));
+        writer
+            .execute_batch("UPDATE path_aliases SET path='renamed.md' WHERE version_id='main';")
+            .unwrap();
+        let renamed = get(&reader, &cache, "main");
+        assert_eq!(renamed.resolve("s.md", "renamed"), Some("renamed.md"));
+        assert_eq!(renamed.resolve("s.md", "a"), None);
     }
 }
