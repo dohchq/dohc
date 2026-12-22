@@ -474,6 +474,21 @@ const SYNC_PASS_METHODS: ReadonlySet<string> = new Set([
   "sync.recoverOrigin",
 ]);
 
+const MAX_PULL_REFETCHES = 5;
+
+// The engine takes a fetched page before it applies it, and an issued cursor
+// before it saves it. When the session sends either request again, after a
+// busy store or a missed deadline, its token is gone. The next fetch starts
+// from the cursor that was saved, so it misses nothing.
+function isSpentPullToken(error: unknown): boolean {
+  return (
+    error instanceof DaemonRefusalError &&
+    error.wireCode === "INVALID_PARAMS" &&
+    (error.message === "pull page token is stale or foreign" ||
+      error.message === "invalid-pending-cursor")
+  );
+}
+
 function translateRelayError(method: string, error: unknown): never {
   if (!(error instanceof DaemonRefusalError)) throw error;
   const savedClaimRefusal = method === "sync.push" && error.message === "relay-claim-refused";
@@ -875,6 +890,15 @@ export class EngineRelayClient {
         let conflictsOpened = 0;
         let nextCursor = 0;
         let previousCursor: number | null = null;
+        let refetches = 0;
+        let refetched = false;
+        const fetchAgain = (error: unknown) => {
+          if (!isSpentPullToken(error) || refetches >= MAX_PULL_REFETCHES) throw error;
+          refetches += 1;
+          refetched = true;
+          console.warn("[desktop] a pull page was used up before it finished; fetching again");
+          return { status: "retry" as const };
+        };
         const declines: SharingDeclined[] = [];
         const changed = new Map<
           string,
@@ -891,10 +915,16 @@ export class EngineRelayClient {
             await request("sync.fetchPull", { workspaceId: workspace.workspaceId }),
           );
           const result = await runBatch(async (materializePage) => {
-            const page = decodeOrdinarySyncResult(
-              "sync.applyPull",
-              await request("sync.applyPull", { workspaceId: workspace.workspaceId, pageToken }),
-            );
+            let answer: JsonValue;
+            try {
+              answer = await request("sync.applyPull", {
+                workspaceId: workspace.workspaceId,
+                pageToken,
+              });
+            } catch (error) {
+              return fetchAgain(error);
+            }
+            const page = decodeOrdinarySyncResult("sync.applyPull", answer);
             if (page.status === "retry") return page;
             assertRelayPullProgress(
               "sync.applyPull",
@@ -904,7 +934,17 @@ export class EngineRelayClient {
             );
             try {
               await materializePage(page.changedPaths);
-              appendDeclines(declines, (await commitCursor(page.pendingCursor)).sharingDeclined);
+              for (const path of page.changedPaths) {
+                changed.set(`${path.versionId}\0${path.path}`, path);
+              }
+              let committed: CommitRelayCursorResult;
+              try {
+                committed = await commitCursor(page.pendingCursor);
+              } catch (error) {
+                return fetchAgain(error);
+              }
+              refetches = 0;
+              appendDeclines(declines, committed.sharingDeclined);
             } finally {
               this.onRefusalsChanged?.();
             }
@@ -919,10 +959,6 @@ export class EngineRelayClient {
           skipped += result.skipped;
           conflictsOpened += result.conflictsOpened;
           appendDeclines(declines, result.sharingDeclined);
-          const pageChangedPaths = result.changedPaths;
-          for (const path of pageChangedPaths) {
-            changed.set(`${path.versionId}\0${path.path}`, path);
-          }
           if (!hasMore) break;
         }
         return {
@@ -930,6 +966,7 @@ export class EngineRelayClient {
           applied,
           skipped,
           conflictsOpened,
+          refetched,
           sharingDeclined: declines,
           fastForwardedPaths: [...changed.values()],
           nextCursor,

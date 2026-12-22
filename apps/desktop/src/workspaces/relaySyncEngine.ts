@@ -649,11 +649,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // retry pull-only.
     bootstrapPullPending = false;
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
+    const applied = pullResult.applied > 0 || pullResult.refetched;
     if (options.afterSuccessfulPull) {
       try {
         await options.afterSuccessfulPull({
           recovered,
-          applied: pullResult.applied > 0,
+          applied,
           fastForwardedPaths: pullResult.fastForwardedPaths,
         });
       } catch (error) {
@@ -705,9 +706,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         guard ? debounceMs : 0,
       );
     }
-    return (
-      pullResult.applied > 0 || pullResult.fetched > pullResult.skipped || sharedChannelsApplied
-    );
+    return applied || pullResult.fetched > pullResult.skipped || sharedChannelsApplied;
   }
 
   // What the snapshot shows a person. `syncing` and `lastSyncedAtMs` move on
