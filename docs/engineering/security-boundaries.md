@@ -58,6 +58,30 @@ again, so signing the browser out ends its access. A history read already
 waiting for changes does not check the session again, so it can return the
 changes made during its wait. A member's browser behaves the same way.
 
+## An automation notifies someone who has an included list only through operations
+
+A notice carries what its text read, so it is a way to read the list. Someone who
+cannot view the list's folder gets one only when all of this holds:
+
+- They hold a data grant on the list through one canvas share made to them by name.
+  A grant opened from a share link never counts.
+- The list is active and dohc generated its operations.
+- For every table the run touches, that share's granted reads show every record and
+  every field. A read limited to a person's own records does not count, and neither
+  does an operation that only adds or changes records.
+- The automation uses only that list, runs no code or action, reads no web response,
+  and its formulas name only records and dohc's own helpers. A formula dohc cannot
+  follow does not count.
+
+Only the workspace's server sends these. The run checks when the text is written and
+again before it sends. A saved notice whose text was written while the person could
+not read it is never sent to them. The server then asks the dataset host again, as
+that person, in the transaction that stores the notice (`noticeShare` in
+`services/sync-relay/src/datasetAutomations.ts`). No request can name a list this way.
+The stored notice names the canvas share and no file or record. When any check fails,
+the step stops for the owner, as it does for anyone who cannot view the list. A
+notice already delivered stays with its person when their operations narrow.
+
 ## A person invited by name edits a Collection's records in a browser
 
 `/sync/live/named-collections` takes a `browser` session's cookie only from

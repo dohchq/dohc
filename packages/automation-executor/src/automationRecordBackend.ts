@@ -54,6 +54,7 @@ import {
   datasetFieldKey,
   personHoldsOperation,
   reachStepId,
+  type ReachNoticeList,
   type ReachStep,
   type ReachRoster,
 } from "./automationReach";
@@ -65,6 +66,7 @@ import {
   groupChangedOutcome,
   groupMessage,
   newRun,
+  noticeReachStep,
   readDocumentRecord,
   readsChats,
   DEADLINE_ERROR,
@@ -130,6 +132,7 @@ export type RecordRunDependencies = Pick<
       | "isButtonField"
       | "httpWebhook"
       | "readHttpApprovals"
+      | "serverSends"
     >
   > &
   Partial<Pick<DatasetAutomationRunDependencies, "withHost" | "cachedRoster">>;
@@ -207,7 +210,13 @@ export async function prepareRecordBackend(
   source: RunSource,
 ): Promise<
   | { outcome: CollectionAutomationRunOutcome }
-  | { backend: StepBackend; ctx: RunContext; state: StoredRun; resuming: boolean }
+  | {
+      backend: StepBackend;
+      ctx: RunContext;
+      state: StoredRun;
+      resuming: boolean;
+      noticeList: ReachNoticeList | null;
+    }
 > {
   const { automation, collection, claim, signal, roster } = input;
   const sourcePath = () => {
@@ -277,7 +286,13 @@ export async function prepareRecordBackend(
   }
   let inventory: AutomationInventory;
   try {
-    inventory = await resolveAutomationInventory(located, collection.path, deps.targets, chat);
+    inventory = await resolveAutomationInventory(
+      located,
+      collection.path,
+      deps.targets,
+      chat,
+      deps.serverSends,
+    );
   } catch (error) {
     if (error instanceof AutomationRunWait) throw error;
     return { outcome: failed(error instanceof Error ? error.message : String(error)) };
@@ -838,7 +853,9 @@ export async function prepareRecordBackend(
               return allReach.map((step): ReachStep =>
                 step.kind === "dataset-operation" || step.kind === "dataset-field"
                   ? { ...step, grants: grants.get(step.datasetId)! }
-                  : step,
+                  : step.kind === "notify" && step.list
+                    ? { ...step, list: { ...step.list, grants: grants.get(step.list.datasetId)! } }
+                    : step,
               );
             });
       if (steps == null && inventory.datasets.size > 0)
@@ -875,6 +892,28 @@ export async function prepareRecordBackend(
       checkLocations();
       throw error;
     }
+  };
+  // What a notice can say, with the list's grants as they are now. A field an
+  // earlier attempt read that the list's rules no longer have is not covered.
+  const noticeListNow = async (): Promise<ReachNoticeList | null> => {
+    const list = inventory.noticeList;
+    if (list === null) return null;
+    const grants = await deps.withHost?.((host) => {
+      if (!host.resolves(sourceRules!)) throw new Error(RULES_CHANGED_ERROR);
+      return host.dataGrants(list.datasetId);
+    });
+    if (grants == null) throw new AutomationRunWait("The dataset host is unavailable.");
+    const shown = new Set(
+      list.tables.flatMap(({ tableId, fields }) =>
+        fields.map(({ fieldId }) => datasetFieldKey(list.datasetId, tableId, fieldId)),
+      ),
+    );
+    const known = state.readableFields?.every((field) => shown.has(field)) ?? false;
+    return {
+      ...list,
+      grants,
+      beyond: list.beyond ?? (known ? null : "read more than it does now"),
+    };
   };
   const verifyTarget = async (path: string) => {
     const before = inventory.targets.get(path);
@@ -936,7 +975,17 @@ export async function prepareRecordBackend(
       engineWriteAttempted = false;
     },
     async step(work) {
-      await checkNow(true);
+      const stepRoster = await checkNow(true);
+      const writtenList = await noticeListNow();
+      // Whether the person's operations read everything in a notice this step writes.
+      const readsNotice = (effect: Extract<PlannedEffect, { kind: "notice" }>) =>
+        writtenList !== null &&
+        checkAutomationReach(stepRoster, {
+          id: automation.id,
+          collection,
+          codeFiles: codeFilesOf(automation, collection.path),
+          steps: [noticeReachStep({ ...effect, readInList: true }, writtenList)],
+        })[0]!.allowed;
       const priorCodeReach = new Map(codeReach);
       const priorReadable = recordReadable;
       let codeOperations = new Map<
@@ -1410,7 +1459,9 @@ export async function prepareRecordBackend(
                   : effects.map((effect) =>
                       effect.kind === "dataset-edit" || effect.kind === "dataset-create"
                         ? { ...effect, collectionPath: path }
-                        : effect,
+                        : effect.kind === "notice" && readsNotice(effect)
+                          ? { ...effect, readInList: true as const }
+                          : effect,
                     );
               };
               if (!codeOrdinals.has(ordinal)) return convert(planned, pathOf(ordinal));
@@ -1908,7 +1959,10 @@ export async function prepareRecordBackend(
         return { writes: [httpSent], response: sent.response, code: codeFileHashes };
       }
       if (effect.kind === "message" || effect.kind === "notice" || effect.kind === "wake") {
-        if (current !== null && currentRoster !== null) {
+        const noticeList = effect.kind === "notice" ? await noticeListNow() : null;
+        // A fresh step was checked with the roster its run began with. Access
+        // to a list through operations is checked again as each notice goes.
+        if (currentRoster !== null && (current !== null || noticeList !== null)) {
           const reach: ReachStep[] =
             effect.kind === "message"
               ? [
@@ -1918,23 +1972,24 @@ export async function prepareRecordBackend(
                   },
                 ]
               : effect.kind === "notice"
-                ? [
-                    {
-                      kind: "notify",
-                      person: { userId: effect.notice.recipientUserId, name: effect.name },
-                    },
-                  ]
+                ? [noticeReachStep(effect, noticeList)]
                 : [
                     {
                       kind: "personal",
                       person: { userId: effect.person, name: deps.personName(effect.person) },
                     },
                   ];
-          if (await deps.checkReach?.(reach, currentRoster))
+          if (current !== null && (await deps.checkReach?.(reach, currentRoster)))
             return { outcome: { kind: "wait", reason: "held" } };
           const checked = await checkPlannedMessages(
             deps,
-            { automationId: claim.automationId, automation, collection, roster: currentRoster },
+            {
+              automationId: claim.automationId,
+              automation,
+              collection,
+              roster: currentRoster,
+              noticeList,
+            },
             [{ ordinal: place.ordinal, effects: [effect] }],
             chat,
           );
@@ -1960,6 +2015,7 @@ export async function prepareRecordBackend(
           deps,
           { run, signal, automationName: automation.name, depth: claim.depth + 1 },
           effect,
+          noticeList,
         );
       }
       if (
@@ -1985,5 +2041,11 @@ export async function prepareRecordBackend(
       );
     },
   };
-  return { backend, ctx, state, resuming: current !== null };
+  return {
+    backend,
+    ctx,
+    state,
+    resuming: current !== null,
+    noticeList: inventory.noticeList,
+  };
 }

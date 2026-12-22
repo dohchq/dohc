@@ -76,6 +76,12 @@ export interface PostNoticeInput {
   senderUserId: string;
   senderLabel: string;
   nowMs: number;
+  /**
+   * The canvas share whose list operations read all of this notice, or null.
+   * Only the server's own automations set it, in process; no request carries
+   * it. Asked inside the transaction, for a recipient who reads no target path.
+   */
+  listShare?(): string | null;
 }
 
 // Where a pull stands: every change up to `seq` served. While a pull takes
@@ -127,6 +133,9 @@ export interface MarkNoticesInput {
 type Placement =
   | { workspaceId: string; recipientShareId: null }
   | { workspaceId: null; recipientShareId: string };
+// `list` is a person who reads the notice through a canvas share's list
+// operations and not by path, so it names no path or record to them.
+type SharedPlacement = Placement & { list?: true };
 
 const NOTICE_COLUMNS = `notice_id, change_seq, workspace_id, recipient_share_id, kind,
   sender_kind, sender_user_id, sender_label, title, body, target_json,
@@ -143,8 +152,9 @@ export function noticeIdFrom(senderUserId: string, noticeId: string): string {
 /**
  * Adds a notice to its recipient's list. A notice for someone else needs a
  * "readers" kind, a sender who owns the workspace or holds a named grant, and
- * a target path both people can read; anything else is `notice_refused`,
- * whatever the reason. A notice id the list already holds, even as a
+ * a target path both people can read, or list operations that read all of a
+ * server automation's notice; anything else is `notice_refused`, whatever the
+ * reason. A notice id the list already holds, even as a
  * tombstone, changes nothing. When the list is full and only other senders'
  * unread rows could make room, the post gets `notice_list_full` and removes
  * nothing.
@@ -163,7 +173,9 @@ export function postNotice(storage: StorageContext, input: PostNoticeInput): voi
       if (reclaimedFor(storage, input.recipientUserId, skipped) !== null)
         throw relayError("notice_refused");
     }
-    const placement = self ? ownPlacement(storage, input) : sharedPlacement(storage, input);
+    const { list, ...placement }: SharedPlacement = self
+      ? ownPlacement(storage, input)
+      : sharedPlacement(storage, input);
     const existing = storage.db
       .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
       .get(input.recipientUserId, noticeId);
@@ -188,7 +200,9 @@ export function postNotice(storage: StorageContext, input: PostNoticeInput): voi
             ) !== null));
       body = automationFailureBodyForPermission(body, canEdit, isOwner);
     }
-    insertNotice(storage, { ...input, body, noticeId, placement });
+    const { path: _path, record: _record, ...unplaced } = input.target;
+    const target = list ? unplaced : input.target;
+    insertNotice(storage, { ...input, target, body, noticeId, placement });
     const { thread, message } = input.target;
     if (
       self &&
@@ -1361,7 +1375,7 @@ function ownPlacement(storage: StorageContext, input: PostNoticeInput): Placemen
   return { workspaceId: null, recipientShareId: reach.shareId };
 }
 
-function sharedPlacement(storage: StorageContext, input: PostNoticeInput): Placement {
+function sharedPlacement(storage: StorageContext, input: PostNoticeInput): SharedPlacement {
   const refused = () => relayError("notice_refused");
   const path = input.target.path;
   const validated = path === undefined ? null : validateUserWritePath(path);
@@ -1386,8 +1400,10 @@ function sharedPlacement(storage: StorageContext, input: PostNoticeInput): Place
     return { workspaceId, recipientShareId: null };
   }
   const shareId = shareReach(storage, input.recipientUserId).admitting(workspaceId, path);
-  if (shareId === null) throw refused();
-  return { workspaceId: null, recipientShareId: shareId };
+  if (shareId !== null) return { workspaceId: null, recipientShareId: shareId };
+  const listShareId = input.listShare?.() ?? null;
+  if (listShareId === null) throw refused();
+  return { workspaceId: null, recipientShareId: listShareId, list: true };
 }
 
 // The main-version file sides `userId` reads through `shareId` now, or null

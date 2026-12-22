@@ -30,6 +30,8 @@ Placing a widget grants nothing, and sharing a canvas alone never widens access 
 
 Lists come through operations, not their files. An Edit recipient can't change a list's automations, so including a list never stops the owner's automations. A list whose folder sits inside the canvas folder, as in some older canvases, works the same way: dohc leaves every list folder inside the canvas folder out of the canvas grant, whether or not the owner includes the list, without moving it or asking the owner to. The owner includes it by choosing operations, like any other list.
 
+A list's automation can notify the person only when the operations on their canvas share read every record and field the notice could carry. An operation that only adds or changes records doesn't count. The server checks this when it writes the notice and again as it sends it. When it can't confirm it, the step waits for the owner. Someone who opened the canvas from a share link gets no such notice.
+
 The person invited sees the Room's whole history, including messages that quote lists or files the owner didn't include. The Share sheet says so in one line. It is not a confirm step.
 
 The owner chose on 2026-12-22 to keep saved searches, filters and web widgets out of recipient copies, including earlier layouts that Edit can read. This applies to new deliveries on existing shares too. Recipients can filter for themselves. Two views of the same list can start with the same rows. A saved filter never restricts the records a person may read. The owner keeps the original layout and its history. Older servers and copies already delivered can still show those details.

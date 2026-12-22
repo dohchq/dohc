@@ -160,6 +160,7 @@ export interface DatasetAutomationRunDependencies
         | "collectionPathOf"
         | "isIndexReading"
         | "checkReach"
+        | "serverSends"
       >
     > {
   /** The dataset host; resolves null when it is not open. */

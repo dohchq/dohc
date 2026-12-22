@@ -5,6 +5,7 @@ import {
   validateUserMaterializePath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
@@ -172,7 +173,9 @@ export type ReachStep = (
   // A Group whose messages start the automation: every editor must be able
   // to read it, so nobody copies a Group they cannot read into the Collection.
   | { kind: "read-group"; group: { channelWireId: string | null; name: string } }
-  | { kind: "notify"; person: ReachPerson }
+  // `list` is set when the notice comes from a dataset list whose operations
+  // may count as reading it, for someone who does not reach its folder.
+  | { kind: "notify"; person: ReachPerson; list?: ReachNoticeList }
   // A personal step, such as waking this person's agent.
   | { kind: "personal"; person: ReachPerson }
   // A personal outbound HTTP webhook step (ADR 0012): solo owner Collection only.
@@ -194,6 +197,23 @@ export interface ReachDatasetOperation {
 export interface ReachDatasetGrants {
   workspaceId: string;
   grants: ReadonlyArray<{ principalKey: string; operationIds: readonly string[] }>;
+}
+
+/** What a notice from a dataset list can say, and the reads that show it. */
+export interface ReachNoticeList {
+  datasetId: string;
+  collection: ReachCollection;
+  grants: ReachDatasetGrants;
+  /** Every table the run reads or changes, with every field a formula could see. */
+  tables: ReadonlyArray<{
+    tableId: string;
+    name: string;
+    fields: ReadonlyArray<{ fieldId: string; name: string }>;
+    /** The reads that show every record in the table. */
+    reads: ReadonlyArray<{ operationId: string; fieldIds: readonly string[] }>;
+  }>;
+  /** What the automation does that the list's reads cannot answer for, or null. */
+  beyond: string | null;
 }
 
 export interface ReachAutomation {
@@ -359,6 +379,49 @@ function holdsDatasetGrant(
     ),
   );
   return grants.grants.some((grant) => keys.has(grant.principalKey) && lists(grant.operationIds));
+}
+
+// Why a person's operations on the list do not read everything its notice can
+// say, or null when one of their share grants reads it all. A membership
+// reaches the list through its folder rules, and a grant opened from a share
+// link never holds a data grant. `none` answers for a person who has nothing there.
+function listNoticeProblem(person: Person, list: ReachNoticeList, none: string): string | null {
+  let problem = none;
+  for (const grant of person.grants) {
+    if (person.userId === null || grant.files === null) continue;
+    if (grant.files.memberReach !== undefined || grant.files.versionId !== null) continue;
+    // Only a canvas share includes a list, and the notice needs that canvas to open.
+    if (!grant.files.paths.some(isCanvasFolder)) continue;
+    const key = datasetPrincipalKey(list.grants.workspaceId, grant.grantId, person.userId);
+    const held = new Set(
+      list.grants.grants
+        .filter(({ principalKey }) => principalKey === key)
+        .flatMap(({ operationIds }) => operationIds),
+    );
+    if (held.size === 0) continue;
+    const missing = list.beyond ?? unreadIn(list, held);
+    if (missing === null) return null;
+    if (problem === none)
+      problem =
+        list.beyond === null
+          ? `${nameOf(person)} cannot read ${missing} in ${list.collection.name}.`
+          : `${nameOf(person)} sees only records in ${list.collection.name}, and this automation ${missing}.`;
+  }
+  return problem;
+}
+
+/** The first thing in the list's tables that `held` does not read, or null. No table reads as nothing proved. */
+function unreadIn(list: ReachNoticeList, held: ReadonlySet<string>): string | null {
+  if (list.tables.length === 0) return "every record";
+  for (const table of list.tables) {
+    const reads = table.reads.filter(({ operationId }) => held.has(operationId));
+    if (reads.length === 0) return `every record of ${table.name}`;
+    const unread = table.fields.find(
+      ({ fieldId }) => !reads.some(({ fieldIds }) => fieldIds.includes(fieldId)),
+    );
+    if (unread) return unread.name;
+  }
+  return null;
 }
 
 /** A button's verified caller must hold the destination operation independently of the editors. */
@@ -581,9 +644,10 @@ function checkOwnerStep(
       if (step.person.userId === roster.ownerUserId || step.person.userId === roster.localPersonId)
         return ALLOWED;
       const person = people.find((candidate) => candidate.userId === step.person.userId);
-      return person && reaches(person, collection.path, "view")
-        ? ALLOWED
-        : stop(`${person?.email ?? step.person.name} cannot view ${collection.name}.`);
+      if (person && reaches(person, collection.path, "view")) return ALLOWED;
+      const none = `${person?.email ?? step.person.name} cannot view ${collection.name}.`;
+      const problem = person && step.list ? listNoticeProblem(person, step.list, none) : none;
+      return problem === null ? ALLOWED : stop(problem);
     }
     case "read-group": {
       const blocked = editors.find(

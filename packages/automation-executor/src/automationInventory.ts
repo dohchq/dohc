@@ -11,7 +11,8 @@ import {
 } from "./automationPlan";
 import type { ChatDirectory } from "./automationChat";
 import type { AutomationTarget, AutomationTargets } from "./automationTargets";
-import type { ReachStep } from "./automationReach";
+import { automationNoticeList } from "./automationNoticeList";
+import type { ReachNoticeList, ReachStep } from "./automationReach";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { IrreversibleAction } from "./automationButtons";
 import {
@@ -28,6 +29,8 @@ export interface AutomationInventory {
   destinations: Map<number, string>;
   datasets: Map<string, { rules: DatasetRules; steps: DatasetSteps }>;
   reach: ReachStep[];
+  /** What a notice can say, where a dataset list's own operations may count as reading it; else null. */
+  noticeList: ReachNoticeList | null;
 }
 
 /** A button's caller must hold every operation, including implicit reads, in its own dataset. */
@@ -88,6 +91,7 @@ export async function resolveAutomationInventory(
   source: string,
   resolver: AutomationTargets,
   chat: ChatDirectory | null,
+  serverSends = false,
 ): Promise<AutomationInventory> {
   const destinations = recordStepDestinations(automation, source);
   const targets = new Map<string, AutomationTarget>();
@@ -99,15 +103,21 @@ export async function resolveAutomationInventory(
     }
     targets.set(path, target);
   }
-  return automationInventory(automation, source, (path) => targets.get(path)!, chat);
+  return automationInventory(automation, source, (path) => targets.get(path)!, chat, serverSends);
 }
 
-/** The same synchronous inventory serves runs, reach, buttons, and notices. */
+/**
+ * The same synchronous inventory serves runs, reach, buttons, and notices.
+ * `serverSends` says the workspace's server runs the automation. Only it can
+ * send a notice to someone who has the list through operations alone, since
+ * only it checks them again as it sends.
+ */
 export function automationInventory(
   automation: Automation,
   source: string,
   resolve: (path: string) => AutomationTarget,
   chat: ChatDirectory | null,
+  serverSends = false,
 ): AutomationInventory {
   const destinations = recordStepDestinations(automation, source);
   const targets = new Map<string, AutomationTarget>();
@@ -176,10 +186,15 @@ export function automationInventory(
       return [{ ...step, identity: String(index) }];
     }),
   );
+  const noticeList =
+    serverSends && origin.kind === "dataset"
+      ? automationNoticeList(automation, source, origin, datasets.get(source)!.steps, destinations)
+      : null;
   if (origin.kind === "dataset")
     reach.unshift(
       ...chatReachStepsOf(automation, chat).map((step, index) => ({
         ...step,
+        ...(step.kind === "notify" && noticeList !== null ? { list: noticeList } : {}),
         identity: String(index),
       })),
     );
@@ -202,5 +217,5 @@ export function automationInventory(
   }
   const problem = shapeProblem(automation, (_condition, ordinal) => findValues.get(ordinal) ?? []);
   if (problem !== null) throw new Error(problem);
-  return { targets, destinations, datasets, reach };
+  return { targets, destinations, datasets, reach, noticeList };
 }

@@ -35,7 +35,7 @@ import {
   type RunRef,
 } from "./automationPlan";
 import { AutomationChatSessionWait, type ChatDirectory } from "./automationChat";
-import type { ReachCollection, ReachRoster } from "./automationReach";
+import type { ReachCollection, ReachNoticeList, ReachRoster } from "./automationReach";
 import {
   engineWrite,
   RUN_PLAN_BUDGET_BYTES,
@@ -158,6 +158,8 @@ export interface StepRunInput {
   /** The claim's run: 1, plus one per Try again. */
   claimRun: number;
   engineClaimId?: string;
+  /** What a notice can say, for people who have the list only through its operations; else null. */
+  noticeList?: ReachNoticeList | null;
 }
 
 const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
@@ -585,6 +587,7 @@ async function walkSteps(
               automation,
               collection: input.collection,
               roster: input.roster,
+              noticeList: input.noticeList ?? null,
             },
             [unsent],
             ctx.chat,
@@ -803,7 +806,7 @@ export async function coordinateSourceRun(
   try {
     const prepared = await prepareRecordBackend(dependencies, input, source);
     if ("outcome" in prepared) return prepared.outcome;
-    const { backend, ctx, state, resuming } = prepared;
+    const { backend, ctx, state, resuming, noticeList } = prepared;
     const spent = { prepareMs: 0, runMs: 0 };
     if (!resuming) {
       let started: CollectionAutomationRunOutcome | null;
@@ -818,7 +821,12 @@ export async function coordinateSourceRun(
     return await runSteps(
       dependencies,
       backend,
-      { ...input, claimRun: input.claim.run, engineClaimId: source.engineClaim?.claimId },
+      {
+        ...input,
+        claimRun: input.claim.run,
+        engineClaimId: source.engineClaim?.claimId,
+        noticeList,
+      },
       ctx,
       state,
       resuming,
