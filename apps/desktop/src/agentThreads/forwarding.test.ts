@@ -215,6 +215,68 @@ describe("forwarding", () => {
     expect(stores["ws-2"].marks).toEqual(["m1"]);
   });
 
+  // A home's Rooms as a pass meets them: while `checked` is false, a Room
+  // can't be checked, and each read of it asks for a check.
+  const doubtedRooms = (checked: () => boolean) => {
+    const room = { folderPath: "canvas-1" } as unknown as Room;
+    let asks = 0;
+    return () => ({
+      roomOf: async () => room,
+      open: () => {
+        if (checked()) return true;
+        asks += 1;
+        return false;
+      },
+      standing: () => (checked() ? ("open" as const) : ("unchecked" as const)),
+      asked: () => asks,
+    });
+  };
+
+  it("keeps a thread's later requests behind one held at its first check", async () => {
+    // The listing ends just after the thread's first request is read.
+    let checked = false;
+    const rooms = doubtedRooms(() => {
+      if (!checked) queueMicrotask(() => (checked = true));
+      return checked;
+    });
+    const { forwarding, sent, marks } = setup([request("m1", 10), request("m2", 20)], { rooms });
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent).toEqual([]);
+    expect(marks).toEqual([]);
+
+    await forwarding.wake(WORKSPACE);
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+    ]);
+  });
+
+  it("waits on the home's Rooms while a pass leaves a request for dohc to check, and stops once none does", async () => {
+    let checked = false;
+    const done = vi.fn();
+    const waitRoom = vi.fn((_workspaceId: string) => done);
+    const { forwarding, sent } = setup([request("m1", 10)], {
+      rooms: doubtedRooms(() => checked),
+      waitRoom,
+    });
+
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+    expect(waitRoom).toHaveBeenCalledExactlyOnceWith(WORKSPACE);
+    expect(done).not.toHaveBeenCalled();
+    // A workspace that leaves waits on nothing.
+    forwarding.leave(WORKSPACE);
+    expect(done).toHaveBeenCalledOnce();
+
+    await forwarding.wake(WORKSPACE);
+    expect(waitRoom).toHaveBeenCalledTimes(2);
+    checked = true;
+    await forwarding.wake(WORKSPACE);
+    expect(sent).toHaveLength(1);
+    expect(done).toHaveBeenCalledTimes(2);
+  });
+
   it("keeps a thread's later requests behind one held as the tool got ready", async () => {
     let doubt = false;
     const room = { folderPath: "canvas-1" } as unknown as Room;
@@ -222,6 +284,7 @@ describe("forwarding", () => {
       roomOf: async () => room,
       open: () => !doubt,
       standing: () => (doubt ? ("unchecked" as const) : ("open" as const)),
+      asked: () => 0,
     });
     const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
       rooms,
@@ -259,6 +322,7 @@ describe("forwarding", () => {
         roomOf: async () => room,
         open: () => standing === "open",
         standing: () => standing,
+        asked: () => 0,
       });
       const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
         rooms,

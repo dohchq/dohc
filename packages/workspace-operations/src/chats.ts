@@ -627,10 +627,15 @@ export async function listGroups(host: ChatsHost): Promise<CliResultByVerb["grou
 }
 
 // A person's unread comes from each thread's read cursor. An agent's comes
-// from the threads the engine reports unread for `reader`.
+// from the threads the engine reports unread for `reader`, while
+// `stillUnread` holds for the thread as the answer goes.
 export async function listGroupThreads(
   host: ChatsHost,
-  input: { group: string; reader: ChatAgentReader | null },
+  input: {
+    group: string;
+    reader: ChatAgentReader | null;
+    stillUnread?: (threadId: string, updatedAtMs: number) => boolean;
+  },
 ): Promise<CliResultByVerb["threads"]> {
   const channel = resolveChannel(input.group, await loadChannels(host));
   const summaries = await listChannelThreads(host, channel.engine);
@@ -649,7 +654,10 @@ export async function listGroupThreads(
       title: summary.thread.title,
       commentCount: Math.max(0, summary.messageCount - 1),
       openDecisionCount: summary.openDecisionCount,
-      unread: agentUnread ? agentUnread.has(summary.thread.id) : summary.unreadCount > 0,
+      unread: agentUnread
+        ? agentUnread.has(summary.thread.id) &&
+          (input.stillUnread?.(summary.thread.id, summary.thread.updatedAtMs) ?? true)
+        : summary.unreadCount > 0,
       updatedAtMs: summary.thread.updatedAtMs,
     })),
   };

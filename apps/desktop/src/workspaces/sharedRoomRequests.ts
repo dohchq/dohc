@@ -6,7 +6,6 @@
 // Reads by id or by thread, and search, read as they are.
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
 import {
-  agentMayTakePart,
   agentRoomStanding,
   roomChannel,
   roomOf as roomOfChannel,
@@ -40,8 +39,12 @@ export interface AgentRooms {
   open(room: Room | null | undefined, at?: number): boolean;
   /** As `open`, for a thread `roomOf` placed. False for any other thread. */
   openAt(threadId: string, at?: number): boolean;
+  /** As `standing`, for a thread `roomOf` placed. Unchecked for any other thread. */
+  standingAt(threadId: string): "open" | "shared" | "unchecked";
   /** Whether an agent takes part in `room` now, or else whether it is known shared. */
   standing(room: Room | null | undefined): "open" | "shared" | "unchecked";
+  /** How many times `open` has asked for the home's Rooms to be checked again. */
+  asked(): number;
 }
 
 export function agentRooms(
@@ -76,13 +79,21 @@ export function agentRooms(
   // Each thread's Group when it is in a Group's chat, and otherwise null.
   const channels = new Map<string, Promise<string | null>>();
   const placed = new Map<string, Room | null | undefined>();
+  let asks = 0;
+  const standing = (room: Room | null | undefined) => {
+    if (room === null || (room && options.own?.wireId === room.wireId)) return "open";
+    return room ? agentRoomStanding(home(), room) : "unchecked";
+  };
   const open = (room: Room | null | undefined, at = Infinity) => {
     if (room === null) return true;
     if (!room) return false;
     if (options.own?.wireId === room.wireId) return true;
     const workspace = home();
-    if (!agentMayTakePart(workspace, room)) {
-      if (roomListingMaySettle(workspace)) options.relist?.();
+    if (agentRoomStanding(workspace, room) !== "open") {
+      if (roomListingMaySettle(workspace)) {
+        asks += 1;
+        options.relist?.();
+      }
       return false;
     }
     const { sharedUntilMs } = roomSessionKey(workspace, room);
@@ -115,11 +126,18 @@ export function agentRooms(
     },
     open,
     openAt: (threadId, at) => placed.has(threadId) && open(placed.get(threadId), at),
-    standing(room) {
-      if (room === null || (room && options.own?.wireId === room.wireId)) return "open";
-      return room ? agentRoomStanding(home(), room) : "unchecked";
-    },
+    standing,
+    standingAt: (threadId) => (placed.has(threadId) ? standing(placed.get(threadId)) : "unchecked"),
+    asked: () => asks,
   };
+}
+
+// The requests a Room kept out of each page an agent caller read, by message id.
+const leftOutOf = new WeakMap<object, readonly string[]>();
+
+/** The requests a Room kept out of a page `listAgentRequestsPage` gave, by message id. */
+export function requestsLeftOut(page: object): readonly string[] {
+  return leftOutOf.get(page) ?? [];
 }
 
 // The store as an agent caller reads it, with each of these reads it has.
@@ -153,11 +171,17 @@ export function withoutSharedRoomRequests<S extends Partial<Reads>>(
     async listAgentRequestsPage(input) {
       // A page with every request left out reads on, so a reader that stops
       // at an empty page still meets every later request.
+      const leftOut: string[] = [];
       for (let after = input.after; ;) {
         const page = await full.listAgentRequestsPage({ ...input, ...(after && { after }) });
         const requests = await asking(page.requests, request);
+        for (const row of page.requests) if (!requests.includes(row)) leftOut.push(row.messageId);
         const last = page.requests.at(-1);
-        if (requests.length || !page.more || !last) return { ...page, requests };
+        if (requests.length || !page.more || !last) {
+          const answer = { ...page, requests };
+          leftOutOf.set(answer, leftOut);
+          return answer;
+        }
         after = { createdAtMs: last.createdAtMs, messageId: last.messageId };
       }
     },

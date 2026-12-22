@@ -2026,6 +2026,7 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     ledger: createForwardLedger(join(stateDir(), "agent-thread-forwards.json")),
     roomHome,
     relistRoom,
+    waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
     onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
@@ -4205,6 +4206,7 @@ const activity = {
     ),
   roomHome: (workspaceId: string) => roomHome(workspaceId),
   relistRoom,
+  waitRoom: (workspaceId: string) => roomRosters.waitRoom(workspaceId),
   // A reaction made here before the home synced carries this computer's id, not a user's.
   ownRoomMessage: (workspaceId: string) => {
     const own = ownRoomMessage(roomHome(workspaceId));

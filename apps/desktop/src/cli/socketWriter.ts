@@ -53,13 +53,14 @@ export function admitWriter(input: {
   run: CliRunCaller | undefined;
   slot: AgentRunSlot;
   personId: string;
-  // The caller proved it is a live run, in this home or another.
-  liveRun?: boolean;
+  // The caller carries a run's secret, for a live run in any home or for
+  // none that is running now.
+  runSecret?: boolean;
 }): SocketWriter {
   const { claim, connected, run, slot, personId } = input;
   const depth = slot?.run.depth ?? 0;
   return {
-    actor: run !== undefined || depth > 0 || input.liveRun ? "agent" : claim,
+    actor: run !== undefined || depth > 0 || input.runSecret ? "agent" : claim,
     agent: {
       kind: connected ? "connected" : run ? "run" : "unnamed",
       id: connected?.agentId ?? run?.agentId ?? UNNAMED_AGENT_ID,

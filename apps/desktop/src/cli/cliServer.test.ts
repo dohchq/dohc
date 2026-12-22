@@ -76,7 +76,7 @@ import {
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { createLiveAgentDispatchStore } from "../agents/liveAgentDispatchStore";
-import { createChatWrites } from "../workspaces/chatWrites";
+import { createChatWrites, deriveChatActorKey } from "../workspaces/chatWrites";
 import { createShareRosters } from "../automations/shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createForwarding } from "../agentThreads/forwarding";
@@ -773,6 +773,8 @@ describe("CLI socket server", () => {
   });
 
   it("wakes for replies after the agent posts and preserves unread state", async () => {
+    // The person replies from their own terminal, with no run's secret.
+    callerRunSecret = undefined;
     const root = await post({ group: "general", actor: "agent", body: "My discussion" });
     // Your reply from the app, as your account, which wakes a waiting agent.
     const appReply = async (body: string) => {
@@ -1616,6 +1618,51 @@ describe("CLI socket server", () => {
         },
       );
 
+      it.each([
+        [
+          "an agent that shows no run's secret",
+          () => ({ cwd: workspaceRoot, actor: "agent" as const }),
+        ],
+        ["an agent you run", () => terminal()],
+      ])("keeps %s out of a shared Room while that Room's run works", async (_, caller) => {
+        await homeListing({ grants: [share()] });
+        const { thread } = await ownerAsks();
+        holdRun("run_fair");
+        agentRunSlot!.run.room = fair();
+        callerRunSecret = undefined;
+        await expect(
+          invoke("reply", {
+            ...caller(),
+            thread: thread.id,
+            body: "beside the Room's run",
+            attachments: [],
+            needsDecision: false,
+          }),
+        ).rejects.toThrow("doesn't take part in shared Rooms.");
+        expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
+      });
+
+      it("lists a Room's thread as read when the Room is shared as its unread threads are read", async () => {
+        const home = await homeListing({});
+        const { thread } = await ownerAsks();
+        expect(await unreadIn(thread.id)).toBe(true);
+        const before = serverOptions.roomHome!(WORKSPACE_ID);
+        await home.relist({ grants: [share()] });
+        const now = serverOptions.roomHome!;
+        // The unread threads read the Room as private, and sharing starts as they return.
+        const read = context.store.listAgentUnreadThreads.bind(context.store);
+        let listed = false;
+        let readsSince = 0;
+        vi.spyOn(context.store, "listAgentUnreadThreads").mockImplementation(async (...args) => {
+          const found = await read(...args);
+          listed = true;
+          return found;
+        });
+        serverOptions.roomHome = (id) => (listed && ++readsSince > 1 ? now(id) : before);
+        expect(await unreadIn(thread.id)).toBe(false);
+        expect(listed).toBe(true);
+      });
+
       it("leaves out of its inbox a Room shared while the inbox was read", async () => {
         const home = await homeListing({});
         const { message, general } = await ownerAsks();
@@ -1651,6 +1698,42 @@ describe("CLI socket server", () => {
         expect(await roomBodies(thread.id)).toContain("as the person");
       });
 
+      it.each([
+        [
+          "while an automation's run holds the home",
+          () => {
+            holdUndispatchedRun("run_automation", 1);
+            callerRunSecret = undefined;
+          },
+        ],
+        [
+          "with the secret of a run that ended",
+          () => {
+            callerRunSecret = "c".repeat(64);
+          },
+        ],
+      ])(
+        "gives a CLI caller that asks as the person %s an agent's view, with nothing from a shared Room",
+        async (_, caller) => {
+          await homeListing({ grants: [share()] });
+          const { thread } = await ownerAsks();
+          caller();
+          const person = { cwd: workspaceRoot, actor: "human" as const };
+          const room = cliThreadId(thread.id);
+          expect((await invoke("inbox", person)).threads.map((row) => row.id)).not.toContain(room);
+          await expect(
+            invoke("reply", {
+              ...person,
+              thread: thread.id,
+              body: "as the person",
+              attachments: [],
+              needsDecision: false,
+            }),
+          ).rejects.toThrow("doesn't take part in shared Rooms.");
+          expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
+        },
+      );
+
       it("waits after a pull for a new listing before a Room asks an agent or takes its reply", async () => {
         const home = await homeListing({});
         const { thread, message, general } = await ownerAsks();
@@ -1684,60 +1767,181 @@ describe("CLI socket server", () => {
         );
       });
 
-      it("gives a Room's request once to watches in a row, though a pull held it from the middle one", async () => {
-        const home = await homeListing({});
-        const { message, general } = await ownerAsks();
-        const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
-        expect(ids(first.messages).sort()).toEqual(
-          [cliMessageId(message.id), cliMessageId(general.id)].sort(),
-        );
-        home.pulledFrom({});
-        const later = await ask(general.threadId, "@terminal and the cups");
-        const second = await invoke("watch", {
-          ...terminal(),
-          timeoutMs: 0,
-          cursor: first.cursor,
-        });
-        expect(ids(second.messages)).toEqual([cliMessageId(later.id)]);
-        await home.rosters.forRoom(WORKSPACE_ID);
-        const third = await invoke("watch", {
-          ...terminal(),
-          timeoutMs: 0,
-          cursor: second.cursor,
-        });
-        expect(ids(third.messages)).toEqual([]);
-      });
+      it.each([
+        ["before its walk reads the Room", 0],
+        ["as its walk leaves the Room's request out", 1],
+        ["after it answers", Infinity],
+      ])(
+        "gives a Room's request once to watches in a row, though a pull held it from the middle one and a listing let it in %s",
+        async (_, reads) => {
+          const home = await homeListing({});
+          const { message, general } = await ownerAsks();
+          const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
+          expect(ids(first.messages).sort()).toEqual(
+            [cliMessageId(message.id), cliMessageId(general.id)].sort(),
+          );
+          const listedPrivate = serverOptions.roomHome!(WORKSPACE_ID);
+          home.pulledFrom({});
+          const later = await ask(general.threadId, "@terminal and the cups");
+          // The middle watch reads the pulled home until a listing lets the
+          // Room in, `reads` reads into its walk.
+          const pulled = serverOptions.roomHome!;
+          const page = context.store.listAgentRequestsPage.bind(context.store);
+          let walking = false;
+          let read = 0;
+          vi.spyOn(context.store, "listAgentRequestsPage").mockImplementation(async (input) => {
+            walking = true;
+            return await page(input);
+          });
+          serverOptions.roomHome = (id) =>
+            walking && read++ >= reads ? listedPrivate : pulled(id);
+          const second = await invoke("watch", {
+            ...terminal(),
+            timeoutMs: 0,
+            cursor: first.cursor,
+          });
+          expect(ids(second.messages)).toEqual([cliMessageId(later.id)]);
+          vi.mocked(context.store.listAgentRequestsPage).mockRestore();
+          serverOptions.roomHome = pulled;
+          await home.rosters.forRoom(WORKSPACE_ID);
+          const third = await invoke("watch", {
+            ...terminal(),
+            timeoutMs: 0,
+            cursor: second.cursor,
+          });
+          expect(ids(third.messages)).toEqual([]);
+        },
+      );
 
-      it("counts as given to a run exactly what its watch hands over", async () => {
+      // dohc dispatched a run while the canvas was private: one started in the
+      // Room, or one started in General and woken for the Room's request too.
+      async function runWokenFor(where: string) {
         const home = await homeListing({});
-        const { message } = await ownerAsks("@agent restock the mugs");
-        // dohc dispatched the run for the Room's request while the canvas was private.
-        await dispatchStore.recordTrigger({
-          workspaceId: WORKSPACE_ID,
-          triggerMessageId: message.id,
-          threadId: message.threadId,
-          agentId: "default",
-        });
+        const { message, general } = await ownerAsks("@agent restock the mugs");
+        for (const trigger of where === "General" ? [general, message] : [message])
+          await dispatchStore.recordTrigger({
+            workspaceId: WORKSPACE_ID,
+            triggerMessageId: trigger.id,
+            threadId: trigger.threadId,
+            agentId: "default",
+          });
         const claim = await dispatchStore.claimNextPending(WORKSPACE_ID, { agentId: "default" });
         holdRun(claim!.run.runId);
+        return { home, message, general };
+      }
+      // What the run's watch counts as given, with `during` run as it counts.
+      function counted(during: () => Promise<unknown> | void = () => {}) {
         const cover = dispatchStore.coverDeliveredRequests.bind(dispatchStore);
         const covered: string[] = [];
         vi.spyOn(dispatchStore, "coverDeliveredRequests").mockImplementation(async (input) => {
           covered.push(...input.messageIds);
-          // The canvas is shared as the run's batch is counted.
-          await home.relist({ grants: [share()] });
+          await during();
           return cover(input);
         });
-        const watch = await invoke("watch", { cwd: workspaceRoot, actor: "agent", timeoutMs: 0 });
-        expect(covered).toEqual([message.id]);
-        expect(ids(watch.messages)).toEqual([cliMessageId(message.id)]);
-      });
+        return covered;
+      }
+      const runWatch = async (cursor?: string) =>
+        await invoke("watch", {
+          cwd: workspaceRoot,
+          actor: "agent",
+          timeoutMs: 0,
+          ...(cursor !== undefined && { cursor }),
+        });
+      const runs = ["the Room", "General"];
+
+      it.each(runs)(
+        "counts as given to a run started in %s only what its watch hands over",
+        async (where) => {
+          const { message, general } = await runWokenFor(where);
+          const covered = counted();
+          const watch = await runWatch();
+          const given = [message, ...(where === "General" ? [general] : [])];
+          expect(covered.sort()).toEqual(given.map((row) => row.id).sort());
+          expect(ids(watch.messages).sort()).toEqual(
+            given.map((row) => cliMessageId(row.id)).sort(),
+          );
+        },
+      );
+
+      it.each(runs)(
+        "neither hands nor counts a Room's request for a run started in %s when sharing starts after the walk",
+        async (where) => {
+          const { home, message } = await runWokenFor(where);
+          const before = serverOptions.roomHome!(WORKSPACE_ID);
+          await home.relist({ grants: [share()] });
+          const now = serverOptions.roomHome!;
+          // The walk reads the Room as private, and sharing starts as it returns.
+          const page = context.store.listAgentRequestsPage.bind(context.store);
+          let walked = false;
+          let readsSince = 0;
+          vi.spyOn(context.store, "listAgentRequestsPage").mockImplementation(async (input) => {
+            const found = await page(input);
+            walked = true;
+            return found;
+          });
+          serverOptions.roomHome = (id) => (walked && ++readsSince > 1 ? now(id) : before);
+          const covered = counted();
+          const watch = await runWatch();
+          expect(walked).toBe(true);
+          expect(covered).not.toContain(message.id);
+          expect(ids(watch.messages)).not.toContain(cliMessageId(message.id));
+        },
+      );
+
+      it.each(runs)(
+        "counts but doesn't hand a run started in %s a Room's request when sharing starts as it is counted",
+        async (where) => {
+          const { home, message } = await runWokenFor(where);
+          const covered = counted(() => home.relist({ grants: [share()] }));
+          const watch = await runWatch();
+          expect(covered).toContain(message.id);
+          expect(ids(watch.messages)).not.toContain(cliMessageId(message.id));
+        },
+      );
+
+      it.each(runs)(
+        "hands a run started in %s a Room's request it counted when a pull starts as it is counted",
+        async (where) => {
+          const { home, message } = await runWokenFor(where);
+          const covered = counted(() => home.pulledFrom({ grants: [share()] }));
+          const watch = await runWatch();
+          expect(covered).toContain(message.id);
+          expect(ids(watch.messages)).toContain(cliMessageId(message.id));
+        },
+      );
+
+      it.each(runs)(
+        "neither hands nor counts a Room's request for a run started in %s after a pull in its walk, and hands it once a listing finds the Room private",
+        async (where) => {
+          const { home, message } = await runWokenFor(where);
+          const page = context.store.listAgentRequestsPage.bind(context.store);
+          const spy = vi
+            .spyOn(context.store, "listAgentRequestsPage")
+            .mockImplementation(async (input) => {
+              const found = await page(input);
+              home.pulledFrom({});
+              return found;
+            });
+          const covered = counted();
+          const first = await runWatch();
+          expect(covered).not.toContain(message.id);
+          expect(ids(first.messages)).not.toContain(cliMessageId(message.id));
+          spy.mockRestore();
+          await home.rosters.forRoom(WORKSPACE_ID);
+          const second = await runWatch(first.cursor);
+          expect(covered).toContain(message.id);
+          expect(ids(second.messages)).toContain(cliMessageId(message.id));
+          const third = await runWatch(second.cursor);
+          expect(ids(third.messages)).not.toContain(cliMessageId(message.id));
+        },
+      );
 
       // The watch starts after the request is written, so it holds it from its first read.
       const watchAfterPull = async (home: Awaited<ReturnType<typeof homeListing>>) => {
         const { thread } = await ownerAsks();
         const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
         serverOptions.relistRoom = (workspaceId) => home.rosters.checkRoom(workspaceId);
+        serverOptions.waitRoom = (workspaceId) => home.rosters.waitRoom(workspaceId);
         home.pulledFrom({});
         const asked = await ask(thread.id, "@terminal and the cups");
         const watching = await invoke("watch", {
@@ -1747,6 +1951,23 @@ describe("CLI socket server", () => {
         });
         return { asked, delivered: ids(watching.messages) };
       };
+
+      it("waits on the home's Rooms only while a watch has a Room's request to check, and stops as it ends", async () => {
+        const home = await homeListing({});
+        await ownerAsks();
+        const waits: string[] = [];
+        let released = 0;
+        serverOptions.waitRoom = (workspaceId) => {
+          waits.push(workspaceId);
+          return () => void released++;
+        };
+        const first = await invoke("watch", { ...terminal(), timeoutMs: 0 });
+        expect(waits).toEqual([]);
+        home.pulledFrom({});
+        await invoke("watch", { ...terminal(), timeoutMs: 0, cursor: first.cursor });
+        expect(waits).toEqual([WORKSPACE_ID]);
+        expect(released).toBe(1);
+      });
 
       it("hands a waiting watch a Room's request a listing after a pull, not a paced minute later", async () => {
         const { asked, delivered } = await watchAfterPull(await homeListing({}));
@@ -1974,6 +2195,33 @@ describe("CLI socket server", () => {
         expect(own).toContain("in the Room");
       });
 
+      it("leaves out a notice whose Room message can't be read, once the Room was shared", async () => {
+        const before = await ownerAsks();
+        const endedAtMs = before.message.createdAtMs + 1_000;
+        await homeListing({ endedGrants: [share({ status: "revoked", revokedAtMs: endedAtMs })] });
+        const later = await ask(before.thread.id, "@Sam since", "friend");
+        const notice = (id: string, messageId: string) => ({
+          id,
+          kind: "chat",
+          title: "Friend mentioned you",
+          body: id,
+          sender: { kind: "person", label: "Friend" },
+          createdAtMs: endedAtMs + 1,
+          read: false,
+          opens: { to: "chat", thread: before.thread.id, message: messageId },
+        });
+        serverOptions.notices = async () =>
+          [notice("unreadable", "msg-unreadable"), notice("readable", later.id)] as never;
+        const read = context.store.getMessage.bind(context.store);
+        vi.spyOn(context.store, "getMessage").mockImplementation(async (input) => {
+          if (input.messageId === "msg-unreadable") throw new Error("The message can't be read.");
+          return await read(input);
+        });
+        const notices = JSON.stringify(await invokeAny("notices", terminal() as never));
+        expect(notices).not.toContain("unreadable");
+        expect(notices).toContain("readable");
+      });
+
       it("leaves out a notice that opens only a Room's thread, made while the canvas was shared", async () => {
         const before = await ownerAsks();
         const endedAtMs = before.message.createdAtMs + 1_000;
@@ -1997,17 +2245,24 @@ describe("CLI socket server", () => {
 
       describe("deleting", () => {
         let deleted: string[];
+        // The thread each delete named to the relay.
+        let sentThreads: string[];
         // What happens while the relay is made ready, before the delete goes.
         let preparing: (() => Promise<void>) | undefined;
         beforeEach(() => {
           deleted = [];
+          sentThreads = [];
           preparing = undefined;
           context = {
             ...context,
-            members: (async (input: { messageId: string }, options?: { beforeSend?(): void }) => {
+            members: (async (
+              input: { messageId: string; threadId: string },
+              options?: { beforeSend?(): void },
+            ) => {
               await preparing?.();
               options?.beforeSend?.();
               deleted.push(input.messageId);
+              sentThreads.push(input.threadId);
               return { status: "done" };
             }) as unknown as CliWorkspaceContext["members"],
           };
@@ -2025,6 +2280,8 @@ describe("CLI socket server", () => {
           } as never);
         };
         const sharedRefusal = "An agent can delete only its own messages in a shared Room.";
+        const unnamedRefusal =
+          "An agent that gives no name can't delete messages in a shared Room.";
         const uncheckedRefusal =
           "An agent can delete only its own messages in this Room now, because dohc couldn't check whether this Room is shared. Try again in a moment.";
 
@@ -2035,7 +2292,7 @@ describe("CLI socket server", () => {
           await expect(membersDelete(general.threadId, message.id)).rejects.toThrow(sharedRefusal);
           callerRunSecret = undefined;
           await expect(membersDelete(thread.id, message.id, unnamed())).rejects.toThrow(
-            sharedRefusal,
+            unnamedRefusal,
           );
           await expect(membersDelete(thread.id, "msg-missing", unnamed())).rejects.toThrow(
             "no such message",
@@ -2045,6 +2302,27 @@ describe("CLI socket server", () => {
           await expect(
             membersDelete(thread.id, message.id, { cwd: workspaceRoot, actor: "human" }),
           ).resolves.toMatchObject({ status: "done" });
+        });
+
+        it("refuses a delete in a shared Room before the relay is asked", async () => {
+          await homeListing({ grants: [share()] });
+          const { thread, message } = await ownerAsks();
+          // The relay can't be made ready, so it never reaches its last check.
+          preparing = async () => {
+            throw new Error("The relay isn't reachable.");
+          };
+          await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
+          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
+          expect(deleted).toEqual([]);
+        });
+
+        it("names a Members delete's own thread to the relay, whatever thread it names", async () => {
+          await homeListing({});
+          const { thread, message, general } = await ownerAsks();
+          await expect(membersDelete(general.threadId, message.id)).resolves.toMatchObject({
+            status: "done",
+          });
+          expect(sentThreads).toEqual([thread.id]);
         });
 
         it("refuses a delete when the canvas is shared while the relay is made ready", async () => {
@@ -2114,7 +2392,7 @@ describe("CLI socket server", () => {
           const refusal = "An agent can delete only its own messages in a shared Room.";
           await expect(remove(cliMessageId(message.id))).rejects.toThrow(refusal);
           callerRunSecret = undefined;
-          await expect(remove(own.messageId, unnamed())).rejects.toThrow(refusal);
+          await expect(remove(own.messageId, unnamed())).rejects.toThrow(unnamedRefusal);
           await expect(remove(own.messageId)).resolves.toMatchObject({ deleted: true });
           expect(deleted).toHaveLength(1);
           expect(deleted).not.toContain(message.id);
@@ -2145,6 +2423,36 @@ describe("CLI socket server", () => {
           expect(deleted).toEqual([]);
         });
 
+        it("refuses an agent's delete of a synced message that names it under another's key", async () => {
+          const home = await homeListing({});
+          const { thread } = await ownerAsks();
+          const own = await invoke("reply", {
+            ...terminal(),
+            thread: thread.id,
+            body: "On it",
+            attachments: [],
+            needsDecision: false,
+          });
+          await home.relist({ grants: [share()] });
+          // Another person's agent of the same id wrote it, on their computer.
+          const theirs = deriveChatActorKey({
+            credentials: { serverUrl: "https://relay.example", userId: "friend" },
+            installationId: "their-computer",
+            workspaceId: WORKSPACE_ID,
+            writer: { via: "cli", actor: "agent", agentId: "terminal" },
+            displayName: "Terminal",
+          })!;
+          const read = context.store.getMessage.bind(context.store);
+          vi.spyOn(context.store, "getMessage").mockImplementation(async (input) => {
+            const message = await read(input);
+            return message && { ...message, authorActorKey: theirs };
+          });
+          await expect(remove(own.messageId)).rejects.toThrow(
+            "An agent can delete only its own messages in a shared Room.",
+          );
+          expect(deleted).toEqual([]);
+        });
+
         it("lets an unnamed agent delete nothing in a shared Room, even what it posted", async () => {
           const home = await homeListing({});
           const { thread } = await ownerAsks();
@@ -2157,9 +2465,7 @@ describe("CLI socket server", () => {
             needsDecision: false,
           });
           await home.relist({ grants: [share()] });
-          await expect(remove(posted.messageId, unnamed())).rejects.toThrow(
-            "An agent can delete only its own messages in a shared Room.",
-          );
+          await expect(remove(posted.messageId, unnamed())).rejects.toThrow(unnamedRefusal);
           expect(deleted).toEqual([]);
         });
 
@@ -5355,6 +5661,7 @@ describe("CLI socket server", () => {
   it("tells the person their agent commented on a file, unless dohc started its run", async () => {
     const commented = vi.fn<NonNullable<CliServerOptions["agentCommented"]>>(async () => undefined);
     serverOptions.agentCommented = commented;
+    callerRunSecret = undefined;
     const comment = (body: string) =>
       invokeAny("fileChatStart", {
         cwd: workspaceRoot,
@@ -5381,6 +5688,7 @@ describe("CLI socket server", () => {
     await reply("agent", group.threadId, "Noon.");
     // A run dohc started ends with its own Notice.
     holdRun("run_dispatched");
+    callerRunSecret = RUN_SECRET;
     await comment("Bring water.");
 
     expect(commented.mock.calls.map(([call]) => call)).toEqual([
@@ -6815,10 +7123,14 @@ describe("CLI socket server", () => {
       runId: "run_live",
     } as const;
     // Without the run's secret, or with another, the run id is only a claim.
-    for (const secret of [undefined, "c".repeat(64)]) {
+    // Another run's secret still writes as an agent.
+    for (const [secret, author] of [
+      [undefined, "human"],
+      ["c".repeat(64), "agent"],
+    ] as const) {
       callerRunSecret = secret;
       await invoke("reply", { ...args, attachments: [] });
-      expect(await lastAuthor()).toBe("human");
+      expect(await lastAuthor()).toBe(author);
     }
     // An answer never repeats the secret a request carried: the run's, another,
     // or a malformed one, whether the request worked or failed.

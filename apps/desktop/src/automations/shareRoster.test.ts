@@ -19,7 +19,7 @@ import {
   roomWiring,
   createHistoryLabels,
   reachRosterFor,
-  ROOM_CHECK_GAP_MS,
+  ROOM_CHECK_GAPS_MS,
   SHARE_ROSTER_FRESH_MS,
 } from "./shareRoster";
 
@@ -381,21 +381,21 @@ describe("keeping the roster current", () => {
     return { ...made, wiring, wake };
   }
 
-  it("starts no second Room check while one waits for a pull to end", async () => {
+  it("starts no second Room check while one waits for a pull to end, then lists once", async () => {
     seed();
     const { r, list } = roomRosters(async () => ({ kind: "answered", listing: usable }));
     await r.forRun(WORKSPACE);
     const pullEnds = r.pullStarting(WORKSPACE);
     r.checkRoom(WORKSPACE);
     await vi.advanceTimersByTimeAsync(0);
-    expect(list).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0]);
     r.checkRoom(WORKSPACE);
     await vi.advanceTimersByTimeAsync(0);
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(1);
     pullEnds();
     await vi.advanceTimersByTimeAsync(0);
-    expect(list).toHaveBeenCalledTimes(3);
+    expect(list).toHaveBeenCalledTimes(2);
   });
 
   it("checks a Room a caller asks to, and wakes the agents waiting once the listing lets it in", async () => {
@@ -463,7 +463,7 @@ describe("keeping the roster current", () => {
     // Asked again at once, the next check waits out the gap.
     r.pullStarting(WORKSPACE)();
     r.checkRoom(WORKSPACE);
-    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS - 1);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0] - 1);
     expect(list).toHaveBeenCalledTimes(3);
     await vi.advanceTimersByTimeAsync(1);
     expect(list).toHaveBeenCalledTimes(4);
@@ -531,13 +531,13 @@ describe("keeping the roster current", () => {
       r.checkRoom(WORKSPACE);
       await vi.advanceTimersByTimeAsync(10_000);
       // At most two listings and one wake per check, each check 2 s apart.
-      const checks = 10_000 / ROOM_CHECK_GAP_MS + 1;
+      const checks = 10_000 / ROOM_CHECK_GAPS_MS[0] + 1;
       expect(list.mock.calls.length).toBeLessThanOrEqual(2 * checks);
       expect(onRoomListed.mock.calls.length).toBeLessThanOrEqual(checks);
     },
   );
 
-  it("wakes agents once pulls that overlapped two listings in a row stop", async () => {
+  it("wakes a waiting agent once pulls that overlapped two listings in a row stop, with one listing a check", async () => {
     seed();
     let overlaps = 2;
     const { r, list, onRoomListed } = roomRosters(async () => {
@@ -545,15 +545,192 @@ describe("keeping the roster current", () => {
       return { kind: "answered", listing: usable };
     });
     r.pullStarting(WORKSPACE)();
+    const done = r.waitRoom(WORKSPACE);
     r.checkRoom(WORKSPACE);
     await vi.advanceTimersByTimeAsync(0);
-    expect(list).toHaveBeenCalledTimes(2);
+    expect(list).toHaveBeenCalledTimes(1);
     expect(r.observation(WORKSPACE).pulled).toBe(true);
+    // The agent asks nothing more as it waits: the checks go on, each after its gap.
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0] - 1);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(2);
     expect(onRoomListed).not.toHaveBeenCalled();
-    // Nobody asks again: the check goes on by itself, after the gap.
-    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAP_MS);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[1] - 1);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(list).toHaveBeenCalledTimes(3);
     expect(onRoomListed).toHaveBeenCalledOnce();
+    done();
+  });
+
+  it("checks a Room a minute after its listing answers with nothing usable while an agent waits, and wakes it once the server answers", async () => {
+    seed();
+    let listing: RosterListing = UNUSABLE_LISTING;
+    const { r, list, onRoomListed } = roomRosters(async () => ({ kind: "answered", listing }));
+    r.pullStarting(WORKSPACE)();
+    const done = r.waitRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS - 1);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(onRoomListed).not.toHaveBeenCalled();
+    listing = usable;
+    await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+    expect(onRoomListed).toHaveBeenCalledOnce();
+    done();
+    await vi.advanceTimersByTimeAsync(10 * SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+  });
+
+  it("stops checking a Room once no agent waits on it", async () => {
+    seed();
+    // A pull overlaps every listing, so no listing lets the Room in.
+    const { r, list, onRoomListed } = roomRosters(async () => {
+      r.pullStarting(WORKSPACE)();
+      return { kind: "answered", listing: usable };
+    });
+    r.pullStarting(WORKSPACE)();
+    const watch = r.waitRoom(WORKSPACE);
+    const thread = r.waitRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0]);
+    expect(list).toHaveBeenCalledTimes(2);
+    watch();
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[1]);
+    expect(list).toHaveBeenCalledTimes(3);
+    // The last one ends while the next check is due.
+    thread();
+    thread();
+    await vi.advanceTimersByTimeAsync(10 * SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(3);
+    // An agent that only asks gets one check.
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(10 * SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(4);
+    expect(onRoomListed).not.toHaveBeenCalled();
+  });
+
+  it("checks a Room again after its gap for an agent that asked while the last check listed", async () => {
+    seed();
+    let asks = 1;
+    const { r, list } = roomRosters(async () => {
+      r.pullStarting(WORKSPACE)();
+      if (asks-- > 0) r.checkRoom(WORKSPACE);
+      return { kind: "answered", listing: usable };
+    });
+    r.pullStarting(WORKSPACE)();
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0]);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(10 * SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists once for a Room's write when a pull overlaps a listing that answers with nothing usable", async () => {
+    seed();
+    const { r, list } = roomRosters(async () => {
+      r.pullStarting(WORKSPACE)();
+      return { kind: "answered", listing: UNUSABLE_LISTING };
+    });
+    await r.forRoom(WORKSPACE);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("makes no paced listing for a Room after nothing usable once no agent waits on it", async () => {
+    seed();
+    const { r, list } = roomRosters(async () => ({ kind: "answered", listing: UNUSABLE_LISTING }));
+    r.pullStarting(WORKSPACE)();
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(10 * SHARE_ROSTER_FRESH_MS);
+    expect(list).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts a Room check after the listing under way, and lists at once when a pull came during it", async () => {
+    seed();
+    let release!: () => void;
+    const { r, list, onRoomListed } = roomRosters(async () => {
+      if (list.mock.calls.length === 1) await new Promise<void>((resolve) => (release = resolve));
+      return { kind: "answered", listing: usable };
+    });
+    const first = r.requestRefresh(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    // A pull starts and ends while it lists.
+    r.pullStarting(WORKSPACE)();
+    const done = r.waitRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    release();
+    await first;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(2);
+    expect(onRoomListed).toHaveBeenCalledOnce();
+    done();
+  });
+
+  it("starts no check it had due once a listing answers with nothing usable, and leaves the Room to the paced listing", async () => {
+    seed();
+    let answer = (): RosterListing => {
+      r.pullStarting(WORKSPACE)();
+      return usable;
+    };
+    const { r, list } = roomRosters(async () => ({ kind: "answered", listing: answer() }));
+    r.pullStarting(WORKSPACE)();
+    const done = r.waitRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(list).toHaveBeenCalledTimes(1);
+    // Before the next check is due, another listing answers with nothing usable.
+    answer = () => UNUSABLE_LISTING;
+    await r.relist(WORKSPACE);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS - 1);
+    expect(list).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(list).toHaveBeenCalledTimes(3);
+    done();
+  });
+
+  it("lists a waiting agent's Room less often as pulls go on overlapping its listings, and starts over once one lets it in", async () => {
+    seed();
+    let pulls = true;
+    const { r, list, onRoomListed } = roomRosters(async () => {
+      if (pulls) r.pullStarting(WORKSPACE)();
+      return { kind: "answered", listing: usable };
+    });
+    r.pullStarting(WORKSPACE)();
+    const done = r.waitRoom(WORKSPACE);
+    r.checkRoom(WORKSPACE);
+    const perMinute: number[] = [];
+    for (let minute = 1; minute <= 10; minute++) {
+      const before = list.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS);
+      perMinute.push(list.mock.calls.length - before);
+    }
+    // At 0, 2, 7 and 22 s, then each minute.
+    expect(perMinute).toEqual([4, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(onRoomListed).not.toHaveBeenCalled();
+    pulls = false;
+    await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS);
+    expect(onRoomListed).toHaveBeenCalledOnce();
+    // The next wait starts over at the shortest gap.
+    pulls = true;
+    r.pullStarting(WORKSPACE)();
+    r.checkRoom(WORKSPACE);
+    const listed = list.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(ROOM_CHECK_GAPS_MS[0] + ROOM_CHECK_GAPS_MS[1]);
+    expect(list.mock.calls.length - listed).toBe(3);
+    done();
   });
 
   it("wakes an agent that asks as the check's last listing ends", async () => {

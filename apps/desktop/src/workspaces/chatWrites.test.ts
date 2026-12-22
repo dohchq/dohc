@@ -1394,6 +1394,37 @@ describe("chat writes", () => {
     }
   });
 
+  it("lists a home's shares at most every 15 s for agent writes its listing can't let into a Room", async () => {
+    vi.useFakeTimers();
+    try {
+      const test = fixture();
+      inRoom(test);
+      const list = vi.fn(async (): Promise<RosterAnswer> => ({
+        kind: "answered",
+        listing: { grants: null, problem: { kind: "unusable-listing" } },
+      }));
+      const rosters = realRoster(test, list);
+      await rosters.requestRefresh("workspace");
+      rosters.pullStarting("workspace")();
+      for (let write = 0; write < 150; write++) {
+        await expect(
+          test.writes.sendMessage(test.place, {
+            writer: AGENT,
+            threadId: "thread",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        ).rejects.toThrow("dohc couldn't check");
+        await vi.advanceTimersByTimeAsync(100);
+      }
+      expect(list.mock.calls.length).toBeGreaterThanOrEqual(1);
+      expect(list.mock.calls.length).toBeLessThanOrEqual(2);
+      expectNothingWritten(test);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("wakes a Room's agent in a home that doesn't sync, even when its folder's sync record can't be read", async () => {
     const test = fixture();
     inRoom(test);

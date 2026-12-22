@@ -727,20 +727,28 @@ dohc's CLI or MCP tools on this computer takes no part there. That covers agents
 agents that give no name and runs started from another chat. The Room's own run is the exception
 and works in its own Room. An agent's watch, inbox, unread requests and threads, mentions of its
 handle, notices, forwarding to its thread and reminders leave the Room out. A post, reply or
-reaction an agent makes in the Room is refused when the write commits, and it deletes only
-messages it wrote there. The refusal says whether the Room is shared or dohc couldn't check it.
-Posts in the canvas's Group outside the Room's chat work as before.
+reaction an agent makes in the Room is refused when the write commits. An agent deletes only
+messages it wrote there, and an agent that gives no name deletes none. The refusal says whether
+the Room is shared or dohc couldn't check it. Posts in the canvas's Group outside the Room's chat
+work as before.
 
 dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
-tell, a request waits until dohc lists who can read the canvas again. While agents wait, that check
-lists one at a time per home, at most once every 2 seconds, and only a listing no pull overlapped
-wakes them. A listing that can't be used falls back to the usual one-minute pacing. With listings
-of 300 ms and 1 s and a pull every 1.5 s, a waiting request arrived within 2.2 and 6.2 seconds.
-An agent's write lists first, and a message forwarded to an agent's thread or a delete checks the
-Room again just before it goes. After a share ends, what was asked while it lasted doesn't arrive as new work. Reads
-it asks for by id or by thread still answer. Your own CLI commands work in the Room as before.
-Like owner-only commands, the rule sits within this computer's account, so it doesn't stop another
-process running as the same OS user from calling the CLI. See the
+tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
+runs one check at a time, each with one listing, and only a listing no pull overlapped wakes them.
+While a pull keeps overlapping, the next check starts 2, 5 and then 15 seconds after the last, and
+then once a minute. A listing that wakes them starts the gaps over. After a listing that answers
+with nothing usable, only the paced listing a minute later checks again. Checks stop once no agent
+waits. With a pull every 1.5 seconds, a waiting request arrived within 3.6 seconds with 300 ms
+listings and within 8.8 seconds with 1 s listings. An agent's write lists first, at most once every
+15 seconds while listings get no usable answer. A message forwarded to an agent's thread, or a
+delete, checks the Room again just before it goes. After a share ends, what was asked while it
+lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
+
+Your own CLI commands work in the Room as before, except while an automation's run works in that
+home. dohc can't then tell your commands from the run's, so they get an agent's view and stay out
+of a shared Room until the run ends. A command that carries the secret of a run that has ended
+counts as an agent's too. Like owner-only commands, the rule sits within this computer's account,
+so it doesn't stop another process running as the same OS user from calling the CLI. See the
 [CLI server tests](../../apps/desktop/src/cli/cliServer.test.ts) and the
 [agent thread tests](../../apps/desktop/src/agentThreads/agentThreads.test.ts).
 

@@ -395,6 +395,7 @@ function fixture(
       ownRoomMessage: vi.fn(() => () => false),
       roomHome: vi.fn(() => null),
       relistRoom: vi.fn(),
+      waitRoom: vi.fn(() => () => {}),
       agentRunWorkspace: vi.fn(() => undefined),
       agentRunBySecret: vi.fn((): AgentRunSlot => null),
       getStatus: vi.fn(() => ({
@@ -535,11 +536,13 @@ it("gives the CLI each home's Rooms as main checks them", async () => {
   expect(f.dependencies.activity.roomHome).toHaveBeenCalledWith("workspace");
 });
 
-it("asks main to check a home's Room when the CLI can't tell whether it is shared", async () => {
+it("asks main to check a home's Room when the CLI can't tell whether it is shared, and while an agent waits on it", async () => {
   const f = fixture();
   await f.create().startDesktopCliServer();
   f.options().relistRoom?.("workspace");
   expect(f.dependencies.activity.relistRoom).toHaveBeenCalledExactlyOnceWith("workspace");
+  f.options().waitRoom?.("workspace");
+  expect(f.dependencies.activity.waitRoom).toHaveBeenCalledExactlyOnceWith("workspace");
 });
 
 describe("desktop CLI workspace context", () => {

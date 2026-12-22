@@ -1314,6 +1314,29 @@ export function createChatWrites(dependencies: {
     }
   }
 
+  // Whether this agent wrote a message on this computer, signed in as now or
+  // before any sign-in. An unnamed agent's message names no agent, so it is no
+  // agent's own.
+  async function agentWrote(
+    workspaceId: string,
+    message: Pick<ChatMessage, "authorAgentId" | "authorActorKey">,
+    agentId: string,
+  ): Promise<boolean> {
+    if (message.authorAgentId !== agentId || message.authorActorKey === undefined) return false;
+    await warmCredentials();
+    const credentials = currentCredentials();
+    return [null, credentials].some(
+      (signedIn) =>
+        deriveChatActorKey({
+          credentials: signedIn,
+          installationId: localInstallationId(),
+          workspaceId,
+          writer: { via: "cli", actor: "agent", agentId },
+          displayName: "",
+        }) === message.authorActorKey,
+    );
+  }
+
   return {
     createFileThread,
     sendMessage,
@@ -1323,6 +1346,7 @@ export function createChatWrites(dependencies: {
     mayComment,
     host,
     roomChecked,
+    agentWrote,
   };
 }
 
@@ -1367,12 +1391,3 @@ export function deriveChatActorKey(input: {
 }
 
 export type ChatWrites = ReturnType<typeof createChatWrites>;
-
-// Whether an agent wrote a message. An unnamed agent's message names no agent,
-// so it is no agent's own.
-export function agentWroteHere(
-  message: Pick<ChatMessage, "authorAgentId" | "authorActorKey">,
-  agentId: string,
-): boolean {
-  return message.authorAgentId === agentId && message.authorActorKey !== undefined;
-}

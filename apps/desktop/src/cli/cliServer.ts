@@ -62,7 +62,7 @@ import {
 import { shareCanvas } from "./shareCanvas";
 import type { RoomRunReads } from "../workspaces/roomReads";
 import { agentDeletesOwn, type RoomWorkspace } from "../workspaces/room";
-import type { AgentRooms } from "../workspaces/sharedRoomRequests";
+import { requestsLeftOut, type AgentRooms } from "../workspaces/sharedRoomRequests";
 import { roomBrowser, type CliBrowser } from "./browser";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
@@ -233,7 +233,7 @@ import {
   type AdmittedCall,
   type UpdateRequest,
 } from "./socketAdmission";
-import { agentWroteHere, type ChatWrites } from "../workspaces/chatWrites";
+import type { ChatWrites } from "../workspaces/chatWrites";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
   changeAuthor,
@@ -910,10 +910,16 @@ export interface CliServerOptions {
   // A home as its Rooms are checked, for what an agent may do there.
   // Without it, every Room reads as shared.
   roomHome?(workspaceId: string): RoomWorkspace | null;
-  // Asks for a home's Rooms to be checked again when a pull keeps an agent
-  // out of them until then: a listing 2 s after the last one at most, and
-  // the minute's pacing once listings stop answering.
+  // Asks for a home's Rooms to be checked again when dohc can't tell whether
+  // one is shared, as after a pull. A home runs one check at a time, each
+  // with one listing. While an agent still waits, the next starts 2, 5, then
+  // 15 s after the last, and then a minute after; a listing that lets the
+  // Rooms be checked starts over. After a listing with nothing usable, only
+  // the paced listing a minute later checks them. Checks stop once no agent
+  // waits.
   relistRoom?(workspaceId: string): void;
+  // An agent waits on a home's Rooms until it calls the function this returns.
+  waitRoom?(workspaceId: string): () => void;
   // Which messages a Room's run may read in its Room. Without it, none.
   ownRoomMessage?(
     workspaceId: string,
@@ -4290,14 +4296,18 @@ async function dispatchWorkspace(
     case "groups":
       return listGroups(chats);
 
-    case "threads":
+    case "threads": {
+      const rooms = context.agentRooms;
       return listGroupThreads(chats, {
         group: request.args.group,
         reader:
           context.writer.actor === "agent"
             ? chatAgentReader(context, context.run?.runId ?? null)
             : null,
+        // A Room shared while the list was read leaves its threads read.
+        ...(rooms && { stillUnread: (threadId, at) => rooms.openAt(threadId, at) }),
       });
+    }
 
     case "show": {
       const shown = await showChat(chats, request.args);
@@ -4461,7 +4471,8 @@ async function dispatchWorkspace(
         });
       }
       mentions.sort((left, right) => right.createdAtMs - left.createdAtMs);
-      // Sharing is read again as the answer goes, since it may have started meanwhile.
+      // Sharing is read again as the answer goes, since it may have started
+      // meanwhile. The threads above are agent chats, in no Room.
       const rooms = context.agentRooms;
       if (!rooms) return { threads: inboxThreads, mentions };
       const engineIds = new Map(
@@ -4472,7 +4483,7 @@ async function dispatchWorkspace(
         return engineId !== undefined && rooms.openAt(engineId, at);
       };
       return {
-        threads: inboxThreads.filter((thread) => open(thread.id, thread.updatedAtMs)),
+        threads: inboxThreads,
         mentions: mentions.filter((mention) => open(mention.threadId, mention.createdAtMs)),
       };
     }
@@ -4998,13 +5009,15 @@ async function agentDelete(
     .catch(() => undefined);
   if (!message) throw new CliCommandError(`no such message: ${messageId}`);
   const { threadId } = message;
-  if (agentWroteHere(message, context.writer.agent.id)) return { threadId };
+  if (await options.chatWrites.agentWrote(context.workspaceId, message, context.writer.agent.id))
+    return { threadId };
   const room = await rooms.roomOf(threadId);
   if (room && rooms.standing(room) !== "open")
     await options.chatWrites.roomChecked(context.workspaceId);
   const beforeSend = () => {
     const standing = rooms.standing(room);
-    if (standing !== "open") throw new CliCommandError(agentDeletesOwn(standing));
+    if (standing !== "open")
+      throw new CliCommandError(agentDeletesOwn(standing, context.writer.agent.kind !== "unnamed"));
   };
   beforeSend();
   return { threadId, beforeSend };
@@ -5137,32 +5150,6 @@ function compareWatchSeen([leftAt, leftId]: WatchSeen, [rightAt, rightId]: Watch
 // A run dohc started waits as its run's reader: for the requests its agent
 // was woken for, which include replies in threads it posted in. Any other
 // agent waits as itself or as the unnamed agent.
-// The seen requests a walk didn't meet that sit in a Room the agent can't
-// take part in now. They stay seen, so the Room's opening gives none again.
-// `threads` keeps each message's thread, or null when it is gone, across a
-// watch's walks.
-async function heldFromWalk(
-  context: CliWorkspaceContext,
-  unmet: WatchSeen[],
-  threads: Map<string, string | null>,
-): Promise<Set<WatchSeen>> {
-  const rooms = context.agentRooms;
-  if (!rooms || unmet.length === 0) return new Set();
-  const found = await Promise.all(
-    unmet.map(async ([at, messageId]) => {
-      if (!threads.has(messageId)) {
-        const message = await context.store
-          .getMessage({ workspaceId: context.workspaceId, messageId })
-          .catch(() => undefined);
-        threads.set(messageId, message?.threadId ?? null);
-      }
-      const threadId = threads.get(messageId);
-      return !!threadId && !rooms.open(await rooms.roomOf(threadId), at);
-    }),
-  );
-  return new Set(unmet.filter((_, index) => found[index]));
-}
-
 async function watchMessages(
   request: Extract<CliRequest, { verb: "watch" }>,
   context: CliWorkspaceContext,
@@ -5222,7 +5209,6 @@ async function watchMessages(
   }
   const empty = { messages: [], cursor: request.args.cursor ?? encode([]) };
   const seenIds = new Set(seen.map(([, messageId]) => messageId));
-  const seenThreads = new Map<string, string | null>();
   let waiters = chatWaiters.get(options);
   if (!waiters) chatWaiters.set(options, (waiters = new ChatMessageWaiters()));
   const signals = [connectionSignal, context.signal].filter(
@@ -5230,36 +5216,61 @@ async function watchMessages(
   );
   // An agent you run reads as listening until the wait ends, aborts or times out.
   const endWait = context.connected ? options.agentWaiting?.(context.connected.agentId) : undefined;
-  const engineIds = new WeakMap<object, string[]>();
   // What each answer's walk returned, with each request's thread, and the
   // seen requests it kept.
-  const walks = new WeakMap<
-    object,
-    { kept: WatchSeen[]; returned: WatchSeen[]; threads: string[] }
-  >();
-  // An answer as it goes out: a request in a Room the agent no longer takes
-  // part in stays out, and unseen.
-  const recheck = (result: CliResultByVerb["watch"]): CliResultByVerb["watch"] => {
-    const walk = walks.get(result);
-    const rooms = context.agentRooms;
-    if (!walk || !rooms) return result;
-    const keep = walk.returned.map(([at], index) => rooms.openAt(walk.threads[index]!, at));
-    if (keep.every(Boolean)) return result;
-    const returned = walk.returned.filter((_, index) => keep[index]);
-    const checked = {
-      messages: result.messages.filter((_, index) => keep[index]),
-      cursor: encode([...walk.kept, ...returned]),
+  type Walk = {
+    kept: WatchSeen[];
+    returned: WatchSeen[];
+    threads: string[];
+    messages: CliResultByVerb["watch"]["messages"];
+  };
+  const walks = new WeakMap<object, Walk>();
+  // The walk with only the requests `keep` keeps. One left out stays unseen.
+  const narrow = (walk: Walk, keep: (threadId: string, at: number) => boolean): Walk => {
+    const keeps = walk.returned.map(([at], index) => keep(walk.threads[index]!, at));
+    if (keeps.every(Boolean)) return walk;
+    const kept = <T>(rows: T[]) => rows.filter((_, index) => keeps[index]);
+    return {
+      kept: walk.kept,
+      returned: kept(walk.returned),
+      threads: kept(walk.threads),
+      messages: kept(walk.messages),
     };
-    walks.set(checked, {
-      ...walk,
-      returned,
-      threads: walk.threads.filter((_, index) => keep[index]),
-    });
-    engineIds.set(
-      checked,
-      returned.map(([, messageId]) => messageId),
-    );
-    return checked;
+  };
+  // An answer as it goes out: a request in a Room the agent can't take part
+  // in now stays out, and unseen. A run counts what goes as given, and after
+  // that, what is now known shared stays out for good.
+  const settle = async (result: CliResultByVerb["watch"]) => {
+    const found = walks.get(result);
+    const rooms = context.agentRooms;
+    if (!found) return result;
+    let walk = rooms ? narrow(found, (thread, at) => rooms.openAt(thread, at)) : found;
+    if (runId !== null && walk.returned.length > 0) {
+      await context.dispatchStore.coverDeliveredRequests({
+        workspaceId: context.workspaceId,
+        runId,
+        messageIds: walk.returned.map(([, messageId]) => messageId),
+      });
+      if (rooms)
+        walk = narrow(
+          walk,
+          (thread, at) => rooms.openAt(thread, at) || rooms.standingAt(thread) === "unchecked",
+        );
+    }
+    return walk === found
+      ? result
+      : { messages: walk.messages, cursor: encode([...walk.kept, ...walk.returned]) };
+  };
+  // While a Room keeps a request out until dohc checks it again, the watch
+  // waits on the home's Rooms, so their checks go on.
+  let roomWait: (() => void) | undefined;
+  let ended = false;
+  const waitOnRooms = (waits: boolean) => {
+    if (waits && !ended) roomWait ??= options.waitRoom?.(context.workspaceId);
+    else {
+      roomWait?.();
+      roomWait = undefined;
+    }
   };
   const waited = waiters.wait<CliResultByVerb["watch"]>({
     signal: signals.length ? AbortSignal.any(signals) : undefined,
@@ -5273,10 +5284,12 @@ async function watchMessages(
     // until the batch is full or the walk reaches the end. A late arrival
     // with an older time is still met.
     query: async () => {
+      const asked = context.agentRooms?.asked() ?? 0;
       const messages: CliResultByVerb["watch"]["messages"] = [];
       const returned: WatchSeen[] = [];
       const threads: string[] = [];
       const met = new Set<string>();
+      const leftOut = new Set<string>();
       let bytes = 0;
       let stoppedAt: WatchSeen | null = null;
       let after: { createdAtMs: number; messageId: string } | undefined;
@@ -5289,6 +5302,7 @@ async function watchMessages(
           ...(after === undefined ? {} : { after }),
           limit: WATCH_PAGE,
         });
+        for (const messageId of requestsLeftOut(page)) leftOut.add(messageId);
         for (const unread of page.requests) {
           if (seenIds.has(unread.messageId)) {
             met.add(unread.messageId);
@@ -5322,51 +5336,33 @@ async function watchMessages(
         if (!page.more || !last) break;
         after = { createdAtMs: last.createdAtMs, messageId: last.messageId };
       }
-      // A seen request the walk met is still unread. One past where it
-      // stopped was not reached. One in a Room the agent can't take part in
-      // now was held from the walk. Any other is read now, so it drops.
-      const reached = new Set(
-        seen.filter(
-          (entry) =>
-            met.has(entry[1]) || (stoppedAt !== null && compareWatchSeen(entry, stoppedAt) >= 0),
-        ),
+      // A seen request the walk met is still unread, and so is one a Room
+      // kept out of it. One past where it stopped was not reached. Any other
+      // is read now, so it drops.
+      const kept = seen.filter(
+        (entry) =>
+          met.has(entry[1]) ||
+          leftOut.has(entry[1]) ||
+          (stoppedAt !== null && compareWatchSeen(entry, stoppedAt) >= 0),
       );
-      const held = await heldFromWalk(
-        context,
-        seen.filter((entry) => !reached.has(entry)),
-        seenThreads,
-      );
-      const kept = seen.filter((entry) => reached.has(entry) || held.has(entry));
       const found = { messages, cursor: encode([...kept, ...returned]) };
-      engineIds.set(
-        found,
-        returned.map(([, messageId]) => messageId),
-      );
-      walks.set(found, { kept, returned, threads });
+      walks.set(found, { kept, returned, threads, messages });
+      waitOnRooms((context.agentRooms?.asked() ?? 0) > asked);
       return found;
     },
   });
-  if (runId !== null) {
-    // The run answers what it was given, so no run after it starts for those
-    // requests. Only the batch this watch returns counts: a query still in
-    // flight when the wait timed out or was cancelled delivered nothing.
-    const result = recheck(await waited);
-    const delivered = engineIds.get(result);
-    if (delivered !== undefined && delivered.length > 0) {
-      await context.dispatchStore.coverDeliveredRequests({
-        workspaceId: context.workspaceId,
-        runId,
-        messageIds: delivered,
-      });
-    }
-    return result;
-  }
-  if (!endWait) return waited.then(recheck);
+  const answered = waited
+    .finally(() => {
+      ended = true;
+      waitOnRooms(false);
+    })
+    .then(settle);
+  if (!endWait) return answered;
   // A refused or aborted wait clears at once; an answered one holds briefly.
-  return waited.then(
+  return answered.then(
     (result) => {
       endWait();
-      return recheck(result);
+      return result;
     },
     (error: unknown) => {
       endWait(false);

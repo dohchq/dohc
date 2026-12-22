@@ -129,6 +129,7 @@ export const SOCKET_SAMPLES: {
     { request: { action: "invite", email: "sam@example.com" } },
     { request: { action: "link", change: "reset" } },
     { request: { action: "role", person: "sam@example.com", role: "admin" } },
+    { request: { action: "deleteMessage", threadId: "thread-1", messageId: "msg-1" } },
   ],
   accountDeletePreview: [{}],
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],

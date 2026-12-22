@@ -49,6 +49,8 @@ export interface AgentThreadsDependencies {
   roomHome(workspaceId: string): RoomWorkspace | null;
   /** Asks for a home's shares to be listed again, when a pull keeps agents out of its Rooms until then. */
   relistRoom?(workspaceId: string): void;
+  /** Waits on a home's Rooms until the returned function is called. */
+  waitRoom?(workspaceId: string): () => void;
   /** Where the forwarded messages that wait for an answer are kept. */
   ledger: ForwardLedger;
   /** A workspace's lines changed: what each agent thread is doing with its last message. */
@@ -226,6 +228,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     tool: dependencies.t3Code,
     chats: dependencies.chats,
     rooms,
+    ...(dependencies.waitRoom && { waitRoom: dependencies.waitRoom }),
     onProblem: dependencies.onProblem,
     workspace: serving,
     onForwarded: (forwarded) => {

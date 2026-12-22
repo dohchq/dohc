@@ -68,7 +68,12 @@ export interface ForwardingDependencies {
    * part in stays unread, and nothing goes. While dohc can't check the Room,
    * later requests in its thread wait for the next pass too.
    */
-  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open" | "standing">;
+  rooms?(workspaceId: string): Pick<AgentRooms, "roomOf" | "open" | "standing" | "asked">;
+  /**
+   * Waits on a workspace's Rooms until the returned function is called, while
+   * a pass leaves a request for dohc to check its Room again.
+   */
+  waitRoom?(workspaceId: string): () => void;
   tool: AgentThreadTool;
   /**
    * What stopped an agent's messages in a workspace, and null once they reach
@@ -123,6 +128,18 @@ export function createForwarding(dependencies: ForwardingDependencies) {
   const taken = new Set<string>();
   const MAX_TAKEN = 1_000;
   let stopped = false;
+  // Each workspace whose last pass left a request until dohc checks its Room again.
+  const roomWaits = new Map<string, () => void>();
+  const waitOnRooms = (workspaceId: string, waits: boolean) => {
+    const waiting = roomWaits.get(workspaceId);
+    if (waits && !waiting && !stopped) {
+      const done = dependencies.waitRoom?.(workspaceId);
+      if (done) roomWaits.set(workspaceId, done);
+    } else if (!waits && waiting) {
+      roomWaits.delete(workspaceId);
+      waiting();
+    }
+  };
 
   const report = (workspaceId: string, agentId: string | null, problem: unknown) => {
     const key = `${workspaceId}\n${agentId ?? ""}`;
@@ -174,7 +191,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     agent: ServedAgent,
     request: Request,
     live: () => boolean,
-    rooms: Pick<AgentRooms, "roomOf" | "open" | "standing"> | undefined,
+    rooms: Pick<AgentRooms, "roomOf" | "open" | "standing" | "asked"> | undefined,
     held: Set<string>,
   ): Promise<boolean> {
     if (!live()) return false;
@@ -279,6 +296,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
     if (!workspace) return true;
     let reached = true;
     const rooms = dependencies.rooms?.(workspaceId);
+    const asked = rooms?.asked() ?? 0;
     for (const agent of workspace.agents) {
       try {
         const held = new Set<string>();
@@ -292,6 +310,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
         say(agent.id, error);
       }
     }
+    if (live()) waitOnRooms(workspaceId, (rooms?.asked() ?? 0) > asked);
     return reached;
   }
 
@@ -378,6 +397,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       }
       clearTimeout(retries.get(workspaceId)?.timer);
       retries.delete(workspaceId);
+      waitOnRooms(workspaceId, false);
       for (const key of [...stuck]) {
         const [stuckIn, agentId] = key.split("\n");
         if (stuckIn === workspaceId) report(workspaceId, agentId || null, null);
@@ -387,6 +407,7 @@ export function createForwarding(dependencies: ForwardingDependencies) {
       stopped = true;
       for (const { timer } of retries.values()) clearTimeout(timer);
       retries.clear();
+      for (const workspaceId of [...roomWaits.keys()]) waitOnRooms(workspaceId, false);
     },
   };
 }
