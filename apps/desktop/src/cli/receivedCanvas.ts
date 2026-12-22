@@ -9,7 +9,6 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { inkPath, isCanvasFolder } from "../canvasFolder";
 import { isWorkCard, sharedSource, workReferences } from "../canvasLayout";
-import { RelaySessionError } from "../mainChatIpcHandlers";
 import { SERVER_SESSION_ENDED } from "../workspaces/relayShareResponses";
 import { readCanvasLayout } from "../workspaces/roomLayout";
 import type { ShareViewInfo } from "../workspaces/shareViewInfo";
@@ -68,20 +67,29 @@ export function projectCanvasList(
   };
 }
 
-// The server's answer that this account can't have what it asked for. Any other
-// failure, such as a lost connection or a busy server, says nothing about access.
-function refused(error: unknown): boolean {
-  if (error instanceof ShareUnavailableError) return true;
-  const status = error instanceof Error && "status" in error ? error.status : undefined;
-  return status === 403 || status === 404 || status === 409 || status === 410;
-}
+const statusOf = (error: unknown) =>
+  error instanceof Error && "status" in error && typeof error.status === "number"
+    ? error.status
+    : null;
+
+// The server's answer that this account can't have what it asked for. An
+// archived list answers 409. Any other failure, such as a lost connection or a
+// busy server, says nothing about access.
+const refused = (error: unknown) =>
+  error instanceof ShareUnavailableError || [403, 404, 409, 410].includes(statusOf(error) ?? 0);
 
 // Why the server didn't confirm something. Nothing is returned either way.
-function unchecked(error: unknown, words: string): CliCommandError {
+function unchecked(error: unknown, words: string): Error {
   if (error instanceof RelayUnauthorizedError) return new CliCommandError(SERVER_SESSION_ENDED);
-  if (error instanceof RelaySessionError || error instanceof RelayApiVersionError)
-    return new CliCommandError(error.message);
-  return new CliCommandError(`${words} Check your connection, then try again.`);
+  if (error instanceof RelayApiVersionError) return new CliCommandError(error.message);
+  // The caller stopped waiting.
+  if (error instanceof Error && error.name === "AbortError") return error;
+  const status = statusOf(error);
+  if (status !== null && (status === 429 || status >= 500))
+    return new CliCommandError(`${words} The server is busy. Wait a moment, then try again.`);
+  if (error instanceof TypeError || (error instanceof Error && error.name === "TimeoutError"))
+    return new CliCommandError(`${words} Check your connection, then try again.`);
+  return new CliCommandError(`${words} Try again. If it keeps failing, update dohc.`);
 }
 
 // A local projection can outlive access. Check the same recipient and grant

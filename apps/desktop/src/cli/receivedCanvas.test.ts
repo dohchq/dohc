@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { describe, expect, it, vi } from "vitest";
+import { relayApiFetch } from "../workspaces/sharedChannels";
 import { fetchShareViewInfo } from "../workspaces/shareViewInfo";
 import { readReceivedCanvas } from "./receivedCanvas";
 
@@ -273,14 +274,30 @@ describe("a received canvas the server didn't confirm", () => {
 
   const answers = (fetchAnswer: () => Promise<Response>) => (shareId: string) =>
     fetchShareViewInfo({
-      relay: { baseUrl: "https://relay.test", token: "token", fetch: fetchAnswer },
+      relay: { baseUrl: "https://relay.test", token: "token", fetch: relayApiFetch(fetchAnswer) },
       shareId,
     });
 
   it.each([
     ["offline", () => Promise.reject(new TypeError("fetch failed")), /Check your connection/],
-    ["busy", async () => new Response("{}", { status: 429 }), /Check your connection/],
-    ["down", async () => new Response("{}", { status: 503 }), /Check your connection/],
+    [
+      "too slow",
+      () => Promise.reject(new DOMException("timed out", "TimeoutError")),
+      /Check your connection/,
+    ],
+    ["busy", async () => new Response("{}", { status: 429 }), /server is busy/],
+    ["down", async () => new Response("{}", { status: 503 }), /server is busy/],
+    ["unreadable", async () => new Response("{}"), /could not check .* update dohc/],
+    [
+      "too new",
+      async () => Response.json({ code: "api_version_too_old" }, { status: 400 }),
+      /Update dohc, then try again/,
+    ],
+    [
+      "no longer awaited",
+      () => Promise.reject(new DOMException("stopped waiting", "AbortError")),
+      /^stopped waiting$/,
+    ],
     ["signed out", async () => new Response("{}", { status: 401 }), /Sign in again/],
     ["refused", async () => new Response("{}", { status: 403 }), /check your access/],
     ["ended", async () => new Response("{}", { status: 404 }), /check your access/],
@@ -299,18 +316,19 @@ describe("a received canvas the server didn't confirm", () => {
   const listAnswer = (status: number) => Object.assign(new Error("no"), { status });
 
   it.each([
-    ["the network fails", new TypeError("fetch failed")],
-    ["the server is busy", listAnswer(429)],
-    ["the server is down", listAnswer(503)],
-  ])("says a list didn't load when %s", (_name, error) =>
+    ["the network fails", new TypeError("fetch failed"), /Check your connection/],
+    ["the server is busy", listAnswer(429), /server is busy/],
+    ["the server is down", listAnswer(503), /server is busy/],
+    ["dohc can't read its description", new Error("description is invalid"), /update dohc/],
+  ])("says a list didn't load when %s", (_name, error, cause) =>
     withCanvas(async ({ session, lists }) => {
       const describeList = vi.fn(async (id: string) => {
         if (id === lists[1]) throw error;
         return await session.describeList(id);
       });
-      await expect(readReceivedCanvas({ ...session, describeList })).rejects.toThrow(
-        /could not load a list on this canvas/,
-      );
+      const read = readReceivedCanvas({ ...session, describeList });
+      await expect(read).rejects.toThrow(/could not load a list on this canvas/);
+      await expect(read).rejects.toThrow(cause);
       // Work on one list doesn't wait for another.
       const one = await readReceivedCanvas({ ...session, describeList }, undefined, lists[0]);
       expect([...one.lists.keys()]).toEqual([lists[0]]);
@@ -320,6 +338,7 @@ describe("a received canvas the server didn't confirm", () => {
   it.each([
     ["refused", listAnswer(403)],
     ["not found", listAnswer(404)],
+    ["archived", listAnswer(409)],
     ["ended", new ShareUnavailableError()],
   ])("leaves out a list the server answers is %s", (_name, error) =>
     withCanvas(async ({ session, lists }) => {
