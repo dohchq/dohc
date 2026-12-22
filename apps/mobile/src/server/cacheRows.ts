@@ -87,7 +87,7 @@ const WATERMARK_END = "watermark;";
 const watermarkKey = (scope: string) => `${WATERMARK_PREFIX}${scope}`;
 
 const LISTING_VIEW_IDS: ReadonlySet<string> = new Set([
-  "files",
+  "fileList",
   "chats",
   "apps",
   "collections",

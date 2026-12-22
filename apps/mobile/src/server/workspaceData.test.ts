@@ -267,7 +267,7 @@ describe("a workspace's reads", () => {
     ).toBe(true);
     expect(paintedA).not.toHaveBeenCalled();
     expect(a.state(views.files).value).toBeNull();
-    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "files")).toBeUndefined();
+    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "fileList")).toBeUndefined();
     expect(server.paths().some((path) => path.startsWith("GET /sync/ws-a/"))).toBe(false);
   });
 });

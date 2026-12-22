@@ -733,7 +733,7 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
       .entries(cacheScope(signIn, "home"))
       .map((entry) => entry.view.id)
       .sort(),
-  ).toEqual([`canvas:${id}:a`, "chats", "files"]);
+  ).toEqual([`canvas:${id}:a`, "chats", "fileList"]);
   const observed = vi.fn();
   first.data.subscribeFeed(() => observed(first.model.snapshot().status));
   first.data.stop();

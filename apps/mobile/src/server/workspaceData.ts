@@ -335,7 +335,8 @@ export type WidgetNames = Readonly<Record<string, z.output<typeof WidgetName>>>;
 export const views = {
   canvas: canvasView,
   files: {
-    id: "files",
+    // Renamed from "files", whose saved rows never said whether the server had settled them.
+    id: "fileList",
     codec: z.array(WorkspaceFile),
     read: readFiles,
     carry: (previous, next) =>

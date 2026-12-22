@@ -149,7 +149,6 @@ class MockDaemon implements EngineDaemonClient {
             refusals: [],
             refusalCount: 0,
             hasMore: false,
-            holdsWork: false,
             nextCursor: 13,
             changedPaths: [],
             pendingCursor: { kind: "shareView", token: "share-cursor-13" },
@@ -456,7 +455,6 @@ describe("EngineRelayClient", () => {
         refusals: [],
         // The engine ends the page there: no more, and the cursor where it was.
         hasMore: first,
-        holdsWork: false,
         nextCursor: 1,
         changedPaths: first
           ? [{ path: "Plans/a.md", operation: "write", contentKind: "text" }]
@@ -515,7 +513,6 @@ describe("EngineRelayClient", () => {
           },
         ],
         hasMore: true,
-        holdsWork: false,
         nextCursor: 1,
         changedPaths: [],
         pendingCursor: { kind: "shareView", token: "share-cursor-1" },

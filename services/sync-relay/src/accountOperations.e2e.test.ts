@@ -456,7 +456,7 @@ it.skipIf(engine.missing)(
     expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
       { view_id: `canvas:${plan.id}:${ready.objectId}` },
       { view_id: "chats" },
-      { view_id: "files" },
+      { view_id: "fileList" },
     ]);
     const restarted = phone();
     expect(restarted.snapshot().canvases).toEqual([]);

@@ -67,7 +67,7 @@ describe("a scope's row", () => {
     const disk = keptDisk();
     const { files } = launch(disk);
     const views = [
-      saved("files", [{ path: "a.md", objectId: "object-a", page: true }]),
+      saved("fileList", [{ path: "a.md", objectId: "object-a", page: true }]),
       saved("page:a.md", { kind: "page", markdown: "# A" }, "0.6.1", true),
     ];
     files.write(SCOPE_A, () => ({ views }));
@@ -81,10 +81,10 @@ describe("cache.db failing after it opened", () => {
   it("deletes cache.db when a write finds it damaged, and the next call starts it empty", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
+    files.write(SCOPE_A, () => ({ views: [saved("fileList", [])] }));
     await files.flush();
     disk.cache.damaged = true;
-    files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
+    files.write(SCOPE_B, () => ({ views: [saved("fileList", [])] }));
     await expect(files.flush()).resolves.toBeUndefined();
     expect(existsSync(disk.cache.path)).toBe(false);
     disk.cache.damaged = false;
@@ -102,13 +102,13 @@ describe("saving views", () => {
     const page = (n: number) =>
       saved(`page:${n}.md`, { kind: "page", markdown: `${n}`.repeat(2 * 1024 * 1024) });
     const listings = [
-      saved("files", [{ path: "0.md", objectId: "object-0", page: true }]),
+      saved("fileList", [{ path: "0.md", objectId: "object-0", page: true }]),
       saved("chats", []),
     ];
     files.write(SCOPE_A, () => ({ views: [...listings, page(1)] }));
     await files.flush();
     expect(new Set((await readAll(files, SCOPE_A)).map((view) => view.id))).toEqual(
-      new Set(["files", "chats", "page:1.md"]),
+      new Set(["fileList", "chats", "page:1.md"]),
     );
 
     files.write(SCOPE_A, () => ({ views: [...listings, ...[1, 2, 3, 4, 5, 6].map(page)] }));
@@ -117,7 +117,7 @@ describe("saving views", () => {
     expect(sizeOf(disk, SCOPE_A)).toBeLessThanOrEqual(SCOPE_MAX_BYTES);
     expect(kept.map((view) => view.id)).toEqual([
       "chats",
-      "files",
+      "fileList",
       "page:6.md",
       "page:5.md",
       "page:4.md",
@@ -130,10 +130,10 @@ describe("deleting views", () => {
   it("wins over a write in flight, and over one waiting on its timer", async () => {
     const disk = keptDisk();
     const { files } = launch(disk);
-    files.write(SCOPE_B, () => ({ views: [saved("files", [])] }));
+    files.write(SCOPE_B, () => ({ views: [saved("fileList", [])] }));
     await files.flush();
     const release = disk.cache.holdCommits();
-    files.write(SCOPE_A, () => ({ views: [saved("files", [])] }));
+    files.write(SCOPE_A, () => ({ views: [saved("fileList", [])] }));
     const writing = files.flush();
     await vi.waitFor(() => expect(disk.cache.waiting()).toBe(1));
     files.write(SCOPE_B, () => ({ views: [saved("chats", [])] }));
@@ -237,6 +237,21 @@ describe("a relaunch", () => {
     expect(data.state(views.page("a.md")).value).toEqual({ kind: "page", markdown: "# A" });
     await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.5.2"))).toBe(2));
     expect(server.calls.filter((call) => call.method === "POST")).toHaveLength(reads);
+  });
+
+  it("reads the file list again when an earlier build saved it, which never said it was settled", async () => {
+    const server = serverWithA();
+    const disk = keptDisk();
+    const scope = cacheScope(signInTo(server), "ws-a");
+    const old = launch(disk).files;
+    old.write(scope, () => ({
+      views: [saved("files", [{ path: "old.md", objectId: "object-a", page: true }], "0.5.2")],
+    }));
+    await old.flush();
+    const data = open(server, launch(disk).cache);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).toEqual(A_FILES));
+    data.stop();
   });
 });
 
@@ -779,7 +794,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const scope = cacheScope(signInTo(server), "ws-a");
     const first = launch(disk);
     first.files.write(scope, () => ({
-      views: [saved("files", A_FILES, "0.10.0")],
+      views: [saved("fileList", A_FILES, "0.10.0")],
       watermark: "1.50.0",
     }));
     await first.files.flush();
@@ -836,7 +851,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const first = launch(disk);
     first.files.write(scope, () => ({
       views: [
-        saved("files", A_FILES, "0.10.0", false),
+        saved("fileList", A_FILES, "0.10.0", false),
         saved(
           "page:a.md",
           { kind: "page", markdown: "# Cached A", objectId: "object-a" },
@@ -945,7 +960,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const { files } = launch(disk);
     files.write(SCOPE_A, () => ({
       views: [
-        saved("files", A_FILES, "0.10.0", false),
+        saved("fileList", A_FILES, "0.10.0", false),
         saved("page:a.md", { kind: "page", markdown: "# A" }, "0.10.0", false),
       ],
       watermark: "0.10.0",
@@ -973,9 +988,9 @@ describe("persistent feed watermark and batched stale writes", () => {
       "UPDATE view_rows SET value = ? WHERE scope = ? AND view_id = ?",
       "{bad json",
       SCOPE_A,
-      "files",
+      "fileList",
     );
-    expect(await reader.readViewChecked!(SCOPE_A, "files")).toEqual({ status: "corrupt" });
+    expect(await reader.readViewChecked!(SCOPE_A, "fileList")).toEqual({ status: "corrupt" });
     expect(disk.cache.sql("SELECT scope FROM scopes WHERE scope = ?", SCOPE_A)).toHaveLength(0);
     expect(
       disk.cache.sql("SELECT scope FROM lists WHERE scope = ?", `watermark:${SCOPE_A}`),
@@ -991,7 +1006,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     first.files.write(scope, () => ({
       views: [
-        saved("files", cachedFiles, "0.10.0", true),
+        saved("fileList", cachedFiles, "0.10.0", true),
         saved(
           "page:a.md",
           { kind: "page", markdown: "# Cached Obj-2", objectId: "obj-2" },
@@ -1042,7 +1057,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     const cachedFiles = [{ path: "a.md", objectId: "obj-1", page: true }];
     first.files.write(scope, () => ({
       views: [
-        saved("files", cachedFiles, "0.10.0", false),
+        saved("fileList", cachedFiles, "0.10.0", false),
         saved(
           "page:a.md",
           { kind: "page", markdown: "# Cached Stale", objectId: "obj-1" },
@@ -1130,7 +1145,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       const first = launch(disk);
       first.files.write(scope, () => ({
         views: [
-          saved("files", cachedFiles, "0.10.0", false),
+          saved("fileList", cachedFiles, "0.10.0", false),
           saved("page:a.md", cachedPage, "0.10.0", false),
         ],
         watermark: "0.10.0",
@@ -1210,7 +1225,7 @@ describe("persistent feed watermark and batched stale writes", () => {
       const first = launch(disk);
       first.files.write(scope, () => ({
         views: [
-          saved("files", cachedFiles, "0.10.0", false),
+          saved("fileList", cachedFiles, "0.10.0", false),
           saved("page:a.md", cachedPage, "0.10.0", false),
         ],
         watermark: "0.10.0",

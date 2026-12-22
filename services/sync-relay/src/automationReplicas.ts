@@ -632,7 +632,8 @@ export async function startAutomationReplicas(options: {
         }
         const head = logHead(row.workspaceId);
         let pushMore = true,
-          pullMore = true;
+          pullMore = true,
+          applied = 0;
         for (let round = 0; pushMore && round < rounds; round++)
           pushMore = (await replication.push(callerSignal)).hasMore;
         // Each committed page is heard at once, so a later page that fails loses nothing already applied.
@@ -641,10 +642,16 @@ export async function startAutomationReplicas(options: {
           pullMore = (
             await replication.pull(callerSignal, (page) => {
               replica.holdsWork = page.holdsWork;
+              applied += page.applied;
               options.onPulled?.(row.workspaceId, page.changedPaths);
             })
           ).hasMore;
         }
+        // What it applied can make the copy save a file of its own, as one that keeps a late edit of a replaced note.
+        // The relay hears of it now, not at the next sync, so a phone that keeps its file list misses nothing.
+        if (applied > 0) pushMore = true;
+        for (let round = 0; applied > 0 && pushMore && round < rounds; round++)
+          pushMore = (await replication.push(callerSignal)).hasMore;
         syncRetries.delete(row.workspaceId);
         failedSyncs.delete(row.workspaceId);
         busyRefusals.delete(row.workspaceId);
