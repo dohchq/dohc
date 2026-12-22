@@ -2,7 +2,11 @@ import { LayoutConflict, mergeLayout } from "@dohc/workspace-contracts/canvas";
 export { LayoutConflict, mergeLayout, sameCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
 import { z } from "zod";
-import { Layout, canvasFolder, marker, print, widgetSource } from "../../canvasLayout";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
+import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
+import type { WorkspaceListingVisibility } from "../../ipc/bridgeContract";
+import { Layout, canvasFolder, marker, print, widgetSource, isWorkCard } from "../../canvasLayout";
 export {
   Layout,
   canvasFolder,
@@ -407,4 +411,38 @@ export async function resolveCardsReporting<S = Source>(
   }
   if (failure && !answered) throw failure.error;
   return { sources, unread, missed: unread.size > 0 };
+}
+
+// Only a current resolution can open History. A warm widget can keep a stale
+// source through a failed lookup, but must not advertise its name here.
+export function listHistoryCards(
+  cards: Layout["cards"],
+  lookup: { sources: ReadonlyMap<string, Source>; unread: ReadonlySet<string> },
+  visibility: WorkspaceListingVisibility,
+  files: ReadonlySet<string>,
+  deletedFolders: ReadonlySet<string>,
+  offers: ReadonlyMap<string, { name: string; open(): void }>,
+) {
+  if (visibility.status !== "ready") return [];
+  const policy = prepareVisibilityPolicy(visibility.rules);
+  const seen = new Set<string>();
+  return cards.flatMap((card) => {
+    if (!isWorkCard(card) || lookup.unread.has(card.reference)) return [];
+    const history = offers.get(card.id);
+    const source = lookup.sources.get(card.reference);
+    if (!history || source?.kind !== "table") return [];
+    const { path, datasetId, tableId } = source;
+    const key = JSON.stringify([datasetId, tableId]);
+    if (
+      seen.has(key) ||
+      !files.has(path) ||
+      isSharedWithMePath(path) ||
+      deletedFolders.has(path.split("/")[0]!) ||
+      classifyEngineFilePath(path).kind !== "tracked" ||
+      policy(path).visibility === "hidden"
+    )
+      return [];
+    seen.add(key);
+    return [{ id: card.id, ...history }];
+  });
 }

@@ -78,6 +78,32 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
           idempotencyKey: `read-stock-${Date.now()}`,
         }).then((answer) => JSON.stringify(answer));
       await expect.poll(readStock, { timeout: 30_000 }).toContain("Paper lanterns");
+      // The owner can verify this edit in the list's own history. The
+      // recipient cannot open the owner's list history through the same grant.
+      await owner.page.getByRole("button", { name: "History", exact: true }).click();
+      const changes = owner.page.getByRole("region", { name: "Canvas changes" });
+      await changes.getByRole("button", { name: /Stock.*All changes to this list/ }).click();
+      const history = canvasWidget(owner.page, "Stock").getByTestId("collection-history-panel");
+      await expect(history).toContainText("History of Stock");
+      await expect(history).toBeFocused();
+      await expect(history.locator("summary").first()).toContainText(/Edited|records\.edit/);
+      await history.locator("summary").first().click();
+      await expect(
+        history
+          .getByText("Lanterns", { exact: true })
+          .or(history.getByText('"Lanterns"', { exact: true }))
+          .first(),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "History", exact: true }).click();
+      const receivedHistory = page.getByRole("dialog", { name: "History", exact: true });
+      await expect(
+        receivedHistory.getByRole("button", { name: "Ask my agent about Plan.md" }).first(),
+      ).toBeVisible();
+      await expect(receivedHistory.getByText("Lists on this canvas")).toHaveCount(0);
+      await expect(
+        receivedHistory.getByRole("button", { name: "All changes", exact: true }),
+      ).toHaveCount(0);
+      await receivedHistory.getByRole("button", { name: "Close", exact: true }).click();
       // The list without a grant says it isn't in this share, and no request
       // from the recipient reads its records.
       await expect(canvasWidget(page, "Not shared")).toContainText("isn't part of this share");

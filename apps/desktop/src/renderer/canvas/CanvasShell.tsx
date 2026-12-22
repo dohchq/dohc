@@ -87,7 +87,8 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
-import { basenameOf, isHtmlPath } from "../path";
+import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
 import type { SentNotices } from "../shell/useSentNotices";
@@ -155,6 +156,7 @@ import {
   newCanvas,
   referenceFor,
   activityMovesSources,
+  listHistoryCards,
   resolveCardsReporting,
   OccupiedFolder,
   Layout,
@@ -872,6 +874,18 @@ function Desk({
     if (expanded && !hasThread(expanded) && !current?.layout.cards.some((c) => c.id === expanded))
       setExpanded(null);
   }, [current, active, expanded, localThreads]);
+  const [histories, setHistories] = useState(
+    () => new Map<string, { name: string; open(): void }>(),
+  );
+  const offerHistory = useCallback((cardId: string, name: string, open: () => void) => {
+    setHistories((current) => new Map(current).set(cardId, { name, open }));
+    return () =>
+      setHistories((current) => {
+        const next = new Map(current);
+        next.delete(cardId);
+        return next;
+      });
+  }, []);
   const [names, setNames] = useState<Record<string, string>>({});
   // A card saves a web address without sign-in details. Its page first opens at the full one, kept only here.
   const launches = useRef(new Map<string, string>());
@@ -919,6 +933,7 @@ function Desk({
     load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
   });
   const refresh = existing.retry;
+  const [sourcesChanging, setSourcesChanging] = useState(false);
   const listed = existing.value ?? initial.files;
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
   const stableFiles = useRef(listed.files);
@@ -1217,9 +1232,20 @@ function Desk({
       paths.filter((_, i) => !found[i]),
     );
   }, [present.value]);
+  // A new set of widget references must not cancel a pending visibility check.
+  const listing = useMemo(
+    () =>
+      createActivityCoalescer(() => {
+        setSourcesChanging(false);
+        void refresh();
+      }),
+    [refresh],
+  );
+  useEffect(() => () => listing.cancel(), [listing]);
   useEffect(() => {
-    const listing = createActivityCoalescer(() => void refresh());
     const reread = (paths: readonly string[]) => bump(setChangedFiles, paths);
+    const changesLists = (path: string) =>
+      isDatasetDescriptor(path) || isWorkspaceVisibilityPolicyPath(path, bridge().platform);
     const refs = createActivityCoalescer(() => {
       const due = held.current;
       held.current = [];
@@ -1247,6 +1273,7 @@ function Desk({
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) listing.schedule();
+      if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
       if (
         activityMovesSources(
           { ...e, ...(paths ? { paths } : {}) },
@@ -1258,10 +1285,9 @@ function Desk({
     });
     return () => {
       stop();
-      listing.cancel();
       refs.cancel();
     };
-  }, [workspaceId, refresh, refreshLayouts, lookup.retry, present.retry]);
+  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -1326,6 +1352,10 @@ function Desk({
   function show(next: Sheet) {
     close();
     setSheetOwner(selected.current);
+    if (next === "history") {
+      void refresh();
+      void lookup.retry();
+    }
     setSheet(next);
   }
   function showPublish(path: string) {
@@ -2505,6 +2535,7 @@ function Desk({
             camera={cameraFor(canvas)}
             wheelZoom={prefs.wheelZoom}
             activeId={visible ? active : null}
+            offerHistory={visible && sheet === "history" ? offerHistory : undefined}
             expandedId={visible ? expanded : null}
             drawingHere={visible && drawing === canvas}
             drawHere={drawHere}
@@ -2941,6 +2972,31 @@ function Desk({
                 close();
                 addAnswerToRoom(ctx, answer);
               }}
+              listsPending={existing.pending || lookup.pending}
+              lists={
+                current &&
+                !unreadable &&
+                lookup.value &&
+                !sourcesChanging &&
+                !lookup.error &&
+                !existing.error
+                  ? listHistoryCards(
+                      current.layout.cards,
+                      lookup.value,
+                      listed.visibility,
+                      filePaths,
+                      deletedFolders,
+                      histories,
+                    ).map((list) => ({
+                      ...list,
+                      open: () => {
+                        close();
+                        setExpanded(list.id);
+                        list.open();
+                      },
+                    }))
+                  : []
+              }
               ctx={{
                 ...ctx,
                 open: (source) => {
@@ -3331,6 +3387,7 @@ type CanvasLayerProps = {
   camera: Camera;
   wheelZoom: boolean | undefined;
   activeId: string | null;
+  offerHistory?: (id: string, name: string, open: () => void) => () => void;
   expandedId: string | null;
   drawingHere: boolean;
   drawHere: boolean;
@@ -3386,6 +3443,7 @@ const CanvasLayer = memo(function CanvasLayer({
   style,
   camera,
   wheelZoom,
+  offerHistory,
   activeId,
   expandedId,
   drawingHere,
@@ -3889,6 +3947,7 @@ const CanvasLayer = memo(function CanvasLayer({
           openRequest={d.openRequest}
           cancelAppOpen={d.cancelAppOpen}
           placement={p}
+          offerHistory={offerHistory}
           expanded={expandedId === p.id}
           focused={visible && activeId === p.id}
           visible={visible && (!expandedId || expandedId === p.id)}
@@ -3909,6 +3968,7 @@ const CanvasLayer = memo(function CanvasLayer({
       filePaths,
       visible,
       pendingPlanMatches,
+      offerHistory,
       expandedId,
       contextForCard,
       focusRoomHere,

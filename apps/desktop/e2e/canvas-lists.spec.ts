@@ -143,6 +143,12 @@ test("canvas lists share edits across canvases and keep the source after removal
     const secondTab = await createCanvas(page);
     await expect(page.getByTestId("chats-lane-composer")).toHaveValue("");
     await page.getByTestId("chats-lane-composer").fill("Bring change");
+    // The previous canvas stays warm. Its list has no History link here.
+    await button(page, "History").click();
+    const changes = page.getByRole("region", { name: "Canvas changes" });
+    await expect(changes).toContainText(/Layout saved|No saved changes yet/);
+    await expect(changes.getByText("Orders")).toHaveCount(0);
+    await page.keyboard.press("Escape");
     const table = await place(page, "Table", "Orders");
     const names = await fieldCells(table, "Name");
     await expect(names).toHaveCount(2);
@@ -194,6 +200,18 @@ test("canvas lists share edits across canvases and keep the source after removal
     );
     await tab(page, firstTab).click();
     await expect(widget(page, "Orders").locator(".rbc-event")).toContainText("Red print");
+    await button(page, "History").click();
+    const openOrders = page
+      .getByRole("region", { name: "Canvas changes" })
+      .getByRole("button", { name: /Orders.*All changes to this list/ });
+    await expect(openOrders).toBeVisible();
+    await page
+      .getByRole("dialog", { name: "History" })
+      .screenshot({ path: info.outputPath("list-links.png") });
+    await openOrders.click();
+    const panel = widget(page, "Orders").getByTestId("collection-history-panel");
+    await expect(panel.locator("summary").first()).toContainText("Edited Name");
+    await panel.screenshot({ path: info.outputPath("list-history.png") });
     expect(JSON.parse(await readFile(source, "utf8")).datasetId).toBe(original);
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {

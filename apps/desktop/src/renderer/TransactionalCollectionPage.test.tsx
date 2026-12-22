@@ -589,3 +589,39 @@ describe("what a change that did not save leaves for the person", () => {
     expect(editor()).toBeNull();
   });
 });
+
+it("offers the current owner's exact table to canvas History until the widget loses access", async () => {
+  const remove = vi.fn();
+  const offerHistory = vi.fn((_id: string, _name: string, _open: () => void) => remove);
+  const onOpen = vi.fn();
+  const base = dataset();
+  const data = {
+    ...base,
+    tables: [{ ...base.tables[0]!, tableId: id(30), name: "Wrong table" }, ...base.tables],
+  };
+  const { props, rerender } = setup({
+    owner: true,
+    dataset: data,
+    placementView: {
+      value: { viewId: id(27), name: "Fair", kind: "table", filters: [], sort: null, search: "" },
+      change: vi.fn(),
+      offerHistory,
+    },
+    history: { open: false, onOpen, close: vi.fn() },
+  });
+  await screen.findByText("Alice");
+  expect(offerHistory).toHaveBeenCalledWith(id(27), "Event · People", expect.any(Function));
+  const open = offerHistory.mock.lastCall?.[2];
+  open?.();
+  expect(onOpen).toHaveBeenCalledOnce();
+  rerender(
+    <TransactionalCollectionPage
+      {...props}
+      copy={{ offline: true, signedOut: true, savedAtMs: 1700000000000, host: "sync.example.test" }}
+    />,
+  );
+  expect(remove).toHaveBeenCalled();
+  offerHistory.mockClear();
+  rerender(<TransactionalCollectionPage {...props} owner={false} history={undefined} />);
+  expect(offerHistory).not.toHaveBeenCalled();
+});

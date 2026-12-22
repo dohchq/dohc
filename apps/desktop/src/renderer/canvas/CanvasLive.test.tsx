@@ -801,7 +801,7 @@ it("keeps a saved table bound to its original dataset on open, local storage con
   expect(screen.queryByTestId("collection-page")).toBeNull();
 });
 
-it("re-renders a table widget only for its source, view and width", () => {
+it("re-renders a table widget for its source, view, width and History action", () => {
   probe.on = true;
   const stable = { open: vi.fn(), report: vi.fn(), notice: vi.fn(), refresh: vi.fn() };
   const ctx = { workspaceId: "home", revision: 1, ...stable } as unknown as CanvasContext;
@@ -814,12 +814,17 @@ it("re-renders a table widget only for its source, view and width", () => {
   const placement = { id: "slot", bounds: { x: 0, y: 0, width: 500, height: 400 }, z: 1, source };
   const live = (
     next: Partial<Placement>,
-    more: { ctx?: CanvasContext; focused?: boolean } = {},
+    more: {
+      ctx?: CanvasContext;
+      focused?: boolean;
+      offerHistory?: ComponentProps<typeof CanvasLive>["offerHistory"];
+    } = {},
   ) => (
     <CanvasLive
       expanded={false}
       ctx={more.ctx ?? ctx}
       placement={{ ...placement, ...next } as Placement}
+      offerHistory={more.offerHistory}
       focused={more.focused ?? false}
       visible
     />
@@ -836,6 +841,12 @@ it("re-renders a table widget only for its source, view and width", () => {
   );
   expect(probe.views.at(-1)).toMatchObject({ value: { search: "jam" } });
   expect(probe.views).toHaveLength(3);
+  view.rerender(live({}));
+  const offerHistory = vi.fn();
+  view.rerender(live({}, { offerHistory }));
+  expect(probe.views.at(-1)).toMatchObject({ offerHistory });
+  view.rerender(live({}));
+  expect(probe.views.at(-1)).toMatchObject({ offerHistory: undefined });
 });
 
 it("routes schedule settings from a table widget to Automations instead of Agents", () => {

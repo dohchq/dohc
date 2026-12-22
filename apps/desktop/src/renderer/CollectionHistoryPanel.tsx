@@ -136,7 +136,10 @@ function changeName(
 ) {
   if (rules?.revisionSha256 !== entry.approvedRevisionHash) return entry.operation;
   const op = rules.operations.find((item) => item.name === entry.operation);
-  if (!op || op.profile === "bulk" || op.name !== `records.${op.kind}`) return entry.operation;
+  if (!op || op.profile === "bulk") return entry.operation;
+  // Adding a field creates owner operations without widening the shared ones.
+  if (op.name !== `records.${op.kind}` && op.name !== `owner_${op.operationId.replaceAll("-", "")}`)
+    return entry.operation;
   if (op.kind === "create") return "Added a record";
   if (op.kind === "delete") return "Deleted a record";
   if (op.kind === "edit")
