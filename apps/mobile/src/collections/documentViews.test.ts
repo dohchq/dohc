@@ -273,12 +273,30 @@ describe("recordsChanged", () => {
 });
 
 describe("the end of the records", () => {
-  it("reads the next page, for a sort, a filter, a board or a calendar too", () => {
-    expect(pageAtEnd({ nextPath: "Stops/Stop 050.md", reading: null })).toBe("Stops/Stop 050.md");
+  const next = "Stops/Stop 050.md";
+  it("reads the next page of a plain list", () => {
+    expect(pageAtEnd({ nextPath: next, reading: null, readsAll: false, scrolled: false })).toBe(
+      next,
+    );
+  });
+
+  it("reads the next page of a sort, a filter, a board or a calendar once someone scrolls to it", () => {
+    expect(pageAtEnd({ nextPath: next, reading: null, readsAll: true, scrolled: true })).toBe(next);
+    // A filter that matches few records shows its end without scrolling, and reads no more by itself.
+    expect(
+      pageAtEnd({ nextPath: next, reading: null, readsAll: true, scrolled: false }),
+    ).toBeNull();
   });
 
   it("reads nothing once every page is read, or while a read is on its way", () => {
-    expect(pageAtEnd({ nextPath: null, reading: null })).toBeNull();
-    expect(pageAtEnd({ nextPath: "Stops/Stop 050.md", reading: "more" })).toBeNull();
+    expect(
+      pageAtEnd({ nextPath: null, reading: null, readsAll: false, scrolled: true }),
+    ).toBeNull();
+    expect(
+      pageAtEnd({ nextPath: next, reading: "more", readsAll: true, scrolled: true }),
+    ).toBeNull();
+    expect(
+      pageAtEnd({ nextPath: next, reading: "changed", readsAll: false, scrolled: true }),
+    ).toBeNull();
   });
 });

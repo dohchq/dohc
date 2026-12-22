@@ -142,6 +142,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const [reading, setReading] = useState<"first" | "refresh" | "changed" | "more" | null>("first");
   // The read on its way, as soon as it starts: a change from the feed can come before the screen draws it.
   const readingNow = useRef(reading);
+  // Whether someone has scrolled since the last page read: a sort, filter, board or calendar reads on only then.
+  const scrolled = useRef(false);
   const showReading = useCallback((next: typeof reading) => {
     readingNow.current = next;
     setReading(next);
@@ -628,9 +630,19 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         />
       ),
     ListFooterComponent: reading === "more" ? <HoldRow /> : undefined,
+    onScrollBeginDrag: () => {
+      scrolled.current = true;
+    },
     onEndReached: () => {
-      const page = pageAtEnd({ nextPath, reading });
-      if (page) void load("more", page);
+      const page = pageAtEnd({
+        nextPath,
+        reading: readingNow.current,
+        readsAll,
+        scrolled: scrolled.current,
+      });
+      if (!page) return;
+      scrolled.current = false;
+      void load("more", page);
     },
     onEndReachedThreshold: 0.5,
     refreshControl: (
@@ -738,7 +750,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           sections={sections.list}
           renderSectionHeader={renderSectionHeader}
           stickySectionHeadersEnabled
-          // A calendar renders every row, at most SORT_SCAN_LIMIT, so it can open at any day.
+          // A calendar renders every row read, so it can open at any day.
           {...(view?.kind === "calendar"
             ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
             : {})}
@@ -752,11 +764,12 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             scrollsToToday.current = true;
             setTimeout(() => latestScrollToToday.current(), 50);
           }}
+          {...listProps}
           // Once someone scrolls, the calendar stays where they put it.
           onScrollBeginDrag={() => {
             scrollsToToday.current = false;
+            listProps.onScrollBeginDrag();
           }}
-          {...listProps}
         />
       ) : (
         <FlatList data={shownRecords} {...listProps} />
