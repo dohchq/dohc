@@ -482,7 +482,18 @@ export function createWorkspaceEngineIpc<
     sender: Sender,
     presentations: EngineMomentAuthorNames["presentations"],
   ): EngineMomentAuthorNames {
+    const people = namedAuthorLabels(workspaceId, sender);
     return {
+      prepare: (authors) => {
+        people.prepare?.(authors);
+        const ranFor = authors.flatMap((author) =>
+          author.kind === "automation" && author.onBehalfOf !== undefined
+            ? [author.onBehalfOf]
+            : [],
+        );
+        if (ranFor.length > 0)
+          dependencies.prepareRecordHistoryPeople(workspaceId, [...new Set(ranFor)], sender);
+      },
       agent: (author) =>
         author.onBehalfOf === localPersonId()
           ? localAgentName(author.agentId)
@@ -491,8 +502,10 @@ export function createWorkspaceEngineIpc<
             : (shownAgentName(author.agentId) ?? "Agent"),
       person: (author) => (author.humanId === localPersonId() ? localPersonName() : undefined),
       automation: (automationId) => automationAuthor(workspaceId, automationId),
+      automationPerson: (userId) =>
+        dependencies.recordHistoryPersonName(workspaceId, userId, sender),
       presentations,
-      ...namedAuthorLabels(workspaceId, sender),
+      named: people.named,
     };
   }
 

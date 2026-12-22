@@ -27,6 +27,21 @@ describe("engineMomentSourceLabel", () => {
     ).toBe("ana@example.com (Edit)");
     expect(engineMomentSourceLabel(moment({ id: "served", origin: "sync" }))).toBe("Sync");
   });
+
+  it("names whoever an automation ran for", () => {
+    const automationAuthor = { name: "Finish", collection: "Tasks" };
+    expect(engineMomentSourceLabel(moment({ id: "own", automationAuthor }))).toBe(
+      "Finish in Tasks",
+    );
+    expect(
+      engineMomentSourceLabel(
+        moment({
+          id: "press",
+          automationAuthor: { ...automationAuthor, person: "ana@example.com" },
+        }),
+      ),
+    ).toBe("Finish in Tasks for ana@example.com");
+  });
 });
 
 function groupEngineMoments(moments: EngineMomentRecord[]) {

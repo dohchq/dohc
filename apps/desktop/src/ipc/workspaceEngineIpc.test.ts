@@ -614,6 +614,39 @@ describe("workspace engine IPC registrations", () => {
     expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["Ice", undefined]);
     expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["Ice", "Restore"]);
   });
+
+  it("looks up and names who an automation ran for", async () => {
+    const h = await harness();
+    const press = (id: string, onBehalfOf: string) => ({
+      id,
+      versionId: "main",
+      path: "tasks/a.md",
+      recordedAtMs: 1,
+      operation: "write" as const,
+      metadata: { origin: "sync" as const },
+      protected: false as const,
+      momentOrder: 0,
+      authors: [{ kind: "automation" as const, automationId: "finish", onBehalfOf, depth: 1 }],
+    });
+    h.capture.listMoments.mockResolvedValue({
+      moments: [press("one", "ana"), press("two", "ana"), press("three", "person-local")],
+      nextCursor: null,
+      latestMomentOrder: 1,
+      activeVersionId: "main",
+      ...historyPageFields,
+    });
+    const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
+      moments: EngineMomentRecord[];
+    };
+    expect(listed.moments.map(engineMomentSourceLabel)).toEqual([
+      "finish in Tasks for ana",
+      "finish in Tasks for ana",
+      "finish in Tasks",
+    ]);
+    expect(h.prepareRecordHistoryPeople.mock.calls.map(([, userIds]) => userIds)).toEqual([
+      ["ana", "person-local"],
+    ]);
+  });
 });
 
 describe("registered engine Y.Doc ownership", () => {

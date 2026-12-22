@@ -2251,8 +2251,13 @@ const EngineMomentFields = z.object({
   // Present when a Collection automation authored the moment: its name as
   // this computer's automations.yaml has it, and the Collection it belongs to.
   // `collection` is left out once this computer no longer has the automation's Collection.
+  // `person` is who it ran for, such as whoever pressed its Button, unless that is the owner.
   automationAuthor: z
-    .object({ name: AUTOMATION_AUTHOR_TEXT, collection: AUTOMATION_AUTHOR_TEXT.optional() })
+    .object({
+      name: AUTOMATION_AUTHOR_TEXT,
+      collection: AUTOMATION_AUTHOR_TEXT.optional(),
+      person: AUTOMATION_AUTHOR_TEXT.optional(),
+    })
     .strict()
     .optional(),
   // Present when a person the owner shared with wrote the moment directly
@@ -2279,13 +2284,13 @@ const EngineMomentFields = z.object({
     .optional(),
   // Present when more than one author wrote the moment: how each reads, in
   // the order of `authors`. The singleton author fields stay absent then.
-  // The longest reads as an automation's name in its Collection.
+  // The longest reads as an automation's name in its Collection for a person.
   authorLabels: z
     .array(
       z
         .string()
         .min(1)
-        .max(2 * AUTOMATION_AUTHOR_TEXT_MAX + " in ".length),
+        .max(3 * AUTOMATION_AUTHOR_TEXT_MAX + " in ".length + " for ".length),
     )
     .min(2)
     .optional(),

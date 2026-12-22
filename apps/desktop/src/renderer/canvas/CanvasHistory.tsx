@@ -33,12 +33,15 @@ function author(m: Moment) {
   }
   if (m.authorLabels) return m.authorLabels.map(label).join(", ");
   if (m.publicAuthor || m.linkAuthor) return "Link visitor";
+  if (m.automationAuthor) {
+    const { name, person } = m.automationAuthor;
+    return person === undefined ? name : `${name} for ${person}`;
+  }
   return label(
     m.personAuthorName ??
       m.liveAuthorName ??
       m.namedAuthor?.label ??
       m.agentAuthorName ??
-      m.automationAuthor?.name ??
       (m.origin === "local-file"
         ? "On this device"
         : m.origin === "sync"

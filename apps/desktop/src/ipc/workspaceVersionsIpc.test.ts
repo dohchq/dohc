@@ -197,6 +197,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
         person: (author) => (author.humanId === "local-person" ? "Ice" : undefined),
         agent: () => "Codex",
         automation: () => ({ name: "Stamp" }),
+        automationPerson: () => null,
         named: () => "Pat",
         presentations: () => [],
       }),

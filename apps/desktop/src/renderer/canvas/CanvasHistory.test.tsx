@@ -133,6 +133,10 @@ it("shows this folder's actual changes, opens only listed current files and page
           file(folder + "/removed.doc", { operation: "delete" }),
           file(folder + "/private.txt", { protected: true }),
           file(folder + "/old.txt", { operation: "rename" }),
+          file(folder + "/order.md", {
+            personAuthorName: undefined,
+            automationAuthor: { name: "Finish", collection: "Orders", person: "ana@example.com" },
+          }),
         ],
         { nextCursor: cursor },
       ),
@@ -148,6 +152,7 @@ it("shows this folder's actual changes, opens only listed current files and page
   await screen.findByText("Layout saved");
   expect(screen.getByText("Print fair")).toBeTruthy();
   expect(screen.getByText("Nova")).toBeTruthy();
+  expect(screen.getByText("Finish for ana@example.com")).toBeTruthy();
   expect(screen.getByText("removed.doc deleted")).toBeTruthy();
   expect(screen.getByText("old.txt renamed")).toBeTruthy();
   expect(container.querySelector("time")?.dateTime).toBe("2026-12-01T09:18:00.000Z");
