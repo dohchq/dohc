@@ -14,7 +14,9 @@ const report = vi.fn();
 const onShare = vi.fn();
 
 function note(props: {
-  markdown?: string | null;
+  markdown?: string | null | Promise<string>;
+  workspaceId?: string;
+  path?: string;
   toggle?: Parameters<typeof DocumentControls>[0]["toggle"];
 }) {
   return (
@@ -27,8 +29,8 @@ function note(props: {
             <DocumentControls
               toggle={props.toggle ?? null}
               menu={{
-                workspaceId: "ws-1",
-                path: "Plan.md",
+                workspaceId: props.workspaceId ?? "ws-1",
+                path: props.path ?? "Plan.md",
                 suggestedName: "Plan",
                 getMarkdown: () => props.markdown ?? null,
               }}
@@ -51,7 +53,10 @@ beforeEach(() => {
   onShare.mockClear();
   exportDocumentFile.mockClear();
 });
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 it("a note widget shows only its … button, which holds every action in order", async () => {
   const user = userEvent.setup();
@@ -142,6 +147,42 @@ it("a note widget copies its own text when the same note is open elsewhere", asy
   await user.click(screen.getByRole("menuitem", { name: "Copy as Markdown", hidden: true }));
   await waitFor(() => expect(writeText).toHaveBeenCalledWith("# Mine\n"));
   expect(report).not.toHaveBeenCalled();
+});
+
+it.each(["closes", "shows another workspace"])(
+  "a slow copy leaves the clipboard alone once its widget %s",
+  async (leaves) => {
+    const user = userEvent.setup();
+    const writeText = vi.spyOn(navigator.clipboard, "writeText");
+    const slow = Promise.withResolvers<string>();
+    const view = render(note({ markdown: slow.promise }));
+    const menu = await openMenu(user);
+    await user.click(menu.getByRole("menuitem", { name: "Copy as Markdown", hidden: true }));
+    if (leaves === "closes") view.unmount();
+    else view.rerender(note({ markdown: "# Other\n", workspaceId: "ws-2" }));
+    slow.resolve("# Left behind\n");
+    await new Promise((done) => setTimeout(done));
+    expect(writeText).not.toHaveBeenCalled();
+    expect(report).not.toHaveBeenCalled();
+  },
+);
+
+it("a slow copy leaves the clipboard to a note copied after it", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const slow = Promise.withResolvers<string>();
+  for (const props of [
+    { markdown: slow.promise, path: "Slow.md" },
+    { markdown: "# Newer\n", path: "Newer.md" },
+  ]) {
+    const view = render(note(props));
+    await user.click(within(view.container).getByRole("button", { name: "Widget settings" }));
+    await user.click(screen.getByRole("menuitem", { name: "Copy as Markdown", hidden: true }));
+  }
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("# Newer\n"));
+  slow.resolve("# Slow\n");
+  await new Promise((done) => setTimeout(done));
+  expect(writeText).toHaveBeenCalledOnce();
 });
 
 it("a note widget keeps an Edit it needs in sight, and shows none it can't use", async () => {
