@@ -13,14 +13,19 @@ import { credentialScopedOperation } from "./credentialScopedOperation";
 
 const MAX_BYTES = 1024 * 1024;
 export class DatasetCopyOfflineError extends Error {}
+/** The relay answered, and refused this Collection. That may be ended access, or a server that lost its storage. */
+export class DatasetCopyRefusedError extends Error {
+  constructor() {
+    super("The server no longer has this Collection for you.");
+  }
+}
 
 /**
- * Whether the relay itself refused this owner access to the Collection: a 403 or 404 with its own JSON refusal.
+ * Whether the relay itself refused this owner the Collection: a 403 or 404 with its own JSON refusal.
  * A 401, or the relay asking the person to sign in again, is a session to renew. A 401, 403 or 404 without that
  * refusal comes from something in front of the relay, such as a proxy, a captive portal or Tailscale Serve.
- * The copy stays for both.
  */
-async function accessEnded(response: Response, signal: AbortSignal): Promise<boolean> {
+async function relayRefused(response: Response, signal: AbortSignal): Promise<boolean> {
   if (response.status !== 403 && response.status !== 404) return false;
   const refusal = (await readBoundedJson(response, 16 * 1024, signal).catch(() => null)) as {
     ok?: unknown;
@@ -46,7 +51,6 @@ export function createRemoteDatasetReplicaSource(input: {
   signal: AbortSignal;
   assertCurrent(): void;
   relayResponse(credentials: CloudCredentials, path: string, init: RequestInit): Promise<Response>;
-  onAccessLost(): void | Promise<void>;
   onCollectionFileMissing?(missing: boolean): void;
 }): DatasetReplicaSource {
   z.string().uuid().parse(input.datasetId);
@@ -76,10 +80,8 @@ export function createRemoteDatasetReplicaSource(input: {
     return cursor;
   };
   const base = `/sync/${encodeURIComponent(input.workspaceId)}/datasets/${input.datasetId}/replica`;
-  const revoked = new AbortController();
-  const lifetime = AbortSignal.any([input.signal, revoked.signal]);
   const signalFor = (signal?: AbortSignal) =>
-    signal ? AbortSignal.any([lifetime, signal]) : lifetime;
+    signal ? AbortSignal.any([input.signal, signal]) : input.signal;
   async function request<T>(
     path: string,
     body: unknown,
@@ -125,12 +127,10 @@ export function createRemoteDatasetReplicaSource(input: {
       try {
         session.assertCurrent();
         signal.throwIfAborted();
-        if (await accessEnded(response, signal)) {
+        if (await relayRefused(response, signal)) {
           session.assertCurrent();
           signal.throwIfAborted();
-          revoked.abort();
-          await input.onAccessLost();
-          throw Error("This Collection copy is no longer available.");
+          throw new DatasetCopyRefusedError();
         }
         if (!response.ok) throw Error(`The Collection copy server returned ${response.status}.`);
         const value = await read(response);

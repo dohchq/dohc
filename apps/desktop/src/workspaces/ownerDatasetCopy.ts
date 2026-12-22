@@ -24,7 +24,7 @@ import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
-import { DatasetCopyOfflineError } from "./remoteDatasetReplica";
+import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import { createOfflineCollectionWriteStore } from "./offlineCollectionWrites";
 import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
@@ -497,13 +497,7 @@ export async function createOwnerDatasetCopy(
       )
         minRevision = 0;
     } catch (error) {
-      if (denied) {
-        failure = error;
-        await revoke();
-        tellChanged();
-        return;
-      }
-      if (closing || both.aborted) return;
+      if (denied || closing || both.aborted) return;
       failure = error;
       if (passed(head, before.cursor)) {
         // This computer's own change took the copy past the head this update
@@ -512,7 +506,13 @@ export async function createOwnerDatasetCopy(
         updateFailed = false;
         failure = null;
       } else if (error instanceof DatasetCopyOfflineError) reachable = false;
-      else {
+      else if (error instanceof DatasetCopyRefusedError) {
+        // A server that lost its storage refuses like one that ended access, so the copy stays, as it
+        // may be the only one left. Only a confirmed deletion erases it. Changes don't wait for this
+        // server, so the copy is behind, not offline.
+        reachable = true;
+        updateFailed = true;
+      } else {
         // The server answered with an error, as a front whose server is down
         // does, or this computer could not write what it sent, as on a full
         // disk. An archived Collection, whose capture the host refuses,
@@ -644,10 +644,6 @@ export async function createOwnerDatasetCopy(
     return dataset;
   };
   return {
-    // Called inside source requests. Revoke after catchUp settles, avoiding its serialized work queue.
-    accessLost() {
-      denied = true;
-    },
     revoke,
     bindBackground(remote: OwnerDatasetData, source: DatasetReplicaSource, signal: AbortSignal) {
       background = { remote, source, signal };
@@ -949,12 +945,6 @@ export async function createOwnerDatasetCopy(
             authorize(signal);
             // Not answering is not a refusal, and asking again would wait as long.
             if (error instanceof TypeError) throw unreachable();
-            // The replica source independently detects revoked access.
-            await source.capture(signal).catch(async (captureError: unknown) => {
-              if (!denied) return;
-              await revoke();
-              throw captureError;
-            });
             throw error;
           }
         },

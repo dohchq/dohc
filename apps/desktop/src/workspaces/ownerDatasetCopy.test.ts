@@ -8,7 +8,7 @@ import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
-import { DatasetCopyOfflineError } from "./remoteDatasetReplica";
+import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 
 // Set to make this computer's copy fail to write what the server sent, as a full disk does.
 const disk = vi.hoisted(() => ({ full: false }));
@@ -34,7 +34,7 @@ vi.mock("@dohc/app-backend-runtime/replica", async (importOriginal) => {
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 
-it("persists real owner reads across restart, catches up, and refuses offline writes and revoked access", async () => {
+it("persists real owner reads across restart, catches up, refuses offline writes, and keeps the copy when the server refuses it", async () => {
   const f = fixture(),
     directory = await mkdtemp(join(tmpdir(), "desktop-owner-copy-"));
   const host = await f.storage.createDatasetHost({
@@ -135,10 +135,7 @@ it("persists real owner reads across restart, catches up, and refuses offline wr
   );
   const source: DatasetReplicaSource = {
     async capture() {
-      if (denied) {
-        copy.accessLost();
-        throw Error("revoked");
-      }
+      if (denied) throw new DatasetCopyRefusedError();
       if (offline) throw new DatasetCopyOfflineError("offline");
       // As the host refuses a copy of an archived Collection.
       if (archived) throw Error("archived");
@@ -311,18 +308,37 @@ it("persists real owner reads across restart, catches up, and refuses offline wr
     expect((await copy.data(remote, source, signal).invoke(read)).result).toEqual(
       ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
     );
-    // Access ends: the next update finds out, and the copy goes.
+    // A server that lost its storage answers like one that ended access, and this may be the
+    // only copy left. It stays readable, says it isn't up to date and takes no change.
+    const kept = {
+      result: ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
+      copy: { offline: true, updateFailed: true },
+    };
     denied = true;
     found = changed();
-    // This read shows the copy, or is refused if the update already found out.
-    await copy
-      .data(remote, source, signal)
-      .invoke(read)
-      .catch(() => undefined);
+    await copy.data(remote, source, signal).invoke(read);
     await found;
-    await expect(copy.data(remote, source, signal).invoke(read)).rejects.toThrow(/unavailable/);
-    offline = true;
-    await expect(copy.data(remote, source, signal).invoke(read)).rejects.toThrow(/unavailable/);
+    expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
+    await expect(
+      copy
+        .data(remote, source, signal)
+        .invoke({ ...pinned, operationId: id(5), input: { name: "No" }, idempotencyKey: "no" }),
+    ).rejects.toThrow("read-only until dohc can update its copy on this device");
+    await copy.close();
+    copy = await createOwnerDatasetCopy(options);
+    found = changed();
+    await copy.data(remote, source, signal).invoke(read);
+    await found;
+    expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject(kept);
+    // The same copy goes on once the server has the Collection again.
+    denied = false;
+    found = changed();
+    await copy.data(remote, source, signal).invoke(read);
+    await found;
+    expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
+      result: kept.result,
+      copy: { offline: false },
+    });
   } finally {
     await copy.close();
     await host.close();
