@@ -100,6 +100,20 @@ Yjs reads these through item fields that are crate-private here. The engine
 uses it to quote text someone else's change removed unseen; tests live in
 `crates/yrs-interop/tests/deleted_content.rs`.
 
+`src/stored_items.rs` adds `first_inexact_item`, `first_misplaced_item` and
+`has_skipped_clocks`. The first names an item, stored or still waiting, whose
+length is zero or is not its content's length in UTF-16 units. Cutting text
+inside a surrogate pair leaves one: `split_str` rounds the cut to the pair's
+end while `splice` sets both lengths from the offset, and the document's
+clocks then differ from what it encodes. The second names a stored item whose
+left or right neighbour belongs to another collection or another key. An
+update names an item's collection and key only when it names no neighbour, so
+such an item is not what the document's own encoding reads back. The third
+says whether a client's later clocks are stored past clocks the document
+lacks. All three read the crate-private block store and change nothing. The
+engine reads them around an update it applies, to refuse one that would leave
+such an item. Tests: `crates/yrs-interop/tests/stored_items.rs`.
+
 `src/id_set.rs` adds `Ranges::subset_of`, which forwards to the existing
 `IdRange::subset_of`. Stop's release checks that each client's deleted ranges
 are covered without looking the client up again. The collab owner-outbox

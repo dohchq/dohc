@@ -109,7 +109,7 @@ fn local_appends_install_then_hit_and_advance_the_cache() {
 // ---- T2: ABA and poisoning against the differential check -------------------
 
 #[test]
-fn a_guarded_error_after_the_gate_evicts_only_the_mutated_scratch() {
+fn a_guarded_error_after_the_gate_drops_the_entry_whose_note_took_the_update() {
     let (mut ts, key) = setup("cache-t3-guarded-err", Regime::LocalOnly);
     let u1 = independent_insert("a");
     committed(
@@ -164,10 +164,9 @@ fn a_guarded_error_after_the_gate_evicts_only_the_mutated_scratch() {
         1,
         "the append rolled back"
     );
-    assert!(ts.cache.contains_for_test(&key), "the writer entry remains");
     assert!(
-        !ts.cache.gate_scratch_is_resident_for_test(&key),
-        "rollback evicts the already-mutated scratch"
+        !ts.cache.contains_for_test(&key),
+        "the entry's note took an update the store did not keep"
     );
 
     let retry = committed(
@@ -184,10 +183,11 @@ fn a_guarded_error_after_the_gate_evicts_only_the_mutated_scratch() {
         .expect("retry"),
     );
     assert!(!retry.deduped);
+    let after = ts.cache.stats();
     assert_eq!(
-        ts.cache.stats().hits,
-        before.hits + 2,
-        "the entry stayed valid: the rolled-back attempt and the retry both hit"
+        (after.hits, after.misses, after.installs),
+        (before.hits + 1, before.misses + 1, before.installs + 1),
+        "the rolled-back attempt hit; the retry read the note from its rows"
     );
     assert!(ts.cache.gate_scratch_is_resident_for_test(&key));
     assert_eq!(
@@ -196,6 +196,19 @@ fn a_guarded_error_after_the_gate_evicts_only_the_mutated_scratch() {
             .expect("scratch comparison"),
         Some(true)
     );
+    let stored = load_persisted(&ts.store, &key).expect("load").expect("doc");
+    assert_eq!(
+        reads(&ts.cache.doc_full_state_for_test(&key).expect("an entry")),
+        reads(&stored.doc.encode_full_state()),
+        "the retry's entry is the note its rows rebuild"
+    );
+}
+
+/// What a full state reads as: its text and its clocks.
+fn reads(state: &[u8]) -> (String, Vec<u8>) {
+    let note = Ydoc::wire();
+    note.apply(state).expect("a full state applies");
+    (note.plaintext_string(), note.encode_state_vector())
 }
 
 #[test]
@@ -489,4 +502,571 @@ fn a_delete_that_arrives_before_its_text_still_waits_and_then_applies() {
         .expect("note");
     assert_eq!(note.doc.plaintext_string(), "basez");
     assert!(!note.doc.has_pending_dependencies());
+}
+
+#[test]
+fn a_crash_before_the_commit_drops_the_entry_whose_note_took_the_update() {
+    use dohc_engine_storage::FaultPoint;
+    let (mut ts, key) = setup("cache-crash-before-commit", Regime::LocalOnly);
+    let producer = Ydoc::wire();
+    let u1 = producer.plaintext_insert(0, "a");
+    let u2 = producer.plaintext_insert(1, "b");
+    committed(
+        record_local_update(
+            &mut ts.store,
+            &mut ts.cache,
+            &key,
+            &u1,
+            LocalAppend::default(),
+            &NoFaults,
+            1_001,
+            |_tx, _outcome, _update_sha| Ok(()),
+        )
+        .expect("u1"),
+    );
+    assert!(ts.cache.contains_for_test(&key));
+
+    let faults = OneShotCrash::at(FaultPoint::StorageBeforePersist);
+    let outcome = record_local_update(
+        &mut ts.store,
+        &mut ts.cache,
+        &key,
+        &u2,
+        LocalAppend::default(),
+        &faults,
+        1_002,
+        |_tx, _outcome, _update_sha| Ok(()),
+    )
+    .expect("crash surfaces as an outcome");
+    assert!(matches!(outcome, TxnOutcome::Crashed { committed: false }));
+    assert!(
+        !ts.cache.contains_for_test(&key),
+        "the entry's note took an update the store did not keep"
+    );
+    let stored = load_persisted(&ts.store, &key).expect("load").expect("doc");
+    assert_eq!(stored.doc.plaintext_string(), "a");
+
+    let retry = committed(
+        record_local_update(
+            &mut ts.store,
+            &mut ts.cache,
+            &key,
+            &u2,
+            LocalAppend::default(),
+            &NoFaults,
+            1_003,
+            |_tx, _outcome, _update_sha| Ok(()),
+        )
+        .expect("retry"),
+    );
+    assert!(!retry.deduped);
+    let stored = load_persisted(&ts.store, &key).expect("load").expect("doc");
+    assert_eq!(
+        ts.cache.doc_full_state_for_test(&key),
+        Some(stored.doc.encode_full_state()),
+        "the retry's entry is the note its rows rebuild"
+    );
+}
+
+/// One committed letter with its entry resident, and that entry's note then
+/// holding a second letter no commit stands behind.
+fn entry_whose_note_took_an_unverified_update(tag: &str, regime: Regime) -> (TempStore, DocKey) {
+    let (mut ts, key) = setup(tag, regime);
+    append(&mut ts, &key, &text_at(1, 0, "a")).expect("a committed letter");
+    assert!(ts.cache.contains_for_test(&key));
+    ts.cache
+        .note_takes_update_for_test(&key, &text_after(1, 1, (1, 0), "b"));
+    (ts, key)
+}
+
+#[test]
+fn an_entry_whose_note_took_an_update_no_commit_verified_is_served_to_nobody() {
+    let (mut ts, key) =
+        entry_whose_note_took_an_unverified_update("unverified-served", Regime::LocalOnly);
+    let before = ts.cache.stats();
+    let served = ts
+        .store
+        .read_with(|conn| {
+            ts.cache
+                .doc_for_consumer(conn, &key)
+                .map(|note| note.map(Ydoc::plaintext_string))
+        })
+        .expect("read");
+    assert_eq!(served, None);
+    assert_eq!(ts.cache.stats().hits, before.hits);
+
+    // The next append reads the note from its rows and replaces the entry.
+    append(&mut ts, &key, &text_at(2, 0, "z")).expect("an ordinary edit");
+    let stored = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert_eq!(stored.doc.encode_state_vector(), {
+        let rows_only = Ydoc::wire();
+        rows_only.apply(&text_at(1, 0, "a")).expect("a");
+        rows_only.apply(&text_at(2, 0, "z")).expect("z");
+        rows_only.encode_state_vector()
+    });
+    assert_eq!(
+        ts.cache
+            .doc_full_state_for_test(&key)
+            .map(|state| reads(&state)),
+        Some(reads(&stored.doc.encode_full_state()))
+    );
+}
+
+#[test]
+fn a_deferred_append_drops_an_entry_whose_note_took_an_update_no_commit_verified() {
+    let (mut ts, key) =
+        entry_whose_note_took_an_unverified_update("unverified-deferred", Regime::Replicated);
+    let remote = dohc_engine_collab::RemoteUpdate {
+        origin_id: "peer".into(),
+        origin_seq: 1,
+        bytes: text_at(2, 0, "z"),
+    };
+    let applied = dohc_engine_collab::apply_remote_update(
+        &mut ts.store,
+        &mut ts.cache,
+        &key,
+        &remote,
+        None,
+        None,
+        &NoFaults,
+        3_000,
+    )
+    .expect("the deferred append");
+    assert!(matches!(applied.outcome, TxnOutcome::Committed(_)));
+    assert!(
+        !ts.cache.contains_for_test(&key),
+        "a commit that never saw the note's extra letter advanced its entry"
+    );
+}
+
+#[test]
+fn a_fold_drops_an_entry_whose_note_took_an_update_no_commit_verified() {
+    use dohc_engine_collab::{maybe_compact, CompactOutcome};
+    let (mut ts, key) =
+        entry_whose_note_took_an_unverified_update("unverified-fold", Regime::LocalOnly);
+    let folded = committed(maybe_compact(&mut ts.store, &key, 1, &NoFaults, 9_000).expect("fold"));
+    let CompactOutcome::Compacted {
+        up_to_seq,
+        snapshot_sha,
+        ..
+    } = folded
+    else {
+        panic!("the fold answered {folded:?}");
+    };
+    ts.cache
+        .note_compacted(&ts.store, &key, up_to_seq, &snapshot_sha);
+    assert!(!ts.cache.contains_for_test(&key));
+}
+
+// ---- What an update must leave true of the note -------------------------------
+
+/// `text` as one item of `client` at `clock`, at the start of the plain text.
+fn text_at(client: u8, clock: u8, text: &str) -> Vec<u8> {
+    let mut update = vec![1, 1, client, clock, 0x04, 1, 9];
+    update.extend_from_slice(b"plainText");
+    update.push(u8::try_from(text.len()).expect("a short text"));
+    update.extend_from_slice(text.as_bytes());
+    update.push(0);
+    update
+}
+
+/// `text` as one item of `client` at `clock`, placed after the item `left`.
+fn text_after(client: u8, clock: u8, left: (u8, u8), text: &str) -> Vec<u8> {
+    let mut update = vec![1, 1, client, clock, 0x84, left.0, left.1];
+    update.push(u8::try_from(text.len()).expect("a short text"));
+    update.extend_from_slice(text.as_bytes());
+    update.push(0);
+    update
+}
+
+/// `text` as one item of `client` at `clock`, placed before the item `right`.
+fn text_before(client: u8, clock: u8, right: (u8, u8), text: &str) -> Vec<u8> {
+    let mut update = vec![1, 1, client, clock, 0x44, right.0, right.1];
+    update.push(u8::try_from(text.len()).expect("a short text"));
+    update.extend_from_slice(text.as_bytes());
+    update.push(0);
+    update
+}
+
+/// One collected block of `client` over `len` clocks from `clock`, named by
+/// no delete set.
+fn collected(client: u8, clock: u8, len: u8) -> Vec<u8> {
+    vec![1, 1, client, clock, 0, len, 0]
+}
+
+const EMOJI_AND_X: &str = "\u{1f600}x";
+
+/// Record `admitted` in order, then offer `refused`: it is refused with
+/// nothing stored, the note goes on taking edits, and it folds once nothing
+/// waits in it. `warm` keeps the writer cache between appends; otherwise
+/// every append reads the note from its rows.
+fn assert_refused_and_the_note_goes_on(
+    tag: &str,
+    warm: bool,
+    admitted: &[Vec<u8>],
+    refused: &[u8],
+) {
+    use dohc_engine_collab::{maybe_compact, CompactOutcome};
+
+    let (mut ts, key) = setup(tag, Regime::LocalOnly);
+    for (at, update) in admitted.iter().enumerate() {
+        if !warm {
+            ts.cache.clear();
+        }
+        append(&mut ts, &key, update)
+            .unwrap_or_else(|error| panic!("{tag}: update {at} was answered {error:?}"));
+    }
+    let rows = i64::try_from(admitted.len()).expect("a short run");
+    let stood = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+
+    if !warm {
+        ts.cache.clear();
+    }
+    let answer = append(&mut ts, &key, refused);
+    assert!(
+        matches!(answer, Err(CollabError::ReplayParityViolation { .. })),
+        "{tag}: the update was answered {answer:?}"
+    );
+    let marker = read_marker(&ts.store, &key).expect("marker").expect("row");
+    assert_eq!(marker.head_update_seq, rows, "{tag}: a row was stored");
+    let stands = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert_eq!(
+        reads(&stands.doc.encode_full_state()),
+        reads(&stood.doc.encode_full_state()),
+        "{tag}: the note changed"
+    );
+
+    // An ordinary edit from someone new lands, cached or not.
+    if !warm {
+        ts.cache.clear();
+    }
+    append(&mut ts, &key, &text_at(77, 0, "z")).expect("an ordinary edit");
+    let stored = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    if let Some(cached) = ts.cache.doc_full_state_for_test(&key) {
+        assert_eq!(
+            reads(&cached),
+            reads(&stored.doc.encode_full_state()),
+            "{tag}: the cache holds another note than the rows rebuild"
+        );
+    }
+    if !stored.doc.has_pending_dependencies() {
+        let folded = maybe_compact(&mut ts.store, &key, 1, &NoFaults, 9_000).expect("fold");
+        assert!(
+            matches!(
+                folded,
+                TxnOutcome::Committed(CompactOutcome::Compacted { .. })
+            ),
+            "{tag}: the fold answered {folded:?}"
+        );
+    }
+}
+
+/// Record `updates` in order, cached and not: each is admitted, and the note
+/// then folds.
+fn assert_admitted_and_folds(tag: &str, updates: &[Vec<u8>]) {
+    use dohc_engine_collab::{maybe_compact, CompactOutcome};
+
+    for warm in [false, true] {
+        let tag = format!("{tag}-{}", if warm { "warm" } else { "cold" });
+        let (mut ts, key) = setup(&tag, Regime::LocalOnly);
+        for (at, update) in updates.iter().enumerate() {
+            if !warm {
+                ts.cache.clear();
+            }
+            append(&mut ts, &key, update)
+                .unwrap_or_else(|error| panic!("{tag}: update {at} was answered {error:?}"));
+        }
+        let folded = maybe_compact(&mut ts.store, &key, 1, &NoFaults, 9_000).expect("fold");
+        assert!(
+            matches!(
+                folded,
+                TxnOutcome::Committed(CompactOutcome::Compacted { .. })
+            ),
+            "{tag}: the fold answered {folded:?}"
+        );
+    }
+}
+
+#[test]
+fn a_collected_block_that_ends_inside_a_waiting_emoji_is_refused() {
+    // An emoji and a letter of client 1 wait for client 2's first item.
+    let waiting = text_before(1, 0, (2, 0), EMOJI_AND_X);
+    // A collected block over the emoji's first clock alone.
+    let alone = collected(1, 0, 1);
+    // The same block beside the item the text waits for.
+    let mut with_the_awaited_item = vec![2, 1, 2, 0, 0x04, 1, 9];
+    with_the_awaited_item.extend_from_slice(b"plainText");
+    with_the_awaited_item.extend_from_slice(&[1, b'b', 1, 1, 0, 0, 1, 0]);
+    for warm in [false, true] {
+        let mode = if warm { "warm" } else { "cold" };
+        assert_refused_and_the_note_goes_on(
+            &format!("collected-edge-alone-{mode}"),
+            warm,
+            std::slice::from_ref(&waiting),
+            &alone,
+        );
+        assert_refused_and_the_note_goes_on(
+            &format!("collected-edge-awaited-{mode}"),
+            warm,
+            std::slice::from_ref(&waiting),
+            &with_the_awaited_item,
+        );
+    }
+}
+
+#[test]
+fn the_item_a_waiting_emoji_waits_for_still_lands_after_a_refused_collected_block() {
+    let (mut ts, key) = setup("collected-edge-then-awaited", Regime::LocalOnly);
+    append(&mut ts, &key, &text_before(1, 0, (2, 0), EMOJI_AND_X)).expect("waiting text");
+    assert!(append(&mut ts, &key, &collected(1, 0, 1)).is_err());
+    ts.cache.clear();
+    append(&mut ts, &key, &text_at(2, 0, "t")).expect("the awaited item");
+    let note = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert_eq!(note.doc.plaintext_string(), format!("{EMOJI_AND_X}t"));
+    assert!(!note.doc.has_pending_dependencies());
+}
+
+#[test]
+fn text_cut_inside_an_emoji_where_the_note_already_holds_a_block_is_refused() {
+    // A collected block over client 1's first clock, and a delete of its
+    // first three clocks: two of them wait for their text.
+    let collected_and_delete = vec![1, 1, 1, 0, 0, 1, 1, 1, 1, 0, 3];
+    for warm in [false, true] {
+        assert_refused_and_the_note_goes_on(
+            &format!("cut-at-held-block-{}", if warm { "warm" } else { "cold" }),
+            warm,
+            std::slice::from_ref(&collected_and_delete),
+            &text_at(1, 0, EMOJI_AND_X),
+        );
+    }
+}
+
+#[test]
+fn an_item_that_fills_a_gap_and_leans_on_what_came_after_it_is_refused() {
+    for warm in [false, true] {
+        let mode = if warm { "warm" } else { "cold" };
+        // Client 1's second letter is stored past a gap. Its first letter
+        // then names the second as its right neighbour.
+        let mut first_and_second = vec![1, 2, 1, 0, 0x44, 1, 1, 1, b'a'];
+        first_and_second.extend_from_slice(&[0x44, 2, 0, 1, b'b', 0]);
+        assert_refused_and_the_note_goes_on(
+            &format!("gap-leans-forward-{mode}"),
+            warm,
+            &[text_before(1, 1, (2, 0), "b"), text_at(2, 0, "t")],
+            &first_and_second,
+        );
+        // The same through a third client: its item sits after client 1's
+        // second letter, and client 1's first letter sits after that item.
+        assert_refused_and_the_note_goes_on(
+            &format!("gap-leans-forward-through-another-{mode}"),
+            warm,
+            &[
+                text_before(1, 1, (2, 0), "b"),
+                text_at(2, 0, "t"),
+                text_after(3, 0, (1, 1), "c"),
+            ],
+            &text_after(1, 0, (3, 0), "a"),
+        );
+    }
+}
+
+#[test]
+fn an_item_placed_between_two_collections_is_refused() {
+    // A keyed value under one root and a letter under the plain text.
+    let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+    keyed_and_letter.extend_from_slice(b"plainText");
+    keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
+    // Placed after the letter and before the keyed value.
+    let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
+    for warm in [false, true] {
+        assert_refused_and_the_note_goes_on(
+            &format!("between-collections-{}", if warm { "warm" } else { "cold" }),
+            warm,
+            std::slice::from_ref(&keyed_and_letter),
+            &between,
+        );
+    }
+}
+
+#[test]
+fn a_base_that_places_an_item_between_two_collections_is_refused() {
+    use dohc_engine_collab::claim_base;
+
+    let mut ts = fresh_store("base-between-collections");
+    let key = test_key();
+    seed_parents(&mut ts.store, &key, 1_000);
+    // One update: a keyed value under one root, a letter under the plain
+    // text, and a letter placed after that letter and before that value.
+    let mut base = vec![3, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    base.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+    base.extend_from_slice(b"plainText");
+    base.extend_from_slice(&[1, b'a']);
+    base.extend_from_slice(&[1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]);
+
+    let answer = claim_base(
+        &mut ts.store,
+        &key,
+        ContentKind::Plaintext,
+        &base,
+        &NoFaults,
+        2_000,
+    );
+    assert!(
+        matches!(answer, Err(CollabError::ReplayParityViolation { .. })),
+        "the base was answered {answer:?}"
+    );
+    assert!(read_marker(&ts.store, &key).expect("marker").is_none());
+}
+
+#[test]
+fn a_lineage_installed_again_from_its_log_refuses_what_an_append_refuses() {
+    use dohc_engine_collab::{reinstall_lineage_in_tx, LoggedBaseOrigin, LoggedUpdate};
+
+    let install = |tag: &str, updates: &[Vec<u8>]| {
+        let mut ts = fresh_store(tag);
+        let key = test_key();
+        seed_parents(&mut ts.store, &key, 1_000);
+        let base = Ydoc::wire();
+        base.apply(&text_at(9, 0, "s")).expect("a base");
+        let base = base.encode_full_state();
+        let logged: Vec<LoggedUpdate> = updates
+            .iter()
+            .map(|update| (None, None, update.clone()))
+            .collect();
+        let origin = LoggedBaseOrigin::Update {
+            origin_id: "peer".into(),
+            origin_seq: 1,
+        };
+        let installed = ts.store.write_with(&NoFaults, |tx| {
+            reinstall_lineage_in_tx(
+                tx,
+                &key,
+                ContentKind::Plaintext,
+                &base,
+                &origin,
+                &logged,
+                2_000,
+            )
+        });
+        let marker = read_marker(&ts.store, &key).expect("marker");
+        (installed, marker)
+    };
+
+    // A keyed value under one root and a letter under the plain text.
+    let mut keyed_and_letter = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    keyed_and_letter.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+    keyed_and_letter.extend_from_slice(b"plainText");
+    keyed_and_letter.extend_from_slice(&[1, b'a', 0]);
+    // Placed after the letter and before the keyed value.
+    let between = vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0];
+
+    let (installed, marker) = install(
+        "reinstall-admitted",
+        &[keyed_and_letter.clone(), text_at(2, 0, "z")],
+    );
+    assert!(matches!(installed, Ok(TxnOutcome::Committed(()))));
+    assert_eq!(marker.expect("a lineage").head_update_seq, 2);
+
+    let (installed, marker) = install("reinstall-refused", &[keyed_and_letter, between]);
+    assert!(
+        matches!(installed, Err(CollabError::ReplayParityViolation { .. })),
+        "the install was answered {installed:?}"
+    );
+    assert!(marker.is_none(), "a refused install left a lineage");
+}
+
+#[test]
+fn an_append_under_a_snapshot_past_the_head_warms_no_note_its_rows_do_not_rebuild() {
+    let (mut ts, key) = setup("snapshot-past-the-head", Regime::LocalOnly);
+    append(&mut ts, &key, &text_at(1, 0, "a")).expect("a letter");
+    // A torn store: a snapshot one past the head. A load reads it and no row
+    // after it, so it never reads the row the next append writes there.
+    let ahead = Ydoc::wire();
+    ahead.apply(&text_at(1, 0, "a")).expect("a");
+    ahead.apply(&text_at(3, 0, "s")).expect("s");
+    committed(
+        ts.store
+            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+                let snapshot =
+                    dohc_engine_storage::put_binary_blob(tx, &ahead.encode_full_state())?;
+                let vector =
+                    dohc_engine_storage::put_binary_blob(tx, &ahead.encode_state_vector())?;
+                tx.execute(
+                    "INSERT INTO ydoc_snapshots VALUES (?1,?2,?3,2,?4,?5,2000)",
+                    rusqlite::params![
+                        key.workspace_id,
+                        key.version_id,
+                        key.object_id,
+                        snapshot,
+                        vector
+                    ],
+                )
+                .map_err(|error| CollabError::Corrupt {
+                    reason: error.to_string(),
+                })?;
+                Ok(())
+            })
+            .expect("a stored snapshot"),
+    );
+    ts.cache.clear();
+    append(&mut ts, &key, &text_at(2, 0, "z")).expect("an ordinary edit");
+    let stored = load_persisted(&ts.store, &key)
+        .expect("load")
+        .expect("note");
+    assert!(!stored.doc.plaintext_string().contains('z'));
+    if let Some(cached) = ts.cache.doc_full_state_for_test(&key) {
+        assert_eq!(reads(&cached), reads(&stored.doc.encode_full_state()));
+    }
+}
+
+#[test]
+fn updates_honest_writers_send_out_of_order_or_again_are_admitted_and_fold() {
+    // Client 7's later text arrives first and waits; the item it follows
+    // arrives and it is stored past a gap; the gap then fills.
+    assert_admitted_and_folds(
+        "out-of-order",
+        &[
+            text_at(7, 0, "aaaaa"),
+            text_after(7, 10, (8, 3), "bbbbb"),
+            text_at(8, 0, "ddddd"),
+            text_at(9, 0, "o"),
+            text_after(7, 5, (7, 4), "ccccc"),
+        ],
+    );
+    // The same block, grown, sent again.
+    assert_admitted_and_folds("grown-block", &[text_at(1, 0, "ab"), text_at(1, 0, "abcd")]);
+    // A writer that collects what it deletes: an emoji typed, deleted whole
+    // and collected, then that writer's full state.
+    let (typed, full) = {
+        use yrs::{ReadTxn, Text, Transact};
+        let peer = yrs::Doc::with_options(yrs::Options {
+            client_id: yrs::ClientID::new(7),
+            offset_kind: yrs::OffsetKind::Utf16,
+            skip_gc: false,
+            ..yrs::Options::default()
+        });
+        let text = peer.get_or_insert_text("plainText");
+        let typed = {
+            let mut txn = peer.transact_mut();
+            text.insert(&mut txn, 0, "a\u{1f600}b");
+            txn.encode_update_v1()
+        };
+        text.remove_range(&mut peer.transact_mut(), 1, 2);
+        let full = peer
+            .transact()
+            .encode_state_as_update_v1(&yrs::StateVector::default());
+        (typed, full)
+    };
+    assert_admitted_and_folds("collected-emoji", &[typed, full]);
 }

@@ -221,6 +221,9 @@ impl<'a> IncomingBase<'a> {
         validate_update_size(bytes)?;
         let doc = validate_replay_parity_with_scratch(&Ydoc::wire(), bytes)?;
         doc.check_format_two_roots()?;
+        // A base is the update the lineage's empty note takes, and every
+        // later update is judged on the note it leaves.
+        crate::sound_note::check_base(&doc, bytes)?;
         Ok(doc)
     }
 }
@@ -931,7 +934,7 @@ fn append_local_update(
     authors_admitted: bool,
     elsewhere: Option<FromElsewhere<'_>>,
     now_ms: i64,
-) -> Result<(AppendOutcome, Option<GatedBase>), CollabError> {
+) -> Result<(AppendOutcome, Option<AppendedNote>), CollabError> {
     if let Some(actor_origin_id) = actor_origin_id {
         crate::validate_actor_origin_id(actor_origin_id)?;
     }
@@ -994,6 +997,8 @@ fn append_local_update(
             appended
         }
     };
+    // Every reader of the note as it stood is done.
+    let appended = note_after_append(conn, key, base, replayed_through, seq, update)?;
     Ok((
         AppendOutcome {
             settlement_requested,
@@ -1003,27 +1008,89 @@ fn append_local_update(
                 && marker.lineage_claim_status == LineageClaimStatus::Exact,
             record_facts,
         },
-        Some(GatedBase {
-            doc: base,
-            replayed_through,
-        }),
+        Some(appended),
     ))
 }
 
-/// The lineage [`append_local_update`] gated an update against, as it stood
-/// before the append, and the last sequence its replay read.
-struct GatedBase {
-    doc: Ydoc,
+/// A note the gate read, after the update it admitted was written as the row
+/// at `seq` and applied to it.
+pub(crate) enum AppendedNote {
+    /// The note with the update applied: what a load now reads.
+    Held(Ydoc),
+    /// The note's replay had read a snapshot or row at or past the new row,
+    /// so the note with the update applied is not what a load reads. The
+    /// update was judged on a load instead.
+    Reloaded,
+}
+
+/// The note a run of rows is appended to, for a writer that applies each
+/// update before it writes the row.
+struct RowNote<'a> {
+    note: &'a Ydoc,
+    /// Whether the note with a row's update applied is what a load reads once
+    /// the row is written: its replay read nothing past the lineage's head.
+    is_a_load: bool,
+}
+
+impl RowNote<'_> {
+    /// Apply `update` to the note before its row is written. Refuses it
+    /// here when the note is a load (see [`crate::sound_note`]).
+    fn take(&self, update: &[u8]) -> Result<Option<crate::sound_note::Before>, CollabError> {
+        if self.is_a_load {
+            crate::sound_note::apply(self.note, update)?;
+            return Ok(None);
+        }
+        let was = crate::sound_note::Before::read(self.note, update)?;
+        crate::sound_note::apply_unjudged(self.note, update)?;
+        Ok(Some(was))
+    }
+
+    /// After the row is written: judge on a load what [`RowNote::take`]
+    /// could not judge on the note.
+    fn row_written(
+        &self,
+        conn: &Connection,
+        key: &DocKey,
+        was: Option<crate::sound_note::Before>,
+    ) -> Result<(), CollabError> {
+        match was {
+            Some(was) => was.still_holds(&load_doc_in(conn, key)?),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Apply `update`, just written as the row at `seq`, to the note its gate
+/// read, and refuse it if it takes from the note what an update must leave
+/// (see [`crate::sound_note`]). `note` was replayed from this lineage's rows
+/// through `replayed_through`. Call this after every reader of the note as
+/// it stood before the update.
+pub(crate) fn note_after_append(
+    conn: &Connection,
+    key: &DocKey,
+    note: Ydoc,
     replayed_through: i64,
+    seq: i64,
+    update: &[u8],
+) -> Result<AppendedNote, CollabError> {
+    if replayed_through < seq {
+        crate::sound_note::apply(&note, update)?;
+        return Ok(AppendedNote::Held(note));
+    }
+    let before = crate::sound_note::Before::read(&note, update)?;
+    before.still_holds(&load_doc_in(conn, key)?)?;
+    Ok(AppendedNote::Reloaded)
 }
 
 /// [`append_local_update`] with the writer's doc cache serving the gate base.
 /// A cache hit gates against the cached doc (validated against the in-tx
-/// tuple); a miss reconstructs exactly as before and hands the rebuilt
-/// PRE-APPEND artifacts out through `probe` so the caller can warm the cache
-/// after commit. The writer doc and frontier stay read-only here. Check 4 can
-/// apply to its separate persistent scratch; `probe` decides whether that
-/// mutation is retained or evicted after the transaction outcome is known.
+/// tuple); a miss reconstructs exactly as before and hands the rebuilt note
+/// and its pre-append frontier out through `probe` so the caller can warm the
+/// cache after commit. Either way the note takes the update here, after the
+/// row is written, so that the update is judged on the note it changes (see
+/// [`crate::sound_note`]). The frontier stays read-only. Check 4 can apply to
+/// its separate persistent scratch. `probe` decides whether what the cache
+/// holds is kept or dropped once the transaction's outcome is known.
 #[allow(clippy::too_many_arguments)]
 fn append_local_update_cached(
     conn: &Connection,
@@ -1089,10 +1156,17 @@ fn append_local_update_cached(
                 source: GateBaseSource::Hit,
                 observed: marker.clone(),
             });
+            // The cache's note is the note. From here until the commit is
+            // verified it holds an update the store may not keep, and the
+            // cache serves it to nobody.
+            cache.note_takes_update(key);
+            probe.note_applied = true;
+            crate::sound_note::apply(base, update)?;
             (seq, record_facts)
         }
         None => {
-            let base = load_doc_in(conn, key)?;
+            let (base, replayed_through) =
+                replay_lineage::<CollabError>(conn, key, &mut || Ok(()))?;
             let validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
                 &base,
                 None,
@@ -1120,15 +1194,22 @@ fn append_local_update_cached(
             )?;
             probe.candidate = Some(validation.candidate);
             probe.rebuilt_scratch = validation.rebuilt_scratch;
-            probe.served = Some(ServedGateBase {
-                source: GateBaseSource::Rebuilt {
-                    doc: base,
-                    frontier: validation
-                        .rebuilt_frontier
-                        .expect("a cold cached-local gate rebuilds its frontier"),
-                },
-                observed: marker.clone(),
-            });
+            // A note judged on a reload is not installed: nothing is served,
+            // and the commit hook removes what the cache holds for the key.
+            // (`finish_local_append`.)
+            if let AppendedNote::Held(doc) =
+                note_after_append(conn, key, base, replayed_through, seq, update)?
+            {
+                probe.served = Some(ServedGateBase {
+                    source: GateBaseSource::Rebuilt {
+                        doc,
+                        frontier: validation
+                            .rebuilt_frontier
+                            .expect("a cold cached-local gate rebuilds its frontier"),
+                    },
+                    observed: marker.clone(),
+                });
+            }
             (seq, record_facts)
         }
     };
@@ -1386,7 +1467,7 @@ pub fn maybe_compact(
 /// document applying an update without tidying its formatting marks
 /// (`cleanup_formatting` is off for [`Ydoc::wire`]); a reload that deleted
 /// marks the note keeps would never read back.
-fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
+pub(crate) fn snapshot_reads_back(doc: &Ydoc, snapshot: &[u8]) -> bool {
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let reread = Ydoc::wire();
         reread.apply(snapshot)?;
@@ -2542,7 +2623,13 @@ pub(crate) fn record_credited_updates_in_tx(
         return Err(CollabError::OwnerOutboxFrozen);
     }
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-    let doc = load_doc_in(tx, key)?;
+    let (doc, replayed_through) = replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
+    // Each row below is written past the head, and it is `doc` they are
+    // appended to, not the batch's copy of its full state.
+    let note = RowNote {
+        note: &doc,
+        is_a_load: replayed_through <= marker.head_update_seq,
+    };
     let entries: Vec<_> = updates.iter().map(|(_, bytes)| bytes.clone()).collect();
     let validated =
         crate::replay_parity::replay_validated_batch(&doc.encode_full_state(), &entries, true)?;
@@ -2579,11 +2666,12 @@ pub(crate) fn record_credited_updates_in_tx(
         }
         validate_attribution(attribution.as_ref())?;
         let before = indexed.then(|| doc.frontmatter_json());
-        doc.apply(update)?;
         let sha = crate::hex_sha256(update);
         if blob_seq_in_log(tx, key, &sha, update)?.is_some() {
+            // Already a row of this lineage, so the note holds it.
             continue;
         }
+        let was = note.take(update)?;
         put_binary_blob_with_sha(tx, update, &sha)?;
         let seq = append_row(
             tx,
@@ -2594,6 +2682,7 @@ pub(crate) fn record_credited_updates_in_tx(
             true,
             now_ms,
         )?;
+        note.row_written(tx, key, was)?;
         let record_facts = if let Some(before) = before {
             let after = doc.frontmatter_json();
             dohc_engine_domain::index_released_collection_frontmatter_in_tx(
@@ -2705,14 +2794,23 @@ pub fn reinstall_lineage_in_tx(
             .map_err(map_sql)?;
         }
     }
-    append_logged_updates_in_tx(tx, key, updates, now_ms)
+    // The base is the lineage's whole replay only while it is the snapshot
+    // at sequence zero with no row after it.
+    let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+    let note = RowNote {
+        note: doc,
+        is_a_load: marker.head_update_seq == 0 && marker.head_snapshot_seq == 0,
+    };
+    append_logged_updates_in_tx(tx, key, &note, updates, now_ms)
 }
 
 /// Append updates received for `key`'s active lineage, skipping any it has
-/// already logged. The caller has replayed them over that lineage.
+/// already logged. The caller has replayed them over that lineage. `note` is
+/// that lineage as it stands, and takes each update whose row is written.
 fn append_logged_updates_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
+    note: &RowNote<'_>,
     updates: &[LoggedUpdate],
     now_ms: i64,
 ) -> Result<(), CollabError> {
@@ -2726,6 +2824,7 @@ fn append_logged_updates_in_tx(
         if blob_seq_in_log(tx, key, &sha, update)?.is_some() {
             continue;
         }
+        let was = note.take(update)?;
         put_binary_blob_with_sha(tx, update, &sha)?;
         append_row(
             tx,
@@ -2736,6 +2835,7 @@ fn append_logged_updates_in_tx(
             false,
             now_ms,
         )?;
+        note.row_written(tx, key, was)?;
     }
     Ok(())
 }
@@ -2812,7 +2912,7 @@ fn record_merged_update_keeping_base_in_tx(
     authors_admitted: bool,
     elsewhere: Option<FromElsewhere<'_>>,
     now_ms: i64,
-) -> Result<(AppendOutcome, Option<GatedBase>), CollabError> {
+) -> Result<(AppendOutcome, Option<AppendedNote>), CollabError> {
     validate_update_bytes(update)?;
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     let sha = crate::hex_sha256(update);
@@ -2840,7 +2940,8 @@ fn record_merged_update_keeping_base_in_tx(
 /// the append writes that lineage one row and nothing else. When the replay
 /// read nothing at or past the appended row, a reload replays the same
 /// snapshot and rows and then that row, so the gate's base with the update
-/// applied is that reload. A redelivered update appends no row, and a
+/// applied is that reload, and the append hands it back that way
+/// ([`AppendedNote::Held`]). A redelivered update appends no row, and a
 /// snapshot or row at or past the new one would change what a reload reads;
 /// both reload. Debug builds reload every time and compare the two byte for
 /// byte, each with what still waits in it.
@@ -2853,15 +2954,11 @@ pub(crate) fn record_merged_update_reading_in_tx(
 ) -> Result<Ydoc, CollabError> {
     // Unindexed: reading a base's fields would declare their root in it,
     // which a reload does not have.
-    let (outcome, base) = record_merged_update_keeping_base_in_tx(
+    let (_, appended) = record_merged_update_keeping_base_in_tx(
         tx, key, update, false, None, None, false, elsewhere, now_ms,
     )?;
-    let doc = match base {
-        Some(base) if base.replayed_through < outcome.seq => {
-            base.doc.apply(update)?;
-            base.doc
-        }
-        _ => return load_doc_in(tx, key),
+    let Some(AppendedNote::Held(doc)) = appended else {
+        return load_doc_in(tx, key);
     };
     #[cfg(any(test, debug_assertions))]
     assert!(
@@ -3279,7 +3376,7 @@ pub(crate) fn load_doc_between<E: From<CollabError>>(
 
 /// [`load_doc_between`], with the last sequence the replay read: the
 /// snapshot's, or the last update row's past it.
-fn replay_lineage<E: From<CollabError>>(
+pub(crate) fn replay_lineage<E: From<CollabError>>(
     conn: &Connection,
     key: &DocKey,
     between: &mut dyn FnMut() -> Result<(), E>,
@@ -3551,33 +3648,25 @@ pub fn lineage_origin_in(
 /// coordinate it can only replay later — an update the drain would refuse
 /// must never be acked.
 ///
-/// The cache serves only the no-predecessor case: the gate consumes exactly
-/// the canonical scan of the base's full-state re-encode, which is the
-/// predicate CACHE-VALID proves equal to the cold rebuild, so a cached base
-/// with an empty queue is verdict-identical by construction. With queued
-/// predecessors it reconstructs cold: a scratch forked from the cached full
-/// state and a cold incremental rebuild can hold differently-merged blocks,
-/// and applying the queued prefix to each can fragment the re-encoded
-/// delete-set endpoints differently — endpoints the gate reads — so a fork
-/// could accept a candidate the cold path rejects.
+/// It always reads the lineage from its rows. The drain appends the update
+/// to that note and judges what the update does to it
+/// ([`crate::sound_note`]), so this applies the update to a note of its own
+/// and judges it the same way. The writer cache's note cannot stand in: it
+/// must not take an update that is only being asked about.
 pub fn validate_remote_update(
     store: &EngineStore,
-    cache: &WriterDocCache,
     key: &DocKey,
     pending: &[Vec<u8>],
     bytes: &[u8],
 ) -> Result<(), CollabError> {
     validate_update_bytes(bytes)?;
-    if pending.is_empty() {
-        if let Some(cached) = store.read_with(|conn| cache.doc_for_consumer(conn, key))? {
-            return validate_replay_parity_with_scratch(cached, bytes)?.check_format_two_roots();
-        }
-    }
     let base = store.read_with(|conn| load_doc_in(conn, key))?;
     for queued in pending {
-        base.apply(queued)?;
+        // Judged when it was acknowledged.
+        crate::sound_note::apply_unjudged(&base, queued)?;
     }
-    validate_replay_parity_with_scratch(&base, bytes)?.check_format_two_roots()
+    validate_replay_parity_with_scratch(&base, bytes)?.check_format_two_roots()?;
+    crate::sound_note::apply(&base, bytes)
 }
 
 /// The content sha the lineage last durably settled (public read for the

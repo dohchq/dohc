@@ -183,14 +183,10 @@ fn cached_defer_and_drain_match_the_cold_path() {
     assert_eq!(warm_head.text, "local remote final");
 
     let stats = warm_cache.stats();
-    // The second defer gate has a queued predecessor, and the cached form
-    // deliberately reconstructs cold for a non-empty queue: a scratch forked
-    // from the cached full state can re-encode delete-set endpoints the gate
-    // reads differently than the cold incremental rebuild.
-    assert_eq!(
-        stats.hits, 2,
-        "empty-queue defer gate plus final drain projection"
-    );
+    // A defer gate reads the lineage from its rows: it applies the update to
+    // a note of its own to judge it as the drain will, and the cache's note
+    // must not take an update that is only being asked about.
+    assert_eq!(stats.hits, 1, "the final drain projection");
     assert_eq!(stats.misses, 1, "only the first local append reconstructs");
     assert_eq!(stats.installs, 1);
     assert_eq!(stats.advances, 2, "both committed drain deltas advance");
@@ -450,6 +446,239 @@ fn cached_remote_frontier_refusal_leaves_the_persistent_scratch_untouched() {
         "checks 1-3 refuse before mutating the remote scratch"
     );
     assert_remote_cache_matches_cold(&warm_store, &warm_cache, &cold_store, &key);
+}
+
+/// A keyed value under one root and a letter under the plain text.
+fn keyed_value_and_letter() -> Vec<u8> {
+    let mut update = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
+    update.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
+    update.extend_from_slice(b"plainText");
+    update.extend_from_slice(&[1, b'a', 0]);
+    update
+}
+
+/// One letter placed after that letter and before that keyed value.
+fn letter_between_the_two() -> Vec<u8> {
+    vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]
+}
+
+#[test]
+fn a_remote_update_refused_on_the_cached_note_leaves_the_cache_as_the_cold_path() {
+    let (_warm_scratch, _warm_path, mut warm_store) = open_store();
+    let (_cold_scratch, _cold_path, mut cold_store) = open_store();
+    let mut warm_cache = dohc_engine_collab::WriterDocCache::new();
+    let object_id = "object-remote-note-refusal";
+    let path = "cache/remote-note-refusal.md";
+    let (key, claim) = seed_warm_and_cold_remote_lineage(
+        &mut warm_store,
+        &mut warm_cache,
+        &mut cold_store,
+        object_id,
+        path,
+        "plaintext",
+    );
+    let target = RemoteDeltaTarget {
+        object_id,
+        path,
+        content_kind: "plaintext",
+        claim: &claim,
+    };
+    apply_remote_cache_pair(
+        &mut warm_store,
+        &mut warm_cache,
+        &mut cold_store,
+        target,
+        "remote-note-refusal",
+        0,
+        &keyed_value_and_letter(),
+    );
+    assert!(warm_cache.contains_for_test(&key));
+
+    // The gate admits this one. The note it would be appended to does not
+    // keep its shape, which only shows once the note has taken it.
+    let refused = letter_between_the_two();
+    let operation =
+        remote_delta_operation(&mut warm_store, target, "remote-note-refusal", 1, &refused);
+    cold_store
+        .put_binary_blob(&refused)
+        .expect("cold refused blob");
+    let warm = apply_ydoc_envelope(
+        &mut warm_store,
+        &mut warm_cache,
+        &operation,
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .expect("warm refusal");
+    let cold = apply_ydoc_envelope(
+        &mut cold_store,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &operation,
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .expect("cold refusal");
+    assert_eq!(warm, cold);
+    assert!(
+        matches!(warm.primary, ApplyDisposition::Refused(_)),
+        "the update was answered {warm:?}"
+    );
+    // The refusal committed and only the update's own writes rolled back.
+    // The cached note had taken the update by then.
+    assert!(
+        !warm_cache.contains_for_test(&key),
+        "the cache kept a note holding an update the store refused"
+    );
+
+    let honest = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "z");
+    apply_remote_cache_pair(
+        &mut warm_store,
+        &mut warm_cache,
+        &mut cold_store,
+        target,
+        "remote-note-refusal-honest",
+        0,
+        &honest,
+    );
+    assert_remote_cache_matches_cold(&warm_store, &warm_cache, &cold_store, &key);
+}
+
+#[test]
+fn an_update_the_drain_would_refuse_on_the_note_is_refused_before_it_is_acknowledged() {
+    let (_warm_scratch, _warm_path, mut warm_store) = open_store();
+    let (_cold_scratch, _cold_path, mut cold_store) = open_store();
+    let mut warm_cache = dohc_engine_collab::WriterDocCache::new();
+    let object_id = "object-defer-note-refusal";
+    let path = "cache/defer-note-refusal.md";
+    let (key, claim) = seed_warm_and_cold_remote_lineage(
+        &mut warm_store,
+        &mut warm_cache,
+        &mut cold_store,
+        object_id,
+        path,
+        "plaintext",
+    );
+    let target = RemoteDeltaTarget {
+        object_id,
+        path,
+        content_kind: "plaintext",
+        claim: &claim,
+    };
+    // A live session defers every remote update. The first is acknowledged
+    // and queued; the second is judged on the note with the first applied.
+    let mut answers = Vec::new();
+    for (origin_seq, bytes) in [keyed_value_and_letter(), letter_between_the_two()]
+        .iter()
+        .enumerate()
+    {
+        let operation = remote_delta_operation(
+            &mut warm_store,
+            target,
+            "defer-note-refusal",
+            origin_seq as i64,
+            bytes,
+        );
+        cold_store.put_binary_blob(bytes).expect("cold blob");
+        let warm = apply_ydoc_envelope(
+            &mut warm_store,
+            &mut warm_cache,
+            &operation,
+            &NoFaults,
+            &AlwaysLive,
+        )
+        .expect("warm defer");
+        let cold = apply_ydoc_envelope(
+            &mut cold_store,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            &operation,
+            &NoFaults,
+            &AlwaysLive,
+        )
+        .expect("cold defer");
+        assert_eq!(warm, cold);
+        answers.push(warm);
+    }
+    assert!(
+        matches!(answers[0].primary, ApplyDisposition::Applied(_)),
+        "the first update was answered {:?}",
+        answers[0]
+    );
+    assert!(
+        matches!(answers[1].primary, ApplyDisposition::Refused(_)),
+        "the second update was answered {:?}",
+        answers[1]
+    );
+
+    let warm_drain = drain_deferred_ydoc_for_key(&mut warm_store, &mut warm_cache, &key, &NoFaults)
+        .expect("warm drain");
+    let cold_drain = drain_deferred_ydoc_for_key(
+        &mut cold_store,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &key,
+        &NoFaults,
+    )
+    .expect("cold drain");
+    assert_eq!(warm_drain, cold_drain);
+    let note = dohc_engine_collab::load_persisted(&warm_store, &key)
+        .expect("persisted")
+        .expect("note");
+    assert_eq!(note.doc.plaintext_string(), "a");
+}
+
+#[test]
+fn an_update_queued_for_another_lineage_is_judged_on_what_is_queued_for_it() {
+    let (_scratch, _path, mut store) = open_store();
+    let (_cold_scratch, _cold_path, mut cold_store) = open_store();
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    let object_id = "object-other-lineage-refusal";
+    let path = "cache/other-lineage-refusal.md";
+    seed_warm_and_cold_remote_lineage(
+        &mut store,
+        &mut cache,
+        &mut cold_store,
+        object_id,
+        path,
+        "plaintext",
+    );
+    // A lineage of the same note other than the one the store holds.
+    let other = dohc_engine_collab::Ydoc::wire();
+    other.plaintext_insert(0, "other");
+    let other_claim = store
+        .put_binary_blob(&other.encode_full_state())
+        .expect("another base");
+    let target = RemoteDeltaTarget {
+        object_id,
+        path,
+        content_kind: "plaintext",
+        claim: &other_claim,
+    };
+    let mut answers = Vec::new();
+    for (origin_seq, bytes) in [keyed_value_and_letter(), letter_between_the_two()]
+        .iter()
+        .enumerate()
+    {
+        let operation = remote_delta_operation(
+            &mut store,
+            target,
+            "other-lineage-refusal",
+            origin_seq as i64,
+            bytes,
+        );
+        answers.push(
+            apply_ydoc_envelope(&mut store, &mut cache, &operation, &NoFaults, &AlwaysLive)
+                .expect("defer"),
+        );
+    }
+    assert!(
+        matches!(answers[0].primary, ApplyDisposition::Applied(_)),
+        "the first update was answered {:?}",
+        answers[0]
+    );
+    assert!(
+        matches!(answers[1].primary, ApplyDisposition::Refused(_)),
+        "the second update was answered {:?}",
+        answers[1]
+    );
 }
 
 fn assert_remote_cache_crash_seam(point: FaultPoint, committed: bool) {

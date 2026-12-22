@@ -293,7 +293,8 @@ fn apply_remote_update_in_transaction(
         origin.actor_id(),
         attribution,
     )?;
-    let base = load_doc_in(tx, key)?;
+    let (base, replayed_through) =
+        crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
     *candidate = Some(crate::replay_parity::validate_replay_parity_with_delta(
         &base,
         &remote.bytes,
@@ -313,6 +314,9 @@ fn apply_remote_update_in_transaction(
         false,
         now_ms,
     )?;
+    // The note this row is appended to is `base`. A resident cache entry is
+    // another copy of it, advanced after the commit.
+    crate::durable::note_after_append(tx, key, base, replayed_through, seq, &remote.bytes)?;
     Ok((
         ReplicationApplyOutcome::Applied {
             seq,
@@ -405,16 +409,23 @@ pub fn apply_remote_update_in_transaction_with_projection(
                 false,
                 now_ms,
             )?;
+            // The cache's note is the note. From here until the commit is
+            // verified it holds an update the store may not keep, and the
+            // cache serves it to nobody.
+            cache.note_takes_update(key);
+            probe.note_applied = true;
+            crate::sound_note::apply(base, &remote.bytes)?;
             (
                 projection,
                 validation,
-                GateBaseSource::Hit,
+                Some(GateBaseSource::Hit),
                 seq,
                 record_facts,
             )
         }
         None => {
-            let base = load_doc_in(tx, key)?;
+            let (base, replayed_through) =
+                crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
             let mut validation = crate::replay_parity::validate_replay_parity_for_cached_gate(
                 &base,
                 None,
@@ -442,19 +453,26 @@ pub fn apply_remote_update_in_transaction_with_projection(
                 false,
                 now_ms,
             )?;
-            (
-                projection,
-                validation,
-                GateBaseSource::Rebuilt {
-                    doc: base,
-                    frontier,
-                },
+            // A note judged on a reload is not installed: nothing is served,
+            // and the commit hook removes what the cache holds for the key
+            // (`finish_remote_append`).
+            let source = match crate::durable::note_after_append(
+                tx,
+                key,
+                base,
+                replayed_through,
                 seq,
-                record_facts,
-            )
+                &remote.bytes,
+            )? {
+                crate::durable::AppendedNote::Held(doc) => {
+                    Some(GateBaseSource::Rebuilt { doc, frontier })
+                }
+                crate::durable::AppendedNote::Reloaded => None,
+            };
+            (projection, validation, source, seq, record_facts)
         }
     };
-    probe.served = Some(ServedGateBase {
+    probe.served = source.map(|source| ServedGateBase {
         source,
         observed: marker.clone(),
     });
