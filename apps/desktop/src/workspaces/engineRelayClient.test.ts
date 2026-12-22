@@ -787,8 +787,28 @@ describe("EngineRelayClient", () => {
   });
 
   it("fetches again when a busy store used up the cursor it was saving", async () => {
+    let applies = 0;
     let commits = 0;
     const daemon = new MockDaemon((request) => {
+      // The first try already wrote these files, so the second reports none.
+      if (request.method === "sync.applyPull" && ++applies > 1) {
+        return {
+          status: "complete",
+          refused: 0,
+          pushed: 0,
+          ownerAdmissionPending: [],
+          fetched: 4,
+          applied: 0,
+          skipped: 4,
+          conflictsOpened: 0,
+          hasMore: false,
+          nextCursor: 9,
+          pendingCursor: { kind: "relay", token: "cursor-9-again" },
+          changedPaths: [],
+          sharingDeclined: [],
+          refusals: [],
+        };
+      }
       if (request.method !== "sync.commitCursor") return undefined;
       commits += 1;
       if (commits > 2) return undefined;
@@ -802,7 +822,7 @@ describe("EngineRelayClient", () => {
     const { sessions, client } = await harness(daemon);
     try {
       const pulled = await client.pull(async (apply) => apply(async () => undefined));
-      expect(pulled).toMatchObject({ nextCursor: 9, refetched: true });
+      expect(pulled).toMatchObject({ applied: 0, nextCursor: 9, refetched: true });
       expect(pulled.fastForwardedPaths).toHaveLength(2);
       expect(daemon.requests.filter(({ method }) => method === "sync.fetchPull")).toHaveLength(2);
     } finally {
