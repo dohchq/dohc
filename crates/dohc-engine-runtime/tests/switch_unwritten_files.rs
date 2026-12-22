@@ -445,6 +445,31 @@ async fn a_protected_file_renamed_only_by_case_switches() {
     home.close();
 }
 
+/// It waits like an ordinary file, so asking again finishes it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_in_a_protected_files_place_leaves_its_write_waiting() {
+    let home = Fixture::new().with_secret("main.env", "target.env");
+    let folder = home.file("target.env");
+    let came_in = folder.join("new.md");
+    let comes_in = AsItWrites {
+        path: "both.md",
+        then: move || {
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(&came_in, "came in\n").unwrap();
+        },
+    };
+    let named = unwritten("target.env", LeftHolding::Nothing);
+    assert_eq!(left(home.switch_with(Arc::new(comes_in)).await), named);
+    assert_eq!(left(home.switch().await), named);
+    assert!(home.file("target.env/new.md").is_file(), "it stays");
+
+    std::fs::remove_dir_all(home.file("target.env")).unwrap();
+    home.assert_switches().await;
+    let secret = std::fs::read_to_string(home.file("target.env")).unwrap();
+    assert_eq!(secret, "KEY=target\n");
+    home.close();
+}
+
 /// An ordinary file whose write failed for a reason of dohc's own, here a
 /// missing key, is not one that History cannot keep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -592,6 +592,18 @@ pub(super) struct MaterializationReplaySummary {
 }
 
 impl MaterializationReplaySummary {
+    /// Leave a switch write pending, because [`switch_folder_stays`].
+    fn wait_for_folder(
+        &mut self,
+        holds: &dohc_engine_files::PlacementHolds,
+        job: &MaterializationJob,
+    ) {
+        self.parked += 1;
+        if !holds_inside(holds, &job.target_path) {
+            self.kept_out.push(job.clone());
+        }
+    }
+
     /// Whether every failure may pass on its own, such as a locked file or a
     /// busy store, so a retry can land the job without anyone acting.
     pub(super) fn failed_in_passing(&self) -> bool {
@@ -851,7 +863,7 @@ fn secret_alias_deletes_first(jobs: Vec<MaterializationJob>) -> Vec<Materializat
 fn switch_folder_stays(
     store: &EngineStore,
     root_dir: &std::path::Path,
-    holds: Option<&dohc_engine_files::PlacementHolds>,
+    holds: &dohc_engine_files::PlacementHolds,
     job: &MaterializationJob,
 ) -> bool {
     if job.operation != MaterializationOperation::Write
@@ -862,7 +874,7 @@ fn switch_folder_stays(
         return false;
     }
     let folder = job.target_path.as_str();
-    holds.is_some_and(|holds| holds_inside(holds, folder))
+    holds_inside(holds, folder)
         || !(folder_tree_clears(store, root_dir, folder, &|_| false, false)
             && folder_tree_clears(store, root_dir, folder, &|_| false, true))
 }
@@ -1411,16 +1423,8 @@ fn replay_materializations(
                     }
                     continue;
                 }
-                // A secret write never waits for a folder. One that stays
-                // keeps what came into it, as a file edited since planning
-                // keeps its edit.
-                if switch_secret && switch_folder_stays(store, root_dir, None, job) {
-                    store.mark_materialization_conflict(&job.job_id, now_ms)?;
-                    if scope.file_outcomes_settled {
-                        summary.completed += 1;
-                    } else {
-                        summary.failed += 1;
-                    }
+                if switch_secret && switch_folder_stays(store, root_dir, holds, job) {
+                    summary.wait_for_folder(holds, job);
                     continue;
                 }
                 if secret_key.is_none() {
@@ -1544,12 +1548,9 @@ fn replay_materializations(
                 continue;
             }
             if job.job_id.starts_with("version-switch-mat_")
-                && switch_folder_stays(store, root_dir, Some(holds), job)
+                && switch_folder_stays(store, root_dir, holds, job)
             {
-                summary.parked += 1;
-                if !holds_inside(holds, &job.target_path) {
-                    summary.kept_out.push(job.clone());
-                }
+                summary.wait_for_folder(holds, job);
                 continue;
             }
             if matches!(
