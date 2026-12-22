@@ -199,6 +199,7 @@ async function harness() {
     steps.push("unlocked");
   });
   const assertCanStartSync = vi.fn<Dependencies["assertCanStartSync"]>(async () => {});
+  const syncHistory = vi.fn<Dependencies["readSyncHistory"]>(async () => "never-synced");
   const sendUp = vi.fn<Dependencies["sendCollectionsUp"]>(async () => {
     steps.push("collections");
   });
@@ -357,6 +358,7 @@ async function harness() {
     enrollWorkspaceKeyEnvelope: enroll,
     installWorkspaceDataKey: installDataKey,
     setWorkspaceRemote: setRemote,
+    readSyncHistory: syncHistory,
     assertCanStartSync,
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
@@ -414,6 +416,7 @@ async function harness() {
     roots,
     joinFolderIdentity,
     closeInterruptedJoin,
+    syncHistory,
     workspace,
     registry,
     authorities,
@@ -636,12 +639,29 @@ describe("registered cloud handlers", () => {
       const before = { ...h.workspace };
       h.probe.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
       await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
-        "Sync stopped. The server no longer has this workspace for your account. Your work is still on this computer.",
+        "Sync stopped. This server doesn't have this workspace for your account. Your work is still on this computer.",
       );
       expect(h.claim).not.toHaveBeenCalled();
       expect(h.sendUp).not.toHaveBeenCalled();
       expect(h.enable).not.toHaveBeenCalled();
       expect(h.workspace).toEqual(before);
+    },
+  );
+
+  it.each(["synced", "unknown"] as const)(
+    "asks first for a folder removed and added again whose history is %s",
+    async (history) => {
+      const h = await harness();
+      h.syncHistory.mockResolvedValue(history);
+      h.probe.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "This server doesn't have this workspace",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.workspace.remote).toBeUndefined();
+      // The server has it after all, so sync starts.
+      await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+      expect(h.claim).toHaveBeenCalledOnce();
     },
   );
 

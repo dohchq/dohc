@@ -5,11 +5,13 @@ import {
   RelayClaimRefusedError,
   RelayConflictError,
   RelayKeyEnvelopeMissingError,
+  RelayUnreachableError,
   RelayWorkspaceUnavailableError,
   type RelayWorkspaceBootstrapResult,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { relayRequest } from "./relayRequest";
+import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
 
@@ -35,16 +37,25 @@ export async function probeRelayWorkspace(input: {
  * Before claiming a workspace that synced before. A claim creates one the
  * server doesn't have, which would start an empty copy: this computer sends
  * only the changes made on it, and work from other devices stays missing while
- * sync looks finished.
+ * sync looks finished. The probe must stop at the signal it gets, because
+ * stopping sync waits for it.
  */
-export async function assertServerKeepsWorkspace(probe: () => Promise<unknown>): Promise<void> {
+export async function assertServerKeepsWorkspace(
+  probe: (signal: AbortSignal) => Promise<unknown>,
+  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+): Promise<void> {
+  const deadline = AbortSignal.timeout(options.timeoutMs ?? RELAY_FETCH_TIMEOUT_MS);
   try {
-    await probe();
+    await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
-    if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
-    throw new RelayClaimRefusedError(
-      "Sync stopped. The server no longer has this workspace for your account. Your work is still on this computer.",
-    );
+    if (options.signal?.aborted) throw error;
+    if (error instanceof RelayWorkspaceUnavailableError)
+      throw new RelayClaimRefusedError(
+        "Sync stopped. This server doesn't have this workspace for your account. Your work is still on this computer.",
+      );
+    // A fetch that never reached the server rejects with a TypeError.
+    if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();
+    throw error;
   }
 }
 

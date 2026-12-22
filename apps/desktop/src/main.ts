@@ -3594,8 +3594,8 @@ function engineForWorkspace(
     operations: {
       // Turning sync on already claimed this workspace.
       claim: async () => {
-        await assertServerKeepsWorkspace(() =>
-          probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay }),
+        await assertServerKeepsWorkspace((signal) =>
+          probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
         );
         await daemonRelay.claim();
       },
@@ -11618,6 +11618,7 @@ function registerIpcHandlers(): AgentDoors {
       const entry = findWorkspace(workspace.workspaceId);
       if (entry) sendCollectionsUpFor(entry);
     },
+    readSyncHistory,
     setWorkspaceRemote: async (workspaceId, remote) => {
       await setWorkspaceRemote(workspaceId, remote);
       shareRosters.sharesChanged(workspaceId);
