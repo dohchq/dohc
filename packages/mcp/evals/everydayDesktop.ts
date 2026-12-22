@@ -1811,7 +1811,7 @@ export async function createEverydayDesktop(
             approvedOpNames = new Set<string>();
             for (const entry of manifest.datasets) {
               const datasetPath = (
-                await resolveWorkspacePath(root, entry.reference.datasetPath, "read")
+                await resolveWorkspacePath(root, entry.reference.datasetPath ?? "", "read")
               ).normalized;
               const stored = datasetsByPath.get(datasetPath);
               if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
@@ -2094,8 +2094,9 @@ export async function createEverydayDesktop(
         const isLocal = req.action === "prepareLocal";
         const capabilities: AppDatasetCapability[] = [];
         for (const { alias, reference } of manifest.datasets) {
-          const datasetPath = (await resolveWorkspacePath(root, reference.datasetPath, "read"))
-            .normalized;
+          const datasetPath = (
+            await resolveWorkspacePath(root, reference.datasetPath ?? "", "read")
+          ).normalized;
           const stored = datasetsByPath.get(datasetPath);
           if (!stored) {
             throw new Error(

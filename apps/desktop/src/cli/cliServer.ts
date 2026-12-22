@@ -706,6 +706,8 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   dispatchStore: AwaitableAgentDispatchStore;
   readOnly: boolean;
   joined?: boolean;
+  // A share that builds Personal apps (personalAppsAllowed): joined, or a named share still open.
+  personalApps?: boolean;
   admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
@@ -3007,7 +3009,10 @@ async function dispatchWorkspace(
     case "appPublication": {
       if (
         (context.readOnly &&
-          !(context.joined && PERSONAL_APP_ACTIONS.has(request.args.request.action)) &&
+          !(
+            (context.joined || context.personalApps) &&
+            PERSONAL_APP_ACTIONS.has(request.args.request.action)
+          ) &&
           // Any received share verifies its apps offline.
           request.args.request.action !== "verifyFrontend") ||
         !context.appPublication

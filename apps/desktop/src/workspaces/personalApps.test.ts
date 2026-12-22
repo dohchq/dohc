@@ -173,7 +173,20 @@ async function memberWorkspace() {
     token: "ana",
     email: "ana@example.test",
   };
-  const shareView = {
+  const shareView: {
+    shareId: string;
+    recipientUserId: string | undefined;
+    relayUrl: string;
+    grantedSelector: {
+      paths: string[];
+      versionId: null;
+      access: string;
+      wholeWorkspace: boolean | undefined;
+    };
+    role: string;
+    reach: unknown;
+    ended?: boolean;
+  } = {
     shareId: "s",
     recipientUserId: "ana",
     relayUrl: origin,
@@ -275,6 +288,15 @@ async function memberWorkspace() {
   };
   const localPublication = vi.fn(async () => null);
   const openFolder = vi.fn(async () => {});
+  const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
+    stateDir: () => directory,
+    hostFor: async () => ({ apps, launcher }),
+    data: async () => data(),
+    withAdapter: async (_workspace, work) => work(adapter),
+    compile: (request) => compileClosedApp(request),
+    openFolder,
+    verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
+  });
   const publish = createOwnerAppPublicationHandler<string, typeof workspace, typeof operation>({
     sharesChanged() {},
     callerKey: (caller) => caller,
@@ -290,15 +312,7 @@ async function memberWorkspace() {
     relayJsonOrUnavailable: vi.fn(),
     upload: vi.fn(),
     localPublication,
-    personalPublication: createPersonalAppPublication<typeof workspace, typeof operation>({
-      stateDir: () => directory,
-      hostFor: async () => ({ apps, launcher }),
-      data: async () => data(),
-      withAdapter: async (_workspace, work) => work(adapter),
-      compile: (request) => compileClosedApp(request),
-      openFolder,
-      verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
-    }),
+    personalPublication: personal,
   });
   const invoke = async (request: Record<string, unknown>) =>
     OwnerAppPublicationResult.parse(
@@ -315,7 +329,11 @@ async function memberWorkspace() {
         entryPath: "main.ts",
         inputs: ["main.ts"],
         packageMap: {},
-        dataset: { kind: "dataset", datasetPath: "trips/dataset.json", ...dataset },
+        dataset: {
+          kind: "dataset",
+          ...("datasetId" in dataset ? {} : { datasetPath: "trips/dataset.json" }),
+          ...dataset,
+        },
       }),
     );
     await writeFile(join(folder.path, appRoot, "main.ts"), "document.body.textContent = 'trip';");
@@ -361,6 +379,8 @@ async function memberWorkspace() {
     approve,
     localPublication,
     openFolder,
+    personal,
+    operation,
   };
 }
 
@@ -502,11 +522,71 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     access: "edit",
     wholeWorkspace: undefined,
   };
+  // A named share builds them too, until it ends. A copy that lost its recipient builds none.
+  expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
+  m.shareView.recipientUserId = undefined;
+  await expect(m.invoke({ action: "personalFolder" })).rejects.toThrow(
+    "Only the original workspace",
+  );
+  m.shareView.recipientUserId = "ana";
+  m.shareView.ended = true;
   await expect(m.invoke({ action: "personalFolder" })).rejects.toThrow(
     "Only the original workspace",
   );
   expect(m.localPublication).not.toHaveBeenCalled();
 });
+
+it("builds a Personal app in a canvas share on a list the share includes, named by its id", async () => {
+  const m = await memberWorkspace();
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "view",
+    wholeWorkspace: undefined,
+  };
+  for (const [appRoot, dataset, refusal] of [
+    ["writes", { datasetId: id(1), operations: ["read", "edit"] }, /you can only view Trips/],
+    ["ungranted", { datasetId: id(1), operations: ["remove"] }, /remove is not an action/],
+    ["excluded", { datasetId: id(21), operations: ["read"] }, /not found/],
+  ] as const) {
+    await m.writeApp(appRoot, dataset);
+    await expect(m.invoke({ action: "prepareLocal", appRoot })).rejects.toThrow(refusal);
+  }
+  // Named by id or by path, a shared list's rule files stay with its owner.
+  await m.writeApp("by-path", { operations: ["read"] });
+  await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  for (const appRoot of ["by-path", "trip"])
+    expect(await m.invoke({ action: "verifyFrontend", appRoot })).toMatchObject({
+      ok: false,
+      diagnostics: [
+        {
+          code: "collection_rules_unavailable",
+          detail: expect.stringContaining("rules aren't available to people it's shared with"),
+        },
+      ],
+    });
+  // The owner's apps on the canvas verify on the shared path, not as Personal apps.
+  await expect(m.invoke({ action: "verifyFrontend", appRoot: "canvas-1/board" })).rejects.toThrow(
+    "Only the original workspace",
+  );
+  // Sharing a Personal app with members needs a joined workspace.
+  await expect(m.personal.prepare(m.operation, "trip")).rejects.toThrow(
+    "Share Personal apps in a workspace you joined.",
+  );
+  const { prepared, publicationId } = await m.approve("trip");
+  expect(prepared.capabilities).toEqual([expect.objectContaining({ datasetId: id(1) })]);
+  const read = () =>
+    m.apps.backend.request(publicationId, "invoke", {
+      authorityRevision: 1,
+      operation: "read",
+      input: {},
+      idempotencyKey: crypto.randomUUID(),
+    });
+  await expect(read()).resolves.toMatchObject({ result: { count: 1 } });
+  m.shareView.ended = true;
+  await expect(read()).rejects.toThrow("Your access to this share ended");
+  expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);
 
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
   const m = await memberWorkspace();

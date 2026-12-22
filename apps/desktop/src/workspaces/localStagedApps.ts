@@ -719,6 +719,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       for (const { alias, reference } of datasetBindings) {
         const descriptorPath = reference.datasetPath;
         if (
+          descriptorPath === undefined ||
           !allowedWorkspacePath(descriptorPath) ||
           (descriptorPath !== "dataset.json" && !descriptorPath.endsWith("/dataset.json"))
         )

@@ -1396,36 +1396,53 @@ export interface AppDatasetNamedCreateFields {
   operation: string;
   fields: string[];
 }
-export type AppDatasetReference =
-  | {
-      kind: "dataset";
-      datasetPath: string;
-      revision?: number;
-      revisionSha256?: string;
-      operationIds: string[];
-      createFields?: Array<{ operationId: string; fieldIds: string[] }>;
-      linkReads?: Array<{ operationId: string; fieldIds: string[] }>;
-    }
-  | {
-      kind: "dataset";
-      datasetPath: string;
-      revision?: number;
-      revisionSha256?: string;
-      operations: string[];
-      createFields?: AppDatasetNamedCreateFields[];
-    };
+/** A list named by its dataset.json path, or by id where no path reaches it, such as a list a canvas share includes. */
+export type AppDatasetSource =
+  | { datasetPath: string; datasetId?: undefined }
+  | { datasetId: string; datasetPath?: undefined };
+export type AppDatasetReference = AppDatasetSource &
+  (
+    | {
+        kind: "dataset";
+        revision?: number;
+        revisionSha256?: string;
+        operationIds: string[];
+        createFields?: Array<{ operationId: string; fieldIds: string[] }>;
+        linkReads?: Array<{ operationId: string; fieldIds: string[] }>;
+      }
+    | {
+        kind: "dataset";
+        revision?: number;
+        revisionSha256?: string;
+        operations: string[];
+        createFields?: AppDatasetNamedCreateFields[];
+      }
+  );
 export type AppDatasetRevisionLookup = Pick<AppDatasetBinding, "datasetId"> &
   Partial<Omit<AppDatasetBinding, "datasetId">>;
 
 export function parseAppDatasetReference(value: unknown): AppDatasetReference {
   const row = record(
     parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES),
-    ["kind", "datasetPath"],
-    ["revision", "revisionSha256", "operationIds", "operations", "createFields", "linkReads"],
+    ["kind"],
+    [
+      "datasetPath",
+      "datasetId",
+      "revision",
+      "revisionSha256",
+      "operationIds",
+      "operations",
+      "createFields",
+      "linkReads",
+    ],
     "dataset",
   );
   if (row.kind !== "dataset") fail('dataset.kind must be "dataset".');
-  const datasetPath = parseDatasetPath(row.datasetPath);
+  if (Object.hasOwn(row, "datasetPath") === Object.hasOwn(row, "datasetId"))
+    fail("dataset must specify either datasetPath or datasetId.");
+  const source: AppDatasetSource = Object.hasOwn(row, "datasetId")
+    ? { datasetId: uuid(row.datasetId, "dataset.datasetId") }
+    : { datasetPath: parseDatasetPath(row.datasetPath) };
   const hasRev = Object.hasOwn(row, "revision");
   const hasSha = Object.hasOwn(row, "revisionSha256");
   if (hasRev !== hasSha)
@@ -1450,7 +1467,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
     unique(operationIds, "dataset.operationIds", "operationIds");
     const result: Extract<AppDatasetReference, { operationIds: string[] }> = {
       kind: "dataset",
-      datasetPath,
+      ...source,
       ...pin,
       operationIds,
     };
@@ -1474,7 +1491,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
   unique(operations, "dataset.operations", "operations");
   const result: Extract<AppDatasetReference, { operations: string[] }> = {
     kind: "dataset",
-    datasetPath,
+    ...source,
     ...pin,
     operations,
   };

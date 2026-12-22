@@ -85,3 +85,16 @@ export function shareViewGranterEmail(shareView: unknown): string | null {
   if (typeof email !== "string") return null;
   return email.length >= 3 && email.length <= 320 ? email : null;
 }
+
+/**
+ * Who builds Personal apps: a member of a joined workspace, or the person a share named, until it
+ * ends. A link share opens no copy here. Whether a list is included is the server's answer.
+ */
+export function personalAppsAllowed(shareView: unknown) {
+  return (
+    isRecord(shareView) &&
+    shareView.ended !== true &&
+    recordedShareSelector(shareView.grantedSelector) !== null &&
+    shareViewIdentityIsIntact(shareView)
+  );
+}

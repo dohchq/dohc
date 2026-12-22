@@ -73,6 +73,7 @@ export function createSharedAppVerifier<
           sharedPath(folder) &&
           selector.paths.some((root) => folder === root || folder.startsWith(`${root}/`)),
         async sharedDatasetId(reference, adapter) {
+          if (reference.datasetPath === undefined) throw new CollectionRulesNotSharedError();
           const read = await readCollectionRules(adapter, {
             workspaceId: workspace.workspaceId,
             versionId: "main",

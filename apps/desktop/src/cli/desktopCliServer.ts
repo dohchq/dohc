@@ -81,7 +81,7 @@ import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersi
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { isCanvasFolder } from "../canvasFolder";
 import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
-import { shareViewIsPresent } from "../workspaces/shareViewMarker";
+import { personalAppsAllowed, shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/shareViewRecords";
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
@@ -940,6 +940,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       dispatchStore: agentDispatchStoreHandleFor(workspace).store,
       readOnly: Boolean(sharedViewOf(workspace.workspaceId)),
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
+      personalApps: personalAppsAllowed(workspace.shareView),
       requesters: workspaceRequesters(workspace),
       admin: () => memberRoleOf(workspace.workspaceId) === "admin",
       ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),

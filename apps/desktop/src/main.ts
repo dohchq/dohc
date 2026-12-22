@@ -12684,9 +12684,7 @@ function registerIpcHandlers(): AgentDoors {
                 (await withEngineAdapter(bound, (adapter) =>
                   addressDatasets(adapter, bound.workspaceId, [description], signal),
                 )) ?? [];
-              return (
-                !!address?.datasetPath && personalAppEdits(current().shareView, address.datasetPath)
-              );
+              return personalAppEdits(current().shareView, address?.datasetPath ?? undefined);
             },
           });
           operation.signal.addEventListener("abort", () => void apps.close(), { once: true });
