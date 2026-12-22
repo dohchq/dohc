@@ -121,7 +121,7 @@ async function harness(home: string) {
     folderIdentity: (workspace) =>
       movableWorkspaceFolder({ ...workspace, homeDir: home, stateDir }),
     isInside: async () => false,
-    unsentFiles: async () => ({ paths: [], complete: true }),
+    unsentFiles: async () => ({ paths: [], recovery: [], complete: true }),
     hasTyping: async () => false,
     hasSecrets: async () => false,
     removeSecrets: async () => undefined,

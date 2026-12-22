@@ -24,10 +24,11 @@ const ENDED_PREVIEW: EndedCopyPreviewResult = {
   name: "Trip",
   folder: "/home/sam/dohc/trip",
   membership: false,
-  checkedNow: true,
   unsent: ["notes/mine.md"],
   unsentTotal: 1,
   unsentComplete: true,
+  recoveryCopies: 1,
+  recoveryFolders: [".dohc/local/recovery"],
   typing: false,
   secrets: true,
   previewToken: "token-1",
@@ -323,9 +324,11 @@ describe("a copy whose share ended", () => {
   it("shows what exists only here before moving it to the trash", async () => {
     const { user, onForgot } = await openMenu(copy());
     await user.click(screen.getByRole("menuitem", { name: "Move to trash…" }));
-    expect((await screen.findByTestId("ended-copy-unsent")).textContent).toBe("mine.md");
+    expect((await screen.findByTestId("ended-copy-unsent")).textContent).toBe("mine.md in notes");
     const dialog = screen.getByTestId("ended-copy-dialog");
     expect(dialog.textContent).toContain("1 file may exist only on this computer:");
+    expect(dialog.textContent).toContain("1 recovery copy inside it may hold edits");
+    expect(dialog.textContent).toContain("Look in .dohc/local/recovery first.");
     expect(dialog.textContent).toContain("restore trip from the trash");
     expect(dialog.textContent).toContain("secrets saved for it on this computer are deleted");
     expect(bridge.trashEndedCopy).not.toHaveBeenCalled();

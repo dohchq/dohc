@@ -8,8 +8,7 @@ import type {
 } from "@dohc/workspace-contracts/ended-copy";
 import { WorkspaceFolderRefusalError } from "@dohc/workspace-core";
 import { randomUUID } from "node:crypto";
-import { lstat } from "node:fs/promises";
-import { basename, join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import type { UnsentFiles } from "./endedCopyFiles";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
@@ -20,8 +19,9 @@ import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
 // files into the person's own. The window and the CLI both come through here.
 //
 // The registry's `ended` is a hint: a refresh also records it for an answer
-// that only looks like an end. So nothing is offered until the server says the
-// grant was removed, or this computer holds the server's earlier word for it.
+// that only looks like an end. So nothing is offered until the server says now,
+// to the account that opened the copy, that the grant was removed. An end it
+// recorded earlier doesn't count: the owner may have shared it again since.
 //
 // Each action needs the preview's token and looks at the copy again first, so
 // what goes is what the person saw. Nothing here deletes a file: the trash
@@ -37,12 +37,11 @@ const refuse = (code: Refused["code"], reason: string): Refused => ({ ok: false,
 
 const CHANGED = "This copy changed since you looked. Check it again.";
 const NOT_ENDED = "This isn't a copy of a share that ended.";
-const STILL_SHARED =
-  "This share is open for your account, so its copy stays. Open it to refresh it.";
+const STILL_SHARED = "This share is open for your account again, so its copy stays.";
 const UNVERIFIED =
   "dohc can't confirm that this share ended. Connect to its server with the account that opened it, then try again.";
 const WRONG_FOLDER =
-  "The folder in the list is no longer the copy dohc made. It may have been moved, replaced or linked. dohc left it alone. You can still remove it from the list.";
+  "dohc can't tell that the folder in the list is still the copy it made. It may have been moved, replaced or linked. dohc left it alone. You can still remove it from the list.";
 const BUSY = "dohc is already changing this copy. Wait a moment, then try again.";
 const UPDATING = "dohc is updating what you can see in this copy. Wait for it to finish.";
 const failed = (what: string) =>
@@ -54,7 +53,6 @@ interface Observed {
   root: string;
   identity: string;
   membership: boolean;
-  checkedNow: boolean;
   unsent: UnsentFiles;
   typing: boolean;
   secrets: boolean;
@@ -63,7 +61,7 @@ interface Observed {
 export function createEndedCopies(dependencies: {
   findWorkspace(workspaceId: string): RegistryEntry | null;
   listWorkspaces(): readonly RegistryEntry[];
-  shareStanding(view: ShareViewIdentity): Promise<ShareStanding>;
+  shareStanding(workspaceId: string, view: ShareViewIdentity): Promise<ShareStanding>;
   // The folder's identity when dohc may move it. See movableWorkspaceFolder.
   folderIdentity(workspace: { workspaceId: string; rootPath: string }): Promise<string | null>;
   isInside(parent: string, child: string): Promise<boolean>;
@@ -90,12 +88,9 @@ export function createEndedCopies(dependencies: {
       return refuse("not-ended", NOT_ENDED);
     if (view.rebuild && !view.rebuild.stopped) return refuse("busy", UPDATING);
 
-    const standing = await dependencies.shareStanding(view);
+    const standing = await dependencies.shareStanding(workspaceId, view);
     if (standing === "open") return refuse("still-shared", STILL_SHARED);
-    const confirmedBefore =
-      Array.isArray(workspace.confirmedRemovedShares) &&
-      workspace.confirmedRemovedShares.some((removal) => removal?.shareId === view.shareId);
-    if (standing === "unknown" && !confirmedBefore) return refuse("unverified", UNVERIFIED);
+    if (standing === "unknown") return refuse("unverified", UNVERIFIED);
 
     const root = workspace.rootPath;
     let identity: string | null;
@@ -126,7 +121,6 @@ export function createEndedCopies(dependencies: {
       root,
       identity,
       membership: view.grantedSelector?.wholeWorkspace === true,
-      checkedNow: standing === "removed",
       unsent,
       typing,
       secrets,
@@ -135,14 +129,13 @@ export function createEndedCopies(dependencies: {
 
   // Whether the person was shown everything the copy holds now.
   function shown(before: Observed, after: Observed): boolean {
-    const listed = new Set(before.unsent.paths);
+    const listed = new Set([...before.unsent.paths, ...before.unsent.recovery]);
     return (
       before.shareId === after.shareId &&
       before.root === after.root &&
       before.identity === after.identity &&
-      (after.checkedNow || !before.checkedNow) &&
       (after.unsent.complete || !before.unsent.complete) &&
-      (!before.unsent.complete || after.unsent.paths.every((path) => listed.has(path))) &&
+      [...after.unsent.paths, ...after.unsent.recovery].every((path) => listed.has(path)) &&
       (before.typing || !after.typing) &&
       (before.secrets || !after.secrets)
     );
@@ -168,6 +161,7 @@ export function createEndedCopies(dependencies: {
     move: (
       workspace: { workspaceId: string; rootPath: string },
       nativeRoot: string,
+      view: ShareViewIdentity,
     ) => Promise<void>,
   ): Promise<EndedCopyActionResult> {
     const workspaceId = input.copyId;
@@ -182,9 +176,17 @@ export function createEndedCopies(dependencies: {
 
       const { root: rootPath, name } = observed;
       let step = "closing" as "closing" | "moving" | "moved";
-      let changed = false;
+      let stopped: Refused | null = null;
+      const stop = (refusal: Refused) => {
+        stopped = refusal;
+        return new Error(refusal.reason);
+      };
       try {
         const binding = dependencies.currentBinding(workspaceId);
+        // An open copy keeps the folder it was opened in, even when the list's
+        // path led somewhere else at the time.
+        const nativeRoot = binding.canonicalRootPath;
+        if (resolve(nativeRoot) !== resolve(rootPath)) throw stop(refuse("folder", WRONG_FOLDER));
         await dependencies.removePhysicalWorkspace(
           binding,
           async () => {
@@ -192,11 +194,15 @@ export function createEndedCopies(dependencies: {
             // Another program could still swap the folder between this check
             // and the move, as with every delete in dohc.
             const identity = await dependencies.folderIdentity({ workspaceId, rootPath });
-            changed = identity !== observed.identity;
-            if (changed) throw new Error(WRONG_FOLDER);
+            if (identity !== observed.identity) throw stop(refuse("folder", WRONG_FOLDER));
+            const view = dependencies.findWorkspace(workspaceId)?.shareView;
+            if (view?.ended !== true || view.shareId !== observed.shareId)
+              throw stop(refuse("preview-changed", CHANGED));
             step = "moving";
-            await move({ workspaceId, rootPath }, binding.canonicalRootPath);
+            await move({ workspaceId, rootPath }, nativeRoot, view);
             step = "moved";
+            // While the row is there, Remove from list can try this again.
+            await dependencies.removeSecrets(workspaceId);
           },
           undefined,
           // Typing that never reached a file stays in Notices.
@@ -204,7 +210,7 @@ export function createEndedCopies(dependencies: {
         );
       } catch (error) {
         dependencies.logError("[desktop] could not finish an ended copy's removal", error);
-        if (changed) return refuse("folder", WRONG_FOLDER);
+        if (stopped) return stopped;
         if (step === "moving") return refuse("failed", failed(what));
         if (step === "closing")
           return refuse("failed", "dohc couldn't close this copy, so nothing changed. Try again.");
@@ -212,20 +218,12 @@ export function createEndedCopies(dependencies: {
           ok: true,
           name,
           folder: rootPath,
-          warning: "dohc couldn't take it out of the list. Choose Remove from list.",
+          warning:
+            "The files are where you chose, but dohc couldn't finish. Choose Remove from list to delete the copy's saved secrets and its place in the list.",
         };
       }
-      let warning: string | undefined;
-      if (observed.secrets) {
-        try {
-          await dependencies.removeSecrets(workspaceId);
-        } catch (error) {
-          dependencies.logError("[desktop] could not delete an ended copy's saved secrets", error);
-          warning = "dohc couldn't delete the secrets saved for it on this computer.";
-        }
-      }
       dependencies.removed(workspaceId);
-      return { ok: true, name, folder: rootPath, ...(warning ? { warning } : {}) };
+      return { ok: true, name, folder: rootPath };
     });
   }
 
@@ -247,21 +245,22 @@ export function createEndedCopies(dependencies: {
         name: observed.name,
         folder: observed.root,
         membership: observed.membership,
-        checkedNow: observed.checkedNow,
         unsent: observed.unsent.paths.slice(0, ENDED_COPY_LISTED_FILES),
         unsentTotal: observed.unsent.paths.length,
         unsentComplete: observed.unsent.complete,
+        recoveryCopies: observed.unsent.recovery.length,
+        recoveryFolders: [
+          ...new Set(observed.unsent.recovery.map((path) => path.split("/").slice(0, 3).join("/"))),
+        ],
         typing: observed.typing,
         secrets: observed.secrets,
         previewToken: token,
       };
     },
 
-    /** Moves the whole folder. Restored and opened, it is the same ended copy. */
+    /** Moves the whole folder. */
     trash: (input: EndedCopyActionInput) =>
-      act(input, "this copy", async (workspace, nativeRoot) => {
-        const view = dependencies.findWorkspace(workspace.workspaceId)?.shareView;
-        if (!view) throw new Error(CHANGED);
+      act(input, "this copy", async (workspace, nativeRoot, view) => {
         await dependencies.forgottenShareViews.remember(workspace, view);
         try {
           await dependencies.trashItem(nativeRoot);
@@ -283,10 +282,7 @@ export function createEndedCopies(dependencies: {
     keep: (input: EndedCopyActionInput) =>
       act(input, "this copy's History", async (workspace, nativeRoot) => {
         await dependencies.forgottenShareViews.drop(workspace.workspaceId);
-        const metadata = join(nativeRoot, ".dohc");
-        const stats = await lstat(metadata);
-        if (!stats.isDirectory()) throw new Error(WRONG_FOLDER);
-        await dependencies.trashItem(metadata);
+        await dependencies.trashItem(join(nativeRoot, ".dohc"));
       }),
   };
 }

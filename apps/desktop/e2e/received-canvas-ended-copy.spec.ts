@@ -16,14 +16,21 @@ async function shoot(page: Page, name: string) {
 }
 
 // The test's own trash, so a run leaves nothing in the computer's.
-async function useTrash(desktop: LaunchedDesktopApp, bin: string) {
+async function useTrash(desktop: LaunchedDesktopApp, bin: string, refuseFirst = false) {
   await mkdir(bin, { recursive: true });
-  await desktop.app.evaluate(({ shell }, folder) => {
-    const { basename, join } = process.getBuiltinModule("node:path");
-    const { rename } = process.getBuiltinModule("node:fs/promises");
-    shell.trashItem = (path) => rename(path, join(folder, basename(path)));
-    shell.showItemInFolder = () => {};
-  }, bin);
+  await desktop.app.evaluate(
+    ({ shell }, [folder, refuseFirst]) => {
+      const { basename, join } = process.getBuiltinModule("node:path");
+      const { rename } = process.getBuiltinModule("node:fs/promises");
+      let refusals = refuseFirst ? 1 : 0;
+      shell.trashItem = async (path) => {
+        if (refusals-- > 0) throw new Error("Operation was aborted");
+        await rename(path, join(folder, basename(path)));
+      };
+      shell.showItemInFolder = () => {};
+    },
+    [bin, refuseFirst] as const,
+  );
 }
 
 const rows = (page: Page) =>
@@ -38,7 +45,7 @@ test("a person sees what only an ended share's copy holds, then moves it to the 
     async ({ page, recipient, cli, shared, grantId, folder, workspaceId }) => {
       const copy = (await rows(page)).find((row) => row.workspaceId === workspaceId)!;
       const bin = join(copy.rootPath, "..", "test-trash");
-      await useTrash(recipient, bin);
+      await useTrash(recipient, bin, true);
       const banner = page.getByTestId("shared-view-banner");
       await expect(banner).not.toHaveAttribute("data-ended");
       await expect(page.getByTestId("ended-copy-trash")).toHaveCount(0);
@@ -51,14 +58,23 @@ test("a person sees what only an ended share's copy holds, then moves it to the 
       // Only the file made here shows. Nothing dohc wrote itself does.
       await page.getByTestId("ended-copy-trash").click();
       const dialog = page.getByTestId("ended-copy-dialog");
-      await expect(dialog).toContainText("Every file matches what the share last sent.");
+      await expect(dialog).toContainText("Every file here matches what the share last sent.");
       await page.getByTestId("ended-copy-cancel").click();
       await writeFile(join(copy.rootPath, folder, "Only here.md"), "Mine\n");
       await page.getByTestId("ended-copy-trash").click();
-      await expect(page.getByTestId("ended-copy-unsent")).toHaveText("Only here.md");
+      await expect(page.getByTestId("ended-copy-unsent")).toHaveText(`Only here.md in ${folder}`);
       await shoot(page, "2-trash-dialog");
       expect(existsSync(copy.rootPath)).toBe(true);
 
+      // A trash that refuses leaves the copy whole, and its window can try again.
+      await page.getByTestId("ended-copy-confirm").click();
+      await expect(page.getByTestId("ended-copy-problem")).toContainText("nothing changed", {
+        timeout: 30_000,
+      });
+      expect(await readdir(bin)).toEqual([]);
+      await page.getByTestId("ended-copy-cancel").click();
+      await page.getByTestId("ended-copy-trash").click();
+      await expect(page.getByTestId("ended-copy-unsent")).toHaveText(`Only here.md in ${folder}`);
       await page.getByTestId("ended-copy-confirm").click();
       await expect.poll(() => rows(page), { timeout: 30_000 }).toEqual([]);
       await expect(page.getByTestId("shared-workspace-view")).toHaveCount(0);
@@ -99,8 +115,8 @@ test("an open share refuses, and an ended one's files become the person's own fr
       });
       const preview = JSON.parse(
         (await recipientCli("--json", "ended-copy", "preview", workspaceId)).stdout,
-      ) as { previewToken: string; unsentTotal: number; checkedNow: boolean };
-      expect(preview).toMatchObject({ checkedNow: true, unsentTotal: 0 });
+      ) as { previewToken: string; unsentTotal: number; recoveryCopies: number };
+      expect(preview).toMatchObject({ unsentTotal: 0, recoveryCopies: 0 });
       await page.getByTestId("ended-copy-keep").click();
       await expect(page.getByTestId("ended-copy-confirm")).toBeEnabled({ timeout: 30_000 });
       await shoot(page, "4-keep-dialog");

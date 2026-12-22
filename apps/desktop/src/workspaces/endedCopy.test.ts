@@ -19,6 +19,11 @@ const view = {
 };
 const copyId = "copy";
 
+const files = (paths: string[] = [], rest: Partial<UnsentFiles> = {}): UnsentFiles => ({
+  ...{ paths, recovery: [], complete: true },
+  ...rest,
+});
+
 function harness(entry: Partial<RegistryEntry> = {}) {
   const row = {
     workspaceId: copyId,
@@ -32,16 +37,18 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     rows: [row] as RegistryEntry[],
     standing: "removed" as ShareStanding,
     identity: "folder-1" as string | null,
-    unsent: { paths: [], complete: true } as UnsentFiles,
+    unsent: files(),
     typing: false,
     secrets: false,
     clock: 0,
+    // Where the list's path led when the copy was opened.
+    openedAt: null as string | null,
   };
   const find = (id: string) => world.rows.find((each) => each.workspaceId === id) ?? null;
   const calls: string[] = [];
   const owner = createWorkspaceAuthorityOwner<RegistryEntry, object>({
     findWorkspace: find,
-    canonicalizeRoot: (path) => path,
+    canonicalizeRoot: () => world.openedAt ?? row.rootPath,
     createState: () => ({}),
   });
   const removeWorkspace = vi.fn((id: string) => {
@@ -106,8 +113,8 @@ it.each([
   ["a share that is open again", {}, "open", "still-shared"],
   ["a server that can't be asked", {}, "unknown", "unverified"],
   [
-    "an earlier end of another share",
-    { confirmedRemovedShares: [{ shareId: "share-0" }] },
+    "an end the server recorded before, when it can't be asked now",
+    { confirmedRemovedShares: [{ shareId: "share-1" }] },
     "unknown",
     "unverified",
   ],
@@ -119,16 +126,15 @@ it.each([
   expect(h.calls).toEqual([]);
 });
 
-it("allows an end the server confirmed before, and says it wasn't checked now", async () => {
-  const h = harness({
-    shareView: membership,
-    confirmedRemovedShares: [{ shareId: "share-1" }],
-  } as unknown as Partial<RegistryEntry>);
-  h.world.standing = "unknown";
+it("names the folders that hold recovery copies", async () => {
+  const h = harness({ shareView: membership } as unknown as Partial<RegistryEntry>);
+  const copy = (name: string) => `.dohc/local/recovery/2026-12-01 10-00 UTC/${name}`;
+  h.world.unsent = files([], {
+    recovery: [copy("0001 a.md"), copy("0002 b.md"), ".dohc/engine/displaced/c"],
+  });
   expect(await h.copies.preview({ copyId })).toMatchObject({
-    ok: true,
-    membership: true,
-    checkedNow: false,
+    ...{ ok: true, membership: true, unsentTotal: 0, recoveryCopies: 3 },
+    recoveryFolders: [".dohc/local/recovery", ".dohc/engine/displaced"],
   });
 });
 
@@ -143,7 +149,7 @@ it("refuses a folder that isn't the copy, or that holds another workspace", asyn
 
 it("moves the whole folder to the trash once it is closed, then takes the row away", async () => {
   const h = harness();
-  h.world.unsent = { paths: ["mine.md"], complete: true };
+  h.world.unsent = files(["mine.md"]);
   h.world.secrets = true;
   expect(await h.copies.preview({ copyId })).toMatchObject({ unsent: ["mine.md"], unsentTotal: 1 });
   expect(await h.copies.trash(await h.token())).toEqual({
@@ -151,7 +157,7 @@ it("moves the whole folder to the trash once it is closed, then takes the row aw
     name: "Trip",
     folder: "/files/Trip",
   });
-  expect(h.calls).toEqual(["remember", "trash /files/Trip", "row", "secrets"]);
+  expect(h.calls).toEqual(["remember", "trash /files/Trip", "secrets", "row"]);
   expect(h.removeDrafts).not.toHaveBeenCalled();
   expect(h.removed).toHaveBeenCalledExactlyOnceWith(copyId);
 });
@@ -162,7 +168,7 @@ it("keeps every file and moves only the copy's records", async () => {
     await mkdir(join(base, ".dohc"));
     const h = harness({ rootPath: base });
     expect(await h.copies.keep(await h.token())).toMatchObject({ ok: true, folder: base });
-    expect(h.calls).toEqual(["drop", `trash ${join(base, ".dohc")}`, "row"]);
+    expect(h.calls).toEqual(["drop", `trash ${join(base, ".dohc")}`, "secrets", "row"]);
     expect(h.remember).not.toHaveBeenCalled();
   } finally {
     await rm(base, { recursive: true, force: true });
@@ -185,8 +191,9 @@ it("needs a fresh token for this copy, and spends it", async () => {
 });
 
 it.each([
-  ["a new unsent file", { unsent: { paths: ["late.md"], complete: true } }, "preview-changed"],
-  ["a check that stopped early", { unsent: { paths: [], complete: false } }, "preview-changed"],
+  ["a new unsent file", { unsent: files(["late.md"]) }, "preview-changed"],
+  ["a check that stopped early", { unsent: files([], { complete: false }) }, "preview-changed"],
+  ["a new recovery copy", { unsent: files([], { recovery: ["r.md"] }) }, "preview-changed"],
   ["new typing", { typing: true }, "preview-changed"],
   ["new secrets", { secrets: true }, "preview-changed"],
   ["another folder in its place", { identity: "folder-2" }, "preview-changed"],
@@ -199,6 +206,37 @@ it.each([
   expect(await h.copies.trash(input)).toMatchObject({ ok: false, code });
   expect(h.calls).toEqual([]);
   expect(h.world.rows).toHaveLength(1);
+});
+
+it("stops at an unsent file the preview didn't reach", async () => {
+  const h = harness();
+  h.world.unsent = files([], { complete: false });
+  const input = await h.token();
+  h.world.unsent = files(["found later.md"]);
+  expect(await h.copies.trash(input)).toMatchObject({ ok: false, code: "preview-changed" });
+  expect(h.calls).toEqual([]);
+});
+
+it("moves nothing when the copy was opened in another folder", async () => {
+  const h = harness();
+  h.world.openedAt = "/files/Backup";
+  expect(await h.copies.trash(await h.token())).toMatchObject({ ok: false, code: "folder" });
+  expect(h.calls).toEqual([]);
+  expect(h.world.rows).toHaveLength(1);
+});
+
+it("stops when the share resumes while the copy is closing", async () => {
+  const h = harness();
+  const input = await h.token();
+  let looks = 0;
+  Object.defineProperty(h.world, "identity", {
+    get: () => {
+      if ((looks += 1) > 1) h.world.rows[0]!.shareView = { ...view, ended: false } as never;
+      return "folder-1";
+    },
+  });
+  expect(await h.copies.trash(input)).toMatchObject({ ok: false, code: "preview-changed" });
+  expect(h.calls).toEqual([]);
 });
 
 it("leaves a folder swapped while the copy was closing", async () => {
@@ -232,6 +270,7 @@ it("says the files moved when only the row or the secrets stayed", async () => {
     warning: expect.stringContaining("Remove from list"),
   });
 
+  // The row stays, so the window keeps the warning and Remove from list can try again.
   const other = harness();
   other.world.secrets = true;
   other.removeSecrets.mockRejectedValueOnce(new Error("vault is busy"));
@@ -239,6 +278,8 @@ it("says the files moved when only the row or the secrets stayed", async () => {
     ok: true,
     warning: expect.stringContaining("secrets"),
   });
+  expect(other.world.rows).toHaveLength(1);
+  expect(other.removed).not.toHaveBeenCalled();
 });
 
 it("runs one removal of a copy at a time", async () => {

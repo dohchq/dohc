@@ -228,17 +228,33 @@ export interface FreshWorkspaceFolder {
 // A registered download can only continue into the same physical folder with
 // its original manifest. Never recreate missing metadata on this path.
 export async function joinFolderIdentity(workspace: CreatedWorkspace): Promise<string | null> {
-  if (canonicalWorkspaceRoot(workspace.rootPath) !== workspace.rootPath) return null;
-  const folder = await folderAt(workspace.rootPath);
-  const metadata = await resolveWorkspaceMetadataDir(workspace.rootPath, { create: false });
+  const folder = await folderOf(
+    workspace.rootPath,
+    (manifest) =>
+      manifest.workspaceId === workspace.workspaceId &&
+      manifest.workspaceKind === workspace.kind &&
+      manifest.mode === workspace.mode,
+  );
+  return folder && identityOf(folder);
+}
+
+// The real folder at `rootPath`, with no link in the way, when it holds the
+// manifest `owns` accepts.
+async function folderOf(
+  rootPath: string,
+  owns: (
+    manifest: Extract<Awaited<ReturnType<typeof inspectManifest>>, { kind: "valid" }>,
+  ) => boolean,
+): Promise<BigIntStats | null> {
+  if (canonicalWorkspaceRoot(rootPath) !== rootPath) return null;
+  const folder = await folderAt(rootPath);
+  const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false });
   if (!metadata) return null;
   const manifest = await inspectManifest(metadata);
   return manifest.kind === "valid" &&
-    manifest.workspaceId === workspace.workspaceId &&
-    manifest.workspaceKind === workspace.kind &&
-    manifest.mode === workspace.mode &&
-    sameFsEntry(folder, await folderAt(workspace.rootPath)) === "same"
-    ? identityOf(folder)
+    owns(manifest) &&
+    sameFsEntry(folder, await folderAt(rootPath)) === "same"
+    ? folder
     : null;
 }
 
@@ -257,25 +273,17 @@ export async function movableWorkspaceFolder(input: {
   stateDir: string;
 }): Promise<string | null> {
   const { rootPath } = input;
-  if (canonicalWorkspaceRoot(rootPath) !== rootPath) return null;
-  const folder = await folderAt(rootPath);
+  const folder = await folderOf(rootPath, (manifest) => manifest.workspaceId === input.workspaceId);
+  if (!folder) return null;
   const home = await homeFolder(input.homeDir);
-  if (
-    home.path === rootPath ||
-    (home.identity !== null && sameFsEntry(folder, home.identity) === "same")
-  )
+  const choice = validateWorkspaceRootChoice(rootPath, home.path, process.platform);
+  if (!choice.ok) throw new WorkspaceFolderRefusalError(choice.reason);
+  if (home.identity && sameFsEntry(folder, home.identity) === "same")
     throw new WorkspaceFolderRefusalError(HOME_FOLDER_REFUSAL);
   if ((await isFilesystemRoot(folder)) || (await isDiskRoot(rootPath, folder)))
     throw new WorkspaceFolderRefusalError(DISK_ROOT_REFUSAL);
   assertNotStateFolder(rootPath, input.stateDir);
-  const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false });
-  if (!metadata) return null;
-  const manifest = await inspectManifest(metadata);
-  return manifest.kind === "valid" &&
-    manifest.workspaceId === input.workspaceId &&
-    sameFsEntry(folder, await folderAt(rootPath)) === "same"
-    ? identityOf(folder)
-    : null;
+  return identityOf(folder);
 }
 
 export async function createWorkspaceFolder(

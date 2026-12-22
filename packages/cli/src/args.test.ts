@@ -838,11 +838,14 @@ it("needs a preview's token to trash or keep an ended share's copy, and prints w
   }
   const text = renderCliResult("endedCopyPreview", {
     ...{ ok: true, copyId: "ws-1", name: "Trip", folder: "/files/Trip", membership: true },
-    ...{ checkedNow: false, unsent: ["a.md"], unsentTotal: 3, unsentComplete: false },
+    ...{ unsent: ["a.md"], unsentTotal: 3, unsentComplete: false },
+    ...{ recoveryCopies: 2, recoveryFolders: [".dohc/local/recovery"] },
     ...{ typing: true, secrets: true, previewToken: "t1" },
   } as const);
   for (const part of [
-    "Your membership ended, by the server's last answer.",
+    "Your membership ended.",
+    "2 recovery copies may hold edits the owner never got.",
+    "  .dohc/local/recovery",
     "3 files may exist only here:\n  a.md\n  and 2 more",
     "couldn't check every file",
     "That can't be undone.",

@@ -3283,7 +3283,7 @@ const endedCopies = createEndedCopies({
   listWorkspaces,
   // Only the grant's own route proves an end: it answers a removed grant with
   // its own code, so a proxy's 404 or another account's refusal never reads as one.
-  shareStanding: async (view) => {
+  shareStanding: async (workspaceId, view) => {
     await warmCredentialCache().catch(() => undefined);
     const credentials = cachedCredentials;
     if (!joinedByAccount(view, credentials)) return "unknown";
@@ -3293,6 +3293,8 @@ const endedCopies = createEndedCopies({
         shareId: view.shareId,
         signal: AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS),
       });
+      // The copy still says it ended, so let it find the share again.
+      void recheckRemovedShares(workspaceId);
       return "open";
     } catch (error) {
       return error instanceof ShareUnavailableError ? "removed" : "unknown";
@@ -3328,8 +3330,9 @@ async function endedCopyUnsentFiles(listed: RegistryEntry): Promise<UnsentFiles>
   const view = listed.shareView!;
   const reported = [...(view.unsavedPaths ?? []), ...(view.unconfirmedChanges?.paths ?? [])];
   let complete = view.unsavedPaths !== null && view.unconfirmedChanges?.unchecked !== true;
-  let stored: StoredCopyFile[] = [];
+  let stored: StoredCopyFile[] | null = null;
   try {
+    await desktopEngine.startup;
     await withPhysicalWorkspaceOperation(listed.workspaceId, async ({ workspace }) => {
       const grantedSelector = recordedShareSelector(view.grantedSelector);
       if (!grantedSelector) throw new Error("This copy's share record is damaged.");
@@ -3342,7 +3345,11 @@ async function endedCopyUnsentFiles(listed: RegistryEntry): Promise<UnsentFiles>
       // A copy keeps its files on main, even when the share was of a saved version.
       stored = await store.listTextFileMetadata({ workspaceId, versionId: "main" });
       const [unconfirmed, debt] = await Promise.all([
-        store.listUnconfirmedSharePaths({ workspaceId, shareId: view.shareId, grantedSelector }),
+        store.listUnconfirmedSharePaths({
+          workspaceId,
+          shareId: view.shareId,
+          grantedSelector: { ...grantedSelector, versionId: null },
+        }),
         readSharedViewProjectionDebt(rootPath, view.shareId),
       ]);
       reported.push(...unconfirmed.paths, ...debt.pendingPaths, ...debt.collisionPaths);
@@ -3352,10 +3359,8 @@ async function endedCopyUnsentFiles(listed: RegistryEntry): Promise<UnsentFiles>
     console.warn("[desktop] could not read an ended copy's records", error);
     complete = false;
   }
-  // Without the store every file would look unsent, so only say it is unknown.
-  if (stored.length === 0 && !complete) return { paths: [...new Set(reported)].sort(), complete };
   const files = await findUnsentFiles({ rootPath: listed.rootPath, stored, reported });
-  return { paths: files.paths, complete: complete && files.complete };
+  return { ...files, complete: complete && files.complete };
 }
 
 const createJoinedWorkspace = createJoinedWorkspaceRunner({
@@ -11147,7 +11152,9 @@ function registerIpcHandlers(): AgentDoors {
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
   );
-  registerEndedCopyIpc(operationBoundary, endedCopies, (path) => shell.showItemInFolder(path));
+  registerEndedCopyIpc(operationBoundary, endedCopies, (path) =>
+    shell.showItemInFolder(resolve(path)),
+  );
   registerServerAccountIpc(
     operationBoundary,
     serverAccountDeletion,

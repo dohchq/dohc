@@ -1778,9 +1778,9 @@ dohc ended-copy preview <workspace-id> [options]
 
 Show what a copy of an ended share still holds.
 
-It asks the server whether the share or membership really ended, and changes nothing. If the server can't be reached or you are signed out, it refuses unless the server confirmed the end before. It lists the files that may never have reached the owner, and gives the previewToken that trash and keep need.
+It asks the server whether the share or membership really ended, and changes nothing. If the server can't be reached or you are signed out, it refuses. It lists the files that may never have reached the owner, counts the recovery copies dohc set aside, and gives the previewToken that trash and keep need.
 
-With `--json`, prints `{ schemaVersion, ok: true, copyId, name, folder, membership, checkedNow, unsent, unsentTotal, unsentComplete, typing, secrets, previewToken }` or `{ schemaVersion, ok: false, code, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, copyId, name, folder, membership, unsent, unsentTotal, unsentComplete, recoveryCopies, recoveryFolders, typing, secrets, previewToken }` or `{ schemaVersion, ok: false, code, reason }`.
 
 #### `dohc ended-copy trash`
 
@@ -1790,7 +1790,7 @@ dohc ended-copy trash <workspace-id> [options]
 
 Move a copy of an ended share to the trash.
 
-Run dohc ended-copy preview first. Files it lists may exist nowhere else. To undo it, restore the folder from the trash and open it with Open folder. It opens as the same ended copy.
+Run dohc ended-copy preview first. Files it lists may exist nowhere else. To undo it, restore the folder from the trash and open it with Open folder.
 
 - `--preview-token <token>`: Use previewToken from dohc ended-copy preview. Required.
 

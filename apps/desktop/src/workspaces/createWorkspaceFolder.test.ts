@@ -474,6 +474,13 @@ describe("movableWorkspaceFolder", () => {
     await expect(
       movableWorkspaceFolder({ workspaceId: "copy", rootPath: root, homeDir: root, stateDir }),
     ).rejects.toMatchObject({ name: "WorkspaceFolderRefusalError" });
+    // Another spelling of the home folder is the home folder.
+    await expect(
+      movableWorkspaceFolder({
+        ...{ workspaceId: "copy", rootPath: root, stateDir },
+        homeDir: join(base, "COPY"),
+      }),
+    ).rejects.toMatchObject({ name: "WorkspaceFolderRefusalError" });
     await mkdir(join(root, "state"));
     await expect(
       movableWorkspaceFolder({

@@ -181,6 +181,10 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   h.canonicalizeRoot.mockImplementation(() => {
     throw missing;
   });
+  // A drive that comes back must still open as the share.
+  h.setRegistered({ ...h.workspace, shareView });
+  await expect(h.forget("workspace")).rejects.toThrow("can't find this copy's folder");
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true } });
   await h.forget("workspace");
   expect(h.current()).toBeNull();
   expect(h.removeDrafts).toHaveBeenCalledExactlyOnceWith("workspace");

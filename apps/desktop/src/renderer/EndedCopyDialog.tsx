@@ -27,10 +27,12 @@ const trashName = () => (bridge().platform === "win32" ? "Recycle Bin" : "trash"
 const files = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 
 function UnsentFiles({ action, preview }: { action: EndedCopyAction; preview: EndedCopyPreview }) {
-  const { unsent, unsentTotal: total, unsentComplete: complete } = preview;
+  const { unsent, unsentTotal: total } = preview;
   const listed = unsent.slice(0, LISTED);
   if (total === 0)
-    return complete ? <p className="m-0">Every file matches what the share last sent.</p> : null;
+    return preview.unsentComplete && preview.recoveryCopies === 0 ? (
+      <p className="m-0">Every file here matches what the share last sent.</p>
+    ) : null;
   return (
     <div>
       <p className="m-0">
@@ -39,12 +41,16 @@ function UnsentFiles({ action, preview }: { action: EndedCopyAction; preview: En
           : `${files(total)} may differ from what the owner has:`}
       </p>
       <ul data-testid="ended-copy-unsent" className="m-0 mt-1 list-none p-0 text-ink">
-        {listed.map((path) => (
-          // The name comes first, so a long folder never hides it.
-          <li key={path} title={path} className="truncate">
-            {path.slice(path.lastIndexOf("/") + 1)}
-          </li>
-        ))}
+        {listed.map((path) => {
+          const slash = path.lastIndexOf("/");
+          return (
+            // The name comes first, so a long folder never hides it.
+            <li key={path} title={path} className="truncate">
+              {path.slice(slash + 1)}
+              {slash > 0 ? <span className="text-muted"> in {path.slice(0, slash)}</span> : null}
+            </li>
+          );
+        })}
         {total > listed.length ? (
           <li className="text-muted">and {total - listed.length} more</li>
         ) : null}
@@ -53,26 +59,40 @@ function UnsentFiles({ action, preview }: { action: EndedCopyAction; preview: En
   );
 }
 
+function RecoveryCopies({
+  action,
+  preview,
+}: {
+  action: EndedCopyAction;
+  preview: EndedCopyPreview;
+}) {
+  const { recoveryCopies: total, recoveryFolders: folders } = preview;
+  if (total === 0) return null;
+  return (
+    <p data-testid="ended-copy-recovery" className="m-0 break-words">
+      {total} recovery {total === 1 ? "copy" : "copies"} inside it may hold edits the owner never
+      got.{" "}
+      {action === "trash"
+        ? `Look in ${folders.join(" and ")} first.`
+        : `Copy what you need out of ${folders.join(" and ")} first.`}
+    </p>
+  );
+}
+
 function Facts({ action, preview }: { action: EndedCopyAction; preview: EndedCopyPreview }) {
-  const ended = preview.membership ? "your membership" : "this share";
   const folder = preview.folder.slice(
     Math.max(preview.folder.lastIndexOf("/"), preview.folder.lastIndexOf("\\")) + 1,
   );
   const trash = trashName();
   return (
     <>
-      {preview.checkedNow ? null : (
-        <p className="m-0">
-          The server confirmed earlier that {ended} ended. dohc can’t ask it again right now, so
-          check that nobody shared it with you again.
-        </p>
-      )}
       <p className="m-0">
         {action === "trash"
-          ? `The copy’s folder goes to the ${trash}, with its files, History and chats.`
+          ? `The copy’s folder goes to the ${trash}, with its files, History, chats and recovery copies.`
           : `The files stay where they are, and dohc shows you the folder. It can’t connect to the share again. The copy’s History, chats and recovery copies go to the ${trash}.`}
       </p>
       <UnsentFiles action={action} preview={preview} />
+      <RecoveryCopies action={action} preview={preview} />
       {preview.unsentComplete ? null : (
         <p className="m-0">
           dohc couldn’t check every file. Look through the folder before you continue.
@@ -175,6 +195,7 @@ function EndedCopyConfirm(props: DialogProps) {
         busy ? (action === "trash" ? "Moving…" : "Finishing…") : ENDED_COPY_LABELS[action]
       }
       confirmDisabled={!preview || busy}
+      cancelLabel={problem ? "Close" : undefined}
       testId="ended-copy-dialog"
       cancelTestId="ended-copy-cancel"
       confirmTestId="ended-copy-confirm"

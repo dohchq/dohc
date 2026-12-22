@@ -1448,9 +1448,9 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   still exiting after its slot clears, a process a run left behind, or a workspace being forgotten).
 - **Ended copies.** A person, or an agent they run, can move a received copy to the trash or keep its
   files once its share or membership ended. The registry's `ended` flag is not proof. dohc asks the
-  server with the account that opened the copy, and only its answer that the grant was removed counts,
-  now or recorded earlier for that same share. A server that can't be reached, a signed-out account
-  and any other error refuse. Each action needs a token from a preview, works once, and stops if the
+  server with the account that opened the copy, and only its answer now that the grant was removed
+  counts. An end recorded earlier, a server that can't be reached, a signed-out account and any other
+  error refuse. Each action needs a token from a preview, works once, and stops if the
   copy holds anything the preview didn't show. dohc moves only the real folder at the listed path
   whose manifest names that copy. It refuses a link, a replaced folder, the home folder, a disk and a
   folder that holds another workspace. Files go to the system trash and are never deleted. Another

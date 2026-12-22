@@ -93,6 +93,12 @@ export function createWorkspaceForget<
   async function forgetMissing(workspaceId: string): Promise<boolean> {
     const workspace = dependencies.findWorkspace(workspaceId);
     if (!workspace) throw new Error("This workspace is not open. Open it again.");
+    // Its record needs the folder. Without one, a copy on a drive that comes
+    // back would open as a workspace that knows nothing of the open share.
+    if (workspace.shareView && workspace.shareView.ended !== true)
+      throw new Error(
+        "dohc can't find this copy's folder. Put it back or connect its drive, then try again.",
+      );
     return dependencies.removePhysicalWorkspace({
       workspaceId,
       registeredRootPath: workspace.rootPath,

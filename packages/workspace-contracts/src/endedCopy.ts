@@ -51,14 +51,17 @@ export const EndedCopyPreview = z
     // The folder on disk, after every link.
     folder: z.string().min(1),
     membership: z.boolean(),
-    // False when the server confirmed the end earlier and could not be asked now.
-    checkedNow: z.boolean(),
     // Files on this computer that differ from what the share last sent, or that
     // the server never confirmed it received.
     unsent: z.array(z.string()).max(ENDED_COPY_LISTED_FILES),
     unsentTotal: z.number().int().nonnegative(),
     // False when dohc could not compare every file.
     unsentComplete: z.boolean(),
+    // Copies dohc set aside inside the folder when it replaced a file, and the
+    // folders they are in. They may hold edits the owner never got, and both
+    // actions move them to the trash.
+    recoveryCopies: z.number().int().nonnegative(),
+    recoveryFolders: z.array(z.string()),
     // Typing that never reached a file. It stays in Notices.
     typing: z.boolean(),
     // Secrets saved for this copy on this computer. Both actions delete them.

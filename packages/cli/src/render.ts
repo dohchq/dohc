@@ -86,9 +86,7 @@ function renderEndedCopyPreview(
   const ended = preview.membership ? "Your membership ended" : "The share ended";
   return [
     `${lineSafe(preview.name)} in ${lineSafe(preview.folder)}`,
-    preview.checkedNow
-      ? `${ended}.`
-      : `${ended}, by the server's last answer. dohc couldn't ask it again now.`,
+    `${ended}.`,
     ...(preview.unsentTotal > 0
       ? [
           `${counted(preview.unsentTotal, "file", "files")} may exist only here:`,
@@ -96,9 +94,15 @@ function renderEndedCopyPreview(
           ...(more > 0 ? [`  and ${more} more`] : []),
         ]
       : []),
+    ...(preview.recoveryCopies > 0
+      ? [
+          `${counted(preview.recoveryCopies, "recovery copy", "recovery copies")} may hold edits the owner never got. Both commands move them to the trash. Look first in:`,
+          ...preview.recoveryFolders.map((folder) => `  ${lineSafe(folder)}`),
+        ]
+      : []),
     ...(preview.unsentComplete
-      ? preview.unsentTotal === 0
-        ? ["Every file matches what the share last sent."]
+      ? preview.unsentTotal === 0 && preview.recoveryCopies === 0
+        ? ["Every file here matches what the share last sent."]
         : []
       : ["dohc couldn't check every file. Others may exist only here too."]),
     ...(preview.typing ? ["Typing waiting to recover stays in Notices."] : []),

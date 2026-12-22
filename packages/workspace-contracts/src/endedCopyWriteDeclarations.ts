@@ -44,8 +44,8 @@ export const ENDED_COPY_WRITE_DECLARATIONS = {
       summary: "Show what a copy of an ended share still holds.",
       operands: workspace,
       notes: [
-        "It asks the server whether the share or membership really ended, and changes nothing. If the server can't be reached or you are signed out, it refuses unless the server confirmed the end before.",
-        "It lists the files that may never have reached the owner, and gives the previewToken that trash and keep need.",
+        "It asks the server whether the share or membership really ended, and changes nothing. If the server can't be reached or you are signed out, it refuses.",
+        "It lists the files that may never have reached the owner, counts the recovery copies dohc set aside, and gives the previewToken that trash and keep need.",
       ],
       example: [sample],
     },
@@ -69,7 +69,7 @@ export const ENDED_COPY_WRITE_DECLARATIONS = {
       flags: [previewToken],
       notes: [
         "Run dohc ended-copy preview first. Files it lists may exist nowhere else.",
-        "To undo it, restore the folder from the trash and open it with Open folder. It opens as the same ended copy.",
+        "To undo it, restore the folder from the trash and open it with Open folder.",
       ],
       example: [sample, "--preview-token", "token-from-preview"],
     },
