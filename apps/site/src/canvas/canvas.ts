@@ -90,7 +90,8 @@ export function startCanvas(shell: HTMLElement) {
   // Widgets ----------------------------------------------------------------
 
   const DESKTOP = ["--x", "--y", "--w", "--h"];
-  const names = () => (phone() ? ["--px", "--py", "--pw", "--ph"] : DESKTOP);
+  const PHONE = ["--px", "--py", "--pw", "--ph"];
+  const names = () => (phone() ? PHONE : DESKTOP);
   const boxOf = (card: HTMLElement, from = names()) =>
     from.map((name) => Number(card.style.getPropertyValue(name))) as [
       number,
@@ -102,7 +103,7 @@ export function startCanvas(shell: HTMLElement) {
     Math.max(
       -22,
       ...[...plane().querySelectorAll<HTMLElement>(".cx-card")].map((card) => {
-        const [x, , w] = boxOf(card);
+        const [x, , w] = boxOf(card, PHONE);
         return x + w;
       }),
     );
@@ -509,23 +510,25 @@ export function startCanvas(shell: HTMLElement) {
 
   // Clicks, keys and forms -------------------------------------------------
 
-  // Tabbing to something off screen moves the camera to it.
+  // Tabbing to something off screen moves the camera to it. A press must not: the
+  // canvas would move under the pointer before the click or drag finishes.
+  let tabbing = false;
+  addEventListener("keydown", (event) => (tabbing = event.key === "Tab"), true);
+  addEventListener("pointerdown", () => (tabbing = false), true);
   shell.addEventListener("focusin", (event) => {
     const target = event.target as HTMLElement;
     const card = cardOf(target);
-    if (!card) return;
+    if (!tabbing || !card) return;
     const at = target.getBoundingClientRect();
     const box = shell.getBoundingClientRect();
-    if (
-      at.left >= box.left &&
-      at.right <= box.right &&
-      at.top >= box.top &&
-      at.bottom <= box.bottom
-    )
-      return;
+    const across = at.left < box.left || at.right > box.right;
+    if (!across && at.top >= box.top && at.bottom <= box.bottom) return;
     const [x, y, zoom] = camera();
-    if (phone()) look(16 - boxOf(card)[0], y, zoom);
-    else
+    if (phone()) {
+      // Start at the widget's edge, or further along when the control is past the screen.
+      const start = 16 - boxOf(card)[0];
+      look(start - Math.max(0, at.right - x + start - box.right + 16), y, zoom);
+    } else
       look(
         x + (box.left + box.right - at.left - at.right) / 2,
         y + (box.top + box.bottom - at.top - at.bottom) / 2,

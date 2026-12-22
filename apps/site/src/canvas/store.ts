@@ -39,9 +39,10 @@ export function repaint(element: Element, html: string) {
   const again = [...element.querySelectorAll<HTMLElement>("[data-key]")].find(
     (control) => control.dataset.key === key,
   );
-  // Selling the last print turns its button off, so focus moves to the one beside it.
+  // Selling the last print turns its button off, so focus moves to the nearest one still on.
   const next = again?.matches(":disabled")
-    ? again.parentElement!.querySelector<HTMLElement>("button:enabled")
+    ? (again.parentElement!.querySelector<HTMLElement>("button:enabled") ??
+      element.querySelector<HTMLElement>("button:enabled"))
     : again;
   next?.focus({ preventScroll: true });
 }

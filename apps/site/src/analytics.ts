@@ -149,8 +149,12 @@ function ignore() {}
 
 function whenIdle() {
   const load = () => loadAnalytics().catch(ignore);
-  if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 5000 });
-  else setTimeout(load, 1000);
+  const idle = () => {
+    if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 5000 });
+    else setTimeout(load, 1000);
+  };
+  // A browser can be idle before it has painted anything, so let two frames pass first.
+  requestAnimationFrame(() => requestAnimationFrame(idle));
 }
 
 if (document.readyState === "complete") whenIdle();
