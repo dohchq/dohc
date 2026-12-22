@@ -11,6 +11,7 @@ import {
   phonePageUrl,
 } from "@dohc/workspace-contracts/browser-url";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
+import type { NamedFolder } from "../collections/documentCollectionName";
 import { appGroups, ownedByCollection } from "../home/homeModel";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import type { CollectionDescription } from "../server/phoneCollections";
@@ -105,21 +106,25 @@ export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
 
 /**
  * The files the Library offers, as the desktop's Add offers them: each page, sketch and other file, and each Document
- * Collection (`documentCollections`, its folders) by its collection.yaml. A Collection's own files show only through
- * it, so neither a Document Collection's records nor a Data Collection's engine files show here.
+ * Collection (one of `documentCollections`) by its collection.yaml, under its own name. A Collection's own files show
+ * only through it, so neither a Document Collection's records nor a Data Collection's engine files show here.
  */
 export function fileChoices(
   files: readonly WorkspaceFile[],
-  documentCollections: ReadonlySet<string>,
+  documentCollections: readonly NamedFolder[],
 ): Choice[] {
-  const owned = ownedByCollection(files, documentCollections);
+  const folders = new Set(documentCollections.map((each) => each.path));
+  const owned = ownedByCollection(files, folders);
   const choices: Choice[] = [];
   for (const file of files) {
     const { path, objectId } = file;
     if (isCanvasFile(path) || isSharedWithMePath(path)) continue;
     const folder = documentCollectionFolder(path);
-    if (folder ? !documentCollections.has(folder) : owned(file)) continue;
-    choices.push({ source: { kind: "file", path, objectId }, display: fileSource(path) });
+    if (folder ? !folders.has(folder) : owned(file)) continue;
+    choices.push({
+      source: { kind: "file", path, objectId },
+      display: fileSource(path, documentCollections),
+    });
   }
   return choices;
 }

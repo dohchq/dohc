@@ -39,6 +39,7 @@ export function useCanvasSources(
         apps,
         lists,
         openList,
+        documentCollections: () => data.state(views.documentCollections).value,
         push,
         android: Platform.OS === "android",
         closeLibrary: () => setSheet(null),
@@ -57,5 +58,7 @@ export function useCanvasSources(
   useLayoutEffect(() => {
     void actions?.refresh();
   }, [actions, files, reach]);
+  // Read only for a canvas that shows one: its cards draw again with the names.
+  useView(actions?.placesDocumentCollection() ? views.documentCollections : null);
   return actions ?? inactive;
 }

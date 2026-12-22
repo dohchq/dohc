@@ -258,6 +258,7 @@ describe("sample canvas launch", () => {
           loadBrowser: vi.fn(),
           browserFailure: vi.fn(),
           openList: vi.fn(),
+          documentCollections: () => null,
           apps: null,
           lists: false,
         },

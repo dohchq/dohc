@@ -11,6 +11,7 @@ import {
 } from "react";
 import { Text } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
+import { documentCollectionName } from "../collections/documentCollectionName";
 import { views } from "../server/workspaceData";
 import type { WorkDestination } from "../server/workspaceReads";
 import type { Theme } from "../theme";
@@ -104,9 +105,12 @@ function Destination({
   const { data } = useAccountStores();
   const collections = useView(destination.kind === "collection" ? views.collections : null).state
     .value;
+  const documentCollections = useView(
+    destination.kind === "documentCollection" ? views.documentCollections : null,
+  ).state.value;
   const name =
     destination.kind === "documentCollection"
-      ? destination.path.slice(destination.path.lastIndexOf("/") + 1)
+      ? documentCollectionName(destination.path, documentCollections)
       : destination.kind === "collection"
         ? (collections?.find((each) => each.datasetId === destination.datasetId)?.name ??
           chatWords.workLinkCollection)

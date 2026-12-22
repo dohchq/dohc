@@ -39,6 +39,7 @@ import {
   type DocumentCollectionWriteResult,
 } from "../server/phoneDocumentCollections";
 import { views, type ReadProblem, type WorkspaceData } from "../server/workspaceData";
+import { documentCollectionName } from "./documentCollectionName";
 import { useTheme } from "../theme";
 import { useLatest } from "../useLatest";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
@@ -291,6 +292,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
 
   const focused = useIsFocused();
   const { state: filesState } = useView(views.files);
+  const listed = useView(views.documentCollections).state.value;
   const collectionFilesKey = useMemo(() => {
     const list = filesState.value;
     if (!list) return null;
@@ -678,7 +680,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     ),
   };
   const showSort = collection !== null && !missing;
-  const displayName = collection?.name ?? collectionPath.split("/").pop() ?? collectionPath;
+  const displayName = collection?.name ?? documentCollectionName(collectionPath, listed);
   const options = useMemo(
     () => ({
       title: displayName,

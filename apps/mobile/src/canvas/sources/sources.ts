@@ -1,5 +1,6 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
+import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,
@@ -50,6 +51,8 @@ type Host = {
   }>;
   browserFailure(retry: () => void): void;
   openList(datasetId: string, target: TableTarget): void;
+  /** The workspace's Document Collections as last read, for their names. */
+  documentCollections(): readonly NamedFolder[] | null;
 };
 
 // Expo decodes query values again in useLocalSearchParams.
@@ -69,9 +72,9 @@ export function documentCollectionFolder(path: string): string | null {
   return folder.length > 0 ? folder : null;
 }
 
-export function fileSource(path: string): Source {
+export function fileSource(path: string, collections: readonly NamedFolder[] | null): Source {
   const folder = documentCollectionFolder(path);
-  if (folder) return { kind: "list", name: folder.slice(folder.lastIndexOf("/") + 1) };
+  if (folder) return { kind: "list", name: documentCollectionName(folder, collections) };
   const kind = fileKindForPath(path).displayKind;
   if (kind === "markdown") return { kind: "page", name: pageTitle(path) };
   if (kind === "drawing") return { kind: "sketch", name: sketchTitle(path) };
@@ -79,7 +82,7 @@ export function fileSource(path: string): Source {
 }
 function sourceOf(to: WorkDestination, host: Host): Source {
   if (to?.kind === "file" && to.objectId) {
-    return fileSource(to.path);
+    return fileSource(to.path, host.documentCollections());
   }
   if (to?.kind === "collection" && to.name && host.lists) return { kind: "list", name: to.name };
   if (to?.kind === "app" && host.apps?.workspaceId === host.data.workspaceId && host.apps.isLive())
@@ -233,11 +236,22 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     target(reference: string) {
       return live() ? (targets.get(reference) ?? null) : null;
     },
+    placesDocumentCollection() {
+      return [...targets.values()].some(
+        (to) => to?.kind === "file" && documentCollectionFolder(to.path) !== null,
+      );
+    },
     source(cardId: string): Source {
       const card = cards.get(cardId);
       if (!card || !live()) return { kind: "unavailable" };
       if (opening === cardId) return { kind: "loading" };
-      const source = pages.get(cardId)?.source ?? shown.get(card.reference);
+      const to = targets.get(card.reference);
+      // Named as it shows, not as it was found: the list can arrive, or a Collection be renamed, after the lookup.
+      const source =
+        pages.get(cardId)?.source ??
+        (to?.kind === "file" && documentCollectionFolder(to.path)
+          ? sourceOf(to, host)
+          : shown.get(card.reference));
       const label = labels.get(cardId);
       if (source?.kind === "list" && label) return { ...source, ...label };
       return source ?? { kind: "loading" };
