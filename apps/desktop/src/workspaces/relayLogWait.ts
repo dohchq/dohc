@@ -61,7 +61,9 @@ export function createRelayLogWait(input: {
       ).identity;
       signal.throwIfAborted();
     }
-    const query = new URLSearchParams({ since: String(since), hold: String(holdMs) });
+    // `listen` lets the relay tell the owner's other computers of this one, and
+    // this one of them.
+    const query = new URLSearchParams({ since: String(since), hold: String(holdMs), listen: "1" });
     if (watched) query.set("watched", "1");
     if (known !== undefined) query.set("known", String(known));
     if (identity !== null) {

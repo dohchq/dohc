@@ -57,7 +57,7 @@ export function createServiceHostReplication(options: {
     options.storage,
     Date.now,
     { wait: async () => {} },
-    { watched: () => false },
+    undefined,
     recordAuthorDisplayName,
     refreshMentionAccountNames,
   );
