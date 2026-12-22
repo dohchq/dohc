@@ -387,6 +387,30 @@ it("reads a replaced layout again before confirming it, and never leaves one wai
   data.stop();
 });
 
+it("does not confirm a layout from a widget save's own read, which another object may have answered", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const reply = deferred<Answer>();
+  server.on("POST", arrange, () => reply.promise);
+  const saving = changeWidget(data, signIn, add);
+  await expect.poll(() => server.paths()).toContain("POST " + arrange);
+  server.on("POST", prefix + "listFiles", files("b"));
+  server.on("POST", prefix + "readText", read({ ...layout, title: "Another object" }));
+  await data.refresh(views.files);
+  reply.resolve(receipt);
+  expect((await saving).status).toBe("unconfirmed");
+  const back = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => back.promise);
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(rows()).toEqual([{ id, status: "loading" }]);
+  back.resolve(read(layout));
+  await expect.poll(rows).toMatchObject([{ objectId: "a", layout: { title: "Fair" } }]);
+  close();
+  data.stop();
+});
+
 it("confirms a tapped canvas first, and lets a stopped home hold nothing back", async () => {
   const list = Array.from({ length: 5 }, (_, i) => ({
     id: crypto.randomUUID(),

@@ -394,7 +394,7 @@ function Overview() {
         accessibilityRole="button"
         onPress={() => {
           setCaptureFrom(picker || adding ? "picker" : "library");
-          setSheet(null);
+          closeSheet();
         }}
         android_ripple={ripple(theme)}
         style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}

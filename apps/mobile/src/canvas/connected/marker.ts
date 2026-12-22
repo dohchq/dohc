@@ -63,9 +63,8 @@ export function holdMarkers(client: ServerClient, by: object, held: boolean) {
 
 /** Reads this canvas's layout next: someone is waiting for it. */
 export function readMarkerFirst(client: ServerClient, id: string) {
-  const { waiting } = queueOf(client);
-  const at = waiting.findIndex((entry) => entry.path === marker(id));
-  if (at > 0) waiting.unshift(...waiting.splice(at, 1));
+  const first = (path: string) => Number(path === marker(id));
+  queueOf(client).waiting.sort((a, b) => first(b.path) - first(a.path));
 }
 
 export function canvasView(id: string, objectId: string): View<Marker> {

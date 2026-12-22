@@ -2214,18 +2214,20 @@ export function createWorkspaceData(options: {
       const target = entry(view);
       target.listeners.add(listener);
       if (target.listeners.size === 1) {
+        // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
+        if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
+          forget(target);
+          target.stale = true;
+          target.state = { ...target.state, stale: true };
+        }
         if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
           void read(target);
       }
       shown(target);
       return () => {
-        if (!target.listeners.delete(listener) || target.listeners.size > 0) return;
-        if (!view.mustConfirm) return;
-        // What it showed may stop being current unseen, as when another object takes its path. Its answer on the way
-        // no longer counts, and it reads again before it does. It stays tracked, so the feed still marks its row.
-        forget(target);
-        target.stale = true;
-        target.state = { ...target.state, stale: true };
+        // It stays tracked, so the feed still marks its saved row.
+        if (target.listeners.delete(listener) && view.mustConfirm && target.listeners.size === 0)
+          forget(target);
       };
     },
     prefetch(view) {
