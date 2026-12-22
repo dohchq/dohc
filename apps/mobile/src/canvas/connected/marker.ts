@@ -16,17 +16,17 @@ export type Marker = Model<typeof Marker>;
 // including when a feed reset refreshes every observed marker together.
 interface Queue {
   active: number;
-  held: boolean;
+  readonly holds: Set<object>;
   waiting: { readonly path: string; start(): void }[];
 }
 const queues = new WeakMap<ServerClient, Queue>();
 function queueOf(client: ServerClient): Queue {
-  const queue = queues.get(client) ?? { active: 0, held: false, waiting: [] };
+  const queue = queues.get(client) ?? { active: 0, holds: new Set(), waiting: [] };
   queues.set(client, queue);
   return queue;
 }
 function drain(queue: Queue) {
-  while (!queue.held && queue.active < 2) {
+  while (queue.holds.size === 0 && queue.active < 2) {
     const next = queue.waiting.shift();
     if (!next) return;
     queue.active++;
@@ -54,9 +54,10 @@ async function limited<T>(
 }
 
 /** While saved listings are being confirmed, layouts wait, so a tap on the drawing still finds a free visit. */
-export function holdMarkers(client: ServerClient, held: boolean) {
+export function holdMarkers(client: ServerClient, by: object, held: boolean) {
   const queue = queueOf(client);
-  queue.held = held;
+  if (held) queue.holds.add(by);
+  else queue.holds.delete(by);
   drain(queue);
 }
 

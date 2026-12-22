@@ -365,6 +365,100 @@ it("confirms a saved canvas without drawing it again, then draws an edit made el
   phone.data.stop();
 });
 
+it("reads a replaced layout again before confirming it, and never leaves one waiting", async () => {
+  const { open, server } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const first = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => first.promise, read({ ...layout, title: "Now" }));
+  data.invalidate(views.canvas(id, "a"));
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  first.resolve(read({ ...layout, title: "Another object" }));
+  await expect.poll(rows).toMatchObject([{ objectId: "b", layout: { title: "Now" } }]);
+  const back = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => back.promise);
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(rows()).toEqual([{ id, status: "loading" }]);
+  back.resolve(read(layout));
+  await expect.poll(rows).toMatchObject([{ objectId: "a", layout: { title: "Fair" } }]);
+  close();
+  data.stop();
+});
+
+it("confirms a tapped canvas first, and lets a stopped home hold nothing back", async () => {
+  const list = Array.from({ length: 5 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    objectId: "o" + i,
+  }));
+  const listed = op({
+    ok: true,
+    files: list.map((f) => ({ path: marker(f.id), objectId: f.objectId })),
+  });
+  const disk = keptDisk().cache;
+  const { server, signIn } = fixture();
+  const order: string[] = [];
+  server.on("POST", prefix + "listFiles", listed);
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(
+      ...list.map((f) => ({
+        ...group,
+        id: f.id,
+        channelWireId: f.id,
+        fileFolder: canvasFolder(f.id),
+      })),
+    ),
+  );
+  server.on("POST", prefix + "readText", ({ body }) => {
+    const { path } = body as { path: string };
+    const item = list.find((f) => marker(f.id) === path)!;
+    order.push(item.objectId);
+    return read({ ...layout, id: item.id, roomId: item.id }, path);
+  });
+  const launch = (workspaceId = "home") => {
+    const rows = createCacheRows(disk.launch());
+    const data = createWorkspaceData({ signIn, workspaceId, cache: createReadCache(rows) });
+    const model = connectedCanvases(data, signIn);
+    return { data, model, rows, close: model.subscribe(() => {}) };
+  };
+  const ready = (from: ReturnType<typeof launch>) =>
+    from.model.snapshot().canvases.filter((entry) => entry.status === "ready").length;
+  const first = launch();
+  await expect.poll(() => ready(first)).toBe(5);
+  first.close();
+  first.data.stop();
+  await first.rows.flush();
+  const held = deferred<Answer>();
+  server.on("POST", prefix + "listFiles", () => held.promise);
+  order.length = 0;
+  const next = launch();
+  await expect.poll(() => next.model.snapshot().drawn.length).toBe(5);
+  expect(order).toEqual([]);
+  next.model.confirmFirst(list[3]!.id);
+  held.resolve(listed);
+  await expect.poll(() => ready(next)).toBe(5);
+  expect(order[0]).toBe("o3");
+  expect([...order].sort()).toEqual(["o0", "o1", "o2", "o3", "o4"]);
+  await next.rows.flush();
+  server.on("POST", prefix + "listFiles", () => deferred<Answer>().promise);
+  const stuck = launch();
+  await expect.poll(() => stuck.model.snapshot().drawn.length).toBe(5);
+  // A store can stop before its screen lets go of it.
+  stuck.data.stop();
+  server.on("POST", "/sync/other/ops/listFiles", files());
+  server.on("POST", "/sync/other/ops/groupsFull", chats(group));
+  server.on("POST", "/sync/other/ops/readText", read(layout));
+  const other = launch("other");
+  await expect.poll(() => ready(other)).toBe(1);
+  for (const each of [next, stuck, other]) {
+    each.close();
+    each.data.stop();
+  }
+});
+
 it.each([
   ["its Room is gone", "groupsFull", chats()],
   ["its Room is archived", "groupsFull", chats({ ...group, archived: true })],
@@ -397,7 +491,10 @@ it("removes a saved canvas from screen and disk when the phone loses access", as
   await phone.rows.flush();
   phone.server.on("POST", prefix + "listFiles", () => deferred<Answer>().promise);
   const again = phone.launch();
-  await expect.poll(() => again.data.state(views.files).loading).toBe(true);
+  await again.rows.readListings(cacheScope(phone.signIn, "home")).then((saved) => {
+    expect([...saved.views, ...saved.lazy]).toEqual([]);
+  });
+  await expect.poll(() => phone.paths().filter((p) => p.endsWith("listFiles")).length).toBe(2);
   expect(again.snapshot().drawn).toEqual([]);
   again.close();
   again.data.stop();

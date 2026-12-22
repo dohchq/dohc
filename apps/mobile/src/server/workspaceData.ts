@@ -2219,7 +2219,13 @@ export function createWorkspaceData(options: {
       }
       shown(target);
       return () => {
-        target.listeners.delete(listener);
+        if (!target.listeners.delete(listener) || target.listeners.size > 0) return;
+        if (!view.mustConfirm) return;
+        // What it showed may stop being current unseen, as when another object takes its path. Its answer on the way
+        // no longer counts, and it reads again before it does. It stays tracked, so the feed still marks its row.
+        forget(target);
+        target.stale = true;
+        target.state = { ...target.state, stale: true };
       };
     },
     prefetch(view) {

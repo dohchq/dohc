@@ -299,8 +299,12 @@ function Overview() {
     writable &&
     !busy &&
     (home.status === "loading" || home.canvases.some((entry) => entry.status === "loading"));
-  const more = entries.length > 1 || canCreate || naming;
-  const title = drawn ? nameOf(drawn, entries.indexOf(drawn)) : null;
+  const more = entries.length > (drawn ? 1 : 0) || canCreate || naming;
+  const title = drawn
+    ? nameOf(drawn, entries.indexOf(drawn))
+    : entries.length > 0
+      ? words.canvases
+      : null;
   const { report, clear } = useFailureReport();
   const notice = "canvas-unconfirmed-" + instance;
   const taps = useConfirmedTaps({
@@ -308,8 +312,12 @@ function Overview() {
     canvasId: drawn?.id ?? null,
     confirmed: (control) =>
       control === "create"
-        ? { ready: canCreate, checking: naming }
-        : { ready: canvas !== null, checking: confirming },
+        ? {
+            ready: canCreate,
+            checking: naming,
+            failed: failure || home.canvases.some((entry) => entry.status === "error"),
+          }
+        : { ready: canvas !== null, checking: confirming, failed: failure },
     run(control) {
       if (control === "create") create.start();
       else if (control === "room") open();
@@ -321,6 +329,11 @@ function Overview() {
     },
     confirmFirst,
   });
+  // Closing a sheet takes back what was tapped in it and still waits.
+  const closeSheet = () => {
+    taps.cancel();
+    setSheet(null);
+  };
   const confirmed = canvas !== null;
   useEffect(() => (confirmed ? clear(notice) : undefined), [confirmed, clear, notice]);
   useEffect(() => () => clear(notice), [clear, notice]);
@@ -552,7 +565,10 @@ function Overview() {
               disabled={!more}
               accessibilityRole={more ? "button" : "header"}
               accessibilityLabel={more ? words.switchCanvas(title) : title}
-              onPress={() => setSheet("canvases")}
+              onPress={() => {
+                taps.cancel();
+                setSheet("canvases");
+              }}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [
                 styles.float,
@@ -629,7 +645,7 @@ function Overview() {
           placed={placedKeys(cards, sources.target)}
           library={library}
           add={widget.add}
-          close={() => setSheet(null)}
+          close={closeSheet}
         />
       ) : null}
       {captureFrom === "library" ? (
@@ -639,7 +655,7 @@ function Overview() {
           open={visible && typeof sheet === "string"}
           title={sheet === "canvases" ? words.canvases : words.library}
           closeLabel={documentWords.close}
-          onClose={() => setSheet(null)}
+          onClose={closeSheet}
         >
           {sheet === "canvases" ? (
             <ScrollView contentContainerStyle={styles.list}>
@@ -667,7 +683,7 @@ function Overview() {
                   onPress={() => {
                     haptics.tick();
                     setSelection(entry.id);
-                    setSheet(null);
+                    closeSheet();
                   }}
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [styles.choice, pressOpacity(pressed)]}

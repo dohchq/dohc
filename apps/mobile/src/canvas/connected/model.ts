@@ -196,7 +196,6 @@ export function connectedCanvases(
         const state = data.state(entry.view);
         // The same checks, on what the phone last read. A Room or file that a confirmed listing lost fails them at once.
         const last = bind(entry, state.value, null, chats.value);
-        const known = last.status === "ready" || last.status === "deleted";
         if (last.status === "ready")
           drawn.push({ id: last.id, status: "ready", layout: last.layout });
         if (!ready) continue;
@@ -204,7 +203,9 @@ export function connectedCanvases(
         if (row.status === "deleted") deleted.push(row);
         else {
           rows.push(row);
-          if (!known && row.status !== "ready") drawn.push(row);
+          // One last known as deleted stays hidden while it is checked. If that fails, it shows why.
+          if (last.status !== "ready" && (last.status !== "deleted" || row.status === "error"))
+            drawn.push(row as Unready);
         }
       }
     const next: Inventory = {
@@ -220,7 +221,8 @@ export function connectedCanvases(
     return previous;
   }
 
-  const hold = (held: boolean) => signIn?.client && holdMarkers(signIn.client, held);
+  const holder = {};
+  const hold = (held: boolean) => signIn?.client && holdMarkers(signIn.client, holder, held);
 
   function subscribe(notify: () => void) {
     if (!data || !current()) return () => {};
@@ -249,7 +251,13 @@ export function connectedCanvases(
       notify();
     }
     const stops = listings.map((view) => data.subscribe(view, listingChanged));
-    stops.push(data.subscribeFeed(notify));
+    // The feed says when the store stops. Its layouts must not keep the next store's waiting.
+    stops.push(
+      data.subscribeFeed(() => {
+        if (!current()) hold(false);
+        notify();
+      }),
+    );
     listingChanged();
     return () => {
       [...stops, ...watching.values()].forEach((stop) => stop());

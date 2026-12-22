@@ -3,7 +3,12 @@ import { useEffect, useState } from "react";
 export type Control = "room" | "arrange" | "create";
 /** A tap on a control that needs the server's answer, and the canvas it was for. New canvas is for none. */
 export type Tap = { readonly control: Control; readonly canvasId: string | null };
-type Confirmed = { readonly ready: boolean; readonly checking: boolean };
+type Confirmed = {
+  readonly ready: boolean;
+  readonly checking: boolean;
+  /** The server could not be asked. */
+  readonly failed: boolean;
+};
 
 /** What a waiting tap does now. It only ever acts on the canvas it was for, and never on a later one shown instead. */
 export function tapStep(
@@ -12,7 +17,9 @@ export function tapStep(
 ): "drop" | "run" | "wait" | "fail" {
   if (!now.visible || (tap.canvasId !== null && tap.canvasId !== now.canvasId)) return "drop";
   if (now.ready) return "run";
-  return now.checking ? "wait" : "fail";
+  if (now.checking) return "wait";
+  // An answer that the canvas is locked or gone needs no notice: the screen shows it.
+  return now.failed ? "fail" : "drop";
 }
 
 /**
@@ -24,7 +31,7 @@ export function useConfirmedTaps(input: {
   readonly canvasId: string | null;
   confirmed(control: Control): Confirmed;
   run(control: Control): void;
-  /** The server's answer failed, so there is nothing to wait for. */
+  /** The server could not be asked, so there is nothing to wait for. */
   fail(): void;
   confirmFirst(canvasId: string): void;
 }) {
