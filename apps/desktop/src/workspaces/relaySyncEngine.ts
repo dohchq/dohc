@@ -383,7 +383,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
-    uploadedChangeCount = hasMore ? uploadedChangeCount + result.pushed : 0;
+    uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;
     return { ...result, hasMore };
   }
 
@@ -726,7 +726,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       ownerAdmissionPending.length,
       pushHasMore ? Math.max(1, pendingChangeCount) : pendingChangeCount - beforePending,
     );
-    lastSyncedAtMs = nowMs();
+    // A bounded push that leaves changes behind has not synced them.
+    if (!pushHasMore) lastSyncedAtMs = nowMs();
     nextBackoffMs = initialBackoffMs;
     setSyncFailure(null);
     if (ownerAdmissionPending.length > 0 && !pushHasMore) scheduleBackoff();

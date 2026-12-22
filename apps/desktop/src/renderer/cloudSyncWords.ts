@@ -23,4 +23,4 @@ export const changesSent = (count: number) => `${counted(count, "change", "chang
 export const downloadedFiles = (count: number, resumed: boolean) =>
   `Downloaded ${counted(count, resumed ? "more file" : "file", resumed ? "more files" : "files")} so far.`;
 export const SERVER_UNREACHABLE_KEEPS =
-  "Server unreachable. Your work is saved on this computer and syncs when the server is back.";
+  "Server unreachable. You can keep working, and dohc syncs when the server is back.";

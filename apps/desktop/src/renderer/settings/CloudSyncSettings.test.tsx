@@ -117,10 +117,16 @@ describe("CloudSyncSettings", () => {
     expect(line({ ...status, state: "synced", lastSyncedAtMs: PAUSED_AT })).toMatch(
       /^Files synced as of /,
     );
+    // An edit on its way, or one held back, isn't synced, whenever the last sync was.
+    const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
+    expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");
+    expect(line({ ...synced, state: "local-changes" })).toBeNull();
+    expect(line({ ...synced, historyCaptureFailed: true })).toBeNull();
+    expect(line({ ...synced, syncNotRunning: true })).toBeNull();
     const failed = { ...status, state: "sync-failed" as const };
     const failure = { detail: "", sinceMs: 1, attempts: 1 };
     expect(line({ ...failed, syncFailure: { ...failure, cause: "server-unreachable" } })).toContain(
-      "Your work is saved on this computer",
+      "You can keep working",
     );
     // Any other failure has its own Notice, so this line claims nothing.
     expect(line({ ...failed, syncFailure: { ...failure, cause: "unknown" } })).toBeNull();

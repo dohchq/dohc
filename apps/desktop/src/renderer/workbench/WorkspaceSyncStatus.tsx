@@ -234,6 +234,17 @@ function outstanding(
   if (list === "pending") return mark("ring", "Saving list changes…");
 }
 
+// Every file change is on the server as of the last sync, with none held back.
+export function filesSyncedAtMs(status: SyncStatusResult): number | null {
+  const held =
+    status.state !== "synced" ||
+    status.syncNotRunning ||
+    status.workspaceFolderMissing ||
+    status.updateRequired ||
+    outstanding(status, null);
+  return held ? null : status.lastSyncedAtMs;
+}
+
 // The workspace's save and sync state. An editor's own edits in flight show
 // on its tab, not here: this is a live region, and typing must not make it
 // speak.
@@ -283,7 +294,9 @@ export function WorkspaceSyncStatus({
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
   // A backlog on its way to the server, such as a home's first upload.
   const uploaded =
-    state === "syncing" || state === "local-changes" ? syncStatus?.uploadedChangeCount : undefined;
+    state === "syncing" || state === "local-changes" || state === "synced"
+      ? syncStatus?.uploadedChangeCount
+      : undefined;
   const last = syncStatus?.lastSyncedAtMs && formatChatTime(syncStatus.lastSyncedAtMs).label;
   function delivery() {
     if (folderMissing)

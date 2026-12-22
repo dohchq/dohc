@@ -2034,22 +2034,26 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
-  it("names a home's upload and counts what was sent, without announcing the count", async () => {
-    setupBridge({
-      getSyncStatus: async (): Promise<SyncStatusResult> => ({
-        ...SYNCED,
-        state: "syncing",
-        uploadedChangeCount: 1500,
-      }),
-    });
-    renderHost();
-    const mark = await screen.findByTestId("sync-status");
-    const count = await within(mark).findByTestId("sync-upload-count");
-    expect(count.textContent).toBe("1,500 changes sent");
-    expect(count.getAttribute("aria-hidden")).toBe("true");
-    expect(within(mark).getByText("Uploading…").className).not.toBe("sr-only");
-    expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
-  });
+  // Files dropped into a synced home upload without a pass, so the state stays "synced".
+  it.each(["syncing", "synced"] as const)(
+    "counts an upload while %s, unannounced",
+    async (state) => {
+      setupBridge({
+        getSyncStatus: async (): Promise<SyncStatusResult> => ({
+          ...SYNCED,
+          state,
+          uploadedChangeCount: 1500,
+        }),
+      });
+      renderHost();
+      const mark = await screen.findByTestId("sync-status");
+      const count = await within(mark).findByTestId("sync-upload-count");
+      expect(count.textContent).toBe("1,500 changes sent");
+      expect(count.getAttribute("aria-hidden")).toBe("true");
+      expect(within(mark).getByText("Uploading…").className).not.toBe("sr-only");
+      expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
+    },
+  );
 
   it("retries from the offline mark without treating the previous sync as current", async () => {
     const retryCloudSync = vi.fn(async () => SYNCED);
@@ -2069,7 +2073,7 @@ describe("CanvasRuntimeHost", () => {
       reason: "person",
     });
     expect(mark.title).toMatch(/last file sync/i);
-    expect(mark.title).toContain("Your work is saved on this computer");
+    expect(mark.title).toContain("You can keep working");
     expect(mark.querySelector('[data-dot="attention"]')).toBeNull();
     expect(mark.querySelector('[data-dot="synced"]')).toBeNull();
   });

@@ -42,6 +42,7 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
+import { filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -588,7 +589,6 @@ export function CloudSyncSettings(props: {
           }
         />
       ) : null}
-      {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
       {/* Main refuses to enroll a shared view: it syncs through its share. */}
       {props.sharedView ? null : (
         <>
@@ -744,6 +744,7 @@ export function CloudSyncSettings(props: {
           ) : null}
         </>
       )}
+      {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
     </>
   );
 }
@@ -755,15 +756,12 @@ function SyncProgressLine(props: { status: SyncStatusResult | null; starting: bo
   const words = () => {
     if (status?.state === "sync-failed")
       return status.syncFailure?.cause === "server-unreachable" ? SERVER_UNREACHABLE_KEEPS : null;
-    const moving =
-      !status || ["synced", "syncing", "local-changes"].includes(status.state) || props.starting;
-    if (!moving) return null;
-    if (status?.uploadedChangeCount)
-      return `Uploading… ${changesSent(status.uploadedChangeCount)} so far.`;
-    if (props.starting) return "Uploading…";
-    if (status?.lastSyncedAtMs)
-      return `Files synced as of ${formatChatTime(status.lastSyncedAtMs).label}.`;
-    return status?.state === "syncing" ? "Syncing…" : null;
+    const uploaded = status?.uploadedChangeCount;
+    if (props.starting || uploaded)
+      return uploaded ? `Uploading… ${changesSent(uploaded)} so far.` : "Uploading…";
+    if (status?.state === "syncing") return "Syncing…";
+    const syncedAtMs = status && filesSyncedAtMs(status);
+    return syncedAtMs ? `Files synced as of ${formatChatTime(syncedAtMs).label}.` : null;
   };
   const line = words();
   return line ? (

@@ -452,6 +452,7 @@ describe("relaySyncEngine", () => {
         .mockReturnValueOnce(last.promise);
       await sync.start();
       expect(sync.snapshot().uploadedChangeCount).toBe(500);
+      expect(sync.snapshot().lastSyncedAtMs).toBeNull();
       expect(onChange).toHaveBeenCalled();
       await vi.advanceTimersToNextTimerAsync();
       second.resolve({ ...more, pushed: 320 });
@@ -460,6 +461,7 @@ describe("relaySyncEngine", () => {
       last.resolve({ ...more, pushed: 7, hasMore: false });
       await vi.advanceTimersByTimeAsync(0);
       expect(sync.snapshot().uploadedChangeCount).toBeUndefined();
+      expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
       await sync.stop();
     });
 
