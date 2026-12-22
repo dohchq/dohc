@@ -463,7 +463,8 @@ async fn a_folder_in_a_protected_files_place_leaves_its_write_waiting() {
     assert_eq!(left(home.switch().await), named);
     assert!(home.file("target.env/new.md").is_file(), "it stays");
 
-    std::fs::remove_dir_all(home.file("target.env")).unwrap();
+    // An empty folder gives way.
+    std::fs::remove_file(home.file("target.env/new.md")).unwrap();
     home.assert_switches().await;
     let secret = std::fs::read_to_string(home.file("target.env")).unwrap();
     assert_eq!(secret, "KEY=target\n");
