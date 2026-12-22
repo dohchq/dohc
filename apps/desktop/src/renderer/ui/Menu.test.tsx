@@ -89,7 +89,7 @@ describe("Menu", () => {
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
     await user.click(screen.getByRole("menuitem", { name: "Back" }));
     expect(names()).toEqual(["Rename", "More"]);
-    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Rename" }));
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "More" }));
 
     // By key, the first row it leads to is ready for the next Enter.
     await user.keyboard("m{Enter}{Enter}");
@@ -99,8 +99,9 @@ describe("Menu", () => {
     expect(names()).toEqual(["Rename", "More"]);
     await user.keyboard("m{ArrowRight}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "Archive" }));
-    await user.keyboard("{ArrowLeft}");
+    await user.keyboard("{ArrowLeft}{ArrowRight}{ArrowLeft}");
     expect(names()).toEqual(["Rename", "More"]);
+    expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "More" }));
   });
 
   it("keeps a disabled row reachable but never picks it", async () => {

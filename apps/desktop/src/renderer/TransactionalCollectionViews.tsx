@@ -174,7 +174,8 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
           await readPage({
             ...base,
             limit: 1,
-            filters: [...view.filters, { fieldId: range.fieldId, value: null }],
+            // Not one more filter, because a view may already hold as many as a read takes.
+            group: { fieldId: range.fieldId, value: null },
           }),
           fields.map((field) => field.fieldId),
           1,

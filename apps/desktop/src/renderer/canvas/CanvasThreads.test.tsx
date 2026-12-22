@@ -104,6 +104,13 @@ it("reads the thread again when someone comes back to dohc", async () => {
   };
   fireEvent.focus(window);
   expect(await screen.findByText("Answered in T3 Code")).toBeTruthy();
+  cleanup();
+  bridgeMock.readCanvasThread.mockRejectedValueOnce(new Error("gone"));
+  thread();
+  await screen.findByRole("button", { name: "Retry" });
+  fireEvent.focus(window);
+  expect(await screen.findByText("Answered in T3 Code")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
 it("shows a child that needs an answer, and says whose thread a message goes to", async () => {

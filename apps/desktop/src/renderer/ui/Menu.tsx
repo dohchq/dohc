@@ -283,8 +283,10 @@ export function Menu(props: {
   // The row focus starts on: the checked one, where Enter keeps things as they are.
   const checkedRow = rows.findIndex((row) => row.checked === true);
   const openRow = useRef(0);
-  // Under a Back row, on the first row it leads to.
-  openRow.current = Math.max(shownParent === null ? 0 : 1, checkedRow);
+  // Under a Back row, on the first row it leads to. After going back, on the row that led there.
+  const leftParent = useRef<string | null>(null);
+  const leftRow = rows.findIndex((row) => row.id === leftParent.current);
+  openRow.current = leftRow >= 0 ? leftRow : Math.max(shownParent === null ? 0 : 1, checkedRow);
   const focusedOnOpen = useRef(false);
   const descriptionId = useId();
   // One leading column for every row when any row needs it, so labels line up.
@@ -298,7 +300,10 @@ export function Menu(props: {
   useLayoutEffect(() => {
     if (!open) return;
     if (topLayer) list.current?.showPopover?.();
-    return () => setParentId(null);
+    return () => {
+      setParentId(null);
+      leftParent.current = null;
+    };
   }, [open, topLayer]);
   useLayoutEffect(() => {
     if (!open) return;
@@ -384,6 +389,7 @@ export function Menu(props: {
       // The picked row goes away, so focus waits on the list and the menu stays open.
       list.current?.focus({ preventScroll: true });
       turnedByKey.current = byKey;
+      leftParent.current = back ? shownParent : null;
       setParentId(item.items ? item.id : null);
       return;
     }

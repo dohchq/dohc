@@ -209,13 +209,13 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     );
     return () => window.clearInterval(timer);
   }, [retry, pending, failed, view?.status]);
-  // Someone coming back from T3 Code sees what they changed there at once.
+  // Someone coming back from T3 Code sees what they changed there at once. This also reads a
+  // thread again after a failure, such as access that has since been given.
   useEffect(() => {
-    if (failed) return;
     const refresh = () => void retry();
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [retry, failed]);
+  }, [retry]);
   async function open() {
     const token = opens.next();
     try {

@@ -284,13 +284,15 @@ function widgetList(
     if (operationId === "edit")
       return { result: { id: 1, version: 2, priorValues: { status: "Todo" } } };
     const { range, group, filters } = input as Record<string, AppBackendJson>;
+    // As the real read does.
+    if (Array.isArray(filters) && filters.length > 20) throw new Error("Too many filters.");
     if (range) return { result: { ...empty, range, rows: dated ? rows : [] } };
     if (group) {
-      const { value } = group as { value: AppBackendJson };
-      return { result: { ...empty, group, rows: value === "Todo" ? rows : [] } };
+      const { fieldId, value } = group as { fieldId: string; value: AppBackendJson };
+      const matches = fieldId === "date" ? undated : value === "Todo";
+      return { result: { ...empty, group, rows: matches ? rows : [] } };
     }
-    const forDates = JSON.stringify(filters ?? []).includes('"value":null');
-    return { result: { ...empty, rows: forDates && !undated ? [] : rows } };
+    return { result: { ...empty, rows } };
   };
   const change = vi.fn((next: CollectionTableView) => {
     view = next;
@@ -425,8 +427,13 @@ it("offers the date fields when a widget's calendar has none chosen", async () =
 it("mentions records without a date only when a widget's calendar leaves some out", async () => {
   const calendar: CollectionTableView = { ...table, kind: "calendar", dateField: "date" };
   const words = "See undated records in Table.";
-  for (const dated of [false, true]) {
-    widgetList(calendar, { dated, undated: true });
+  const full = Array.from({ length: 20 }, () => ({ fieldId: "status", value: "Todo" }));
+  for (const [dated, filters] of [
+    [false, []],
+    [true, []],
+    [true, full],
+  ] as const) {
+    widgetList({ ...calendar, filters: [...filters] }, { dated, undated: true });
     expect(await screen.findByText(words)).toBeTruthy();
     cleanup();
   }
