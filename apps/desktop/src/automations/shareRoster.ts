@@ -136,12 +136,14 @@ interface RosterState {
   retired: boolean;
   parsedSource: unknown;
   parsed: RosterListing | null;
-  // The Room check under way or due, when the last one started, when the
-  // next may start and how many ran since a usable listing. Whether an agent
-  // asked since the last wake, and how many wait. Whether checks wait for the
+  // The Room check under way or due, whether an agent asked for the one under
+  // way, when the last one started, when the next may start and how many ran
+  // since a usable listing. Whether an agent asked since the last wake, and
+  // how many wait. Whether checks wait for the
   // paced listing because the last one gave no usable answer, and whether
   // that listing answered with nothing usable.
   roomCheck: Promise<unknown> | null;
+  roomCheckAsked: boolean;
   roomNext: ReturnType<typeof setTimeout> | null;
   roomCheckedAtMs: number | null;
   roomNextAtMs: number;
@@ -153,11 +155,12 @@ interface RosterState {
 }
 
 // One relay account's Room checks: what is left of its allowance, when that
-// was counted, and the checks waiting their turn.
+// was counted, and the checks waiting their turn. A turn its check no
+// longer needs when it comes up is given back without listing.
 interface RoomAllowance {
   left: number;
   atMs: number;
-  turns: Array<{ state: RosterState; take: () => void }>;
+  turns: Array<{ state: RosterState; needed: () => boolean; take: (taken: boolean) => void }>;
   timer: ReturnType<typeof setTimeout> | null;
 }
 
@@ -239,6 +242,7 @@ export function createShareRosters(dependencies: {
         roomChecks: 0,
         roomWaits: false,
         roomWaiters: 0,
+        roomCheckAsked: false,
         roomPaced: false,
         answeredUnusable: false,
       };
@@ -403,10 +407,9 @@ export function createShareRosters(dependencies: {
   // Starts a Room check for an agent that asks, or while one waits, once its
   // gap has passed. While the last listing gave no usable answer, the paced
   // listing checks instead, and only while an agent waits. Starts nothing
-  // while a check runs, and clears what is due once none waits.
+  // while a check runs.
   function startRoomCheck(workspaceId: string, state: RosterState, asked = false): void {
     if (state.roomCheck || state.retired) return;
-    if (!roomWanted(state) && !asked) return stopRoomChecks(state);
     if (state.roomPaced) {
       if (roomWanted(state)) scheduleRetry(workspaceId, state, true);
       return;
@@ -421,8 +424,7 @@ export function createShareRosters(dependencies: {
       state.roomNext.unref?.();
       return;
     }
-    if (state.roomNext) clearTimeout(state.roomNext);
-    state.roomNext = null;
+    state.roomCheckAsked = asked;
     state.roomCheckedAtMs = nowMs();
     state.roomNextAtMs =
       state.roomCheckedAtMs +
@@ -440,7 +442,9 @@ export function createShareRosters(dependencies: {
   // One Room check: one listing, after any running pull, unless the roster is
   // fresh with no pull since. A check that meets a listing under way takes
   // its outcome instead. The listing waits its turn in its relay account's
-  // allowance; any other wait lasts at most the relay's timeout.
+  // allowance, then for any pull that started meanwhile, and gives the turn
+  // back once no agent needs it. Any other wait lasts at most the relay's
+  // timeout.
   async function checkRoomOnce(workspaceId: string, state: RosterState): Promise<void> {
     if (!state.running) await bounded(pullsSettled(state));
     if (state.running) return await bounded(state.running);
@@ -449,9 +453,11 @@ export function createShareRosters(dependencies: {
       return !state.retired && (freshness !== "fresh" || pulled === true);
     };
     if (!due()) return;
-    await roomTurn(workspaceId, state);
+    const needed = () => !state.running && due() && (state.roomCheckAsked || roomWanted(state));
+    const taken = await roomTurn(workspaceId, state, needed);
+    if (taken && !state.running) await bounded(pullsSettled(state));
     if (state.running) return await bounded(state.running);
-    if (due()) await bounded(refresh(workspaceId));
+    if (taken && due()) await bounded(refresh(workspaceId));
   }
 
   // The relay account a home's listings count against: its server and owner.
@@ -461,11 +467,15 @@ export function createShareRosters(dependencies: {
     return remote ? `${remote.serverUrl}\n${remote.ownerUserId}` : null;
   }
 
-  // Resolves when a Room check may list, taking the homes on its relay
-  // account in turn, or when its home closes first.
-  function roomTurn(workspaceId: string, state: RosterState): Promise<void> {
+  // Resolves true when a Room check may list, taking the homes on its relay
+  // account in turn, or false when it no longer needs to or its home closes.
+  function roomTurn(
+    workspaceId: string,
+    state: RosterState,
+    needed: () => boolean,
+  ): Promise<boolean> {
     const account = accountOf(workspaceId);
-    if (account === null) return Promise.resolve();
+    if (account === null) return Promise.resolve(true);
     let allowance = allowances.get(account);
     if (!allowance) {
       allowance = { left: ROOM_CHECK_BURST, atMs: nowMs(), turns: [], timer: null };
@@ -473,7 +483,7 @@ export function createShareRosters(dependencies: {
     }
     const waiting = allowance;
     return new Promise((take) => {
-      waiting.turns.push({ state, take });
+      waiting.turns.push({ state, needed, take });
       serveTurns(waiting);
     });
   }
@@ -485,9 +495,12 @@ export function createShareRosters(dependencies: {
       allowance.left + (now - allowance.atMs) / ROOM_CHECK_REFILL_MS,
     );
     allowance.atMs = now;
-    while (allowance.left >= 1 && allowance.turns.length > 0) {
-      allowance.left -= 1;
-      allowance.turns.shift()!.take();
+    for (let turn = allowance.turns[0]; turn; turn = allowance.turns[0]) {
+      const needed = turn.needed();
+      if (needed && allowance.left < 1) break;
+      if (needed) allowance.left -= 1;
+      allowance.turns.shift();
+      turn.take(needed);
     }
     if (allowance.turns.length === 0 || allowance.timer) return;
     allowance.timer = setTimeout(
@@ -779,7 +792,7 @@ export function createShareRosters(dependencies: {
       stopRoomChecks(state);
       for (const allowance of allowances.values())
         allowance.turns = allowance.turns.filter((turn) => {
-          if (turn.state === state) turn.take();
+          if (turn.state === state) turn.take(false);
           return turn.state !== state;
         });
       state.changeGeneration += 1;
@@ -868,12 +881,15 @@ export function createShareRosters(dependencies: {
      * The checks of the homes on one relay account share an allowance of 10
      * at once, then one every 4 s. An agent that only asks gets a check once
      * its gap has passed; checks go on only while one holds `waitRoom`. After
-     * a listing with no usable answer, only the paced listing checks, a
-     * minute after it. A usable listing calls `onRoomListed`.
+     * a listing with no usable answer, only a paced listing checks, a minute
+     * after it and only while an agent holds `waitRoom`; an agent that only
+     * asks is checked at the home's regular listing. A usable listing calls
+     * `onRoomListed`.
      */
     checkRoom(workspaceId: string): void {
       const state = stateFor(workspaceId);
       state.roomWaits = true;
+      if (state.roomCheck) state.roomCheckAsked = true;
       startRoomCheck(workspaceId, state, true);
     },
 

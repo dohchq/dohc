@@ -1014,10 +1014,15 @@ describe("keeping the roster current", () => {
         syncHistory: async () => "never-synced",
         logError: vi.fn(),
         onRoomListed: (workspaceId) => {
+          wakes.push({ workspaceId, atMs: Date.now() - start });
           for (const wake of woken.get(workspaceId)?.splice(0) ?? []) wake();
         },
         nowMs: () => Date.now(),
       });
+      const wakes: Array<{ workspaceId: string; atMs: number }> = [];
+      // When each home listed, in ms from the start.
+      const listedAt = (workspaceId: string) =>
+        listed.filter((row) => row.workspaceId === workspaceId).map(({ atMs }) => atMs - start);
       // An agent asks for a Room's check after a pull, and waits until it is woken.
       const asks = (workspaceId: string): Promise<number> => {
         const askedAt = Date.now();
@@ -1046,7 +1051,7 @@ describe("keeping the roster current", () => {
             ).length,
         );
       const start = Date.now();
-      return { homes, r, listed, asks, perMinute };
+      return { homes, r, listed, listedAt, wakes, asks, perMinute };
     }
 
     // A burst of 10, then one every 4 s: by the end of each minute, at most
@@ -1106,6 +1111,123 @@ describe("keeping the roster current", () => {
       void asks("ws-elsewhere");
       await vi.advanceTimersByTimeAsync(LIST_MS + ROOM_CHECK_GAPS_MS[0]);
       expect(listed.map(({ workspaceId }) => workspaceId).slice(10)).toEqual(["ws-elsewhere"]);
+    });
+
+    it("lists a Room check whose turn comes during a pull once the pull ends", async () => {
+      const { homes, r, listedAt, asks } = homesOn(11);
+      const last = homes[10]!;
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      const waited = asks(last);
+      await vi.advanceTimersByTimeAsync(3_900);
+      const pullEnds = r.pullStarting(last);
+      await vi.advanceTimersByTimeAsync(600);
+      pullEnds();
+      await vi.advanceTimersByTimeAsync(LIST_MS);
+      expect(listedAt(last)).toEqual([4_500]);
+      await expect(waited).resolves.toBe(4_500 + LIST_MS);
+    });
+
+    it("gives the next home a turn a home no longer needs once a pull's listing woke it", async () => {
+      const { homes, r, listedAt, asks } = homesOn(12);
+      const [, , , , , , , , , , home, next] = homes as [...string[], string, string];
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      void asks(home);
+      void asks(next);
+      await vi.advanceTimersByTimeAsync(2_000);
+      r.pullStarting(home)();
+      void r.pulled(home, false, true);
+      await vi.advanceTimersByTimeAsync(LIST_MS);
+      expect(listedAt(home)).toEqual([2_000]);
+      await vi.advanceTimersByTimeAsync(2_000 - LIST_MS);
+      expect(listedAt(next)).toEqual([4_000]);
+      expect(listedAt(home)).toEqual([2_000]);
+    });
+
+    it("gives the next home the turn of a home whose listing is under way, which its check joins", async () => {
+      const { homes, r, listedAt, asks } = homesOn(12);
+      const [, , , , , , , , , , home, next] = homes as [...string[], string, string];
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      const waited = asks(home);
+      void asks(next);
+      await vi.advanceTimersByTimeAsync(3_900);
+      r.sharesChanged(home);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(listedAt(next)).toEqual([4_000]);
+      await vi.advanceTimersByTimeAsync(LIST_MS);
+      await expect(waited).resolves.toBe(3_900 + LIST_MS);
+      expect(listedAt(home)).toEqual([3_900]);
+    });
+
+    it("joins a listing that starts while its check waits for a pull after its turn", async () => {
+      const { homes, r, listedAt, asks } = homesOn(11);
+      const home = homes[10]!;
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      void asks(home);
+      await vi.advanceTimersByTimeAsync(3_900);
+      const pullEnds = r.pullStarting(home);
+      await vi.advanceTimersByTimeAsync(400);
+      r.sharesChanged(home);
+      await vi.advanceTimersByTimeAsync(200);
+      pullEnds();
+      await vi.advanceTimersByTimeAsync(2_500);
+      expect(listedAt(home)).toEqual([4_300]);
+    });
+
+    it("lists on its turn for an agent that asked while another waited, once that one left", async () => {
+      const { homes, r, listedAt, asks } = homesOn(11);
+      const home = homes[10]!;
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      r.pullStarting(home)();
+      const done = r.waitRoom(home);
+      r.checkRoom(home);
+      done();
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(listedAt(home)).toEqual([4_000]);
+    });
+
+    it("gives the next home a turn a home no longer needs once its only waiting agent left", async () => {
+      const { homes, r, listedAt, asks } = homesOn(12);
+      const [, , , , , , , , , , home, next] = homes as [...string[], string, string];
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      r.pullStarting(home)();
+      const done = r.waitRoom(home);
+      void asks(next);
+      await vi.advanceTimersByTimeAsync(2_000);
+      done();
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(listedAt(next)).toEqual([4_000]);
+      await vi.advanceTimersByTimeAsync(SHARE_ROSTER_FRESH_MS);
+      expect(listedAt(home)).toEqual([]);
+    });
+
+    it("wakes an agent at once for a home that needs no check while its account's allowance is spent", async () => {
+      const { homes, r, wakes, asks } = homesOn(12);
+      const [, , , , , , , , , , home, next] = homes as [...string[], string, string];
+      void r.forRoom(home);
+      await vi.advanceTimersByTimeAsync(LIST_MS);
+      for (const workspaceId of homes.slice(0, 10)) void asks(workspaceId);
+      void asks(next);
+      await vi.advanceTimersByTimeAsync(LIST_MS);
+      wakes.length = 0;
+      r.waitRoom(home);
+      r.checkRoom(home);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(wakes.map(({ workspaceId }) => workspaceId)).toEqual([home]);
+    });
+
+    it("keeps a separate allowance for the same owner on another server", async () => {
+      const { homes, listedAt, asks } = homesOn(10);
+      store.register({
+        workspaceId: "ws-other-server",
+        rootPath: "/other-server",
+        kind: "personal",
+        mode: "local-first",
+        remote: { ...remote, serverUrl: "https://other.dohc.test" },
+      });
+      for (const workspaceId of homes) void asks(workspaceId);
+      void asks("ws-other-server");
+      await vi.advanceTimersByTimeAsync(0);
+      expect(listedAt("ws-other-server")).toEqual([0]);
     });
 
     it("counts a paused home's Room checks against its account's allowance", async () => {

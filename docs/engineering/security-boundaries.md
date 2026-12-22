@@ -736,9 +736,11 @@ dohc reads sharing from what this computer last listed. After it pulls changes, 
 tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
 runs one check at a time, each with one listing, and only a listing no pull overlapped wakes them.
 While a pull keeps overlapping, the next check starts 2, 5 and then 15 seconds after the last, and
-then once a minute. A usable answer starts the gaps over. With no usable answer, only the paced
-listing a minute later checks again. Checks stop once no agent waits. The checks of every home on
-one relay account share one allowance: 10 at once, then one every 4 seconds. An agent's write lists
+then once a minute. A usable answer starts the gaps over. With no usable answer, a paced listing a
+minute later checks again only while an agent waits; an agent that only asks is checked at the
+home's regular listing. Checks stop once no agent waits. The checks of every home on one relay
+account share one allowance: 10 at once, then one every 4 seconds. A check waits its turn and then
+for any pull under way, and gives its turn back once no agent needs it. An agent's write lists
 first, at most once every 15 seconds with no usable answer. A message forwarded to an agent's
 thread, or a delete, checks the Room again just before it goes. After a share ends, what was asked
 while it lasted doesn't arrive as new work. Reads it asks for by id or by thread still answer.
