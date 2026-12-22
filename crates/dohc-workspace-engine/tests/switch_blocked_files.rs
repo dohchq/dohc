@@ -119,10 +119,9 @@ mod held_open {
         home.close().await;
     }
 
-    /// A crash or a program that opened the file late leaves a switch's write
-    /// waiting. Asking for the same version again names it, then finishes it.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn asking_for_the_active_version_again_finishes_its_waiting_write() {
+    /// Main is active, but `plan.md` still has the draft's text, because a program
+    /// has it open. A crash or a program that opened the file late leaves this.
+    async fn waiting_write() -> (Home, std::fs::File) {
         let (mut home, _, _) = draft_open().await;
         home.switch("main").await.expect("switch to main");
         home.close().await;
@@ -143,7 +142,13 @@ mod held_open {
             .open(home.root().join("plan.md"))
             .expect("hold");
         home.reopen_on(EngineService::new()).await;
+        (home, held)
+    }
 
+    /// Asking for the same version again names the file, then finishes it.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn asking_for_the_active_version_again_finishes_its_waiting_write() {
+        let (home, held) = waiting_write().await;
         let main = json!({"workspaceId": WS, "versionId": "main"});
         for _ in 0..2 {
             let answer = home
@@ -169,6 +174,29 @@ mod held_open {
         drop(held);
         home.call("versions.setActive", main).await;
         assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main\n"[..]));
+        home.close().await;
+    }
+
+    /// Its job would expect main's text, which never reached the file.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_agent_writes_a_waiting_file_only_after_the_switch_finishes() {
+        let (home, held) = waiting_write().await;
+        drop(held);
+        let write = json!({
+            "versionId": "main", "path": "plan.md", "text": "Agent\n",
+            "origin": "api", "publish": true,
+        });
+        let refused = home.try_call("versionedText.write", write.clone()).await;
+        assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Draft\n"[..]));
+        let refused = refused.expect_err("refuse the write");
+        assert!(refused.contains("history-behind-disk"), "{refused}");
+
+        home.switch("main").await.expect("finish the switch");
+        assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main\n"[..]));
+        home.try_call("versionedText.write", write)
+            .await
+            .expect("write");
+        assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Agent\n"[..]));
         home.close().await;
     }
 }
