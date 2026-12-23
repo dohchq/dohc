@@ -208,6 +208,11 @@ export function createWorkspaceReplicationRoutes(
     expectedDrainGeneration?: number,
   ): Promise<Response> {
     guard();
+    // Checked beside each read of the log and each change to it, so an older engine
+    // neither learns of a large file nor writes to a home that has one.
+    const refuseOldReader = () => {
+      if (!readsFileParts(request)) storage.largeFiles.refuseOldReader(route.workspaceId);
+    };
     if (route.route === "bootstrap" && request.method === "GET") {
       const bootstrap = storage.getWorkspaceBootstrap(route.workspaceId);
       return jsonResponse({
@@ -227,6 +232,7 @@ export function createWorkspaceReplicationRoutes(
       );
       const streamIdentity = parseWorkspaceIdentityValue(input.streamIdentity, "streamIdentity");
       if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+      refuseOldReader();
       const editors = liveEditors(storage as SyncRelayStorage);
       const releaseRotation = editors.tryBeginWorkspaceRotation(route.workspaceId);
       if (!releaseRotation)
@@ -280,6 +286,7 @@ export function createWorkspaceReplicationRoutes(
           guard();
         }
 
+        refuseOldReader();
         const result = storage.rotateWorkspaceIdentity({
           workspaceId: route.workspaceId,
           ownerUserId: actor.userId,
@@ -422,15 +429,9 @@ export function createWorkspaceReplicationRoutes(
       });
     }
 
-    // Checked beside each read of the log, so no page can name a large file to an
-    // older engine. The scoped feed holds only notes, so its readers never see one.
-    const scoped = route.route === "log" && route.serviceHost !== undefined;
-    const refuseOldReader = () => {
-      if (!scoped && !readsFileParts(request))
-        storage.largeFiles.refuseOldReader(route.workspaceId);
-    };
-    const filePartsAnswer: Record<string, string> =
-      storage.largeFiles.accepted && !scoped ? { [FILE_PARTS_HEADER]: "1" } : {};
+    const filePartsAnswer: Record<string, string> = storage.largeFiles.accepted
+      ? { [FILE_PARTS_HEADER]: "1" }
+      : {};
 
     if (route.route === "log" && request.method === "GET") {
       const url = new URL(request.url);

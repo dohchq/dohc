@@ -1,5 +1,5 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { closeTestStorages, testStorage } from "../testing";
 import type { StorageContext } from "./context";
 import { SyncRelayQuotaExceededError } from "./errors";
@@ -9,6 +9,7 @@ import {
   damagedFileParts,
   missingFileParts,
   renewFileParts,
+  snapshotFileParts,
 } from "./fileParts";
 import { workspaceUsageBytes } from "./workspaces";
 
@@ -28,9 +29,9 @@ async function fixture(blobGraceMs = 100, workspaceQuotaBytes?: number) {
     storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 0 });
   const put = (content: Buffer, workspaceId = "w") =>
     storage.putBlob({ workspaceId, sha256: sha256Hex(content), content, createdAtMs: 1 });
-  const missing = (input: FileParts) => missingFileParts(storage.db, "w", input);
-  const renew = (input: FileParts, at = 100) =>
-    renewFileParts(storage.db, "w", input.partSha256s, at, blobGraceMs);
+  const missing = (input: FileParts) =>
+    missingFileParts(storage.db, "w", snapshotFileParts("w", input));
+  const renew = (input: FileParts, at = 100) => renewFileParts(storage, "w", input.partSha256s, at);
   const collect = (nowMs: number) => storage.collectUnreferencedBlobs("w", { nowMs });
   const damaged = (input: FileParts) => damagedFileParts(storage.db, "w", input);
   return { storage, put, missing, renew, damaged, collect };
@@ -54,9 +55,13 @@ it("asking what is missing lets parts expire, renewal keeps them only until the 
       .all()
       .map((row) => row.at);
   // A renewal writes the whole part again, so one with half its grace left waits.
+  // Each one goes through the write owner, so a reader of the file sees the change.
+  const writes = vi.spyOn(storage, "quietTx");
   await renew(input, 51);
   expect(renewedAt()).toEqual([1, 1]);
+  expect(writes).toHaveBeenCalledTimes(0);
   await renew(input, 100);
+  expect(writes).toHaveBeenCalledTimes(2);
   await renew(input, 99);
   expect(renewedAt()).toEqual([100, 100]);
   expect((await collect(199)).removed).toBe(0);
@@ -137,6 +142,15 @@ it("asks for a damaged part again and replaces its bytes", async () => {
     expect(storage.getBlob("w", sha256Hex(tail))).toEqual(tail);
     expect(usage()).toBe(before);
   }
+  // The recorded length can be the damaged part of the row.
+  storage.db
+    .prepare("UPDATE sync_relay_blobs SET byte_length=99 WHERE sha256=?")
+    .run(sha256Hex(tail));
+  expect(missing(input)).toEqual([sha256Hex(tail)]);
+  expect(put(tail).alreadyHad).toBe(false);
+  expect(missing(input)).toEqual([]);
+  expect((await storage.collectUnreferencedBlobs("w", { nowMs: 101 })).removed).toBe(2);
+  expect(usage()).toBe(0);
 });
 
 it("rejects a valid stored part in a slot of the wrong size", async () => {
@@ -150,10 +164,10 @@ it("rejects a valid stored part in a slot of the wrong size", async () => {
 });
 
 it("reports invalid coordinates consistently", async () => {
-  const { storage, missing } = await fixture();
+  const { missing } = await fixture();
   const input = file(block, tail);
   const invalid = expect.objectContaining({ name: "FilePartsError", reason: "invalid" });
-  expect(() => missingFileParts(storage.db, "", input)).toThrow(invalid);
+  expect(() => snapshotFileParts("", input)).toThrow(invalid);
   expect(() => missing(JSON.parse("null"))).toThrow(FilePartsError);
 });
 

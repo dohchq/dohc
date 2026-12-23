@@ -43,11 +43,8 @@ export function serviceHostReplicationRoute(input: {
   if (suffix.length === 1)
     return (
       (suffix[0] === "bootstrap" && input.method === "GET") ||
-      (suffix[0] === "log" && (input.method === "GET" || input.method === "POST")) ||
-      (suffix[0] === "files" && input.method === "GET")
+      (suffix[0] === "log" && (input.method === "GET" || input.method === "POST"))
     );
-  if (suffix.length === 2 && suffix[0] === "files")
-    return /^[0-9a-f]{64}$/.test(suffix[1]!) && input.method === "PUT";
   if (suffix.length === 2 && suffix[0] === "blobs")
     return suffix[1] === "have"
       ? input.method === "POST"

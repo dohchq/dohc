@@ -126,14 +126,17 @@ export function putBlobInTransaction(storage: StorageContext, input: PutBlobInpu
     const damaged = storage.db
       .prepare(
         `SELECT 1 FROM sync_relay_blobs
-         WHERE workspace_id = ? AND sha256 = ? AND byte_length = ? AND content IS NOT ?`,
+         WHERE workspace_id = ? AND sha256 = ? AND (byte_length <> ? OR content IS NOT ?)`,
       )
       .get(input.workspaceId, input.sha256, byteLength, input.content);
     if (!damaged || sha256Hex(input.content) !== input.sha256)
       return { byteLength, alreadyHad: true };
     storage.db
-      .prepare("UPDATE sync_relay_blobs SET content = ? WHERE workspace_id = ? AND sha256 = ?")
-      .run(input.content, input.workspaceId, input.sha256);
+      .prepare(
+        `UPDATE sync_relay_blobs SET content = ?, byte_length = ?
+           WHERE workspace_id = ? AND sha256 = ?`,
+      )
+      .run(input.content, byteLength, input.workspaceId, input.sha256);
     return { byteLength, alreadyHad: false };
   }
   // Already-accepted live edits must be able to upload their relay-verified settlement

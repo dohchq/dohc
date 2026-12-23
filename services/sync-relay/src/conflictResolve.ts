@@ -830,19 +830,35 @@ export function parseConflictResolve(
   return payload;
 }
 
+/** Content an operation names, whether it is a file's own binary content, and whose. */
+export interface BlobReference {
+  sha256: string;
+  file: boolean;
+  objectId: string;
+}
+
 export function conflictResolveBlobs(
   payloadJson: string,
   envelope: ConflictResolveEnvelopeContext,
-): { sha256: string; file: boolean }[] {
+): BlobReference[] {
   const payload = parseConflictResolve(payloadJson, envelope);
-  const roots: { sha256: string; file: boolean }[] = [];
+  const roots: BlobReference[] = [];
   for (const side of [payload.current, payload.incoming, payload.result, payload.exportedBefore]) {
-    if (side?.present) roots.push({ sha256: side.blobSha256, file: side.contentKind === "binary" });
+    if (side?.present)
+      roots.push({
+        sha256: side.blobSha256,
+        file: side.contentKind === "binary",
+        objectId: side.objectId,
+      });
   }
   const next = payload.lineageTransition?.successor;
   if (next) {
     for (const sha256 of [next.updateBlobSha256, next.stateVectorBlobSha256])
-      roots.push({ sha256, file: false });
+      roots.push({
+        sha256,
+        file: false,
+        objectId: payload.result.present ? payload.result.objectId : "",
+      });
   }
   return roots;
 }

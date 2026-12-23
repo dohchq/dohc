@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { parseWorkspaceId } from "../requestInputs";
 import { isCanonicalBlobSha } from "./blobLogRoots";
+import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
 
 // Bound the work of one transaction. This does not change file admission.
@@ -73,11 +74,14 @@ const partBody = (db: SqliteDb, workspaceId: string, id: string): Uint8Array | n
 };
 
 /**
- * The parts the caller must still upload. It reads lengths, not bytes:
+ * The parts of a checked file still to upload. It reads lengths, not bytes:
  * `damagedFileParts` checks those before a file counts as stored.
  */
-export function missingFileParts(db: SqliteDb, workspaceId: string, input: FileParts): string[] {
-  const { byteLength, partSha256s } = snapshotFileParts(workspaceId, input);
+export function missingFileParts(
+  db: SqliteDb,
+  workspaceId: string,
+  { byteLength, partSha256s }: FileParts,
+): string[] {
   const lengths = new Map<string, number>();
   for (const [i, id] of partSha256s.entries())
     lengths.set(id, Math.min(PART_BYTES, byteLength - i * PART_BYTES));
@@ -88,7 +92,8 @@ export function missingFileParts(db: SqliteDb, workspaceId: string, input: FileP
   for (const [id, length] of lengths) {
     const row = stored.get(workspaceId, id);
     if (row?.bytes === length) continue;
-    if (row && partBody(db, workspaceId, id))
+    const body = row && partBody(db, workspaceId, id);
+    if (body && body.byteLength !== length)
       throw new FilePartsError("invalid", "Part length does not match the file");
     missing.push(id);
   }
@@ -101,16 +106,24 @@ export function missingFileParts(db: SqliteDb, workspaceId: string, input: FileP
  * the part's whole row again. A part collected in between is asked for next time.
  */
 export async function renewFileParts(
-  db: SqliteDb,
+  storage: StorageContext,
   workspaceId: string,
   partSha256s: Iterable<string>,
   nowMs: number,
-  graceMs: number,
+  guard: () => void = () => {},
 ): Promise<void> {
-  const renew = db.prepare(`UPDATE sync_relay_blobs SET created_at_ms=?
+  const before = nowMs - storage.options.blobGraceMs / 2;
+  const aged = storage.db.prepare(`SELECT 1 FROM sync_relay_blobs
+    WHERE workspace_id=? AND sha256=? AND created_at_ms < ?`);
+  const renew = storage.db.prepare(`UPDATE sync_relay_blobs SET created_at_ms=?
     WHERE workspace_id=? AND sha256=? AND created_at_ms < ?`);
   for (const id of new Set(partSha256s)) {
-    if (renew.run(nowMs, workspaceId, id, nowMs - graceMs / 2).changes > 0) await nextTurn();
+    if (!aged.get(workspaceId, id, before)) continue;
+    storage.quietTx(() => {
+      guard();
+      renew.run(nowMs, workspaceId, id, before);
+    });
+    await nextTurn();
   }
 }
 
@@ -127,10 +140,12 @@ export async function damagedFileParts(
   db: SqliteDb,
   workspaceId: string,
   file: FileParts,
+  guard: () => void = () => {},
 ): Promise<string[]> {
   const damaged = new Set<string>();
   const whole = createHash("sha256");
   for (const id of file.partSha256s) {
+    guard();
     const content = partBody(db, workspaceId, id);
     if (content) whole.update(content);
     else damaged.add(id);

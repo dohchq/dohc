@@ -1,5 +1,6 @@
 import { jsonResponse } from "@dohc/service-http";
 import { sha256Hex } from "@dohc/workspace-core/hash";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { FILE_PARTS_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { badRequest, notFound, relayError } from "./errors";
 import { arrayBufferForBytes, readBytes } from "./relayBytes";
@@ -119,11 +120,13 @@ export function createWorkspaceBlobRoutes(
       return jsonResponse({ ok: true, missing });
     }
 
-    if (route.route === "large-files" && request.method === "GET")
+    if (route.route === "large-files" && request.method === "GET") {
+      if (!storage.largeFiles.present) throw notFound();
       return jsonResponse({
         ok: true,
         uploads: storage.largeFiles.uploads(route.workspaceId, nowMs()),
       });
+    }
 
     if (route.route === "large-file" && request.method === "PUT") {
       if (!storage.largeFiles.accepted) throw notFound();
@@ -131,6 +134,11 @@ export function createWorkspaceBlobRoutes(
       const input = await readJsonObject(request);
       const objectId = parseString(input.objectId, "objectId", MAX_FILE_ID_CHARS);
       const versionId = parseString(input.versionId, "versionId", MAX_FILE_ID_CHARS);
+      // Naming a file stored in parts pauses older engines, so it must need them.
+      if (Number(input.byteLength) <= MAX_VERSIONED_BINARY_FILE_BYTES)
+        throw badRequest(
+          `A file of up to ${MAX_VERSIONED_BINARY_FILE_BYTES} bytes is uploaded whole`,
+        );
       guard();
       try {
         const missing = await storage.largeFiles.store({

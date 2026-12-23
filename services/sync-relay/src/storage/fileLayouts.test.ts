@@ -72,6 +72,10 @@ it("publishes only verified ordered bytes and rolls back a failure midway throug
   expect(read()).toBeNull();
   put(tail);
   await expect(store({ ...first, sha256: second.sha256 })).rejects.toThrow(/digest/);
+  // Nobody is told that a file which was never kept has fully arrived.
+  expect(storage.largeFiles.uploads(workspace, 2)).toMatchObject([
+    { sha256: first.sha256, storedBytes: block.length },
+  ]);
   await expect(store(first, 1, "unknown")).rejects.toThrow();
   db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON sync_relay_file_layout_parts
     WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
@@ -231,6 +235,9 @@ it("refuses other parts for a pinned file, and a layout with a broken order", as
   put(changed);
   await complete();
   await expect(store({ ...second, sha256: first.sha256 })).rejects.toThrow(/match/);
+  await expect(store({ ...first, byteLength: first.byteLength - 1 })).rejects.toThrow(
+    expect.objectContaining({ reason: "invalid" }),
+  );
   db.exec("DELETE FROM sync_relay_file_layout_parts WHERE ordinal=0");
   expect(read).toThrow(expect.objectContaining({ reason: "corrupt" }));
   await expect(store()).rejects.toThrow(expect.objectContaining({ reason: "corrupt" }));
@@ -245,6 +252,56 @@ it("asks again for a part that was damaged before the file was pinned", async ()
   expect(read()).toBeNull();
   put(tail);
   await complete();
+});
+
+it("asks again for a part of a kept file that was damaged later", async () => {
+  const { storage, db, put, store, complete, read } = await fixture();
+  put(block);
+  put(tail);
+  await complete();
+  db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(changed, sha256Hex(tail));
+  const uploads = storage.largeFiles.uploads(workspace, 2);
+  expect(await store()).toEqual([sha256Hex(tail)]);
+  expect(read()).toEqual(first);
+  expect(storage.largeFiles.uploads(workspace, 2)).toEqual(uploads);
+  put(tail);
+  await complete();
+});
+
+it("doesn't charge a damaged part a second time", async () => {
+  const probe = await fixture();
+  probe.put(block);
+  probe.put(tail);
+  await probe.complete();
+  const f = await fixture(probe.usage() + PART_BYTES);
+  f.put(block);
+  f.put(tail);
+  f.db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(tail, sha256Hex(block));
+  expect(await f.store()).toEqual([sha256Hex(block)]);
+  f.put(block);
+  await f.complete();
+});
+
+it("keeps nothing for a caller who loses access while the file is checked", async () => {
+  const { storage, put, read } = await fixture();
+  put(block);
+  put(tail);
+  for (let allowed = 0; allowed < 4; allowed++) {
+    let checks = 0;
+    await expect(
+      storage.largeFiles.store({
+        workspaceId: workspace,
+        objectId: "o",
+        versionId: "main",
+        file: first,
+        nowMs: 2,
+        guard: () => {
+          if (checks++ === allowed) throw new Error("gone");
+        },
+      }),
+    ).rejects.toThrow("gone");
+    expect(read()).toBeNull();
+  }
 });
 
 it("asks again for a part collected while the others were being checked", async () => {

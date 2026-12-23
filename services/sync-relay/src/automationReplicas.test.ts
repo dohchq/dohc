@@ -189,9 +189,6 @@ describe("the automation replica's credential", () => {
     expect(authorize({ pathname: `/sync/${WORKSPACE}/log`, method: "POST" }), "a push").toBe(
       "owner",
     );
-    const file = `/sync/${WORKSPACE}/files/${"a".repeat(64)}`;
-    expect(authorize({ pathname: file, method: "PUT" }), "a large file").toBe("owner");
-    expect(authorize({ pathname: file, method: "DELETE" })).toBeNull();
     expect(authorize({ pathname: `/sync/${WORKSPACE}/live-host` }), "not replication").toBeNull();
     expect(authorize({ pathname: "/sync/workspaces" })).toBeNull();
     expect(authorize({ workspaceId: "other", pathname: "/sync/other/bootstrap" })).toBeNull();

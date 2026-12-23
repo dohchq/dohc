@@ -1,3 +1,4 @@
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { relayError } from "../errors";
 import { assertContentQuota } from "./accountPlans";
 import type { StorageContext } from "./context";
@@ -50,7 +51,7 @@ export interface LargeFiles {
     versionId: string;
     file: FileParts;
     nowMs: number;
-    /** Checks the caller's access again before the file is kept. */
+    /** Checks the caller's access again after every wait. */
     guard?: () => void;
   }): Promise<string[]>;
   uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
@@ -58,6 +59,18 @@ export interface LargeFiles {
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
   stored(workspaceId: string, sha256s: Iterable<string>): Set<string>;
+  /**
+   * Sorts the digests an operation names as file content. `large` ones are stored
+   * in parts. `refused` ones the writer can't name: it can't read parts, or the file
+   * is over the ordinary limit and was sent whole, which older engines can't read.
+   */
+  named(
+    workspaceId: string,
+    sha256s: readonly string[],
+    readsParts: boolean,
+  ): { large: string[]; refused: string[] };
+  /** Whether the log ever named a large file as this object's content. */
+  wasLarge(workspaceId: string, objectId: string): boolean;
   /** Refuses a reader that can't read parts, once this home's log names a large file. */
   refuseOldReader(workspaceId: string): void;
 }
@@ -73,33 +86,20 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     present,
     async store(input) {
       if (!accepted) throw relayError("not_found");
-      const { workspaceId, nowMs } = input;
+      const { workspaceId, nowMs, guard = () => {} } = input;
       const file = snapshotFileParts(workspaceId, input.file);
-      const stage = (): string[] | "pinned" => {
-        const pinned = readFileLayout(db, workspaceId, file.sha256);
-        if (!pinned) return missingFileParts(db, workspaceId, file);
-        if (pinned.partSha256s.join() !== file.partSha256s.join())
+      const pinned = (): boolean => {
+        const layout = readFileLayout(db, workspaceId, file.sha256);
+        if (!layout) return false;
+        if (
+          layout.byteLength !== file.byteLength ||
+          layout.partSha256s.join() !== file.partSha256s.join()
+        )
           throw new FilePartsError("invalid", "File parts do not match the existing layout");
         renewFileLayoutInTransaction(db, workspaceId, file.sha256, nowMs);
-        return "pinned";
+        return true;
       };
-      // Pinning keeps the parts. Until then their grace must cover the next upload.
-      const stillToUpload = async (missing: string[]): Promise<string[]> => {
-        const kept = file.partSha256s.filter((id) => !missing.includes(id));
-        await renewFileParts(db, workspaceId, kept, nowMs, storage.options.blobGraceMs);
-        return missing;
-      };
-      const before = storage.tx(() => {
-        const missing = stage();
-        if (missing === "pinned") return missing;
-        // A part the file repeats is uploaded and stored once.
-        const lengths = new Map(file.partSha256s.map((id, i) => [id, partLength(file, i)]));
-        const missingBytes = missing.reduce((bytes, id) => bytes + lengths.get(id)!, 0);
-        assertContentQuota(
-          storage,
-          workspaceId,
-          missingBytes + fileLayoutBytes(workspaceId, file) + OPERATION_ROOM_BYTES,
-        );
+      const record = (missing: string[]) =>
         recordUpload(db, {
           workspaceId,
           objectId: input.objectId,
@@ -112,22 +112,43 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           ),
           updatedAtMs: nowMs,
         });
+      // Pinning keeps the parts. Until then their grace must cover the next upload.
+      const stillToUpload = async (missing: string[]): Promise<string[]> => {
+        const kept = file.partSha256s.filter((id) => !missing.includes(id));
+        await renewFileParts(storage, workspaceId, kept, nowMs, guard);
+        return missing;
+      };
+      const before = storage.tx(() => {
+        guard();
+        const missing = missingFileParts(db, workspaceId, file);
+        if (pinned()) return missing;
+        // A damaged part is stored and charged already, and a repeated one is stored once.
+        const lengths = new Map(file.partSha256s.map((id, i) => [id, partLength(file, i)]));
+        const added = storage
+          .missingBlobs(workspaceId, missing)
+          .reduce((bytes, id) => bytes + lengths.get(id)!, 0);
+        assertContentQuota(
+          storage,
+          workspaceId,
+          added + fileLayoutBytes(workspaceId, file) + OPERATION_ROOM_BYTES,
+        );
+        if (missing.length > 0) record(missing);
         return missing;
       });
-      if (before === "pinned") return [];
       if (before.length > 0) return stillToUpload(before);
-      const damaged = await damagedFileParts(db, workspaceId, file);
-      if (damaged.length > 0) return stillToUpload(damaged);
-      return storage.tx(() => {
-        input.guard?.();
-        const missing = stage();
-        if (missing === "pinned") return [];
+      const damaged = await damagedFileParts(db, workspaceId, file, guard);
+      const after = storage.tx(() => {
+        guard();
+        const missing = [...new Set([...damaged, ...missingFileParts(db, workspaceId, file)])];
+        if (pinned()) return missing;
         if (missing.length === 0) {
           assertContentQuota(storage, workspaceId, fileLayoutBytes(workspaceId, file));
           pinFileLayoutInTransaction(db, workspaceId, file, nowMs);
         }
+        record(missing);
         return missing;
       });
+      return after.length > 0 ? stillToUpload(after) : after;
     },
     uploads(workspaceId, nowMs) {
       if (!present) return [];
@@ -167,11 +188,36 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       for (const sha256 of sha256s) if (layout.get(workspaceId, sha256)) found.add(sha256);
       return found;
     },
+    named(workspaceId, sha256s, readsParts) {
+      const large: string[] = [];
+      const refused: string[] = [];
+      if (!present) return { large, refused };
+      const inParts = this.stored(workspaceId, sha256s);
+      const whole = db.prepare(
+        "SELECT 1 FROM sync_relay_blobs WHERE workspace_id=? AND sha256=? AND byte_length>?",
+      );
+      for (const sha256 of sha256s) {
+        if (inParts.has(sha256)) (readsParts ? large : refused).push(sha256);
+        else if (whole.get(workspaceId, sha256, MAX_VERSIONED_BINARY_FILE_BYTES))
+          refused.push(sha256);
+      }
+      return { large, refused };
+    },
+    wasLarge(workspaceId, objectId) {
+      return (
+        present &&
+        db
+          .prepare(
+            "SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?",
+          )
+          .get(workspaceId, objectId) !== undefined
+      );
+    },
     refuseOldReader(workspaceId) {
       if (
         present &&
         db
-          .prepare("SELECT 1 FROM sync_relay_large_file_homes WHERE workspace_id=?")
+          .prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? LIMIT 1")
           .get(workspaceId)
       )
         throw relayError(
@@ -182,19 +228,23 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
   };
 }
 
-/** The log of this home now names these files, so their uploads are over. */
+/** The log of this home now names these large files, by digest, for these objects. */
 export function recordNamedLargeFilesInTransaction(
   db: SqliteDb,
   workspaceId: string,
-  sha256s: Iterable<string>,
+  named: Iterable<readonly [sha256: string, objectIds: Iterable<string>]>,
 ): void {
-  db.prepare("INSERT OR IGNORE INTO sync_relay_large_file_homes(workspace_id) VALUES(?)").run(
-    workspaceId,
+  const mark = db.prepare(
+    "INSERT OR IGNORE INTO sync_relay_large_file_objects(workspace_id,object_id) VALUES(?,?)",
   );
   const end = db.prepare("DELETE FROM sync_relay_file_uploads WHERE workspace_id=? AND sha256=?");
-  for (const sha256 of sha256s) end.run(workspaceId, sha256);
+  for (const [sha256, objectIds] of named) {
+    end.run(workspaceId, sha256);
+    for (const objectId of objectIds) mark.run(workspaceId, objectId);
+  }
 }
 
+/** Not charged to the account: at most 1,000 short rows, gone within a day. */
 function recordUpload(db: SqliteDb, upload: LargeFileUpload & { workspaceId: string }): void {
   const { workspaceId, updatedAtMs } = upload;
   db.prepare("DELETE FROM sync_relay_file_uploads WHERE workspace_id=? AND updated_at_ms<=?").run(

@@ -14,7 +14,7 @@ const ordinalBytes = 2 * 64 + 8;
 
 /**
  * What large files need: each file's ordered parts, the uploads under way, and
- * the homes whose log names one. They exist only once a server has turned large
+ * the objects whose log names one. They exist only once a server has turned large
  * files on, and stay when it turns them off again.
  */
 export function createLargeFileTables(db: SqliteDb): void {
@@ -64,8 +64,10 @@ export function createLargeFileTables(db: SqliteDb): void {
       PRIMARY KEY(workspace_id,object_id,version_id)
     ) STRICT, WITHOUT ROWID;
     CREATE INDEX sync_relay_file_upload_age ON sync_relay_file_uploads(workspace_id,updated_at_ms);
-    CREATE TABLE sync_relay_large_file_homes (
-      workspace_id TEXT PRIMARY KEY REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE
+    CREATE TABLE sync_relay_large_file_objects (
+      workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
+      object_id TEXT NOT NULL,
+      PRIMARY KEY(workspace_id,object_id)
     ) STRICT, WITHOUT ROWID;
   `);
 }

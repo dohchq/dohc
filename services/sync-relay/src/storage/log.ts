@@ -420,29 +420,37 @@ export function appendLogBatchInTransaction(
   // blobs were validated at first append. Any missing blob rejects the
   // whole batch atomically (no partial append) with a retryable error the
   // client resolves by re-uploading and re-posting.
-  // A digest maps to whether every op here names it only as a file's content.
-  const referenced = new Map<string, boolean>();
+  // Files by digest, with the objects they belong to, and what must be here whole.
+  const files = new Map<string, Set<string>>();
+  const whole = new Set<string>();
   for (const op of newOps) {
     if (op.settlementAdmission?.status === "refused") continue;
-    for (const { sha256, file } of referencedBlobs(op.opKind, op.payloadJson, {
+    for (const { sha256, file, objectId } of referencedBlobs(op.opKind, op.payloadJson, {
       workspaceId: input.workspaceId,
       recordedAtMs: op.recordedAtMs,
     })) {
-      referenced.set(sha256, file && (referenced.get(sha256) ?? true));
+      if (!file) whole.add(sha256);
+      else files.set(sha256, (files.get(sha256) ?? new Set()).add(objectId));
     }
   }
-  if (referenced.size > 0) {
-    const large = input.fileParts
-      ? storage.largeFiles.stored(
-          input.workspaceId,
-          [...referenced].flatMap(([sha256, file]) => (file ? [sha256] : [])),
-        )
-      : new Set<string>();
+  if (files.size + whole.size > 0) {
+    const { large, refused } = storage.largeFiles.named(
+      input.workspaceId,
+      [...files.keys()],
+      input.fileParts === true,
+    );
+    const inParts = new Set(large);
     const missing = storage
-      .missingBlobs(input.workspaceId, [...referenced.keys()])
-      .filter((sha256) => !large.has(sha256));
-    if (missing.length > 0) throw logBlobsMissing(missing);
-    if (large.size > 0) recordNamedLargeFilesInTransaction(storage.db, input.workspaceId, large);
+      .missingBlobs(input.workspaceId, [...new Set([...files.keys(), ...whole])])
+      .filter((sha256) => whole.has(sha256) || !inParts.has(sha256));
+    if (missing.length + refused.length > 0)
+      throw logBlobsMissing([...new Set([...missing, ...refused])]);
+    if (large.length > 0)
+      recordNamedLargeFilesInTransaction(
+        storage.db,
+        input.workspaceId,
+        large.map((sha256) => [sha256, files.get(sha256)!]),
+      );
   }
 
   const closedAtMs = Date.now();
