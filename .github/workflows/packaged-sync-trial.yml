@@ -14,18 +14,30 @@ jobs:
   # The same gate several times over, to see how often it fails.
   copies:
     runs-on: ubuntu-24.04
-    strategy: { matrix: { copy: [1, 2, 3, 4] } }
+    strategy:
+      matrix:
+        copy: [1, 2, 3]
+        package:
+          - { name: rc-desktop-Windows-x64, run: 51386144241, os: windows }
+          - { name: rc-desktop-Linux-x64, run: 51386144241, os: linux }
+          - { name: rc-mac-arm64, run: 51382675973, os: mac }
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with: { name: rc-desktop-Windows-x64, run-id: 51386144241, github-token: "${{ github.token }}", path: packaged }
+        with: { name: "${{ matrix.package.name }}", run-id: "${{ matrix.package.run }}", github-token: "${{ github.token }}", path: packaged }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: "copy-${{ matrix.copy }}", path: packaged, retention-days: 1, if-no-files-found: error }
+        with: { name: "${{ matrix.package.os }}-${{ matrix.copy }}", path: packaged, retention-days: 1, if-no-files-found: error }
   repeat:
     needs: copies
-    strategy: { fail-fast: false, matrix: { copy: [1, 2, 3, 4] } }
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3]
+        machine:
+          - { runner: windows-2025, os: windows }
+          - { runner: ubuntu-24.04, os: linux }
+          - { runner: macos-15, os: mac }
     uses: ./.github/workflows/packaged-sync.yml
-    with: { runner: windows-2025, artifact: "copy-${{ matrix.copy }}" }
-  # The gate itself, on packages another run built.
+    with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}" }
   carry:
     if: contains(github.event.head_commit.message, 'full trial')
     runs-on: ubuntu-24.04

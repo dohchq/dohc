@@ -12,6 +12,7 @@ import {
 import { createHash } from "node:crypto";
 import { request } from "node:https";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
@@ -135,6 +136,17 @@ function welcomeState() {
   return { page: document.visibilityState, focus: document.hasFocus(), hidden: chain };
 }
 
+/** A log's different lines with how often each came, without stack frames. */
+function inShort(log: string): string {
+  const lines = new Map<string, number>();
+  for (const line of log.split(/\r?\n/u))
+    if (line.trim() && !/^\s+at /u.test(line)) lines.set(line, (lines.get(line) ?? 0) + 1);
+  return [...lines]
+    .slice(-60)
+    .map(([line, times]) => (times > 1 ? `${times} × ${line}` : line))
+    .join("\n");
+}
+
 let server: ReleaseServer;
 let chrome: Browser;
 const running: Computer[] = [];
@@ -168,13 +180,14 @@ test.beforeAll(async () => {
   chrome = await chromium.launch({ channel: "chrome" });
 });
 test.afterEach(async ({}, info) => {
+  test.setTimeout(3 * 60_000);
   if (info.status !== info.expectedStatus) {
     mkdirSync(join(folder, "evidence"), { recursive: true });
     for (const pc of running)
       if (pc.page && pc.child?.exitCode === null) {
         // Read first: a screenshot makes a window that had stopped drawing draw again.
         say(
-          `${pc.name}: ${JSON.stringify(await pc.page.evaluate(welcomeState).catch(() => "no answer"))}`,
+          `${pc.name}: ${JSON.stringify(await Promise.race([pc.page.evaluate(welcomeState), delay(5_000, "no answer")]).catch(() => "no answer"))}`,
         );
         await pc.page
           .screenshot({
@@ -190,7 +203,7 @@ test.afterEach(async ({}, info) => {
     for (const pc of running) {
       const notices = pc.page?.getByTestId("notice-toasts").innerText({ timeout: 2_000 });
       say(`${pc.name} shows: ${(await notices?.catch(() => "no notice")) ?? "nothing"}`);
-      say(`${pc.name} logged:\n${pc.log}`);
+      say(`${pc.name} logged:\n${inShort(pc.log)}`);
     }
     // Only the home itself: the other pages hold sign-in codes and addresses with keys in them.
     for (const page of chrome.contexts().flatMap((context) => context.pages()))
@@ -212,8 +225,8 @@ test.afterAll(async () => {
 });
 
 /** Asks the server with this credential and nothing else, unlike a browser's request, which adds its cookies. */
-const statusOf = (url: string, method: "GET" | "POST", bearer: string) =>
-  new Promise<number>((resolve, reject) => {
+const ask = (url: string, method: "GET" | "POST", bearer: string) =>
+  new Promise<{ status: number; body: string }>((resolve, reject) => {
     const sent = request(
       url,
       {
@@ -223,14 +236,23 @@ const statusOf = (url: string, method: "GET" | "POST", bearer: string) =>
         timeout: 30_000,
       },
       (answer) => {
-        answer.resume();
-        resolve(answer.statusCode!);
+        let body = "";
+        answer.setEncoding("utf8").on("data", (chunk: string) => (body += chunk));
+        answer.on("end", () => resolve({ status: answer.statusCode!, body }));
+        answer.on("error", reject);
       },
     );
     sent.on("timeout", () => sent.destroy(new Error(`${method} got no answer in 30 s.`)));
     sent.on("error", reject);
     sent.end(method === "POST" ? "{}" : undefined);
   });
+/** The sign-in a credential belongs to. */
+async function signInOf(bearer: string): Promise<string> {
+  const { status, body } = await ask(`${server.origin}/sync/account/sessions`, "GET", bearer);
+  expect(status, "the account's sign-ins").toBe(200);
+  const { sessions } = JSON.parse(body) as { sessions: { sessionId: string; current: boolean }[] };
+  return sessions.find((session) => session.current)!.sessionId;
+}
 
 /** Fills in the server's address and opens its approval page in the person's browser. */
 async function askToConnect(pc: Computer, browserPage: Page) {
@@ -277,7 +299,115 @@ const newAccount = () => ({
   password: randomBytes(18).toString("base64url"),
 });
 
-test("a home with work syncs, survives an outage, and stops after sign-out", async () => {
+/** Turns on sync in the previous release, whose first run and settings can differ from this one's. */
+async function syncFromPrevious(
+  pc: Computer,
+  person: Page,
+  account: ReturnType<typeof newAccount>,
+) {
+  const page = await launch(pc);
+  const named = page.getByLabel("Workspace name");
+  const current = page.getByRole("button", { name: "Create folder and canvas" });
+  await expect(named.or(current)).toBeVisible({ timeout: 60_000 });
+  // Releases up to 0.4.0 name the workspace first and have no canvases.
+  const early = await named.isVisible();
+  if (early) {
+    await named.fill("Older home");
+    const make = page.getByRole("button", { name: /^Create (workspace|and play)$/u });
+    await expect(make).toBeEnabled();
+    if ((await make.innerText()).includes("play"))
+      await page
+        .getByTestId("workshop-island")
+        .locator('[role="switch"],[role="checkbox"],input')
+        .first()
+        .click();
+    await page.getByRole("button", { name: "Create workspace", exact: true }).click();
+  } else await current.click();
+  await ready(page);
+  const home = await homeOf(page);
+  writeFileSync(join(home.rootPath, "Trip.md"), "# Trip\n\nWritten before the update.\n");
+  writeFileSync(join(home.rootPath, "Costs.csv"), "item,cost\ntrain,40\n");
+  if (early) {
+    await page.getByTestId("activity-settings").click();
+    await page.getByTestId("settings-nav-cloud").click();
+  } else await openCanvasSyncSettings(page);
+  await page.getByTestId("settings-cloud-connect").click();
+  await askToConnect(pc, person);
+  await signUp(person, account);
+  await approveDesktop(person, account);
+  await expect(page.getByTestId("settings-row-account")).toContainText(account.email, {
+    timeout: 60_000,
+  });
+  const sync = page.getByRole("switch", { name: "Sync this workspace" });
+  if (early) await sync.click();
+  await expect(sync).toHaveAttribute("aria-checked", "true", { timeout: 60_000 });
+  await expect(page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
+  return home;
+}
+
+// First, because on macOS the release that makes the app's keychain entry decides who may read it: a real update
+// goes from the previous release to this one.
+test("a home synced by the previous release still syncs after the update", async () => {
+  test.skip(!appPrevious, "The previous release is not on this machine.");
+  test.setTimeout(10 * 60_000);
+  const account = newAccount();
+  const updated = computer("updated", appPrevious!, folder);
+  const two = computer("beside-updated", appTwo, folder);
+  const person = await (await chrome.newContext()).newPage();
+
+  const home = await test.step("the previous release syncs a home", async () => {
+    const home = await syncFromPrevious(updated, person, account);
+    // The new release on another computer shows the work reached the server before the update.
+    const joined = await joinHome(two, person, account);
+    expect(joined.workspaceId).toBe(home.workspaceId);
+    await within("the previous release's work on the second computer", 180, () =>
+      ["Trip.md", "Costs.csv"].every(
+        (name) => read(join(joined.rootPath, name)) === read(join(home.rootPath, name)),
+      ),
+    );
+    return { ...home, other: joined.rootPath };
+  });
+  const files = filesIn(home.rootPath);
+  await stop(updated);
+  // Written while the app is closed for its update.
+  writeFileSync(join(home.other, "During.md"), "Written during the update.\n");
+
+  updated.app = appOne;
+  const page = await launch(updated);
+  await ready(page);
+  expect((await homeOf(page)).workspaceId).toBe(home.workspaceId);
+  const now = filesIn(home.rootPath);
+  for (const [name, hash] of Object.entries(files)) expect(now[name], name).toBe(hash);
+  // Nobody signs in again.
+  await within("work from during the update arrives", 180, () =>
+    read(join(home.rootPath, "During.md")).includes("Written during the update."),
+  );
+  writeFileSync(
+    join(home.rootPath, "Trip.md"),
+    "# Trip\n\nWritten before the update.\n\nWritten after the update.\n",
+  );
+  await within("an edit after the update reaches the second computer", 180, () =>
+    read(join(home.other, "Trip.md")).includes("Written after the update."),
+  );
+  await createCanvas(page);
+  await createCanvasList(page, "Packing");
+  await within("a list made after the update reaches the second computer", 180, async () =>
+    (await listsOf(two.page, home.workspaceId).catch((): string[] => [])).includes("Packing"),
+  );
+  // Disconnect makes this computer forget its credential, so nothing travels to or from it.
+  await openCanvasSyncSettings(two.page);
+  await two.page.getByTestId("cloud-disconnect").click();
+  await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
+  await closeCanvasSyncSettings(two.page);
+  writeFileSync(join(home.other, "After disconnect.md"), "Never sent.\n");
+  writeFileSync(join(home.rootPath, "Still syncing.md"), "Never received.\n");
+  await page.waitForTimeout(15_000);
+  expect(read(join(home.rootPath, "After disconnect.md"))).toBe("");
+  expect(read(join(home.other, "Still syncing.md"))).toBe("");
+  expect([...updated.errors, ...two.errors]).toEqual([]);
+});
+
+test("a home with work syncs, survives an outage, and stops on a removed computer", async () => {
   test.setTimeout(15 * 60_000);
   const account = newAccount();
   const one = computer("one", appOne, folder);
@@ -462,131 +592,38 @@ test("a home with work syncs, survives an outage, and stops after sign-out", asy
     await page.context().close();
   });
 
-  await test.step("a computer that signs out can no longer read or write", async () => {
-    const ended = server.bearers.filter((bearer) => !firstBearers.has(bearer));
-    const path = `${server.origin}/sync/${encodeURIComponent(home.workspaceId)}/log`;
-    const methods = ["GET", "POST"] as const;
-    // At least one works until then, so a refusal afterwards means something.
-    for (const method of methods) {
-      const before = await Promise.all(ended.map((bearer) => statusOf(path, method, bearer)));
-      expect(
-        before.some((status) => status !== 401),
-        `${method} before sign-out: ${before}`,
-      ).toBe(true);
-    }
-    await openCanvasSyncSettings(two.page);
-    await two.page.getByTestId("cloud-disconnect").click();
-    await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
-    await closeCanvasSyncSettings(two.page);
-    // The credentials it held are refused by the server, not only forgotten by the app.
-    for (const bearer of ended)
-      for (const method of methods)
-        expect(await statusOf(path, method, bearer), `${method} after sign-out`).toBe(401);
-    writeFileSync(join(other.rootPath, "After sign-out.md"), "Never sent.\n");
+  await test.step("a removed computer can no longer read or write", async () => {
+    const log = `${server.origin}/sync/${encodeURIComponent(home.workspaceId)}/log`;
+    const accepted = async (bearer: string) => {
+      const [read, write] = await Promise.all([ask(log, "GET", bearer), ask(log, "POST", bearer)]);
+      return [read.status !== 401, write.status !== 401];
+    };
+    // Every credential belongs to one computer's sign-in, and works until that sign-in is removed.
+    const bearers = await Promise.all(
+      server.bearers.map(async (bearer) => ({ bearer, signIn: await signInOf(bearer) })),
+    );
+    const kept = bearers.find(({ bearer }) => firstBearers.has(bearer))!;
+    const removed = bearers.filter(({ signIn }) => signIn !== kept.signIn);
+    expect(new Set(removed.map(({ signIn }) => signIn)).size).toBe(1);
+    for (const { bearer } of bearers) expect(await accepted(bearer)).toEqual([true, true]);
+    // The request the phone app sends for "Sign out" beside another device.
+    const { status } = await ask(
+      `${server.origin}/sync/account/sessions/${encodeURIComponent(removed[0]!.signIn)}/revoke`,
+      "POST",
+      kept.bearer,
+    );
+    expect(status).toBe(200);
+    for (const { bearer } of removed) expect(await accepted(bearer)).toEqual([false, false]);
+    expect(await accepted(kept.bearer)).toEqual([true, true]);
+    writeFileSync(join(other.rootPath, "After removal.md"), "Never sent.\n");
     writeFileSync(join(home.rootPath, "Still here.md"), "Never received.\n");
     await typeAtEnd(one.page, "Lisbon plan.md", " Still syncing.");
     await closeHomeFile(one.page);
     await one.page.waitForTimeout(20_000);
-    expect(read(join(home.rootPath, "After sign-out.md"))).toBe("");
+    expect(read(join(home.rootPath, "After removal.md"))).toBe("");
     expect(read(join(other.rootPath, "Still here.md"))).toBe("");
     expect(read(join(other.rootPath, "Lisbon plan.md"))).not.toContain("Still syncing.");
     expect(read(join(other.rootPath, "Lisbon plan.md"))).toContain("Land at 10:40.");
   });
   expect([...one.errors, ...two.errors]).toEqual([]);
-});
-
-/** Turns on sync in the previous release, whose first run and settings can differ from this one's. */
-async function syncFromPrevious(
-  pc: Computer,
-  person: Page,
-  account: ReturnType<typeof newAccount>,
-) {
-  const page = await launch(pc);
-  const named = page.getByLabel("Workspace name");
-  const current = page.getByRole("button", { name: "Create folder and canvas" });
-  await expect(named.or(current)).toBeVisible({ timeout: 60_000 });
-  // Releases up to 0.4.0 name the workspace first and have no canvases.
-  const early = await named.isVisible();
-  if (early) {
-    await named.fill("Older home");
-    const make = page.getByRole("button", { name: /^Create (workspace|and play)$/u });
-    await expect(make).toBeEnabled();
-    if ((await make.innerText()).includes("play"))
-      await page
-        .getByTestId("workshop-island")
-        .locator('[role="switch"],[role="checkbox"],input')
-        .first()
-        .click();
-    await page.getByRole("button", { name: "Create workspace", exact: true }).click();
-  } else await current.click();
-  await ready(page);
-  const home = await homeOf(page);
-  writeFileSync(join(home.rootPath, "Trip.md"), "# Trip\n\nWritten before the update.\n");
-  writeFileSync(join(home.rootPath, "Costs.csv"), "item,cost\ntrain,40\n");
-  if (early) {
-    await page.getByTestId("activity-settings").click();
-    await page.getByTestId("settings-nav-cloud").click();
-  } else await openCanvasSyncSettings(page);
-  await page.getByTestId("settings-cloud-connect").click();
-  await askToConnect(pc, person);
-  await signUp(person, account);
-  await approveDesktop(person, account);
-  await expect(page.getByTestId("settings-row-account")).toContainText(account.email, {
-    timeout: 60_000,
-  });
-  const sync = page.getByRole("switch", { name: "Sync this workspace" });
-  if (early) await sync.click();
-  await expect(sync).toHaveAttribute("aria-checked", "true", { timeout: 60_000 });
-  await expect(page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
-  return home;
-}
-
-test("a home synced by the previous release still syncs after the update", async () => {
-  test.skip(!appPrevious, "The previous release is not on this machine.");
-  test.setTimeout(10 * 60_000);
-  const account = newAccount();
-  const updated = computer("updated", appPrevious!, folder);
-  const two = computer("beside-updated", appTwo, folder);
-  const person = await (await chrome.newContext()).newPage();
-
-  const home = await test.step("the previous release syncs a home", async () => {
-    const home = await syncFromPrevious(updated, person, account);
-    // The new release on another computer shows the work reached the server before the update.
-    const joined = await joinHome(two, person, account);
-    expect(joined.workspaceId).toBe(home.workspaceId);
-    await within("the previous release's work on the second computer", 180, () =>
-      ["Trip.md", "Costs.csv"].every(
-        (name) => read(join(joined.rootPath, name)) === read(join(home.rootPath, name)),
-      ),
-    );
-    return { ...home, other: joined.rootPath };
-  });
-  const files = filesIn(home.rootPath);
-  await stop(updated);
-  // Written while the app is closed for its update.
-  writeFileSync(join(home.other, "During.md"), "Written during the update.\n");
-
-  updated.app = appOne;
-  const page = await launch(updated);
-  await ready(page);
-  expect((await homeOf(page)).workspaceId).toBe(home.workspaceId);
-  const now = filesIn(home.rootPath);
-  for (const [name, hash] of Object.entries(files)) expect(now[name], name).toBe(hash);
-  // Nobody signs in again.
-  await within("work from during the update arrives", 180, () =>
-    read(join(home.rootPath, "During.md")).includes("Written during the update."),
-  );
-  writeFileSync(
-    join(home.rootPath, "Trip.md"),
-    "# Trip\n\nWritten before the update.\n\nWritten after the update.\n",
-  );
-  await within("an edit after the update reaches the second computer", 180, () =>
-    read(join(home.other, "Trip.md")).includes("Written after the update."),
-  );
-  await createCanvas(page);
-  await createCanvasList(page, "Packing");
-  await within("a list made after the update reaches the second computer", 180, async () =>
-    (await listsOf(two.page, home.workspaceId).catch((): string[] => [])).includes("Packing"),
-  );
-  expect([...updated.errors, ...two.errors]).toEqual([]);
 });
