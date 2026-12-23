@@ -235,6 +235,25 @@ it("saves none of a batch unless access holds before its first draft and after i
   });
   expect(keys()).toEqual(new Set(["a", "b"]));
 });
+it("saves none of the earlier drafts when access ends with the draft that fails", () => {
+  const f = fixture();
+  let allowed = true;
+  const authorize = () => {
+    if (!allowed) throw Error("denied");
+  };
+  const first = f.journal.draftOperation(f.prepare(f.initial, "a"));
+  const second = f.journal.draftOperation({
+    ...f.prepare(first.event.cursor, "b"),
+    accountAndAttach() {
+      allowed = false;
+      throw Error("quota full");
+    },
+  });
+  expect(() => f.journal.commitDrafts([first, second], authorize)).toThrow("denied");
+  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
+  allowed = true;
+  expect(f.journal.commitDrafts([first, second], () => {})).toMatchObject({ saved: 1 });
+});
 it("keeps materialization caches outside authoritative history and retry lineage across restart", () => {
   const f = fixture(),
     write = f.journal.commitOperation(f.prepare());
