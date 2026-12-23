@@ -627,9 +627,9 @@ it("asks for fewer rows after a page came back short, then for more again", asyn
   } finally {
     f.close();
   }
-  // A few long notes near the start, one enormous row, and thousands of short ones.
+  // A few long notes near the start, three enormous rows, and thousands of short ones.
   const mixed = listHost(10_000, (row) =>
-    row === 2000 ? 200_000 : row >= 50 && row < 100 ? 4700 : 100,
+    row >= 2000 && row < 2003 ? 200_000 : row >= 50 && row < 100 ? 4700 : 100,
   );
   const g = harness(mixed.send);
   try {
