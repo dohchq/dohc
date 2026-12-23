@@ -804,6 +804,7 @@ describe("EngineRelayClient", () => {
           skipped: 4,
           conflictsOpened: 0,
           hasMore: false,
+          holdsWork: false,
           nextCursor: 9,
           pendingCursor: { kind: "relay", token: "cursor-9-again" },
           changedPaths: [],
