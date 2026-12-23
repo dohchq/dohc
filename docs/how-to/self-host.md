@@ -720,7 +720,7 @@ Leave a setting empty for no limit. The relay refuses to start when a value is n
 An account at its storage limit keeps reading, deleting files or messages, settling live pages, and exporting what it already has.
 The server refuses new uploads and new content writes with `quota_exceeded` and tells the owner the limit, the unit and the current usage.
 People the owner shares with only see that the workspace has reached its storage limit.
-After a refused upload, that computer also stops downloading changes from other devices until the upload goes through.
+After a refused upload, desktop dohc keeps downloading changes from other devices. It keeps the refused work on that computer, shows that it isn't sent, and tries again by itself.
 Deleting files may not lower usage, because sync history keeps their contents. To let uploads continue, raise the limit.
 Desktop Settings shows the account's usage against its limits.
 

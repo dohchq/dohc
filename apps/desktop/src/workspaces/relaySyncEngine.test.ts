@@ -143,6 +143,7 @@ function engine(input: {
   afterSuccessfulPull?: (pass: {
     recovered: boolean;
     applied: boolean;
+    uploadRefused: boolean;
     fastForwardedPaths: readonly RelayMaterializedPath[];
   }) => Promise<void>;
   afterPass?: (pass: { failed: boolean }) => Promise<boolean>;
@@ -325,6 +326,152 @@ describe("relaySyncEngine", () => {
     await sync.retryNow({ countsAsAttempt: true });
     expect(sync.snapshot().syncFailure).toBeNull();
     await sync.stop();
+  });
+
+  describe("at a server limit", () => {
+    const sent = {
+      pushed: 1,
+      hasMore: false,
+      originsPushed: [],
+      ownerAdmissionPending: [],
+      sharingDeclined: [],
+    };
+    const declined = {
+      objectId: "obj_1",
+      versionId: "main",
+      lineagePruned: false,
+      headBlobSha256: null,
+      path: "a.md",
+      constraint: "file-size",
+      limitBytes: 1,
+      observedBytes: 2,
+    };
+
+    it("still receives, keeps the work marked as not sent, and sends it once there is room", async () => {
+      const afterSuccessfulPull = vi.fn(async () => undefined);
+      const sync = engine({ capture: capture(), afterSuccessfulPull });
+      await sync.start();
+      afterSuccessfulPull.mockClear();
+      pullMock.mockClear();
+      pushMock.mockRejectedValue(new RelayLimitReachedError());
+      pullMock.mockResolvedValue(pullResult({ fetched: 1, applied: 1, nextCursor: 7 }));
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: { cause: "limit-reached", attempts: 1 },
+      });
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "limit-reached", attempts: 2 });
+      // The follow-up work learns that nothing it uploads would get through.
+      expect(afterSuccessfulPull.mock.calls).toEqual([
+        [expect.objectContaining({ applied: true, uploadRefused: true, recovered: false })],
+        [expect.objectContaining({ applied: true, uploadRefused: true, recovered: false })],
+      ]);
+      pushMock.mockReset().mockResolvedValue(sent);
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
+        expect.objectContaining({ uploadRefused: false, recovered: true }),
+      );
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
+    it("keeps waiting longer between tries while the server stays full", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pushMock.mockReset().mockRejectedValue(new RelayLimitReachedError());
+      sync.queueSync();
+      await vi.advanceTimersByTimeAsync(100);
+      expect(pushMock).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(999);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pushMock).toHaveBeenCalledTimes(3);
+      await sync.stop();
+    });
+
+    it("tells the work after an outage that the server answers, even with no room", async () => {
+      const afterSuccessfulPull = vi.fn(async () => undefined);
+      const sync = engine({ capture: capture(), afterSuccessfulPull });
+      pushMock.mockRejectedValueOnce(new Error("offline"));
+      await sync.start().catch(() => undefined);
+      pushMock.mockRejectedValue(new RelayLimitReachedError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
+        expect.objectContaining({ uploadRefused: true, recovered: true }),
+      );
+      await sync.stop();
+    });
+
+    it("receives when the upload after a new origin is the one refused", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock
+        .mockRejectedValueOnce(new RelayOriginDivergedError())
+        .mockRejectedValueOnce(new RelayLimitReachedError());
+      await sync.start().catch(() => undefined);
+      expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "limit-reached" });
+      await sync.stop();
+    });
+
+    it("finishes the pass when a new origin found by the download gets its upload through", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockRejectedValueOnce(new RelayLimitReachedError()).mockResolvedValueOnce(sent);
+      pullMock.mockRejectedValueOnce(new RelayOriginDivergedError());
+      await sync.start();
+      expect(recoverMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
+    it("keeps files a share could not carry listed until an upload answers", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce({ ...sent, sharingDeclined: [declined] });
+      await sync.start();
+      pushMock.mockRejectedValueOnce(new RelayLimitReachedError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().sharingDeclined).toEqual([declined]);
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().sharingDeclined).toEqual([]);
+      await sync.stop();
+    });
+
+    it("reports a failed download, and tells whoever waits on the upload about the limit", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockRejectedValue(new RelayLimitReachedError());
+      pullMock.mockRejectedValue(new Error("disk full"));
+      await expect(sync.start()).rejects.toBeInstanceOf(RelayLimitReachedError);
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: { cause: "unknown", detail: "Error: disk full" },
+      });
+      pullMock.mockRejectedValue(new RelayUnauthorizedError());
+      await expect(sync.pushRecorded()).rejects.toBeInstanceOf(RelayUnauthorizedError);
+      expect(sync.snapshot().authExpired).toBe(true);
+      await sync.stop();
+    });
+
+    it("does not download for a move that stopped waiting", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      const waiting = new AbortController();
+      pushMock.mockImplementationOnce(async () => {
+        waiting.abort();
+        throw new RelayLimitReachedError();
+      });
+      await sync.catchUp({ signal: waiting.signal });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: { cause: "limit-reached" },
+      });
+      await sync.stop();
+    });
   });
 
   it("claims before the first push and shares it across concurrent passes and push retries", async () => {
