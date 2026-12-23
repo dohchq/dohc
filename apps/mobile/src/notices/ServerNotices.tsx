@@ -3,8 +3,6 @@ import { KeyboardAwareLegendList } from "@legendapp/list/keyboard";
 import type { LegendListRef, OnViewableItemsChangedInfo } from "@legendapp/list/react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Stack, useIsFocused } from "expo-router";
-import { Check } from "../icons";
-import { Landed } from "../Landed";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
@@ -14,6 +12,8 @@ import { useAccount } from "../account/AccountProvider";
 import { useTheme } from "../theme";
 import { HoldRow, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
+import { AllClear, emptyStyles } from "./AllClear";
+import { NeedsYouRow, useNeedsYou } from "./NeedsYouRow";
 import { NoticeRow } from "./NoticeRow";
 import { OfflineBand } from "./OfflineBand";
 import { useNotices } from "./NoticesState";
@@ -24,8 +24,8 @@ import { useEndRoom } from "./useEndRoom";
 import { useNoticeRows } from "./useNoticeRows";
 
 // The account's Notices, and failures held on this phone. The header shows at once. An empty list says All clear only
-// while the server's latest read caught up, never from the copy saved at the last launch; after a failed read it keeps
-// Try again. A read that failed is a row here with its cause and Try again. Pulling down reads the list again.
+// while the server's latest read caught up, never from the copy saved at the last launch, and no agent's question waits;
+// after a failed read it keeps Try again. Questions that wait have one row over the list, which opens them (NeedsYou.tsx). A read that failed is a row here with its cause and Try again. Pulling down reads the list again.
 // The rows on screen, only while Notices is, go to `see`, so a mention or an agent's question among them can read its
 // message for Reply or Answer. Leaving Notices, or its unmounting, closes a row's answer and stops its reads.
 export function ServerNotices() {
@@ -59,7 +59,20 @@ export function ServerNotices() {
     see(focused ? onScreen.current : null);
     return () => see(null);
   }, [focused, see]);
-  const { data, notices: records, workspaces } = useAccount();
+  const { data, notices: records, workspaces, questions } = useAccount();
+  // The open questions are read only while Notices, or Needs you over it, is on screen.
+  useEffect(() => (focused ? questions?.want() : undefined), [focused, questions]);
+  const needs = useNeedsYou();
+  // A server too old to list questions says nothing of them, so its empty list is all it can clear.
+  const asked = needs.unsupported
+    ? "none"
+    : needs.questions.length > 0 || needs.truncated
+      ? "some"
+      : needs.confirmed
+        ? "none"
+        : needs.problem !== null
+          ? "failed"
+          : "reading";
   // Keyed on the server's records, not the rows, so a wake, a read or an answer changing a row scans nothing again.
   const relayNotices = useSyncExternalStore(
     records?.subscribe ?? noSubscribe,
@@ -144,16 +157,17 @@ export function ServerNotices() {
         refreshing={pulling}
         onRefresh={pull}
         onViewableItemsChanged={onViewableItemsChanged}
-        ListHeaderComponent={OFFLINE_BAND}
+        ListHeaderComponent={HEADER}
         ListFooterComponent={
-          rows.length > 0 ? undefined : confirmed || unreachable ? (
-            <View style={styles.empty}>
-              {unreachable ? null : <AllClearCheck lands={listed.current} />}
-              <Text style={[styles.emptyText, { color: theme.ink }]}>
-                {unreachable ? noticesWords.noOtherNotices : noticesWords.allClear}
+          rows.length > 0 ? undefined : unreachable || (confirmed && asked === "some") ? (
+            <View style={emptyStyles.empty}>
+              <Text style={[emptyStyles.emptyText, { color: theme.ink }]}>
+                {noticesWords.noOtherNotices}
               </Text>
             </View>
-          ) : readFailed ? (
+          ) : confirmed && asked === "none" ? (
+            <AllClear lands={listed.current} />
+          ) : readFailed || asked === "failed" ? (
             <RetryRow label={noticesWords.readFailed} onRetry={() => void refresh()} />
           ) : (
             <HoldRow />
@@ -165,14 +179,6 @@ export function ServerNotices() {
   );
 }
 
-/** The check over All clear. `lands` counts only as it mounts. */
-function AllClearCheck({ lands }: { lands: boolean }) {
-  const theme = useTheme();
-  const [landing] = useState(lands);
-  const check = <Check size={40} color={theme.subtle} strokeWidth={1.75} />;
-  return landing ? <Landed>{check}</Landed> : check;
-}
-
 /** iOS's navigation bar with its large title folded away. */
 const BAR_HEIGHT = 54;
 const NO_RECORDS: readonly NoticeRecord[] = [];
@@ -180,11 +186,13 @@ const noSubscribe = () => () => undefined;
 const noticeKey = (notice: PhoneNotice) => notice.id;
 const dismissKeyboardOnDrag =
   Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined;
-const OFFLINE_BAND = <OfflineBand />;
+const HEADER = (
+  <>
+    <OfflineBand />
+    <NeedsYouRow />
+  </>
+);
 
-// As the sample's empty Notices: iOS's empty-content proportions, a little under the middle of the screen.
 const styles = StyleSheet.create({
-  empty: { alignItems: "center", gap: 12, paddingTop: 200 },
-  emptyText: { fontSize: 20, fontWeight: "600" },
   actions: { flexDirection: "row", alignItems: "center" },
 });

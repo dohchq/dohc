@@ -11,7 +11,7 @@ import {
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
 import { demoMode } from "../demo";
-import { createSampleNoticeStore } from "../notices/sample";
+import { createSampleNoticeStore, createSampleQuestions } from "../notices/sample";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
@@ -75,14 +75,16 @@ const status: AccountStatus = {
   choosingWorkspace: false,
 };
 
+const sampleOutbox = createSampleOutbox(demoMode);
 const sampleStores = (): AccountStores => ({
   account: inert("account"),
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
-  outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
+  outbox: inert<Outbox>("outbox", { ...sampleOutbox, handoff: nothing }),
   captureQueue: inert("capture queue"),
   data,
   notices: createSampleNoticeStore(demoMode),
+  questions: createSampleQuestions(demoMode, sampleOutbox),
   wakes: createSampleWakes(demoMode),
   runner: inert("app runner"),
   apps: null,

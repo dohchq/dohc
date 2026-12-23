@@ -203,6 +203,7 @@ export default function RootLayout() {
           <Stack.Screen name="room" options={{ title: canvasWords.room }} />
           <Stack.Screen name="chats" options={{ headerShown: false }} />
           <Stack.Screen name="notices" options={utility} />
+          <Stack.Screen name="needs-you" options={utility} />
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="received" options={utility} />
