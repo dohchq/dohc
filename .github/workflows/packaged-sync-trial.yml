@@ -37,7 +37,7 @@ jobs:
           - { runner: ubuntu-24.04, os: linux }
           - { runner: macos-15, os: mac }
     uses: ./.github/workflows/packaged-sync.yml
-    with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}", lists: 4 }
+    with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}" }
   carry:
     if: contains(github.event.head_commit.message, 'full trial')
     runs-on: ubuntu-24.04

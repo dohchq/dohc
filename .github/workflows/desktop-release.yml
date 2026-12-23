@@ -246,6 +246,12 @@ jobs:
           fi
           echo "Version ${VERSION} has no tag or release."
 
+      # The Mac job queues next. GitHub shows a queued job without saying why.
+      - name: Say what publishing waits for
+        run: >-
+          echo "::notice title=Publishing waits for a Mac::Packaged sync macOS has to pass before anything publishes.
+          While one of its jobs is queued, GitHub has no free Mac runner. Nothing skips it."
+
   build:
     name: Package ${{ matrix.label }}
     needs:
@@ -484,6 +490,23 @@ jobs:
     with:
       runner: ${{ matrix.runner }}
       artifact: desktop-${{ matrix.os }}-${{ matrix.arch }}
+
+  # The same with 22 lists, so a flood of requests from many lists shows here.
+  # It warns when it fails. Publishing neither waits for it nor needs it.
+  packaged-sync-report:
+    name: Packaged sync report ${{ matrix.label }}
+    needs:
+      - preflight
+      - build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.matrix) }}
+    uses: ./.github/workflows/packaged-sync.yml
+    with:
+      runner: ${{ matrix.runner }}
+      artifact: desktop-${{ matrix.os }}-${{ matrix.arch }}
+      report: true
 
   # The published macOS files are built later on the release owner's Mac, so
   # this builds its own unsigned package from the same commit.

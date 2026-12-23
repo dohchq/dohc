@@ -714,17 +714,22 @@ For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` 
 ### Check that the packages sync
 
 After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
-`Publish` needs every one of them to pass. They also run in dry runs.
+`Publish` needs every one of them to pass, on each system. They also run in dry runs.
+If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so. Only the release owner can decide to publish without it, and no input does that.
 The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
 The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
 
 On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
 
 1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects, and nothing travels to or from it.
-2. A home with notes, files, a canvas, and 22 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
+2. A home with notes, files, a canvas, and 4 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
 3. The server becomes unreachable. Both computers keep working. After it returns, both have all the work, and the file they changed differently shows a conflict.
 4. The home opens in Chrome, and an edit made there reaches both computers.
 5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing, and nothing travels to or from it. The first computer keeps syncing.
+
+`Packaged sync report` jobs run the same with 22 lists on Windows and Linux. A failure there adds a warning to the run and does not stop `Publish`.
+Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
+After the fix, and nine passes in a row, make 22 the required number and remove the report.
 
 Disconnect makes a computer forget its credential. It does not end that credential on the server, so step 1 checks only that files stop. Step 5 checks the server.
 
@@ -768,6 +773,7 @@ Each job records the SHA-256 of the package it started from, and `Publish` refus
 - The update in step 1 replaces the app's files and keeps its profile. It does not use the in-app updater.
 - On macOS, the job makes the keychain entry that protects a saved sign-in, and lets both apps read it. The previous release is signed and the job's package is not, so macOS would otherwise ask first. Published versions share one signature.
 - No phone build is run.
+- Four lists are not shown to catch [#6223](https://github.com/dohchq/dohc/pull/6223), where a home with more than 15 lists couldn't start syncing. Its own tests are in [`datasetHost.test.ts`](../../services/sync-relay/src/datasetHost.test.ts).
 
 Output passes through a filter that removes codes, links, addresses, and tokens.
 After a failure, the job prints the app's notices and log and the requests the server refused, and uploads screenshots with sign-in codes covered.

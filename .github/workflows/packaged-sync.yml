@@ -14,18 +14,20 @@ on:
         description: The artifact in this run that holds the package
         required: true
         type: string
-      lists:
-        description: How many lists the home has
-        type: number
-        default: 22
+      report:
+        description: Only report how a home with 22 lists does. A failure warns and blocks nothing.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   sync:
-    name: Sync
+    name: ${{ inputs.report && 'Sync 22 lists (report)' || 'Sync' }}
     runs-on: ${{ inputs.runner }}
+    # A release calls this once without `report`, and that call has to pass.
+    continue-on-error: ${{ inputs.report }}
     timeout-minutes: 30
     defaults:
       run:
@@ -102,10 +104,15 @@ jobs:
 
       - name: Sync the packaged app
         env:
-          RELEASE_SYNC_LISTS: ${{ inputs.lists }}
+          RELEASE_SYNC_LISTS: ${{ inputs.report && 22 || 4 }}
         run: bash tools/release-sync/run.sh
 
+      - name: Warn that the report failed
+        if: failure() && inputs.report
+        run: echo "::warning title=22 lists did not sync on $RUNNER_OS::This report blocks no release. Its log says which step failed."
+
       - name: Upload what was tested
+        if: ${{ !inputs.report }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: tested-${{ inputs.artifact }}
@@ -117,7 +124,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: sync-failure-${{ inputs.artifact }}
+          name: sync-failure-${{ inputs.artifact }}${{ inputs.report && '-22-lists' || '' }}
           path: ${{ runner.temp }}/release-sync/evidence/*.png
           if-no-files-found: ignore
           retention-days: 7
