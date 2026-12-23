@@ -19,6 +19,8 @@ export interface List {
   rows: Cell[][];
   /** A small picture for each row. */
   art?: readonly string[];
+  /** Its calendars leave out rows with this choice. */
+  skip?: string;
 }
 export type Lists = Record<string, List>;
 
@@ -43,8 +45,6 @@ export interface Widget {
   /** The list it shows, for a list widget. */
   list?: string;
   view?: ListView;
-  /** Leaves out rows with this choice. */
-  skip?: string;
   /** The small app it runs, or none for a picture of a bigger one. */
   app?: string;
   /** A note's first line and its list, or the whole page as HTML. */
@@ -86,6 +86,7 @@ const lists: Lists = {
       ["Jo", "Invited", "2027-05-08", false],
       ["Ben", "Can't come", "2027-05-07", false],
     ],
+    skip: "Can't come",
   },
   Stock: {
     fields: [
@@ -163,7 +164,6 @@ const canvases: Canvas[] = [
         list: "Guests",
         title: "Arrivals",
         view: "calendar",
-        skip: "Can't come",
         box: [594, 348, 272, 248],
         phone: [936, 0, 290, 238],
       },

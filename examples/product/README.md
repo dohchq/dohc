@@ -5,7 +5,8 @@ Track requests, plan a release and see what's done for each milestone.
 ## What's on the canvas
 
 - **Spec** is a page that says what you're building and why.
-- **Roadmap** is the [planning app](https://dohc.computer/examples/team-roadmap). Give each task a priority and a milestone.
+- **Roadmap** is the [planning app](https://dohc.computer/examples/team-roadmap). Add a task here.
+- **Triage** is where you estimate how many days a task will take. Go back to **Roadmap** to give it a priority and a milestone. Then start and finish it in **Triage**.
 - **Progress** shows how many tasks are done or in progress for each milestone.
 - **Feedback** is a board of requests, from **New** to **Planned** to **Shipped**.
 
@@ -23,7 +24,7 @@ Track requests, plan a release and see what's done for each milestone.
 
    Tell me which apps need my approval.
    ```
-3. Choose **Allow and open** on **Roadmap** and **Progress**. In **Roadmap**, choose **Load sample roadmap**.
+3. Choose **Allow and open** on **Roadmap**, **Triage** and **Progress**. In **Roadmap**, choose **Load sample roadmap**.
 
 ## Make it yours
 

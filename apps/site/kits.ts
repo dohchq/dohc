@@ -26,6 +26,8 @@ interface Look {
   paper: PaperStyle;
   /** One box for each widget in canvas.json, in the same order. */
   boxes: readonly Box[];
+  /** Phone widths for the tables and boards that need more than 300, by place in canvas.json. */
+  wide?: Readonly<Record<number, number>>;
   /** Numbers that get buttons to add or remove one. */
   steps?: readonly string[];
 }
@@ -51,6 +53,11 @@ const PICTURES: Record<string, { page: string; image: string; alt: string }> = {
     page: "/examples/team-roadmap",
     image: "roadmap-app",
     alt: "The Roadmap app with work grouped by milestone",
+  },
+  "team-roadmap/eng-triage": {
+    page: "/examples/team-roadmap",
+    image: "triage-app",
+    alt: "The Triage app with new tasks to estimate",
   },
   "team-roadmap/exec-rollup": {
     page: "/examples/team-roadmap",
@@ -80,6 +87,7 @@ const LOOKS: readonly Look[] = [
     slug: "print-shop",
     paper: "Mint",
     steps: ["Left"],
+    wide: { 3: 312 },
     boxes: [
       [0, 0, 300, 376],
       [330, 0, 580, 300],
@@ -110,16 +118,19 @@ const LOOKS: readonly Look[] = [
   {
     slug: "product",
     paper: "Paper",
+    wide: { 3: 330 },
     boxes: [
-      [0, 0, 280, 560],
-      [310, 0, 560, 370],
-      [310, 400, 560, 230],
-      [900, 0, 310, 420],
+      [0, 0, 270, 600],
+      [300, 0, 500, 285],
+      [300, 315, 500, 285],
+      [830, 0, 440, 258],
+      [830, 288, 310, 312],
     ],
   },
   {
     slug: "bookkeeping",
     paper: "Mint",
+    wide: { 2: 412 },
     boxes: [
       [0, 0, 580, 370],
       [610, 0, 440, 370],
@@ -130,6 +141,7 @@ const LOOKS: readonly Look[] = [
   {
     slug: "house-move",
     paper: "Lakeside",
+    wide: { 3: 400 },
     boxes: [
       [0, 0, 270, 540],
       [300, 0, 520, 290],
@@ -140,6 +152,7 @@ const LOOKS: readonly Look[] = [
   {
     slug: "content-calendar",
     paper: "Dusk",
+    wide: { 2: 420 },
     boxes: [
       [0, 0, 760, 340],
       [790, 0, 270, 340],
@@ -149,14 +162,16 @@ const LOOKS: readonly Look[] = [
   {
     slug: "job-search",
     paper: "Paper",
+    wide: { 0: 480, 3: 360 },
     boxes: [
       [0, 0, 800, 300],
       [830, 0, 280, 480],
-      [0, 330, 440, 260],
-      [470, 330, 330, 190],
+      [0, 330, 380, 260],
+      [410, 330, 390, 198],
     ],
   },
 ];
+
 interface Placed {
   title: string;
   link: { path: string; tableId?: string };
@@ -230,10 +245,11 @@ function readLists(folder: string, steps: readonly string[] = []): Lists {
 }
 
 /** Phones show one column after another: a long widget alone, two short ones stacked. */
-function phoneBoxes(short: readonly boolean[]): Box[] {
+function phoneBoxes(short: readonly boolean[], wide: Look["wide"]): Box[] {
   let x = 0;
   let half = false;
   return short.map((small, i) => {
+    const width = wide?.[i] ?? 300;
     if (half && small) {
       half = false;
       const at = x;
@@ -243,8 +259,8 @@ function phoneBoxes(short: readonly boolean[]): Box[] {
     if (half) x += 312;
     half = small && short[i + 1] === true;
     const at = x;
-    if (!half) x += 312;
-    return [at, 0, small ? 290 : 300, half ? 220 : 462];
+    if (!half) x += width + 12;
+    return [at, 0, small ? 290 : width, half ? 220 : 462];
   });
 }
 
@@ -259,11 +275,14 @@ const notes = new Marked({
   },
 });
 
-function readKit({ slug, paper, boxes, steps }: Look): Kit {
+function readKit({ slug, paper, boxes, wide, steps }: Look): Kit {
   const read = (path: string) => readFileSync(join(EXAMPLES, path), "utf8");
   const { name, lists, widgets } = JSON.parse(read(`${slug}/canvas.json`)) as Recipe;
   const [title, lead] = read(`${slug}/README.md`).split(/\r?\n\r?\n/, 2) as [string, string];
-  const phones = phoneBoxes(widgets.map(({ place }) => place.view?.kind === "calendar"));
+  const phones = phoneBoxes(
+    widgets.map(({ place }) => place.view?.kind === "calendar"),
+    wide,
+  );
   const canvas: Canvas = {
     id: slug,
     name,

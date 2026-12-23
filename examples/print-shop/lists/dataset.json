@@ -69,6 +69,11 @@
           "type": "number"
         },
         {
+          "name": "Total",
+          "sqlColumn": "total",
+          "type": "number"
+        },
+        {
           "name": "Status",
           "sqlColumn": "status",
           "type": "select",
@@ -151,6 +156,7 @@
         "customer",
         "print",
         "copies",
+        "total",
         "status",
         "ordered"
       ]
@@ -166,6 +172,7 @@
         "customer",
         "print",
         "copies",
+        "total",
         "status",
         "ordered"
       ]
@@ -181,6 +188,7 @@
         "customer",
         "print",
         "copies",
+        "total",
         "status",
         "ordered"
       ]

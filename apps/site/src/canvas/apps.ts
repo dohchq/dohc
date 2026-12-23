@@ -1,7 +1,11 @@
 // The small apps, drawn for the demo. They use the same sums as the apps in examples/.
 
-import { runningLow, salesByPrint } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
-import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
+import {
+  dollars,
+  runningLow,
+  salesByPrint,
+} from "../../../../examples/print-shop/sales-dashboard/sales.ts";
+import { euros, settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import type { Cell, List, Lists } from "./content.ts";
 import { esc } from "./view.ts";
 
@@ -35,10 +39,10 @@ function tripPlanner(lists: Lists, place: string) {
       amount: Number(spent.cell("Amount")),
     })),
   );
-  return `${deposits}<hr><p><strong>€${Math.round(each)}</strong> each, €${Math.round(total)} in all</p><ul>${payments
+  return `${deposits}<hr><p>${going.length ? `<strong>${euros.format(each)}</strong> each, ` : ""}${euros.format(total)} in all</p><ul>${payments
     .map(
       ({ from, to, amount }) =>
-        `<li>${esc(from)} owes ${esc(to)}<b>€${Math.round(amount)}</b></li>`,
+        `<li>${esc(from)} owes ${esc(to)}<b>${euros.format(amount)}</b></li>`,
     )
     .join("")}</ul>`;
 }
@@ -48,7 +52,6 @@ function salesDashboard(lists: Lists, place: string) {
     id: print.path("Left"),
     version: 1,
     name: String(print.cell("Print")),
-    price: Number(print.cell("Price")),
     left: Number(print.cell("Left")),
     reorderAt: Number(print.cell("Reorder at")),
   }));
@@ -57,11 +60,12 @@ function salesDashboard(lists: Lists, place: string) {
     read(lists, "Orders").map((order) => ({
       print: String(order.cell("Print") ?? ""),
       copies: Number(order.cell("Copies")),
+      total: Number(order.cell("Total")),
     })),
   );
   const most = sales.prints[0]?.copies || 1;
   const low = runningLow(stock);
-  return `<p><strong>$${sales.total}</strong> from ${sales.copies} prints</p><h3>Best sellers</h3><ul class="cx-bars">${sales.prints
+  return `<p><strong>${dollars.format(sales.total)}</strong> from ${sales.copies} prints</p><h3>Best sellers</h3><ul class="cx-bars">${sales.prints
     .map(
       ({ name, copies }) =>
         `<li><span>${esc(name)}</span><i class="cx-meter"><i style="width:${Math.round((copies / most) * 100)}%"></i></i><b>${copies}</b></li>`,

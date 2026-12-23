@@ -1,20 +1,20 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, useDatasetMutation, useDatasetQuery } from "dohc/app";
-import { runningLow, salesByPrint, type Print } from "./sales";
+import { AppProvider, useDatasetMutation, useDatasetPages } from "dohc/app";
+import { dollars, runningLow, salesByPrint, type Print } from "./sales";
 import "./styles.css";
 
 // Each value in a row is stored under its field's ID. Run `dohc dataset describe`
 // on print-shop/lists/dataset.json to see them all.
 const STOCK = {
   print: "aa809be5-ed67-5026-93bf-6131f7b63d50",
-  price: "25919baf-1c07-5344-9d7e-bc37f34a1e3d",
   left: "e202ad3b-496a-567a-9c80-31ed29fa0e8f",
   reorderAt: "bb29de83-f1b1-59bf-b959-f5c518a19cda",
 } as const;
 const ORDER = {
   print: "c9478d6d-1d6d-5287-9c24-b2379a1c2da4",
   copies: "b3cdb5f8-0070-54d5-9a59-a27872aba5bb",
+  total: "1df61b3b-e4f1-595e-a3e1-f17cfdb93d8b",
 } as const;
 
 interface Page<Field extends string> {
@@ -24,15 +24,10 @@ type StockField = (typeof STOCK)[keyof typeof STOCK];
 type OrderField = (typeof ORDER)[keyof typeof ORDER];
 
 const RESTOCK = 5;
-const dollars = new Intl.NumberFormat("en-US", {
-  style: "currency",
-  currency: "USD",
-  maximumFractionDigits: 0,
-});
 
 function SalesDashboard() {
-  const stock = useDatasetQuery<Page<StockField>>("listStock", { limit: 100 });
-  const orders = useDatasetQuery<Page<OrderField>>("listOrders", { limit: 100 });
+  const stock = useDatasetPages<Page<StockField>>("listStock");
+  const orders = useDatasetPages<Page<OrderField>>("listOrders");
   const edit = useDatasetMutation<
     { id: string; expectedVersion: number; values: Partial<Record<StockField, number>> },
     unknown
@@ -57,19 +52,23 @@ function SalesDashboard() {
     );
   if (!stock.data || !orders.data) return <main aria-busy="true" />;
 
-  const prints: Print[] = stock.data.rows.map(({ id, version, values }) => ({
-    id,
-    version,
-    name: String(values[STOCK.print]),
-    price: Number(values[STOCK.price] ?? 0),
-    left: Number(values[STOCK.left] ?? 0),
-    reorderAt: Number(values[STOCK.reorderAt] ?? 0),
-  }));
+  const prints: Print[] = stock.data
+    .flatMap((page) => page.rows)
+    .map(({ id, version, values }) => ({
+      id,
+      version,
+      name: String(values[STOCK.print]),
+      left: Number(values[STOCK.left] ?? 0),
+      reorderAt: Number(values[STOCK.reorderAt] ?? 0),
+    }));
+  const sold = orders.data.flatMap((page) => page.rows).map(({ values }) => values);
+  const leftOut = sold.filter((values) => values[ORDER.total] === null).length;
   const sales = salesByPrint(
     prints,
-    orders.data.rows.map(({ values }) => ({
+    sold.map((values) => ({
       print: String(values[ORDER.print] ?? ""),
       copies: Number(values[ORDER.copies] ?? 0),
+      total: Number(values[ORDER.total] ?? 0),
     })),
   );
   const most = sales.prints[0]?.copies || 1;
@@ -95,6 +94,12 @@ function SalesDashboard() {
         <p>
           <strong>{dollars.format(sales.total)}</strong> from {sales.copies} prints
         </p>
+        {leftOut ? (
+          <p>
+            {leftOut === 1 ? "1 order is" : `${leftOut} orders are`} left out of total sales. Fill in{" "}
+            <b>Total</b> in <b>Orders</b> to include {leftOut === 1 ? "it" : "them"}.
+          </p>
+        ) : null}
         <h2>Best sellers</h2>
         <ul>
           {sales.prints.map(({ name, copies }) => (

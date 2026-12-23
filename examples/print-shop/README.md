@@ -5,7 +5,7 @@ Track orders, see which prints sell best and decide what to reprint.
 ## What's on the canvas
 
 - **Sales dashboard** shows total sales, best sellers and prints running low. After a reprint, choose **Add 5** in the app to update **Stock**.
-- **Orders** is a board. Drag an order from **New** to **Packed** to **Sent**.
+- **Orders** is a board. Drag an order from **New** to **Packed** to **Sent**. Each order's **Total** records what the customer paid, even if prices change in **Stock**.
 - **Stock** lists each print's price, how many are left and when to reprint.
 - **Print fair** is a page with your table number and a packing list.
 

@@ -130,9 +130,9 @@ function board(list: List, id: string, place: string) {
 }
 
 const DAY = 864e5;
-function calendar(list: List, skip?: string) {
+function calendar(list: List) {
   const at = dates(list);
-  const rows = list.rows.filter((row) => row[at] && !row.includes(skip ?? null));
+  const rows = list.rows.filter((row) => row[at] && !(list.skip && row.includes(list.skip)));
   const all = list.rows.flatMap((row) => (row[at] ? [Date.parse(String(row[at]))] : []));
   const first = Math.min(...all);
   // Start on a Monday and show at least two weeks.
@@ -183,7 +183,7 @@ export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
     case "list": {
       const list = lists[widget.list!]!;
       if (widget.view === "board") return board(list, widget.list!, place);
-      if (widget.view === "calendar") return calendar(list, widget.skip);
+      if (widget.view === "calendar") return calendar(list);
       return table(list, widget.list!, place);
     }
     case "app":

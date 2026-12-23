@@ -1,8 +1,11 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
+import { salesByPrint } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
+import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
 import { home } from "./content.ts";
 import { standHtml } from "./stand.ts";
+import { repaint } from "./store.ts";
 import { shellHtml } from "./view.ts";
 
 const get = <T extends Element = HTMLElement>(selector: string) => {
@@ -52,6 +55,57 @@ it("updates the guest list when the planner marks a deposit as paid", () => {
     true,
   );
   expect(get(card("planner")).textContent).toContain("3 of 4");
+});
+
+it("leaves someone who can't come out of every calendar", () => {
+  click(`${card("guests")} [data-more]`);
+  click('.cx-pop [data-view="calendar"]');
+  for (const id of ["guests", "arrivals"]) {
+    expect(get(card(id)).textContent).toContain("Maya");
+    expect(get(card(id)).textContent).not.toContain("Ben");
+  }
+});
+
+it("splits a trip to the cent, even when two guests share a name", () => {
+  const owed = (guests: string[], spent: { by: string; amount: number }[]) =>
+    settleUp(guests, spent).payments.map(({ from, to, amount }) => `${from} ${to} ${amount}`);
+  expect(owed(["Maya", "Jo", "Lee", "Lee"], [{ by: "Maya", amount: 90.4 }])).toEqual([
+    "Lee Maya 45.2",
+    "Jo Maya 22.6",
+  ]);
+  expect(owed(["Maya", "Jo", "Lee"], [{ by: "Maya", amount: 100 }])).toEqual([
+    "Lee Maya 33.34",
+    "Jo Maya 33.33",
+  ]);
+  expect(owed([], [{ by: "Maya", amount: 100 }])).toEqual([]);
+});
+
+it("counts what each order paid, with or without a print", () => {
+  const sales = salesByPrint(
+    [{ name: "Fig tree" }, { name: "Low tide" }],
+    [
+      { print: "Low tide", copies: 2, total: 55.5 },
+      { print: "", copies: 1, total: 20 },
+    ],
+  );
+  expect(sales).toEqual({
+    total: 75.5,
+    copies: 3,
+    prints: [
+      { name: "Low tide", copies: 2 },
+      { name: "Fig tree", copies: 0 },
+    ],
+  });
+});
+
+it("keeps focus on the widget when a change removes its own button", () => {
+  const body = document.createElement("div");
+  body.className = "cx-card";
+  body.innerHTML = '<button class="cx-grip"></button><div><button data-key="add">Add 5</button></div>';
+  document.body.append(body);
+  body.querySelector<HTMLElement>("[data-key]")!.focus();
+  repaint(body.querySelector("div")!, "<p>Nothing to reprint.</p>");
+  expect(document.activeElement).toBe(body.querySelector(".cx-grip"));
 });
 
 it("changes the stock everywhere it shows when a print sells", () => {
