@@ -230,8 +230,8 @@ export function createDecisionStack(options: {
       }
       if ((done.get(id) ?? Infinity) < now.asOf) done.delete(id);
       const standing = judge(question);
-      const read = readOf(question);
-      if (standing === "done" || (standing === "unread" && read?.kind === "read")) {
+      // A failed read is tried again with each list too, so a return to the server mends it.
+      if (standing === "done" || standing === "unread") {
         if (!check(question, now.asOf) && standing === "done" && !begun) done.set(id, now.asOf);
       }
     }

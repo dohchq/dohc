@@ -357,9 +357,12 @@ it("isn't clear while a thread or the list can't be read, or the list is cut sho
   h.threads.set("t1", "fails");
   await h.lists([1]);
   expect(h.top()).toBe("q1 unread");
-  h.threads.set("t1", "open");
   h.stack.retry();
   await h.flush();
+  expect(h.top()).toBe("q1 unread");
+  // The next list tries it again.
+  h.threads.set("t1", "open");
+  await h.lists([1]);
   expect(h.top()).toBe("q1 open");
   await h.lists([]);
   h.publish({ confirmed: false, problem: "offline" });
