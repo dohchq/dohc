@@ -421,7 +421,7 @@ export function createPhoneCollections(options: {
     /** A Member's or an Admin's reach, or null for the owner. */
     member: Pick<PhoneMember, "grantId"> | null;
     /** Only lists with an operation still allowed by this canvas invitation. */
-    canvas?: boolean;
+    canvas?: { writeRevision?: string };
     /** What still lets the caller in. The phone's sign-in fence, place in the workspace and Show on phone by default. */
     holds?(): void;
     workspaceId: string;
@@ -445,6 +445,16 @@ export function createPhoneCollections(options: {
       launch: { authorizeOperation: check, recheck: authorize },
     });
     const auth = guarded(stillHolds);
+    const unsupported = (field: DescribedField) =>
+      input.canvas && (field.type === "attachment" || field.type === "relation");
+    const canCreate = (
+      table: DatasetDescription["tables"][number],
+      operation: { fieldIds: readonly string[] },
+    ) =>
+      !input.canvas ||
+      !table.fields.some(
+        (field) => operation.fieldIds.includes(field.fieldId) && unsupported(field),
+      );
     if (operation === "collections") {
       const { cursor: after } = args(input.args, [], ["cursor"]);
       if (after !== undefined) id(after);
@@ -490,14 +500,19 @@ export function createPhoneCollections(options: {
       });
     }
     if (!host) throw notFound();
-    if (operation === "collection") {
-      const datasetId = id(args(input.args, ["datasetId"]).datasetId);
+    const allowedDescription = (datasetId: string) => {
       const description = describe(host, auth, workspaceId, datasetId);
       if (input.canvas && !description.operations.length) throw notFound();
+      return description;
+    };
+    if (operation === "collection") {
+      const datasetId = id(args(input.args, ["datasetId"]).datasetId);
+      const description = allowedDescription(datasetId);
       const targetCache = new Map<string, RelationTarget | null>();
       return {
         datasetId,
         name: description.name,
+        ...(input.canvas?.writeRevision ? { writeRevision: input.canvas.writeRevision } : {}),
         // The rules this description is of, which a change names. Never the operations or their source.
         revision: description.revision,
         revisionSha256: description.revisionSha256,
@@ -515,15 +530,17 @@ export function createPhoneCollections(options: {
               field.type === "relation" && field.relation
                 ? relationTarget(host, auth, workspaceId, description, field.relation, targetCache)
                 : null;
-            const edit = editOperation(
-              host,
-              auth,
-              workspaceId,
-              description,
-              table.tableId,
-              field,
-              targetCache,
-            );
+            const edit = unsupported(field)
+              ? undefined
+              : editOperation(
+                  host,
+                  auth,
+                  workspaceId,
+                  description,
+                  table.tableId,
+                  field,
+                  targetCache,
+                );
             return [
               {
                 fieldId: field.fieldId,
@@ -536,14 +553,8 @@ export function createPhoneCollections(options: {
               },
             ];
           });
-          const creation = createSpec(
-            host,
-            auth,
-            workspaceId,
-            description,
-            table.tableId,
-            targetCache,
-          );
+          const spec = createSpec(host, auth, workspaceId, description, table.tableId, targetCache);
+          const creation = spec && canCreate(table, spec.create) ? spec : undefined;
           return {
             tableId: table.tableId,
             name: table.name,
@@ -563,7 +574,7 @@ export function createPhoneCollections(options: {
     const answers = async (datasetId: string): Promise<DatasetDescription> => {
       await authorize();
       stillHolds();
-      return describe(host, auth, workspaceId, datasetId);
+      return allowedDescription(datasetId);
     };
     // A write's key and rules stamp. The key is the phone's own, kept for a retry; the owner's keys are shared with the
     // desktop's, so only a random one.
@@ -596,6 +607,11 @@ export function createPhoneCollections(options: {
       operationInput: AppBackendJson,
       extraGuard?: () => void,
     ): Promise<{ receipt: Record<string, AppBackendJson> | null } | { answer: object }> => {
+      if (input.canvas) {
+        const current = allowedDescription(datasetId);
+        if (current.revision !== stamp.revision || current.revisionSha256 !== stamp.revisionSha256)
+          return { answer: { rulesChanged: true } };
+      }
       let result: AppBackendJson;
       try {
         // The phone's stamp, not the description's: a retry sends what its first try sent. The operation checks the
@@ -660,12 +676,13 @@ export function createPhoneCollections(options: {
         if (Object.keys(supplied).some((key) => !ID.test(key)))
           throw badRequest("Invalid Collection arguments.");
       }
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       const table = description.tables.find((table) => table.tableId === tableId);
       if (!table) throw notFound();
       const creation = createSpec(host, auth, workspaceId, description, tableId);
       if (
         !creation ||
+        !canCreate(table, creation.create) ||
         (supplied && Object.keys(supplied).some((k) => !creation.allowedFieldIds.has(k)))
       )
         return refusedHere;
@@ -691,7 +708,7 @@ export function createPhoneCollections(options: {
                 host,
                 auth,
                 workspaceId,
-                describe(host, auth, workspaceId, datasetId),
+                allowedDescription(datasetId),
                 tableId,
               );
               if (!latest || suppliedRelFields.some((fid) => !latest.allowedFieldIds.has(fid)))
@@ -721,7 +738,7 @@ export function createPhoneCollections(options: {
       const { recordId, expectedVersion } = body;
       if (!isRecordId(recordId) || !isCount(expectedVersion))
         throw badRequest("Invalid Collection arguments.");
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       if (!description.tables.some((table) => table.tableId === tableId)) throw notFound();
       const remove = writeOperation(description, tableId, "delete");
       if (!remove) return refusedHere;
@@ -750,11 +767,12 @@ export function createPhoneCollections(options: {
       const { recordId, value, expectedVersion } = body;
       if (!isRecordId(recordId) || !isCount(expectedVersion))
         throw badRequest("Invalid Collection arguments.");
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       const field = description.tables
         .find((table) => table.tableId === tableId)
         ?.fields.find((field) => field.fieldId === fieldId);
       if (!field) throw notFound();
+      if (unsupported(field)) return refusedHere;
       const edit = editOperation(host, auth, workspaceId, description, tableId, field);
       if (!edit) return refusedHere;
       const done = await commit(
@@ -768,7 +786,7 @@ export function createPhoneCollections(options: {
         },
         field.type === "relation"
           ? () => {
-              const latest = describe(host, auth, workspaceId, datasetId);
+              const latest = allowedDescription(datasetId);
               const latestField = latest.tables
                 .find((t) => t.tableId === tableId)
                 ?.fields.find((item) => item.fieldId === fieldId);
@@ -822,7 +840,7 @@ export function createPhoneCollections(options: {
         fieldId = id(body.fieldId),
         after = cursor(body.after),
         search = searchTerm(body.search);
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       const pickTarget = (desc: DatasetDescription) => {
         const field = desc.tables
           .find((t) => t.tableId === tableId)
@@ -903,7 +921,7 @@ export function createPhoneCollections(options: {
         if (isLimitError(error)) throw error;
         throw badRequest(error instanceof Error ? error.message : "Invalid attachment upload.");
       }
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       const field = description.tables
         .find((table) => table.tableId === tableId)
         ?.fields.find((item) => item.fieldId === fieldId);
@@ -975,7 +993,7 @@ export function createPhoneCollections(options: {
         { recordId, fileId } = body;
       if (!isRecordId(recordId) || typeof fileId !== "string" || !FILE_ID.test(fileId))
         throw badRequest("Invalid Collection arguments.");
-      const description = describe(host, auth, workspaceId, datasetId);
+      const description = allowedDescription(datasetId);
       const table = description.tables.find((item) => item.tableId === tableId);
       const read = readOperation(description, tableId);
       const key = table?.primaryKeyFieldId;
@@ -1072,9 +1090,8 @@ export function createPhoneCollections(options: {
     const querying = search !== undefined || sort !== undefined || filters !== undefined;
     if (recordId !== undefined && (!isRecordId(recordId) || after || querying))
       throw badRequest("Invalid Collection arguments.");
-    const description = describe(host, auth, workspaceId, datasetId);
+    const description = allowedDescription(datasetId);
     const table = description.tables.find((table) => table.tableId === tableId);
-    if (input.canvas && !description.operations.length) throw notFound();
     if (!table) throw notFound();
     const read = readOperation(description, tableId);
     if (!read) return { status: "refused", reason: "no-read" };

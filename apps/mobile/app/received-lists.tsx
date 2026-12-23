@@ -6,6 +6,7 @@ import { useLayoutEffect, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useSignIn } from "../src/account/AccountProvider";
 import { rowText, shownValue } from "../src/collections/collectionFields";
+import { useListChanges } from "../src/collections/useListChanges";
 import { useVisible } from "../src/conversation/useVisible";
 import { ActionPill } from "../src/notices/ActionPill";
 import { signedInOnly } from "../src/sampleOnly";
@@ -18,17 +19,17 @@ import { EmptyLine, HoldScreen, ScreenFailure } from "../src/workspace/ListState
 type Target = { shareId: string; datasetId?: string; tableId?: string };
 function ReceivedLists() {
   const { shareId, datasetId, tableId } = useLocalSearchParams<Target>();
-  const visible = useVisible();
   const { origin, userId } = useSignIn();
-  return visible ? (
+  return (
     <Lists
       key={JSON.stringify([origin, userId, shareId, datasetId, tableId])}
       {...{ shareId, datasetId, tableId }}
     />
-  ) : null;
+  );
 }
 
 function Lists({ shareId, datasetId, tableId }: Target) {
+  const visible = useVisible();
   const signIn = useSignIn();
   const router = useRouter();
   const theme = useTheme();
@@ -38,7 +39,13 @@ function Lists({ shareId, datasetId, tableId }: Target) {
     setResult(null);
     setHistory(to);
   }
+  const changes = useListChanges(shareId, visible, result, () => move([...history]));
   useLayoutEffect(() => {
+    if (!visible) {
+      setResult(null);
+      return;
+    }
+    if (changes.busy) return;
     const reads = requestGenerations();
     let timer: ReturnType<typeof setTimeout>;
     async function load() {
@@ -69,7 +76,9 @@ function Lists({ shareId, datasetId, tableId }: Target) {
       clearTimeout(timer);
       reads.abort();
     };
-  }, [signIn, shareId, datasetId, tableId, history]);
+  }, [signIn, shareId, datasetId, tableId, history, visible, changes.busy]);
+  if (!visible) return null;
+  if (changes.editor) return changes.editor;
   if (result === null) return <HoldScreen />;
   if (typeof result === "string") return <ScreenFailure text={result} onRetry={() => move()} />;
   const next = result.next;
@@ -127,6 +136,7 @@ function Lists({ shareId, datasetId, tableId }: Target) {
     );
   }
   const { table, page } = result;
+  const controls = changes.controls(result);
   if (page?.status !== "ready")
     return <ScreenFailure text={words.noListRead(table.name)} onRetry={() => move()} />;
   return (
@@ -134,7 +144,27 @@ function Lists({ shareId, datasetId, tableId }: Target) {
       contentInsetAdjustmentBehavior="automatic"
       data={page.rows}
       keyExtractor={(item) => JSON.stringify(item.id)}
-      ListHeaderComponent={heading(table.name)}
+      ListHeaderComponent={
+        <View>
+          {heading(table.name)}
+          {(controls?.create || controls?.undo) && (
+            <View
+              style={{
+                paddingHorizontal: 16,
+                paddingBottom: 16,
+                flexDirection: "row",
+                flexWrap: "wrap",
+                gap: 16,
+              }}
+            >
+              {controls?.create && (
+                <ActionPill label={fields.newRecord} onPress={controls.create} />
+              )}
+              {controls?.undo && <ActionPill label={fields.undoLastEdit} onPress={controls.undo} />}
+            </View>
+          )}
+        </View>
+      }
       ListFooterComponent={footer}
       ListEmptyComponent={<EmptyLine text={fields.noRecords} />}
       renderItem={({ item }) => (
@@ -146,6 +176,7 @@ function Lists({ shareId, datasetId, tableId }: Target) {
               page.files,
               page.relations[field.fieldId],
             );
+            const edit = controls?.edit(item, field);
             const display =
               value.kind === "check"
                 ? value.checked
@@ -153,12 +184,26 @@ function Lists({ shareId, datasetId, tableId }: Target) {
                   : fields.notChecked
                 : (rowText(value, field.name) ?? fields.emptyValue);
             return (
-              <View key={field.fieldId}>
+              <Pressable
+                key={field.fieldId}
+                disabled={!edit}
+                accessibilityRole={edit ? "button" : undefined}
+                onPress={edit}
+                android_ripple={ripple(theme)}
+                style={({ pressed }) => [pressFill(theme, pressed), { minHeight: TOUCH }]}
+              >
                 <Text style={{ color: theme.muted }}>{field.name}</Text>
-                <Text style={{ fontSize: 17, color: theme.ink }}>{display}</Text>
-              </View>
+                <Text style={{ fontSize: 17, color: edit ? theme.accent : theme.ink }}>
+                  {display}
+                </Text>
+              </Pressable>
             );
           })}
+          {controls?.remove(item) && (
+            <View style={{ alignSelf: "flex-start", marginVertical: 8 }}>
+              <ActionPill destructive label={fields.deleteRecord} onPress={controls.remove(item)} />
+            </View>
+          )}
         </View>
       )}
     />

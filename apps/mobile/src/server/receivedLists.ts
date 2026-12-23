@@ -1,7 +1,22 @@
+import { sharingWords } from "@dohc/interface-words/sharing";
+import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import { okAnswer, parse } from "./api";
+import { isFields, okAnswer, parse } from "./api";
 import { ServerError, type ServerClient } from "./client";
-import { readDescription, readPage, type RecordCursor } from "./phoneCollections";
+import {
+  readDescription,
+  readPage,
+  readChangeAnswer,
+  readCreateAnswer,
+  readDeleteAnswer,
+  type ChangeAnswer,
+  type CreateAnswer,
+  type DeleteAnswer,
+  type FieldChange,
+  type RecordCreate,
+  type RecordDelete,
+  type RecordCursor,
+} from "./phoneCollections";
 import { receivedCanvasPath } from "./receivedCanvases";
 
 function listOperation<T>(
@@ -11,6 +26,7 @@ function listOperation<T>(
   args: object,
   read: (result: unknown) => T | null,
   signal: AbortSignal,
+  writeRevision?: string,
 ) {
   return client.send(
     "POST",
@@ -19,8 +35,44 @@ function listOperation<T>(
       const answer = okAnswer(body);
       return answer ? read(answer.result) : null;
     },
-    { operation, args },
+    { operation, args, ...(writeRevision ? { writeRevision } : {}) },
     { signal },
+  );
+}
+
+export type ListWrite = { writeRevision: string } & (
+  | { operation: "collectionEdit"; args: FieldChange }
+  | { operation: "collectionCreate"; args: RecordCreate }
+  | { operation: "collectionDelete"; args: RecordDelete }
+);
+
+// Measure the full JSON envelope, including escaping, before locking a draft for retry.
+export function listWriteProblem(write: ListWrite) {
+  const bytes = new TextEncoder().encode(JSON.stringify(write)).byteLength;
+  return bytes > APP_BACKEND_REQUEST_BYTES
+    ? sharingWords.largeListChange(bytes, APP_BACKEND_REQUEST_BYTES)
+    : null;
+}
+
+export function writeList(
+  client: ServerClient,
+  shareId: string,
+  write: ListWrite,
+  signal: AbortSignal,
+) {
+  const { operation, args, writeRevision } = write;
+  return listOperation<ChangeAnswer | CreateAnswer | DeleteAnswer>(
+    client,
+    shareId,
+    operation,
+    args,
+    (value) => {
+      if (operation === "collectionEdit") return readChangeAnswer(value);
+      if (operation === "collectionCreate") return readCreateAnswer(value);
+      return readDeleteAnswer(value);
+    },
+    signal,
+    writeRevision,
   );
 }
 
@@ -51,7 +103,17 @@ export async function readLists(
     shareId,
     "collection",
     { datasetId },
-    (value) => readDescription(value, datasetId),
+    (value) => {
+      const parsed = readDescription(value, datasetId);
+      if (!parsed || !isFields(value)) return null;
+      const { writeRevision } = value;
+      if (
+        writeRevision !== undefined &&
+        (typeof writeRevision !== "string" || !/^[a-f0-9]{64}$/u.test(writeRevision))
+      )
+        return null;
+      return { ...parsed, writeRevision };
+    },
     signal,
   );
   if (!tableId && description.tables.length !== 1)

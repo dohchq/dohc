@@ -78,6 +78,12 @@ export const sharingWords = {
   noLists: "There are no lists to show here.",
   noListRead: (table: string) => `This invitation doesn’t include reading records in ${table}.`,
   listUnavailable: "This list or canvas is no longer available to you.",
+  largeListChange: (bytes: number, limit: number) =>
+    `This change uses ${bytes} bytes. Shorten it to ${limit} bytes or less.`,
+  pendingListChange:
+    "This change may have saved. Try again to check without making the same change twice.",
+  discardListChange: "Stop checking this change?",
+  discardListBody: "It may have saved. Check the list before making the change again.",
   olderMessages: "Older messages",
   omittedMessage: "This message is too large to show.",
   roomReadOnly: "You can read this Room on your phone. You can’t post from here yet.",

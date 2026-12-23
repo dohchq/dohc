@@ -22,6 +22,7 @@ import { deletedMessageKey } from "./storage/messageDeletes";
 import { authorizeShareAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
 import type { PhoneCollections } from "./phoneCollections";
+import type { RelayDatasetHost } from "./datasetHost";
 import { accountIsFenced } from "./storage/accountDeletion";
 
 export type PhoneCanvasRoute =
@@ -144,6 +145,7 @@ export function createPhoneCanvasRoutes(
     > & {
       storage: SyncRelayStorage;
       phoneCollections: PhoneCollections;
+      listRevision?: RelayDatasetHost["offlineAccessFingerprint"];
       linkKey?: string | Uint8Array;
       resolveAccountSession: ResolveAccountSession;
       lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
@@ -363,6 +365,15 @@ export function createPhoneCanvasRoutes(
       if (!initial || query.size) throw notFound();
       const { workspaceId } = initial.share;
       const { grantId, generation } = initial.grant;
+      const input = await readAction(request, APP_BACKEND_REQUEST_BYTES);
+      const { operation } = input;
+      const args = asRecord(input.args);
+      if (typeof operation !== "string" || !args) throw notFound();
+      const writing = ["collectionEdit", "collectionCreate", "collectionDelete"].includes(
+        operation,
+      );
+      const revision = () =>
+        options.listRevision?.({ kind: "named", workspaceId, grantId, userId });
       const holds = () => {
         request.signal.throwIfAborted();
         const fresh = received(storage, userId, shareId);
@@ -372,7 +383,12 @@ export function createPhoneCanvasRoutes(
           fresh.grant.grantId !== grantId ||
           fresh.grant.generation !== generation ||
           accountIsFenced(storage, userId) ||
-          storage.workspaces.isOwnedBy(workspaceId, userId)
+          accountIsFenced(storage, fresh.share.granterUserId) ||
+          storage.workspaces.isOwnedBy(workspaceId, userId) ||
+          (writing &&
+            (fresh.selector.access !== "edit" ||
+              typeof input.writeRevision !== "string" ||
+              input.writeRevision !== revision()))
         )
           throw notFound();
       };
@@ -380,14 +396,9 @@ export function createPhoneCanvasRoutes(
         await recheck();
         holds();
       };
-      const input = await readAction(request, APP_BACKEND_REQUEST_BYTES);
-      const { operation } = input;
-      const args = asRecord(input.args);
       if (
-        !args ||
-        Object.keys(input).length !== 2 ||
-        typeof operation !== "string" ||
-        !["collections", "collection", "collectionRecords"].includes(operation)
+        Object.keys(input).length !== (writing ? 3 : 2) ||
+        (!writing && !["collections", "collection", "collectionRecords"].includes(operation))
       )
         throw notFound();
       if (
@@ -399,7 +410,12 @@ export function createPhoneCanvasRoutes(
       const response = await options.phoneCollections.respond({
         caller,
         member: { grantId },
-        canvas: true,
+        canvas: {
+          writeRevision:
+            operation === "collection" && initial.selector.access === "edit"
+              ? revision()
+              : undefined,
+        },
         workspaceId,
         operation,
         args,
