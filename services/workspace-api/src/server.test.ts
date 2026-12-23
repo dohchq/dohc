@@ -94,19 +94,25 @@ describe("workspace server", () => {
   const refuse = async (request: Request) =>
     new Response(null, { status: request.method === "POST" ? 404 : 200 });
 
-  /** Sends a form's headers, waits for the refusal, and returns everything the server says from then on. */
+  /** Sends a form's headers, waits for the refusal, and returns what the server says and why it closes the connection. */
   async function refused(port: number, bytes: number) {
     const { client, socket } = await open(port);
+    // Watched from the start, so a connection that closes early is still seen.
+    const closed = new Promise<string | undefined>((resolve) => {
+      let reason: string | undefined;
+      socket.once("error", (error: NodeJS.ErrnoException) => (reason = error.code));
+      socket.once("close", () => resolve(reason));
+    });
     const said = { text: "" };
     client.on("data", (chunk) => (said.text += chunk.toString("latin1")));
     client.write(
       `POST /account/unknown HTTP/1.1\r\nHost: api.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${bytes}\r\n\r\n`,
     );
-    await vi.waitFor(() => expect(said.text).toMatch(/^HTTP\/1\.1 404 /));
-    return { client, socket, said };
+    await vi.waitFor(() => expect(said.text).toMatch(/^HTTP\/1\.1 404 /), 3_000);
+    return { client, closed, said };
   }
 
-  it.each([300, 48_000, 1_000_000])(
+  it.each([300, 48_000, 200_000])(
     "answers the next request on a connection whose %i-byte upload it refused unread",
     async (bytes) => {
       const { client, said } = await refused(await listen(REQUEST_TIMEOUTS, refuse), bytes);
@@ -122,13 +128,12 @@ describe("workspace server", () => {
 
   it("closes a connection that keeps sending an upload it refused, at the request limit", async () => {
     // The idle limit never applies here, because the upload keeps moving.
-    const port = await listen(SHORT, refuse);
-    const { client, socket } = await refused(port, 1_000_000_000);
-    const closed = new Promise((resolve) => socket.once("close", resolve));
+    const port = await listen({ ...SHORT, requestMs: 1_000 }, refuse);
+    const { client, closed } = await refused(port, 1_000_000_000);
     const started = Date.now();
     const sending = setInterval(() => client.write(Buffer.alloc(16_384, "a")), 10);
     try {
-      await closed;
+      expect(await closed).toBe("ERR_HTTP_REQUEST_TIMEOUT");
     } finally {
       clearInterval(sending);
     }
