@@ -1270,66 +1270,9 @@ impl ReconcileController {
             .collect();
         self.replace_oversized(next_oversized);
 
-        // Clamp every observed mtime to what the manifest may pair with this
-        // scan's hashes ([`recordable_mtime_ms`], the racy-write fence).
-        // Everything downstream — the refresh pass and the plan's ops — carries
-        // the clamped value, never the raw observation.
-        // A file identity is recorded only beside a non-zero mtime.
-        let mut pending_unpaired_deadlines: BTreeMap<String, Option<i64>> = BTreeMap::new();
-        for file in &mut listing.files {
-            let raw = file.mtime_ms;
-            file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
-            if file.mtime_ms == 0 {
-                if !is_access_marker(&file.path) {
-                    let deadline = if raw > 0 {
-                        // Exact dual of `recordable_mtime_ms`: eligible as soon as
-                        // `raw + MTIME_GRANULARITY_MARGIN_MS <= now`, handling both
-                        // recent writes and slightly future-dated mtimes while
-                        // keeping far-future mtimes quiescent until they settle.
-                        Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
-                    } else {
-                        // Unstable read (`raw == 0`): waiting 2 s will not pair it.
-                        None
-                    };
-                    pending_unpaired_deadlines.insert(file.path.clone(), deadline);
-                }
-                file.file_identity = None;
-            }
-        }
-
-        // Refresh the mtime pairing of every hash-verified unchanged file so
-        // the next scan can reuse its hash (a rehydrated seed carries no
-        // mtimes; a touch-without-change moves the mtime while the hash stays
-        // put). Content identity (size + hash) is never touched. The file
-        // identity moves with the mtime, and on its own when a file with the
-        // same bytes and mtime replaced the one recorded. Changed/added
-        // files get their pairing at acknowledgement instead — recording it
-        // before the sink ran would let the next scan skip a path whose
-        // capture failed.
+        let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
         for file in &listing.files {
-            if let Some(entry) = self.manifest.entry_mut(&file.path)
-                && entry.size == file.size
-                && entry.sha256 == file.sha256
-            {
-                if entry.mtime_ms != file.mtime_ms || entry.file_identity != file.file_identity {
-                    entry.mtime_ms = file.mtime_ms;
-                    entry.file_identity = file.file_identity;
-                    self.manifest_revision = self.manifest_revision.wrapping_add(1);
-                }
-                if file.mtime_ms == 0
-                    && !is_access_marker(&file.path)
-                    && let Some(deadline) = pending_unpaired_deadlines
-                        .get(&file.path)
-                        .copied()
-                        .flatten()
-                {
-                    // Keep each file until its own 2 s fence expires so
-                    // a later scoped edit refreshes its identity for #5978.
-                    self.unpaired_paths.insert(file.path.clone(), deadline);
-                } else {
-                    self.unpaired_paths.remove(&file.path);
-                }
-            }
+            self.refresh_unchanged(file, &pending_unpaired_deadlines);
         }
         // Skipped files (evicted, over-cap, unowned) are never in `listing.files`
         // and cannot be refreshed by scoped scans; drop them plus any matured
@@ -1473,6 +1416,46 @@ impl ReconcileController {
         self.reconcile(scanner, root, token)
     }
 
+    /// Refresh the mtime pairing of a hash-verified unchanged file so the next
+    /// scan can reuse its hash (a rehydrated seed carries no mtimes; a
+    /// touch-without-change moves the mtime while the hash stays put). Content
+    /// identity (size + hash) is never touched. The file identity moves with
+    /// the mtime, and on its own when a file with the same bytes and mtime
+    /// replaced the one recorded. Returns false, and records nothing, for a
+    /// changed or added file: it gets its pairing at acknowledgement instead —
+    /// recording it before the sink ran would let the next scan skip a path
+    /// whose capture failed.
+    fn refresh_unchanged(
+        &mut self,
+        file: &FileEntry,
+        pending_unpaired_deadlines: &BTreeMap<String, Option<i64>>,
+    ) -> bool {
+        let Some(entry) = self
+            .manifest
+            .entry_mut(&file.path)
+            .filter(|entry| entry.size == file.size && entry.sha256 == file.sha256)
+        else {
+            return false;
+        };
+        if entry.mtime_ms != file.mtime_ms || entry.file_identity != file.file_identity {
+            entry.mtime_ms = file.mtime_ms;
+            entry.file_identity = file.file_identity;
+            self.manifest_revision = self.manifest_revision.wrapping_add(1);
+        }
+        if let Some(deadline) = pending_unpaired_deadlines
+            .get(&file.path)
+            .copied()
+            .flatten()
+        {
+            // Keep each file until its own 2 s fence expires so
+            // a later scoped edit refreshes its identity for #5978.
+            self.unpaired_paths.insert(file.path.clone(), deadline);
+        } else {
+            self.unpaired_paths.remove(&file.path);
+        }
+        true
+    }
+
     fn try_reconcile_scoped(
         &mut self,
         scanner: &Scanner,
@@ -1537,47 +1520,11 @@ impl ReconcileController {
             ScopedScanOutcome::Completed(listing) => listing,
         };
 
-        let mut pending_unpaired_deadlines: BTreeMap<String, Option<i64>> = BTreeMap::new();
-        for file in &mut listing.files {
-            let raw = file.mtime_ms;
-            file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
-            if file.mtime_ms == 0 {
-                if !is_access_marker(&file.path) {
-                    let deadline = if raw > 0 {
-                        Some(raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS))
-                    } else {
-                        None
-                    };
-                    pending_unpaired_deadlines.insert(file.path.clone(), deadline);
-                }
-                file.file_identity = None;
-            }
-        }
-
+        let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
         let mut changed = Vec::new();
         for file in listing.files {
-            if let Some(entry) = self.manifest.entry_mut(&file.path) {
-                if entry.size == file.size && entry.sha256 == file.sha256 {
-                    if entry.mtime_ms != file.mtime_ms || entry.file_identity != file.file_identity
-                    {
-                        entry.mtime_ms = file.mtime_ms;
-                        entry.file_identity = file.file_identity;
-                        self.manifest_revision = self.manifest_revision.wrapping_add(1);
-                    }
-                    if file.mtime_ms == 0
-                        && !is_access_marker(&file.path)
-                        && let Some(deadline) = pending_unpaired_deadlines
-                            .get(&file.path)
-                            .copied()
-                            .flatten()
-                    {
-                        self.unpaired_paths.insert(file.path.clone(), deadline);
-                    } else {
-                        self.unpaired_paths.remove(&file.path);
-                    }
-                } else {
-                    changed.push(file);
-                }
+            if !self.refresh_unchanged(&file, &pending_unpaired_deadlines) {
+                changed.push(file);
             }
         }
 
@@ -1928,6 +1875,33 @@ fn is_valid_scoped_hint(path: &str) -> bool {
 /// (ext3, HFS+, and SMB servers to 1s), so a stat can report an mtime up to a
 /// full granule older than the write that produced it.
 const MTIME_GRANULARITY_MARGIN_MS: i64 = 2000;
+
+/// Clamp every observed mtime to what the manifest may pair with this scan's
+/// hashes ([`recordable_mtime_ms`], the racy-write fence). Everything
+/// downstream — the refresh and the plan's ops — carries the clamped value,
+/// never the raw observation. A file identity is recorded only beside a
+/// non-zero mtime. Returns when each clamped file settles, or `None` for an
+/// unstable read: waiting will not pair it. Access markers are left out, so
+/// nothing waits for them.
+fn clamp_mtimes(files: &mut [FileEntry], scan_started_ms: i64) -> BTreeMap<String, Option<i64>> {
+    let mut pending_unpaired_deadlines = BTreeMap::new();
+    for file in files {
+        let raw = file.mtime_ms;
+        file.mtime_ms = recordable_mtime_ms(raw, scan_started_ms);
+        if file.mtime_ms == 0 {
+            if !is_access_marker(&file.path) {
+                // Exact dual of `recordable_mtime_ms`: eligible as soon as
+                // `raw + MTIME_GRANULARITY_MARGIN_MS <= now`, handling both
+                // recent writes and slightly future-dated mtimes while
+                // keeping far-future mtimes quiescent until they settle.
+                let deadline = (raw > 0).then(|| raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS));
+                pending_unpaired_deadlines.insert(file.path.clone(), deadline);
+            }
+            file.file_identity = None;
+        }
+    }
+    pending_unpaired_deadlines
+}
 
 /// The mtime a manifest entry may pair with a hash computed by a scan that
 /// began at `scan_started_ms` — git's racy-clean rule, widened for coarse
@@ -2794,6 +2768,23 @@ mod scoped_reconcile_tests {
         std::fs::create_dir_all(root.join("notes/sub")).unwrap();
         std::fs::write(root.join("notes/sub/a.md"), b"alpha-v1").unwrap();
         std::fs::write(root.join("notes/sub/b.md"), b"beta-v1").unwrap();
+        std::fs::write(root.join("notes/sub/c.md"), b"gamma-v1").unwrap();
+        let stamp = |path: &str, modified: std::time::SystemTime| {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .open(root.join(path))
+                .unwrap()
+                .set_modified(modified)
+                .unwrap();
+        };
+        let now = std::time::SystemTime::now();
+        let (minute, hour) = (
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_secs(3_600),
+        );
+        for path in ["notes/sub/a.md", "notes/sub/b.md", "notes/sub/c.md"] {
+            stamp(path, now - hour);
+        }
 
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
@@ -2818,9 +2809,16 @@ mod scoped_reconcile_tests {
         assert_eq!(scoped.full_scan_count(), 1);
         assert_eq!(scoped.scoped_scan_count(), 0);
 
-        // Edit one nested tracked file and hint only that path.
+        // Edit one nested tracked file, touch two without changing them, and
+        // hint only those paths. The edit and the second touch have not settled,
+        // however slowly the test runs.
         std::fs::write(root.join("notes/sub/b.md"), b"beta-v2-changed").unwrap();
-        scoped.mark_paths_dirty(["notes/sub/b.md".to_owned()]);
+        stamp("notes/sub/a.md", now - minute);
+        stamp("notes/sub/b.md", now + hour);
+        stamp("notes/sub/c.md", now + hour);
+        scoped.mark_paths_dirty(
+            ["notes/sub/a.md", "notes/sub/b.md", "notes/sub/c.md"].map(str::to_owned),
+        );
         let ReconcileRun::Completed(scoped_plan) =
             scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
         else {
@@ -2840,6 +2838,23 @@ mod scoped_reconcile_tests {
         assert_eq!(scoped_plan.moves, full_plan.moves);
         assert_eq!(scoped_plan.respelled_retires, full_plan.respelled_retires);
         assert_eq!(scoped_plan.degraded, full_plan.degraded);
+        // Both record the same file times, and wait for the same files.
+        assert_eq!(scoped.manifest, full.manifest);
+        assert_eq!(scoped.manifest_revision, full.manifest_revision);
+        assert_eq!(scoped.unpaired_paths, full.unpaired_paths);
+        assert_eq!(
+            scoped.pending_unpaired_deadlines,
+            full.pending_unpaired_deadlines
+        );
+        let paired = |path: &str| scoped.manifest.get(path).unwrap().mtime_ms > 0;
+        assert!(paired("notes/sub/a.md") && !paired("notes/sub/c.md"));
+        assert!(scoped.unpaired_paths.keys().eq(["notes/sub/c.md"]));
+        assert!(
+            scoped
+                .pending_unpaired_deadlines
+                .keys()
+                .eq(["notes/sub/b.md", "notes/sub/c.md"])
+        );
 
         // Hint the SAME path again while the scoped plan is outstanding (Fable condition #1).
         std::fs::write(root.join("notes/sub/b.md"), b"beta-v3-during-apply").unwrap();
