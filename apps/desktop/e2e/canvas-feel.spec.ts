@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { DOCUMENT_END } from "./helpers/keys";
 import {
   cameraStill,
   cleanupDesktopWorkspace,
@@ -187,5 +188,50 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
     server.close();
+  }
+});
+
+test("@canvas-feel Undo with nothing typed in the focused field leaves the note alone", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "Plant garlic.\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    await placeCanvasFile(page, "Garden.md");
+    const note = page.getByTestId("markdown-editor");
+    const undoFromMenu = () =>
+      app.evaluate(({ BrowserWindow, Menu }) => {
+        const [window] = BrowserWindow.getAllWindows();
+        const edit = Menu.getApplicationMenu()!.items.find((item) => item.label === "Edit")!;
+        const undo = edit.submenu!.items.find((item) => item.label === "Undo")!;
+        undo.click(undefined, window, window!.webContents);
+      });
+    await note.getByText("Plant garlic.").click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.type(" Water it.");
+    await expect(note).toContainText("Plant garlic. Water it.");
+
+    await page.getByRole("button", { name: "Search", exact: true }).click();
+    const search = page.getByPlaceholder("Search this home");
+    await expect(search).toBeFocused();
+    await page.keyboard.type("a");
+    await undoFromMenu();
+    await expect(search).toHaveValue("");
+    // Nothing of its own is left now. The next undo in the field shows that this one has run.
+    await undoFromMenu();
+    await page.keyboard.type("b");
+    await undoFromMenu();
+    await expect(search).toHaveValue("");
+    await expect(note).toContainText("Plant garlic. Water it.");
+    await page.keyboard.press("Escape");
+
+    await note.getByText("Plant garlic.").click();
+    await undoFromMenu();
+    await expect(note).not.toContainText("Water it.");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
   }
 });

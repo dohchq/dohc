@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
 import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
-import { forwardEditHistory, onEditHistory } from "./editHistory";
+import { forwardEditHistory, initFieldUndo, onEditHistory } from "./editHistory";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -42,4 +42,32 @@ it("sends them to a page that answers for itself, such as a Collection", () => {
   expect(run).toHaveBeenCalledWith("undo");
   stop();
   expect(forwardEditHistory("undo", tab)).toBe(false);
+});
+
+it("lets Chromium undo only in the field or editor that has focus", () => {
+  document.body.innerHTML = `
+    <div id="note" contenteditable="true" tabindex="0"><input id="title" /><button id="fold"></button></div>
+    <input id="search" />
+    <button id="canvas"></button>`;
+  const at = (id: string) => document.getElementById(id)!;
+  // Chromium names the editor it is about to change as the event's target.
+  const runs = (inputType: string, changes: string, focused: string) => {
+    at(focused).focus();
+    return at(changes).dispatchEvent(
+      new InputEvent("beforeinput", { inputType, bubbles: true, cancelable: true }),
+    );
+  };
+  const stop = initFieldUndo();
+  for (const type of ["historyUndo", "historyRedo"]) {
+    expect(runs(type, "note", "search")).toBe(false);
+    expect(runs(type, "note", "canvas")).toBe(false);
+    expect(runs(type, "note", "note")).toBe(true);
+    expect(runs(type, "search", "search")).toBe(true);
+    expect(runs(type, "note", "title")).toBe(false);
+    expect(runs(type, "title", "title")).toBe(true);
+    expect(runs(type, "note", "fold")).toBe(true);
+  }
+  expect(runs("insertText", "note", "search")).toBe(true);
+  stop();
+  expect(runs("historyUndo", "note", "search")).toBe(true);
 });
