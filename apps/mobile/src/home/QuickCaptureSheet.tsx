@@ -87,7 +87,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const { open, onClose } = props;
   const draft = open ? props.draft : null;
   const theme = useTheme();
-  const { data, signIn, captureQueue, drafts } = useAccountStores();
+  const { data, signIn, captureQueue, unsentCaptures } = useAccountStores();
   const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
   const current =
     workspaces.status === "ready"
@@ -138,7 +138,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     pending.current = false;
     queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    const kept = open && !draft && signIn ? takeUnsent(drafts, captureQueue, signIn) : null;
+    const kept = open && !draft && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
     const start: UnsentCapture = kept ?? {
       note: draft?.body ?? "",
       title: draft?.title ?? "",
@@ -157,13 +157,13 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     );
     setRequest(start.request);
     if (!open || draft || !signIn) return;
-    const { epoch } = drafts;
+    const { epoch } = unsentCaptures;
     return () => {
       // The server ending the session takes the form down without asking. The same account finds its note again.
       if (!signIn.isCurrent() && !queued.current && typed.current)
-        keepUnsent(drafts, captureQueue, signIn, typed.current, epoch);
+        keepUnsent(unsentCaptures, captureQueue, signIn, typed.current, epoch);
     };
-  }, [open, draft, signIn, drafts, captureQueue, typed]);
+  }, [open, draft, signIn, unsentCaptures, captureQueue, typed]);
 
   if (!open) return null;
 
@@ -209,12 +209,14 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         ...(draft ? { replaces: [draft.requestId] } : {}),
       });
       queued.current = true;
-      if (!stillOpen() && !draft) settleUnsent(drafts, captureQueue, signIn, requestId, true);
+      if (!stillOpen() && !draft)
+        settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();
     } catch {
-      if (!stillOpen() && !draft) settleUnsent(drafts, captureQueue, signIn, requestId, false);
+      if (!stillOpen() && !draft)
+        settleUnsent(unsentCaptures, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
       setSaving(false);

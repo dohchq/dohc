@@ -10,6 +10,7 @@ import {
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
+import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
 import { createScopedEnds } from "../pages/pageLive";
@@ -95,6 +96,7 @@ const sampleStores = (): AccountStores => ({
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,

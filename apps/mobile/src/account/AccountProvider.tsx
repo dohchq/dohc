@@ -26,6 +26,7 @@ import {
 } from "../collections/collectionStore";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
+import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
@@ -93,6 +94,8 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** Capture forms a session's end took down, in memory; Sign out clears them. */
+  readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
@@ -160,6 +163,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
@@ -185,6 +189,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         try {
           await outbox.signOut(async () => {
             drafts.clear();
+            unsentCaptures.clear();
             await leave();
           }, ending);
         } finally {
@@ -424,6 +429,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    unsentCaptures,
     sketchDrafts,
     chooseWorkspace,
     preloadWorkspace,
