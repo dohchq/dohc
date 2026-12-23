@@ -19,7 +19,12 @@ import {
   phoneHeaders,
   browserHeaders,
   browserScope,
+  openProductionSync,
 } from "./namedLiveRoutes.test-helper";
+import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
+import { observeRelayWrites } from "./relayWriteChanges";
+import { type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
+import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 
 it("refuses desktop cross-account, scope, Origin, cookie, and host changes", async () => {
   const f = await fixture(limits, false, undefined, false, true);
@@ -526,3 +531,134 @@ it("closes a link editor on the gateway's first ping after its link session expi
   vi.mocked(Date.now).mockReturnValue(61_000);
   expect(await pingOutcome(browser)).toBe("closed");
 });
+
+it("rechecks no live connection for a Group's posts, and still closes a named person's socket on a revoke or a lower level", async () => {
+  const profile = selfHostLiveProfile(),
+    admission = createLiveConnectionAdmission();
+  const f = await fixture(
+    profile.namedLive.transport,
+    false,
+    { maxSessions: 16, maxMembers: 16, maxSnapshotBytes: 4096 },
+    false,
+    false,
+    admission,
+    0,
+    0,
+    true,
+    scope.workspaceId,
+    scope.shareId,
+    { people: 4, documents: 2 },
+  );
+  f.captureNative.mockImplementation(async (current?: LiveObjectBinding) => {
+    const native = { ...current!, selectorPaths: [current!.currentPath] };
+    return {
+      ...f.native,
+      binding: native,
+      client: {
+        openLiveAppliedSync: async () => ({
+          binding: native,
+          hostVector: Buffer.from([0]),
+          missingStateUpdate: Buffer.from([0, 0]),
+          observedLocalYDocHeadSequence: 100,
+          position: { eventCount: 0, journalCursor: 0, evidenceDigest: "ab".repeat(32) },
+        }),
+        readNextLiveApplied: async () => null,
+        readLiveApplicationAck: async () => null,
+      },
+    } as NamedFrameNativeHost;
+  });
+  const sockets = new Map<number, ReturnType<typeof f.connect>>();
+  for (let person = 1; person <= 4; person++) {
+    const peer = await f.peer(person, ((person - 1) % 2) + 1),
+      socket = peer.connect((await peer.mint()).token);
+    expect(await socket.status).toBe(101);
+    await openProductionSync(f, socket);
+    sockets.set(person, socket);
+  }
+  await vi.waitFor(() => expect(f.changes.listenerCount()).toBe(8));
+  // As a delivering host wires them.
+  const stop = observeRelayWrites(f.storage, (documents) => f.changes.notifyWrite(documents));
+  cleanups.push(async () => stop());
+  const workspaceId = scope.workspaceId,
+    threadId = "t".repeat(26);
+  const append = (ops: Parameters<typeof sequenced>[0], originId = "recipient-desktop") =>
+    f.storage.appendLogBatch({
+      workspaceId,
+      originId,
+      ops: sequenced(ops, f.storage.maxOriginSeq(workspaceId, originId) + 1).map(
+        ({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) }),
+      ),
+    });
+  append(
+    [
+      chatChannelCreate("c".repeat(26), {
+        kind: "channel",
+        name: "Events",
+        type: "both",
+        folderPath: "events",
+      }),
+      chatThreadCreate(threadId, "c".repeat(26)),
+    ],
+    "owner-desktop",
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  let posted = 0;
+  const post = () =>
+    append([
+      chatMessageAppend(`post-${++posted}`, threadId, "See you at 6", {
+        authorUserId: "reader-1",
+        authorDisplayName: "Sam",
+        parentMessageId: posted > 1 ? "post-1" : undefined,
+      }),
+    ]);
+  const resolve = f.storage.resolveCurrentLiveDocumentBinding.bind(f.storage);
+  const rechecks = vi
+    .spyOn(f.storage, "resolveCurrentLiveDocumentBinding")
+    .mockImplementation((input, activation) => resolve(input, activation));
+  for (let count = 0; count < 3; count++) post();
+  append([
+    {
+      opKind: "chat.reaction.set",
+      payload: {
+        reactionId: "r1",
+        messageId: "post-1",
+        threadId,
+        emoji: "+1",
+        authorId: "reader-2",
+        authorKind: "human",
+        authorDisplayName: "Ana",
+        state: "on",
+        atMs: 5,
+      },
+    },
+  ]);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(rechecks).not.toHaveBeenCalled();
+  expect([...sockets.values()].every((socket) => socket.ws.readyState === WebSocket.OPEN)).toBe(
+    true,
+  );
+  const open = (people: number[]) =>
+    people.every((person) => sockets.get(person)!.ws.readyState === WebSocket.OPEN);
+  post();
+  expect(
+    f.storage.revokeShareGrant({ shareId: scope.shareId, grantId: "edit-1", revokedAtMs: 10 }).ok,
+  ).toBe(true);
+  post();
+  expect((await sockets.get(1)!.closed)[0]).not.toBe(1000);
+  expect(open([2, 3, 4])).toBe(true);
+  post();
+  expect(
+    f.storage.retuneNamedShareGrant({
+      shareId: scope.shareId,
+      grantId: "edit-2",
+      access: "comment",
+      changedAtMs: 11,
+      guard() {},
+    }).ok,
+  ).toBe(true);
+  post();
+  expect((await sockets.get(2)!.closed)[0]).not.toBe(1000);
+  expect(open([3, 4])).toBe(true);
+  for (const socket of sockets.values()) socket.ws.close();
+  await vi.waitFor(() => expect(f.changes.listenerCount()).toBe(0));
+}, 60_000);
