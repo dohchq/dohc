@@ -24,6 +24,7 @@
 //! whose policy widens re-ingest.
 
 use crate::capture_file_ids::FileIds;
+use crate::capture_folders::{DiskNames, LayerFolders, LayerNames};
 use crate::capture_sink::{
     CaptureProvenance, CapturedRoot, CarriedPass, DeferredWrites, FIRST_IMPORT_SUMMARY,
     PolicyState, SecretKeyHealth, SelfWriteSuppression, StoreCaptureSink, StoreCaptureSinkParams,
@@ -42,8 +43,9 @@ use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
     FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
     ReconcileRun, ScanBounds, ScanGeneration, ScanManifest, apply_reconcile_plan_cancellable,
+    take_history_name,
 };
-use dohc_engine_runtime::actor::{CapturePassSettlement, CapturePlacementPath};
+use dohc_engine_runtime::actor::{CapturePassSettlement, CapturePlacementPath, FolderNames};
 use dohc_engine_runtime::{ActorHandle, CollectionReconciliation, NoFaults, RuntimeError};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -893,6 +895,8 @@ impl ScanGauge {
 pub(crate) struct DriverStatus {
     bits: std::sync::atomic::AtomicU8,
     deferred_writes: std::sync::Mutex<DeferredWrites>,
+    /// See [`DriverStatus::renamed_folders`].
+    folders_renamed: std::sync::Mutex<DiskNames>,
     /// When dohc last deleted or moved a file that can be a record. See
     /// [`DriverStatus::record_file_left`].
     record_file_left_at: std::sync::Mutex<Option<std::time::Instant>>,
@@ -998,6 +1002,12 @@ pub(crate) struct StatusSnapshot {
 impl DriverStatus {
     pub(crate) fn deferred_writes(&self) -> Vec<String> {
         crate::lock(&self.deferred_writes).keys().cloned().collect()
+    }
+
+    /// dohc gave these folders another name on disk, at the app's request. The
+    /// next look starts a new layer that knows them.
+    pub(crate) fn renamed_folders(&self, names: DiskNames) {
+        crate::lock(&self.folders_renamed).extend(names);
     }
 
     pub(crate) fn secret_key(&self) -> SecretKeyStatus {
@@ -1340,6 +1350,9 @@ impl CaptureDriver {
                 rules: None,
                 quarantine_retry_at: None,
                 stat_hints: StatHintsState::default(),
+                names: LayerNames::default(),
+                folders: None,
+                disk_names: None,
             };
             let run = drive_loop(
                 &mut env,
@@ -1700,23 +1713,34 @@ fn policy_fingerprint(root: &Path) -> Option<u64> {
 }
 
 /// Why the files layer starts with an empty or populated manifest. Keeping
-/// `WorkspaceMissing` distinct from `Existing(None)` is part of the early-open
-/// proof: an existing empty workspace must never look fresh by accident.
+/// `WorkspaceMissing` distinct from an `Existing` with no manifest is part of the
+/// early-open proof: an existing empty workspace must never look fresh by accident.
 enum ManifestSeed {
     WorkspaceMissing,
-    Existing(Option<(ScanManifest, ScanGeneration)>),
+    Existing {
+        manifest: Option<(ScanManifest, ScanGeneration)>,
+        /// The folder names a scan from this seed lists files under.
+        folders: Option<FolderNames>,
+    },
 }
 
 impl ManifestSeed {
     fn into_scan_seed(self) -> Option<(ScanManifest, ScanGeneration)> {
         match self {
             Self::WorkspaceMissing => None,
-            Self::Existing(seed) => seed,
+            Self::Existing { manifest, .. } => manifest,
         }
     }
 
     fn is_workspace_missing(&self) -> bool {
         matches!(self, Self::WorkspaceMissing)
+    }
+
+    fn folders(&self) -> Option<&FolderNames> {
+        match self {
+            Self::WorkspaceMissing => None,
+            Self::Existing { folders, .. } => folders.as_ref(),
+        }
     }
 }
 
@@ -1731,6 +1755,9 @@ impl ManifestSeed {
 ///
 /// The scan before a version change passes hints with no mtimes, so it hashes
 /// every file.
+///
+/// Except for an undo, the seed carries History's folder names, so the scan
+/// lists each file under them (see [`dohc_engine_files::folder_names`]).
 ///
 /// With hints, the seed also lists a head the store leaves off when dohc's
 /// last write at its path put exactly that head there and capture's last
@@ -1753,6 +1780,16 @@ async fn manifest_seed(
         }
         Err(error) => return Err(error),
     };
+    let folders = if undo.is_some() {
+        None
+    } else {
+        actor
+            .folder_names_since(workspace_id.to_owned(), None)
+            .await?
+    };
+    let names = folders
+        .as_ref()
+        .map_or_else(Arc::default, |folders| Arc::clone(&folders.names));
     let (mut entries, last_look) = if let Some((operation, excluded)) = undo {
         // Include authored heads so outside edits reconcile into the affected objects.
         let entries = actor
@@ -1772,8 +1809,11 @@ async fn manifest_seed(
             .await?;
         (entries, Vec::new())
     };
-    if entries.is_empty() && last_look.is_empty() {
-        return Ok(ManifestSeed::Existing(None));
+    if entries.is_empty() && last_look.is_empty() && names.is_empty() {
+        return Ok(ManifestSeed::Existing {
+            manifest: None,
+            folders,
+        });
     }
     // Every capture-owned entry is seeded — including paths the current
     // policy narrows out, but with a SENTINEL hash. That single choice
@@ -1812,8 +1852,11 @@ async fn manifest_seed(
         }
         entries.extend(added);
     }
-    if entries.is_empty() {
-        return Ok(ManifestSeed::Existing(None));
+    if entries.is_empty() && names.is_empty() {
+        return Ok(ManifestSeed::Existing {
+            manifest: None,
+            folders,
+        });
     }
     let manifest = ScanManifest::from_entries(entries.into_iter().map(|entry| {
         let (size, sha256, mtime_ms) =
@@ -1832,8 +1875,12 @@ async fn manifest_seed(
                 file_identity,
             },
         )
-    }));
-    Ok(ManifestSeed::Existing(Some((manifest, ScanGeneration(1)))))
+    }))
+    .with_history_folders(names);
+    Ok(ManifestSeed::Existing {
+        manifest: Some((manifest, ScanGeneration(1))),
+        folders,
+    })
 }
 
 /// The seeded `(size, sha256, mtime_ms)` for one captured entry. A narrowed
@@ -2415,6 +2462,14 @@ struct RealEnv {
     quarantine_retry_at: Option<tokio::time::Instant>,
     /// What the driver knows of `.dohc/engine/capture-stat-hints`.
     stat_hints: StatHintsState,
+    /// The folder names the current layer lists files under.
+    names: LayerNames,
+    /// What the current layer's opening scan found of folders stored under
+    /// another name. `None` until it has looked.
+    folders: Option<LayerFolders>,
+    /// What the disk called each folder at the last layer's last look. `None`
+    /// before the first one ends, when the stat hints say it.
+    disk_names: Option<DiskNames>,
 }
 
 /// What a driver knows of its workspace's stat-hints and file-ids sidecars.
@@ -2546,9 +2601,12 @@ impl RealEnv {
         } else {
             self.stat_hints.revision
         };
-        let Ok(Some(snapshot)) = files.stat_hints(unless_revision).await else {
+        let Ok(Some(mut snapshot)) = files.stat_hints(unless_revision).await else {
             return;
         };
+        if let Some(folders) = &self.folders {
+            snapshot.entries = folders.settled_entries(snapshot.entries);
+        }
         // Without the policy, narrowed paths can't be told apart; wait for it.
         let PolicyState::Known(policy) = read_capture_policy(&self.root) else {
             return;
@@ -2715,6 +2773,36 @@ impl RealEnv {
     }
 }
 
+/// Rename the folders on disk whose name changed in History, those whose time
+/// has come. Called under the apply gate, after a look has listed their files
+/// under History's names. Returns whether any took its name.
+async fn follow_history_names(
+    root: &Path,
+    actor: &ActorHandle,
+    folders: Option<&mut LayerFolders>,
+) -> bool {
+    let now = tokio::time::Instant::now();
+    let Some((folders, due)) = folders.and_then(|folders| {
+        let due = folders.due(now)?;
+        Some((folders, due))
+    }) else {
+        return false;
+    };
+    let root = root.to_path_buf();
+    let tried = actor.between_writes(move || {
+        due.into_iter()
+            .map(|folder| {
+                let outcome = take_history_name(&root, &folder);
+                (folder, outcome)
+            })
+            .collect()
+    });
+    match tried.await {
+        Ok(tried) => folders.tried(tried, now),
+        Err(_) => false,
+    }
+}
+
 impl DriverEnv for RealEnv {
     type Layer = FilesLayer;
 
@@ -2787,6 +2875,8 @@ impl DriverEnv for RealEnv {
         self.stat_hints.file_ids_digest = loaded.file_ids_digest;
         self.stat_hints.root_identity = loaded.root_identity;
         self.stat_hints.identities_filled = false;
+        self.folders = None;
+        let hinted = DiskNames::of(loaded.hints.stat_hints.paths());
         #[cfg(feature = "harness")]
         let mut manifest_phase =
             dohc_engine_storage::capture_phase::Phase::new("manifest_seed", None, 0, false);
@@ -2804,7 +2894,11 @@ impl DriverEnv for RealEnv {
                 // Empty is the conservative capture fallback, but a failed
                 // authoritative seed read can never prove a fresh import.
                 self.status.mark_degraded();
-                (ManifestSeed::Existing(None), false)
+                let seed = ManifestSeed::Existing {
+                    manifest: None,
+                    folders: None,
+                };
+                (seed, false)
             }
         };
         #[cfg(feature = "harness")]
@@ -2813,6 +2907,7 @@ impl DriverEnv for RealEnv {
             drop(manifest_phase);
         }
         let workspace_missing = seed.is_workspace_missing();
+        self.names = LayerNames::new(seed.folders());
         let refresh_epoch = self.refresh_epoch.load(Ordering::Acquire);
         #[cfg(feature = "harness")]
         let mut scan_phase =
@@ -2868,6 +2963,15 @@ impl DriverEnv for RealEnv {
             && let Some(probe) = &self.apply_probe
         {
             probe.pause_initial_if_armed(cancel).await;
+        }
+
+        if let ReconcileRun::Completed(plan) = &initial.run {
+            let mut before = self.disk_names.take().unwrap_or(hinted);
+            before.extend(std::mem::take(&mut *crate::lock(
+                &self.status.folders_renamed,
+            )));
+            self.folders = Some(LayerFolders::new(&plan.respelled_folders, &before));
+            self.disk_names = Some(before);
         }
 
         // The startup baseline is one pass: one correlation id and one
@@ -3062,11 +3166,15 @@ impl DriverEnv for RealEnv {
             let _ = self.actor.between_writes(forget).await;
         }
         self.set_live_files(Some(fresh.files.handle()));
+        // With the folders this look recorded.
+        self.names.changed(&self.actor, &self.workspace_id).await;
+        let renamed = !cancel.is_cancelled()
+            && follow_history_names(&self.root, &self.actor, self.folders.as_mut()).await;
         // The baseline paired every settled file, so the next open can reuse
         // them even if this session ends before a throttled write.
         drop(_apply_guard);
         drop(_links_hold);
-        if settled && !cancel.is_cancelled() {
+        if renamed || settled && !cancel.is_cancelled() {
             self.persist_stat_hints(&fresh.files.handle(), false).await;
         }
         Ok(fresh)
@@ -3089,7 +3197,7 @@ impl DriverEnv for RealEnv {
         #[cfg(feature = "harness")]
         drop(gate_wait);
         let _links_hold = self.actor.hold_link_drain();
-        if self.refresh_due(layer) {
+        if self.refresh_due(layer) || !crate::lock(&self.status.folders_renamed).is_empty() {
             return TickIo::RefreshRequired;
         }
         let files = layer.files.handle();
@@ -3106,15 +3214,23 @@ impl DriverEnv for RealEnv {
             self.actor.offer_released_link_rewrites(&self.workspace_id);
         }
         let run = reconcile_if_dirty_bound(&self.root, &files, cancel.child_token()).await;
-        if matches!(
+        let completed = matches!(
             &run,
             Ok(RootBoundRun {
                 run: ReconcileRun::Completed(_),
                 ..
             })
-        ) && let Some(probe) = &self.apply_probe
-        {
+        );
+        if completed && let Some(probe) = &self.apply_probe {
             probe.pause_if_armed().await;
+        }
+        if let Ok(found) = &run
+            && self
+                .names
+                .are_outdated(&self.actor, &self.workspace_id, &found.run)
+                .await
+        {
+            return TickIo::RefreshRequired;
         }
         let tick = match run {
             // Converged means at quiescence — except with a NON-EMPTY
@@ -3238,6 +3354,11 @@ impl DriverEnv for RealEnv {
         self.actor
             .retry_pending_link_rewrites(&self.workspace_id)
             .await;
+        if completed {
+            // With the folders this look recorded.
+            self.names.changed(&self.actor, &self.workspace_id).await;
+        }
+        let renamed = follow_history_names(&self.root, &self.actor, self.folders.as_mut()).await;
         drop(_apply_guard);
         drop(_links_hold);
         // The Windows scan reads no file IDs from its folder listing, so a
@@ -3252,14 +3373,21 @@ impl DriverEnv for RealEnv {
         {
             self.stat_hints.identities_filled = !remaining;
         }
-        if tick == TickIo::Converged && self.stat_hints_persist_due() {
-            self.persist_stat_hints(&files, false).await;
+        if renamed || tick == TickIo::Converged && self.stat_hints_persist_due() {
+            self.persist_stat_hints(&files, renamed).await;
         }
         tick
     }
 
     async fn stop_layer(&mut self, layer: FilesLayer) {
-        self.persist_stat_hints(&layer.files.handle(), true).await;
+        let files = layer.files.handle();
+        self.persist_stat_hints(&files, true).await;
+        if let Some(folders) = &self.folders
+            && let Ok(Some(seen)) = files.stat_hints(None).await
+        {
+            let seen = folders.settled_entries(seen.entries);
+            self.disk_names = Some(DiskNames::of(seen.iter().map(|entry| entry.path.as_str())));
+        }
         self.set_live_files(None);
         layer.stop().await;
     }

@@ -653,6 +653,7 @@
   "apps/desktop/src/workspaces/explorerMenu.test.ts": 0.104,
   "apps/desktop/src/workspaces/folderEntries.test.ts": 0.05,
   "apps/desktop/src/workspaces/folderReference.test.ts": 0.05,
+  "apps/desktop/src/workspaces/folderRenameSync.e2e.test.ts": 21.724,
   "apps/desktop/src/workspaces/forgottenShareViews.test.ts": 0.05,
   "apps/desktop/src/workspaces/fundraiserExample.test.ts": 3.29,
   "apps/desktop/src/workspaces/hexTacticsExample.test.ts": 1.499,

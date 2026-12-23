@@ -57,9 +57,15 @@ pub(crate) fn track_revisions(conn: &Connection) -> Result<(), StorageError> {
            INSERT INTO link_resolver_revision VALUES(OLD.workspace_id,OLD.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1; END;
          CREATE TEMP TRIGGER IF NOT EXISTS resolver_alias_update AFTER UPDATE ON main.path_aliases WHEN OLD.workspace_id IS NOT NEW.workspace_id OR OLD.version_id IS NOT NEW.version_id OR OLD.path IS NOT NEW.path OR OLD.object_id IS NOT NEW.object_id BEGIN
            INSERT INTO link_resolver_revision VALUES(OLD.workspace_id,OLD.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1;
-           INSERT INTO link_resolver_revision VALUES(NEW.workspace_id,NEW.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1; END;"
+           INSERT INTO link_resolver_revision VALUES(NEW.workspace_id,NEW.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1; END;
+         CREATE TEMP TRIGGER IF NOT EXISTS resolver_secret_insert AFTER INSERT ON main.secret_files BEGIN
+           INSERT INTO link_resolver_revision VALUES(NEW.workspace_id,NEW.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1; END;
+         CREATE TEMP TRIGGER IF NOT EXISTS resolver_secret_delete AFTER DELETE ON main.secret_files BEGIN
+           INSERT INTO link_resolver_revision VALUES(OLD.workspace_id,OLD.version_id,1) ON CONFLICT(workspace_id,version_id) DO UPDATE SET revision=revision+1; END;"
     ).map_err(sql)
 }
+/// Changes whenever a file of the version is added, renamed or removed,
+/// protected files included.
 pub(crate) fn revision(
     conn: &Connection,
     ws: &str,
@@ -109,7 +115,7 @@ mod tests {
         filled(Connection::open_in_memory().unwrap())
     }
     fn filled(c: Connection) -> Connection {
-        c.execute_batch("CREATE TABLE path_aliases(workspace_id TEXT,version_id TEXT,path TEXT,object_id TEXT); INSERT INTO path_aliases VALUES('ws','main','a.md','a'),('ws','fork','b.md','b');").unwrap();
+        c.execute_batch("CREATE TABLE path_aliases(workspace_id TEXT,version_id TEXT,path TEXT,object_id TEXT); CREATE TABLE secret_files(workspace_id TEXT,version_id TEXT,path TEXT); INSERT INTO path_aliases VALUES('ws','main','a.md','a'),('ws','fork','b.md','b');").unwrap();
         c
     }
     fn get(c: &Connection, cache: &Arc<Mutex<Cache>>, version: &str) -> Arc<Resolver> {
@@ -140,6 +146,20 @@ mod tests {
         c.execute_batch("DELETE FROM path_aliases WHERE path='x.md';")
             .unwrap();
         assert_eq!(get(&c, &cache, "main").resolve("s.md", "x"), None);
+    }
+    #[test]
+    fn a_protected_file_moved_alone_changes_the_revision() {
+        // A pull moves one by adding it at its new path and deleting the old.
+        let c = conn();
+        let at = |version| revision(&c, "ws", version).unwrap();
+        let (main, fork) = (at("main"), at("fork"));
+        c.execute_batch("INSERT INTO secret_files VALUES('ws','main','Docs/.env');")
+            .unwrap();
+        let added = at("main");
+        assert_ne!(added, main);
+        c.execute_batch("DELETE FROM secret_files;").unwrap();
+        assert_ne!(at("main"), added);
+        assert_eq!(at("fork"), fork);
     }
     #[test]
     fn a_large_home_keeps_its_lookup_until_a_path_changes() {

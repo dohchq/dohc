@@ -11827,7 +11827,7 @@ function registerIpcHandlers(): AgentDoors {
         : null;
     },
     withoutEditors: (workspace, path, change) =>
-      engineYDocSessionIpc.withLiveEditingChange(workspace.attachmentId, path, change),
+      engineYDocSessionIpc.withLiveEditingChange(workspace, path, change),
     ownerLiveQuarantines: (workspace) => ownerLive.ownerLiveQuarantines(workspace.workspaceId),
     unwrittenOwnerLiveReleases: (workspace) =>
       ownerLive.unwrittenOwnerLiveReleases(workspace.workspaceId),

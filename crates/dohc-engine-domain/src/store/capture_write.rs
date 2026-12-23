@@ -1943,12 +1943,13 @@ const NEWEST_JOB_AT_ALIAS_SQL: &str = "(SELECT n.rowid FROM materialization_jobs
 
 /// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
 /// so [`head_on_disk_sql`] counts it until a job at the path is pending or
-/// newer. The caller read those bytes at exactly that spelling. Records
-/// nothing, and returns false, unless the head is in the active version (the
-/// one on disk), still holds those bytes, and only this rule could count it:
-/// capture and Y.Doc heads have their own, a pending job or capture hold means
-/// the bytes may move, and a newer conflict stays the newest job there for the
-/// readers that show it.
+/// newer. The caller read those bytes where the disk stores that path's file
+/// (`dohc_engine_files::folder_names::stored_at`). Records nothing, and returns
+/// false, unless the head is in the active version (the one on disk), still
+/// holds those bytes, and only this rule could count it: capture and Y.Doc
+/// heads have their own, a pending job or capture hold means the bytes may
+/// move, and a newer conflict stays the newest job there for the readers that
+/// show it.
 pub fn record_head_observed_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
