@@ -65,6 +65,19 @@ it("refuses a file over the limit without asking", async () => {
   expect(ask).not.toHaveBeenCalled();
 });
 
+it("says when the workspace leaves a file out of History", async () => {
+  const { track, capture, large } = setup();
+  track.mockRejectedValueOnce(
+    Object.assign(new Error("refused"), {
+      wireError: { code: "INVALID_PARAMS", message: "large-file-excluded" },
+    }),
+  );
+  await expect(large.keep(home, { ...film, path: "renders/film.mp4" }, "window")).rejects.toThrow(
+    "This workspace leaves film.mp4 out of History, so it can't go on a canvas.",
+  );
+  expect(capture).not.toHaveBeenCalled();
+});
+
 it("catches the engine up when a synced file has just grown too large", async () => {
   const { track, capture, large } = setup({ enabled: true, paths: [] });
   track.mockRejectedValueOnce(

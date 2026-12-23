@@ -34,6 +34,16 @@ export class LargeFileDeclinedError extends Error {
   }
 }
 
+/** The folder scan skips this file, so History could not keep it. */
+export class LargeFileExcludedError extends Error {
+  constructor(name: string) {
+    super(
+      `This workspace leaves ${name} out of History, so it can't go on a canvas. Rename or move it, then try again.`,
+    );
+    this.name = "LargeFileExcludedError";
+  }
+}
+
 function refusal(error: unknown): string {
   const wire = (error as { wireError?: { message?: unknown } } | null)?.wireError?.message;
   return typeof wire === "string" ? wire : error instanceof Error ? error.message : "";
@@ -100,6 +110,8 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       try {
         await track();
       } catch (error) {
+        if (refusal(error) === "large-file-excluded")
+          throw new LargeFileExcludedError(basename(path));
         // The engine still holds the smaller file this one grew from.
         if (refusal(error) !== "large-file-replaces-synced") throw error;
         await deps.capture(workspace);

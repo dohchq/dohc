@@ -539,6 +539,8 @@ export function readError(error: unknown): ReadError {
   // A file too large to place or link: the sentence names its size and the limit.
   if (name === "WorkFileTooLargeError")
     return { words: message, mapped: false, cause: null, canRetry: false };
+  if (name === "LargeFileExcludedError")
+    return { words: message, mapped: false, cause: null, canRetry: false };
   // The person chose not to add a file too large to sync.
   if (name === "LargeFileDeclinedError") return { words: message, mapped: false, cause: null };
   if (name === "ReservedWorkspaceIdError") {
