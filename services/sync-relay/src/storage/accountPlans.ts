@@ -51,26 +51,19 @@ export const ACCOUNT_STORAGE_BYTES_SQL =
 // Intake workspaces serve one dataset revision for their owner and never count as homes.
 const WORKSPACES_SQL = `SELECT count(*) AS n FROM sync_relay_workspaces w WHERE w.owner_user_id=?
   AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id=w.workspace_id)`;
-// Each app live on a link, a canvas recipient's grant or a workspace counts once, however many versions it keeps.
-// A phone-only Owner Publication, a member's app, a revoked/rotated grant, an ended membership
-// and an app the operator took down don't count.
+// Each app live on a link or a canvas recipient's grant counts once, however many versions it keeps.
+// A phone-only Owner Publication, a Workspace Publication or Member app (which no one opens now), a revoked/rotated
+// grant and an app the operator took down don't count.
 const PUBLICATIONS_SQL = `SELECT count(*) AS n FROM (SELECT DISTINCT p.workspace_id,p.audience,p.share_id,p.grant_id,p.grant_generation,
     CASE WHEN json_valid(CAST(b.content AS TEXT)) THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END
   FROM sync_relay_app_publications p
   JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.manifest_sha256
   WHERE p.owner_user_id=? AND p.active=1 AND p.audience<>'owner'
-    AND (
-      (p.audience='link' AND EXISTS (
-        SELECT 1 FROM sync_relay_share_grants g
-        WHERE g.grant_id=p.grant_id AND g.share_id=p.share_id
-          AND g.status='active' AND g.revoked_at_ms IS NULL AND g.generation=p.grant_generation
-      ))
-      OR (p.audience='workspace' AND EXISTS (
-        SELECT 1 FROM sync_relay_workspace_memberships wm
-        WHERE wm.workspace_id=p.workspace_id AND wm.share_id=p.share_id
-      ))
+    AND p.audience='link' AND EXISTS (
+      SELECT 1 FROM sync_relay_share_grants g
+      WHERE g.grant_id=p.grant_id AND g.share_id=p.share_id
+        AND g.status='active' AND g.revoked_at_ms IS NULL AND g.generation=p.grant_generation
     )
-    AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
     AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id))`;
 
 const count = (storage: StorageContext, sql: string, userId: string) =>

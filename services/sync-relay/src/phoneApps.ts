@@ -13,7 +13,6 @@ import { badRequest, notFound, RelayError, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { memberAppPage, memberAppRow, workspaceAppPage } from "./storage/memberApps";
 import {
   approvePhoneApp,
   currentOwnerApp,
@@ -51,7 +50,6 @@ const LAUNCH_HOST = /^[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63}){1,8}$/;
 
 const OPERATIONS = new Set([
   "apps",
-  "memberApps",
   "appReview",
   "appSource",
   "appApprove",
@@ -90,16 +88,13 @@ function revision(value: unknown): number {
 type Served = ReturnType<RelayDatasetHost["servedPublication"]>;
 
 /**
- * The owner's published apps and the workspace's Member apps for the phone:
- * the catalogs, each version's review and declared source, the phone's
- * approval, and launch grants that share-web redeems for an app session. Only
- * a publication row is ever listed or launched, so an app approved to run only
- * on a computer is absent. The phone opens only apps over transactional
- * Collections or that request nothing in the workspace. A Member app runs for
- * the owner as for any viewer: within both its author's and the owner's reach,
- * and only once the owner allowed what it can do. A Member or an Admin sees
- * the workspace's official apps instead of the owner's published ones, and the
- * Member apps both reaches allow, and each runs within their own reach.
+ * The owner's published apps for the owner's phone: the catalog, each
+ * version's review and declared source, the phone's approval, and launch
+ * grants that share-web redeems for an app session. Only a publication row is
+ * ever listed or launched, so an app approved to run only on a computer is
+ * absent. The phone opens only apps over transactional Collections or that
+ * request nothing in the workspace. Only the workspace's owner reaches any of
+ * it.
  */
 export function createPhoneApps(options: {
   storage: SyncRelayStorage;
@@ -112,11 +107,9 @@ export function createPhoneApps(options: {
   endShareWebLaunches?(launchHashes: readonly string[]): void;
   /**
    * The app backend's own lookup, as it runs on every launch call: its Collections are installed here at compatible
-   * revisions and, for a Member app, both reaches hold. It starts no worker and runs no app code. Throws when it
-   * would refuse; while `reviewing`, a Member app the person hasn't allowed is still answered.
+   * revisions. It starts no worker and runs no app code. Throws when it would refuse.
    */
   served(auth: AppBackendAuth, publicationId: string, reviewing: boolean): Served;
-  authorName?(userId: string): Promise<string | null>;
 }) {
   const { storage } = options;
   const context = storage as StorageContext;
@@ -197,44 +190,6 @@ export function createPhoneApps(options: {
     }
   }
 
-  function workspaceApp(userId: string, workspaceId: string, id: string) {
-    const row = context.db
-      .prepare(
-        `SELECT p.created_at_ms FROM sync_relay_app_publications p WHERE p.workspace_id=? AND p.publication_id=?
-         AND p.active=1 AND p.audience='workspace'
-         AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
-         AND NOT EXISTS (SELECT 1 FROM sync_relay_app_publication_takedowns t WHERE t.publication_id=p.publication_id)`,
-      )
-      .get(workspaceId, id);
-    if (!row || !options.limits) throw notFound();
-    const published = served(userId, workspaceId, id, false, false);
-    if (
-      !published ||
-      published.local ||
-      published.member ||
-      hiddenFile(published.candidate.appRoot) ||
-      published.candidate.capabilities.some((capability) => capability.kind !== "dataset")
-    )
-      throw notFound();
-    return {
-      candidate: published.candidate,
-      authorityRevision: published.authorityRevision,
-      createdAtMs: Number(row.created_at_ms),
-      approvalProvenance: undefined,
-    };
-  }
-
-  function memberApp(userId: string, workspaceId: string, id: string, reviewing: boolean) {
-    const row = memberAppRow(context, id);
-    if (!row || row.workspaceId !== workspaceId || !options.limits) throw notFound();
-    const published = served(userId, workspaceId, id, reviewing, false);
-    if (!published?.member || published.local || hiddenFile(published.candidate.appRoot))
-      throw notFound();
-    return { ...published, member: published.member, createdAtMs: row.createdAtMs };
-  }
-  const allowed = (app: ReturnType<typeof memberApp>) => app.member.consent === "current";
-  const isMemberApp = (workspaceId: string, id: string) =>
-    memberAppRow(context, id)?.workspaceId === workspaceId;
   const launchMaxExpiry = new Map<string, number>();
 
   function ended(launchHashes: readonly string[]): void {
@@ -246,7 +201,7 @@ export function createPhoneApps(options: {
   }
 
   // Everything a launch is bound to except its sign-in: the launch, its expiry, its approval, the publication
-  // at the launch's revision, the fence, the person's place in the workspace and their Show on phone. Plain reads
+  // at the launch's revision, the fence, the workspace's ownership and its Show on phone. Plain reads
   // with no transaction of their own, so the dataset host runs this inside each commit.
   function holds(binding: PhoneAppBinding, launchHash: string): void {
     const { userId, workspaceId } = binding;
@@ -261,16 +216,13 @@ export function createPhoneApps(options: {
     userId: string,
     workspaceId: string,
     id: string,
-    reviewing: boolean,
     phone = false,
     running = false,
     allowRestorable = false,
-  ) =>
-    isMemberApp(workspaceId, id)
-      ? memberApp(userId, workspaceId, id, reviewing)
-      : storage.workspaces.isOwnedBy(workspaceId, userId)
-        ? publication(userId, workspaceId, id, phone, running, allowRestorable)
-        : workspaceApp(userId, workspaceId, id);
+  ) => {
+    if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
+    return publication(userId, workspaceId, id, phone, running, allowRestorable);
+  };
   // The sign-in, read from the session table, then the rest after that wait, and the publication in full.
   async function recheck(binding: PhoneAppBinding, launchHash: string): Promise<void> {
     const { userId, sessionId, workspaceId } = binding;
@@ -279,25 +231,8 @@ export function createPhoneApps(options: {
       throw notFound();
     }
     holds(binding, launchHash);
-    const current = app(userId, workspaceId, binding.publicationId, false, true, true);
+    const current = app(userId, workspaceId, binding.publicationId, true, true);
     if (current.authorityRevision !== binding.authorityRevision) throw notFound();
-  }
-
-  function authors(workspaceId: string, operation: string, input: unknown): string[] {
-    if (operation === "memberApps") {
-      const cursor = (input as { cursor?: unknown } | null)?.cursor;
-      return [
-        ...new Set(
-          memberAppPage(context, workspaceId, typeof cursor === "string" ? cursor : "").rows.map(
-            (row) => row.publisherUserId,
-          ),
-        ),
-      ];
-    }
-    const id = (input as { publicationId?: unknown } | null)?.publicationId;
-    if (operation !== "appReview" || typeof id !== "string") return [];
-    const row = memberAppRow(context, id);
-    return row?.workspaceId === workspaceId ? [row.publisherUserId] : [];
   }
 
   return {
@@ -330,72 +265,12 @@ export function createPhoneApps(options: {
     },
 
     /**
-     * The names of the authors a read shows. Null when it shows none, so the route answers with no wait; otherwise
-     * the route checks the sign-in again after this wait and before `run`.
+     * One app operation for `caller` in a workspace it owns while it shows on
+     * their phone. The route has checked both. Approving and launching take a
+     * phone sign-in.
      */
-    async names(
-      workspaceId: string,
-      operation: string,
-      input: unknown,
-    ): Promise<Map<string, string | null> | null> {
-      const ids = authors(workspaceId, operation, input);
-      if (!ids.length) return null;
-      return new Map(
-        await Promise.all(
-          ids.map(
-            async (id) => [id, (await options.authorName?.(id).catch(() => null)) ?? null] as const,
-          ),
-        ),
-      );
-    },
-
-    /**
-     * One app operation for `caller` in a workspace it owns or joined while it
-     * shows on their phone. The route has checked both. Approving and launching
-     * take a phone sign-in.
-     */
-    run(
-      caller: AccountSession,
-      workspaceId: string,
-      operation: string,
-      input: unknown,
-      names: ReadonlyMap<string, string | null> = new Map(),
-    ): unknown {
+    run(caller: AccountSession, workspaceId: string, operation: string, input: unknown): unknown {
       const userId = caller.userId;
-      if (operation === "memberApps") {
-        const { cursor } = args(input, [], ["cursor"]);
-        if (cursor !== undefined && (typeof cursor !== "string" || !PUBLICATION.test(cursor)))
-          throw badRequest("Invalid app cursor.");
-        if (!options.limits) return phoneWire("memberApps", { memberApps: [], nextCursor: null });
-        const page = memberAppPage(context, workspaceId, cursor ?? "");
-        return phoneWire("memberApps", {
-          memberApps: page.rows.flatMap((row) => {
-            // A Member app's row always has its slug; only an official Workspace Publication's has none.
-            const name = row.slug;
-            if (name === null) return [];
-            let app;
-            try {
-              app = memberApp(userId, workspaceId, row.publicationId, true);
-            } catch (error) {
-              if (error instanceof RelayError) return [];
-              throw error;
-            }
-            return [
-              {
-                publicationId: row.publicationId,
-                authorityRevision: app.authorityRevision,
-                appRoot: app.candidate.appRoot,
-                sourceRevision: app.candidate.sourceRevision,
-                approved: allowed(app),
-                name,
-                author: { name: names.get(row.publisherUserId) ?? null },
-                consent: app.member.consent,
-              },
-            ];
-          }),
-          nextCursor: page.nextCursor,
-        });
-      }
       if (operation === "apps") {
         const { cursor } = args(input, [], ["cursor"]);
         if (cursor !== undefined && (typeof cursor !== "string" || !PUBLICATION.test(cursor)))
@@ -403,7 +278,7 @@ export function createPhoneApps(options: {
         if (!options.limits) return phoneWire("apps", { apps: [], nextCursor: null });
         const listed = (row: {
           publicationId: string;
-          audience: "link" | "workspace" | "owner";
+          audience: "link" | "owner";
           authorityRevision: number;
           createdAtMs: number;
           appRoot: string;
@@ -417,36 +292,7 @@ export function createPhoneApps(options: {
           sourceRevision: row.sourceRevision,
           approved: true,
         });
-        if (!storage.workspaces.isOwnedBy(workspaceId, userId)) {
-          const page = workspaceAppPage(context, workspaceId, `w${cursor ?? ""}`);
-          return phoneWire("apps", {
-            apps: page.rows.flatMap(({ kind, publicationId }) => {
-              if (kind !== "workspace") return [];
-              try {
-                const { authorityRevision, candidate, createdAtMs } = workspaceApp(
-                  userId,
-                  workspaceId,
-                  publicationId,
-                );
-                const { appRoot, sourceRevision } = candidate;
-                return [
-                  listed({
-                    publicationId,
-                    audience: "workspace",
-                    authorityRevision,
-                    createdAtMs,
-                    appRoot,
-                    sourceRevision,
-                  }),
-                ];
-              } catch (error) {
-                if (error instanceof RelayError) return [];
-                throw error;
-              }
-            }),
-            nextCursor: page.nextCursor?.startsWith("w") ? page.nextCursor.slice(1) : null,
-          });
-        }
+        if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
         const page = storage.listAppPublications({
           workspaceId,
           ownerUserId: userId,
@@ -485,18 +331,15 @@ export function createPhoneApps(options: {
           : operation === "appApprove" || operation === "appLaunch"
             ? ["publicationId", "authorityRevision"]
             : ["publicationId"],
-        operation === "appApprove" ? ["scopeDigest", "expectedApprovedPublicationId"] : [],
+        operation === "appApprove" ? ["expectedApprovedPublicationId"] : [],
       );
       const id = publicationId(body.publicationId);
       const hasExpectedApproved = "expectedApprovedPublicationId" in body;
-      if (!isMemberApp(workspaceId, id) && body.scopeDigest !== undefined)
-        throw badRequest("Invalid app arguments.");
       if (
         hasExpectedApproved &&
-        (isMemberApp(workspaceId, id) ||
-          (body.expectedApprovedPublicationId !== null &&
-            (typeof body.expectedApprovedPublicationId !== "string" ||
-              !PUBLICATION.test(body.expectedApprovedPublicationId))))
+        body.expectedApprovedPublicationId !== null &&
+        (typeof body.expectedApprovedPublicationId !== "string" ||
+          !PUBLICATION.test(body.expectedApprovedPublicationId))
       )
         throw badRequest("Invalid app arguments.");
       if (operation === "appRevoke") {
@@ -512,19 +355,18 @@ export function createPhoneApps(options: {
         userId,
         workspaceId,
         id,
-        operation !== "appLaunch",
         caller.clientKind === "phone",
         false,
         operation === "appReview" ||
           operation === "appSource" ||
           (operation === "appApprove" && hasExpectedApproved),
       );
-      const restorable = "ownerState" in row && row.ownerState === "replaced";
+      const restorable = row.ownerState === "replaced";
       const approval = phoneAppApproval(storage, { userId, workspaceId, publicationId: id });
-      const approved = "member" in row ? allowed(row) : !restorable;
+      const approved = !restorable;
       if (operation === "appReview") {
         const { candidate } = row;
-        const provenance = "member" in row ? undefined : row.approvalProvenance;
+        const provenance = row.approvalProvenance;
         const expectedApprovedPublicationId = restorable
           ? currentOwnerApp(storage, { userId, workspaceId, appRoot: candidate.appRoot })
           : null;
@@ -547,7 +389,7 @@ export function createPhoneApps(options: {
           }
         }
         const previousVersions =
-          !restorable && "ownerState" in row
+          !restorable && row.ownerState !== undefined
             ? retainedOwnerRollbackCandidates(storage, {
                 userId,
                 workspaceId,
@@ -575,7 +417,7 @@ export function createPhoneApps(options: {
             : [];
         return {
           publicationId: id,
-          audience: "owner" in row ? publicationAudience(row.owner) : ("workspace" as const),
+          audience: publicationAudience(row.owner),
           authorityRevision: row.authorityRevision,
           createdAtMs: row.createdAtMs,
           ...(capabilityChange ? { capabilityChange } : {}),
@@ -591,37 +433,15 @@ export function createPhoneApps(options: {
             .filter((file) => !hiddenFile(file.path))
             .map(({ path, byteLength }) => ({ path, byteLength })),
           approved,
-          revocable: "member" in row ? approval !== null : false,
+          revocable: false,
           approval:
             approved && approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
               : null,
-          ...("member" in row
-            ? {
-                name: row.member.slug,
-                author: { name: names.get(row.member.publisherUserId) ?? null },
-                consent: row.member.consent,
-                scopeDigest: row.member.digest,
-                capabilities: row.capabilities.map((capability) => {
-                  const { operationIds, access } = row.member.scope.find(
-                    (value) => value.datasetId === capability.datasetId,
-                  )!;
-                  return {
-                    ...capability,
-                    access,
-                    operationIds,
-                    operations: capability.operations.filter((value) =>
-                      operationIds.includes(value.operationId),
-                    ),
-                  };
-                }),
-              }
-            : {
-                author: null,
-                consent: null,
-                scopeDigest: null,
-                capabilities: candidate.capabilities,
-              }),
+          author: null,
+          consent: null,
+          scopeDigest: null,
+          capabilities: candidate.capabilities,
         };
       }
       if (operation === "appSource") {
@@ -644,15 +464,9 @@ export function createPhoneApps(options: {
         throw relayError("conflict", "This app changed. Review it again.");
       if (operation === "appApprove") {
         if (!restorable && hasExpectedApproved)
-          throw "ownerState" in row
+          throw row.ownerState !== undefined
             ? relayError("conflict", "This app changed. Review it again.")
             : badRequest("Invalid app arguments.");
-        if (
-          "member" in row &&
-          body.scopeDigest !== undefined &&
-          body.scopeDigest !== row.member.digest
-        )
-          throw relayError("conflict", "This app changed. Review it again.");
         const now = options.nowMs();
         const { approval, launchHashes } = context.tx(() => {
           if (restorable) {

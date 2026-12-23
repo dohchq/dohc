@@ -49,7 +49,6 @@ import { initializeCanvasListFolderSchema } from "./canvasListFolders";
 import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeSharedCollectionSchema } from "./sharedCollections";
 import { initializeCurrentFileKeySchema } from "./currentFiles";
-import { initializeAccessRuleSchema } from "./accessRules";
 import { initializeAccountEmails } from "./accountEmails";
 import {
   initializePushDeviceSchema,
@@ -77,16 +76,17 @@ import { initializePhoneAppSchema } from "./phoneApps";
 import { initializeOwnerAppSendFailureSchema } from "./ownerAppSendFailures";
 import { initializeShareInvitationEmailSchema } from "./shareInvitationEmails";
 import {
+  initializeAccessRuleSchema,
+  initializeGroupRuleSchema,
+  initializeMemberAppSchema,
   initializeWorkspaceLevelChanges,
   initializeWorkspaceMemberSchema,
-} from "./workspaceMembers";
+} from "./retiredMembershipSchema";
 import { initializeAccountNames } from "./accountNames";
-import { initializeGroupRuleSchema } from "./groupRules";
 import { initializeDeletedMessageSchema } from "./messageDeletes";
 import { initializeWorkspaceSecretSchema } from "./workspaceSecrets";
 import { initializeOutboundWebhookSchema } from "./outboundWebhooks";
 import { initializeIncomingWebhookSchema } from "./incomingWebhooks";
-import { initializeMemberAppSchema } from "./memberApps";
 import { initializePublicationFeed } from "./publicationFeed";
 import type { SqliteDb } from "./types";
 

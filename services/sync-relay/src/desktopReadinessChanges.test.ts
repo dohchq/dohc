@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { folderMarkerText, parseAccessRule } from "@dohc/security-contract/access-rules";
 import { notifyDesktopReadiness, observeDesktopReadiness } from "./desktopReadinessChanges";
 import { fixture as ticketFixture, scope } from "./liveTickets.test-helper";
 import { hasRelayWriteObservers, notifyRelayWrite, observeRelayWrites } from "./relayWriteChanges";
@@ -57,11 +56,9 @@ it("routes share, workspace and path changes without waking other waits or follo
 });
 
 const KEY = "k".repeat(32);
-const MARKER = "docs/.dohc-access";
 
-// A workspace whose members hold Edit on the members' Share, and whose path
-// Share gives reader-1 Edit on docs/a.md. Three waits: a member's, the
-// reader's, and one in another workspace.
+// A workspace whose path Share gives reader-1 Edit on docs/a.md. Two waits:
+// the reader's, and one in another workspace.
 async function home() {
   const f = await ticketFixture();
   cleanups.push(f.close);
@@ -72,49 +69,7 @@ async function home() {
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  expect(
-    storage.members.invite({
-      workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  const setLevel = (level: "view" | "edit") =>
-    storage.members.setLevel({
-      workspaceId,
-      actorUserId: "owner-1",
-      level,
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    });
-  expect(setLevel("edit")).toEqual({ ok: true });
   initializeAccountDeletion(storage, KEY);
-  const rule = (change: Parameters<typeof storage.changeFolderRule>[0]["change"]) => {
-    const result = storage.changeFolderRule({
-      workspaceId,
-      actorUserId: "owner-1",
-      change,
-      nowMs: 7,
-    });
-    if (!result.ok) throw new Error(result.reason);
-    return result;
-  };
-  const docsRule = (text: string) =>
-    rule({ kind: "create", folder: "docs", rule: parseAccessRule(text)! });
-  const setRole = (role: "admin" | "member") =>
-    storage.members.setRole({
-      workspaceId,
-      actorUserId: "owner-1",
-      memberId: "member-entry",
-      role,
-    });
   // The owner's computer writes a file.
   const capture = (path: string, content: string, options: MomentOptions = {}) => {
     storage.putBlob({
@@ -133,19 +88,12 @@ async function home() {
       ops: [{ ...op, payloadJson: JSON.stringify(payload) }],
     });
   };
-  const markerObject = () =>
-    storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path: MARKER })!;
-  const markerText = () => {
-    const { ruleId, revision } = storage.readFolderRules(workspaceId)[0]!;
-    return folderMarkerText(ruleId, revision);
-  };
   const raw = (sql: string, ...params: string[]) =>
     storage.tx(() => {
       expect(storage.db.prepare(sql).run(...params).changes).toBe(1);
     });
   const woke = new Set<string>();
   const waits = [
-    ["member", { shareId: "members-share", workspaceId, path: "docs/a.md" }],
     ["reader", { shareId: scope.shareId, workspaceId, path: "docs/b.md" }],
     ["elsewhere", { shareId: "other-share", workspaceId: "workspace-2", path: "docs/a.md" }],
   ] as const;
@@ -159,57 +107,15 @@ async function home() {
     woke.clear();
     return names;
   };
-  return {
-    storage,
-    workspaceId,
-    setLevel,
-    rule,
-    docsRule,
-    setRole,
-    capture,
-    markerObject,
-    markerText,
-    raw,
-    woken,
-  };
+  return { storage, workspaceId, capture, raw, woken };
 }
 type Home = Awaited<ReturnType<typeof home>>;
 
 // Each write that can narrow a waiting open wakes the waits on the Share or
 // Workspace it touched, once it commits. A wake is a re-check, never a grant.
-it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>([
-  ["the members' level drops to View", null, (h) => h.setLevel("view"), ["member"]],
-  [
-    "the owner removes the member",
-    null,
-    (h) =>
-      h.storage.members.remove({
-        workspaceId: h.workspaceId,
-        actorUserId: "owner-1",
-        memberId: "member-entry",
-        nowMs: 7,
-      }),
-    ["member", "reader"],
-  ],
-  ["the owner sets a View rule", null, (h) => h.docsRule("members: view\n"), ["member", "reader"]],
-  [
-    "an Admin becomes a Member",
-    (h) => h.setRole("admin"),
-    (h) => h.setRole("member"),
-    ["member", "reader"],
-  ],
-  [
-    "the owner's computer captures a rule's marker in the page's folder",
-    (h) => h.rule({ kind: "create", folder: "plans", rule: parseAccessRule("members: view\n")! }),
-    (h) => {
-      const { ruleId, revision } = h.storage.readFolderRules(h.workspaceId)[0]!;
-      h.capture(MARKER, folderMarkerText(ruleId, revision), { objectId: "copied-marker" });
-    },
-    ["member", "reader"],
-  ],
+it.each<[string, (h: Home) => unknown, string[]]>([
   [
     "the reader's grant is revoked",
-    null,
     (h) =>
       h.storage.revokeShareGrant({
         shareId: scope.shareId,
@@ -218,59 +124,25 @@ it.each<[string, ((h: Home) => unknown) | null, (h: Home) => unknown, string[]]>
       }),
     ["reader"],
   ],
+  ["the owner revokes the path Share", (h) => h.storage.revokeShare(scope.shareId, 7), ["reader"]],
   [
-    "the owner revokes the path Share",
-    null,
-    (h) => h.storage.revokeShare(scope.shareId, 7),
+    "the owner deletes their account",
+    (h) => fenceAccount(h.storage, KEY, "owner-1", "owner@example.test"),
     ["reader"],
   ],
   [
-    "the owner deletes their account",
-    null,
-    (h) => fenceAccount(h.storage, KEY, "owner-1", "owner@example.test"),
-    ["member", "reader"],
-  ],
-  [
-    "the member's verified email changes",
-    (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@example.test" }, 6),
-    (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@other.test" }, 7),
-    ["member"],
-  ],
-  [
     "the workspace's owner changes",
-    null,
     (h) =>
       h.raw(
         "UPDATE sync_relay_workspaces SET owner_user_id = 'owner-2' WHERE workspace_id = ?",
         h.workspaceId,
       ),
-    ["member", "reader"],
+    ["reader"],
   ],
   // Writes that narrow nothing wake nobody.
-  ["the owner's computer writes a file", null, (h) => h.capture("notes/c.md", "hello"), []],
-  // ADR 0017: the rule holds until its marker is captured elsewhere.
-  [
-    "the owner's computer deletes a rule's marker",
-    (h) => h.docsRule("members: edit\n"),
-    (h) =>
-      h.capture(MARKER, h.markerText(), {
-        objectId: h.markerObject(),
-        operation: "delete",
-        beforeContent: h.markerText(),
-        afterContent: null,
-        afterPath: null,
-      }),
-    [],
-  ],
-  [
-    "the member's email refresh finds the same email",
-    (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@example.test" }, 6),
-    (h) => h.storage.refreshAccountEmail("member-1", { verifiedEmail: "SAM@example.test" }, 7),
-    [],
-  ],
-])("%s", async (_, before, change, expected) => {
+  ["the owner's computer writes a file", (h) => h.capture("notes/c.md", "hello"), []],
+])("%s", async (_, change, expected) => {
   const h = await home();
-  before?.(h);
   await h.woken();
   const result = change(h);
   if (result && typeof result === "object" && "ok" in result)
@@ -282,8 +154,8 @@ it("wakes after commit from either write path, and not for a write that rolls ba
   const h = await home();
   const narrow = (access: "view" | "edit") =>
     h.storage.db
-      .prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = 'member-grant'")
-      .run(access);
+      .prepare("UPDATE sync_relay_share_grants SET access = ? WHERE grant_id = ?")
+      .run(access, scope.grantId);
   expect(hasRelayWriteObservers(h.storage)).toBe(false);
   expect(() =>
     h.storage.tx(() => {
@@ -296,11 +168,11 @@ it("wakes after commit from either write path, and not for a write that rolls ba
   h.storage.tx(() => {});
   expect(await h.woken()).toEqual([]);
   h.storage.quietTx(() => narrow("view"));
-  expect(await h.woken()).toEqual(["member"]);
+  expect(await h.woken()).toEqual(["reader"]);
   const stop = observeRelayWrites(h.storage, () => {});
   try {
     h.storage.tx(() => narrow("edit"));
-    expect(await h.woken()).toEqual(["member"]);
+    expect(await h.woken()).toEqual(["reader"]);
   } finally {
     stop();
   }

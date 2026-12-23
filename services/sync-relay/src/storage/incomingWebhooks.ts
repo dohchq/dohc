@@ -1,6 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import { isShareAccessValue } from "@dohc/security-contract/share-selector";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import {
   INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
@@ -445,22 +444,12 @@ export function collectionHasAnyActiveShareGrant(
   const canvasLists = () => (lists ??= storage.canvasListFolders(workspaceId));
   for (const grant of listActiveWorkspaceShareGrants(storage, workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
-    // Unclaimed email and workspace member invites admit no one until claimed.
-    if (grant.pendingMemberInvite) continue;
+    // An unclaimed email invite admits no one until claimed.
     if (grant.principalKind === "email" && grant.principalUserId === null) continue;
     const storedSelector = parseStoredAnyShareSelectorJson(grant.selectorJson);
     if (storedSelector === null) return true;
-    if ("kind" in storedSelector && storedSelector.kind === "workspace") {
-      if (!isShareAccessValue(grant.access)) return true;
-      const userId = grant.principalKind === "user" ? grant.principalUserId : null;
-      if (userId === null) return true;
-      const member = storage.members.roleOf(workspaceId, userId);
-      if (!member) return true;
-      if (member.role === "admin") return true;
-      const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
-      if (reach.folderLevel(collectionPath) !== null) return true;
-      continue;
-    }
+    // A workspace share authorizes nothing since membership was removed.
+    if ("kind" in storedSelector && storedSelector.kind === "workspace") continue;
     // A share of a canvas leaves the list folders inside it out, so it doesn't reach them.
     const effective = effectiveShareSelector(canvasLists, storedSelector, grant.access);
     if (effective === null) return true;
@@ -489,9 +478,9 @@ export function collectionHasAnyActiveShareGrant(
 }
 
 /**
- * Called inside share, membership, invite-claim, and folder-rule transactions:
- * pauses any active document incoming webhook whose target Collection is now
- * reachable by any active non-owner grant or workspace member, and releases
+ * Called inside share and invite-claim transactions: pauses any active
+ * document incoming webhook whose target Collection is now reachable by any
+ * active non-owner grant, and releases
  * buffered pending payload bytes.
  */
 export function pauseIncomingWebhooksForWorkspaceSharesInTx(

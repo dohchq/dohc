@@ -1,6 +1,5 @@
 import { isShareAccessValue } from "@dohc/security-contract/share-selector";
 import { jsonResponse } from "@dohc/service-http";
-import { randomBytes } from "node:crypto";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   accountDisplayName,
@@ -43,12 +42,8 @@ import {
 import { PROPOSAL_ORIGIN_PREFIX } from "./shareProposals";
 import type { createShareReadQueries } from "./shareReadQueries";
 import type { SyncRelayStorage } from "./storage";
-import type { MemberReach } from "./storage/memberReach";
 import { StaleReferenceCollection } from "./storage/workReferences";
 import { MAX_BLOB_BYTES, MAX_OPS_PER_REQUEST, MAX_ORIGIN_ID_CHARS } from "./wireLimits";
-
-/** How old a member's stored account email may be when their feed or browser reads. */
-export const MEMBER_IDENTITY_MAX_AGE_MS = 60_000;
 
 export type NamedShareTransportRoute =
   | { route: "share-log"; shareId: string }
@@ -56,22 +51,20 @@ export type NamedShareTransportRoute =
 
 /** What a share reaches, without its level. A list that ended is still named: the log says it left. */
 function shareScopeKey(selector: AnyShareSelector): string {
-  if (isWorkspaceSelector(selector))
-    return JSON.stringify({ kind: "workspace", role: selector.role });
+  if (isWorkspaceSelector(selector)) return JSON.stringify({ kind: "workspace" });
   if (!("access" in selector))
     return JSON.stringify({ paths: selector.paths, versionId: selector.versionId });
   const scope = { ...statedShareScope(selector), access: undefined };
   return JSON.stringify(scope);
 }
 
-// What the Members page shows for a person with no account name.
+// What a share shows for a person with no account name.
 const NO_NAME = "No name";
 
 type ServedOp = Record<string, unknown>;
 
 /**
- * Every share names each person by their account, as the Members page does,
- * never as the author's own computer named them: that computer calls a person
+ * Every share names each person by their account, never as the author's own computer named them: that computer calls a person
  * with no profile name "You". An agent's or automation's message
  * names the account it ran for the same way. Each account is looked up once
  * per page.
@@ -162,9 +155,6 @@ export function createNamedShareTransportRoutes(
   identityKey?: string | Uint8Array,
   refreshMentionAccountNames?: RefreshMentionAccountNames,
 ) {
-  // A relay without a link key runs only in development or test. Its reach
-  // signatures change at each start, which costs a member a rebuild.
-  const reachKey = identityKey ?? randomBytes(32);
   return async function respondToNamedShareTransport(
     request: Request,
     route: NamedShareTransportRoute,
@@ -172,7 +162,6 @@ export function createNamedShareTransportRoutes(
   ): Promise<Response> {
     if (route.route === "share-log" && request.method === "GET") {
       let authorized: AuthorizedShareAction;
-      let claimed = false;
       try {
         authorized = requireShareAction(route.shareId, actor.userId, "read");
       } catch (error) {
@@ -182,12 +171,6 @@ export function createNamedShareTransportRoutes(
         )
           throw error;
         await claimPendingShares(actor.userId);
-        claimed = true;
-        authorized = requireShareAction(route.shareId, actor.userId, "read");
-      }
-      if (!claimed && isWorkspaceSelector(authorized.effectiveSelector)) {
-        // A member's feed polls often; an email change applies within a minute.
-        await claimPendingShares(actor.userId, undefined, MEMBER_IDENTITY_MAX_AGE_MS);
         authorized = requireShareAction(route.shareId, actor.userId, "read");
       }
       const share = { ...authorized.share, selector: authorized.effectiveSelector };
@@ -206,12 +189,11 @@ export function createNamedShareTransportRoutes(
         channelKind: (id: string) => storage.findChannelCreateKind(share.workspaceId, id),
       };
       // What this pull reads: the whole grant, or, when it names a channel,
-      // that channel. A workspace share's Group pull reads that Group alone.
+      // the grant that reaches that channel.
       const pullSelector = (selector: AnyShareSelector): AnyShareSelector => {
         if (channelWireId === null) return selector;
-        const side = chatSideFor(selector, channelWireId, channelKinds);
-        if (!side) throw notFound();
-        return isWorkspaceSelector(selector) ? side : selector;
+        if (!chatSideFor(selector, channelWireId, channelKinds)) throw notFound();
+        return selector;
       };
       const readSelector = pullSelector(share.selector);
       const since = parseCursor(url.searchParams.get("since"));
@@ -229,18 +211,7 @@ export function createNamedShareTransportRoutes(
         : undefined;
       // Both routes share selector filtering and cursor behavior. The
       // accountless route applies a narrower metadata boundary afterward.
-      // A member's page, a Group pull's included, lists their reach as the
-      // page's own transaction read it: its levels, and keyed signatures that
-      // tell the member when the levels, or what they reach, changed. It names
-      // the log's head as that transaction read it too: an engine's first pull
-      // reads moves marked at or below its first page's head, which the reach
-      // already placed, and rebuilds for a later one.
-      let reach: MemberReach | undefined;
-      let logHead = 0;
-      const signed = () => (reach ? { reach: reach.listed(reachKey), logHead } : {});
-      // What the page's read decided by, as one value. The selector holds the
-      // member's evaluated reach, so a level or Group rule change moves it.
-      // Deletes only add rows, so the count moves with each one, as the
+      // What the page's read decided by, as one value. Deletes only add rows, so the count moves with each one, as the
       // highest relay_seq would not for an older message deleted after a
       // newer one.
       const markOf = (selector: AnyShareSelector) =>
@@ -248,8 +219,6 @@ export function createNamedShareTransportRoutes(
       let pageMark = "";
       const authorizeRead = () => {
         const selector = requireShareAction(route.shareId, actor.userId, "read").effectiveSelector;
-        reach = isWorkspaceSelector(selector) ? selector.reach : undefined;
-        if (reach) logHead = storage.shareLogHead(share.workspaceId);
         pageMark = markOf(selector);
         return pullSelector(selector);
       };
@@ -269,15 +238,15 @@ export function createNamedShareTransportRoutes(
       const hold = parseLinkLogHold(url.searchParams.get("hold"));
       const knew = url.searchParams.get("level");
       const accessOf = (selector: AnyShareSelector) => {
-        if (isWorkspaceSelector(selector)) return selector.reach.evaluated.level;
+        if (isWorkspaceSelector(selector)) return selector.reach.level;
         const files = fileSideOf(selector);
         return files && "access" in files ? files.access : "view";
       };
       if (
         isShareAccessValue(knew) &&
         knew !== accessOf(authorized.effectiveSelector) &&
-        (isWorkspaceSelector(authorized.effectiveSelector) ||
-          (page.ops.length === 0 && !page.hasMore))
+        page.ops.length === 0 &&
+        !page.hasMore
       ) {
         return jsonResponse({
           ok: true,
@@ -286,7 +255,6 @@ export function createNamedShareTransportRoutes(
           hasMore: false,
           ownOriginId,
           levelChanged: true,
-          ...signed(),
         });
       }
       if (hold > 0 && page.ops.length === 0 && !page.hasMore && page.nextCursor === since) {
@@ -350,8 +318,6 @@ export function createNamedShareTransportRoutes(
           if (levelChanged || page.ops.length > 0 || page.hasMore) break;
         }
         if (levelChanged) {
-          // The reach and the head, from one read, as a page's are.
-          storage.readShareTx(authorizeRead);
           return jsonResponse({
             ok: true,
             ops: [],
@@ -359,7 +325,6 @@ export function createNamedShareTransportRoutes(
             hasMore: false,
             ownOriginId,
             levelChanged: true,
-            ...signed(),
           });
         }
       }
@@ -409,7 +374,6 @@ export function createNamedShareTransportRoutes(
           ops,
           ownOriginId,
           ...(levelChanged ? { levelChanged: true } : {}),
-          ...signed(),
         });
       };
       // A change while the answer was assembled drops all of it. The rerun

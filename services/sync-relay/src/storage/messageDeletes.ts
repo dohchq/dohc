@@ -1,7 +1,6 @@
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { stableJsonStringify } from "../canonicalJson";
-import { chatNoticeReached } from "../chatMessageInterest";
 import {
   MESSAGE_DELETE_OP_KIND,
   MESSAGE_DELETE_ORIGIN,
@@ -16,7 +15,7 @@ import { commentFileOf, type PersonalCredential } from "./personalAgentChat";
 import { personalReachIn, readPersonalAuthority } from "./personalAgents";
 import { rowToLogRow } from "./rows";
 import type { SqliteDb, SyncRelayLogRow } from "./types";
-import { getWorkspaceMembership, workspaceRoleOf } from "./workspaceMembers";
+import { ownsWorkspace } from "./workspaceOwner";
 
 // Deleted chat messages (moderation).
 //
@@ -284,22 +283,6 @@ function deletablePlace(storage: StorageContext, workspaceId: string, threadId: 
   return commentFileOf(storage, workspaceId, threadId) !== null;
 }
 
-// Whether an admin or member reads the thread through the workspace share:
-// the Group at the level its rule gives them, or the file where it now is.
-// Reading is enough, so a member at View only still deletes their own message.
-function memberReadsThread(
-  storage: StorageContext,
-  workspaceId: string,
-  userId: string,
-  threadId: string,
-): boolean {
-  const membership = getWorkspaceMembership(storage, workspaceId);
-  return (
-    membership !== null &&
-    chatNoticeReached(storage, userId, membership.shareId, workspaceId, threadId)
-  );
-}
-
 // The actor's key for `deleted_by`, or null when
 // the relay does not admit the actor to delete this message.
 function admittedActor(
@@ -307,36 +290,21 @@ function admittedActor(
   workspaceId: string,
   actor: MessageDeleteActor,
   first: SyncRelayLogRow,
-  threadId: string,
   nowMs: number,
 ): string | null {
   if (actor.kind === "personal-agent") {
     const { check, fenceEpoch, connectionId } = actor.credential;
     const connection = readPersonalAuthority(storage, check, fenceEpoch, nowMs);
     if (!connection || connection.connectionId !== connectionId) return null;
-    // An agent reaches the whole of its account's own workspace. In one its
-    // person joined, it deletes only where its person still reads the thread.
-    const reach = personalReachIn(storage, connection, workspaceId);
-    if (!reach) return null;
-    if (!reach.owned && !memberReadsThread(storage, workspaceId, connection.ownerUserId, threadId))
-      return null;
-    // An agent deletes only its own messages, whatever its person's role.
+    // An agent reaches the whole of its account's own workspace.
+    if (!personalReachIn(storage, connection, workspaceId)) return null;
+    // An agent deletes only its own messages.
     return first.originId === personalAgentOrigin(connection.agentId)
       ? `personal-agent:${connection.agentId}`
       : null;
   }
-  const role = workspaceRoleOf(storage, workspaceId, actor.userId);
-  if (!role) return null;
-  const key = `account:${actor.userId}`;
-  if (role.role === "owner") return key;
-  if (!memberReadsThread(storage, workspaceId, actor.userId, threadId)) return null;
-  if (role.role === "admin") return key;
-  // Own means the relay admitted the row for this account, never a payload field.
-  return first.admittedAuthorSnapshot?.some(
-    (author) => author.kind === "human" && author.humanId === actor.userId,
-  )
-    ? key
-    : null;
+  // The owner deletes any message in a place a delete reaches.
+  return ownsWorkspace(storage, workspaceId, actor.userId) ? `account:${actor.userId}` : null;
 }
 
 function messageRows(
@@ -352,7 +320,7 @@ function messageRows(
 
 /**
  * Deletes one message in a Group or a file's Comments. Every caller, the
- * owner included, deletes here; copies learn of it by pull. The role, reach
+ * owner included, deletes here; copies learn of it by pull. Ownership, reach
  * and authorship are read inside the transaction that deletes. Every refusal
  * reads as not-found, so a delete never confirms that a hidden message
  * exists or was deleted.
@@ -396,7 +364,7 @@ export function deleteWorkspaceMessage(
     if (!first) return { ok: false, reason: "not-found" };
     const actorKey =
       deletablePlace(storage, workspaceId, threadId) &&
-      admittedActor(storage, workspaceId, input.actor, first, threadId, nowMs);
+      admittedActor(storage, workspaceId, input.actor, first, nowMs);
     if (!actorKey) return { ok: false, reason: "not-found" };
     if (tombstones.length > 0)
       return {

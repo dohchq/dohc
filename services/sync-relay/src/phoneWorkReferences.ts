@@ -15,12 +15,11 @@ import {
   phoneWire,
   type WorkDestination,
 } from "@dohc/workspace-contracts/phone-reads";
-import { hiddenFile, threadShownByLog } from "./accountFeed";
+import { hiddenFile, pathShown, threadShownByLog } from "./accountFeed";
 import { badRequest, RelayError } from "./errors";
 import type { PhoneApps } from "./phoneApps";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
-import { pathShown, type PhoneMember } from "./phoneMember";
 import type { SyncRelayStorage } from "./storage";
 import { collectionFilePaths } from "./storage/collectionFilePresence";
 import type { StorageContext } from "./storage/context";
@@ -37,7 +36,6 @@ interface Reader {
   ownerPhone: boolean;
   apps?: PhoneApps;
   collections?: PhoneCollections;
-  member: PhoneMember | null;
   args: unknown;
   authorize(): Promise<void>;
 }
@@ -58,9 +56,9 @@ function parseReferences(args: unknown) {
   return { references: [...new Set(references as string[])], canvas };
 }
 
-/** A path a phone read shows: never a secret, ignored or folder-marker file, and for a Member, only what they reach. */
-const fileShown = (member: PhoneMember | null, path: string | null): path is string =>
-  path !== null && !isFolderMarkerPath(path) && pathShown(member, path);
+/** A path a phone read shows: never a secret, ignored or folder-marker file. */
+const fileShown = (path: string | null): path is string =>
+  path !== null && !isFolderMarkerPath(path) && pathShown(path);
 
 /**
  * Chat can link to a record's containing table. A canvas must resolve the placed source itself.
@@ -72,7 +70,7 @@ function destination(
   target: WorkTarget,
   path: string | null,
 ): WorkDestination {
-  const { workspaceId, member, userId } = input;
+  const { workspaceId, userId } = input;
   if (
     canvas &&
     (!input.ownerPhone || !["file", "app", "transactionalCollection"].includes(target.kind))
@@ -81,14 +79,14 @@ function destination(
   switch (target.kind) {
     case "file":
     case "documentRecord":
-      if (target.versionId !== "main" || !fileShown(member, path)) return null;
+      if (target.versionId !== "main" || !fileShown(path)) return null;
       return {
         kind: "file",
         path,
         ...(canvas && target.kind === "file" ? { objectId: target.objectId } : {}),
       };
     case "documentCollection": {
-      if (member !== null || target.versionId !== "main" || !fileShown(member, path)) return null;
+      if (target.versionId !== "main" || !fileShown(path)) return null;
       const folder = path.slice(0, -COLLECTION_FILE.length);
       return path.endsWith(COLLECTION_FILE) &&
         folder !== "" &&
@@ -114,18 +112,17 @@ function destination(
     }
     case "thread":
     case "message":
-      return threadShownByLog(storage, workspaceId, target.threadId, member)
+      return threadShownByLog(storage, workspaceId, target.threadId)
         ? {
             kind: "thread",
             threadId: target.threadId,
             ...(target.kind === "message" ? { messageId: target.messageId } : {}),
           }
         : null;
-    // The phone opens no chat from a link yet, so a Member, whose reach hides some chats, learns nothing of one.
     case "chat":
-      return member === null ? { kind: "chat" } : null;
+      return { kind: "chat" };
     case "app": {
-      if (!canvas || target.versionId !== "main" || !fileShown(member, path)) return null;
+      if (!canvas || target.versionId !== "main" || !fileShown(path)) return null;
       const slash = path.lastIndexOf("/");
       if (slash < 1 || !["app.publish.json", "index.html"].includes(path.slice(slash + 1)))
         return null;
@@ -135,9 +132,9 @@ function destination(
 }
 
 /**
- * The phone's `workReferences` read: where each asked reference opens, for the workspace's owner or a Member or Admin
- * who joined it. The work-reference store authorizes each one as its other readers do, with a Member's own membership
- * grant only; then the phone's reach narrows it as every other phone read. Every refusal answers the same null.
+ * The phone's `workReferences` read: where each asked reference opens, for the workspace's owner. The work-reference
+ * store authorizes each one as its other readers do, then the phone narrows it as every other phone read. Every refusal
+ * answers the same null.
  */
 export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: Reader) {
   const { references, canvas } = parseReferences(input.args);
@@ -145,10 +142,7 @@ export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: R
   const found = await resolveWorkReferencesInWorkspace(context, {
     workspaceId: input.workspaceId,
     references,
-    reader:
-      input.member === null
-        ? { kind: "user", userId: input.userId }
-        : { kind: "user", userId: input.userId, grantId: input.member.grantId },
+    reader: { kind: "user", userId: input.userId },
     recheck: input.authorize,
   });
   const answer = Object.fromEntries(
@@ -179,7 +173,7 @@ export async function canvasReferences(
 ) {
   const { storage } = library;
   const objectAt = (path: string) =>
-    fileShown(null, path) && !isSharedWithMePath(path) && !isCanvasFile(path)
+    fileShown(path) && !isSharedWithMePath(path) && !isCanvasFile(path)
       ? storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path })
       : undefined;
   function target(source: Exclude<CanvasSource, { kind: "room" | "browser" }>): WorkTarget | null {

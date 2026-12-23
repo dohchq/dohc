@@ -1,6 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
-import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import { matchesIfNoneMatch, type TokenBucketLimiter } from "@dohc/service-http";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
@@ -13,7 +12,6 @@ import { notFound, relayError } from "./errors";
 import type { createLinkResponseStreams } from "./linkResponseStreams";
 import {
   isAccountRequest,
-  isMemberRequest,
   readsAsAccount,
   type LinkAuthority,
   type LinkAuthorityResolver,
@@ -37,7 +35,7 @@ export type LinkReadRoute =
   | { route: "link-blob"; sha256: string };
 
 // The current files are read before reach filters them, so the read is capped at this many times the listing limit.
-// Past the cap the relay refuses as for an unknown grant: the answer must not say how much work a member cannot see.
+// Past the cap the relay refuses as for an unknown grant: the answer must not say how much work a reader cannot see.
 const CURRENT_SCAN_FACTOR = 10;
 
 export function createLinkReadRoutes(
@@ -60,14 +58,13 @@ export function createLinkReadRoutes(
     | "automationSwitchableFolder"
     | "currentFileObjectId"
     | "indexReceivedWorkTargets"
-    | "members"
     | "readShareTx"
     | "listAccountWorkspaces"
   > &
     WorkspaceOwnerCheck,
   nowMs: () => number,
   linkCurrentFileLimit: number,
-  linkAuthority: Pick<LinkAuthorityResolver, "require" | "requireMember" | "fresh">,
+  linkAuthority: Pick<LinkAuthorityResolver, "require" | "requireAccount" | "fresh">,
   linkJsonResponse: LinkJsonResponse,
   filteredLogPage: ReturnType<typeof createShareReadQueries>["filteredLogPage"],
   newestFilteredOpFreshness: ReturnType<typeof createShareReadQueries>["newestFilteredOpFreshness"],
@@ -81,17 +78,8 @@ export function createLinkReadRoutes(
   admitLinkBlobBytes: (grantId: string, byteLength: number) => (() => void) | null,
   respondWithLinkBytes: ReturnType<typeof createLinkResponseStreams>["respondWithLinkBytes"],
   linkKey?: string | Uint8Array,
-  lookupUserDisplayName?: LookupUserDisplayName,
 ) {
   const identity = createReceivedIdentity(linkKey);
-  // A member's answers carry their keyed reach signature. A change tells the browser to read the files again.
-  const reachKey = linkKey ?? randomBytes(32);
-  const memberReach = (fresh: LinkAuthority) =>
-    readsAsAccount(fresh.credential) &&
-    "reach" in fresh.effectiveSelector &&
-    fresh.effectiveSelector.reach
-      ? { reach: fresh.effectiveSelector.reach.keyedSignature(reachKey) }
-      : {};
 
   // A Group link also reads, or with read-write access posts in, the Group's
   // channel. The share's answer and its files' answer both name it.
@@ -106,28 +94,16 @@ export function createLinkReadRoutes(
         }
       : {};
   };
-  // A membership's share names its workspace; a link's share keeps its own label.
-  // A member reads the label's file links through their own fresh reach. The owner reads their workspace's own name.
-  const subjectName = (fresh: LinkAuthority, request: Request, ownerName: string | null) =>
+  // A link's share keeps its own label. The owner reads their workspace's own name.
+  const subjectName = (fresh: LinkAuthority, ownerName: string | null) =>
     fresh.credential.kind === "owner"
       ? ownerName
-      : linkSubjectName(fresh.shareId, request, fresh.effectiveSelector);
+      : linkSubjectName(fresh.shareId, fresh.effectiveSelector);
   const ownedWorkspaceName = (userId: string, workspaceId: string) =>
     storage.listAccountWorkspaces(userId).find((owned) => owned.workspaceId === workspaceId)
       ?.name ?? null;
-  const linkSubjectName = (shareId: string, request: Request, readerFiles: ShareSelector) =>
-    storage.getShareLabels(shareId, isMemberRequest(request) ? "member" : "link", readerFiles)
-      .subjectName ??
-    (isMemberRequest(request) ? storage.members.membershipByShare(shareId)?.workspaceName : null) ??
-    null;
-  // A member hears who last set the members' level, named from the relay's own record of the change.
-  const levelChangedBy = async (workspaceId: string, userId: string) => {
-    if (storage.members.roleOf(workspaceId, userId)?.role !== "member") return {};
-    const changedBy = storage.members.levelChangedBy(workspaceId);
-    const name =
-      changedBy === null ? null : await accountDisplayName(lookupUserDisplayName, changedBy);
-    return name === null ? {} : { levelChangedBy: name };
-  };
+  const linkSubjectName = (shareId: string, readerFiles: ShareSelector) =>
+    storage.getShareLabels(shareId, "link", readerFiles).subjectName ?? null;
   const notModified = (etag: string, vary?: string): Response =>
     new Response(null, {
       status: 304,
@@ -165,7 +141,7 @@ export function createLinkReadRoutes(
     const grantRateLimiter =
       route.route === "link-log" ? linkGrantLogReadRateLimiter : linkGrantReadRateLimiter;
     const capability = isAccountRequest(request)
-      ? await linkAuthority.requireMember(request, capabilityRateLimiter, grantRateLimiter)
+      ? await linkAuthority.requireAccount(request, capabilityRateLimiter, grantRateLimiter)
       : linkAuthority.require(request, capabilityRateLimiter, grantRateLimiter);
     const owner = capability.credential.kind === "owner";
     const requireFresh = () => linkAuthority.fresh(capability);
@@ -192,19 +168,12 @@ export function createLinkReadRoutes(
       );
       const fresh = requireFresh();
       const presentation = createAccountlessPathProjection(fresh.effectiveSelector);
-      const changed =
-        fresh.credential.kind === "member"
-          ? await levelChangedBy(share.workspaceId, fresh.credential.userId)
-          : {};
-      requireFresh();
       return conditionalLinkJson(request, fresh, {
-        ...changed,
-        ...memberReach(fresh),
         ok: true,
         receivedSource: identity.source(["link", fresh.grantId], share.workspaceId),
         effectiveSelector: presentation.selector,
         access: fresh.access,
-        subjectName: subjectName(fresh, request, ownerName),
+        subjectName: subjectName(fresh, ownerName),
         ...linkChannel(fresh.grantId),
         ...freshness,
         // share-web learns a holder's grant at exchange. It learns an agent's
@@ -214,17 +183,12 @@ export function createLinkReadRoutes(
     }
 
     if (route.route === "link-current") {
-      // A member hears that the list is too long, once their grant proves fresh. A link holder's
+      // The owner hears that the list is too long, once their read proves fresh. A link holder's
       // refusal stays generic.
       const tooManyFiles = () => {
         if (!readsAsAccount(requireFresh().credential)) throw notFound();
         return linkRefusal("link_too_many_files");
       };
-      // The page reads the files again after a level change, so this answer names who made it too.
-      const changed =
-        capability.credential.kind === "member"
-          ? await levelChangedBy(share.workspaceId, capability.credential.userId)
-          : {};
       const layouts = projectLayouts(storage, share.workspaceId, owner);
       const observed: Parameters<SyncRelayStorage["indexReceivedWorkTargets"]>[0][number][] = [];
       const read = () => {
@@ -234,7 +198,7 @@ export function createLinkReadRoutes(
           selectorPaths: capability.effectiveSelector.paths,
           limit: linkCurrentFileLimit * CURRENT_SCAN_FACTOR,
         });
-        // A member's refusal stays generic, so it can't hint at hidden work. Nothing is hidden from the owner.
+        // A link holder's refusal stays generic, so it can't hint at hidden work. Nothing is hidden from the owner.
         if (snapshot.tooMany) {
           if (capability.credential.kind === "owner") return tooManyFiles();
           throw notFound();
@@ -304,12 +268,10 @@ export function createLinkReadRoutes(
           };
         });
         return conditionalLinkJson(request, fresh, {
-          ...changed,
           ok: true,
-          ...memberReach(fresh),
           effectiveSelector: presentation.selector,
           access: fresh.access,
-          subjectName: subjectName(fresh, request, ownerName),
+          subjectName: subjectName(fresh, ownerName),
           ...linkChannel(fresh.grantId),
           files,
           nextCursor: snapshot.nextCursor,

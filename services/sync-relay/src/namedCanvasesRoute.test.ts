@@ -9,8 +9,7 @@ import {
   MAX_BROWSER_LAYOUT_BYTES,
 } from "@dohc/workspace-contracts/canvas-view";
 import { afterEach, expect, it } from "vitest";
-import { errorResponse, RelayError } from "./errors";
-import { MAX_APP_PAGES } from "./namedAppsRoute";
+import { errorResponse } from "./errors";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
@@ -55,8 +54,6 @@ const refs = {
   thread: "I".repeat(43),
   unknown: "Z".repeat(43),
 };
-const PUBLISHED = "a".repeat(64);
-const MEMBER_APP = "b".repeat(64);
 const card = (reference: string, index: number) => ({
   id: `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
   reference,
@@ -143,39 +140,6 @@ async function fixture() {
     ),
   );
   expect(registered.status, await registered.clone().text()).toBe(200);
-  storage.members.invite({
-    workspaceId: ws,
-    actorUserId: "ana",
-    workspaceName: "Home",
-    email: "ben@dohc.test",
-    recipientUserId: "ben",
-    newMemberId: () => "member-ben",
-    newGrantId: () => "grant-ben",
-    newShareId: () => "share-home",
-    nowMs: 1,
-  });
-  // The owner's app at apps/orders is published. A Member's app claims the folder of the owner's private one.
-  const manifest = await putBlob(h, "ana", ws, "manifest");
-  for (const [id, owner] of [
-    [PUBLISHED, "ana"],
-    [MEMBER_APP, "ben"],
-  ] as const)
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_app_publications (
-           publication_id, workspace_id, share_id, grant_id, grant_generation,
-           owner_user_id, manifest_sha256, created_at_ms, active, authority_revision, audience
-         ) VALUES (?, ?, 'share-home', NULL, NULL, ?, ?, 10, 1, 1, 'workspace')`,
-      )
-      .run(id, ws, owner, manifest);
-  storage.db
-    .prepare("INSERT INTO sync_relay_member_apps VALUES (?, ?, 'ben', 'member', 'orders', 10)")
-    .run(MEMBER_APP, ws);
-  const served: Record<string, string> = {
-    [PUBLISHED]: "apps/orders",
-    [MEMBER_APP]: "apps/private",
-  };
-
   /** Puts a file on main without a push, for the shapes a client would never send. */
   const place = (path: string, content: string, byteLength = content.length) => {
     const sha = createHash("sha256").update(content).digest("hex");
@@ -206,16 +170,6 @@ async function fixture() {
   let checks = 0;
   const route = createNamedCanvasesRoute({
     storage,
-    datasetHost: {
-      servedPublication: (_auth, id) => {
-        if (!served[id]) throw new RelayError("not_found", "unreachable");
-        return {
-          candidate: { appRoot: served[id], versionId: "main", capabilities: [] },
-          local: false,
-          member: undefined,
-        } as never;
-      },
-    },
     collections: {
       canvasTable: (...args) => {
         tables.push(args);
@@ -269,7 +223,7 @@ async function fixture() {
     expect(status, text).toBe(200);
     return BrowserCanvases.parse(JSON.parse(text));
   };
-  return { storage, h, write, rewrite, place, register, tables, call, open, served, ended };
+  return { storage, h, write, rewrite, place, register, tables, call, open, ended };
 }
 
 it("opens the newest canvas and says where each of its widgets opens", async () => {
@@ -301,8 +255,8 @@ it("opens the newest canvas and says where each of its widgets opens", async () 
     [refs.env]: unavailable,
     [refs.tasks]: { kind: "documentCollection", path: "docs/Tasks" },
     [refs.table]: unavailable,
-    [refs.shared]: { kind: "app", name: "orders", url: `/s/apps/${ws}/${PUBLISHED}` },
-    // A Member's app claims this folder. The owner's own app there is private, so it has no address.
+    // The owner's browser links no app: an app is published for links, not opened here.
+    [refs.shared]: { kind: "app", name: "orders", url: null },
     [refs.mine]: { kind: "app", name: "private", url: null },
     // Not an app's marker file, though it sits in a published app's folder.
     [refs.strayMarker]: unavailable,
@@ -425,7 +379,7 @@ it("names no Room unless it is this canvas's own chat", async () => {
 });
 
 it("answers from one read, taken after the session is checked again", async () => {
-  const { storage, write, rewrite, open, served } = await fixture();
+  const { storage, write, rewrite, open } = await fixture();
   const moved = await open(undefined, {
     wait: async () => {
       await write("docs/.env.plan", "docs/plan.md", {
@@ -434,7 +388,6 @@ it("answers from one read, taken after the session is checked again", async () =
         beforePath: "docs/plan.md",
         beforeContent: "docs/plan.md",
       });
-      delete served[PUBLISHED];
     },
   });
   expect(moved.canvas!.references[refs.plan]).toEqual({ kind: "unavailable" });
@@ -538,41 +491,6 @@ it("leaves out work from before the server's history was reset", async () => {
   expect(canvas!.references[refs.mine]).toMatchObject({ kind: "app" });
   storage.getEpochLogFloor = () => Number.MAX_SAFE_INTEGER;
   expect(await open()).toMatchObject({ canvases: [], canvas: null });
-});
-
-it("gives a folder published twice no address, however far apart the two are", async () => {
-  const { storage, served, open } = await fixture();
-  const publish = (publicationId: string) =>
-    storage.db
-      .prepare(
-        `INSERT INTO sync_relay_app_publications (
-           publication_id, workspace_id, share_id, grant_id, grant_generation,
-           owner_user_id, manifest_sha256, created_at_ms, active, authority_revision, audience
-         ) SELECT ?, workspace_id, share_id, grant_id, grant_generation,
-           owner_user_id, manifest_sha256, 11, active, authority_revision, audience
-           FROM sync_relay_app_publications WHERE publication_id = ?`,
-      )
-      .run(publicationId, PUBLISHED);
-  const address = async () => {
-    const shared = (await open()).canvas!.references[refs.shared];
-    return shared?.kind === "app" ? shared.url : shared;
-  };
-  const again = "f".repeat(64);
-  publish(again);
-  served[again] = "apps/orders";
-  expect(await address()).toBeNull();
-
-  // As many as it reads, then one more: a second copy could be past the last page.
-  storage.db.prepare("DELETE FROM sync_relay_app_publications WHERE publication_id = ?").run(again);
-  delete served[again];
-  storage.tx(() => {
-    for (let index = 1; index < MAX_APP_PAGES * 25; index += 1)
-      publish(`c${index.toString(16).padStart(63, "0")}`);
-  });
-  expect(await address()).toBe(`/s/apps/${ws}/${PUBLISHED}`);
-  publish(again);
-  served[again] = "apps/orders";
-  expect(await address()).toBeNull();
 });
 
 it("looks up only the Rooms its canvases name, each from its earliest create", async () => {

@@ -818,57 +818,6 @@ it("keeps a launch's reach through its backend work, so revoking while it waits 
   expect(r.commits()).toBe(1);
 });
 
-it("shows a Member the workspace's official apps, never the owner's link apps, and ends their launches when they leave", async () => {
-  const r = await relay();
-  expect(
-    r.storage.members.invite({
-      workspaceId: "trip",
-      actorUserId: "ana",
-      workspaceName: "Lisbon",
-      email: "cara@dohc.test",
-      recipientUserId: "cara",
-      newMemberId: () => "member-cara",
-      newGrantId: () => "grant-cara",
-      newShareId: () => "share-trip",
-      nowMs: 2_000,
-    }),
-  ).toMatchObject({ ok: true });
-  expect((await r.op("phone:cara", "apps", {})).body.result).toEqual({
-    apps: [],
-    nextCursor: null,
-  });
-  const linkApp = await r.op("phone:cara", "appReview", { publicationId: r.publicationId });
-  expect(linkApp.status).toBe(404);
-  (r.storage as StorageContext).db
-    .prepare(
-      "UPDATE sync_relay_app_publications SET audience='workspace', grant_id=NULL, grant_generation=NULL WHERE publication_id=?",
-    )
-    .run(r.publicationId);
-  expect((await r.op("phone:cara", "apps", {})).body.result).toEqual({
-    apps: [expect.objectContaining({ publicationId: r.publicationId, approved: true })],
-    nextCursor: null,
-  });
-  expect(
-    (
-      await r.op("phone:cara", "appSource", {
-        publicationId: r.publicationId,
-        path: "docs/app/index.ts",
-      })
-    ).status,
-  ).toBe(200);
-  const grant = (
-    await r.op("phone:cara", "appLaunch", { publicationId: r.publicationId, authorityRevision: 1 })
-  ).body.result.grant;
-  const launchId = (await r.redeem(grant))!;
-  expect(await r.descriptor(launchId)).toBe(200);
-  r.ended.length = 0;
-  const removed = await r.h(request("ana", "/sync/trip/members/member-cara/remove", jsonBody({})));
-  expect(removed.status, await removed.clone().text()).toBe(200);
-  expect(r.ended).toEqual([digest(launchId)]);
-  expect(await r.descriptor(launchId)).toBe(404);
-  expect((await r.op("phone:cara", "apps", {})).status).toBe(404);
-});
-
 // Phones offer no apps from a received canvas (ADR 0023), so a canvas share
 // reaches none of the owner's apps there: not an app the owner keeps for their
 // own phone, and not one published to that very share.
@@ -919,7 +868,6 @@ it("lists and launches no app from a canvas shared with the phone's account", as
   const missing = await r.op("phone:cara", "apps", {}, "nowhere");
   expect(missing.status).toBe(404);
   expect(await r.op("phone:cara", "apps", {})).toEqual(missing);
-  expect(await r.op("phone:cara", "memberApps", {})).toEqual(missing);
   for (const publicationId of [own, toShare, r.publicationId])
     for (const [operation, args] of [
       ["appReview", { publicationId }],

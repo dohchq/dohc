@@ -1,11 +1,6 @@
 import { createAppExternalCalls } from "./appExternalCalls";
 import { accountIsFenced } from "./storage/accountDeletion";
-import {
-  createRelayCallers,
-  createRelayDispatch,
-  type RelayRouteHandler,
-  type RelayRouteHandlers,
-} from "./relayDispatch";
+import { createRelayCallers, createRelayDispatch, type RelayRouteHandler, type RelayRouteHandlers } from "./relayDispatch";
 import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
@@ -22,18 +17,10 @@ import type { RelayDatasetHost } from "./datasetHost";
 import { hashLinkProfileSecret } from "./linkSecurity";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
-import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
-import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
-import {
-  createNamedCollectionAttachmentsRoute,
-  createNamedCollectionsRoute,
-  NAMED_COLLECTION_ATTACHMENT_READ_PATH,
-  NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH,
-  NAMED_COLLECTIONS_PATH,
-} from "./namedCollectionsRoute";
+import { createNamedCollectionAttachmentsRoute, createNamedCollectionsRoute, NAMED_COLLECTION_ATTACHMENT_READ_PATH, NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
 import type { PhoneAppLaunchScope } from "./storage/phoneApps";
 import { readOwnerAppResponses } from "./ownerAppResponseRoutes";
 import { createLinkAppPublicationRoutes } from "./linkAppPublicationRoutes";
@@ -41,23 +28,12 @@ import { createLinkAppCollectionRoutes, type AppCollectionPolicy } from "./appCo
 import { createAppSignIn } from "./appSignInRoutes";
 import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
-import {
-  PUSH_DEVICE_PREFERENCES_PATH,
-  PUSH_DEVICES_PATH,
-} from "@dohc/workspace-contracts/push-subscriptions";
+import { PUSH_DEVICE_PREFERENCES_PATH, PUSH_DEVICES_PATH } from "@dohc/workspace-contracts/push-subscriptions";
 import type { ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
 import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
-import {
-  createCollectionWriteRateLimiter,
-  createCollectionWriteRoutes,
-  createLinkCollectionWriteAdmission,
-  createLinkCollectionWriteRoute,
-  createPersonalCollectionWriteRoute,
-  type LinkCollectionWriteAdmission,
-  readOwnerCollectionWrites,
-} from "./collectionWriteRoutes";
+import { createCollectionWriteRateLimiter, createCollectionWriteRoutes, createLinkCollectionWriteAdmission, createLinkCollectionWriteRoute, createPersonalCollectionWriteRoute, type LinkCollectionWriteAdmission, readOwnerCollectionWrites } from "./collectionWriteRoutes";
 import { createHeldDocumentRoutes, type HeldDocumentHost } from "./heldDocumentRoutes";
 import type { LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
@@ -65,66 +41,22 @@ import { parseRoute } from "./relayRoute";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes";
 import { createLiveNoteRoutes } from "./liveNoteRoutes";
 import { randomUUID } from "node:crypto";
-import {
-  createNamedLiveBrowserHttp,
-  type NamedLiveBrowserHttpLimits,
-} from "./namedLiveBrowserHttp";
-import {
-  UnauthorizedError,
-  type AccountSessions,
-  type ResolveAccountSession,
-  type ResolveActor,
-} from "@dohc/workspace-auth/session";
-import {
-  MEMBER_IDENTITY_MAX_AGE_MS,
-  createNamedShareTransportRoutes,
-} from "./namedShareTransportRoutes";
+import { createNamedLiveBrowserHttp, type NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
+import { type AccountSessions, type ResolveAccountSession, type ResolveActor } from "@dohc/workspace-auth/session";
+import { createNamedShareTransportRoutes } from "./namedShareTransportRoutes";
 import { createKeyEnvelopeRoutes } from "./keyEnvelopeRoutes";
-import {
-  createWorkspaceSecretRateLimiter,
-  createWorkspaceSecretRoutes,
-} from "./workspaceSecretRoutes";
+import { createWorkspaceSecretRateLimiter, createWorkspaceSecretRoutes } from "./workspaceSecretRoutes";
 import { workspaceSecretKeyring, type WorkspaceSecretKeyring } from "./workspaceSecretCrypto";
-import {
-  createOutboundWebhookLimiters,
-  createOutboundWebhookRoutes,
-  executeRelayOutboundWebhook,
-  type OutboundWebhookExecutionDependencies,
-  type OutboundWebhookLimiters,
-} from "./outboundWebhookRoutes";
-import {
-  createIncomingWebhookLimiters,
-  createIncomingWebhookRoutes,
-  MAX_LISTED_CANVAS_LIST_FOLDERS,
-} from "./incomingWebhookRoutes";
-import type {
-  OutboundWebhookDispatchRequest,
-  OutboundWebhookDispatchResponse,
-} from "@dohc/workspace-contracts/http-step-approvals";
-import {
-  createNoticeRoutes,
-  createNoticeWaits,
-  NOTICE_POST_BUCKET_CAPACITY,
-  NOTICE_POST_MAX_SENDERS,
-  NOTICE_POST_REFILL_PER_SECOND,
-} from "./noticeRoutes";
-import {
-  createAutomationPressRateLimiters,
-  createAutomationPressRoutes,
-} from "./automationPressRoutes";
-import {
-  AUTOMATION_HOST_BUCKET_CAPACITY,
-  AUTOMATION_HOST_MAX_OWNERS,
-  AUTOMATION_HOST_REFILL_PER_SECOND,
-  createAutomationHostRoutes,
-} from "./automationHostRoutes";
+import { createOutboundWebhookLimiters, createOutboundWebhookRoutes, executeRelayOutboundWebhook, type OutboundWebhookExecutionDependencies, type OutboundWebhookLimiters } from "./outboundWebhookRoutes";
+import { createIncomingWebhookLimiters, createIncomingWebhookRoutes, MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
+import type { OutboundWebhookDispatchRequest, OutboundWebhookDispatchResponse } from "@dohc/workspace-contracts/http-step-approvals";
+import { createNoticeRoutes, createNoticeWaits, NOTICE_POST_BUCKET_CAPACITY, NOTICE_POST_MAX_SENDERS, NOTICE_POST_REFILL_PER_SECOND } from "./noticeRoutes";
+import { createAutomationPressRateLimiters, createAutomationPressRoutes } from "./automationPressRoutes";
+import { AUTOMATION_HOST_BUCKET_CAPACITY, AUTOMATION_HOST_MAX_OWNERS, AUTOMATION_HOST_REFILL_PER_SECOND, createAutomationHostRoutes } from "./automationHostRoutes";
 import { createAutomationServerRoutes, type ServerRuns } from "./automationServerRoutes";
 import { createWorkspaceBlobRoutes } from "./workspaceBlobRoutes";
 import { createAccountFeedWaits } from "./accountFeed";
-import {
-  createAccountOperationRateLimiter,
-  createAccountOperationRoute,
-} from "./accountOperationRoutes";
+import { createAccountOperationRateLimiter, createAccountOperationRoute } from "./accountOperationRoutes";
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
@@ -140,31 +72,17 @@ import { createLinkCredentialRoutes } from "./linkCredentialRoutes";
 import { createAgentChatRoutes } from "./agentChatRoutes";
 import { createAgentConnectionRoutes } from "./agentConnectionRoutes";
 import { createPersonalAgentToolRoutes } from "./personalAgentRoutes";
-import {
-  createPersonalAgents,
-  respondToWorkspaceName,
-  type PersonalAgents,
-} from "./personalAgents";
+import { createPersonalAgents, respondToWorkspaceName, type PersonalAgents } from "./personalAgents";
 import type { CredentialFence } from "@dohc/workspace-auth/credentialFence";
 import type { SendEmail } from "@dohc/workspace-auth/smtp";
 import type { AppAuth } from "@dohc/workspace-auth/appAuth";
-import {
-  accountDisplayName,
-  createMentionAccountNameRefresher,
-  readAccountDisplayNames,
-  type LookupUserDisplayNames,
-} from "./accountDisplayName";
+import { accountDisplayName, createMentionAccountNameRefresher, readAccountDisplayNames, type LookupUserDisplayNames } from "./accountDisplayName";
 import { createDiscussionRoutes } from "./discussionRoutes";
 import { shareSenderLabel as formatShareSender } from "@dohc/security-contract/share-labels";
 import { createShareReadQueries } from "./shareReadQueries";
 import { createLinkChatRoutes } from "./linkChatRoutes";
 import { createLinkReadRoutes } from "./linkReadRoutes";
-import {
-  createLinkAuthorityResolver,
-  type LinkAuthority,
-  type LinkAuthorityResolver,
-  type LinkJsonResponse,
-} from "./linkAuthority";
+import { createLinkAuthorityResolver, type LinkAuthority, type LinkAuthorityResolver, type LinkJsonResponse } from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
 import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
 import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
@@ -173,30 +91,9 @@ import type { StorageContext } from "./storage/context";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { canvasInvitationUrlFor } from "./shareInvitationMessage";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
-import {
-  hashRelayExchangeKey,
-  LinkEgressRateLimiter,
-  LINK_EXCHANGE_BUCKET_CAPACITY,
-  LINK_EXCHANGE_REFILL_PER_SECOND,
-  LINK_EXCHANGE_MAX_IPS,
-  LINK_EXCHANGE_GLOBAL_BUCKET_CAPACITY,
-  LINK_EXCHANGE_GLOBAL_REFILL_PER_SECOND,
-  LINK_READ_BUCKET_CAPACITY,
-  LINK_READ_REFILL_PER_SECOND,
-  LINK_READ_MAX_CAPABILITIES,
-  LINK_GRANT_LOG_READ_BUCKET_CAPACITY,
-  LINK_GRANT_LOG_READ_REFILL_PER_SECOND,
-  LINK_GRANT_READ_BUCKET_CAPACITY,
-  LINK_GRANT_READ_REFILL_PER_SECOND,
-  LINK_LOG_READ_BUCKET_CAPACITY,
-  LINK_LOG_READ_REFILL_PER_SECOND,
-  mintLinkBearer,
-  mintLinkHandoffCode,
-  validateLinkCapability,
-  verifyRelayExchangeKey,
-} from "./linkSecurity";
+import { hashRelayExchangeKey, LinkEgressRateLimiter, LINK_EXCHANGE_BUCKET_CAPACITY, LINK_EXCHANGE_REFILL_PER_SECOND, LINK_EXCHANGE_MAX_IPS, LINK_EXCHANGE_GLOBAL_BUCKET_CAPACITY, LINK_EXCHANGE_GLOBAL_REFILL_PER_SECOND, LINK_READ_BUCKET_CAPACITY, LINK_READ_REFILL_PER_SECOND, LINK_READ_MAX_CAPABILITIES, LINK_GRANT_LOG_READ_BUCKET_CAPACITY, LINK_GRANT_LOG_READ_REFILL_PER_SECOND, LINK_GRANT_READ_BUCKET_CAPACITY, LINK_GRANT_READ_REFILL_PER_SECOND, LINK_LOG_READ_BUCKET_CAPACITY, LINK_LOG_READ_REFILL_PER_SECOND, mintLinkBearer, mintLinkHandoffCode, validateLinkCapability, verifyRelayExchangeKey } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createWorkspaceMemberRoutes, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { createMessageDeleteRoute } from "./messageDeleteRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
 import { createPresenceRoutes } from "./presenceRoutes";
@@ -205,11 +102,7 @@ import { parseShareId, parseWorkspaceId } from "./requestInputs";
 import type { ShareSelector } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import type { AutomationServer } from "./storage/automationHosts";
-import {
-  authorizeShareAction,
-  type AuthorizedShareAction,
-  type ShareAction,
-} from "./shareAuthorization";
+import { authorizeShareAction, type AuthorizedShareAction, type ShareAction } from "./shareAuthorization";
 import { errorResponse, invalidLinkCapability, notFound, RelayError, relayError } from "./errors";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { serverLogLine } from "./serverLogWords";
@@ -656,11 +549,6 @@ export function createSyncRelayHandler({
       if (!datasetHost) throw notFound();
       return datasetHost.servedPublication(auth, publicationId, reviewing);
     },
-    async authorName(userId) {
-      const name = await accountDisplayName(lookupUserDisplayName, userId);
-      const email = await lookupUserEmail?.(userId);
-      return name || email ? formatShareSender(name, email) : null;
-    },
   });
   // Share-web, with the exchange key and no person's credential, redeeming a grant or acting under a launch ID.
   const fromShareWeb = (request: Request) =>
@@ -771,46 +659,27 @@ export function createSyncRelayHandler({
   };
 
   // Claim email invites only after the authenticated account verifies its address.
-  // One lookup per account at a time, so a slower lookup can't store an older
-  // email over a newer one. `refreshedAt` lets the member feed skip a repeat
-  // lookup within `maxAgeMs`.
+  // One lookup per account at a time.
   const accountRefreshes = new Map<
     string,
     { done: Promise<void>; callers: (AbortSignal | undefined)[] }
   >();
-  const refreshedAt = new Map<string, number>();
   const refreshAccount = async (
     userId: string,
     callers: (AbortSignal | undefined)[],
   ): Promise<void> => {
-    const startedAt = nowMs();
-    if (!lookupVerifiedUserEmail) {
-      storage.refreshAccountEmail(userId, null, startedAt);
-      return;
-    }
-    // A failed lookup throws and keeps the stored email: design §1 makes it an error.
+    if (!lookupVerifiedUserEmail) return;
+    // A failed lookup throws: design §1 makes it an error.
     const email = await lookupVerifiedUserEmail(userId);
-    // Once every caller has cancelled, the result is dropped: nothing is stored or claimed.
+    // Once every caller has cancelled, the result is dropped: nothing is claimed.
     if (callers.every((signal) => signal?.aborted)) return;
-    storage.refreshAccountEmail(userId, { verifiedEmail: email }, startedAt);
-    // Kept in refresh order and capped: forgetting the oldest only costs a lookup.
-    refreshedAt.delete(userId);
-    refreshedAt.set(userId, startedAt);
-    if (refreshedAt.size > 10_000) refreshedAt.delete(refreshedAt.keys().next().value!);
     if (email && storage.claimPendingSharesForEmail(email, userId) > 0) {
       await accountDisplayName(lookupUserDisplayName, userId);
     }
   };
   // Returns the shared refresh itself, adding no awaits of its own.
-  const claimPendingShares = (
-    userId: string,
-    signal?: AbortSignal,
-    maxAgeMs?: number,
-  ): Promise<void> => {
+  const claimPendingShares = (userId: string, signal?: AbortSignal): Promise<void> => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const last = refreshedAt.get(userId);
-    if (maxAgeMs !== undefined && last !== undefined && nowMs() - last < maxAgeMs)
-      return Promise.resolve();
     let running = accountRefreshes.get(userId);
     if (!running) {
       const callers: (AbortSignal | undefined)[] = [];
@@ -1084,24 +953,10 @@ export function createSyncRelayHandler({
           nowMs,
         })
       : undefined;
-  const namedApps =
-    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
-      ? createNamedAppsRoute({
-          storage,
-          datasetHost,
-          resolveAccountSession: accountUsageSessions,
-          lookupUserDisplayName,
-          publicOrigin: shareWebOrigin,
-          hasExchangeKey: hasValidRelayExchangeKey,
-          limiter: accountOperationRateLimiter,
-          nowMs,
-        })
-      : undefined;
   const namedCanvases =
     accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCanvasesRoute({
           storage,
-          datasetHost,
           collections: phoneCollections,
           resolveAccountSession: accountUsageSessions,
           publicOrigin: shareWebOrigin,
@@ -1121,8 +976,6 @@ export function createSyncRelayHandler({
         wakeWaits: chatWakeWaits,
         lookupUserDisplayName,
         refreshMentionAccountNames,
-        refreshAccountEmail: (userId, signal) =>
-          claimPendingShares(userId, signal, MEMBER_IDENTITY_MAX_AGE_MS),
         serverUrl: relayPublicOrigin,
         phoneApps,
         ...(linkKey && shareWebOrigin
@@ -1184,26 +1037,7 @@ export function createSyncRelayHandler({
         : canvasInvitationUrlFor(shareId, { relay: relayPublicOrigin, browser: shareWebOrigin });
     return url === null ? {} : { canvasInvitationUrl: url };
   };
-  const respondToWorkspaceMembers = createWorkspaceMemberRoutes({
-    storage,
-    nowMs,
-    newId,
-    newShareId,
-    newGrantId,
-    claimPendingShares,
-    resolveUserIdByEmail,
-    lookupUserEmail,
-    lookupUserEmails,
-    lookupUserDisplayName,
-    lookupRecordedDisplayNames: lookupRecordedUserDisplayNames,
-    linkKey,
-    shareWebOrigin,
-    hasValidRelayExchangeKey,
-    discussionActivity,
-    emailInvitation,
-    browserOrigin: namedBrowser ? shareWebOrigin : undefined,
-    reachChanged: (workspaceId) => phoneApps.end({ joined: true, workspaceId }),
-  });
+  const respondToMessageDelete = createMessageDeleteRoute({ storage, nowMs, shareWebOrigin });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
     nowMs,
@@ -1304,12 +1138,7 @@ export function createSyncRelayHandler({
     namedBrowserInvitation,
   } = createShareSummaries(
     storage,
-    (shareId, reader) => {
-      const membership = storage.members.membershipByShare(shareId);
-      return membership
-        ? { subjectName: membership.workspaceName }
-        : storage.getShareLabels(shareId, reader);
-    },
+    (shareId, reader) => storage.getShareLabels(shareId, reader),
     lookupUserEmail,
     namedBrowser ? shareWebOrigin : undefined,
   );
@@ -1332,7 +1161,6 @@ export function createSyncRelayHandler({
       lookupUserEmails,
       linkKey,
       shareWebOrigin,
-      lookupUserDisplayName,
       lookupRecordedUserDisplayNames,
       canvasInvitation,
     );
@@ -1459,17 +1287,7 @@ export function createSyncRelayHandler({
     nowMs,
     requireLinkCapability,
     requireFreshLinkRead,
-    // A member's browser reads refresh their account email as the feed does,
-    // so a rule that named their old address stops reaching them.
-    resolveActor: async (request, workspaceId) => {
-      const actor = await resolveActor(request, workspaceId);
-      if (actor.workspaceId === workspaceId)
-        await claimPendingShares(actor.userId, request.signal, MEMBER_IDENTITY_MAX_AGE_MS);
-      return actor;
-    },
-    // A personal agent's requests refresh its person's email on the same terms.
-    refreshAccountEmail: (userId) =>
-      claimPendingShares(userId, undefined, MEMBER_IDENTITY_MAX_AGE_MS),
+    resolveActor,
     publicOrigin: shareWebOrigin,
   });
   const respondToLinkCollectionWrites = linkKey
@@ -1642,7 +1460,6 @@ export function createSyncRelayHandler({
     admitLinkBlobBytes,
     respondWithLinkBytes,
     linkKey,
-    lookupUserDisplayName,
   );
 
   const respondToHeldDocuments = createHeldDocumentRoutes({ storage, host: heldDocumentHost });
@@ -1655,7 +1472,6 @@ export function createSyncRelayHandler({
     endShareWebLaunches: endShareWebAppLaunches,
     ...(datasetHost
       ? {
-          readiness: datasetHost.publicationReadiness,
           publishCanvasApp: datasetHost.publishCanvasApp,
           isOwnerPublicationServable(
             workspaceId: string,
@@ -1678,15 +1494,6 @@ export function createSyncRelayHandler({
       : {}),
     nowMs,
   });
-  const respondToMemberApps = datasetHost
-    ? createMemberAppRoutes({
-        host: datasetHost,
-        storage,
-        limits: appPublicationLimits,
-        ...(shareWebOrigin ? { shareWebOrigin } : {}),
-        authorName: (userId) => accountDisplayName(lookupUserDisplayName, userId),
-      })
-    : undefined;
   const respondToLinkAppPublication = createLinkAppPublicationRoutes({
     storage,
     limits: appPublicationLimits,
@@ -1976,15 +1783,13 @@ export function createSyncRelayHandler({
     if (
       answer.ok &&
       "publicationId" in route &&
-      route.action !== "read" &&
-      route.action !== "readiness"
+      route.action !== "read"
     )
-      for (const scope of [{ userId: actor.userId }, { joined: true as const }])
-        phoneApps.end({
-          ...scope,
-          workspaceId: route.workspaceId,
-          publicationId: route.publicationId,
-        });
+      phoneApps.end({
+        userId: actor.userId,
+        workspaceId: route.workspaceId,
+        publicationId: route.publicationId,
+      });
     return answer;
   };
   const respondToAppBackend: RelayRouteHandler<"app-backend"> | undefined = respondToDatasetApp
@@ -2136,11 +1941,6 @@ export function createSyncRelayHandler({
     route,
     actor,
   ) => respondToShareGrantTransition(request, route, actor);
-  const respondToMembers: RelayRouteHandler<Exclude<WorkspaceMemberRoute["route"], "members">> = (
-    request,
-    route,
-    actor,
-  ) => respondToWorkspaceMembers(request, route, actor);
   const respondToShareCreation: RelayRouteHandler<
     "share-link-create-atomic" | "share-link-create" | "shares-create"
   > = async (request, route, actor) => {
@@ -2209,22 +2009,6 @@ export function createSyncRelayHandler({
     "canvas-app": respondToCanvasApp,
     dataset: respondToWorkspaceDataset,
     "dataset-replica": respondToWorkspaceDataset,
-    "member-apps":
-      respondToMemberApps &&
-      (async (request, route) => {
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveNamedActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await respondToMemberApps(request, route, actor.userId);
-      }),
     "owner-app-publication": respondToOwnerApps,
     "owner-app-responses": respondToOwnerApps,
     "app-backend": respondToAppBackend,
@@ -2271,31 +2055,6 @@ export function createSyncRelayHandler({
         })
       : undefined,
     "account-operation": respondToAccountOperation,
-    members: async (request, route) => {
-      // Phones released with Direct messages read this list for New message; answer like the removed routes
-      // rather than with a 401, which would sign them out.
-      if (
-        request.method === "GET" &&
-        resolvePhoneCapableAccountSession &&
-        !request.headers.has("cookie") &&
-        /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
-      ) {
-        const session = await bearerAccountSession(
-          storage,
-          resolvePhoneCapableAccountSession,
-          request,
-        ).catch((error: unknown) => {
-          if (error instanceof UnauthorizedError) return null;
-          throw error;
-        });
-        if (session?.clientKind === "phone") throw notFound();
-      }
-      return await respondToWorkspaceMembers(
-        request,
-        route,
-        await callers.signedIn(request, route),
-      );
-    },
     "chat-runners": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
@@ -2365,22 +2124,7 @@ export function createSyncRelayHandler({
       automationPresses.respondToSharePress(request, route.shareId, actor.userId),
     "share-presence": (request, route, actor) =>
       respondToSharePresence(request, route.shareId, actor.userId),
-    "members-invite": respondToMembers,
-    "members-level": respondToMembers,
-    "members-invite-link": respondToMembers,
-    "members-leave": respondToMembers,
-    "members-end": respondToMembers,
-    "members-folder-rules": respondToMembers,
-    "members-folder-markers": respondToMembers,
-    "members-role": respondToMembers,
-    "members-remove": respondToMembers,
-    "members-let-back-in": respondToMembers,
-    "members-group-rule": respondToMembers,
-    "members-join-preview": respondToMembers,
-    "members-join": respondToMembers,
-    "members-workspaces": respondToMembers,
-    "members-group-create": respondToMembers,
-    "members-message-delete": respondToMembers,
+    "message-delete": respondToMessageDelete,
     "owner-collection-writes": (request, route, actor) =>
       readOwnerCollectionWrites(request, route, actor.userId, storage),
     // The granter's half. Ownership is derived from the workspace, never from
@@ -2447,9 +2191,6 @@ export function createSyncRelayHandler({
         return namedCollectionAttachments
           ? await namedCollectionAttachments.read(request)
           : errorResponse(notFound());
-      }
-      if (pathname === NAMED_APPS_PATH) {
-        return namedApps ? await namedApps(request) : errorResponse(notFound());
       }
       if (pathname === NAMED_CANVASES_PATH) {
         return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());

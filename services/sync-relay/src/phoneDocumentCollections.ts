@@ -467,7 +467,7 @@ export function runPhoneDocumentCollectionRead(
         ok: true,
         links: recordLinks(ctx, workspaceId, new Set((ids as string[]).filter(isRecordId))),
       }),
-      cursor: currentAccountFeedCursor(storage, workspaceId, null),
+      cursor: currentAccountFeedCursor(storage, workspaceId),
     };
   }
   if (operation === "documentCollections") {
@@ -518,7 +518,7 @@ export function runPhoneDocumentCollectionRead(
         nextPath: hasMore ? cursorPath : null,
       });
     });
-    return { result, cursor: currentAccountFeedCursor(storage, workspaceId, null) };
+    return { result, cursor: currentAccountFeedCursor(storage, workspaceId) };
   }
 
   const body = parseFields(input.args, ["collectionPath", "afterPath", "limit", "search"]);
@@ -602,7 +602,7 @@ export function runPhoneDocumentCollectionRead(
     return { parsed, rows, liveObjectIds, hasMore, lastScanned: cursorPath ?? null };
   });
 
-  const cursor = currentAccountFeedCursor(storage, workspaceId, null);
+  const cursor = currentAccountFeedCursor(storage, workspaceId);
   if (!found)
     return {
       result: { ok: false, refusal: "not-found", reason: "This Collection is no longer here." },
@@ -833,7 +833,7 @@ export async function runPhoneDocumentCollectionWrite(
       if (objectAt(schemaPath) !== created.objectId) throw unconfirmed("the new Collection");
       return { ok: true, path: folder, objectId: created.objectId };
     });
-    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId, null) };
+    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
   }
 
   if (operation === "createDocumentRecord") {
@@ -902,7 +902,7 @@ export async function runPhoneDocumentCollectionWrite(
         recordId: prepared.recordId,
       };
     });
-    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId, null) };
+    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
   }
 
   if (operation === "captureInboxItem") {
@@ -1057,7 +1057,7 @@ export async function runPhoneDocumentCollectionWrite(
       }
       throw unconfirmed("the captured note");
     });
-    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId, null) };
+    return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
   }
 
   const body = parseFields(input.args, ["path", "expectedObjectId", "fields", "requestId"]);
@@ -1125,5 +1125,5 @@ export async function runPhoneDocumentCollectionWrite(
     await replica.sync(signal);
     return { ok: true, path, objectId: found.objectId };
   });
-  return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId, null) };
+  return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
 }

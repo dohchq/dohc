@@ -100,7 +100,6 @@ it("omits browser invitations from revoked, dependent, damaged, and public grant
     {
       findChannelCreateKind: () => null,
       canvasRoomShareId: () => null,
-      members: { roleOf: () => null },
     },
     () => ({ subjectName: null }),
     undefined,
@@ -152,7 +151,6 @@ it.each(["group"] as const)(
         {
           findChannelCreateKind: () => "channel",
           canvasRoomShareId: () => null,
-          members: { roleOf: () => null },
         },
         () => ({ subjectName: "Team" }),
         undefined,

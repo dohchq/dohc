@@ -465,34 +465,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(saved(f)).toBe(original);
   });
 
-  it("gives a workspace member the level the owner set on the canvas's folder", async () => {
-    const f = await relay();
-    const post = async (path: string, body: Record<string, unknown>) => {
-      const response = await f.h(request(OWNER, `/sync/${WS}/members/${path}`, jsonBody(body)));
-      expect(response.status, await response.clone().text()).toBe(200);
-    };
-    await post("invites", { email: "eve@dohc.test", workspaceName: "Shop" });
-    await post("level", { level: "edit" });
-    const received = (await json(await f.h(request("eve", "/sync/shares")))).received as Array<{
-      shareId: string;
-      selector: { kind?: string };
-    }>;
-    const { shareId } = received.find((share) => share.selector.kind === "workspace")!;
-    const ask = async (from: number, to: number) =>
-      code(
-        await send(
-          f,
-          { canvasId: CANVAS_ID, moves: [{ id: PAGE, from: at(from), to: at(to) }] },
-          "eve",
-          shareId,
-        ),
-      );
-    expect(await ask(0, 80)).toEqual([200, undefined]);
-    await post("folder-rules", { folder: CANVAS, members: "view", people: [] });
-    expect(await ask(80, 90)).toEqual([403, "share_read_only"]);
-    expect(saved(f)).toBe(moved(PAGE, at(80)));
-  });
-
   it("refuses a canvas outside the share, a page-only share and a removed canvas", async () => {
     const f = await relay();
     const body = { canvasId: CANVAS_ID, moves: [{ id: PAGE, from: at(0), to: at(80) }] };

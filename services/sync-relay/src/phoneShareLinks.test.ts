@@ -49,19 +49,6 @@ async function fixture() {
       originId: "device-1",
     },
   );
-  expect(
-    storage.members.invite({
-      workspaceId: "trip",
-      actorUserId: "ana",
-      workspaceName: "Lisbon",
-      email: "ben@dohc.test",
-      recipientUserId: "ben",
-      newMemberId: () => "member-ben",
-      newGrantId: () => "grant-ben",
-      newShareId: () => "share-trip",
-      nowMs: now,
-    }),
-  ).toMatchObject({ ok: true });
 
   const call = async (who: string, args: unknown, workspace = "trip") => {
     const response = await h(

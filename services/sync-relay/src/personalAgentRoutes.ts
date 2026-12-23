@@ -189,21 +189,6 @@ function chatMessage(
   return message ? { message, payload: payload as Record<string, unknown> } : null;
 }
 
-// The message as its reach reads it. In a joined workspace a file link the
-// person's files don't cover reads "(a file not shared here)", as in their
-// browser. An owned workspace's agent reads every link.
-function served<Message extends LinkChatMessage>(reach: PersonalReach, message: Message): Message {
-  if (reach.owned) return message;
-  const files = workspaceFileReach(reach.selector);
-  const read = (text: string | null) => (text === null ? null : withheldLinkText(text, files));
-  return {
-    ...message,
-    authorDisplayName: withheldLinkText(message.authorDisplayName, files),
-    authorOwnerDisplayName: read(message.authorOwnerDisplayName),
-    body: read(message.body),
-  };
-}
-
 // The message with its bytes in the answer, when they fit in `room`. The
 // first message of an answer always goes in, without its body if need be.
 function fitted<Message extends LinkChatMessage>(
@@ -331,7 +316,7 @@ export function createPersonalAgentToolRoutes(input: {
       workspaceId,
       groups: storage
         .listChannelCreates(workspaceId)
-        .filter((group) => workspaceGroupReachable(selector, group.channelWireId, kinds))
+        .filter((group) => workspaceGroupReachable(group.channelWireId, kinds))
         .map((group) => ({
           channelWireId: group.channelWireId,
           name: withheldLinkText(group.name, files),
@@ -459,7 +444,7 @@ export function createPersonalAgentToolRoutes(input: {
       if (!keeps.has(threadId)) keeps.set(threadId, kept(threadId));
       if (!keeps.get(threadId)) continue;
       const next = fitted(
-        served(reach, linkChatMessage(read.message)),
+        linkChatMessage(read.message),
         room,
         messages.length === 0,
       );
@@ -574,7 +559,7 @@ export function createPersonalAgentToolRoutes(input: {
       limit: input.maxFiles,
       visible: (path) => pathLevel(reach, path) !== null,
     });
-    const layouts = projectLayouts(storage, workspaceId, access.owned);
+    const layouts = projectLayouts(storage, workspaceId, true);
     const files = snapshot.files.map((file) => {
       const blobSha256 = layouts.project(file.path, file.blobSha256, MAIN_VERSION_ID);
       if (!blobSha256) throw notFound();
@@ -613,7 +598,6 @@ export function createPersonalAgentToolRoutes(input: {
         sha256,
         epochLogFloor: storage.getEpochLogFloor(workspaceId),
         visible: (path: string) =>
-          current.owned === reach.owned &&
           pathLevel(files, path) !== null &&
           matchesSource(storage, workspaceId, MAIN_VERSION_ID, sha256, path, source),
         pastHidden: true as const,
@@ -636,18 +620,8 @@ export function createPersonalAgentToolRoutes(input: {
         source === "layout" ? requested : undefined,
       );
     };
-    const direct = serve(requested, reach.owned ? "owner" : "ordinary");
+    const direct = serve(requested, "owner");
     if (direct) return direct;
-    if (!reach.owned)
-      for (const source of storage.sharedLayoutSources(
-        workspaceId,
-        requested,
-        MAIN_VERSION_ID,
-        false,
-      )) {
-        const response = serve(source.sha256, "layout");
-        if (response) return response;
-      }
     throw notFound();
   }
 
@@ -686,7 +660,7 @@ export function createPersonalAgentToolRoutes(input: {
       limit: 1,
     }).files;
     if (found?.path !== path) throw notFound();
-    const layouts = projectLayouts(storage, workspaceId, access.owned);
+    const layouts = projectLayouts(storage, workspaceId, true);
     const served = layouts.project(path, found.blobSha256, MAIN_VERSION_ID);
     if (!served) throw notFound();
     layouts.save();
@@ -697,7 +671,7 @@ export function createPersonalAgentToolRoutes(input: {
       holds(found.blobSha256),
       { "x-dohc-content-kind": found.contentKind },
       signal,
-      (reach) => reach.owned === access.owned && reads(reach) && holds(found.blobSha256) !== null,
+      (reach) => reads(reach) && holds(found.blobSha256) !== null,
       served === found.blobSha256 ? undefined : served,
     );
   }
@@ -904,14 +878,14 @@ export function createPersonalAgentToolRoutes(input: {
       const caughtUp = (within: PersonalScope | null) =>
         within !== null && within.reach.every((entry) => place(entry) >= entry.headSeq);
 
-      // A rule or membership change moves no log head, so the wait compares reach itself.
+      // A level change moves no log head, so the wait compares each workspace's level itself.
       const reachOf = (within: PersonalScope) =>
-        new Map(within.reach.map((entry) => [entry.workspaceId, entry.selector.reach.signature()]));
+        new Map(within.reach.map((entry) => [entry.workspaceId, entry.listedLevel]));
       const sameReach = (before: Map<string, string>, within: PersonalScope | null) =>
         within !== null &&
         within.reach.length === before.size &&
         within.reach.every(
-          (entry) => before.get(entry.workspaceId) === entry.selector.reach.signature(),
+          (entry) => before.get(entry.workspaceId) === entry.listedLevel,
         );
 
       // One subscription per workspace in reach, all released together. The
@@ -1005,7 +979,7 @@ export function createPersonalAgentToolRoutes(input: {
                     commentFileOf(storage, message.workspaceId, message.threadId)?.filePath ?? null,
                 }
               : message;
-          const read = served(entry, placed);
+          const read = placed;
           const grown = size(read) - size(message);
           if (grown <= room) {
             room -= grown;
@@ -1082,7 +1056,7 @@ export function createPersonalAgentToolRoutes(input: {
     const filePath =
       channelWireId === null ? commentFileOf(storage, workspaceId, threadId)?.filePath : null;
     if (filePath === undefined) return null;
-    return served(entry, {
+    return ({
       ...linkChatMessage(read.message),
       workspaceId,
       channelWireId,

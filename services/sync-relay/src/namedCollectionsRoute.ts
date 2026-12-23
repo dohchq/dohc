@@ -85,7 +85,7 @@ function resolveCollectionTarget(
   storage: SyncRelayStorage,
   caller: AccountSession,
   target: { grantId?: unknown; workspaceId?: unknown },
-): { workspaceId: string; member: { grantId: string } | null; holds(): void } {
+): { workspaceId: string; grant: { grantId: string } | null; holds(): void } {
   const hasGrant = Object.hasOwn(target, "grantId");
   const hasWorkspace = Object.hasOwn(target, "workspaceId");
   if (hasGrant === hasWorkspace) throw notFound();
@@ -107,7 +107,7 @@ function resolveCollectionTarget(
       }
     };
     checkOwner();
-    return { workspaceId, member: null, holds: checkOwner };
+    return { workspaceId, grant: null, holds: checkOwner };
   }
   let grantId: string;
   try {
@@ -136,7 +136,7 @@ function resolveCollectionTarget(
   const workspaceId = first.share.workspaceId;
   return {
     workspaceId,
-    member: { grantId },
+    grant: { grantId },
     holds: () => {
       const current = invitation();
       if (
@@ -180,7 +180,7 @@ export function createNamedCollectionsRoute(options: NamedCollectionRouteOptions
     } = body as Record<string, unknown>;
     if (typeof operation !== "string" || !OPERATIONS.has(operation)) throw notFound();
 
-    const { workspaceId, member, holds } = resolveCollectionTarget(
+    const { workspaceId, grant, holds } = resolveCollectionTarget(
       options.storage,
       caller,
       keyShape === "args,operation,workspaceId"
@@ -190,7 +190,7 @@ export function createNamedCollectionsRoute(options: NamedCollectionRouteOptions
 
     return options.collections.respond({
       caller,
-      member,
+      grant,
       holds,
       workspaceId,
       operation,
@@ -233,14 +233,14 @@ export function createNamedCollectionAttachmentsRoute(options: NamedCollectionRo
       ) {
         throw notFound();
       }
-      const { workspaceId, member, holds } = resolveCollectionTarget(
+      const { workspaceId, grant, holds } = resolveCollectionTarget(
         options.storage,
         caller,
         parsedTarget as { grantId?: unknown; workspaceId?: unknown },
       );
       return options.collections.respond({
         caller,
-        member,
+        grant,
         holds,
         workspaceId,
         operation: "collectionAttachmentUpload",
@@ -268,14 +268,14 @@ export function createNamedCollectionAttachmentsRoute(options: NamedCollectionRo
       const keyShape = Object.keys(body).sort().join();
       if (keyShape !== "args,grantId" && keyShape !== "args,workspaceId") throw notFound();
       const { grantId, workspaceId: rawWorkspaceId, args } = body as Record<string, unknown>;
-      const { workspaceId, member, holds } = resolveCollectionTarget(
+      const { workspaceId, grant, holds } = resolveCollectionTarget(
         options.storage,
         caller,
         keyShape === "args,workspaceId" ? { workspaceId: rawWorkspaceId } : { grantId },
       );
       return options.collections.respond({
         caller,
-        member,
+        grant,
         holds,
         workspaceId,
         operation: "collectionAttachmentRead",

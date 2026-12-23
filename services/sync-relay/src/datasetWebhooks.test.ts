@@ -592,22 +592,10 @@ it("settles a delivery whose action already committed under its key", async () =
   expect(f.host.history(owner, scope).entries).toHaveLength(1);
 });
 
-it("never offers a webhook action to members or as a folder default", async () => {
+it("never offers a webhook action to a recipient", async () => {
   const f = await setup();
   const page = f.host.permissions(owner, scope);
   expect(page.rules.actions.map((action) => action.name)).toEqual(["read", "edit"]);
-  expect(() =>
-    f.host.setWorkspaceDefaults(owner, {
-      ...scope,
-      defaults: {
-        revision: 1,
-        revisionSha256: revision.revisionSha256,
-        view: [],
-        comment: [],
-        edit: [HOOK],
-      },
-    }),
-  ).toThrow("Choose actions this Collection offers to members.");
 });
 
 it("keeps a Collection action webhook alive when the owner evolves the schema, and pauses on Admin changes until confirmed", async () => {

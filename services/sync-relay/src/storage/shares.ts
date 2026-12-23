@@ -54,7 +54,6 @@ import {
   serviceHostEnrollmentsCoveredByShare,
 } from "./serviceHostEnrollment";
 import { retireAgentConnectionsInTransaction } from "./agentConnections";
-import { claimWorkspaceInvitesInTransaction } from "./workspaceMembers";
 import { canvasShareOf, claimCanvasDataGrants, retuneCanvasRoom } from "./canvasShares";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 
@@ -979,7 +978,6 @@ export function claimPendingSharesForEmail(
         .all(normalized)
         .map((row) => String(row.workspace_id)),
     );
-    claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
     claimCanvasDataGrants(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(

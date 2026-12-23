@@ -10,7 +10,6 @@ import {
   type ShareSelector,
 } from "./shareFilter";
 import { destinationPath, proposalBase } from "./recipientMoments";
-import { assertMemberChanges } from "./memberActions";
 import type { ShareProposalOpRow, SyncRelayStorage } from "./storage";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
@@ -179,7 +178,6 @@ export function createProposalRoutes(
         );
       }
       const ops: ShareProposalOpRow[] = [];
-      assertMemberChanges(storage, share.selector, actorUserId, input.ops, nowMs(), true);
       // One net change per file, proven here rather than trusted. The
       // recipient consolidates before it submits — it knows its own object
       // ids — but a proposal carrying two changes for one file would give

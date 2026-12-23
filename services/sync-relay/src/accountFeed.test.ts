@@ -76,7 +76,6 @@ function backlog(log: AccountFeedLogRow[], journal: JournalRow[]) {
         since,
         holdMs: 0,
         signal: new AbortController().signal,
-        member: () => null,
         authorize: async () => {},
       });
       if ("replace" in answer) throw new Error("The feed answered replace.");
@@ -141,7 +140,6 @@ describe("whether saves left the file list as it was", () => {
         since,
         holdMs: 0,
         signal: new AbortController().signal,
-        member: () => null,
         authorize: async () => {},
       });
       if ("replace" in answer) throw new Error("The feed answered replace.");

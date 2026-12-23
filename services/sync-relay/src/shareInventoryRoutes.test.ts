@@ -431,25 +431,12 @@ it("returns one source per recipient and source only on admitted detail, never i
   ).toBe(404);
 });
 
-it("batches inventory by account while keeping workspace email private and rechecking revocation", async () => {
+it("batches inventory by account and rechecks revocation", async () => {
   const storage = await testStorage();
   claim(storage);
   seed(storage, "file");
   seed(storage, "other");
   seed(storage, "revoked");
-  expect(
-    storage.members.invite({
-      workspaceId: WORKSPACE,
-      actorUserId: OWNER,
-      workspaceName: "Trip",
-      email: "recipient@dohc.test",
-      recipientUserId: "recipient",
-      newMemberId: () => "member",
-      newGrantId: () => "workspace-grant",
-      newShareId: () => "membership",
-      nowMs: 1,
-    }),
-  ).toMatchObject({ ok: true });
   const emailCalls: string[][] = [],
     nameCalls: string[][] = [];
   const h = testHandler(storage, {
@@ -469,10 +456,7 @@ it("batches inventory by account while keeping workspace email private and reche
   const body = await (await h(request("recipient", "/sync/shares?received=true"))).json();
   expect(emailCalls).toEqual([[OWNER]]);
   expect(nameCalls).toEqual([[OWNER]]);
-  expect(body.received).toHaveLength(3);
-  expect(body.received).toContainEqual(
-    expect.objectContaining({ shareId: "membership", granterEmail: null, sharerName: "Ana" }),
-  );
+  expect(body.received).toHaveLength(2);
   expect(body.received).toContainEqual(
     expect.objectContaining({
       shareId: "file",

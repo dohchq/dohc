@@ -162,7 +162,7 @@ async function relayFor(storage: SyncRelayStorage, publicationFeedKey?: string) 
 }
 
 it("lists public link apps by a sequence that never skips a change, and nothing private", async () => {
-  const { storage, raw } = seededStorage();
+  const { storage } = seededStorage();
   const read = (publicationId: string) => ({
     workspaceId: "w",
     publicationId,
@@ -173,10 +173,6 @@ it("lists public link apps by a sequence that never skips a change, and nothing 
   const poll = publish(storage, link, "poll", 10);
   // An app sent only to the owner's phones never reaches the feed.
   const own = publish(storage, { workspaceId: "w", ownerUserId: "owner" }, "own", 11);
-  // Nor does a member's app, even one whose change the feed recorded before it became one.
-  raw.exec(
-    `INSERT INTO sync_relay_member_apps VALUES('${poll.publicationId}','w','reader','member','poll',5)`,
-  );
   storage.withdrawAppPublication({ ...read(app.publicationId), expectedAuthorityRevision: 1 });
   storage.reactivateAppPublication({
     ...read(app.publicationId),
@@ -204,6 +200,7 @@ it("lists public link apps by a sequence that never skips a change, and nothing 
   const all = await page("");
   expect(all.items.map((item) => [item.seq, item.eventType, item.publicationId])).toEqual([
     [1, "published", app.publicationId],
+    [2, "published", poll.publicationId],
     [3, "withdrawn", app.publicationId],
     [4, "reactivated", app.publicationId],
     [5, "published", app2.publicationId],
@@ -227,13 +224,13 @@ it("lists public link apps by a sequence that never skips a change, and nothing 
   });
   expect(all.items.at(-1)).toMatchObject({ active: false, takenDown: true });
   const text = JSON.stringify(all);
-  for (const secret of ["owner", '"w"', '"s"', '"g"', own.publicationId, poll.publicationId])
+  for (const secret of ["owner", '"w"', '"s"', '"g"', own.publicationId])
     expect(text).not.toContain(secret);
 
   const first = await page("?after=0&limit=3");
-  expect(first.items.map((item) => item.seq)).toEqual([1, 3, 4]);
+  expect(first.items.map((item) => item.seq)).toEqual([1, 2, 3]);
   const rest = await page(`?after=${first.nextAfter}&limit=100`);
-  expect(rest.items.map((item) => item.seq)).toEqual([5, 6, 7]);
+  expect(rest.items.map((item) => item.seq)).toEqual([4, 5, 6, 7]);
   expect(await page("?after=7")).toEqual({ ok: true, items: [], nextAfter: 7 });
   for (const query of [
     "?after=-1",
@@ -273,11 +270,6 @@ it("serves only the files a public app's manifest lists, and only with the key",
     file("f".repeat(64), digest(script)),
   ])
     expect((await ask(path)).status, path).toBe(404);
-  raw.exec(
-    `INSERT INTO sync_relay_member_apps VALUES('${app.publicationId}','w','reader','member','app',5)`,
-  );
-  expect((await ask(file(app.publicationId, digest(script)))).status).toBe(404);
-  raw.exec(`DELETE FROM sync_relay_member_apps`);
 
   for (const key of [null, "", "wrong", KEY.slice(1)]) {
     expect((await ask(file(app.publicationId, digest(script)), key)).status).toBe(404);

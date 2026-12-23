@@ -62,9 +62,9 @@ export async function bearerAccountSession(
 }
 
 /**
- * The workspaces a signed-in account owns or joined, its role in each, and
- * whether each shows on its phones. Only a Bearer session reaches them. A
- * workspace the account is not in answers exactly as one that does not exist.
+ * The workspaces a signed-in account owns, and whether each shows on its
+ * phones. Only a Bearer session reaches them. A workspace the account doesn't
+ * own answers exactly as one that does not exist.
  */
 export function createAccountWorkspaceRoutes(options: {
   storage: SyncRelayStorage;
@@ -110,7 +110,7 @@ export function createAccountWorkspaceRoutes(options: {
           cursor: result.cursor,
         });
       }
-      if (!storage.members.roleOf(route.workspaceId, caller.userId)) throw notFound();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, caller.userId)) throw notFound();
       const body = await readJsonObject(request);
       const keys = Object.keys(body);
       if (keys.length !== 1 || keys[0] !== "cursor") {
@@ -154,13 +154,13 @@ export function createAccountWorkspaceRoutes(options: {
     }
     if (request.method !== "PATCH") throw relayError("method_not_allowed");
     const userId = await account(request);
-    if (!storage.members.roleOf(route.workspaceId, userId)) throw notFound();
+    if (!storage.workspaces.isOwnedBy(route.workspaceId, userId)) throw notFound();
     const body = await readJsonObject(request);
     const keys = Object.keys(body);
     if (keys.length !== 1 || keys[0] !== "showOnPhone" || typeof body.showOnPhone !== "boolean") {
       throw badRequest("the body must be exactly { showOnPhone: boolean }");
     }
-    // Reading the body waited, so the sign-in and the person's place in the workspace are checked again.
+    // Reading the body waited, so the sign-in and the workspace's ownership are checked again.
     if (
       (await account(request)) !== userId ||
       !storage.setShowOnPhone({

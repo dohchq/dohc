@@ -27,7 +27,6 @@ import {
 } from "./objectIndex";
 import {
   currentPersonalReach,
-  membershipName,
   personalReachIn,
   personalReachNames,
   readPersonalAuthority,
@@ -131,11 +130,9 @@ export function readPersonalWorkspaces(
       name: String(agent?.name),
       workspaces: currentPersonalReach(storage, connection).map((entry) => ({
         workspaceId: entry.workspaceId,
-        name: entry.owned
-          ? nullableText(named.get(entry.workspaceId)?.display_name)
-          : membershipName(storage, entry.workspaceId),
+        name: nullableText(named.get(entry.workspaceId)?.display_name),
         level: entry.listedLevel,
-        role: entry.role,
+        role: "owner" as const,
       })),
     };
   });
@@ -193,7 +190,6 @@ export function personalChannelLevel(
 ): ShareAccess | null {
   if (!kind || kind === "dm") return null;
   if (isWorkspaceGroup(channelWireId, kind)) return reach.selector.reach.groupLevel(channelWireId);
-  if (!reach.owned) return null;
   return channelWireId === GENERAL_CHANNEL_WIRE_ID ||
     (kind === "agent" && agentIdForChannelWireId(channelWireId) === agentId)
     ? reach.listedLevel
@@ -225,12 +221,6 @@ export function roomSharing(
     const key = pathCollisionKey(path);
     return key === canvas || key.startsWith(`${canvas}/`) || canvas.startsWith(`${key}/`);
   };
-  const inviteLinkOn = storage.db
-    .prepare(
-      "SELECT 1 FROM sync_relay_workspace_invite_links WHERE workspace_id = ? AND enabled = 1",
-    )
-    .get(workspaceId);
-  if (inviteLinkOn) return "shared";
   const shared = storage.db
     .prepare(
       `SELECT DISTINCT s.selector_json FROM sync_relay_shares s

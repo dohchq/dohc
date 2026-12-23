@@ -1,22 +1,13 @@
 import { createHash } from "node:crypto";
 import { parseLiveAuthorSnapshot } from "@dohc/live-session-contract";
 import { losslessDatasetNumber } from "@dohc/security-contract/dataset-conversion";
-import {
-  canvasFolder,
-  isWorkCard,
-  Layout,
-  LayoutConflict,
-  marker,
-  moveWidgets,
-  workReferences,
-  type MoveWidgets,
-} from "@dohc/workspace-contracts/canvas";
+import { canvasFolder, isWorkCard, Layout, LayoutConflict, marker, moveWidgets, workReferences, type MoveWidgets } from "@dohc/workspace-contracts/canvas";
 import { stableJsonStringify } from "../canonicalJson";
 import { currentCollectionEditGrant } from "../collectionEditGrant";
 import { notFound, relayError } from "../errors";
 import { CANVAS_MOVE_ORIGIN_PREFIX } from "../relayLogInputs";
 import { authorizeShareGrantAction, type AuthorizedShareAction } from "../shareAuthorization";
-import { collectionEditSelector, isWorkspaceSelector, pathLevel } from "../shareFilter";
+import { collectionEditSelector, pathLevel } from "../shareFilter";
 import { MAX_TEXT_BYTES } from "../wireLimits";
 import { assertContentQuota } from "./accountPlans";
 import { canvasShareOf } from "./canvasShares";
@@ -24,7 +15,6 @@ import { currentFile, insertNewBlobs, momentFor, newBlobBytes } from "./collecti
 import type { StorageContext } from "./context";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 import { prepareReferenceAccess } from "./workReferences";
-import { workspaceRoleOf } from "./workspaceMembers";
 
 export interface CommitCanvasMovesInput {
   shareId: string;
@@ -183,11 +173,6 @@ function editedWorkspace(storage: StorageContext, input: CommitCanvasMovesInput)
 
 function canvasFiles(storage: StorageContext, authorized: AuthorizedShareAction, userId: string) {
   const { effectiveSelector, share } = authorized;
-  if (
-    isWorkspaceSelector(effectiveSelector) &&
-    workspaceRoleOf(storage, share.workspaceId, userId) === null
-  )
-    return null;
   return collectionEditSelector(effectiveSelector, {
     channelKind: (wireId) => storage.findChannelCreateKind(share.workspaceId, wireId),
   });

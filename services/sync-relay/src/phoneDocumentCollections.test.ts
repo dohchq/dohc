@@ -1,26 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type AccountSession, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import { assertOutsideCollection } from "./accountFileWrites";
 import type { StorageContext } from "./storage/context";
-import {
-  appendLog,
-  claimWorkspace,
-  closeTestStorages,
-  denialBytes,
-  moment,
-  putBlob,
-  resetOpSeq,
-  testHandler,
-  testStorage,
-} from "./testing";
+import { appendLog, claimWorkspace, closeTestStorages, moment, putBlob, resetOpSeq, testHandler, testStorage } from "./testing";
 
 afterEach(() => {
   resetOpSeq();
@@ -69,99 +55,6 @@ async function seedTextFiles(
   }
   await appendLog(h, "ana", workspaceId, ops);
 }
-
-describe("Document Collection ops: Member/Admin 404 isolation", () => {
-  for (const hasCopies of [true]) {
-    it(`returns byte-identical 404 to members and admins across all 5 ops when copies=${String(hasCopies)}`, async () => {
-      const storage = (await testStorage()) as StorageContext;
-      const h = testHandler(storage, {
-        resolvePhoneCapableAccountSession: resolveAccountSession,
-        ...(hasCopies ? { serverCopies: () => ({ endHold() {} }) as never } : {}),
-      });
-      await claimWorkspace(h, "ana", "trip");
-      storage.claimWorkspaceIdentity({
-        workspaceId: "trip",
-        replicationEpoch: "epoch",
-        streamIdentity: "stream",
-      });
-      expect(
-        storage.members.invite({
-          workspaceId: "trip",
-          actorUserId: "ana",
-          workspaceName: "Lisbon",
-          email: "ben@dohc.test",
-          recipientUserId: "ben",
-          newMemberId: () => "member-ben",
-          newGrantId: () => "grant-ben",
-          newShareId: () => "share-trip",
-          nowMs: 1,
-        }),
-      ).toMatchObject({ ok: true });
-
-      const ops: Array<[string, Record<string, unknown>]> = [
-        ["documentCollections", {}],
-        ["documentCollectionRecords", { collectionPath: "Tasks" }],
-        ["createDocumentCollection", { folder: "Tasks", requestId: "req-1" }],
-        ["createDocumentRecord", { collectionPath: "Tasks", name: "Item", requestId: "req-2" }],
-        [
-          "editDocumentRecordFields",
-          {
-            path: "Tasks/Item.md",
-            expectedObjectId: "obj-1",
-            fields: { Name: "X" },
-            requestId: "req-3",
-          },
-        ],
-        ["captureInboxItem", { body: "Quick note", requestId: "req-4" }],
-        ["documentRecordLinks", { ids: ["rec_aaaaaaaaaaaaaaaaaaaaaaaaaa"] }],
-      ];
-      for (const [op, args] of ops) {
-        const missing = await denialBytes(await h(postOp("nowhere", op, "ben", args)));
-        expect(await denialBytes(await h(postOp("trip", op, "ben", args))), `member ${op}`).toBe(
-          missing,
-        );
-      }
-
-      storage.members.setRole({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        memberId: "member-ben",
-        role: "admin",
-      });
-      for (const [op, args] of ops) {
-        const missing = await denialBytes(await h(postOp("nowhere", op, "ben", args)));
-        expect(await denialBytes(await h(postOp("trip", op, "ben", args))), `admin ${op}`).toBe(
-          missing,
-        );
-      }
-
-      if (!hasCopies) {
-        // Owner read browsing works WITHOUT ServerCopies; writes return 503.
-        expect((await h(postOp("trip", "documentCollections", "ana", {}))).status).toBe(200);
-        expect(
-          (
-            await h(
-              postOp("trip", "createDocumentCollection", "ana", {
-                folder: "Tasks",
-                requestId: "req-4",
-              }),
-            )
-          ).status,
-        ).toBe(503);
-        expect(
-          (
-            await h(
-              postOp("trip", "captureInboxItem", "ana", {
-                body: "Quick note",
-                requestId: "req-5",
-              }),
-            )
-          ).status,
-        ).toBe(503);
-      }
-    });
-  }
-});
 
 describe("Document Collection relay-table reads (zero ServerCopies)", () => {
   it("lists valid collections, excludes hidden & dataset-nested folders, overlays live frontmatter, resolves relations, and handles >16 KiB body notes", async () => {

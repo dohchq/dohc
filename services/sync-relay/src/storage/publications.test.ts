@@ -1392,12 +1392,12 @@ describe("the account's publication limit", () => {
     return { ...input, ...at, candidate: { ...input.candidate } };
   };
 
-  it("counts each app on a grant, lets a live app update, and skips phone, member and taken-down apps", () => {
+  it("counts each app on a grant, lets a live app update, and skips phone and taken-down apps", () => {
     const f = fixture({ maxPublications: 2 });
     f.storage.publishAppPublication(app("app"));
     const shared = f.storage.publishAppPublication(app("shared"));
     expect(usage(f)).toBe(2);
-    const update = f.storage.publishAppPublication({ ...app("app"), candidate: edited() });
+    f.storage.publishAppPublication({ ...app("app"), candidate: edited() });
     expect(usage(f)).toBe(2);
     const other = addShare(f.storage, "w", "other");
     refused(() =>
@@ -1405,16 +1405,12 @@ describe("the account's publication limit", () => {
     );
     f.storage.publishAppPublication(ownRequest());
     expect(usage(f)).toBe(2);
-    f.raw
-      .prepare("INSERT INTO sync_relay_member_apps VALUES(?,?,?,?,?,?)")
-      .run(update.publicationId, "w", "owner", "owner", "first", 1);
-    expect(usage(f)).toBe(1);
     f.storage.disableAppPublication({
       publicationId: shared.publicationId,
       reason: "Malware",
       nowMs: 30,
     });
-    expect(usage(f)).toBe(0);
+    expect(usage(f)).toBe(1);
   });
 
   it("turns external publishing off at 0 and refuses reactivating past the limit", () => {
@@ -1431,7 +1427,7 @@ describe("the account's publication limit", () => {
     );
   });
 
-  it("frees publication quota when a link is rotated or revoked, or when workspace membership ends", () => {
+  it("frees publication quota when a link is rotated or revoked", () => {
     const f = fixture({ maxPublications: 1 });
     f.storage.createLinkGrant({
       grant: {
@@ -1493,37 +1489,6 @@ describe("the account's publication limit", () => {
     expect(usage(f)).toBe(1);
     // Revoking the whole share frees the slot too.
     f.storage.revokeShare(second.shareId, 40);
-    expect(usage(f)).toBe(0);
-    // A Workspace Publication counts while membership is active and stops counting once membership ends.
-    const invited = f.storage.members.invite({
-      workspaceId: "w",
-      actorUserId: "owner",
-      workspaceName: "Team",
-      email: "member@dohc.test",
-      recipientUserId: "reader",
-      newMemberId: () => "mem-1",
-      newGrantId: () => "mem-grant-1",
-      newShareId: () => "ws-share-1",
-      nowMs: 50,
-    });
-    expect(invited.ok).toBe(true);
-    const base = request("app");
-    f.storage.publishAppPublication({
-      workspaceId: "w",
-      shareId: "ws-share-1",
-      ownerUserId: "owner",
-      candidate: base.candidate,
-      blobs: base.blobs,
-      limits,
-      nowMs: 51,
-    });
-    expect(usage(f)).toBe(1);
-    const ended = f.storage.members.end({
-      workspaceId: "w",
-      actorUserId: "owner",
-      nowMs: 60,
-    });
-    expect(ended.ok).toBe(true);
     expect(usage(f)).toBe(0);
   });
 

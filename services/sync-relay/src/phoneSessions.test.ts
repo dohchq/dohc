@@ -148,9 +148,9 @@ it("answers a released phone's member-list read like a removed Direct message ro
     status: 404,
     body: await removed.text(),
   });
-  expect((await call(h, "nobody:ana", route)).status).toBe(401);
+  // Workspace members were removed, so no caller reads the list any more.
   for (const credential of ["user:ana", "browser:ana"])
-    expect((await call(h, credential, route)).status, credential).toBe(200);
+    expect((await call(h, credential, route)).status, credential).toBe(404);
 });
 
 it("still answers the owner's phone on every relay route the phone calls", async () => {

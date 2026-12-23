@@ -1016,5 +1016,5 @@ export async function runAccountFileWrite(
       }
     }),
   );
-  return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId, null) };
+  return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
 }

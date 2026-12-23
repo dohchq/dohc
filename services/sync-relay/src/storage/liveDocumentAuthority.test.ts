@@ -38,44 +38,13 @@ it.each(["inherited", "accessor", "non-enumerable", "symbol", "proxy", "array"])
   },
 );
 
-// Live documents stay owned only (22A): a member's agent at Edit, in a
-// workspace its person joined at Edit, holds no current live binding.
-it("keeps a live ticket current for the owner's agent at Edit, never for a member's agent", async () => {
+it("keeps a live ticket current for the owner's agent at Edit", async () => {
   const f = await personalRouteFixture((close) => {
     cleanup.push(close);
   });
   expect(
-    f.storage.members.invite({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    f.storage.members.setLevel({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      level: "edit",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    }),
-  ).toEqual({ ok: true });
-  expect(
     ticketScopeIsCurrent(f.storage as StorageContext, f.agent("owner-helper").ticketScope),
   ).toBe(true);
-  expect(
-    ticketScopeIsCurrent(
-      f.storage as StorageContext,
-      f.agent("member-helper", "edit", "member-1").ticketScope,
-    ),
-  ).toBe(false);
 });
 
 it("opens a file that has been a canvas layout live for its owner only", async () => {

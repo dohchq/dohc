@@ -13,18 +13,9 @@ import type { ServiceHostedSet } from "./serviceLiveHost";
 import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import type { ServiceHostedHold } from "./serviceHostedReplication";
-import {
-  fixture as ticketFixture,
-  binding,
-  scope,
-  retainServiceActivation,
-} from "./liveTickets.test-helper";
-import {
-  attachLiveJournalHistory,
-  createLiveJournalHistoryAuthority,
-} from "./storage/liveJournalHistory";
+import { fixture as ticketFixture, binding, scope, retainServiceActivation } from "./liveTickets.test-helper";
+import { attachLiveJournalHistory, createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import { createNamedFrameChanges } from "./liveHostChanges";
-import { MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
@@ -650,55 +641,6 @@ it("keeps a document hosted while any Edit grant covers it and retires it once i
   expect(
     f.updates.slice(1).every((update) => update.documents.some((row) => row.path === "notes/c.md")),
   ).toBe(true);
-});
-
-it.each(["removal"])("ends hosting after member %s while parked", async (change) => {
-  const now = Date.now();
-  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
-  const member = { workspaceId: scope.workspaceId, actorUserId: "owner-1", nowMs: now };
-  const level = { ...member, workspaceName: undefined, newShareId: () => "members-share" };
-  let other!: Awaited<ReturnType<typeof ticketFixture>>["storage"];
-  const f = await fixture({
-    async seed(_data, relay) {
-      other = openSyncRelayStorage(relay.path, relay.config);
-      cleanup.push(async () => other.close());
-      expect(
-        other.members.invite({
-          ...member,
-          workspaceName: "Plans",
-          recipientUserId: "member-1",
-          email: "member@example.test",
-          newMemberId: () => "member-entry",
-          newShareId: level.newShareId,
-          newGrantId: () => "member-grant",
-        }),
-      ).toMatchObject({ ok: true });
-      expect(other.members.setLevel({ ...level, level: "edit" })).toEqual({ ok: true });
-      expect(
-        other.revokeShareGrant({
-          shareId: scope.shareId,
-          grantId: scope.grantId,
-          revokedAtMs: now,
-        }).ok,
-      ).toBe(true);
-      expect(
-        other.ensureOwnedLiveDocument({
-          ...member,
-          intent: "member-open",
-          userId: "member-1",
-          path: binding.currentPath,
-          nowMs: now - MEMBER_OPEN_DEMAND_MS + 500,
-          guard() {},
-        }),
-      ).toMatchObject({ shareId: "members-share", ownerDemand: false });
-    },
-  });
-  await f.waitUpdate([binding.currentPath]);
-  expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(true);
-  if (change === "expiry") clock.mockReturnValue(now + 500);
-  if (change === "removal") expect(other.members.end(member)).toEqual({ ok: true });
-  expect(f.storage.serviceHostEnrollmentCovered(f.enrollment()!)).toBe(false);
-  await vi.waitFor(() => expect(f.updates.at(-1)?.documents).toEqual([]), { timeout: 2_000 });
 });
 
 it("drains a stopped last document, then detaches the workspace and releases it, keeping its store", async () => {

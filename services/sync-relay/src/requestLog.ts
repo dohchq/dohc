@@ -15,7 +15,6 @@ export const RELAY_ENTRY_PATTERNS = [
   "/sync/live/named-collections",
   "/sync/live/named-collection-attachment/upload",
   "/sync/live/named-collection-attachment/read",
-  "/sync/live/named-apps",
   "/sync/live/named-canvases",
   "/sync/named-chat/*",
   "/sync/push/*",

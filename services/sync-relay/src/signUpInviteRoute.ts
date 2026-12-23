@@ -5,22 +5,16 @@ import {
 } from "@dohc/workspace-auth/signUp";
 import { guardRelayResponses } from "./relayResponseStanding";
 import type { SyncRelayStorage } from "./storage";
-import { hashWorkspaceInviteToken, isWorkspaceInviteToken } from "./workspaceMemberRoutes";
 
 const MAX_EMAIL_CHARS = 320;
 
 // workspace-api asks whether an address outside its approved list holds a
-// pending invite, or whether the sign-up presented a workspace invite link
-// that is turned on. A caller without the key gets the same 404 as an unknown
-// route. Storage the relay has retired answers 503, so no account rests on
-// its reads. `inviteLinkKey` is null when invite-link sign-up is turned off.
+// pending invite: work someone shared with it. A caller without the key gets
+// the same 404 as an unknown route. Storage the relay has retired answers 503,
+// so no account rests on its reads.
 export function createSignUpInviteRoute(options: {
-  storage: Pick<
-    SyncRelayStorage,
-    "hasPendingInvite" | "members" | "captureStanding" | "unavailable"
-  >;
+  storage: Pick<SyncRelayStorage, "hasPendingInvite" | "captureStanding" | "unavailable">;
   key: string;
-  inviteLinkKey: string | null;
 }) {
   return guardRelayResponses(options.storage, async (request: Request): Promise<Response> => {
     if (
@@ -36,22 +30,8 @@ export function createSignUpInviteRoute(options: {
     if (typeof email !== "string" || email.length > MAX_EMAIL_CHARS || !normalizeEmail(email)) {
       return Response.json({ ok: false, error: "email required" }, { status: 400 });
     }
-    const inviteToken = fields.inviteToken;
-    if (inviteToken !== undefined && typeof inviteToken !== "string") {
-      return Response.json({ ok: false, error: "invite token must be a string" }, { status: 400 });
-    }
-    const linkAdmits = (token: string) =>
-      options.inviteLinkKey !== null &&
-      isWorkspaceInviteToken(token) &&
-      options.storage.members.inviteLinkAdmitsSignUp(
-        hashWorkspaceInviteToken(token, options.inviteLinkKey),
-      );
     return Response.json(
-      {
-        invited:
-          options.storage.hasPendingInvite(normalizeEmail(email)) ||
-          (inviteToken !== undefined && linkAdmits(inviteToken)),
-      },
+      { invited: options.storage.hasPendingInvite(normalizeEmail(email)) },
       { headers: { "cache-control": "no-store" } },
     );
   });

@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import {
@@ -7,7 +6,6 @@ import {
   type DiscussionActivityHub,
 } from "./discussionActivity";
 import { badRequest, notFound, RelayError } from "./errors";
-import { channelShown, pathShown, type PhoneMember } from "./phoneMember";
 import { observeAcceptedLiveUpdates } from "./relayWriteChanges";
 import type { SyncRelayStorage } from "./storage";
 import type { AccountFeedStanding } from "./storage/accountFeed";
@@ -20,61 +18,34 @@ export function hiddenFile(path: string | undefined): boolean {
   return path !== undefined && classifyEngineFilePathForRead(path, PLATFORM).kind !== "tracked";
 }
 
+/** Whether a read shows this path: never a secret or ignored file. */
+export const pathShown = (path: string | undefined): boolean =>
+  path === undefined || !hiddenFile(path);
+
 const isPage = (path: string) => liveDocumentKindForPath(path) === "richdoc";
 
 /**
  * Whether a thread shows, judged from the relay's log alone as its reads
  * judge it: hidden when its create names a hidden path, or the log last put
- * its file at one. For a Member, a thread on no file shows only in a Group
- * their reach shows.
+ * its file at one.
  */
 export function threadShownByLog(
-  storage: Pick<SyncRelayStorage, "accountFeedThreadPaths" | "findChannelCreateKind">,
+  storage: Pick<SyncRelayStorage, "accountFeedThreadPaths">,
   workspaceId: string,
   threadId: string,
-  member: PhoneMember | null = null,
 ): boolean {
   const paths = storage.accountFeedThreadPaths(workspaceId, threadId);
-  if (!paths.named.every((path) => pathShown(member, path))) return false;
-  if (!pathShown(member, paths.lastKnownPath ?? undefined)) return false;
-  if (member === null) return true;
-  if (paths.linkedObjectId !== null)
-    return member.selector.reach.objectVisible(paths.linkedObjectId);
-  return (
-    paths.channelWireId !== null &&
-    channelShown(
-      member,
-      paths.channelWireId,
-      storage.findChannelCreateKind(workspaceId, paths.channelWireId),
-    )
-  );
+  return paths.named.every(pathShown) && pathShown(paths.lastKnownPath ?? undefined);
 }
 
+// A cursor's `reach` is set only on cursors answered to a workspace Member, which no one is now: such a cursor answers
+// `replace`.
 type Cursor = Pick<AccountFeedStanding, "floor" | "log" | "journal"> & { reach: string | null };
 
-/** The chat records a Group's readers share. Follows and read places are the owner's own. */
-const SHARED_CHAT_OPS = new Set([
-  "chat.channel.create",
-  "chat.thread.create",
-  "chat.message.append",
-  "chat.message.delete",
-  "chat.message.tombstone",
-  "chat.reaction.set",
-  "chat.decision.set",
-  "chat.attachment.add",
-]);
 type FeedStorage = Pick<
   SyncRelayStorage,
-  | "accountFeedStanding"
-  | "accountFeedLogRows"
-  | "accountFeedJournalRows"
-  | "accountFeedThreadPaths"
-  | "findChannelCreateKind"
+  "accountFeedStanding" | "accountFeedLogRows" | "accountFeedJournalRows" | "accountFeedThreadPaths"
 >;
-
-const REACH_KEY = randomBytes(32);
-const reachMark = (member: PhoneMember | null) =>
-  member === null ? null : member.selector.reach.keyedSignature(REACH_KEY).slice(0, 16);
 
 const format = (cursor: Cursor) =>
   `${cursor.floor}.${cursor.log}.${cursor.journal}${cursor.reach === null ? "" : `.${cursor.reach}`}`;
@@ -96,19 +67,14 @@ function parseCursor(value: string | null): Cursor {
   return { floor, log, journal, reach: match?.[4] ?? null };
 }
 
-/** Whether a cursor this feed answered still names the reach the caller has now. */
-export const cursorReaches = (cursor: string, member: PhoneMember | null) =>
-  parseCursor(cursor).reach === reachMark(member);
-
-/** The cursor of everything the workspace's log and journal hold now, for the owner or this Member. */
+/** The cursor of everything the workspace's log and journal hold now. */
 export function currentAccountFeedCursor(
   storage: Pick<SyncRelayStorage, "accountFeedStanding">,
   workspaceId: string,
-  member: PhoneMember | null = null,
 ): string {
   const standing = storage.accountFeedStanding(workspaceId);
   if (standing === null) throw notFound();
-  return format({ ...standing, reach: reachMark(member) });
+  return format({ ...standing, reach: null });
 }
 
 /** What changed, by kind. A kind is present when anything of it changed, and lists the objects or threads known to have. */
@@ -138,7 +104,6 @@ function readChanges(
   workspaceId: string,
   since: Cursor,
   standing: Omit<Cursor, "reach">,
-  member: PhoneMember | null,
 ): { next: Cursor; changed: AccountFeedChanges | null } {
   const files = new Set<string>(),
     pages = new Set<string>(),
@@ -153,37 +118,27 @@ function readChanges(
   });
   const log = rows.length === ROWS_PER_READ ? rows.at(-1)!.relaySeq : standing.log;
   const threadShown = new Map<string, boolean>();
-  const groupShown = (channelWireId: string | null) =>
-    member === null ||
-    (channelWireId !== null &&
-      channelShown(
-        member,
-        channelWireId,
-        storage.findChannelCreateKind(workspaceId, channelWireId),
-      ));
   const shown = (threadId: string) => {
     let known = threadShown.get(threadId);
     if (known === undefined) {
-      known = threadShownByLog(storage, workspaceId, threadId, member);
+      known = threadShownByLog(storage, workspaceId, threadId);
       threadShown.set(threadId, known);
     }
     return known;
   };
   for (const row of rows) {
     if (row.moment) {
-      if (member !== null && row.moment.versionId !== "main") continue;
-      // An object that moves into or out of a secret path, or a path a Member's reach hides, shows as changed, from
-      // where it can be seen.
+      // An object that moves into or out of a secret path shows as changed, from where it can be seen.
       const visible = [row.moment.path, row.moment.previousPath].filter(
-        (path): path is string => path !== null && pathShown(member, path),
+        (path): path is string => path !== null && pathShown(path),
       );
       if (visible.length === 0) continue;
       files.add(row.moment.objectId);
       if (!row.moment.contentOnly || row.moment.previousPath !== row.moment.path)
         fileListUnchanged = false;
       if (visible.some(isPage)) pages.add(row.moment.objectId);
-    } else if (row.chat && (member === null || SHARED_CHAT_OPS.has(row.opKind))) {
-      if (row.threadId === null ? !groupShown(row.channelWireId) : !shown(row.threadId)) continue;
+    } else if (row.chat) {
+      if (row.threadId !== null && !shown(row.threadId)) continue;
       chatsChanged = true;
       if (row.threadId !== null) chats.add(row.threadId);
     }
@@ -197,7 +152,7 @@ function readChanges(
   const journal =
     accepted.length === ROWS_PER_READ ? accepted.at(-1)!.journalCursor : standing.journal;
   for (const row of accepted) {
-    if (pathShown(member, row.path)) pages.add(row.objectId);
+    if (pathShown(row.path)) pages.add(row.objectId);
   }
   const changed: AccountFeedChanges = {
     ...(files.size > 0 ? { files: [...files] } : {}),
@@ -276,9 +231,8 @@ export type AccountFeedWaits = ReturnType<typeof createAccountFeedWaits>;
 
 /**
  * Answers what changed in the workspace after `since`, waiting up to
- * `holdMs` for a change when nothing has. A change on a hidden file, or one
- * a Member's reach hides, never answers, and neither does it end the wait. A
- * Member's cursor from another reach answers `replace`. A gap longer than one part
+ * `holdMs` for a change when nothing has. A change on a hidden file never
+ * answers, and neither does it end the wait. A gap longer than one part
  * answers each part, changed or not, so one request reads at most one part.
  * `authorize` checks the caller again after every wait; the caller checks it
  * once more before it answers.
@@ -293,8 +247,6 @@ export async function readAccountFeed(
     since: string | null;
     holdMs: number;
     signal: AbortSignal;
-    /** A Member's reach, read again after every wait. Null for the owner. */
-    member(): PhoneMember | null;
     authorize(): Promise<void>;
   },
 ): Promise<AccountFeedAnswer> {
@@ -303,8 +255,7 @@ export async function readAccountFeed(
   for (;;) {
     const standing = storage.accountFeedStanding(input.workspaceId);
     if (standing === null) throw notFound();
-    const member = input.member();
-    const reach = reachMark(member);
+    const reach = null;
     // A restore since, a cursor outside what the workspace holds, or one from another reach can't be continued.
     if (
       standing.floor !== since.floor ||
@@ -315,7 +266,7 @@ export async function readAccountFeed(
     ) {
       return { cursor: format({ ...standing, reach }), replace: true };
     }
-    const read = readChanges(storage, input.workspaceId, since, standing, member);
+    const read = readChanges(storage, input.workspaceId, since, standing);
     if (read.changed) return { cursor: format(read.next), changed: read.changed };
     since = read.next;
     if (since.log < standing.log || since.journal < standing.journal)

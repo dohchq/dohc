@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import {
   UnauthorizedError,
   type AccountSession,
@@ -646,45 +645,13 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
 
     expect((await hNoCopies(getBytes("trip", ".env", "ana"))).status).toBe(404);
 
-    expect(
-      storage.members.invite({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        workspaceName: "Lisbon",
-        email: "ben@dohc.test",
-        recipientUserId: "ben",
-        newMemberId: () => "member-ben",
-        newGrantId: () => "grant-ben",
-        newShareId: () => "share-trip",
-        nowMs: 100,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      storage.changeFolderRule({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        change: {
-          kind: "create",
-          folder: "private",
-          rule: parseAccessRule("people:\n  cara@dohc.test: edit\n")!,
-        },
-        nowMs: 101,
-      }),
-    ).toMatchObject({ ok: true });
-    seedSyncedFile(storage, "trip", seq++, {
-      path: "private/.dohc-access",
-      objectId: "obj-access",
-      bytes: new TextEncoder().encode("people:\n  cara@dohc.test: edit\n"),
-      contentKind: "text",
-    });
-
-    const memberAllowed = await hNoCopies(getBytes("trip", "docs/invoice.pdf", "ben"));
-    expect(memberAllowed.status).toBe(200);
-    expect(memberAllowed.headers.get("content-type")).toBe("application/octet-stream");
-    expect(memberAllowed.headers.get("cache-control")).toBe("private, no-cache");
-    const pdfEtag = memberAllowed.headers.get("etag");
+    const ownerRead = await hNoCopies(getBytes("trip", "docs/invoice.pdf", "ana"));
+    expect(ownerRead.status).toBe(200);
+    expect(ownerRead.headers.get("content-type")).toBe("application/octet-stream");
+    expect(ownerRead.headers.get("cache-control")).toBe("private, no-cache");
+    const pdfEtag = ownerRead.headers.get("etag");
     expect(pdfEtag).toBe(`"${createHash("sha256").update(pdfBytes).digest("hex")}"`);
-    expect(new Uint8Array(await memberAllowed.arrayBuffer())).toEqual(pdfBytes);
+    expect(new Uint8Array(await ownerRead.arrayBuffer())).toEqual(pdfBytes);
 
     // Strong and weak If-None-Match return 304 post-auth with zero body bytes.
     for (const header of [pdfEtag!, `W/${pdfEtag!}`]) {
@@ -693,7 +660,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
           `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
           {
             method: "GET",
-            headers: { authorization: "Bearer session:ben:phone", "if-none-match": header },
+            headers: { authorization: "Bearer session:ana:phone", "if-none-match": header },
           },
         ),
       );
@@ -764,7 +731,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
         `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
         {
           method: "GET",
-          headers: { authorization: "Bearer session:ben:phone", "if-none-match": pdfEtag! },
+          headers: { authorization: "Bearer session:ana:phone", "if-none-match": pdfEtag! },
         },
       ),
     );
@@ -773,57 +740,5 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     expect(updatedEtag).toBe(`"${createHash("sha256").update(updatedPdf).digest("hex")}"`);
     expect(updatedEtag).not.toBe(pdfEtag);
     expect(new Uint8Array(await refreshed.arrayBuffer())).toEqual(updatedPdf);
-
-    expect((await hNoCopies(getBytes("trip", "private/secret.png", "ben"))).status).toBe(404);
-    expect((await hNoCopies(getBytes("trip", ".env", "ben"))).status).toBe(404);
-    expect((await hNoCopies(getBytes("trip", "private/.dohc-access", "ben"))).status).toBe(404);
-    expect(
-      (
-        await h(
-          postOp("trip", "uploadFile", "ben", {
-            path: "docs/member.png",
-            requestId: "req-mem",
-            bytesBase64: Buffer.from(pngBytes).toString("base64"),
-          }),
-        )
-      ).status,
-    ).toBe(404);
-
-    expect(
-      (
-        await h(
-          postOp("trip", "createCanvas", "ben", {
-            requestId: crypto.randomUUID(),
-            title: "Plans",
-          }),
-        )
-      ).status,
-    ).toBe(404);
-
-    expect((await h(postOp("trip", "drawCanvas", "ben", {}))).status).toBe(404);
-    expect((await h(postOp("trip", "arrangeCanvas", "ben", {}))).status).toBe(404);
-
-    // Revoking member access returns 404 even with matching If-None-Match.
-    expect(
-      storage.members.remove({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        memberId: "member-ben",
-        nowMs: 200,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      (
-        await hNoCopies(
-          new Request(
-            `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
-            {
-              method: "GET",
-              headers: { authorization: "Bearer session:ben:phone", "if-none-match": updatedEtag! },
-            },
-          ),
-        )
-      ).status,
-    ).toBe(404);
   });
 });

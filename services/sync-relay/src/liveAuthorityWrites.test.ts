@@ -41,35 +41,12 @@ async function community() {
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  expect(
-    storage.members.invite({
-      workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    storage.members.setLevel({
-      workspaceId,
-      actorUserId: "owner-1",
-      level: "edit",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    }),
-  ).toEqual({ ok: true });
   const ops = (originId: string, input: Parameters<typeof sequenced>[0]) =>
     sequenced(input, storage.maxOriginSeq(workspaceId, originId) + 1).map(({ payload, ...op }) => ({
       ...op,
       payloadJson: JSON.stringify(payload),
     }));
-  const append = (input: Parameters<typeof sequenced>[0], originId = "member-desktop") =>
+  const append = (input: Parameters<typeof sequenced>[0], originId = "owner-desktop") =>
     storage.appendLogBatch({ workspaceId, originId, ops: ops(originId, input) });
   append(
     [
@@ -124,7 +101,6 @@ it("lists every table the live checks read, and watches each for writes", async 
   const f = await community();
   capture(f.storage, { kind: "owner", userId: "owner-1" });
   capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });
-  capture(f.storage, { kind: "named", userId: "member-1", grantId: "member-grant" });
   const link = await namedLiveFixture(undefined, true);
   await link.mint();
   const holder = link.currentScope as Extract<typeof link.currentScope, { kind: "link" }>;
@@ -159,7 +135,6 @@ it("lists every table the live checks read, and watches each for writes", async 
     expect.arrayContaining([
       "sync_relay_workspaces",
       "sync_relay_share_grants",
-      "sync_relay_workspace_members",
       "sync_relay_link_sessions",
       "sync_relay_agent_tokens",
       "sync_relay_canvas_list_folders",
@@ -191,9 +166,8 @@ it("lists every table the live checks read, and watches each for writes", async 
 it("wakes waiting opens on writes to every table their grant check reads, or says why it need not", async () => {
   vi.spyOn(preparedStatements, "reusePreparedStatements").mockImplementation((db) => db);
   const f = await community();
-  // Each check below then reads the deletion fences and the member's email.
+  // Each check below then reads the deletion fences.
   initializeAccountDeletion(f.storage, "k".repeat(32));
-  f.storage.refreshAccountEmail("member-1", { verifiedEmail: "sam@example.test" }, 7);
   // A share of a canvas, whose check judges a path there.
   const canvas = "canvas-11111111-2222-4333-8444-555555555555";
   f.storage.db
@@ -207,10 +181,7 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
     return constants.SQLITE_OK;
   });
   try {
-    for (const [userId, shareId] of [
-      ["member-1", "members-share"],
-      [scope.userId, scope.shareId],
-    ] as const) {
+    for (const [userId, shareId] of [[scope.userId, scope.shareId]] as const) {
       const grants = f.storage.listActiveShareGrantsForRecipient(shareId, userId);
       expect(grants).toHaveLength(1);
       for (const { grantId } of grants) {
@@ -242,10 +213,8 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
     ).toEqual(["DELETE", "INSERT", "UPDATE"]);
   const cannotNarrow: Record<string, string> = {
     sync_relay_current_files: "written with the moment that changes the file",
-    sync_relay_group_rules: "a Group rule sets a channel's level, not a file's",
     sync_relay_account_deletions: "written as the account's grants are revoked",
     sync_relay_deleted_workspaces: "written as the owner's Shares are revoked",
-    sync_relay_retired_rule_emails: "written as the deleted account's grants are revoked",
   };
   expect([...read].filter((table) => !woken.has(table) && !(table in cannotNarrow)).sort()).toEqual(
     [],
