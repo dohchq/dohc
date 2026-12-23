@@ -699,7 +699,11 @@ describe.skipIf(engine.missing)(
             return await writeText.call(this, input);
           });
         cleanup.push(() => spy.mockRestore());
-        expect(await send("swap", jpeg(5))).toMatchObject({ ok: false, refusal: "photo-changed" });
+        for (const _ of ["first", "again, as after a lost answer"])
+          expect(await send("swap", jpeg(5))).toMatchObject({
+            ok: false,
+            refusal: "photo-changed",
+          });
 
         // A photo alone is a capture.
         const alone = await send("photo-2", jpeg(4));

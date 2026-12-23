@@ -1003,7 +1003,7 @@ export async function runPhoneDocumentCollectionWrite(
         const hit = ctx.db
           .prepare(
             `SELECT json_extract(payload_json, '$.path') AS path, json_extract(payload_json, '$.objectId') AS object_id,
-                    json_extract(payload_json, '$.payloadAfterBlobSha256') AS sha256
+                    json_extract(payload_json, '$.payloadAfterBlobSha256') AS sha256, relay_seq
              FROM sync_relay_log
              WHERE workspace_id = ? AND op_kind = 'moment.append' AND json_valid(payload_json)
                AND json_extract(payload_json, '$.versionId') = 'main'
@@ -1013,9 +1013,30 @@ export async function runPhoneDocumentCollectionWrite(
           )
           .get(workspaceId, correlationId);
         return typeof hit?.path === "string" && typeof hit?.object_id === "string"
-          ? { path: hit.path, objectId: hit.object_id, sha256: hit.sha256 }
+          ? {
+              path: hit.path,
+              objectId: hit.object_id,
+              sha256: hit.sha256,
+              seq: Number(hit.relay_seq),
+            }
           : null;
       };
+      /** Someone changed, moved or deleted the photo before its note was saved. A later change is an ordinary edit. */
+      const photoChangedFirst = () =>
+        ctx.readTx(() => {
+          const [image, note] = [written(photoCorrelationId), written(correlationId)];
+          return (
+            image !== null &&
+            note !== null &&
+            ctx.db
+              .prepare(
+                `SELECT 1 FROM sync_relay_object_moments
+                 WHERE workspace_id = ? AND version_id = 'main' AND object_id = ?
+                   AND relay_seq > ? AND relay_seq < ? LIMIT 1`,
+              )
+              .get(workspaceId, image.objectId, image.seq, note.seq) !== undefined
+          );
+        });
       const priorPhoto = ctx.readTx(() => written(photoCorrelationId));
       const prior = ctx.readTx(() => written(correlationId));
       // An ID answers only for what it was first sent with, so none is told its photo is saved when it isn't.
@@ -1043,6 +1064,7 @@ export async function runPhoneDocumentCollectionWrite(
       };
       if (priorPhoto && !prior && !photoStands(priorPhoto.objectId)) return changedPhoto;
       if (prior) {
+        if (photo && photoChangedFirst()) return changedPhoto;
         const currentPath = ctx.readTx(() => {
           const row = ctx.db
             .prepare(
@@ -1131,7 +1153,6 @@ export async function runPhoneDocumentCollectionWrite(
         )
           return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       }
-      let photoId = priorPhoto?.objectId;
       if (photo) {
         // The photo goes first, so a record never names one that isn't there. A retry finds it by its correlation ID.
         if (!priorPhoto) {
@@ -1146,8 +1167,7 @@ export async function runPhoneDocumentCollectionWrite(
           });
           if (!created) return changedPhoto;
           await replica.sync(signal);
-          photoId = created.objectId;
-          if (!photoStands(photoId)) throw unconfirmed("the photo");
+          if (!photoStands(created.objectId)) throw unconfirmed("the photo");
         } else if (!photoStands(priorPhoto.objectId)) return changedPhoto;
       }
       for (const candidate of open) {
@@ -1162,8 +1182,8 @@ export async function runPhoneDocumentCollectionWrite(
         });
         if (!created.ok) continue;
         const saved = await confirmCapture(candidate, created.objectId);
-        // Someone changed the photo as its note went in, so the phone keeps the one it has.
-        return photoId && !photoStands(photoId) ? changedPhoto : saved;
+        // The phone then keeps the photo it has. A retry answers the same.
+        return photo && photoChangedFirst() ? changedPhoto : saved;
       }
       return namesTaken;
     });
