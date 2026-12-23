@@ -1,8 +1,9 @@
 //! A file tracked past the capture cap, through the real folder scan, History,
 //! undo and version switches. Nothing in the app asks for this yet.
 use crate::capture_after_switch::{Home, WS, sha};
-use crate::common::wait_for_undo_placement;
+use crate::common::{call_with_busy_retry, request, wait_for_undo_placement};
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore};
+use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults, StorageError, TxnOutcome};
 use dohc_engine_testkit::engine_db_path;
 use serde_json::json;
@@ -79,6 +80,18 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
     save(&home, "grown.mov", b"\xffsmall").await;
     save(&home, "grown.mov", &content(1)).await;
     save(&home, "notes.md", &vec![b'a'; LARGE]).await;
+    // One whose growth no scan has seen.
+    save(&home, "synced.mov", b"\xffsmall").await;
+    std::fs::write(home.root().join("synced.mov"), content(1)).unwrap();
+    for folder in [".env", "renders"] {
+        std::fs::create_dir(home.root().join(folder)).unwrap();
+        std::fs::write(home.root().join(folder).join(FILM), content(1)).unwrap();
+    }
+    std::fs::write(
+        home.root().join(".dohc/files.toml"),
+        "[[rule]]\npath = \"renders/film.mov\"\ntracked = false\n",
+    )
+    .unwrap();
     std::fs::File::create(home.root().join("long.mov"))
         .unwrap()
         .set_len(64 * MIB + 1)
@@ -94,6 +107,9 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
         ("notes.md", true, "large-file-is-text"),
         ("long.mov", true, &too_large),
         ("small.mov", true, "large-file-syncs"),
+        ("synced.mov", true, "large-file-replaces-synced"),
+        (".env/film.mov", true, "large-file-excluded"),
+        ("renders/film.mov", true, "large-file-excluded"),
     ] {
         let refused = refusal(&home, path, upgrade).await;
         assert!(
@@ -124,6 +140,30 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
     home.call("files.trackLarge", track("grown.mov", false))
         .await;
     assert_eq!(head(&home, "main", "grown.mov"), Some(sha(&content(1))));
+}
+
+/// A share someone else owns opens without a folder scan, so no later change
+/// to a large file there would be recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_share_does_not_take_in_a_large_file() {
+    let mut home = Home::new().await;
+    save(&home, FILM, &content(1)).await;
+    home.close().await;
+    let params = json!({
+        "rootDir": home.root().to_string_lossy(), "workspaceId": WS,
+        "captureMode": "none", "projectCollections": true,
+    });
+    let opened = call_with_busy_retry(
+        &home.transport,
+        RequestContext::unbounded(),
+        request(1, "workspace.open", None, params),
+    )
+    .await
+    .unwrap();
+    home.handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    let refused = refusal(&home, FILM, true).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+    assert_eq!(home.call("files.large", json!({})).await["enabled"], false);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

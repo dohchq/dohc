@@ -2175,6 +2175,8 @@ fn read_wiped(mut reader: impl Read, size_hint: usize) -> std::io::Result<Zeroiz
 pub(crate) enum LargeFileRead {
     Bytes(Vec<u8>),
     Missing,
+    /// `.dohc/files.toml` leaves it out, or can't be read.
+    Excluded,
     /// Text keeps its own cap.
     Text,
     TooLarge {

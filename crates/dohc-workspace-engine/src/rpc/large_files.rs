@@ -3,6 +3,7 @@
 //! caller has to say that the person agreed to that.
 
 use crate::EngineService;
+use crate::capture_driver::policy_excludes;
 use crate::capture_sink::{LargeFileRead, read_large_file};
 use crate::rpc::error::map_runtime;
 use crate::rpc::request::{OperationCancellation, now_ms, parse, validated_author};
@@ -11,6 +12,7 @@ use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::RuntimeError;
+use dohc_engine_runtime::search::read_engine_search_policy;
 use dohc_engine_storage::{MAX_BLOB_BYTES, NoFaults};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -56,14 +58,22 @@ impl EngineService {
     ) -> Result<Value, WireError> {
         let params: TrackParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
-        if !open.is_local_owner() {
+        // Without the scan, as in a share someone else owns, no later change to
+        // the file would be recorded.
+        if !open.is_local_owner() || !open.capture_enabled {
             return Err(WireError::new(
                 ErrorCode::Forbidden,
-                "files.trackLarge needs the workspace's owning handle",
+                "files.trackLarge needs the owner's workspace and its folder scan",
             ));
         }
-        let path = dohc_engine_domain::validate_addressable_plaintext_path(&params.path)
-            .map_err(|error| map_runtime(error.into()))?;
+        // What the scan leaves alone stays that way: secrets, ignored files and
+        // names it would record as another path.
+        let path = params.path;
+        if dohc_engine_domain::store::validate_plaintext_storable_path(&path)
+            .map_or(true, |stored| stored != path)
+        {
+            return Err(refused("large-file-excluded"));
+        }
         let author_json = validated_author(params.author.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         // The scan, a switch and a pull wait, so the bytes read here are the
@@ -89,12 +99,19 @@ impl EngineService {
             .await
             .map_err(map_runtime)?;
         let (root, file) = (open.root.clone(), path.clone());
-        let read = tokio::task::spawn_blocking(move || read_large_file(&root, &file))
-            .await
-            .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?
-            .map_err(|_| refused("large-file-unreadable"))?;
+        let read = tokio::task::spawn_blocking(move || {
+            let policy = read_engine_search_policy(&root);
+            if policy.holds_file_capture() || policy_excludes(&policy.files_policy, &file) {
+                return Ok(LargeFileRead::Excluded);
+            }
+            read_large_file(&root, &file)
+        })
+        .await
+        .map_err(|_| WireError::new(ErrorCode::Internal, "workspace operation failed"))?
+        .map_err(|_| refused("large-file-unreadable"))?;
         let bytes = match read {
             LargeFileRead::Bytes(bytes) => bytes,
+            LargeFileRead::Excluded => return Err(refused("large-file-excluded")),
             LargeFileRead::Missing => return Err(refused("large-file-missing")),
             LargeFileRead::Text => return Err(refused("large-file-is-text")),
             LargeFileRead::TooLarge { byte_length } => {
@@ -113,7 +130,7 @@ impl EngineService {
         let byte_length = bytes.len();
         let recorded = open
             .actor
-            .track_large_file(
+            .capture_ingest_binary(
                 CaptureIngestBinary {
                     workspace_id: open.workspace_id.clone(),
                     version_id,

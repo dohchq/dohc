@@ -1268,44 +1268,6 @@ impl ActorHandle {
         .await
     }
 
-    /// Record a large file and keep its later versions. The store takes in
-    /// large files for good once the first one passes the checks here.
-    pub async fn track_large_file(
-        &self,
-        input: CaptureIngestBinary,
-        leases: LeaseRegistry,
-        faults: Arc<dyn FaultInjector>,
-        token: CancellationToken,
-    ) -> Result<CaptureIngestBinaryResult, RuntimeError> {
-        self.run(move |store, cache| {
-            if !store.read_with(dohc_engine_storage::has_large_file_tables)? {
-                super::store_root::check_root()?;
-                store.read_with(|conn| {
-                    dohc_engine_domain::store::refuse_tracking_recorded_path(
-                        conn,
-                        &input.workspace_id,
-                        &input.version_id,
-                        &input.path,
-                    )
-                })?;
-                if token.is_cancelled() {
-                    return Err(RuntimeError::Cancelled);
-                }
-                store.enable_large_files(input.now_ms)?;
-            }
-            with_local_file_mutation_cache_evict(
-                cache,
-                || capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token),
-                |result| {
-                    (!result.released_capture_hold).then(|| {
-                        DocKey::new(&input.workspace_id, &input.version_id, &result.object_id)
-                    })
-                },
-            )
-        })
-        .await
-    }
-
     /// Whether the store takes in large files, and those in the active version.
     pub async fn large_files(
         &self,
@@ -2326,6 +2288,11 @@ fn capture_ingest_binary_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let outcome = store.write_with(faults, |tx| {
+        // The first large file changes the store for good, so that commits only
+        // with the file itself.
+        if input.track_large {
+            dohc_engine_storage::enable_large_files_in_tx(tx, input.now_ms)?;
+        }
         let hold = capture_file_holds::pin_in(tx, &input.workspace_id, &input.path)?;
         let mut pinned = std::borrow::Cow::Borrowed(input);
         if let Some(hold) = &hold {

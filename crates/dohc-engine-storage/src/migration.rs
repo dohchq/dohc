@@ -5250,9 +5250,15 @@ fn refuse_changed_optional(
     Ok(())
 }
 
-/// Add the large-file tables and their ledger row, once.
-pub(crate) fn enable_large_files(conn: &mut Connection, now_ms: i64) -> Result<(), StorageError> {
-    if load_completed_ledger_checksums(conn)?.contains_key(LARGE_FILES_MIGRATION_ID) {
+/// Let this store hold files too large for one row, in the caller's
+/// transaction. An older build then refuses the whole store and asks for an
+/// update, so call this only once the person has agreed to that. Safe to
+/// repeat.
+pub fn enable_large_files_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: i64,
+) -> Result<(), StorageError> {
+    if load_completed_ledger_checksums(tx)?.contains_key(LARGE_FILES_MIGRATION_ID) {
         return Ok(());
     }
     let ctx = MigrationContext {
@@ -5262,7 +5268,7 @@ pub(crate) fn enable_large_files(conn: &mut Connection, now_ms: i64) -> Result<(
         ..MigrationContext::current(now_ms)
     };
     let checksum = migration_checksum(LARGE_FILES.sql);
-    apply_transactional(conn, &LARGE_FILES, &checksum, &ctx, &crate::NoFaults).map(drop)
+    apply_migration(tx, &LARGE_FILES, &checksum, &ctx)
 }
 
 /// The refusal for a store a newer build migrated, or `None`. The ledger must
