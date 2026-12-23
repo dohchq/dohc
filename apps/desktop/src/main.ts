@@ -114,7 +114,6 @@ import {
   CollectionMoveUnfinishedError,
   AppInspectionError,
   CollectionServerUnreachableError,
-  datasetOwnerOnlyError,
   ipcWireError,
   T3_CODE_CANNOT_ALLOW_HERE,
   readError,
@@ -381,7 +380,6 @@ import { createShareLinkAgentActions } from "./ipc/shareLinkAgentActions";
 import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";

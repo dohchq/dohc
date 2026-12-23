@@ -1,10 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { sameCursor } from "../datasetCursor";
-import {
-  datasetBaseFolder,
-  datasetRevisionsPreserveAccess,
-  parseDatasetDefinition,
-} from "@dohc/security-contract/dataset";
+import { datasetBaseFolder, datasetRevisionsPreserveAccess } from "@dohc/security-contract/dataset";
 import type { CreationStage, CreationPartial } from "@dohc/cli/creation";
 import { CreatedFileWriteError } from "../workspaces/workspaceFiles";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";

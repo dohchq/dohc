@@ -197,10 +197,6 @@ import {
 } from "@dohc/workspace-engine-client";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import type { ChatDispatchService, QuietRunRefusal } from "../agents/chatDispatchService";
-import {
-  agentIdForChannelWireId,
-  GENERAL_CHANNEL_WIRE_ID,
-} from "@dohc/security-contract/chat-wire-ids";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import { chmod, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";

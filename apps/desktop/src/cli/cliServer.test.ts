@@ -2544,7 +2544,7 @@ describe("CLI socket server", () => {
 
         it("refuses a delete in a shared Room before the relay is asked", async () => {
           await homeListing({ grants: [share()] });
-          const { thread, message } = await ownerAsks();
+          const { message } = await ownerAsks();
           // The relay can't be made ready, so it never reaches its last check.
           preparing = async () => {
             throw new Error("The relay isn't reachable.");
@@ -2562,7 +2562,7 @@ describe("CLI socket server", () => {
 
         it("refuses a delete when the canvas is shared while the relay is made ready", async () => {
           const home = await homeListing({});
-          const { thread, message } = await ownerAsks();
+          const { message } = await ownerAsks();
           preparing = () => home.relist({ grants: [share()] });
           await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);

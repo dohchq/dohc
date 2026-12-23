@@ -133,7 +133,6 @@ import {
   UNNAMED_AGENT_ID,
   VersionedTextStoreError,
   type MomentWriteAuthor,
-  type ChatChannelSummary,
   type VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 

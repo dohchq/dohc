@@ -66,7 +66,7 @@ import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityO
 import { realpathSync } from "node:fs";
 import { readDeleteRecovery, waitForRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { shareViewWriteScopeOf, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
+import type { ShareViewWriteScope } from "../workspaces/shareWriteGate";
 
 type State = Record<string, never>;
 type Dependencies = Parameters<typeof createDesktopCliServer<State>>[0];

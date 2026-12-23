@@ -6,7 +6,6 @@ import { CHATS_STOPPED, chatOperations } from "./chatOperations";
 import { isReceivedObject } from "@dohc/workspace-contracts/workspace-ref";
 import { workspaceFileRefs } from "../workspaces/workspaceFileReferenceScopes";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { recordedShareSelector } from "../workspaces/shareViewRecords";
 import {
   createActorPresentationRequest,
   ownActorPresentation,

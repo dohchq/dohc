@@ -46,12 +46,7 @@ import { neutralPresentation } from "../../../../desktop/src/renderer/workbench/
 import { showChat } from "../../../../desktop/src/renderer/workbench/chatsOnScreen";
 import { NewGroupDialog, type GroupType, type NewGroupAccess } from "./NewGroupDialog";
 import { ChatMembersDialog } from "./ChatMembersDialog";
-import {
-  GroupSettingsDialog,
-  othersInWorkspace,
-  type GroupAccess,
-  type GroupRuleLevel,
-} from "./GroupSettingsDialog";
+import { GroupSettingsDialog, type GroupAccess, type GroupRuleLevel } from "./GroupSettingsDialog";
 import { emailKey, isEmail } from "../../../../desktop/src/renderer/workbench/memberPicker";
 import {
   agentChatIdentity,
@@ -89,7 +84,6 @@ import {
   joinedChannelLabel,
   ComposerModeBar,
   ComposerNotice,
-  GroupAccessMark,
   AgentProblemLine,
   ArchivedLine,
   DispatchAnnouncement,
@@ -133,11 +127,7 @@ import { formatChatTime, formatShortTime } from "../../../../desktop/src/rendere
 import { basenameOf } from "../../../../desktop/src/renderer/path";
 import { ipcErrorMessage } from "../../../../desktop/src/renderer/ipcError";
 import { nameSlug } from "@dohc/workspace-contracts/names";
-import {
-  isGroupNameTaken,
-  refusalCode,
-  WORKSPACE_NOT_SYNCED,
-} from "../../../../desktop/src/ipc/errorWords";
+import { isGroupNameTaken } from "../../../../desktop/src/ipc/errorWords";
 import type { ShellError } from "../../../../desktop/src/renderer/shell/useShellError";
 import type { ShareRemovalNotices } from "../../../../desktop/src/renderer/shell/useShareRemovalNotices";
 import { inputCount, onNextInput } from "../../../../desktop/src/renderer/ui/inputCount";

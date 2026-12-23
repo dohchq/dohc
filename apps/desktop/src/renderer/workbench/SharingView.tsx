@@ -2542,7 +2542,7 @@ export function SharingView(props: {
     view: SharingLaneView,
   ) => void;
 }) {
-  const { workspaceId, context, focus, onShare, onOpenShare, onSharingSnapshot } = props;
+  const { workspaceId, context, onShare, onOpenShare, onSharingSnapshot } = props;
   const { facts, openSyncSettings, connect, signIn } = context;
   const sessionEpoch = props.cloudSession?.epoch ?? 0;
   const sessionChanging = props.cloudSession?.changing ?? false;
