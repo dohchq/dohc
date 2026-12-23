@@ -715,6 +715,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
             workspace_id,
             replication_epoch,
             stream_identity,
+            likely_small: false,
             blobs: vec![BlobDownloadSpec {
                 sha256: "b".repeat(64),
                 limit_bytes: dohc_engine_sync::MAX_INGEST_BLOB_BYTES,
@@ -1053,6 +1054,7 @@ fn a_hosted_transport_sends_the_log_blobs_and_coordinates_to_the_hosted_feed() {
                 workspace_id: "ws".to_owned(),
                 replication_epoch: "epoch".to_owned(),
                 stream_identity: "stream".to_owned(),
+                likely_small: false,
                 blobs: vec![BlobDownloadSpec {
                     sha256: sha256.clone(),
                     limit_bytes: 1024,
@@ -1292,6 +1294,7 @@ fn gzip_zip_bomb_exceeding_response_limits_is_rejected() {
             workspace_id: "ws".into(),
             replication_epoch: "epoch".into(),
             stream_identity: "stream".into(),
+            likely_small: false,
             blobs: vec![BlobDownloadSpec {
                 sha256: "b".repeat(64),
                 limit_bytes: 1024,

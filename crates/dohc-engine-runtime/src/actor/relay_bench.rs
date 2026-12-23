@@ -12,6 +12,7 @@ fn deferred_large_blob_batch_benchmark() {
                 workspace_id: "workspace".to_owned(),
                 replication_epoch: "epoch".to_owned(),
                 stream_identity: "stream".to_owned(),
+                likely_small: false,
                 blobs: (0..MAX_BLOB_DOWNLOAD_BATCH)
                     .map(|index| dohc_engine_sync::BlobDownloadSpec {
                         sha256: format!("{index:064x}"),

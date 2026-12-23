@@ -871,6 +871,10 @@ mod relay_base_repair_tests;
 mod relay_share_blob_tests;
 
 #[cfg(test)]
+#[path = "relay_blob_batch_tests.rs"]
+mod relay_blob_batch_tests;
+
+#[cfg(test)]
 #[path = "relay_hosted_origin_tests.rs"]
 mod relay_hosted_origin_tests;
 
@@ -1809,6 +1813,7 @@ where
 /// Fan one deterministic bridge request into bounded blocking GETs. At the
 /// 20 MiB widest ceiling, four active bodies plus eight capped ordered replies
 /// bound blob bytes held here to 240 MiB, plus allocator and request overhead.
+/// Typed updates run all at once. The transport still reads four large bodies.
 async fn execute_blob_download_batch<F>(
     request: BlobDownloadBatchRequest,
     token: CancellationToken,
@@ -1829,6 +1834,11 @@ where
     if request.blobs.is_empty() || request.blobs.len() > MAX_BLOB_DOWNLOAD_BATCH {
         return Err(RelayError::InvalidResponse);
     }
+    let width = if request.likely_small {
+        MAX_BLOB_DOWNLOAD_BATCH
+    } else {
+        MAX_CONCURRENT_BLOB_DOWNLOADS
+    };
 
     let result_count = request.blobs.len();
     let mut results = vec![None; result_count];
@@ -1836,7 +1846,7 @@ where
     let mut next = 0;
 
     while next < result_count || !tasks.is_empty() {
-        while next < result_count && tasks.len() < MAX_CONCURRENT_BLOB_DOWNLOADS {
+        while next < result_count && tasks.len() < width {
             if token.is_cancelled() {
                 tasks.abort_all();
                 return Err(relay_io_cancelled());
@@ -1846,6 +1856,7 @@ where
                 workspace_id: request.workspace_id.clone(),
                 replication_epoch: request.replication_epoch.clone(),
                 stream_identity: request.stream_identity.clone(),
+                likely_small: request.likely_small,
                 blobs: vec![request.blobs[index].clone()],
             };
             let download = download.clone();

@@ -17,12 +17,12 @@ use dohc_engine_sync::{
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
     MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
     ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
-    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SeedClaimRequest,
-    SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
-    ShareCollectionWriteResponse, ShareLogPushRequest, ShareProposalChange,
-    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures,
-    ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse, SharedChannelRequest,
-    SharedChannelResponse,
+    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
+    SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
+    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
+    ShareProposalChange, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
+    ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, ShareViewResponse,
+    SharedChannelRequest, SharedChannelResponse,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use ureq::http::{Response, Uri};
@@ -44,6 +44,10 @@ const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// limit matches the runtime's concurrency for that kind of read and is
 /// shared by every workspace in the process, so those readers stay bounded.
 const MAX_CANCELLABLE_BODY_READ_WORKERS: usize = 4;
+/// Blobs that are likely small have their own readers. One that turns out larger
+/// than `SMALL_BLOB_BYTES` waits for one of the readers above before it goes on,
+/// so no more large bodies are read together.
+const MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS: usize = MAX_BLOB_DOWNLOAD_BATCH;
 const MAX_CANCELLABLE_COORDINATE_READ_WORKERS: usize = 8;
 /// The largest blob body a response may carry: the loosest ingest ceiling plus
 /// the one byte that lets ingest observe an overage and refuse it by name.
@@ -212,6 +216,8 @@ type ReadWorkerBudget = (std::sync::Mutex<usize>, std::sync::Condvar);
 
 static CANCELLABLE_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
+static CANCELLABLE_SMALL_BODY_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
+    std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 static CANCELLABLE_COORDINATE_READ_WORKERS: std::sync::LazyLock<ReadWorkerBudget> =
     std::sync::LazyLock::new(|| (std::sync::Mutex::new(0), std::sync::Condvar::new()));
 
@@ -230,15 +236,26 @@ impl Drop for ReadWorkerPermit {
     }
 }
 
-fn acquire_body_read_worker<C>(cancelled: &C) -> Result<ReadWorkerPermit, RelayError>
+fn acquire_body_read_worker<C>(
+    likely_small: bool,
+    cancelled: &C,
+) -> Result<ReadWorkerPermit, RelayError>
 where
     C: Fn() -> bool + ?Sized,
 {
-    acquire_read_worker(
-        &CANCELLABLE_BODY_READ_WORKERS,
-        MAX_CANCELLABLE_BODY_READ_WORKERS,
-        cancelled,
-    )
+    if likely_small {
+        acquire_read_worker(
+            &CANCELLABLE_SMALL_BODY_READ_WORKERS,
+            MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS,
+            cancelled,
+        )
+    } else {
+        acquire_read_worker(
+            &CANCELLABLE_BODY_READ_WORKERS,
+            MAX_CANCELLABLE_BODY_READ_WORKERS,
+            cancelled,
+        )
+    }
 }
 
 fn acquire_read_worker<C>(
@@ -267,6 +284,8 @@ where
 
 enum BodyReadWorkerMessage {
     Progress,
+    /// A body read as likely small is larger, and waits for a full reader.
+    Larger,
     Finished(Result<Vec<u8>, RelayError>),
 }
 
@@ -556,7 +575,7 @@ impl HttpRelayTransport {
                 // A cancelled synchronous ureq read can remain blocked until
                 // its transport timeout, so header and body reads share the
                 // same bounded worker budget.
-                let permit = acquire_body_read_worker(&cancelled)?;
+                let permit = acquire_body_read_worker(req.likely_small, &cancelled)?;
                 let (response_tx, response_rx) = std::sync::mpsc::channel();
                 let worker = std::thread::Builder::new()
                     .name("dohc-relay-header-read".to_owned())
@@ -593,6 +612,7 @@ impl HttpRelayTransport {
                         limit_bytes: blob.limit_bytes,
                         observed: ObservedBytes::AtLeast(read_limit_bytes),
                     },
+                    req.likely_small,
                     &cancelled,
                 )?;
                 Ok(BlobDownloadResponse { bytes })
@@ -792,7 +812,7 @@ impl HttpRelayTransport {
         read_limit_bytes: usize,
         overflow: RelayError,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
-        self.bytes_with_cancellation(response, context, read_limit_bytes, overflow, None)
+        self.bytes_with_cancellation(response, context, read_limit_bytes, overflow, false, None)
     }
 
     fn bytes_cancellable<C>(
@@ -801,6 +821,7 @@ impl HttpRelayTransport {
         context: RequestContext,
         read_limit_bytes: usize,
         overflow: RelayError,
+        likely_small: bool,
         cancelled: &C,
     ) -> Result<(Vec<u8>, Option<String>), RelayError>
     where
@@ -811,6 +832,7 @@ impl HttpRelayTransport {
             context,
             read_limit_bytes,
             overflow,
+            likely_small,
             Some(cancelled),
         )
     }
@@ -821,6 +843,7 @@ impl HttpRelayTransport {
         context: RequestContext,
         read_limit_bytes: usize,
         overflow: RelayError,
+        likely_small: bool,
         cancelled: Option<&dyn Fn() -> bool>,
     ) -> Result<(Vec<u8>, Option<String>), RelayError> {
         let response = response.map_err(map_transport_error)?;
@@ -836,6 +859,7 @@ impl HttpRelayTransport {
                 response,
                 MAX_ERROR_RESPONSE_BYTES,
                 RelayError::InvalidResponse,
+                likely_small,
                 cancelled,
             );
             if cancelled.is_some_and(|cancelled| cancelled()) {
@@ -855,8 +879,14 @@ impl HttpRelayTransport {
             .get("etag")
             .and_then(|value| value.to_str().ok())
             .and_then(parse_etag);
-        read_response_body(response, read_limit_bytes as u64, overflow, cancelled)
-            .map(|bytes| (bytes, etag))
+        read_response_body(
+            response,
+            read_limit_bytes as u64,
+            overflow,
+            likely_small,
+            cancelled,
+        )
+        .map(|bytes| (bytes, etag))
     }
 }
 
@@ -864,6 +894,7 @@ fn read_response_body(
     response: Response<Body>,
     read_limit_bytes: u64,
     overflow: RelayError,
+    likely_small: bool,
     cancelled: Option<&dyn Fn() -> bool>,
 ) -> Result<Vec<u8>, RelayError> {
     let mut reader = BoundedReader(
@@ -887,16 +918,29 @@ fn read_response_body(
         }
     };
 
-    let permit = acquire_body_read_worker(cancelled)?;
+    let mut permit = acquire_body_read_worker(likely_small, cancelled)?;
     let (message_tx, message_rx) = std::sync::mpsc::channel();
+    let (full_reader_tx, full_reader_rx) = std::sync::mpsc::channel();
     let worker = std::thread::Builder::new()
         .name("dohc-relay-body-read".to_owned())
         .spawn(move || {
-            let _permit = permit;
+            let mut small = likely_small;
             let mut bytes = Vec::new();
             let mut chunk = [0_u8; 64 * 1024];
             loop {
-                let read = std::io::Read::read(&mut reader, &mut chunk)
+                if small && bytes.len() > SMALL_BLOB_BYTES {
+                    // The caller drops its end when the read is cancelled.
+                    if message_tx.send(BodyReadWorkerMessage::Larger).is_err() {
+                        return;
+                    }
+                    let Ok(full_reader) = full_reader_rx.recv() else {
+                        return;
+                    };
+                    drop(std::mem::replace(&mut permit, full_reader));
+                    small = false;
+                }
+                let most = if small { SMALL_BLOB_BYTES } else { chunk.len() };
+                let read = std::io::Read::read(&mut reader, &mut chunk[..most])
                     .map_err(|error| map_body_read_error(error, &overflow));
                 match read {
                     Ok(0) => {
@@ -923,6 +967,9 @@ fn read_response_body(
             Ok(BodyReadWorkerMessage::Progress) => {
                 #[cfg(test)]
                 tests::signal_body_read_progress();
+            }
+            Ok(BodyReadWorkerMessage::Larger) => {
+                let _ = full_reader_tx.send(acquire_body_read_worker(false, cancelled)?);
             }
             Ok(BodyReadWorkerMessage::Finished(result)) => {
                 worker.join().map_err(|_| RelayError::InvalidResponse)?;
@@ -1279,6 +1326,7 @@ impl RelayTransport for HttpRelayTransport {
             response,
             MAX_KEY_ENVELOPE_ACK_BYTES,
             RelayError::InvalidResponse,
+            false,
             None,
         )?;
         Ok(KeyEnvelopeResponse { etag })
@@ -2385,6 +2433,7 @@ mod tests {
                     workspace_id: "workspace".to_owned(),
                     replication_epoch: "epoch".to_owned(),
                     stream_identity: "stream".to_owned(),
+                    likely_small: false,
                     blobs: vec![dohc_engine_sync::BlobDownloadSpec {
                         sha256: "blob".to_owned(),
                         limit_bytes: 8,
@@ -2411,6 +2460,92 @@ mod tests {
             matches!(&outcome, Err(RelayError::Local(reason)) if reason == "relay-io-cancelled"),
             "a cancelled header wait must not produce a relay response: {outcome:?}"
         );
+    }
+
+    /// Answers one request with `length` bytes, over real HTTP, and says when
+    /// the download of it finished.
+    #[cfg(debug_assertions)]
+    fn downloading(
+        length: usize,
+        likely_small: bool,
+        cancelled: Arc<std::sync::atomic::AtomicBool>,
+    ) -> std::sync::mpsc::Receiver<Result<usize, RelayError>> {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("listener");
+        let address = listener.local_addr().expect("address");
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept");
+            let mut request = [0_u8; 4096];
+            let _ = stream.read(&mut request).expect("request");
+            let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {length}\r\n\r\n");
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(&vec![7; length]);
+        });
+        let (done, finished) = std::sync::mpsc::channel();
+        thread::spawn(move || {
+            let transport = HttpRelayTransport::new_insecure_loopback_for_tests(
+                format!("http://{address}"),
+                "token",
+            )
+            .expect("transport");
+            let response = transport.download_blobs_cancellable(
+                BlobDownloadBatchRequest {
+                    workspace_id: "workspace".to_owned(),
+                    replication_epoch: "epoch".to_owned(),
+                    stream_identity: "stream".to_owned(),
+                    likely_small,
+                    blobs: vec![dohc_engine_sync::BlobDownloadSpec {
+                        sha256: "blob".to_owned(),
+                        limit_bytes: 4 * 1024 * 1024,
+                    }],
+                },
+                || cancelled.load(std::sync::atomic::Ordering::SeqCst),
+            );
+            let _ =
+                done.send(response.and_then(|mut response| {
+                    response.results.remove(0).map(|blob| blob.bytes.len())
+                }));
+        });
+        finished
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    fn a_typed_update_passes_large_bodies_and_a_large_one_waits_for_their_reader() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        const LARGE: usize = 3 * 1024 * 1024;
+        let patience = Duration::from_secs(10);
+        let still = Duration::from_millis(300);
+        let running = || Arc::new(AtomicBool::new(false));
+        let mut large_bodies = (0..MAX_CANCELLABLE_BODY_READ_WORKERS)
+            .map(|_| acquire_body_read_worker(false, &|| false).expect("a free reader"))
+            .collect::<Vec<_>>();
+
+        let key = downloading(SMALL_BLOB_BYTES, true, running());
+        assert_eq!(key.recv_timeout(patience), Ok(Ok(SMALL_BLOB_BYTES)));
+
+        let cancelled = running();
+        let dropped = downloading(LARGE, true, Arc::clone(&cancelled));
+        let paste = downloading(LARGE, true, running());
+        let file = downloading(8, false, running());
+        for waiting in [&dropped, &paste, &file] {
+            assert!(waiting.recv_timeout(still).is_err(), "no reader is free");
+        }
+        cancelled.store(true, Ordering::SeqCst);
+        assert_eq!(
+            dropped.recv_timeout(patience),
+            Ok(Err(cancelled_relay_request()))
+        );
+
+        large_bodies.pop();
+        assert_eq!(paste.recv_timeout(patience), Ok(Ok(LARGE)));
+        assert_eq!(file.recv_timeout(patience), Ok(Ok(8)));
+        // Every small reader came back, the cancelled one included.
+        let deadline = std::time::Instant::now() + patience;
+        let late = || std::time::Instant::now() > deadline;
+        let small_readers = (0..MAX_CANCELLABLE_SMALL_BODY_READ_WORKERS)
+            .map(|_| acquire_body_read_worker(true, &late))
+            .collect::<Result<Vec<_>, _>>();
+        assert!(small_readers.is_ok(), "a small reader was never returned");
     }
 
     /// The debug-only constructor that trusts one test CA, against a real TLS
