@@ -896,16 +896,23 @@ async fn capture_announces_a_record_it_adds_without_a_file_change() {
         )
         .unwrap();
     assert_eq!(bound, 1, "the settled reconcile added the record");
-    let mut announced = Vec::new();
-    while let Ok(notice) = notices.try_recv() {
-        if notice.name == CAPTURE_MOMENT_RECORDED_EVENT {
-            announced.push(notice.payload["paths"].clone());
+    let mut announced = || {
+        let mut paths = Vec::new();
+        while let Ok(notice) = notices.try_recv() {
+            if notice.name == CAPTURE_MOMENT_RECORDED_EVENT {
+                paths.push(notice.payload["paths"].clone());
+            }
         }
-    }
+        paths
+    };
+    let first = announced();
     assert!(
-        announced.contains(&json!(["tasks/a.md"])),
-        "no announcement named the added record: {announced:?}"
+        first.contains(&json!(["tasks/a.md"])),
+        "no announcement named the added record: {first:?}"
     );
+    reconcile_capture(&transport, &handle, 80).await;
+    assert_eq!(announced(), Vec::<Value>::new(), "nothing more was added");
+    call(&transport, &handle, 110, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

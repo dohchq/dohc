@@ -666,6 +666,29 @@ describe("createCollectionRecord", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
+  it("gives up at the deadline on a record the engine never adopts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = await createTestScratch("dohc-collection-edits-");
+    const { session } = fakeSession();
+    const engine = fakeEngine();
+    const settled = vi.fn();
+
+    const created = createCollectionRecord(contextFor(root, session, engine.overrides), {
+      collectionPath: "tasks",
+      name: "two",
+      author: AGENT,
+    });
+    created.then(settled, settled);
+    for (let elapsed = 0; elapsed < 15_000; elapsed += 500) {
+      expect(settled).not.toHaveBeenCalled();
+      while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await expect(created).resolves.toMatchObject({ kind: "partial", failedStage: "index" });
+    expect(engine.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it("refuses a taken name and never writes into the other record", async () => {
     const root = await createTestScratch("dohc-collection-edits-");
     const { session } = fakeSession();
