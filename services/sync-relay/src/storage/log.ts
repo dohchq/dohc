@@ -30,6 +30,7 @@ import {
 } from "./blobReferences";
 import {
   recordNamedLargeFilesInTransaction,
+  recordLargeFileAnswerInTransaction,
   recordOutdatedLargeFileOpInTransaction,
 } from "./largeFiles";
 import {
@@ -629,7 +630,7 @@ export function appendLogBatchInTransaction(
         }
       }
     }
-    applyCurrentFileOp(
+    const replaced = applyCurrentFileOp(
       currentFileStmt,
       input.workspaceId,
       op.opKind,
@@ -637,7 +638,9 @@ export function appendLogBatchInTransaction(
       Number(result.lastInsertRowid),
       replacesStoredFile,
     );
-    if (op.opKind === "moment.append")
+    if (replaced)
+      recordLargeFileAnswerInTransaction(storage, Number(result.lastInsertRowid), replaced);
+    else if (op.opKind === "moment.append")
       recordOutdatedLargeFileOpInTransaction(
         storage,
         input.workspaceId,

@@ -233,6 +233,7 @@ interface CurrentFileStatements {
   put: ReturnType<SqliteDb["prepare"]>;
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
+  leftBy: ReturnType<SqliteDb["prepare"]>;
 }
 
 // A current file and its collision key. Removing the file removes the key.
@@ -329,6 +330,14 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
       `DELETE FROM sync_relay_current_files
        WHERE workspace_id = ? AND version_id = ? AND path = ?`,
     ),
+    leftBy: db.prepare(
+      `SELECT f.path, f.blob_sha256
+       FROM sync_relay_object_moments m INDEXED BY idx_sync_relay_object_moments_identity
+       JOIN sync_relay_current_files f
+         ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
+        AND f.path = m.path AND f.state_relay_seq = m.relay_seq
+       WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ? AND m.moment_id IN (?, ?)`,
+    ),
   };
 }
 
@@ -351,6 +360,7 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
+/** Returns the file that the answer to a question about a large file replaced, if any. */
 export function applyCurrentFileOp(
   statements: CurrentFileStatements,
   workspaceId: string,
@@ -358,7 +368,7 @@ export function applyCurrentFileOp(
   payloadJson: string,
   relaySeq: number,
   replacesStoredFile: () => boolean = () => false,
-): void {
+): { path: string; sha256: string } | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
@@ -373,7 +383,8 @@ export function applyCurrentFileOp(
     if (!versionId || !Array.isArray(payload.forkSnapshots)) return;
     for (const rawSnapshot of payload.forkSnapshots) {
       const snapshot = asRecord(rawSnapshot);
-      if (!snapshot) continue;
+      // The version moved on from such a file. Only a merge still needs it.
+      if (!snapshot || snapshot.forkBaseOnly === true) continue;
       const path = trackedPath(snapshot.path);
       const blobSha256 = digest(snapshot.blobSha256);
       if (!path || !blobSha256) continue;
@@ -404,6 +415,41 @@ export function applyCurrentFileOp(
     beforePath && beforeBlobSha256 ? { path: beforePath, blobSha256: beforeBlobSha256 } : null;
   if (!hasNoBefore && !before) return;
   if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return;
+
+  // The answer to a question about a large file starts from one of the two
+  // files and names the other. Either can be the one that is current here.
+  const answered = readableString(payload.answersMomentId);
+  const left = answered
+    ? statements.leftBy
+        .all(
+          workspaceId,
+          readableString(payload.objectId),
+          versionId,
+          readableString(payload.beforeLatestMomentId),
+          answered,
+        )
+        .map((row) => ({ path: String(row.path), sha256: String(row.blob_sha256) }))
+    : [];
+  if (left.length > 0) {
+    const path = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
+    const blobSha256 = digest(payload.payloadAfterBlobSha256);
+    if (operation !== "delete") {
+      if (!path || !blobSha256 || !optionalPathAliasMatches(payload.path, path)) return;
+      const isFree = left.some((old) => old.path === path);
+      if (!isFree && statements.get.get(workspaceId, versionId, path) !== undefined) return;
+    }
+    for (const old of left) removeCurrentFile(statements, workspaceId, versionId, old.path);
+    if (path && blobSha256)
+      putCurrentFile(statements, {
+        workspaceId,
+        versionId,
+        path,
+        blobSha256,
+        contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
+        relaySeq,
+      });
+    return left[0];
+  }
 
   if (operation === "delete") {
     if (!before) return;

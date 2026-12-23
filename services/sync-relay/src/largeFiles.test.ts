@@ -345,6 +345,7 @@ describe("access", () => {
       after: string,
       objectId = "clip",
       from = path,
+      more: Record<string, unknown> = {},
     ) => {
       const operation = from === path ? "write" : "rename";
       const beforePath = before && from;
@@ -356,11 +357,17 @@ describe("access", () => {
         payloadAfterBlobSha256: after,
         payloadAfterContentKind: "binary",
         ...(before && { beforePresent: "present", beforeObjectId: objectId, beforePath: from }),
+        ...more,
       };
       const response = await f.now.append([{ ...op, payload }]);
       expect(response.status, await response.clone().text()).toBe(200);
     };
-    const remove = async (path: string, before: string, objectId: string) => {
+    const remove = async (
+      path: string,
+      before: string,
+      objectId: string,
+      more: Record<string, unknown> = {},
+    ) => {
       const op = moment(path, "", { objectId, originSeq: originSeq++, operation: "delete" });
       const payload = {
         ...op.payload,
@@ -371,6 +378,7 @@ describe("access", () => {
         // As the engine sends it.
         payloadAfterBlobSha256: before,
         payloadAfterContentKind: "binary",
+        ...more,
       };
       const response = await f.now.append([{ ...op, payload }]);
       expect(response.status, await response.clone().text()).toBe(200);
@@ -536,6 +544,64 @@ describe("access", () => {
     expect(await log("view")).toEqual([gone, gone, moved]);
   });
 
+  it("shows the answer to a question as a change to the file people had", async () => {
+    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
+      string,
+      string,
+      string,
+    ];
+    const clip = "docs/clip.mov";
+    for (const [path, chosen] of [
+      [clip, note],
+      ["docs/note.mov", note],
+      [clip, file.sha256],
+      ["docs/note.mov", file.sha256],
+      ["docs/note.mov", null],
+    ] as const) {
+      const { write, remove, log } = await shared();
+      // Two computers change the first file. The second change is outdated, but
+      // the answer starts from it.
+      await write(clip, first, last);
+      await write(path, first, chosen ?? note, "clip", clip);
+      const answer = { beforeLatestMomentId: "moment-2", answersMomentId: "moment-1" };
+      if (chosen) await write(path, chosen, chosen, "clip", path, answer);
+      else await remove(path, note, "clip", answer);
+      const isShared = chosen === note;
+      expect((await log("edit")).at(-1)).toEqual([
+        !isShared ? "delete" : path === clip ? "write" : "rename",
+        isShared ? path : clip,
+        last,
+        isShared ? note : chosen ? undefined : last,
+      ]);
+      expect((await log("view")).at(-1)).toEqual([
+        !isShared ? "delete" : path === clip ? "write" : "rename",
+        isShared ? path : clip,
+        null,
+        isShared ? note : undefined,
+      ]);
+      // The next change goes on from the answer.
+      if (chosen) await write(path, chosen, first);
+      await log("edit");
+      await closeTestStorages();
+    }
+  });
+
+  it("shows an answer although another file has the name it starts from", async () => {
+    const { write, log } = await shared();
+    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
+      string,
+      string,
+      string,
+    ];
+    const clip = "docs/clip.mov";
+    await write(clip, first, last);
+    await write("docs/note.mov", first, file.sha256, "clip", clip);
+    await write("docs/note.mov", null, note, "other");
+    const answer = { beforeLatestMomentId: "moment-2", answersMomentId: "moment-1" };
+    await write(clip, file.sha256, file.sha256, "clip", "docs/note.mov", answer);
+    expect((await log("edit")).at(-1)).toEqual(["delete", clip, last, undefined]);
+  });
+
   it("records no outdated edit between small files, which shares show as before", async () => {
     const { storage, write } = await shared();
     const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
@@ -553,6 +619,8 @@ describe("access", () => {
     await write(clip, last, file.sha256);
     await write(clip, file.sha256, first);
     await write(clip, first, last);
+    // An answer can replace a file that has another name.
+    await write(clip, last, last, "clip", clip, { answersMomentId: "moment-3" });
     const input = { workspaceId: HOME, after: 0, through: 1_000, limit: 1_000 };
     expect(storage.accountFeedLogRows(input).map((row) => row.moment?.contentOnly)).toEqual([
       false,
@@ -560,6 +628,7 @@ describe("access", () => {
       false,
       false,
       true,
+      false,
     ]);
   });
 

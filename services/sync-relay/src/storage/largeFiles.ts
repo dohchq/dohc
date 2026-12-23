@@ -67,6 +67,11 @@ export interface LargeFiles {
    */
   outdated(relaySeq: number): boolean;
   /**
+   * The operation at `relaySeq` as a change to the file that was current here.
+   * The answer to a question can start from the other file it is about.
+   */
+  asApplied(relaySeq: number, payloadJson: string): string;
+  /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
    * is over the ordinary limit and was sent whole, which older engines can't read.
@@ -206,6 +211,28 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           .get(relaySeq) !== undefined
       );
     },
+    asApplied(relaySeq, payloadJson) {
+      const replaced =
+        present &&
+        db
+          .prepare(
+            "SELECT replaced_path, replaced_sha256 FROM sync_relay_large_file_answers WHERE relay_seq=?",
+          )
+          .get(relaySeq);
+      if (!replaced) return payloadJson;
+      const op = JSON.parse(payloadJson) as Record<string, unknown>;
+      const { replaced_path: path, replaced_sha256: sha256 } = replaced;
+      const isDelete = op.operation === "delete";
+      return JSON.stringify({
+        ...op,
+        operation: isDelete ? "delete" : op.payloadAfterPath === path ? "write" : "rename",
+        payloadBeforePath: path,
+        payloadBeforeBlobSha256: sha256,
+        beforePath: path,
+        beforeBlobSha256: sha256,
+        ...(isDelete && { path, payloadAfterPath: path, payloadAfterBlobSha256: sha256 }),
+      });
+    },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
       const refused: string[] = [];
@@ -260,6 +287,20 @@ export function recordNamedLargeFilesInTransaction(
     end.run(workspaceId, sha256);
     for (const objectId of objectIds) mark.run(workspaceId, objectId);
   }
+}
+
+/** Keeps what `asApplied` answers, for an answer that replaced this file. */
+export function recordLargeFileAnswerInTransaction(
+  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
+  relaySeq: number,
+  replaced: { path: string; sha256: string },
+): void {
+  if (largeFiles.present)
+    db.prepare("INSERT INTO sync_relay_large_file_answers VALUES(?,?,?)").run(
+      relaySeq,
+      replaced.path,
+      replaced.sha256,
+    );
 }
 
 /**

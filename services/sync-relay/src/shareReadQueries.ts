@@ -345,7 +345,15 @@ export function createShareReadQueries(
           limit,
           maxRawRows,
         },
-        (row) => {
+        (logged) => {
+          const { largeFiles } = storage;
+          const row =
+            largeFiles.present && logged.opKind === "moment.append"
+              ? {
+                  ...logged,
+                  payloadJson: largeFiles.asApplied(logged.relaySeq, logged.payloadJson),
+                }
+              : logged;
           // A departed publication names a path its document no longer holds.
           if (row.settlementAdmission?.status === "refused" || row.relayAdmission !== undefined)
             return null;

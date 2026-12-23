@@ -83,6 +83,7 @@ export function accountFeedLogRows(
          AND json_extract(l.payload_json, '$.beforePresent') = 'present'
          AND json_extract(l.payload_json, '$.beforeObjectId') = m.object_id
          AND json_extract(l.payload_json, '$.conflictId') IS NULL
+         AND json_extract(l.payload_json, '$.answersMomentId') IS NULL
          AND json_extract(l.payload_json, '$.path') = m.path
          AND json_extract(l.payload_json, '$.beforePath') = m.path
          AND json_extract(l.payload_json, '$.payloadBeforePath') = m.path
