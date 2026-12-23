@@ -652,12 +652,10 @@ export function RecordScreen() {
   const edit = (fieldId: string, value?: RecordValue) =>
     router.push(fieldEditorRoute(fieldId, value));
   // Reads the record again, then opens the editor with what the person entered, if the same record is still open and
-  // on top, so no editor opened meanwhile sits under it, and its field still takes a change.
-  const reload = async ({ change }: RecordChange) => {
+  // on top, so no editor opened meanwhile sits under it. Until it saves or is discarded, the field keeps showing it.
+  const reload = async (unsaved: RecordChange) => {
     if (!(await collections.reloadRecord()) || !navigation.isFocused()) return;
-    const from = collections.edit(change.fieldId)?.from;
-    if (from && recordKey(from.datasetId, from.tableId, from.recordId) === key)
-      edit(change.fieldId, change.value);
+    if (collections.reopen(unsaved)) edit(unsaved.change.fieldId, unsaved.change.value);
   };
   const undo = !deleting && canUndo(last);
   const changeLine = (change: RecordChange, onReload?: () => void) => (
@@ -704,8 +702,8 @@ export function RecordScreen() {
           onDiscard={() => collections.discardAction(key)}
         />
       ) : null}
-      {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload would clear it
-          with no editor to open, so it goes only by Discard. */}
+      {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload has no editor
+          to open for it, so it goes only by Discard. */}
       {last && !table.fields.some((field) => field.fieldId === last.change.fieldId)
         ? changeLine(last)
         : null}

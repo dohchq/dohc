@@ -4,7 +4,7 @@ import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { X } from "../icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text } from "react-native";
+import { Alert, Platform, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
@@ -27,7 +27,8 @@ import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
 
 // One field of the open record, changed in a sheet: Cancel and Save in its header, as iOS edits a value. Save sends the
-// change and closes the sheet; the record's screen shows it saving, or the Collection's refusal.
+// change and closes the sheet; the record's screen shows it saving, or the Collection's refusal. When the change can't be
+// sent, as when another home opened meanwhile, the sheet stays with what was entered and says so.
 
 /** `value` is the JSON of a value to start from instead of the record's: one a change that didn't save held. */
 export function FieldEditorScreen() {
@@ -101,7 +102,7 @@ function Editor(props: {
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): void;
+  ): boolean;
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
@@ -131,12 +132,18 @@ function Editor(props: {
       haptics.refused();
       return;
     }
-    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current))
-      props.onSave(
+    if (
+      (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) &&
+      !props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
         kind === "attachment" ? files : undefined,
-      );
+      )
+    ) {
+      haptics.refused();
+      Alert.alert(collectionWords.recordMissing);
+      return;
+    }
     setLeaving(() => () => router.back());
   };
   const loadRelations = useCallback(

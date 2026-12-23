@@ -463,6 +463,72 @@ describe("a record's change", () => {
     ]);
   });
 
+  it("says whether it took a change, so an editor whose home was closed stays open", async () => {
+    const { server, collections } = await onRecord();
+    server.on("POST", EDIT, ok({ saved: { version: 2, priorValue: "a0" } }));
+    const edit = collections.edit("f-name")!;
+    expect(collections.change(edit, "Maya")).toBe(true);
+    await answered(collections);
+    const again = collections.edit("f-name")!;
+    collections.stop();
+    expect(collections.change(again, "Maya R")).toBe(false);
+    expect(edits(server)).toHaveLength(1);
+  });
+
+  it("keeps a refused change through Reload, and enters it again over the record it read", async () => {
+    const { server, collections } = await onRecord();
+    const refused = ok({ refused: { code: "stale_record", message: "This record changed." } });
+    server.on("POST", EDIT, refused, ok({ saved: { version: 3, priorValue: "Zoe" } }));
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    server.on(
+      "POST",
+      `${OPS}/collectionRecords`,
+      page([{ id: "a0", version: 2, values: { "f-name": "Zoe" } }]),
+    );
+    const kept = collections.changes().get(KEY)!;
+    expect(await collections.reloadRecord()).toBe(true);
+    // A refused deletion's Reload stops here: the field still shows what was typed.
+    expect(collections.changes().get(KEY)).toBe(kept);
+    expect(collections.reopen(kept)).toBe(true);
+    expect(collections.changes().get(KEY)?.change.value).toBe("Maya");
+    change(collections, "f-name", "Maya R");
+    await answered(collections);
+    expect(edits(server).at(-1)).toMatchObject({ value: "Maya R", expectedVersion: 2 });
+    expect(state(collections)?.kind).toBe("saved");
+  });
+
+  it("keeps a change whose field takes no change after Reload, for the person to copy or discard", async () => {
+    const { server, collections } = await onRecord();
+    server.on("POST", EDIT, ok({ rulesChanged: true }));
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    const kept = collections.changes().get(KEY)!;
+    const locked = table("t-people", "People");
+    locked.fields = locked.fields.map((f) =>
+      f.fieldId === "f-name" ? { ...f, editable: false } : f,
+    );
+    server.on(
+      "POST",
+      `${OPS}/collection`,
+      ok({
+        datasetId: D,
+        name: "Registrations",
+        revision: 4,
+        revisionSha256: SHA,
+        tables: [locked],
+      }),
+    );
+    server.on(
+      "POST",
+      `${OPS}/collectionRecords`,
+      page([{ id: "a0", version: 1, values: { "f-name": "a0" } }]),
+    );
+    expect(await collections.reloadRecord()).toBe(true);
+    expect(collections.reopen(kept)).toBe(false);
+    expect(collections.changes().get(KEY)).toBe(kept);
+  });
+
   it("keeps a confirmed edit over an older read that lands after it, from the table or Reload", async () => {
     const { server, collections } = await onRecord();
     const held = deferred<Answer>();
