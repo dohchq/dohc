@@ -129,3 +129,24 @@ describe("a joined workspace's reach narrowed under a new visibility", () => {
     expect(levels.in("a1")).toBeNull();
   });
 });
+
+describe("a canvas share's levels with an included list", () => {
+  const levels = (access: "view" | "comment" | "edit") =>
+    grantLevels(
+      { paths: ["canvas-1"], versionId: null, access, collectionFolders: ["Work/Leads"] },
+      undefined,
+    );
+
+  it("gives its records the share's level, its definition View and the rest of its folder none", () => {
+    for (const access of ["view", "comment", "edit"] as const) {
+      const { at, in: inFolder } = levels(access);
+      expect(at("canvas-1/Plan.md")).toBe(access);
+      expect(at("Work/Leads/Ana.md")).toBe(access);
+      expect(at("Work/Leads/collection.yaml")).toBe("view");
+      expect(at("Work/Leads/automations.yaml")).toBeNull();
+      expect(at("Work/Leads/Old/Ana.md")).toBeNull();
+      expect(inFolder("Work/Leads")).toBe(access);
+      expect(inFolder("Work/Leads/Old")).toBeNull();
+    }
+  });
+});

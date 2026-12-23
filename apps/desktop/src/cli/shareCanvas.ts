@@ -67,12 +67,17 @@ export async function shareCanvas(
     if (input.level !== "edit" && writes) throw new CliCommandError(READ_ONLY_LISTS);
     lists.push({ datasetId: list.datasetId, operationIds, revision, revisionSha256 });
   }
+  // The relay names a folder that holds no list, or isn't this home's to share.
+  const collections = [
+    ...new Set((input.collections ?? []).map((path) => path.replace(/\/+$/, ""))),
+  ];
   const shared = await canvasShares.create({
     canvasFolder: folder,
     channelWireId: layout.roomId,
     access: input.level,
     subjectName: layout.title,
     lists,
+    ...(collections.length ? { collections } : {}),
     recipientEmail: input.to,
   });
   return { canvas: { folder, title: layout.title }, ...shared };

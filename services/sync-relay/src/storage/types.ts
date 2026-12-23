@@ -2081,6 +2081,8 @@ export interface SyncRelayStorage {
   ): ReturnType<typeof import("./shareRemoval").removeShareAccess>;
   undoShareRemoval(input: Parameters<typeof import("./shareRemoval").undoShareRemoval>[1]): void;
   canvasRoomShareId(shareId: string): string | null;
+  /** The Document Collections a canvas share includes, or null when it has none. */
+  sharedCollections(shareId: string): import("./sharedCollections").SharedCollections | null;
   canvasShareRecipient(
     shareId: string,
   ): ReturnType<typeof import("./canvasShares").canvasShareRecipient>;
@@ -2111,6 +2113,7 @@ export interface SyncRelayStorage {
     selectorPaths?: readonly string[];
     source?: import("../sharedLayout").BlobSource;
     outsideCanvasLists?: true;
+    everyMomentBefore?: number;
   }): SyncRelayLogRow[];
   // version.create snapshot candidates use their own exact-hash index. The
   // share filter still decides which snapshots the selector exposes.

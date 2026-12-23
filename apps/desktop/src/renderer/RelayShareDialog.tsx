@@ -1,3 +1,4 @@
+import { sharedCollectionFolders } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { CloudOff, CloudUpload, Folder, LogIn, X, type LucideIcon } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
@@ -208,6 +209,7 @@ function useSharedPeople(input: {
             access: isShareAccess(row.access) ? row.access : null,
             generation: row.generation,
             signedIn: row.recipientUserId !== null,
+            collections: sharedCollectionFolders(row),
           });
         }
         if (answer.nextCursor === null) break;

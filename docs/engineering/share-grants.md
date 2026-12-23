@@ -2,7 +2,7 @@
 
 Use this reference when changing grant storage, credentials, or authorization checks in the relay.
 
-A share owns one immutable selector. It can hold many grants at the same time, including many link grants. Each grant changes independently unless it depends on a parent link grant.
+A share owns one immutable selector. A canvas share can also own a fixed set of Document Collections, stored apart from the selector. Only grants without a parent link grant reach them. See [Document Collections in a canvas share](security-boundaries.md#document-collections-in-a-canvas-share). A share can hold many grants at the same time, including many link grants. Each grant changes independently unless it depends on a parent link grant.
 
 Share access has this order: View, Comment, Edit. Every grant starts at generation 1. A named grant increments its generation whenever its authority changes. A link grant increments on rotation or revocation (or legacy widening without `preserveUrl: true`), and keeps its generation when access narrows or widens in place (`preserveUrl: true`).
 

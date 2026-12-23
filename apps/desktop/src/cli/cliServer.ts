@@ -2977,6 +2977,7 @@ async function dispatchWorkspace(
         to: request.args.to,
         level: request.args.level,
         ...(request.args.lists ? { lists: request.args.lists } : {}),
+        ...(request.args.collections ? { collections: request.args.collections } : {}),
       });
     case "shareLevel":
     case "shareEnd": {

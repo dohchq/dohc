@@ -1,5 +1,9 @@
 import { levelAtPath } from "@dohc/security-contract/listed-reach";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
+import {
+  SHARED_COLLECTION_DEFINITION,
+  sharedCollectionLevel,
+} from "@dohc/security-contract/share-selector";
 import { RefreshCw } from "lucide-react";
 import {
   Suspense,
@@ -851,6 +855,8 @@ function View(props: SharedWorkspaceViewProps) {
       if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
       // Only the owner arranges a canvas.
       if (markerId(path)) return false;
+      if (sharedCollectionLevel(view.collectionFolders ?? [], path, "edit") === "view")
+        return false;
       if (view.fileLevels && !learnedChangedAccess) {
         return levelAtPath(view.fileLevels, path) === "edit";
       }
@@ -862,6 +868,7 @@ function View(props: SharedWorkspaceViewProps) {
       editingNotReady,
       otherAccount,
       accountUnverified,
+      view.collectionFolders,
       view.fileLevels,
       learnedChangedAccess,
       writable,
@@ -871,7 +878,15 @@ function View(props: SharedWorkspaceViewProps) {
     (path: string) => pathAllows({ shareView: true, shareViewWritable: pathWritable(path) }, path),
     [pathWritable],
   );
+  // A list this canvas share includes: its records take the share's level, and
+  // its definition is the owner's.
+  const isIncludedList = (path: string | null) => {
+    const folder = path === null ? null : documentCollectionFolder(path);
+    return folder !== null && view.collectionFolders?.includes(folder) === true;
+  };
+  const onCanvas = canvasId !== undefined && !showFiles;
   const selectedWritable = selected ? pathWritable(selected) : rootWritable;
+  const recordsWritable = onCanvas || isIncludedList(selected) ? rootWritable : selectedWritable;
   // A joined workspace's page says its level where Edit would be, naming the
   // sender as Sharing's row does. A folder rule sets the level for its pages.
   // A received share's banner already says it.
@@ -887,8 +902,11 @@ function View(props: SharedWorkspaceViewProps) {
     canSendChanges && !selectedWritable
       ? selected && markerId(selected)
         ? "Only the owner can arrange this canvas."
-        : "This folder is view-only."
+        : isIncludedList(selected)
+          ? "Only the owner can change how this list is set up."
+          : "This folder is view-only."
       : refusal;
+  const recordsRefusal = recordsWritable === selectedWritable ? selectedRefusal : refusal;
   const allows = selected ? allowsFor(selected) : null;
   const collectionFolder = selected ? documentCollectionFolder(selected) : null;
   const collectionLineage = useCollectionWriteLineage(workspaceId);
@@ -919,10 +937,41 @@ function View(props: SharedWorkspaceViewProps) {
     onRefreshFiles: reloadFiles,
     report,
     isShareView: true,
-    shareViewWritable: selectedWritable,
-    shareWriteRefusal: selectedRefusal,
+    shareViewWritable: recordsWritable,
+    shareWriteRefusal: recordsRefusal,
     checkShareAccess,
   });
+
+  const collectionPage = (folder: string, onList: boolean) => (
+    <Suspense fallback={null}>
+      <LazyCollectionPage
+        key={`${workspaceId}:${folder}:${collectionLineage}:${reopenKey}`}
+        workspaceId={workspaceId}
+        collectionPath={folder}
+        readOnly={
+          onList
+            ? !recordsWritable
+            : !allowsFor(`${folder}/${SHARED_COLLECTION_DEFINITION}`).editable
+        }
+        recordsOnly={onList}
+        receivedShare
+        accessEnded={ended}
+        writeRefusal={onList ? recordsRefusal : selectedRefusal}
+        activeViewName={collectionViews[folder] ?? null}
+        onActiveViewChange={(viewName) =>
+          setCollectionViews((current) => ({ ...current, [folder]: viewName }))
+        }
+        onNewRecord={createCollectionRecord}
+        onOpenRecord={selectFile}
+        onOpenFile={selectFile}
+        onOpenScheduleSettings={NOOP}
+        onError={report}
+        onNotice={(message, undo) => void showSuccessNotice(message, undo)}
+        automationFocus={null}
+        onAutomationFocused={NOOP}
+      />
+    </Suspense>
+  );
 
   // A share of one saved version holds its files as they were saved and none
   // of their comments. Edit keeps its own words beside Send changes.
@@ -1114,6 +1163,8 @@ function View(props: SharedWorkspaceViewProps) {
                 accessEnded={ended}
                 allowsFor={allowsFor}
                 onOpenFile={selectFile}
+                collectionFolders={view.collectionFolders ?? NO_FOLDERS}
+                renderCollection={(folder) => collectionPage(folder, true)}
                 report={report}
                 notice={showSuccessNotice}
                 changeReports={changeReports}
@@ -1218,32 +1269,7 @@ function View(props: SharedWorkspaceViewProps) {
                       </div>
                       {!showCollectionSchema ? (
                         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-                          <Suspense fallback={null}>
-                            <LazyCollectionPage
-                              key={`${workspaceId}:${collectionFolder}:${collectionLineage}:${reopenKey}`}
-                              workspaceId={workspaceId}
-                              collectionPath={collectionFolder}
-                              readOnly={!allows.editable}
-                              receivedShare={allows.received}
-                              accessEnded={ended}
-                              writeRefusal={selectedRefusal}
-                              activeViewName={collectionViews[collectionFolder] ?? null}
-                              onActiveViewChange={(viewName) =>
-                                setCollectionViews((current) => ({
-                                  ...current,
-                                  [collectionFolder]: viewName,
-                                }))
-                              }
-                              onNewRecord={createCollectionRecord}
-                              onOpenRecord={selectFile}
-                              onOpenFile={selectFile}
-                              onOpenScheduleSettings={NOOP}
-                              onError={report}
-                              onNotice={(message, undo) => void showSuccessNotice(message, undo)}
-                              automationFocus={null}
-                              onAutomationFocused={NOOP}
-                            />
-                          </Suspense>
+                          {collectionPage(collectionFolder, isIncludedList(selected))}
                         </div>
                       ) : (
                         <FileInspector

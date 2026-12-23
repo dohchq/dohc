@@ -1,6 +1,7 @@
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { normalizeShareLabel } from "@dohc/security-contract/share-labels";
+import { MAX_CANVAS_SHARE_LISTS } from "@dohc/security-contract/share-selector";
 import { jsonResponse } from "@dohc/service-http";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { RelayDatasetHost } from "./datasetHost";
@@ -31,10 +32,12 @@ import {
   roomAccessFor,
 } from "./storage/canvasShares";
 import type { StorageContext } from "./storage/context";
+import { parseSharedCollectionPaths, sharedCollectionRecords } from "./storage/sharedCollections";
 
 // Share a canvas with one person by email (ADR 0023): its folder at View,
 // Comment or Edit, its Room to talk in, and the lists the owner includes, each
-// with the operations the owner chose. Level, end, Undo and leave use the share's
+// with the operations the owner chose for a Data Collection, or the share's own
+// level for a Document Collection. Level, end, Undo and leave use the share's
 // own routes, and storage moves the Room and lists with the canvas grant.
 
 export type CanvasShareRoute = { route: "canvas-shares-create"; workspaceId: string };
@@ -67,8 +70,7 @@ export function canvasShareActivity(
   };
 }
 
-const MAX_LISTS = 64;
-const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists"];
+const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists", "collections"];
 const RECIPIENT = ["recipientUserId", "recipientEmail"];
 class RecipientFenced extends Error {}
 
@@ -119,6 +121,11 @@ export function createCanvasShareRoutes(
       );
     const roomSelector = { kind: "chat" as const, channelWireId: room.selector.channelWireId };
     const lists = parseLists(input.lists);
+    const collections = parseSharedCollectionPaths(input.collections);
+    if (lists.length + collections.length > MAX_CANVAS_SHARE_LISTS)
+      throw badRequest(
+        `A canvas share includes at most ${MAX_CANVAS_SHARE_LISTS} lists. This one names ${lists.length + collections.length}.`,
+      );
     if (lists.length && !datasetHost) throw notFound();
     // The owner already knows an account id, so naming one reveals nothing; an address stays hidden.
     const { email, resolved } =
@@ -153,6 +160,7 @@ export function createCanvasShareRoutes(
           canvas: namedShareRows(canvas, userId, email),
           room: namedShareRows(roomShare, userId, email),
           email,
+          collections,
         });
         if (created) return;
         if (!storage.workspaces.isOwnedBy(workspaceId, actor.userId)) throw notFound();
@@ -194,6 +202,9 @@ export function createCanvasShareRoutes(
       roomShareId: roomShare.shareId,
       roomGrantId: roomShare.grantId,
       access,
+      ...(collections.length
+        ? { collections: sharedCollectionRecords(storage, workspaceId, collections) }
+        : {}),
       ...(email === null ? { recipientUserId: resolved } : {}),
       ...(await namedInvitationReply(options, canvas, email)),
     });
@@ -202,8 +213,8 @@ export function createCanvasShareRoutes(
 
 function parseLists(value: unknown) {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > MAX_LISTS)
-    throw badRequest(`lists must be an array of at most ${MAX_LISTS} lists.`);
+  if (!Array.isArray(value) || value.length > MAX_CANVAS_SHARE_LISTS)
+    throw badRequest(`lists must be an array of at most ${MAX_CANVAS_SHARE_LISTS} lists.`);
   const seen = new Set<string>();
   return value.map((raw: unknown) => {
     if (!raw || typeof raw !== "object") throw badRequest("Each list is an object.");

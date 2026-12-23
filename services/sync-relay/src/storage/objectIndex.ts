@@ -27,6 +27,9 @@ export function listObjectMomentLogRowsByBlob(
     source?: import("../sharedLayout").BlobSource;
     // Leave list folders out before the limit, for a share that leaves them out.
     outsideCanvasLists?: true;
+    // Each historical moment before this position, newest first, instead of
+    // each object's latest: the caller pages past the ones it refuses.
+    everyMomentBefore?: number;
   },
 ): SyncRelayLogRow[] {
   if (input.selectorPaths?.length === 0) return [];
@@ -46,6 +49,7 @@ export function listObjectMomentLogRowsByBlob(
   const outsideListsCondition = input.outsideCanvasLists
     ? `AND ${outsideCanvasListFoldersSql("candidate_moment.path", "candidate_moment.workspace_id")}`
     : "";
+  const everyMoment = input.everyMomentBefore !== undefined;
   const candidateCtes =
     input.semantics === "current-state"
       ? `candidate_objects AS MATERIALIZED (
@@ -80,7 +84,7 @@ export function listObjectMomentLogRowsByBlob(
              LIMIT ?
            )`
       : `candidates AS (
-             SELECT MAX(candidate_moment.relay_seq) AS relay_seq
+             SELECT ${everyMoment ? "candidate_moment.relay_seq" : "MAX(candidate_moment.relay_seq)"} AS relay_seq
              FROM sync_relay_object_moments candidate_moment
              WHERE candidate_moment.workspace_id = ?
                AND candidate_moment.version_id = ?
@@ -88,7 +92,7 @@ export function listObjectMomentLogRowsByBlob(
                ${selectorPathsCondition}
                ${outsideListsCondition}
              ${layoutSourceSql("candidate_moment", input.source)}
-             GROUP BY candidate_moment.object_id
+             ${everyMoment ? "AND candidate_moment.relay_seq < ?" : "GROUP BY candidate_moment.object_id"}
              ORDER BY relay_seq DESC
              LIMIT ?
            )`;
@@ -109,7 +113,9 @@ export function listObjectMomentLogRowsByBlob(
       input.sha256,
       ...(input.semantics === "current-state"
         ? [input.workspaceId, input.versionId, input.workspaceId, input.sha256]
-        : []),
+        : everyMoment
+          ? [input.everyMomentBefore!]
+          : []),
       SHARED_BLOB_CANDIDATE_LIMIT,
     )
     .map(rowToLogRow);

@@ -94,6 +94,29 @@ describe("readReceivedShareListing", () => {
   });
 });
 
+it("reads the lists a canvas share includes, so a changed level still reaches its copy", () => {
+  const stated = { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] };
+  const body = { ok: true, shareId: "canvas", selector: stated, access: "edit" };
+  expect(exactReceivedShareIsActive(body, "canvas")).toBe(true);
+  expect(
+    exactReceivedShareIsActive({ ...body, selector: { ...stated, collections: [7] } }, "canvas"),
+  ).toBe(false);
+  const listed = readReceivedShareListing({ received: [body], removed: [] })!;
+  const pin = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "view" as const,
+    collectionFolders: ["Tasks"],
+  };
+  const after = reconcileRecipientShares(
+    entry({ shareMounts: [mount("canvas", { grantedSelector: pin })] }),
+    listed,
+    credentials,
+    new Set(),
+  );
+  expect(after?.shareMounts?.[0]?.grantedSelector).toEqual({ ...pin, access: "edit" });
+});
+
 describe("a mount's pinned level", () => {
   const edit = { paths: ["docs"], versionId: null, access: "edit" as const };
 

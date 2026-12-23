@@ -540,6 +540,8 @@ export function createShareReadQueries(
     epochLogFloor: number,
   ): string | null => {
     const leavesOutLists = leavesOutCanvasLists(selector);
+    // Which records a shared list holds follows where each file is now.
+    if ("collections" in selector && selector.collections) return null;
     if (("reach" in selector && selector.reach) || (selector.levelAt && !leavesOutLists)) {
       return null;
     }
@@ -601,19 +603,7 @@ export function createShareReadQueries(
       }
       if (level !== null) return null;
     }
-    const candidates = [
-      ...storage.listObjectMomentLogRowsByBlob({
-        workspaceId,
-        versionId,
-        sha256,
-        semantics: "historical-log",
-        ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
-        source,
-        ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
-      }),
-      ...storage.listVersionCreateLogRowsByBlob({ workspaceId, versionId, sha256 }),
-    ];
-    const reachable = candidates.some((row) => {
+    const reaches = (row: SyncRelayLogRow) => {
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
       const served = decision.payload as Record<string, unknown>;
@@ -642,7 +632,35 @@ export function createShareReadQueries(
             row.relaySeq,
           ) &&
             (level === "edit" || momentAtEdit(selector, served, row));
-    });
+    };
+    const moments = {
+      workspaceId,
+      versionId,
+      sha256,
+      semantics: "historical-log" as const,
+      ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
+      source,
+    };
+    const momentReachable = () => {
+      if (!("collections" in selector && selector.collections))
+        return storage
+          .listObjectMomentLogRowsByBlob({
+            ...moments,
+            ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
+          })
+          .some(reaches);
+      // Records that left a shared list keep their old rows in it. Page past
+      // them, so they can't hide an earlier version of one still there.
+      for (let everyMomentBefore = Number.MAX_SAFE_INTEGER; ;) {
+        const page = storage.listObjectMomentLogRowsByBlob({ ...moments, everyMomentBefore });
+        if (page.some(reaches)) return true;
+        if (page.length < SHARED_BLOB_CANDIDATE_LIMIT) return false;
+        everyMomentBefore = page.at(-1)!.relaySeq;
+      }
+    };
+    const reachable =
+      momentReachable() ||
+      storage.listVersionCreateLogRowsByBlob({ workspaceId, versionId, sha256 }).some(reaches);
     return reachable ? storage.getBlob(workspaceId, sha256) : null;
   };
 

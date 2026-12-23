@@ -1,5 +1,6 @@
 import { lstat } from "node:fs/promises";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
+import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { LinksWorkResult, WorkReferenceView } from "@dohc/workspace-contracts/links";
 import {
@@ -146,7 +147,8 @@ export async function readReceivedCanvas(
   );
   const availableFile = async (path: string) => {
     if (
-      !path.startsWith(folder + "/") ||
+      (!path.startsWith(folder + "/") &&
+        sharedCollectionOf(selector.collectionFolders ?? [], path) === null) ||
       classifyEngineFilePathForRead(path, process.platform).kind !== "tracked"
     )
       return false;
@@ -203,6 +205,8 @@ export async function readReceivedCanvas(
   await check();
   return {
     lists,
+    // What the share covers: the canvas folder and the lists it includes.
+    selector,
     grant: { grantId: pin.grantId, generation: pin.generation, access: selector.access },
     canvas: {
       title,

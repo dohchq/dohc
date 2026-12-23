@@ -28,6 +28,8 @@ export interface AutomationShare {
   recipientName?: string;
   access: string;
   shareId?: string;
+  /** With a canvas: the folders of the Document Collections it includes. */
+  collections?: readonly string[];
 }
 
 /** The sentence(s) the dialog says when a share would stop automation steps or pause incoming webhooks, or null. */
@@ -75,6 +77,7 @@ export function useAutomationShareCheck(workspaceId: string, target: RelayShareT
       share.recipientEmail,
       share.access,
       share.shareId ?? null,
+      share.collections ?? [],
     ]);
   const [checked, setChecked] = useState<{
     key: string;
@@ -109,6 +112,7 @@ export function useAutomationShareCheck(workspaceId: string, target: RelayShareT
           recipientEmail: share.recipientEmail,
           paths: target.paths,
           access,
+          ...(share.collections?.length ? { collections: [...share.collections] } : {}),
         });
       } catch {
         if (!isCurrent()) return false;

@@ -7119,6 +7119,13 @@ describe("CLI socket server", () => {
       );
     });
 
+    it("brings the lists of files it names, each by its folder", async () => {
+      await invokeAny("shareCanvas", args({ collections: ["Work/Leads/", "Contacts"] }));
+      expect(create).toHaveBeenCalledWith(
+        expect.objectContaining({ lists: [], collections: ["Work/Leads", "Contacts"] }),
+      );
+    });
+
     it("refuses a list's writes below Edit before asking the relay", async () => {
       const lists = [{ datasetId: "stock", operationIds: ["list", "sell"] }];
       for (const level of ["view", "comment"] as const)

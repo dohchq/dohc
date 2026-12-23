@@ -46,3 +46,29 @@ describe("sharePinAtStatedLevel", () => {
     }
   });
 });
+
+describe("a canvas share's included lists", () => {
+  const canvas = { paths: ["canvas-1"], versionId: null, access: "edit" as const };
+  const pinned = { ...canvas, collectionFolders: ["Tasks", "Work/Leads"] };
+
+  it("are pinned beside the canvas, and a damaged list of them is refused", () => {
+    expect(recordedShareSelector(pinned)).toEqual(pinned);
+    for (const collectionFolders of [[], ["../Tasks"], "Tasks", [""], Array(65).fill("Tasks")])
+      expect(recordedShareSelector({ ...canvas, collectionFolders })).toBeNull();
+  });
+
+  it("follow the stated level, and never change after the copy was opened", () => {
+    expect(sharePinAtStatedLevel(pinned, { ...pinned, access: "view" })).toEqual({
+      ...pinned,
+      access: "view",
+    });
+    expect(
+      sharePinAtStatedLevel(pinned, { ...pinned, collectionFolders: ["Tasks"], access: "view" }),
+    ).toBeNull();
+    // A copy opened by a dohc that didn't know lists of files keeps its level and gains none.
+    expect(sharePinAtStatedLevel(canvas, { ...pinned, access: "view" })).toEqual({
+      ...canvas,
+      access: "view",
+    });
+  });
+});

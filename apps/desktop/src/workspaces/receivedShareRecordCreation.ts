@@ -69,9 +69,10 @@ export async function createReceivedShareRecord(
         shareViewWriteLevel(writes, { folder: host.collectionPath }) === "edit" &&
         grantLevels(grant, reach).in(host.collectionPath) === "edit"
       : grant.access === "edit" &&
-        grant.paths.some(
+        (grant.paths.some(
           (root) => host.collectionPath === root || host.collectionPath.startsWith(`${root}/`),
-        ));
+        ) ||
+          grant.collectionFolders?.includes(host.collectionPath) === true));
   if (resolved.kind !== "standalone")
     throw new Error("Open this share as a workspace to create a record.");
   if (resolved.ended || !resolved.shareId) throw new ShareUnavailableError();

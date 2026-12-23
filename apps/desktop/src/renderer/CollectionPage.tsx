@@ -228,6 +228,9 @@ export interface CollectionPageProps {
   // It can be writable, at Edit level. Change marks name authors as the
   // record's own page does.
   receivedShare?: boolean;
+  // A list a canvas share includes. `readOnly` speaks for its records alone:
+  // its fields, views, icon and automations stay the owner's.
+  recordsOnly?: boolean;
   accessEnded?: boolean;
   writeRefusal?: string;
   workspaceId: string;
@@ -271,6 +274,7 @@ export interface CollectionPageProps {
 export function CollectionPage({
   readOnly = false,
   receivedShare = false,
+  recordsOnly = false,
   accessEnded = false,
   writeRefusal,
   workspaceId,
@@ -286,6 +290,7 @@ export function CollectionPage({
   automationFocus,
   onAutomationFocused,
 }: CollectionPageProps) {
+  const setupReadOnly = readOnly || recordsOnly;
   const openCellLink = useCallback(
     (url: string) => void openLink(url, receivedShare ? { forceConfirm: true } : undefined),
     [receivedShare],
@@ -567,7 +572,7 @@ export function CollectionPage({
   // Their states follow the Collection's files, automations.yaml included.
   const buttons = useAutomationButtons({
     workspaceId,
-    of: readOnly ? null : { collectionPath },
+    of: setupReadOnly ? null : { collectionPath },
     onError,
     onNotice,
   });
@@ -1366,15 +1371,15 @@ export function CollectionPage({
   // store only while it is open, so a press re-renders just its button.
   const buttonStates = useButtonStates(fieldsOpen ? buttons : null);
   const [viewsOpen, setViewsOpen] = useState(false);
-  const schemaDialog = useMemo(() => ({}), [fieldsOpen, viewsOpen, readOnly]);
+  const schemaDialog = useMemo(() => ({}), [fieldsOpen, viewsOpen, setupReadOnly]);
   const currentSchemaDialog = useRef(schemaDialog);
   currentSchemaDialog.current = schemaDialog;
   const schemaWrites = useRequestSequence();
   useEffect(() => {
-    if (!readOnly) return;
+    if (!setupReadOnly) return;
     setFieldsOpen(false);
     setViewsOpen(false);
-  }, [readOnly]);
+  }, [setupReadOnly]);
   const applySchemaChange = useCallback(
     async (mutate: (schema: CollectionSchema) => CollectionSchema): Promise<string | null> => {
       const request = schemaWrites.current();
@@ -1632,7 +1637,7 @@ export function CollectionPage({
     />
   ) : null;
   const fieldsDialog =
-    fieldsOpen && !readOnly ? (
+    fieldsOpen && !setupReadOnly ? (
       <FieldsDialog
         schema={schema}
         relationTargets={relationTargets}
@@ -1684,7 +1689,7 @@ export function CollectionPage({
     </QueryBody>
   ) : undefined;
   // Someone who cannot change the Collection switches views and saves none.
-  const frameViews: CollectionFrameViews | undefined = readOnly
+  const frameViews: CollectionFrameViews | undefined = setupReadOnly
     ? undefined
     : {
         // A board groups by stored values, and a button stores none.
@@ -1807,7 +1812,7 @@ export function CollectionPage({
         }
         onOpenAsPage={record === null ? undefined : () => onOpenRecord(record.path)}
         {...recordPanel.navigation(orderedRecords, openRecord)}
-        onAddField={readOnly ? undefined : () => setFieldsOpen(true)}
+        onAddField={setupReadOnly ? undefined : () => setFieldsOpen(true)}
         loading={record === null && recordProblem === undefined}
         unavailable={recordProblem}
         width={recordPanel.width}
@@ -1828,8 +1833,8 @@ export function CollectionPage({
               cellStatuses={cells}
               acknowledgedWriteId={acknowledgedWriteId}
               subscribeToDiscardedWrites={subscribeToDiscardedWrites}
-              onCreateOption={readOnly ? undefined : createOption}
-              onOptionColorChange={readOnly ? undefined : changeOptionColor}
+              onCreateOption={setupReadOnly ? undefined : createOption}
+              onOptionColorChange={setupReadOnly ? undefined : changeOptionColor}
               people={people}
               personLabel={personLabel}
               onOpenLink={openCellLink}
@@ -1837,7 +1842,7 @@ export function CollectionPage({
               wrapRelationChip={wrapPanelRelationChip}
               relationExecutor={executor}
               fieldMarks={tableFieldMarks}
-              renderButton={readOnly ? undefined : renderButton}
+              renderButton={setupReadOnly ? undefined : renderButton}
             />
           )
         }
@@ -1856,7 +1861,7 @@ export function CollectionPage({
     <CollectionFrame
       name={name}
       icon={normalizeCollectionIcon(schema?.icon)}
-      onSetIcon={readOnly ? undefined : changeCollectionIcon}
+      onSetIcon={setupReadOnly ? undefined : changeCollectionIcon}
       // An editor, a picker and a menu each take their own Escape. The next one closes the open record.
       onKeyDown={recordPanel.onPageKeyDown}
       count={unread ? undefined : count}
@@ -1947,14 +1952,14 @@ export function CollectionPage({
         {
           label: "View",
           commands: [
-            !readOnly && {
+            !setupReadOnly && {
               id: "fields",
               label: "Fields",
               icon: <LayoutList size={14} strokeWidth={1.9} aria-hidden />,
               testId: "collection-fields-button",
               onSelect: () => setFieldsOpen(true),
             },
-            !readOnly && {
+            !setupReadOnly && {
               id: "views",
               label: "Views",
               icon: <PanelsTopLeft size={14} strokeWidth={1.9} aria-hidden />,
@@ -1966,14 +1971,14 @@ export function CollectionPage({
         {
           label: "Collection",
           commands: [
-            {
+            !recordsOnly && {
               id: "automations",
               label: "Automations",
               icon: <Zap size={14} strokeWidth={1.9} aria-hidden />,
               count: automationCount(automations.file),
               onSelect: automationsState.toggle.onToggle,
             },
-            {
+            !recordsOnly && {
               id: "customize",
               label: "Customize…",
               icon: <SlidersHorizontal size={14} strokeWidth={1.9} aria-hidden />,
@@ -2051,7 +2056,7 @@ export function CollectionPage({
             onOpenRecord={openRecord}
             openRecordId={openRecordId}
             onNewRecord={readOnly || writesPaused ? undefined : newRecordInGroup}
-            onOptionColorChange={readOnly ? undefined : changeGroupColor}
+            onOptionColorChange={setupReadOnly ? undefined : changeGroupColor}
             personLabel={personLabel}
           />
         ) : calendarReady ? (
@@ -2074,7 +2079,7 @@ export function CollectionPage({
           />
         ) : kind === "calendar" ? (
           <CalendarNeedsDateField
-            onAddDateField={readOnly ? undefined : () => setFieldsOpen("date")}
+            onAddDateField={setupReadOnly ? undefined : () => setFieldsOpen("date")}
           />
         ) : (
           <TableView
@@ -2106,8 +2111,8 @@ export function CollectionPage({
             }
             acknowledgedWriteId={acknowledgedWriteId}
             subscribeToDiscardedWrites={subscribeToDiscardedWrites}
-            onCreateOption={readOnly ? undefined : createOption}
-            onOptionColorChange={readOnly ? undefined : changeOptionColor}
+            onCreateOption={setupReadOnly ? undefined : createOption}
+            onOptionColorChange={setupReadOnly ? undefined : changeOptionColor}
             people={people}
             personLabel={personLabel}
             onOpenLink={openCellLink}
@@ -2118,17 +2123,17 @@ export function CollectionPage({
             onPinnedOrder={recordPanel.setPinnedOrder}
             relationExecutor={executor}
             fieldMarks={tableFieldMarks}
-            renderButton={readOnly ? undefined : renderButton}
+            renderButton={setupReadOnly ? undefined : renderButton}
             onNearEnd={loadNextPage}
             newRecord={readOnly || unread ? undefined : tableNewRecord}
-            onAddField={readOnly ? undefined : () => setFieldsOpen("text")}
+            onAddField={setupReadOnly ? undefined : () => setFieldsOpen("text")}
             onAddRecord={readOnly || unread ? undefined : newRecord}
           />
         )}
       </div>
       {fieldsDialog}
       {customizeDialog}
-      {viewsOpen && !readOnly ? (
+      {viewsOpen && !setupReadOnly ? (
         <ViewsDialog
           schema={schema}
           apply={applySchemaChange}

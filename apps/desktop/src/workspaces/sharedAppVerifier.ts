@@ -76,8 +76,9 @@ export function createSharedAppVerifier<
         // As a received share creates records: Edit on a grant that covers the folder.
         sharedCreates: (folder) =>
           access === "edit" &&
-          sharedPath(folder) &&
-          selector.paths.some((root) => folder === root || folder.startsWith(`${root}/`)),
+          (selector.collectionFolders?.includes(folder) === true ||
+            (sharedPath(folder) &&
+              selector.paths.some((root) => folder === root || folder.startsWith(`${root}/`)))),
         async sharedDatasetId(reference, adapter) {
           if (reference.datasetPath === undefined) throw new CollectionRulesNotSharedError();
           const read = await readCollectionRules(adapter, {

@@ -113,6 +113,9 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
             ...storedGroupLevels(raw, pinned, level),
           }
         : {}),
+      ...(!damaged && recordedShareSelector(raw.grantedSelector)?.collectionFolders
+        ? { collectionFolders: recordedShareSelector(raw.grantedSelector)!.collectionFolders }
+        : {}),
       // Pinned to any version id, as the relay reads the pin for comments. It
       // only takes something away, so it stands on a marker damaged otherwise.
       ...(typeof recordedShareSelector(raw.grantedSelector)?.versionId === "string"

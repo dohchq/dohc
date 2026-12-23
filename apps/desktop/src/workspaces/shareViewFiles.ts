@@ -24,7 +24,11 @@ import {
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import { prepareSharePath, visibleSharePath } from "@dohc/security-contract/share-selector";
+import {
+  prepareSharePath,
+  sharedCollectionOf,
+  visibleSharePath,
+} from "@dohc/security-contract/share-selector";
 import type { WorkspacePathListing } from "../ipc/bridgeContract";
 import {
   assertActiveWorkspaceOperationLease,
@@ -480,6 +484,9 @@ function assertEditableAt(target: ActiveShareViewFilesTarget, path: string): voi
   if (shareViewWriteLevel(scope, { path }) === "edit") return;
   if (shareViewWriteLevel(scope, "somewhere") !== "edit")
     throw new SharedFileReadOnlyError(readOnlyWords(target));
+  const lists = recordedShareSelector(target.grantedSelector)?.collectionFolders;
+  if (lists && sharedCollectionOf(lists, path) !== null)
+    throw new SharedFileReadOnlyError(`Only the owner of this list can change ${path}.`);
   const granter = target.granterEmail ?? "the person who shared it";
   throw new SharedFileReadOnlyError(`${path} is read-only for you. Ask ${granter} for Edit.`);
 }

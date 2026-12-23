@@ -115,7 +115,7 @@ export function registerCollectionAutomationsIpc<
   incomingWebhookShareStops?(
     workspaceId: string,
     paths: readonly string[],
-    options: { pushed: true },
+    options: { pushed: true; collections?: readonly string[] },
   ): Promise<IncomingWebhookSharePause[] | "unknown">;
 }): void {
   const { serverRuns } = dependencies;
@@ -513,6 +513,7 @@ export function registerCollectionAutomationsIpc<
                   {
                     paths: input.paths,
                     versionId: null,
+                    ...(input.collections ? { collections: input.collections } : {}),
                     access: input.access,
                     recipientEmail: input.recipientEmail,
                   },
@@ -522,7 +523,10 @@ export function registerCollectionAutomationsIpc<
             : Promise.resolve([]),
           dependencies.incomingWebhookShareStops
             ? dependencies
-                .incomingWebhookShareStops(input.workspaceId, input.paths, { pushed: true })
+                .incomingWebhookShareStops(input.workspaceId, input.paths, {
+                  pushed: true,
+                  ...(input.collections ? { collections: input.collections } : {}),
+                })
                 .catch(unlessOffline([]))
             : Promise.resolve([]),
         ]);

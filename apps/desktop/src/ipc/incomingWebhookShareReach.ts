@@ -54,12 +54,18 @@ export async function webhooksAShareWouldPause<
     pushRecorded(): Promise<void>;
     list(): Promise<WebhookListing<W>>;
   },
+  collections: readonly string[] = [],
 ): Promise<W[] | "unknown"> {
   await dependencies.pushRecorded();
   const listing = await dependencies.list().catch((): WebhookListing<W> => ({ kind: "unknown" }));
   if (listing.kind === "unknown") return "unknown";
   if (listing.kind === "none") return [];
-  return webhooksAShareReaches(listing.webhooks, sharePaths, listing.canvasListFolders);
+  return webhooksAShareReaches(
+    listing.webhooks,
+    sharePaths,
+    listing.canvasListFolders,
+    collections,
+  );
 }
 
 /**
@@ -72,12 +78,17 @@ export async function webhooksAShareWouldPause<
  * webhook on such a list keeps running, unless the shared path is itself
  * inside one, which still counts. Without `listFolders` every webhook within
  * a shared path counts.
+ *
+ * A Document Collection the share includes (`collections`) reaches the webhook
+ * on that list alone, not one on a list inside its folder.
  */
 export function webhooksAShareReaches<W extends { collectionPath: string; paused: boolean }>(
   webhooks: readonly W[],
   sharePaths: readonly string[],
   listFolders: readonly string[] | null,
+  collections: readonly string[] = [],
 ): W[] {
+  const included = new Set(collections.map(looseKey));
   // The relay stores each shared path in this normalized form.
   const granted = sharePaths.map((raw) => {
     const validated = validateUserWritePath(raw);
@@ -92,6 +103,7 @@ export function webhooksAShareReaches<W extends { collectionPath: string; paused
   return webhooks.filter((webhook) => {
     if (webhook.paused) return false;
     const hook = looseKey(webhook.collectionPath);
+    if (included.has(hook)) return true;
     return granted.some(({ loose, stored }) => {
       const within =
         loose === "" || loose === "." || hook === loose || hook.startsWith(`${loose}/`);

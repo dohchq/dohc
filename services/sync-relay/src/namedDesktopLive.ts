@@ -1,4 +1,5 @@
 import { readBoundedJson } from "@dohc/service-http";
+import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { LIVE_TICKET_LIFETIME_MS } from "@dohc/live-session-contract/live-ticket";
@@ -188,14 +189,20 @@ export function createNamedDesktopLive(options: {
         });
         if (!objectIdAtStart) return refuse();
         // A member's open asks this server's host for the document once. Its transaction authorizes the member.
+        // So does the open of a record in a list a canvas share includes: the host takes no record until someone opens it.
         const selector = parseStoredAnyShareSelectorJson(share.selectorJson);
         const workspace = !!selector && "kind" in selector && selector.kind === "workspace";
         if (browser && !workspace) return refuse();
-        if (workspace && options.hostsMemberDocuments()) {
+        const record =
+          !workspace &&
+          sharedCollectionOf(storage.sharedCollections(shareId)?.active ?? [], path.normalized) !==
+            null;
+        if ((workspace || record) && options.hostsMemberDocuments()) {
           try {
             storage.ensureOwnedLiveDocument({
               intent: "member-open",
               userId: actor.userId,
+              ...(record ? { shareId } : {}),
               workspaceId: share.workspaceId,
               path: path.normalized,
               nowMs: Date.now(),

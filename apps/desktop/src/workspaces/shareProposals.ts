@@ -47,6 +47,7 @@ export function sameShareViewProposalScope(
     left.reach?.signature !== right.reach?.signature ||
     left.reach?.visibilitySignature !== right.reach?.visibilitySignature ||
     left.grant.versionId !== right.grant.versionId ||
+    left.grant.collectionFolders?.join("\0") !== right.grant.collectionFolders?.join("\0") ||
     left.grant.paths.length !== right.grant.paths.length
   ) {
     return false;

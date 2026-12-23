@@ -53,6 +53,7 @@ export type ShareAction =
   | "withdraw-proposal";
 
 // A storage without the member check holds no workspace grant: it refuses them.
+// One without `sharedCollections` reaches no list a canvas share includes.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
   | "canvasListFolders"
@@ -62,7 +63,7 @@ type ShareAuthorizationStorage = Pick<
   | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "memberReach">> & {
+  Partial<Pick<SyncRelayStorage, "memberReach" | "sharedCollections">> & {
     readonly members?: Pick<WorkspaceMembers, "grantRole">;
   };
 
@@ -255,9 +256,7 @@ export function authorizeShareGrantAction(
   return actionAllowed(validated, input.action) ? validated : { ok: false, reason: "denied" };
 }
 
-function validateShareGrant(
-  input: Omit<ShareGrantAuthorizationInput, "action">,
-): ShareAuthorizationResult {
+function validateShareGrant(input: ShareGrantAuthorizationInput): ShareAuthorizationResult {
   const current = readCurrentShareGrant(input.storage, input);
   return current
     ? validateCurrentShareGrant(input.storage, current)
@@ -310,6 +309,11 @@ function validateCurrentShareGrant(
     () => storage.canvasListFolders(share.workspaceId),
     storedSelector,
     grant.access,
+    // The lists come with the canvas for the person the owner named, never for
+    // a link or a copy someone opened from one.
+    grant.principalKind !== "link" && grant.parentGrantId === null
+      ? storage.sharedCollections?.(share.shareId)
+      : null,
   );
   if (!effectiveSelector) return { ok: false, reason: "gauntlet" };
 
