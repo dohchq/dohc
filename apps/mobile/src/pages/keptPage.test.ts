@@ -238,6 +238,125 @@ it("shows a property that changed on the server since, and never replaces it", a
   await vi.waitFor(() => expect(rows()).toBe(0));
 });
 
+it.each([
+  ["removed", new Map()],
+  ["renamed", new Map([["status", "draft"]])],
+])("shows an edit to a property %s since, and never brings it back", async (_, renamed) => {
+  const start = await open();
+  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
+  await confirmed(start);
+  await start.close();
+  const page = await open();
+  page.line.up = false;
+  patchFrontmatter(page.doc, new Map([["stage", "phone"]]));
+  await saved("stage: phone");
+  relaunch();
+  const other = await open(account("b"));
+  patchFrontmatter(other.doc, renamed, ["stage"]);
+  await confirmed(other);
+  await other.close();
+
+  const again = await open();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(again.text()).not.toContain("stage:");
+  expect(rows()).toBe(1);
+});
+
+it("puts back a property removed on the server before the phone set it again", async () => {
+  const start = await open();
+  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
+  patchFrontmatter(start.doc, new Map(), ["stage"]);
+  await confirmed(start);
+  await start.close();
+  const page = await open();
+  page.line.up = false;
+  patchFrontmatter(page.doc, new Map([["stage", "phone"]]));
+  patchFrontmatter(page.doc, new Map([["stage", "again"]]));
+  await saved("stage: again");
+  relaunch();
+  const again = await open();
+  await vi.waitFor(() => expect(again.text()).toContain("stage: again"));
+  expect(asked).toEqual([]);
+});
+
+it("keeps the last text it could read when the page moves to a format it can't", async () => {
+  const page = await open();
+  page.line.up = false;
+  page.type("Before. ");
+  await saved("Before.");
+  page.doc.getMap("meta").set("schemaVersion", 99);
+  page.page.tell(true);
+  await waited();
+  const [row] = disk.sql("SELECT draft FROM page_drafts");
+  const draft = JSON.parse(String(row!.draft)) as { markdown: string; updates: string[] };
+  expect(draft.updates.length).toBeGreaterThan(1);
+  expect(draft.markdown).toContain("Before.");
+});
+
+it("doesn't bring back discarded edits when an earlier save of them had failed", async () => {
+  const draft = { path: LIVE_PAGE, lineage: "l", updates: ["AAA="], markdown: "x", refused: false };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first = drafts.open(me, "sample", "file");
+    const oldest = drafts.open(me, "sample", "file");
+    oldest.keep(draft);
+    oldest.end();
+    await drafts.count(me);
+    disk.failWrites = /INTO page_drafts/;
+    const older = await first.take();
+    first.keep(
+      { ...draft, markdown: "y" },
+      older.map(({ id }) => id),
+    );
+    first.end();
+    expect(await drafts.count(me)).toBe(1);
+    disk.failWrites = null;
+    expect(rows()).toBe(1);
+    const second = drafts.open(me, "sample", "file");
+    const [taken] = await second.take();
+    second.keep(draft, [taken!.id]);
+    second.discard();
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(await drafts.count(me)).toBe(0);
+    expect(rows()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("offers the edits it can read beside a row it can't", async () => {
+  const session = drafts.open(me, "sample", "file");
+  session.keep({ path: "a.md", lineage: "l", updates: [], markdown: "x", refused: false });
+  session.end();
+  await drafts.count(me);
+  await store.transaction((sql) =>
+    sql.run(
+      "INSERT INTO page_drafts SELECT origin, account_id, workspace_id, 'unreadable', object_id, '{}' FROM page_drafts",
+      [],
+    ),
+  );
+  expect(await drafts.stranded(me, "sample", { objectId: null, path: "a.md" })).toHaveLength(1);
+  expect(await drafts.open(me, "sample", "file").take()).toHaveLength(1);
+  expect(rows()).toBe(2);
+});
+
+it("marks edits the server refuses, so they're shown instead of sent again", async () => {
+  const page = await open();
+  page.line.up = false;
+  page.type("Refused. ");
+  await saved("Refused.");
+  const { state } = page.provider();
+  page.page.changed({
+    ...page.provider(),
+    state: () => ({ ...state(), status: "quarantined", reason: "provenance-refused" }),
+  } as ReturnType<typeof page.provider>);
+  await saved('"refused":true');
+  relaunch();
+  const again = await open();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(again.text()).not.toContain("Refused.");
+});
+
 it("asks about edits made on a document since replaced, or refused, and keeps none after Discard", async () => {
   const session = drafts.open(me, "sample", (await open()).live.state().objectId!);
   const draft = {

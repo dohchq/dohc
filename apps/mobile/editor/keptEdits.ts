@@ -2,6 +2,7 @@ import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import * as Y from "yjs";
 import { fromBase64, toBase64, type KeepMessage, type OfferedEdits } from "../src/pages/liveBridge";
+import { opensFormat } from "./format";
 import type { LiveProvider } from "./liveAdapter";
 
 // The edits the server hasn't confirmed, for the app to keep on the phone (src/pages/pageDrafts.ts), and the ones it
@@ -22,8 +23,9 @@ const REFUSALS: readonly (string | null)[] = [
 ];
 
 /**
- * Whether the kept updates go into `doc` whole, and undo nothing written since: a property or block setting has one
- * value, so of two set apart one would replace the other unseen, and text put in a place that's gone would go with it.
+ * Whether the kept updates go into `doc` whole, and undo nothing done since: a property or block setting has one value,
+ * so of two set apart one would replace the other unseen, one removed since would come back, and text put in a place
+ * that's gone would go with it.
  */
 export function fits(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
   const copy = new Y.Doc({ gc: false });
@@ -41,6 +43,18 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
     // Read before the transaction ends, when Yjs may tidy formatting marks of its own accord.
     copy.transact((transaction) => {
       Y.applyUpdate(copy, kept);
+      const before = ({ client, clock }: Y.ID) =>
+        clock < (transaction.beforeState.get(client) ?? 0) &&
+        !transaction.deleteSet.clients
+          .get(client)
+          ?.some((range) => clock >= range.clock && clock < range.clock + range.len);
+      // A kept setting that replaces one already gone from `doc`: someone else removed it since.
+      const removed = (struct: Y.Item | Y.GC) =>
+        struct instanceof Y.Item &&
+        struct.parentSub !== null &&
+        struct.origin !== null &&
+        named(struct.origin.client, struct.origin.clock, 1) &&
+        before(struct.origin);
       whole =
         !copy.store.pendingStructs &&
         !copy.store.pendingDs &&
@@ -48,10 +62,12 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
           ranges.every(({ clock, len }) => named(client, clock, len)),
         ) &&
         [...copy.store.clients].every(([client, structs]) => {
-          const before = transaction.beforeState.get(client) ?? 0;
+          const had = transaction.beforeState.get(client) ?? 0;
           return structs.every(
-            ({ id, length, deleted }) =>
-              !deleted || id.clock + length <= before || named(client, id.clock, length),
+            (struct) =>
+              struct.id.clock + struct.length <= had ||
+              (!removed(struct) &&
+                (!struct.deleted || named(client, struct.id.clock, struct.length))),
           );
         });
     });
@@ -97,8 +113,12 @@ export function createKeptEdits(
       updates.length === told.updates.length &&
       updates.every((update, at) => update === told.updates[at]);
     old ||= !same;
+    // A page that moved to a format this version can't read keeps the last text it could.
     const write =
-      old && updates.length > 0 && (last || status !== "live" || performance.now() >= writeAt);
+      old &&
+      updates.length > 0 &&
+      (last || status !== "live" || performance.now() >= writeAt) &&
+      opensFormat(made.doc);
     if (same && !write && restored.length + setAside.length === 0) return;
     told = { updates, refused };
     if (write) {

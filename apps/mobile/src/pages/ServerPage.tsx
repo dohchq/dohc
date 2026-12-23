@@ -892,13 +892,17 @@ function PageScreen(props: {
             documentWords.unsentBody,
             [
               { text: confirmWords.cancel, style: "cancel", onPress: () => resolve(false) },
-              {
-                text: documentWords.copyAsMarkdown,
-                onPress() {
-                  copyText(page.draft.markdown);
-                  resolve(false);
-                },
-              },
+              ...(page.draft.markdown
+                ? [
+                    {
+                      text: documentWords.copyAsMarkdown,
+                      onPress() {
+                        copyText(page.draft.markdown);
+                        resolve(false);
+                      },
+                    },
+                  ]
+                : []),
               {
                 text: documentWords.discardEdits,
                 style: "destructive",

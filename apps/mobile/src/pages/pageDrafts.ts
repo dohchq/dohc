@@ -55,8 +55,12 @@ export interface PageDrafts {
   count(signIn: SignIn): Promise<number>;
 }
 
-function parse(row: unknown): PageDraft {
-  const draft: unknown = typeof row === "string" ? JSON.parse(row) : null;
+/** Null for a row this version can't read, which stays kept, and doesn't hide the others. */
+function parse(row: unknown): PageDraft | null {
+  let draft: unknown = null;
+  try {
+    draft = JSON.parse(String(row));
+  } catch {}
   if (isFields(draft)) {
     const { path, lineage, markdown, refused } = draft;
     const updates = each(draft.updates, (update) => (typeof update === "string" ? update : null));
@@ -69,7 +73,7 @@ function parse(row: unknown): PageDraft {
     )
       return { path, lineage, updates, markdown, refused };
   }
-  throw new Error("dohc could not read a page's unconfirmed edits.");
+  return null;
 }
 
 interface Write {
@@ -128,8 +132,11 @@ export function createPageDrafts({
     }
   }
   function write(next: Write) {
-    const before = waiting.get(next.id);
-    waiting.set(next.id, before ? { ...next, drops: [...before.drops, ...next.drops] } : next);
+    // It has the edits of the rows it drops, so a save of theirs that failed isn't tried again: what that dropped goes
+    // with this one.
+    const drops = [next.id, ...next.drops].flatMap((id) => waiting.get(id)?.drops ?? []);
+    for (const gone of next.drops) waiting.delete(gone);
+    waiting.set(next.id, { ...next, drops: [...drops, ...next.drops] });
     void save(next.id);
   }
 
@@ -147,7 +154,7 @@ export function createPageDrafts({
           {
             workspaceId: String(row.workspace_id),
             objectId: String(row.object_id),
-            draft: () => parse(row.draft),
+            draft: parse(row.draft),
           },
         ]),
       );
@@ -158,7 +165,7 @@ export function createPageDrafts({
           found.set(id, {
             workspaceId: at.workspaceId,
             objectId: page.objectId,
-            draft: () => page.draft,
+            draft: page.draft,
           });
         else found.delete(id);
       }
@@ -178,12 +185,14 @@ export function createPageDrafts({
         async take() {
           const kept = await rows(signIn);
           if (!holds.has(holder)) return [];
-          const taken = kept
-            .filter(
-              (row) =>
-                row.workspaceId === workspaceId && row.objectId === objectId && !isHeld(row.id),
-            )
-            .map((row) => ({ id: row.id, draft: row.draft() }));
+          const taken = kept.flatMap((row) =>
+            row.draft &&
+            row.workspaceId === workspaceId &&
+            row.objectId === objectId &&
+            !isHeld(row.id)
+              ? [{ id: row.id, draft: row.draft }]
+              : [],
+          );
           for (const row of taken) mine.add(row.id);
           return taken;
         },
@@ -205,11 +214,14 @@ export function createPageDrafts({
       };
     },
     async stranded(signIn, workspaceId, { objectId, path }) {
-      return (await rows(signIn))
-        .filter((row) => row.workspaceId === workspaceId && !isHeld(row.id))
-        .map((row) => ({ ...row, draft: row.draft() }))
-        .filter((row) => (objectId === null ? row.draft.path === path : row.objectId === objectId))
-        .map(({ id, draft }) => ({ id, draft }));
+      return (await rows(signIn)).flatMap(({ id, draft, ...row }) =>
+        draft &&
+        row.workspaceId === workspaceId &&
+        !isHeld(id) &&
+        (objectId === null ? draft.path === path : row.objectId === objectId)
+          ? [{ id, draft }]
+          : [],
+      );
     },
     drop: (signIn, workspaceId, id) => write({ signIn, workspaceId, id, page: null, drops: [] }),
     async count(signIn) {
