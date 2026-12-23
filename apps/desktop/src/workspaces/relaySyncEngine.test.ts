@@ -515,8 +515,15 @@ describe("relaySyncEngine", () => {
     // A version held behind an open conflict changes what the review shows.
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1 }));
     expect(await save()).toEqual([false, false, true]);
-    vi.mocked(cap.countOpenConflicts).mockResolvedValueOnce(1);
+    vi.mocked(cap.countOpenConflicts).mockResolvedValue(1);
     expect(await save()).toEqual([false, false, true]);
+    expect(await save()).toEqual([false, false, false]);
+    // Combining a canvas writes its layout, even when as many conflicts stay open.
+    vi.mocked(cap.combineCanvasLayouts).mockResolvedValueOnce(1);
+    expect((await save()).slice(0, 3)).toEqual([false, false, true]);
+    vi.mocked(cap.combineCanvasLayouts).mockRejectedValueOnce(new Error("cut off"));
+    expect(await save()).toEqual([false, false, true]);
+    vi.mocked(cap.countOpenConflicts).mockResolvedValue(0);
     // Back to none.
     expect(await save()).toEqual([false, false, true]);
     pushMock.mockRejectedValueOnce(new RelayOriginDivergedError());
@@ -541,6 +548,8 @@ describe("relaySyncEngine", () => {
     pullMock.mockResolvedValueOnce(lateWrite);
     expect(await quietPull()).toEqual([true]);
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1, conflictsOpened: 1 }));
+    expect(await quietPull()).toEqual([true]);
+    pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1, refetched: true }));
     expect(await quietPull()).toEqual([true]);
     pullMock.mockResolvedValueOnce(pullResult({ fetched: 1, skipped: 1 }));
     expect(await quietPull()).toEqual([]);

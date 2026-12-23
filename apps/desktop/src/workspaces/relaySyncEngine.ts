@@ -656,13 +656,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // Before anything reads the open conflicts, so nobody is asked about two
     // changes to different widgets. The next pass uploads the result. A page
     // fetched again doesn't count the conflicts its first try opened.
+    let combinedCanvas = false;
     if (pullResult.conflictsOpened > 0 || pullResult.refetched || conflictCount > 0) {
       try {
         if ((await options.capture.combineCanvasLayouts()) > 0) {
+          combinedCanvas = true;
           pushHasMore = true;
           if (pushed) pushed.hasMore = true;
         }
       } catch (error) {
+        // It may have written some layouts first.
+        combinedCanvas = true;
         console.error(`[desktop] combining canvas layouts failed for ${options.rootDir}:`, error);
       }
     }
@@ -727,7 +731,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // while every op it fetched counts as skipped.
     return (
       rebased ||
-      pullResult.applied > 0 ||
+      applied ||
+      combinedCanvas ||
       pullResult.fetched > pullResult.skipped ||
       pullResult.fastForwardedPaths.length > 0 ||
       pullResult.conflictsOpened > 0 ||
