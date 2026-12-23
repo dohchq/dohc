@@ -116,7 +116,7 @@ export const BrowserCard = z.looseObject({
     profile: z.enum(["default", "incognito"]).optional(),
   }),
 });
-export const KnownCard = z.union([WorkCard, BrowserCard]);
+export const KnownCard: z.ZodType<KnownCard> = z.union([WorkCard, BrowserCard]);
 const isWork = (reference: string) => WorkReference.safeParse(reference).success;
 const isKnownReference = (reference: string) =>
   reference === "room" || reference === "browser" || isWork(reference);
@@ -136,7 +136,7 @@ type Known<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
 export type WorkCard = Known<z.infer<typeof WorkCard>>;
 export type BrowserCard = Known<z.infer<typeof BrowserCard>>;
 export type KnownCard = WorkCard | BrowserCard;
-export type Card = KnownCard | z.infer<typeof opaque>;
+export type Card = z.infer<typeof placement>;
 export const isKnownCard = (card: Card): card is KnownCard => isKnownReference(card.reference);
 export const isWorkCard = (card: Card): card is WorkCard =>
   card.reference === "room" || isWork(card.reference);
@@ -168,7 +168,7 @@ export const Layout = z.looseObject({
     return true;
   }),
 });
-export type Layout = Omit<Known<z.infer<typeof Layout>>, "cards"> & { cards: Card[] };
+export type Layout = Known<z.infer<typeof Layout>>;
 
 export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 
