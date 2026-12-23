@@ -172,6 +172,7 @@ import {
   appKey,
   changeView,
   nextZ,
+  onNewestPage,
   placeCards,
   placement,
   removeCard,
@@ -1175,10 +1176,16 @@ function Desk({
       const center = world(camera, area.center);
       let placed: string | undefined;
       const added = edit(canvasId, (now) => {
-        const next = placeCards(now, [{ source, reference: "browser" }], center, size);
-        placed = next.focus?.id;
-        placedBounds = next.focus?.bounds;
-        return next.layout;
+        const { focus } = placeCards(now, [{ source, reference: "browser" }], center, size, center);
+        if (!focus) return now;
+        placed = focus.id;
+        const links = canvasId === id ? (localThreads ?? []) : [];
+        const others = [...now.cards.filter((c) => !isBrowserCard(c)), ...links];
+        const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
+        placedBounds =
+          onNewestPage(now.cards, others, focus.bounds, view) ??
+          freeSpace([...now.cards, ...links], focus.bounds, center, size);
+        return { ...now, cards: [...now.cards, { ...focus, bounds: placedBounds }] };
       });
       placementId = added ? placed : undefined;
     }
@@ -1195,7 +1202,7 @@ function Desk({
     if (!confirmed || !live.current) return;
     // The canvas is on screen before the guest mounts, so the agent's next request finds it visible.
     if (selected.current !== canvasId) flushSync(() => select(canvasId));
-    // A new browser keeps clear of the Room and can land past the window's edge.
+    // A new browser keeps clear of the other widgets and can land past the window's edge.
     // Bring it into view, as placing one from Add does, so the person sees what the agent drives.
     if (placedBounds) stage.current?.reveal(placedBounds);
     if (!wasRunning) launches.current.set(key, event.url);
