@@ -1,0 +1,232 @@
+# Packages Windows from the list storage fix (#6223) with the release workflow's own packaging steps,
+# unsigned. This file lives only on the drive/release-candidate branch and never merges. It publishes nothing
+# and holds no secrets.
+name: List fix desktop build
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-fix-desktop.yml']
+permissions:
+  contents: read
+env:
+  RC: 5fffad9027815ebec4b55b0f24f5bc0edaacab88
+  VERSION: 0.4.1-nightly.20261223.209.1
+jobs:
+  build:
+    name: Package ${{ matrix.label }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"label": "Windows x64", "os": "Windows", "artifact_platform": "win", "runner": "windows-2025", "arch": "x64", "target": "x86_64-pc-windows-msvc", "require_signing": "1"}]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.RC }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        shell: bash
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+
+      # GitHub's images carry only the newest stable Rust, and the build checks
+      # rust-toolchain.toml's version without installing it.
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain || rustup toolchain install
+          cargo --version
+
+      # GitHub's Windows image sets TEMP to a short 8.3 path (RUNNER~1), and
+      # tests compare it with the long path dohc resolves it to.
+      - name: Use the runner's temp folder
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp desktop package version
+        env:
+          DESKTOP_VERSION: ${{ env.VERSION }}
+        run: node scripts/update-desktop-package-version.mjs
+
+      # The PostHog project is a repository variable, not a secret: the key
+      # ships inside the app. A dry run builds an app that sends nothing.
+      - name: Build desktop
+        env:
+          DOHC_POSTHOG_KEY: ''
+          DOHC_POSTHOG_HOST: ''
+          DOHC_DESKTOP_DIST: ${{ matrix.artifact_platform }}-${{ matrix.arch }}
+        run: pnpm build:desktop
+
+      # Error reports name frames in the minified files. This step writes a
+      # chunk ID into each file and uploads its source map, which the
+      # installer leaves out, so PostHog can show the original lines. The
+      # package ships the files with those IDs. A build with a PostHog key
+      # fails here if the upload cannot run. A dry run only installs and runs
+      # the CLI.
+      - name: Upload source maps
+        env:
+          DOHC_SOURCE_MAPS_DRY_RUN: true
+          DOHC_POSTHOG_KEY: ''
+          DOHC_DESKTOP_DIST: ${{ matrix.artifact_platform }}-${{ matrix.arch }}
+          DESKTOP_VERSION: ${{ env.VERSION }}
+          POSTHOG_CLI_API_KEY: ''
+          POSTHOG_CLI_PROJECT_ID: 
+          POSTHOG_CLI_HOST: 
+        run: node scripts/upload-desktop-source-maps.mjs
+
+      - name: Build workspace engine
+        shell: bash
+        run: |
+          rustup target add "${{ matrix.target }}"
+          pnpm --filter @dohc/desktop run build:engine --target "${{ matrix.target }}"
+
+      - id: signing
+        name: Resolve signing mode
+        shell: bash
+        env:
+          RELEASE_CHANNEL: nightly
+          RELEASE_VERSION: ${{ env.VERSION }}
+          DRY_RUN: true
+          OS_NAME: ${{ matrix.os }}
+          REQUIRE_SIGNING: ${{ matrix.require_signing }}
+          WIN_CSC_LINK: ''
+        run: |
+          set -euo pipefail
+          require=0
+          has_credentials=0
+          if [[ "$OS_NAME" == "Windows" && -n "$WIN_CSC_LINK" ]]; then
+            has_credentials=1
+          elif [[ "$REQUIRE_SIGNING" != "1" ]]; then
+            has_credentials=1
+          fi
+
+          if [[ "$DRY_RUN" == "true" || "$REQUIRE_SIGNING" != "1" ]]; then
+            require=0
+          elif [[ "$RELEASE_CHANNEL" == "latest" && "$RELEASE_VERSION" != 0.* ]]; then
+            require=1
+          elif [[ "$has_credentials" == "1" ]]; then
+            require=1
+          else
+            echo "::warning::Signing credentials are not configured; building unsigned ${RELEASE_VERSION} ${OS_NAME} artifacts."
+          fi
+
+          echo "require=$require" >> "$GITHUB_OUTPUT"
+
+      - name: Package smoke
+        env:
+          DOHC_REQUIRE_SIGNING: ${{ steps.signing.outputs.require }}
+          WIN_CSC_LINK: ''
+        run: pnpm smoke:package:desktop
+
+      - name: Install rpmbuild
+        if: runner.os == 'Linux'
+        shell: bash
+        run: command -v rpmbuild || { sudo apt-get update && sudo apt-get install -y --no-install-recommends rpm; }
+
+      - name: Package desktop
+        shell: bash
+        env:
+          DOHC_REQUIRE_SIGNING: ${{ steps.signing.outputs.require }}
+          WIN_CSC_LINK: ''
+          WIN_CSC_KEY_PASSWORD: ''
+        run: |
+          builder_args=(--publish never "-c.publish.channel=nightly" "--${{ matrix.arch }}")
+          if [[ "$DOHC_REQUIRE_SIGNING" == "1" ]]; then
+            builder_args+=(-c.forceCodeSigning=true)
+          else
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm --filter @dohc/desktop exec electron-builder "${builder_args[@]}"
+
+      - name: Verify release artifacts
+        shell: bash
+        run: |
+          node scripts/verify-desktop-release-artifacts.mjs \
+            --directory apps/desktop/release \
+            --platform "${{ matrix.artifact_platform }}" \
+            --arch "${{ matrix.arch }}" \
+            --version "${{ env.VERSION }}" \
+            --channel "nightly"
+
+      - name: Fuse smoke
+        if: runner.os == 'Linux'
+        env:
+          DOHC_E2E_NO_CHROMIUM_SANDBOX: "1"
+        run: xvfb-run -a pnpm smoke:fuses:desktop
+
+      # A workspace the newest published nightly wrote must open under this
+      # package's engine with its files and history intact. It runs on every
+      # nightly, so a new engine migration never ships unchecked.
+      - id: previous-nightly
+        name: Choose the previous nightly
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+            --jq '.[] | {tag_name, draft, published_at, assets: [.assets[] | {name}]}' > "${RUNNER_TEMP}/nightly-history.jsonl"
+          node scripts/select-upgrade-nightly.mjs --releases "${RUNNER_TEMP}/nightly-history.jsonl" --github-output
+
+      - name: Engine upgrade check
+        if: runner.os == 'Linux' && steps.previous-nightly.outputs.tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIOUS_NIGHTLY: ${{ steps.previous-nightly.outputs.tag }}
+          DOHC_TEST_ENGINE_BINARY: ${{ github.workspace }}/apps/desktop/release/linux-unpacked/resources/workspace-engine/dohc-workspace-engine
+          DOHC_REQUIRE_UPGRADE_E2E: "1"
+        run: |
+          set -euo pipefail
+          # Outside apps/desktop/release, so the upload never includes it.
+          download="${RUNNER_TEMP}/previous-nightly"
+          rm -rf "$download"
+          mkdir "$download"
+          gh release download "$PREVIOUS_NIGHTLY" --repo "$GITHUB_REPOSITORY" --pattern '*.AppImage' --dir "$download"
+          appimages=("$download"/*.AppImage)
+          (( ${#appimages[@]} == 1 )) || { echo "::error::${PREVIOUS_NIGHTLY} has ${#appimages[@]} AppImages; expected one."; exit 1; }
+          chmod +x "${appimages[0]}"
+          (cd "$download" && "${appimages[0]}" --appimage-extract > /dev/null)
+          export DOHC_UPGRADE_PREVIOUS_ENGINE="$download/squashfs-root/resources/workspace-engine/dohc-workspace-engine"
+          if [[ ! -x "$DOHC_UPGRADE_PREVIOUS_ENGINE" ]]; then
+            echo "::error::${PREVIOUS_NIGHTLY}'s AppImage has no executable engine at resources/workspace-engine/dohc-workspace-engine."
+            exit 1
+          fi
+          echo "Opening a workspace from ${PREVIOUS_NIGHTLY} with this package's engine."
+          pnpm --filter @dohc/desktop exec vitest run src/workspaces/engineUpgrade.e2e.test.ts
+
+      - name: Windows packaged smoke
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          node tools/perf-profiling/packaged-benchmark.mjs `
+            --binary apps/desktop/release/win-unpacked/dohc.exe `
+            --package-commit '${{ env.RC }}' `
+            --output .agent-artifacts/release-package-smoke `
+            --label candidate --runs 1 --scenario canvas-smoke --keystrokes 5
+
+      - name: Upload packaged artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: rc-desktop-${{ matrix.os }}-${{ matrix.arch }}
+          path: apps/desktop/release/**
+          if-no-files-found: error
+          retention-days: 7
+
