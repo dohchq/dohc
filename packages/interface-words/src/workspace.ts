@@ -204,7 +204,6 @@ export const canvasWords = {
   unconfirmed: "dohc could not check this canvas with your server. Reconnect and try again.",
   widgetFailed: (name: string) => `dohc could not open “${name}”. Reconnect and try again.`,
   empty: "No connected canvases here yet.",
-  joined: "Open shared work in All work or Chats.",
   disconnected: "Choose a connected home to open its canvases.",
   invalid: "dohc could not read this canvas.",
   roomUnavailable: "This canvas’s Room is unavailable.",
