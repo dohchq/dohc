@@ -13,6 +13,7 @@ concurrency:
 jobs:
   # The same gate three times over on each system.
   copies:
+    if: "!contains(github.event.head_commit.message, 'full trial')"
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -38,30 +39,6 @@ jobs:
           - { runner: macos-15, os: mac }
     uses: ./.github/workflows/packaged-sync.yml
     with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}" }
-  carry:
-    if: contains(github.event.head_commit.message, 'full trial')
-    runs-on: ubuntu-24.04
-    strategy: { matrix: { os: [Windows, Linux] } }
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          name: rc-desktop-${{ matrix.os }}-x64
-          run-id: 51386144241
-          github-token: ${{ github.token }}
-          path: packaged
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with: { name: "desktop-${{ matrix.os }}-x64", path: packaged, retention-days: 1, if-no-files-found: error }
-  gate:
-    if: contains(github.event.head_commit.message, 'full trial')
-    needs: carry
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { runner: windows-2025, artifact: desktop-Windows-x64 }
-          - { runner: ubuntu-24.04, artifact: desktop-Linux-x64 }
-    uses: ./.github/workflows/packaged-sync.yml
-    with: { runner: "${{ matrix.runner }}", artifact: "${{ matrix.artifact }}" }
   # The same on packages built from this commit, the way desktop-release.yml builds them, unsigned.
   build:
     if: contains(github.event.head_commit.message, 'full trial')
@@ -98,11 +75,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
+        report: [false, true]
+        package:
           - { runner: windows-2025, artifact: fresh-Windows-x64 }
           - { runner: ubuntu-24.04, artifact: fresh-Linux-x64 }
     uses: ./.github/workflows/packaged-sync.yml
-    with: { runner: "${{ matrix.runner }}", artifact: "${{ matrix.artifact }}" }
+    with: { runner: "${{ matrix.package.runner }}", artifact: "${{ matrix.package.artifact }}", report: "${{ matrix.report }}" }
   gate-mac:
     if: contains(github.event.head_commit.message, 'full trial')
     uses: ./.github/workflows/packaged-sync-mac.yml
