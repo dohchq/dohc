@@ -3592,8 +3592,9 @@ fn close_imported_conflict(
     close_reviews_of_the_same_merge(tx, payload)
 }
 
-/// The side of a question that holds the version that was kept, else the side
-/// the answer names. It shows the kept file if its name or content was behind.
+/// The side of a question that holds the version that was kept. It takes the
+/// kept name if it was renamed since. A question that missed that version shows
+/// the two versions the answer was about instead.
 fn show_the_kept_side(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
@@ -3608,38 +3609,67 @@ fn show_the_kept_side(
     let Some(result) = payload.result.present() else {
         return Ok(answered);
     };
-    let sides: Option<[(bool, bool); 2]> = tx
-        .query_row(
-            "SELECT COALESCE(current_blob_sha256,current_binary_sha256) IS ?4,current_path=?5,\
-                    COALESCE(incoming_blob_sha256,incoming_binary_sha256) IS ?4,incoming_path=?5 \
-             FROM conflicts \
-             WHERE workspace_id=?1 AND conflict_id=?2 AND status='open' \
-               AND current_exists=1 AND incoming_exists=1 \
-               AND current_object_id=?3 AND incoming_object_id=?3",
-            params![
-                payload.workspace_id,
-                conflict_id,
-                result.object_id,
-                result.blob_sha256,
-                payload.paths[result.path_ref]
-            ],
-            |row| Ok([(row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)]),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
-    let Some([current, incoming]) = sides else {
+    let one_file = |side: &ConflictFileState| {
+        let object = side
+            .snapshot
+            .as_ref()
+            .map_or(side.binary_object_id.as_deref(), |snapshot| {
+                Some(snapshot.object_id.as_str())
+            });
+        object == Some(result.object_id.as_str())
+    };
+    let Some(row) =
+        dohc_engine_domain::load_text_conflict_in_tx(tx, &payload.workspace_id, conflict_id)
+            .map_err(map_local_domain_error)?
+            .filter(|row| row.status == dohc_engine_domain::ConflictStatus::Open)
+            .filter(|row| one_file(&row.current) && one_file(&row.incoming))
+    else {
         return Ok(answered);
     };
+    let mut asked = payload.clone();
+    conflict_id.clone_into(&mut asked.conflict_id);
     // Content first: a version can be renamed after it was asked about.
+    let shows = |side: &ConflictFileState| {
+        (
+            side_holds(side, result),
+            side.path == payload.paths[result.path_ref],
+        )
+    };
+    let (current, incoming) = (shows(&row.current), shows(&row.incoming));
     let (kept, shown) = match current.cmp(&incoming) {
         Ordering::Greater if current.0 => (ConflictRole::Current, current),
         Ordering::Less if incoming.0 => (ConflictRole::Incoming, incoming),
-        _ if takes_incoming => (answered, incoming),
-        _ => (answered, current),
+        _ if current.0 => (answered, current),
+        _ => {
+            let rejected = if payload.resolution == ResolutionV1::AppliedIncoming {
+                &payload.current
+            } else {
+                &payload.incoming
+            };
+            let turned_down = |side| {
+                rejected
+                    .present()
+                    .is_some_and(|head| side_holds(side, head))
+            };
+            let kept = match (turned_down(&row.current), turned_down(&row.incoming)) {
+                (true, false) => ConflictRole::Incoming,
+                (false, true) => ConflictRole::Current,
+                _ => answered,
+            };
+            if rejected
+                .present()
+                .is_some_and(|head| head.object_id == result.object_id)
+            {
+                let other = match kept {
+                    ConflictRole::Current => ConflictRole::Incoming,
+                    ConflictRole::Incoming => ConflictRole::Current,
+                };
+                show_side(tx, &asked, other, rejected)?;
+            }
+            (kept, (false, false))
+        }
     };
     if shown != (true, true) {
-        let mut asked = payload.clone();
-        conflict_id.clone_into(&mut asked.conflict_id);
         show_side(tx, &asked, kept, &payload.result)?;
     }
     Ok(kept)
@@ -3737,18 +3767,23 @@ fn local_reviews_of_same_heads(
 /// Whether a stored conflict side is `head`: its path, object and content.
 fn side_is_head(state: &ConflictFileState, payload: &ConflictResolveV1, head: &HeadV1) -> bool {
     state.path == payload.paths[head.path_ref()]
-        && match head.present() {
-            None => !state.is_present(),
-            Some(head) => match head.content_kind {
-                HeadContentKindV1::Text => state.snapshot.as_ref().is_some_and(|snapshot| {
-                    snapshot.object_id == head.object_id && snapshot.blob_sha256 == head.blob_sha256
-                }),
-                HeadContentKindV1::Binary => {
-                    state.binary_object_id.as_deref() == Some(head.object_id.as_str())
-                        && state.binary_sha256.as_deref() == Some(head.blob_sha256.as_str())
-                }
-            },
+        && head
+            .present()
+            .map_or(!state.is_present(), |head| side_holds(state, head))
+}
+
+/// Whether a stored conflict side is `head`'s object and content, whatever its
+/// path.
+fn side_holds(state: &ConflictFileState, head: &PresentHeadV1) -> bool {
+    match head.content_kind {
+        HeadContentKindV1::Text => state.snapshot.as_ref().is_some_and(|snapshot| {
+            snapshot.object_id == head.object_id && snapshot.blob_sha256 == head.blob_sha256
+        }),
+        HeadContentKindV1::Binary => {
+            state.binary_object_id.as_deref() == Some(head.object_id.as_str())
+                && state.binary_sha256.as_deref() == Some(head.blob_sha256.as_str())
         }
+    }
 }
 
 fn conflict_state_from_head(

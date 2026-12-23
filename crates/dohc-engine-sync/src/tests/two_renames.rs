@@ -773,6 +773,63 @@ fn a_rename_before_the_answer_about_two_edits() {
     }
 }
 
+/// B edits its file again before A keeps that version. B's question never
+/// showed it, and still records the version A turned down.
+#[test]
+fn a_second_edit_before_the_answer_about_two_edits() {
+    for kind in [Kind::Text, Kind::Pdf] {
+        let mut d = devices(kind);
+        d.edits(A, "order", "Print 30.", "a-edit", 100);
+        d.edits(B, "order", "Print 36.", "b-edit", 100);
+        d.syncs();
+        let [_, rejected] = d.sides(B);
+        d.edits(B, "order", "Print 42.", "b-again", 2_000);
+        d.sends(B);
+        d.pulls(A, &NoLiveLeases);
+        let [_, kept] = d.sides(A);
+        d.answers(A, ApplyIncoming, "answer");
+        d.sends(A);
+        d.pulls(B, &NoLiveLeases);
+        assert_eq!(d.open()[B], 0, "{kind:?}: A's answer settles it");
+        let last = decisions(&d.stores[B]).pop();
+        assert_eq!(last, Some(kept.clone()), "{kind:?}: B records it");
+        assert_eq!(d.answered(B), [kept, rejected], "{kind:?}: both versions");
+    }
+}
+
+/// A turns its PDF into text with B's bytes and takes B's name. The third
+/// device records the text A kept, not B's PDF.
+#[test]
+fn the_same_bytes_as_text_before_the_answer() {
+    let mut d = devices(Kind::Pdf);
+    d.renames(A, "order", "left", 100);
+    d.writes(A, "left", TEXT, "a-text", 110);
+    d.renames(B, "order", "right", 100);
+    d.replaces(B, "right", TEXT.as_bytes(), "b-edit", 110);
+    d.sends(A);
+    d.sends(B);
+    d.pulls(C, &NoLiveLeases);
+    d.renames(A, "left", "right", 2_000);
+    d.sends(A);
+    d.pulls(C, &NoLiveLeases);
+    d.pulls(A, &NoLiveLeases);
+    d.answers(A, KeepCurrent, "answer");
+    d.sends(A);
+    d.pulls(C, &NoLiveLeases);
+    assert_eq!(d.open()[C], 0, "A's answer settles it");
+    let kept: String = d.stores[C]
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT CASE chosen_from WHEN 'current' THEN current_content_kind \
+                   ELSE incoming_content_kind END FROM conflicts WHERE status='resolved'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("the decision");
+    assert_eq!(kept, "text", "C records it");
+}
+
 /// A gives its note another name and then its own again. The question left on
 /// the third device can still be answered.
 #[test]
