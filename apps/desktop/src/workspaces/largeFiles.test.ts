@@ -7,10 +7,16 @@ const film = { path: "film.mp4", bytes: 40 * MB };
 
 function setup(state = { enabled: false, paths: [] as string[] }, answer = true) {
   const ask = vi.fn(async (_window: string) => answer);
-  const track = vi.fn(async (_home: typeof home, input: { path: string; upgrade: boolean }) => {
-    state.enabled = true;
-    state.paths.push(input.path);
-  });
+  const track = vi.fn(
+    async (
+      _home: typeof home,
+      input: { path: string; upgrade: boolean },
+      _signal: AbortSignal | undefined,
+    ) => {
+      state.enabled = true;
+      state.paths.push(input.path);
+    },
+  );
   const capture = vi.fn(async () => {});
   const large = createLargeFiles({ read: async () => state, track, capture, ask });
   return { ask, track, capture, large };
@@ -80,8 +86,15 @@ it("does not ask about files that sync, or in a workspace that has large files",
   await large.keep(home, { path: "photo.png", bytes: 10 * MB }, "window");
   expect(track).not.toHaveBeenCalled();
   await large.keep(home, film, "window");
-  expect(track).toHaveBeenCalledWith(home, { path: "film.mp4", upgrade: false });
+  expect(track).toHaveBeenCalledWith(home, { path: "film.mp4", upgrade: false }, undefined);
   expect(ask).not.toHaveBeenCalled();
+});
+
+it("lets each attempt see that the window left the workspace", async () => {
+  const { track, large } = setup();
+  const { signal } = new AbortController();
+  await large.keep(home, film, "window", signal);
+  expect(track.mock.lastCall?.[2]).toBe(signal);
 });
 
 it("refuses a file over the limit without asking", async () => {

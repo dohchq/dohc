@@ -55,7 +55,12 @@ function refusal(error: unknown): string {
  */
 export function createLargeFiles<Workspace extends { rootPath: string }, Window>(deps: {
   read(workspace: Workspace): Promise<LargeFiles | null>;
-  track(workspace: Workspace, input: { path: string; upgrade: boolean }): Promise<unknown>;
+  // Checks `signal` before each attempt, since a busy engine is asked again.
+  track(
+    workspace: Workspace,
+    input: { path: string; upgrade: boolean },
+    signal: AbortSignal | undefined,
+  ): Promise<unknown>;
   // Brings the engine up to date with the disk.
   capture(workspace: Workspace): Promise<unknown>;
   ask(window: Window): Promise<boolean>;
@@ -114,7 +119,7 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
         throw new LargeFileDeclinedError(basename(path));
       const track = async () => {
         signal?.throwIfAborted();
-        await deps.track(workspace, { path, upgrade: !enabled });
+        await deps.track(workspace, { path, upgrade: !enabled }, signal);
       };
       try {
         await track();

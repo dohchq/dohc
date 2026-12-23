@@ -11555,8 +11555,11 @@ function registerIpcHandlers(): AgentDoors {
     });
   const largeFiles = createLargeFiles<RegistryEntry, WebContents>({
     read: (workspace) => withEngineAdapter(workspace, (adapter) => adapter.largeFiles()),
-    track: (workspace, input) =>
-      withEngineAdapter(workspace, (adapter) => adapter.trackLargeFile(input)),
+    track: (workspace, input, signal) =>
+      withEngineAdapter(workspace, async (adapter) => {
+        signal?.throwIfAborted();
+        return await adapter.trackLargeFile(input);
+      }),
     capture: captureNow,
     ask: async (sender) => {
       const { response } = await showMessageBox(
