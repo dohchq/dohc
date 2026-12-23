@@ -41,7 +41,7 @@ Mark one guest as paid in the planner. Look for a checkmark under **Paid** in th
 
 Choose **+ → Room**. Add your agent to a message and ask it to correct a guest's name and leave **Paid** alone. Give it the exact name you see. If two people have the same name, ask it to show you the matching records and wait for you to pick one.
 
-In **Guests**, choose **Manage list → History**. Expand the edit to check what changed. Choose **Undo edit** to reverse it if the record hasn't changed since.
+On the **Guests** widget, choose **… → More → History**. Expand the edit to check what changed. Choose **Undo edit** to reverse it if the record hasn't changed since.
 
 ## Ask about work on a shared canvas
 

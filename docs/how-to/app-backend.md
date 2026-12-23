@@ -9,7 +9,7 @@ You can start in the desktop app. For the command examples, keep dohc open and r
 Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
 
 1. Choose **+ → Table → New table**. Name the list `Club signups`, keep **Name** as the first field and choose **Create**. If you already have a list, pick it under **+ → Table** instead.
-2. Inside the list, choose **Manage list → Create form**. Pick the fields to show and choose **Create form**.
+2. On the list widget, choose **… → More → Create form**. Pick the fields to show and choose **Create form**.
 3. A form widget opens beside the list. Check which fields the form can submit, then choose **Allow and open**. This runs it on your computer. Sharing takes a separate step.
 4. Submit a name in the form. Look for that name in **Club signups**. It's a real record. To remove it, open the row's menu and choose **Delete record…**.
 
@@ -111,7 +111,7 @@ Use a dataset with explicitly authorized reads for private responses.
 Drag a column heading to move it. Open the heading menu to fit the column to the values on screen or reset the layout.
 Column order and widths stay on this device for the current view.
 
-To find one of two people with the same name, search for the name, then choose **Filter** and pick a field such as Role.
+To find one of two people with the same name, choose **… → Search and filter**. Search for the name, then choose **Filter** and pick a field such as Role.
 Choose the filter above the table to change it, or use its × to remove it. Each widget keeps its own filters.
 
 To bring in a list from a spreadsheet, select a cell and paste the rows. In an empty list, click the table first.
@@ -120,7 +120,7 @@ Confirm to add the rows as new records. Existing records stay as they were.
 To change an editable text cell, select it, paste one value and press Enter.
 
 On the widget, choose **… → View as** and pick **Table**, **Board** or **Calendar**.
-Use **Group by** to choose a board's grouping field or **Show by** to choose a calendar's date field.
+Use **Group by** to choose a board's grouping field or **Date field** to choose a calendar's date field.
 To keep a table on one canvas and a board on another, choose **+ → Board** on the second canvas and select the same list. Each widget keeps its own view.
 Boards page through groups and their records. Calendars request the visible date range.
 Moving a card or date invokes the permitted edit operation with the record's current version.
@@ -139,11 +139,11 @@ dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraise
 
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.
-Inside a list, **Manage list → History** shows the owner saved record operations and changes to fields or rules.
+On a list widget, **… → More → History** shows the owner saved record operations and changes to fields or rules.
 For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
 Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
 
-Manage explicit data grants through **Manage list → Manage access** or `dataset setGrant` and `dataset removeGrant`.
+Manage explicit data grants through **… → More → Manage access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
 On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
 Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for that verb's fields.
@@ -376,7 +376,7 @@ Review the affected access before using those apps or grants again.
 
 ## Reverse a saved change
 
-Inside the list, open **Manage list → History**. Expand a change to the fields or rules, then choose **Compare change**.
+On the list widget, open **… → More → History**. Expand a change to the fields or rules, then choose **Compare change**.
 Compare the saved fields, actions, schema, and operation source before and after that change.
 The source paths and SHA-256 hashes identify the approved bytes, even if workspace files have since changed.
 Choose **Open current rules file** or **Open current schema file** to open its workspace source.
@@ -412,7 +412,7 @@ It runs on the restored records. Through the CLI, prepare the undo with `dataset
 
 ### Restore one field after saving more records
 
-In a private local list, open **Manage list → History**. Expand the latest change to fields or rules and choose **Compare change**, then **Review reversal**.
+In a private local list, open **… → More → History**. Expand the latest change to fields or rules and choose **Compare change**, then **Review reversal**.
 If that change removed a single optional field, you may see **Restore Delivery** (or the name of your field).
 Check the saved values beside the current record names before choosing **Restore Delivery**.
 Later edits stay in place. Records added after removal get a blank field, and deleted records stay deleted.
@@ -435,7 +435,7 @@ An archive can preserve a separate copy for recovery on clean host storage, subj
 
 ## Export and recover
 
-Use **Manage list → Import or export CSV** for tabular interchange. CSV import invokes the approved create operation for each row.
+Use **… → More → Import or export CSV** for tabular interchange. CSV import invokes the approved create operation for each row.
 The saved retry report preserves row identities across interruptions. Each row commits separately.
 Spreadsheet-safe CSV export escapes formula-like text and includes only the read operation's declared fields.
 
