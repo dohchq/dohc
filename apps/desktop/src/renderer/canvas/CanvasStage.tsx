@@ -66,6 +66,8 @@ export interface CanvasStageHandle {
   reset(): void;
   fit(): void;
   center(): Point;
+  // Whether a pointer is moving the view or a widget right now.
+  moving(): boolean;
 }
 
 interface Props {
@@ -92,7 +94,7 @@ interface Props {
   // resizes, leaves or lands on it.
   // Moves that take time to save settle their promise either way, and the
   // widgets stay where they were dropped until then.
-  onMove?(moves: readonly Move[], input: MoveInput): void | Promise<void>;
+  onMove?(moves: readonly Move[], input: MoveInput): void | Promise<unknown>;
   // Which widgets onMove takes. Without it, onMove takes every one.
   canMove?(id: string): boolean;
   onReuse?(id: string, canvas: string): void;
@@ -567,6 +569,7 @@ function CanvasStageInner(props: Props) {
     reset,
     fit,
     center: () => world(live.current, center()),
+    moving: () => !!gesture.current,
   }));
 
   function applyCardStyle(id: string, bounds: Bounds | null) {

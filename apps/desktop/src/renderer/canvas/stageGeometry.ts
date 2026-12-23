@@ -121,13 +121,6 @@ export function tidyCards<T extends { bounds: Bounds }>(
 }
 
 // Where Undo returns a widget Tidy moved. Null once it lies somewhere else.
-export function beforeTidy(
-  bounds: Bounds,
-  move: { from: Point; to: Point } | undefined,
-): Bounds | null {
-  if (!move || bounds.x !== move.to.x || bounds.y !== move.to.y) return null;
-  return { ...bounds, x: move.from.x, y: move.from.y };
-}
 
 export function fitCamera(
   rect: DOMRect,

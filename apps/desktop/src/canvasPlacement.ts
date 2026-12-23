@@ -87,6 +87,19 @@ export function moveCards(layout: Layout, places: ReadonlyMap<string, Bounds>): 
   return { ...layout, cards: layout.cards.map((c) => raised.get(c.id) ?? c) };
 }
 
+export const sameBounds = (a: Bounds, b: Bounds) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * Where a widget moved from `from` to `to` goes to be back at `to`, or null when it no longer lies
+ * where the first move left it. A move alone keeps a size chosen since.
+ */
+export function movedBack(now: Bounds, from: Bounds, to: Bounds): Bounds | null {
+  if (now.x !== from.x || now.y !== from.y) return null;
+  if (from.width === to.width && from.height === to.height) return { ...now, x: to.x, y: to.y };
+  return sameBounds(now, from) ? to : null;
+}
+
 export function removeCard(layout: Layout, id: string): Layout {
   const cards = layout.cards.filter((c) => c.id !== id);
   return cards.length === layout.cards.length ? layout : { ...layout, cards };
@@ -115,7 +128,7 @@ export function changeView(layout: Layout, id: string, view: CanvasView): Layout
   return { ...layout, cards: layout.cards.map((c) => (c.id === id ? { ...c, view } : c)) };
 }
 
-const overlaps = (a: Bounds, b: Bounds) =>
+export const overlaps = (a: Bounds, b: Bounds) =>
   a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
 
 /**

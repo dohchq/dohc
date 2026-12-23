@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { sameBounds } from "./canvasPlacement";
 import type { Bounds, Move } from "./types";
 import { markUnsentSharedMoves } from "./unsentSharedMoves";
 
 // How long nudges must pause before they are sent as one move. The first goes at once.
 const QUIET_MS = 500;
 
-const same = (a: Bounds, b: Bounds) =>
-  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-const unmoved = (a: Bounds | undefined, b: Bounds | undefined) => (a && b ? same(a, b) : a === b);
+const unmoved = (a: Bounds | undefined, b: Bounds | undefined) =>
+  a && b ? sameBounds(a, b) : a === b;
 
 interface Input {
   // Off, nothing is sent and every widget shows where the owner's canvas has it.
@@ -88,7 +88,7 @@ export function useSharedMoves(input: Input) {
           for (const { id, from, to, batch: other } of s.wanted.values()) {
             if (other !== batch) continue;
             s.wanted.delete(id);
-            if (!same(from, to)) moves.push({ id, from, to });
+            if (!sameBounds(from, to)) moves.push({ id, from, to });
             else if (!s.accepted.has(id) && !s.late.has(id)) release([id]);
           }
           if (!moves.length) continue;

@@ -8737,7 +8737,15 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:move-canvas-thread",
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid(), bounds: CanvasThreadBounds }),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      bounds: CanvasThreadBounds,
+      // With this, the thread moves only while it is still here where that move left it.
+      from: CanvasThreadBounds.optional(),
+    }),
+    // False when `from` no longer holds.
+    result: z.boolean(),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",

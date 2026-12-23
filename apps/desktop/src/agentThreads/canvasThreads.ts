@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { movedBack } from "../canvasPlacement";
 import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
 import type { OperationHandlers } from "../ipc/operationTable";
 import { T3CodeError } from "./t3Code";
@@ -151,7 +152,12 @@ export function createCanvasThreads(deps: {
     },
     moveCanvasThread(target, { operation }) {
       return edit(target, operation, (rows) => {
-        find(rows, target).bounds = target.bounds;
+        const { from, bounds } = target;
+        if (from && !rows.some((r) => here(target, r) && r.id === target.linkId)) return false;
+        const row = find(rows, target);
+        const next = from ? movedBack(row.bounds, from, bounds) : bounds;
+        if (next) row.bounds = next;
+        return !!next;
       });
     },
     unlinkCanvasThread(target, { operation }) {

@@ -1,0 +1,186 @@
+import { expect, it, vi } from "vitest";
+import type { Bounds, Layout } from "../../canvasLayout";
+import { moveCards, removeCard, restoreCard } from "../../canvasPlacement";
+import { createCanvasUndo, type Step, type ThreadChange } from "./canvasUndo";
+import { newCanvas } from "./canvasStore";
+
+const at = (x: number, y = 0): Bounds => ({ x, y, width: 300, height: 200 });
+const card = (id: string, x: number) => ({ id, reference: "doc:" + id, bounds: at(x), z: 1 });
+
+function setup(ids = ["a", "b"]) {
+  let layout = {
+    ...newCanvas("Shop"),
+    cards: ids.map((id, i) => card(id, i * 400)),
+  } as Layout;
+  const canvas = layout.id;
+  const open = new Set<string>();
+  const undo = createCanvasUndo({} as never);
+  const desk = {
+    edit: vi.fn((_: string, change: (layout: Layout) => Layout) => {
+      const next = change(layout);
+      const changed = next !== layout;
+      layout = next;
+      return changed;
+    }),
+    isOpen: (_: string, id: string) => open.has(id),
+    saveThreads: vi.fn(async (_c: string, _t: readonly ThreadChange[], _to: string) => true),
+    show: vi.fn(),
+    used: vi.fn(),
+  };
+  undo.desk = desk;
+  // Someone else's change, which this history doesn't keep.
+  const elsewhere = (change: (layout: Layout) => Layout) => void (layout = change(layout));
+  const does = (change: (layout: Layout) => Layout, more: Partial<Step> = {}) => {
+    const before = layout;
+    layout = change(layout);
+    const step: Step = { threads: [], cards: undo.changes(before, layout), ...more };
+    undo.record(canvas, step);
+    return step;
+  };
+  const move = (id: string, x: number, more?: Partial<Step>) =>
+    does((l) => moveCards(l, new Map([[id, at(x)]])), more);
+  const xs = () => Object.fromEntries(layout.cards.map((c) => [c.id, c.bounds.x]));
+  return {
+    undo,
+    desk,
+    open,
+    elsewhere,
+    does,
+    move,
+    xs,
+    layout: () => layout,
+    back: (only?: Step) => undo.run(canvas, "before", only),
+    forward: () => undo.run(canvas, "after"),
+    canvas,
+  };
+}
+
+// Every step here is saved at once, so only the queue's own promises are left to settle.
+const settled = () => new Promise((resolve) => setTimeout(resolve));
+
+it("undoes and redoes moves in order, and a new change ends Redo", async () => {
+  const { move, back, forward, xs } = setup();
+  expect(back()).toBe(false);
+  move("a", 50);
+  move("b", 900);
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 50, b: 400 });
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+  forward();
+  await settled();
+  expect(xs()).toEqual({ a: 50, b: 400 });
+  move("a", 70);
+  expect(forward()).toBe(false);
+  expect(xs()).toEqual({ a: 70, b: 400 });
+});
+
+it("passes over a step someone else has changed since, and undoes the one before it", async () => {
+  const { move, back, elsewhere, xs, desk } = setup();
+  move("a", 50);
+  move("b", 900);
+  elsewhere((l) => moveCards(l, new Map([["b", at(1200)]])));
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 1200 });
+  // Only the step that changed something is shown.
+  expect(desk.show).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a size chosen elsewhere when it takes back a move", async () => {
+  const { move, back, elsewhere, layout } = setup(["a"]);
+  move("a", 50);
+  elsewhere((l) => moveCards(l, new Map([["a", { ...at(50), width: 640 }]])));
+  back();
+  await settled();
+  expect(layout().cards[0]!.bounds).toEqual({ ...at(0), width: 640 });
+});
+
+it("brings a removed widget back, and leaves an added one alone while it is open", async () => {
+  const { does, back, forward, open, xs } = setup();
+  does((l) => removeCard(l, "a"));
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+  forward();
+  await settled();
+  expect(xs()).toEqual({ b: 400 });
+
+  does((l) => restoreCard(l, card("c", 800) as never));
+  open.add("c");
+  back();
+  await settled();
+  // The removal before it is undone instead.
+  expect(xs()).toEqual({ a: 0, b: 400, c: 800 });
+});
+
+it("points a widget back at what it showed without moving it", async () => {
+  const { does, back, elsewhere, layout } = setup(["a"]);
+  does((l) => ({ ...l, cards: l.cards.map((c) => ({ ...c, reference: "doc:new" })) }) as Layout);
+  elsewhere((l) => moveCards(l, new Map([["a", at(90)]])));
+  back();
+  await settled();
+  expect(layout().cards[0]).toMatchObject({ reference: "doc:a", bounds: at(90) });
+});
+
+it("takes back a run of arrow key presses at once, until another widget or a drag comes between", async () => {
+  const { move, back, xs } = setup();
+  for (const x of [8, 16, 24]) move("a", x, { nudge: true });
+  move("b", 408, { nudge: true });
+  move("b", 500);
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 24, b: 408 });
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 24, b: 400 });
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("undoes only a notice's own step, once", async () => {
+  const { does, move, back, xs, desk } = setup();
+  const removal = does((l) => removeCard(l, "a"));
+  move("b", 900);
+  back(removal);
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 900 });
+  expect(desk.used).toHaveBeenCalledWith(removal);
+  back(removal);
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 900 });
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("waits for a thread still being saved, and passes over one that has moved since", async () => {
+  const { undo, desk, canvas, back, move, xs } = setup();
+  move("a", 50);
+  const thread = { linkId: "t", before: at(0), after: at(700) };
+  let saved = () => {};
+  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  back();
+  await settled();
+  expect(desk.saveThreads).not.toHaveBeenCalled();
+  desk.saveThreads.mockResolvedValueOnce(false);
+  saved();
+  await settled();
+  expect(desk.saveThreads).toHaveBeenCalledExactlyOnceWith(canvas, [thread], "before");
+  expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("keeps the newest hundred steps", async () => {
+  const { move, back, xs } = setup(["a"]);
+  for (let i = 1; i <= 105; i++) move("a", i);
+  let undone = 0;
+  while (back()) {
+    undone++;
+    await settled();
+  }
+  expect(undone).toBe(100);
+  expect(xs()).toEqual({ a: 5 });
+});

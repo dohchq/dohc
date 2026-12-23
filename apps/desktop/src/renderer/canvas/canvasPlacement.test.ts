@@ -7,13 +7,14 @@ import {
   placeCards,
   placement,
   moveCards,
+  movedBack,
   removeCard,
   restoreCard,
   savedView,
   startView,
   tableView,
 } from "./canvasPlacement";
-import { beforeTidy, freeSpace, viewport, tidyCards } from "./stageGeometry";
+import { freeSpace, viewport, tidyCards } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
 const size = { width: 1400, height: 780 };
@@ -549,10 +550,15 @@ it("shares one running limit, closing another canvas's least recent view before 
   expect(startView([b1, b2], view("b", "3"), 2, null)).toEqual([b2, view("b", "3")]);
 });
 
-it("puts a tidied widget back only while it lies where Tidy left it", () => {
-  const move = { from: { x: 300, y: 40 }, to: { x: 0, y: 0 } };
-  const resized = { x: 0, y: 0, width: 500, height: 400 };
-  expect(beforeTidy(resized, move)).toEqual({ ...resized, x: 300, y: 40 });
-  expect(beforeTidy({ ...resized, y: 8 }, move)).toBeNull();
-  expect(beforeTidy(resized, undefined)).toBeNull();
+it("puts a moved widget back only while it lies where the move left it", () => {
+  const from = { x: 0, y: 0, width: 300, height: 200 };
+  const to = { ...from, x: 300, y: 40 };
+  const resized = { ...from, width: 500 };
+  expect(movedBack(from, from, to)).toEqual(to);
+  // A size chosen since stays with a move, and stops a resize from being undone.
+  expect(movedBack(resized, from, to)).toEqual({ ...to, width: 500 });
+  expect(movedBack({ ...from, y: 8 }, from, to)).toBeNull();
+  const smaller = { ...from, height: 160 };
+  expect(movedBack(from, from, smaller)).toEqual(smaller);
+  expect(movedBack(resized, from, smaller)).toBeNull();
 });
