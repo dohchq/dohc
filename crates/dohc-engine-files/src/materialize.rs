@@ -2316,22 +2316,21 @@ fn materialize_cross_volume(
     {
         dirs.insert(dir.to_owned());
     }
-    let recorded_preimage = match &job.preimage {
-        Preimage::Present(expected) => {
-            let is_large = std::fs::metadata(target)
-                .is_ok_and(|file| file.len() > MAX_ORDINARY_FILE_BYTES as u64);
-            expected == &hex_sha256(b"") || store.holds_whole_content(expected, is_large)?
-        }
-        Preimage::Absent => true,
-    };
     let replaced = retry_while_locked(
         target,
         target,
         options.backoff,
         MAX_REPLACE_ATTEMPTS,
         || {
-            if !recorded_preimage
-                || !preimage_matches(&job.preimage, &read_current_no_follow(target)?)
+            let current = read_current_no_follow(target)?;
+            if !preimage_matches(&job.preimage, &current) {
+                return Ok(Attempt::Done(false));
+            }
+            // The file read just now says whether it is large. This removes it.
+            if let (Preimage::Present(expected), CurrentTarget::Present(bytes)) =
+                (&job.preimage, &current)
+                && !bytes.is_empty()
+                && !store.holds_whole_content(expected, bytes.len() > MAX_ORDINARY_FILE_BYTES)?
             {
                 return Ok(Attempt::Done(false));
             }

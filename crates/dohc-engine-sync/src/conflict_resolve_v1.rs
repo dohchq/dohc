@@ -1414,6 +1414,13 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
     }
     require_imported_roots(tx, &validated)?;
     let payload = &validated.payload;
+    // A resolution can name the file without a write that would check the name.
+    if let Some(result) = payload.result.present()
+        && result.content_kind == HeadContentKindV1::Binary
+    {
+        let path = &payload.paths[result.path_ref];
+        crate::moment_apply::is_received_large_file(tx, &result.blob_sha256, Some(path))?;
+    }
     let conversion = match note_format_two::received(tx, payload)? {
         note_format_two::Received::NotAConversion => false,
         note_format_two::Received::Conversion => true,

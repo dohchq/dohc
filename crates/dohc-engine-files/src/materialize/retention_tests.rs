@@ -140,6 +140,70 @@ impl AtomicReplacer for CrossVolume {
     }
 }
 
+/// A volume that takes no staging directory: the file there is replaced or
+/// deleted in place, so History must hold it whole first.
+#[test]
+fn a_large_file_on_another_volume_stays_until_history_holds_it() {
+    struct NoStaging;
+    impl AtomicReplacer for NoStaging {
+        fn displace(&self, _target: &Path, _staged: &Path) -> std::io::Result<()> {
+            Err(std::io::Error::from(ErrorKind::CrossesDevices))
+        }
+    }
+    let film = vec![7; MAX_ORDINARY_FILE_BYTES + 1];
+    for whole in [false, true] {
+        for deletes in [false, true] {
+            let scratch = ScratchDir::new_named("large-cross-volume").unwrap();
+            let root = scratch.path();
+            let mut store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
+            let target = root.join("film.mov");
+            std::fs::write(&target, &film).unwrap();
+            let mut j = job(&mut store, "settle", "film.mov", &film, b"after", 1);
+            store
+                .write_with(&NoFaults, |tx| {
+                    if deletes {
+                        dohc_engine_storage::enqueue_delete_job(
+                            tx,
+                            &MaterializationJobSpec {
+                                job_id: "delete".into(),
+                                workspace_id: "ws".into(),
+                                target_path: "film.mov".into(),
+                                content_sha256: hex_sha256(&film),
+                                preimage: Preimage::Present(hex_sha256(&film)),
+                                target_generation: 2,
+                                now_ms: 2,
+                            },
+                        )?;
+                    }
+                    if !whole {
+                        // Damage that also shortened the copy and its length.
+                        tx.execute(
+                            "UPDATE binary_blobs SET byte_length=3, bytes=zeroblob(3) \
+                             WHERE sha256=?1",
+                            [hex_sha256(&film)],
+                        )
+                        .map_err(dohc_engine_storage::StorageError::persist_public)?;
+                    }
+                    Ok::<_, dohc_engine_storage::StorageError>(())
+                })
+                .unwrap();
+            if deletes {
+                j = store.load_materialization_job("delete").unwrap().unwrap();
+            }
+            let outcome = materialize_one(&store, root, &j, &options(3, &NoStaging)).unwrap();
+            let case = format!("whole: {whole}, deletes: {deletes}");
+            if whole {
+                assert_eq!(outcome, JobOutcome::Completed, "{case}");
+                let left = std::fs::read(&target).ok();
+                assert_eq!(left, (!deletes).then(|| b"after".to_vec()), "{case}");
+            } else {
+                assert_eq!(outcome, JobOutcome::Conflict, "{case}");
+                assert!(std::fs::read(&target).unwrap() == film, "{case}");
+            }
+        }
+    }
+}
+
 #[cfg(feature = "fault-injection")]
 #[test]
 fn p0_sibling_staging_crash_recovers_pending_job() {

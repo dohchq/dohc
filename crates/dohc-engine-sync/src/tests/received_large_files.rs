@@ -648,3 +648,204 @@ fn a_large_file_is_refused_at_a_text_files_name() {
         assert!(read(&engine, &versions[2]) == versions[2]);
     }
 }
+
+/// The film as a side of a resolve, at `path_ref`.
+fn film_head(object: &str, moment: &str, path_ref: usize) -> crate::conflict_resolve_v1::HeadV1 {
+    use crate::conflict_resolve_v1::{HeadContentKindV1, HeadV1, PresentHeadV1};
+    HeadV1::Present(PresentHeadV1 {
+        path_ref,
+        object_id: object.into(),
+        latest_moment_id: moment.into(),
+        content_kind: HeadContentKindV1::Binary,
+        blob_sha256: hex_sha256(&film(&[])),
+        byte_length: film(&[]).len() as i64,
+        updated_at_ms: 2_000,
+    })
+}
+
+/// A resolve another computer sent, and the writes that follow it in its log.
+fn resolve(
+    paths: [&str; 2],
+    kept_current: bool,
+    [current, incoming, result]: [crate::conflict_resolve_v1::HeadV1; 3],
+    effects: &[crate::conflict_resolve_v1::EffectKindV1],
+) -> Vec<ReplicationEnvelope> {
+    use crate::conflict_resolve_v1::{
+        ConflictResolveV1, EffectContextV1, EffectKindV1, EffectV1, MetadataV1, ResolutionV1,
+        ResolveChoiceV1,
+    };
+    let built = crate::conflict_resolve_v1::build_conflict_resolve_v1(ConflictResolveV1 {
+        workspace_id: "ws".into(),
+        conflict_id: "question".into(),
+        chosen_from: if kept_current {
+            ResolveChoiceV1::Current
+        } else {
+            ResolveChoiceV1::Incoming
+        },
+        resolution: if kept_current {
+            ResolutionV1::KeptCurrent
+        } else {
+            ResolutionV1::AppliedIncoming
+        },
+        target_version_id: "main".into(),
+        source_version_id: "main".into(),
+        paths: paths.map(str::to_owned).to_vec(),
+        current,
+        incoming,
+        result,
+        effect_context: EffectContextV1 {
+            recorded_at_ms: 2_000,
+            metadata: MetadataV1 {
+                origin: "sync".into(),
+                summary: None,
+                correlation_id: None,
+            },
+            author: None,
+            current_object_created_at_ms: Some(1),
+            result_object_created_at_ms: Some(1),
+        },
+        effects: effects
+            .iter()
+            .map(|kind| EffectV1 {
+                kind: *kind,
+                moment_id: match kind {
+                    EffectKindV1::Delete => "resolved-delete".into(),
+                    EffectKindV1::Write => "resolved-write".into(),
+                },
+                payload_sha256: String::new(),
+            })
+            .collect(),
+        lineage_transition: None,
+        exported_before: None,
+    })
+    .unwrap();
+    let writes = (1..).zip(built.validated.shadows);
+    std::iter::once(envelope("broken-peer", 0, "conflict.resolve", built.value))
+        .chain(writes.map(|(seq, write)| envelope("broken-peer", seq, "moment.append", write)))
+        .collect()
+}
+
+fn refusals(engine: &EngineStore) -> Option<String> {
+    engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT group_concat(reason_message) FROM replication_pending_refusals",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap()
+}
+
+/// Such a resolve has no write of its own to refuse.
+#[test]
+fn a_resolve_that_keeps_a_large_file_at_a_text_files_name_is_refused() {
+    let versions = [film(&[]), film(&[])];
+    // The version it keeps is not here, or came here under another name.
+    for kept in ["film-text", "film-0"] {
+        let (_scratch, _path, mut engine) = home();
+        let mut relay = relay_with(&versions);
+        relay.pages.get_mut(&1).unwrap().ops = resolve(
+            ["film.txt", "film.mov"],
+            true,
+            [
+                film_head("film", kept, 0),
+                film_head("film", "film-0", 1),
+                film_head("film", kept, 0),
+            ],
+            &[],
+        );
+        let client = RelaySyncClient::new(relay);
+        let page = fetch(&client, &mut engine).unwrap();
+        apply(&client, &mut engine, &page, 1);
+        let why = refusals(&engine);
+        assert_eq!(
+            why.as_deref(),
+            Some("a large file cannot take the name of a text file"),
+            "{kept}"
+        );
+        assert_eq!(
+            files_and_conflicts(&engine),
+            (Some("film film.mov".into()), None),
+            "{kept}"
+        );
+    }
+}
+
+/// The writes of a refused resolve come after it, and count as applied.
+#[test]
+fn a_refused_resolves_writes_leave_a_large_file_alone() {
+    use crate::conflict_resolve_v1::EffectKindV1::{Delete, Write};
+    let versions = [film(&[]), film(&[]), film(&[])];
+    // The resolve is about another file, or claims to be about this one.
+    for object in ["other", "film"] {
+        let (_scratch, _path, mut engine) = home();
+        let first = RelaySyncClient::new(relay_with(&versions[..1]));
+        let page = fetch(&first, &mut engine).unwrap();
+        apply(&first, &mut engine, &page, 1);
+        // As if this computer had added the film itself, which no server has.
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute("DELETE FROM replication_log", [])
+                    .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .unwrap();
+
+        let mut relay = relay_with(&versions);
+        let mut photo_added = relay.pages[&0].ops[0].clone();
+        relay.pages.get_mut(&1).unwrap().ops = resolve(
+            ["other.mov", "film.mov/name.txt"],
+            false,
+            [
+                film_head(object, "other-0", 0),
+                film_head("peer", "peer-0", 1),
+                film_head(object, "resolved-write", 1),
+            ],
+            &[Delete, Write],
+        );
+        let page = relay.pages.get_mut(&2).unwrap();
+        page.ops.clear();
+        page.has_more = false;
+        let client = RelaySyncClient::new(relay);
+        let page = fetch(&client, &mut engine).unwrap();
+        apply(&client, &mut engine, &page, 2);
+        assert!(refusals(&engine).is_some(), "{object}");
+        assert_eq!(
+            files_and_conflicts(&engine),
+            (Some("film film.mov".into()), None),
+            "{object}"
+        );
+
+        // No other device knows the film yet, so it gives way to a photo.
+        let photo = b"\xff a photo".to_vec();
+        photo_added.origin_id = "photo-peer".into();
+        photo_added.payload["momentId"] = json!("photo");
+        photo_added.payload["objectId"] = json!("photo");
+        photo_added.payload["payloadAfterBlobSha256"] = json!(hex_sha256(&photo));
+        engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_binary_blob(tx, &photo)
+            })
+            .unwrap();
+        let applied = apply_replication_envelope(
+            &mut engine,
+            &mut Default::default(),
+            &photo_added,
+            &NoFaults,
+            &NoLiveLeases,
+        )
+        .unwrap();
+        assert!(
+            matches!(applied.primary, ApplyDisposition::Applied(_)),
+            "{applied:?}"
+        );
+        let (files, conflicts) = files_and_conflicts(&engine);
+        let files = files.unwrap();
+        assert!(files.contains("photo film.mov"), "{object}: {files}");
+        assert!(
+            files.contains("film film (this computer).mov"),
+            "{object}: {files}"
+        );
+        assert_eq!(conflicts, None, "{object}");
+    }
+}

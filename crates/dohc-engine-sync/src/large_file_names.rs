@@ -124,7 +124,8 @@ fn names_beside(
 /// the log has a change to it or a version that began with it, from this
 /// computer or another one. A version's own record here is not enough, because
 /// what is sent of a version leaves out the large files no server has. A
-/// refused op counts for nothing, and can hold anything.
+/// refused op counts for nothing, and can hold anything. The same goes for the
+/// writes of a refused resolve, though the log has them as applied.
 fn is_known_elsewhere(
     conn: &Connection,
     op: &ReplicationEnvelope,
@@ -140,7 +141,12 @@ fn is_known_elsewhere(
                AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.versionId')=a.version_id \
                AND json_extract(r.payload_json,'$.objectId')=a.object_id \
-             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 \
+               AND NOT EXISTS(SELECT 1 FROM replication_log p \
+                 WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
+                 AND p.origin_seq=r.origin_seq-1 \
+                   -json_extract(r.payload_json,'$.conflictEffectIndex') \
+                 AND p.op_kind='conflict.resolve' AND p.apply_disposition='refused')) \
              OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
                ON r.workspace_id=a.workspace_id AND r.op_kind='version.create' \
                AND r.apply_disposition='applied' \
@@ -422,8 +428,12 @@ fn is_file_in(folder: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(std::fs::canonicalize(parent)?.starts_with(std::fs::canonicalize(folder)?))
 }
 
-/// The path and version `op` puts a file at.
+/// The path and version `op` puts a file at. A write that belongs to a resolve
+/// puts it nowhere: the resolve before it did, or was refused.
 fn taken_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
+    if op.op_kind == "moment.append" && !op.payload["conflictId"].is_null() {
+        return None;
+    }
     if op.op_kind != "conflict.resolve" {
         return crate::hosted::claimed_path(op);
     }
