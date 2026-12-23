@@ -21,6 +21,8 @@ class ShareTextActivity : Activity() {
       if (refusal == null) packageManager.getLaunchIntentForPackage(packageName)?.let(::startActivity)
       else Toast.makeText(applicationContext, refusal, Toast.LENGTH_LONG).show()
     }
+    // Nothing shared stays on the activity.
+    intent = Intent()
     finish()
   }
 

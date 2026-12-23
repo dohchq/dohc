@@ -26,11 +26,8 @@ internal object SharedText {
   private var listener: (() -> Unit)? = null
 
   fun add(text: String, title: String?): Refusal? {
-    // A UTF-16 unit takes at least one byte, so text this long needs no encoding to measure.
-    val units = text.length + (title?.length ?: 0)
-    val bytes =
-      if (units > MAX_KIB * 1024) units
-      else text.toByteArray().size + (title?.toByteArray()?.size ?: 0)
+    // Android's own limit on an intent bounds this.
+    val bytes = text.toByteArray().size + (title?.toByteArray()?.size ?: 0)
     if (bytes > MAX_KIB * 1024) return Refusal.TooLong((bytes + 1023) / 1024)
     val heard = synchronized(this) {
       if (waiting.size >= MAX_WAITING) return Refusal.Full
@@ -70,12 +67,15 @@ internal object SharedText {
     if (missed) next()
   }
 
-  /** JavaScript is going, and the next one names the same saved sign-in with a number of its own. */
+  /**
+   * JavaScript is going, and the next one may start as someone else or signed out. So what belongs to a sign-in goes,
+   * and only what arrived signed out, or arrives from here on, waits.
+   */
   @Synchronized
   fun leave(last: () -> Unit) {
     if (listener !== last) return
     listener = null
-    for (share in waiting) if (share.session != 0) share.session = null
+    waiting.removeAll { it.session != 0 }
     session = null
   }
 }

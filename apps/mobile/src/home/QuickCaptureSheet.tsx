@@ -156,7 +156,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   // The menu names this account's homes, so it goes with the form.
   useEffect(
     () => () => {
-      if (choosing.current) dismissChoices();
+      if (!choosing.current) return;
+      choosing.current = false;
+      dismissChoices();
     },
     [open],
   );
@@ -259,7 +261,11 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     const options = homes.map((w) => ({ label: workspaceName(w) }));
     const stillOpen = showing();
     choosing.current = true;
-    const picked = await choose({ title: workspaceWords.captureChooseHome, options });
+    const picked = await choose({
+      title: workspaceWords.captureChooseHome,
+      options,
+      menu: true,
+    });
     choosing.current = false;
     if (!stillOpen() || pending.current) return;
     const to = picked === null ? null : homes[picked];

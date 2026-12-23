@@ -117,10 +117,11 @@ function OpensShared() {
   const router = useRouter();
   const capturing = usePathname() === "/capture";
   const sheet = useSheetOpen();
-  const next = useSyncExternalStore(sharedText.subscribe, sharedText.next);
+  // Its ID, which stays equal while the same share is next, so an event for another can't open it twice.
+  const next = useSyncExternalStore(sharedText.subscribe, () => sharedText.next()?.id ?? null);
   useEffect(() => {
-    if (next && !capturing && !sheet)
-      router.push({ pathname: "/capture", params: { shared: String(next.id) } });
+    if (next !== null && !capturing && !sheet)
+      router.push({ pathname: "/capture", params: { shared: String(next) } });
   }, [next, capturing, sheet, router]);
   return null;
 }

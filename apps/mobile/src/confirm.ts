@@ -11,6 +11,8 @@ export interface Choices {
   readonly title?: string;
   readonly message?: string;
   readonly options: readonly Choice[];
+  /** A menu even when only one choice is left, so `dismissChoices` can close it. */
+  readonly menu?: boolean;
   /** "Cancel", except "Go back" when leaving a screen would lose typed work, such as an unsent draft. */
   readonly cancel?: string;
 }
@@ -30,7 +32,7 @@ export function showSheetWith(show: Sheet, close: () => void): () => void {
   };
 }
 
-/** Closes a menu whose screen has gone, as when a session ends under it. It answers as cancelled. */
+/** Closes a menu whose screen has gone, as when a session ends under it. On iOS it then never answers. */
 export function dismissChoices() {
   if (Platform.OS === "ios") ActionSheetIOS.dismissActionSheet();
   else closeSheet?.();
@@ -42,6 +44,7 @@ export function choose({
   title,
   message,
   options,
+  menu = false,
   cancel = confirmWords.cancel,
 }: Choices): Promise<number | null> {
   return new Promise((resolve) => {
@@ -59,7 +62,7 @@ export function choose({
       );
       return;
     }
-    if (options.length > 1 && sheet) {
+    if ((menu || options.length > 1) && sheet) {
       sheet({ title, message, options, cancel }, resolve);
       return;
     }

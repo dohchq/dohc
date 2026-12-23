@@ -18,6 +18,7 @@ const signedOut: AccountState = {
 function nativeShares() {
   let session: number | null = null;
   let waiting: { id: number; text: string; session: number | null }[] = [];
+  let ids = 0;
   const heard = new Set<() => void>();
   return {
     follow(next: number): readonly SharedItem[] {
@@ -38,14 +39,19 @@ function nativeShares() {
       heard.add(listener),
       { remove: () => void heard.delete(listener) }
     ),
-    arrive: (text: string) => void waiting.push({ id: waiting.length + 1, text, session }),
+    arrive: (text: string) => void waiting.push({ id: ++ids, text, session }),
+    /** JavaScript goes while the app's process stays. */
+    leave() {
+      heard.clear();
+      waiting = waiting.filter((share) => share.session === 0);
+      session = null;
+    },
     deliver: () => heard.forEach((listener) => listener()),
     waiting: () => waiting.map((share) => share.text),
   };
 }
 
-function setUp(state: AccountState) {
-  const native = nativeShares();
+function setUp(state: AccountState, native = nativeShares()) {
   const followers = new Set<() => void>();
   const store = createSharedText(native);
   const become = (next: AccountState) => {
@@ -89,6 +95,23 @@ it.each([
   native.deliver();
   expect(native.waiting()).toEqual([]);
   expect(store.next()).toBeNull();
+});
+
+it("keeps a sign-in's shares from whoever is signed in when the app starts again", () => {
+  const ana = setUp(signedIn("ana"));
+  ana.follow();
+  ana.share("Ana's link");
+  ana.native.leave();
+  // The saved sign-in couldn't be read, or a Sign out was pending, so the app starts signed out.
+  const again = setUp(signedOut, ana.native);
+  again.follow();
+  again.become(signedIn("ben"));
+  expect(again.store.next()).toBeNull();
+  again.native.leave();
+  again.native.arrive("Between launches");
+  const last = setUp(signedIn("ben"), ana.native);
+  last.follow();
+  expect(last.store.next()).toMatchObject({ text: "Between launches", unclaimed: false });
 });
 
 it("claims a share from a cold launch once it knows who is signed in", () => {
