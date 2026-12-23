@@ -60,6 +60,7 @@ import {
 import { CollectionSearchBar } from "./CollectionSearchBar";
 import {
   canUndo,
+  changeBlocks,
   newRecordKey,
   recordKey,
   recordRowKey,
@@ -659,6 +660,16 @@ export function RecordScreen() {
       edit(change.fieldId, change.value);
   };
   const undo = !deleting && canUndo(last);
+  const changeLine = (change: RecordChange, onReload?: () => void) => (
+    <ChangeLine
+      state={change.state}
+      cause={(problem) => problemText(problem)}
+      onRetry={() => collections.retry(key)}
+      blocked={deleting}
+      onReload={onReload}
+      onDiscard={() => collections.discard(key)}
+    />
+  );
   const canDelete = table.canDelete && record.version !== null;
   return (
     <ScrollView
@@ -693,6 +704,11 @@ export function RecordScreen() {
           onDiscard={() => collections.discardAction(key)}
         />
       ) : null}
+      {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload would clear it
+          with no editor to open, so it goes only by Discard. */}
+      {last && !table.fields.some((field) => field.fieldId === last.change.fieldId)
+        ? changeLine(last)
+        : null}
       {table.fields.map((field) => {
         // The change shows its value on its field until it saves, when the record holds it.
         const change = last?.change.fieldId === field.fieldId ? last : undefined;
@@ -704,7 +720,7 @@ export function RecordScreen() {
           field.editable &&
           editorKind(field) !== null &&
           record.version !== null &&
-          last?.state.kind !== "saving" &&
+          !changeBlocks(last, field.fieldId) &&
           !deleting;
         const body = (
           <>
@@ -737,7 +753,7 @@ export function RecordScreen() {
           <View key={field.fieldId} style={styles.field} testID="record-field">
             {editable ? (
               <RowPressable
-                onPress={() => edit(field.fieldId)}
+                onPress={() => edit(field.fieldId, pending?.change.value)}
                 android_ripple={ripple(theme)}
                 style={({ pressed }) => [styles.editable, pressFill(theme, pressed)]}
                 accessibilityRole="button"
@@ -747,16 +763,7 @@ export function RecordScreen() {
             ) : (
               body
             )}
-            {pending ? (
-              <ChangeLine
-                state={pending.state}
-                cause={(problem) => problemText(problem)}
-                onRetry={() => collections.retry(key)}
-                blocked={deleting}
-                onReload={() => void reload(pending)}
-                onDiscard={() => collections.discard(key)}
-              />
-            ) : null}
+            {pending ? changeLine(pending, () => void reload(pending)) : null}
           </View>
         );
       })}

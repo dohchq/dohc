@@ -371,7 +371,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     if (
       !data ||
       !editable ||
-      edit.saving ||
+      // Not `edit.saving`: a second tap can come before the first one has rendered.
+      saveAbortRef.current?.signal.aborted === false ||
       mutatingRef.current ||
       !sceneRef.current ||
       !web.current
@@ -447,21 +448,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       }));
       return false;
     } finally {
-      if (saveAbortRef.current === controller) saveAbortRef.current = null;
-      setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
+      // Aborted, it may have made way for another, which is still saving.
+      if (saveAbortRef.current === controller) {
+        saveAbortRef.current = null;
+        setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
+      }
     }
-  }, [
-    collectFromWeb,
-    data,
-    edit.saving,
-    editable,
-    keepDraft,
-    keepsDraft,
-    path,
-    problemText,
-    sendScene,
-    signIn,
-  ]);
+  }, [collectFromWeb, data, editable, keepDraft, keepsDraft, path, problemText, sendScene, signIn]);
 
   const discardDraft = useCallback(() => {
     turnRef.current += 1;

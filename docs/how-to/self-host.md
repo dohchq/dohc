@@ -573,7 +573,7 @@ Hosts recorded before automatic placement was introduced also stay where they ar
 Due times missed while no computer or server runs schedules do not run later.
 
 Reserve additional disk space for each hosted workspace, about the size of that workspace again.
-The default workspace storage quota is 2 GiB.
+A workspace stores up to 2 GiB unless you [change the limit](#workspace-storage-limit).
 Server copies, engine databases, and run history contain unencrypted workspace content.
 Protect the `dohc_self_host_host_data` volume like the relay database.
 After a host move, an unused copy closes after one day and remains for 30 more days for run history.
@@ -706,9 +706,18 @@ The amd64 and arm64 images include the Markdown reader. The relay refuses to sta
 To override `DOHC_ENGINE_READER_CONFIG`, point its `node`, `bundle` and `manifest` fields at the absolute paths of root-owned regular files.
 Keep those files and their parent directories unwritable by the service user and other accounts.
 
+## Workspace storage limit
+
+Each workspace stores up to 2 GiB on the server, whatever its account's limit is.
+To change that for every workspace, set `SYNC_RELAY_WORKSPACE_QUOTA_BYTES` in `.env.self-host` to a number of bytes, such as `10737418240` for 10 GiB, then run `node tools/self-host/bootstrap.mjs start`.
+Leave it empty for 2 GiB. The relay refuses to start when the value is not a whole number above 0, and names the setting.
+
+Before you raise it, check the server's free disk space. A workspace can also use about its own size again for [server automations](#run-automations-on-the-server), and snapshots grow with the database.
+Lowering it deletes nothing. A workspace already past the new limit keeps everything it has and refuses new content.
+
 ## Account limits
 
-Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env`:
+Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env.self-host`:
 
 | Setting | Limit |
 | --- | --- |
@@ -802,6 +811,77 @@ Start them again and check readiness:
 ```sh
 node tools/self-host/bootstrap.mjs start
 ```
+
+### Get an alert when edits stop arriving
+
+`tools/self-host/sync-check.mjs` checks from outside that syncing works. Every 5 minutes it saves a small edit as one device and waits for a second device to receive it.
+It then pings a monitor such as [Healthchecks.io](https://healthchecks.io). The monitor alerts you when a ping reports a failure or when pings stop, so a check that stopped running also alerts you.
+Nothing runs until you schedule it.
+
+It uses the server's public address and the routes that desktop dohc uses. It notices trouble with DNS, the certificate, the gateway, sign-ins, saving and reading edits, a full disk, and telling waiting devices about an edit.
+It does not test live editing, file contents, the phone's own routes, email, share pages or published apps, or trouble that only some networks see.
+
+**Choose where it runs.** Use another computer that is always on. It needs Node 22 or later and that one file.
+You can run it on the server itself. A server that is down still alerts you, because the pings stop. Without a service such as Cloudflare in front, that check may never leave the server, so it can miss a DNS or firewall problem.
+
+**Set it up.**
+
+1. Create an account only for this check, with an email address you own. If you [chose who can create an account](#choose-who-can-create-an-account), add that address first.
+   Never open this account in dohc, because devices refuse the check's edits. Never share anything with it, because its sign-ins could then open that work. `sign-in` refuses an account that already has other work.
+2. Create a check in the monitor with a period of 5 minutes and a grace time of 20 minutes. Copy its ping address.
+3. On the computer that will run the check, sign in as the user who will run it. The command asks for the ping address, then shows two links to approve as the test account. At the end it prints the account's user ID:
+
+   ```sh
+   node sync-check.mjs sign-in --server https://dohc.your-domain.com --state "$HOME/sync-check.json"
+   ```
+
+   The state file holds both sign-ins and the ping address. On Linux and macOS only that user can read it. On Windows, keep it in that user's own folder. Keep it out of backups and never share it.
+
+4. If your server has no [account limits](#account-limits), limit this account, because whoever holds its sign-ins can store data on your server.
+   Set `DOHC_RELAY_ACCOUNT_PLAN_KEY` as in [Set one account's plan](#set-one-accounts-plan) and start the server again. Then run this on the server with the user ID from step 3. It allows 1 workspace, 10 MB and no publications, and prints `200`:
+
+   ```sh
+   docker exec -e USER_ID=<user-id> $(docker ps --quiet --filter label=com.docker.compose.service=sync-relay) node -e '
+     fetch(`http://127.0.0.1:1788/internal/account-plans/${process.env.USER_ID}`, {
+       method: "PUT",
+       headers: { "content-type": "application/json", "x-dohc-account-plan-key": process.env.DOHC_RELAY_ACCOUNT_PLAN_KEY },
+       body: JSON.stringify({ planName: "Sync check", storageQuotaBytes: 1e7, maxWorkspaces: 1, maxPublications: 0, updatedAtMs: Date.now() }),
+     }).then((answer) => console.log(answer.status))'
+   ```
+
+5. Try it. It prints what it found and pings the monitor:
+
+   ```sh
+   node sync-check.mjs run --state "$HOME/sync-check.json"
+   ```
+
+6. Schedule the same command every 5 minutes. With `crontab -e`, using the full paths on that computer:
+
+   ```
+   */5 * * * * /usr/bin/node /home/you/sync-check.mjs run --state /home/you/sync-check.json >/dev/null 2>&1
+   ```
+
+**When it alerts.** One or two failed checks in a row stay quiet. The third sends the failure to the ping address with `/fail` added, 10 to 15 minutes after the trouble began. The message says what stopped working and what to check first.
+If the monitor has no `/fail` address, or the computer has no internet, the missing pings alert you after about 25 minutes. The first check that passes clears the alert.
+The sign-ins renew themselves. They end after 7 days without a check, or when the account's password is reset. Then run `sign-out` and `sign-in` again.
+
+**Before planned work.** A normal upgrade restarts services within seconds and needs nothing. For work that takes longer than 10 minutes, stop the schedule first, wait 5 minutes for a running check to finish, then pause the check in the monitor. A ping can start a paused check again.
+Afterwards, turn the schedule back on.
+
+**Turn it off.**
+
+1. Stop the schedule and wait 5 minutes for a running check to finish. Then pause or delete the check in the monitor.
+2. End both sign-ins and delete the state file:
+
+   ```sh
+   node sync-check.mjs sign-out --state "$HOME/sync-check.json"
+   ```
+
+3. To remove its data too, [delete the account](#delete-a-server-account).
+
+**What it costs the server.** Each check sends five small requests and adds about 220 bytes to the relay database, or about 23 MB a year. Every snapshot you keep grows by the same amount.
+A database that sleeps when idle is unaffected, because the server's own health checks already query it every 5 seconds.
+Deleting the account removes its edits from the next snapshot. To start again from nothing, turn the check off, delete the account and set it up with a new one.
 
 ### Rotate the workspace secrets key
 

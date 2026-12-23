@@ -82,10 +82,10 @@ describe("a canvas share the relay refuses", () => {
       await refused(canvas, { code: "invalid_chat", error: "chat is not shareable" }, 400),
     ).toBe("This canvas's Room can't be shared.");
     expect(await refused(canvas, { code: "not_found", error: "not found" }, 404)).toBe(
-      "Your server doesn't have this canvas or its lists yet. Wait for them to sync.",
+      "Your server couldn't share this canvas. It may still be syncing, or the server may need an update.",
     );
     expect(await refused(canvas, { code: "not_found", error: " " }, 404)).toBe(
-      "Your server doesn't have this canvas or its lists yet. Wait for them to sync.",
+      "Your server couldn't share this canvas. It may still be syncing, or the server may need an update.",
     );
     const owned = {
       code: "not_found",

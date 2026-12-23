@@ -679,7 +679,8 @@ workspace. The channel must be the ordinary chat in this canvas folder. View
 allows reading. Posting also requires Comment or Edit and a writable Room.
 The relay stamps the human author, checks both grants again at commit and
 binds retries to the original message. The phone keeps a draft in memory
-and retries only when the person asks. It clears history on backgrounding.
+and retries only when the person asks. It clears history on backgrounding,
+which doesn't cancel a message or list change it has already sent.
 
 The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
 The relay supplies the workspace and grant from the invitation. Only this

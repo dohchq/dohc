@@ -364,6 +364,10 @@ class FakeShareRelay {
   ended = false;
   pageSize: number | null = null;
   logRequests = 0;
+  // What the grant's own route answers while the share stands.
+  access: () => Response = () => Response.json({ status: "current", access: "view" });
+  // Runs as a file download arrives, before the relay looks for its contents.
+  beforeBlob: () => void = () => undefined;
   private nextSeq = 1;
 
   addWrite(path: string, content: string): void {
@@ -390,6 +394,16 @@ class FakeShareRelay {
       },
       recordedAtMs: 1000 + relaySeq,
     });
+  }
+
+  // Below Edit the relay serves current contents only, so a later save drops
+  // the earlier version from both the log and the download door.
+  replaceWrite(path: string, before: string, content: string): void {
+    this.blobs.delete(sha256(before));
+    this.ops = this.ops.filter(
+      (op) => (op.payload as Record<string, unknown>).payloadAfterBlobSha256 !== sha256(before),
+    );
+    this.addWrite(path, content);
   }
 
   addRename(from: string, to: string, content: string): void {
@@ -458,6 +472,7 @@ class FakeShareRelay {
     if (parts.length === 3) {
       return notFound();
     }
+    if (parts.length === 4 && parts[3] === "access") return this.access();
     if (parts.length === 4 && parts[3] === "log") {
       this.logRequests += 1;
       const since = Number(parsed.searchParams.get("since") ?? 0);
@@ -472,6 +487,7 @@ class FakeShareRelay {
       });
     }
     if (parts.length === 5 && parts[3] === "blobs") {
+      this.beforeBlob();
       const blob = this.blobs.get(parts[4]!);
       if (!blob) return notFound();
       return new Response(new Uint8Array(blob), { status: 200 });
@@ -811,6 +827,87 @@ describe("shared view refresh", () => {
       "share.view.pull",
     );
   });
+
+  it("brings the newest version when the owner saves again during the download", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-saved-again-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    relay.addWrite("docs/a.md", "first save");
+    relay.beforeBlob = () => {
+      relay.beforeBlob = () => undefined;
+      relay.replaceWrite("docs/a.md", "first save", "second save");
+    };
+    const outcome = await refreshSharedViewOnce(harness, {
+      rootDir,
+      workspaceId: WORKSPACE,
+      shareId: SHARE_ID,
+    });
+    expect(outcome).toMatchObject({ status: "updated", changedPaths: 1 });
+    expect(await readFile(join(rootDir, "docs/a.md"), "utf8")).toBe("second save");
+  });
+
+  it("keeps the files of earlier pages when a later page's file is saved again", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-later-page-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    relay.pageSize = 1;
+    relay.addWrite("docs/a.md", "a");
+    relay.addWrite("docs/b.md", "first save");
+    let downloads = 0;
+    relay.beforeBlob = () => {
+      downloads += 1;
+      if (downloads === 2) relay.replaceWrite("docs/b.md", "first save", "second save");
+    };
+    await expect(
+      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID }),
+    ).resolves.toMatchObject({ status: "updated", changedPaths: 2 });
+    expect(await readFile(join(rootDir, "docs/a.md"), "utf8")).toBe("a");
+    expect(await readFile(join(rootDir, "docs/b.md"), "utf8")).toBe("second save");
+  });
+
+  it("fails the refresh, and ends nothing, while every download is overtaken", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-overtaken-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    relay.addWrite("docs/a.md", "save 0");
+    let saves = 0;
+    relay.beforeBlob = () => {
+      relay.replaceWrite("docs/a.md", `save ${saves}`, `save ${saves + 1}`);
+      saves += 1;
+    };
+    const refresh = () =>
+      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID });
+    await expect(refresh()).rejects.toThrow("changed while dohc was downloading it");
+    expect(saves).toBe(2);
+    relay.beforeBlob = () => undefined;
+    await expect(refresh()).resolves.toMatchObject({ status: "updated" });
+    expect(await readFile(join(rootDir, "docs/a.md"), "utf8")).toBe("save 2");
+  });
+
+  it.each([
+    ["a removed grant", 404, { code: "share_access_removed" }, "ended"],
+    ["a share the server does not hold", 404, { code: "not_found" }, "ended"],
+    ["a 404 that is not the server's", 404, {}, "fails"],
+    ["an outage", 503, {}, "fails"],
+    ["too many requests", 429, { code: "share_access_rate_limited" }, "fails"],
+  ] as const)(
+    "after a refused download, %s is read as it is",
+    async (_name, status, body, then) => {
+      const rootDir = await createTestScratch("dohc-shared-view-standing-");
+      const relay = new FakeShareRelay();
+      const harness = daemonHarness(relay);
+      relay.addWrite("docs/a.md", "body");
+      relay.blobs.clear();
+      relay.access = () => Response.json(body, { status });
+      const refresh = refreshSharedViewOnce(harness, {
+        rootDir,
+        workspaceId: WORKSPACE,
+        shareId: SHARE_ID,
+      });
+      if (then === "ended") await expect(refresh).resolves.toMatchObject({ status: "ended" });
+      else await expect(refresh).rejects.toThrow(`Share access request failed (${status})`);
+    },
+  );
 
   // #5679: a refresh removed a projected file before writing its new bytes, so
   // anyone reading the shared view in between found no file at all.

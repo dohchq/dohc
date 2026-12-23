@@ -321,6 +321,7 @@ export interface ShareViewFilesDependencies {
       recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
       recordCollisions?: (paths: readonly string[]) => Promise<void>;
       recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
+      shareStands?: () => Promise<boolean>;
     },
   ): Promise<PullShareViewResult>;
   recordRefusals(
@@ -1064,6 +1065,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
               recordRefusals: input.recordRefusals,
               recordCollisions: input.recordCollisions,
               recordChangedPaths: input.recordChangedPaths,
+              shareStands: input.shareStands,
             });
           const recordRefusals = async (refusals: ShareViewRefusal[]) =>
             dependencies.recordRefusals(target, refusals);

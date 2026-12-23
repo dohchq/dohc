@@ -12,6 +12,7 @@ import { type AppPublicationCandidate } from "@dohc/security-contract/app-public
 import { disableAppPublication } from "./storage/publications";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
+import { ACCOUNT_STORAGE_BYTES_SQL } from "./storage/accountPlans";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   fenceAccount,
@@ -880,3 +881,435 @@ it("restores a deleted recipient's change without claiming their account as its 
     await Promise.all([archive.dispose(), legacy.dispose()]);
   }
 });
+
+const ceiling = 128 * 1024 * 1024;
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+/** Creates a Collection as the desktop and the phone do, with no size ceiling of its own. */
+const createCollection = (f: Fixture, prepared = { revision, schemaSql, operationSource }) =>
+  f.host.activate(owner, { workspaceId: "w", ...prepared });
+/** The fixture's Collection again, under its own ID. */
+function another(n: number) {
+  const renamed: DatasetDefinition = { ...definition, datasetId: id(n), name: `Collection ${n}` };
+  return {
+    revision: describeDatasetRevision({
+      definition: renamed,
+      revision: 1,
+      schemaSql,
+      operationSource,
+    }),
+    schemaSql,
+    operationSource,
+  };
+}
+const usageOf = (f: Fixture, datasetId = scope.datasetId) =>
+  Number(
+    f.storage.db
+      .prepare(
+        "SELECT storage_bytes FROM sync_relay_dataset_usage WHERE workspace_id='w' AND dataset_id=?",
+      )
+      .get(datasetId)?.storage_bytes ?? 0,
+  );
+const accountBytes = (f: Fixture) =>
+  Number(f.storage.db.prepare(ACCOUNT_STORAGE_BYTES_SQL).get("owner")!.n);
+/** Leaves `free` bytes under the workspace's limit. */
+const leaveFree = (f: Fixture, free: number) =>
+  Object.assign(f.storage.options, {
+    workspaceQuotaBytes: workspaceUsageBytes(f.storage, "w") + free,
+  });
+/** What the database holds for a Collection, counted from its rows and each row's fixed overhead. */
+function keptBytes(f: Fixture, datasetId = scope.datasetId): number {
+  const all = (sql: string) => f.storage.db.prepare(sql).all("w", datasetId);
+  const json = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
+  const where = "WHERE workspace_id=? AND dataset_id=?";
+  let bytes = 0;
+  for (const row of all(
+    `SELECT state,(SELECT coalesce(sum(length(bytes)),0)+count(*)*128 FROM dohc_dataset_checkpoint_chunks c
+      WHERE c.stage_id=s.stage_id) AS n FROM dohc_dataset_checkpoints s ${where}`,
+  )) {
+    expect(row.state).toBe(2);
+    bytes += Number(row.n) + 512;
+  }
+  for (const row of all(
+    `SELECT cursor_json,previous_json,source,schema_sql,definition_json FROM dohc_dataset_checkpoint_history ${where}`,
+  )) {
+    const rules = [row.source, row.schema_sql, row.definition_json];
+    const cursors = [row.cursor_json, row.previous_json].flatMap((value) =>
+      value === null ? [] : [JSON.parse(String(value)) as unknown],
+    );
+    bytes += json([...cursors, ...rules]) + (cursors.length === 2 ? 1024 : 512);
+  }
+  for (const row of all(
+    `SELECT host_epoch,approved_revision_hash,source,schema_sql,definition_json,checkpoint_revision,checkpoint_digest,
+      checkpoint_previous_json FROM dohc_dataset_journals ${where}`,
+  )) {
+    const cursor = {
+      workspaceId: "w",
+      datasetId,
+      hostEpoch: row.host_epoch,
+      approvedRevisionHash: row.approved_revision_hash,
+      revision: Number(row.checkpoint_revision),
+      digest: row.checkpoint_digest,
+    };
+    const rules = [row.source, row.schema_sql, row.definition_json];
+    bytes +=
+      row.checkpoint_previous_json === null
+        ? json([cursor, ...rules]) + 512
+        : json([cursor, JSON.parse(String(row.checkpoint_previous_json)), ...rules]) + 1024;
+  }
+  // The Collection's first version has 512 bytes of overhead here, and each later one 256.
+  bytes += 256;
+  for (const table of ["dohc_dataset_catalog", "dohc_dataset_catalog_history"])
+    for (const row of all(`SELECT revision_json,artifacts_json FROM ${table} ${where}`))
+      bytes +=
+        Buffer.byteLength(String(row.revision_json)) +
+        Buffer.byteLength(String(row.artifacts_json)) +
+        256;
+  for (const row of all(`SELECT cursor_json FROM dohc_dataset_materializations ${where}`))
+    bytes += Buffer.byteLength(String(row.cursor_json)) + 512;
+  for (const table of [
+    "dohc_dataset_events",
+    "dohc_dataset_attempts",
+    "dohc_dataset_revision_actors",
+    "sync_relay_dataset_files",
+  ])
+    bytes += Number(all(`SELECT coalesce(sum(storage_bytes),0) AS n FROM ${table} ${where}`)[0]!.n);
+  return bytes;
+}
+/** The fixture's Collection with one more text field, and the change that gives it. */
+function withNote(from: { definition: DatasetDefinition; source: string; schema: string }) {
+  const evolvedSchema = from.schema.replace(/\);$/, ", note TEXT);");
+  const source = from.source.replace(
+    "INSERT INTO people VALUES(?,?)",
+    "INSERT INTO people(id,name) VALUES(?,?)",
+  );
+  const table = from.definition.tables[0]!;
+  const evolved: DatasetDefinition = {
+    ...from.definition,
+    schemaPath: "registrations/schema-2.sql",
+    operationsPath: "registrations/operations-2.js",
+    tables: [
+      {
+        ...table,
+        fields: [
+          ...table.fields,
+          {
+            fieldId: id(9),
+            name: "Note",
+            sqlColumn: "note",
+            type: "text",
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+    ],
+  };
+  return {
+    revision: describeDatasetRevision({
+      definition: evolved,
+      revision: 2,
+      schemaSql: evolvedSchema,
+      operationSource: source,
+    }),
+    schemaSql: evolvedSchema,
+    operationSource: source,
+    migrationSql: "ALTER TABLE people ADD COLUMN note TEXT;",
+  };
+}
+const noteChange = withNote({ definition, source: operationSource, schema: schemaSql });
+const previewNote = (f: Fixture) =>
+  f.host.prepareMigration(owner, {
+    workspaceId: "w",
+    ...noteChange,
+    expected: f.host.approvedArtifacts(owner, scope).cursor,
+  });
+async function deleteCollection(f: Fixture, datasetId = scope.datasetId) {
+  const target = { workspaceId: "w", datasetId };
+  f.host.archiveDataset(owner, target);
+  const preview = f.host.deletePreview(owner, target);
+  await f.host.deleteDataset(owner, {
+    ...target,
+    expected: preview.cursor,
+    reviewToken: preview.reviewToken,
+    acknowledge: true,
+  });
+}
+
+it("counts a Collection's storage as the bytes the server keeps for it", async () => {
+  const f = await fixture(true, receipts);
+  const before = workspaceUsageBytes(f.storage, "w");
+  const check = () => {
+    expect(usageOf(f)).toBe(keptBytes(f));
+    expect(workspaceUsageBytes(f.storage, "w")).toBe(before + usageOf(f));
+    return usageOf(f);
+  };
+  await createCollection(f, receipts);
+  const created = check();
+  expect(created).toBeLessThan(64 * 1024);
+  const { file } = await f.host
+    .ownerUpload(owner, {
+      ...scope,
+      revision: 1,
+      revisionSha256: receipts.revision.revisionSha256,
+      idempotencyKey: "receipt-upload",
+      name: "receipt.png",
+      contentType: "image/png",
+      byteLength: receiptBytes.byteLength,
+    })
+    .write([receiptBytes]);
+  const uploaded = check();
+  expect(uploaded).toBeGreaterThanOrEqual(created + receiptBytes.byteLength);
+  const name = "n".repeat(10_000);
+  await f.invoke(owner, id(5), { name, fileId: file.fileId });
+  const written = check();
+  expect(written).toBeGreaterThan(uploaded + name.length);
+  await f.reopen();
+  expect(check()).toBe(written);
+});
+
+it("counts saved copies and rule changes as the bytes the server keeps for them", async () => {
+  const f = await fixture();
+  await createCollection(f);
+  for (let n = 0; n < 130; n++)
+    await f.invoke(owner, id(5), { name: `Person ${n}` }, undefined, `request-${n}`);
+  // The server saves a copy of the records after 128 changes, so the next open is quick.
+  await vi.waitFor(() => {
+    expect(
+      f.storage.db.prepare("SELECT count(*) AS n FROM dohc_dataset_materializations").get()!.n,
+    ).toBe(1);
+    expect(usageOf(f)).toBe(keptBytes(f));
+  }, 10_000);
+  const before = usageOf(f);
+  const preview = await previewNote(f);
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+  await vi.waitFor(() => expect(usageOf(f)).toBe(keptBytes(f)), 10_000);
+  expect(usageOf(f)).toBeLessThan(before + 1024 * 1024);
+}, 60_000);
+
+it("holds twenty Collections in the space their records need", async () => {
+  const f = await fixture();
+  leaveFree(f, 2 * 1024 * 1024);
+  for (let n = 101; n <= 120; n++) await createCollection(f, another(n));
+  expect(f.host.list(owner, { workspaceId: "w", limit: 100 }).datasets).toHaveLength(20);
+}, 60_000);
+
+/** What an earlier release left: each Collection's size ceiling counted as stored, and nothing given back. */
+function chargeCeilings(f: Fixture, datasetIds: string[]) {
+  f.storage.tx(() => {
+    for (const datasetId of datasetIds) {
+      f.storage.db
+        .prepare(
+          "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes+? WHERE dataset_id=?",
+        )
+        .run(ceiling, datasetId);
+      f.storage.db
+        .prepare(
+          "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id='w'",
+        )
+        .run(ceiling);
+    }
+    f.storage.db
+      .prepare("DELETE FROM sync_relay_migrations WHERE migration_id='dataset-size-ceilings-v1'")
+      .run();
+  });
+}
+const released = (f: Fixture) =>
+  f.storage.db
+    .prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id='dataset-size-ceilings-v1'")
+    .get() !== undefined;
+
+it("gives back the size ceilings earlier releases counted, all together and only once", async () => {
+  const f = await fixture();
+  const ids = [id(101), id(102), id(103)];
+  for (const n of [101, 102, 103]) await createCollection(f, another(n));
+  f.host.archiveDataset(owner, { workspaceId: "w", datasetId: id(102) });
+  const totals = () => [
+    ...ids.map((datasetId) => usageOf(f, datasetId)),
+    workspaceUsageBytes(f.storage, "w"),
+    accountBytes(f),
+  ];
+  const right = totals();
+  chargeCeilings(f, ids);
+  const charged = totals();
+  expect(charged[3]).toBe(right[3]! + 3 * ceiling);
+
+  // Stopped after the first Collection: nothing is given back, and the next start does it all.
+  f.storage.db.exec(`CREATE TRIGGER stopped BEFORE UPDATE ON sync_relay_dataset_usage
+    WHEN NEW.dataset_id='${id(102)}' BEGIN SELECT RAISE(ABORT,'stopped partway'); END`);
+  await expect(f.reopen()).rejects.toThrow("stopped partway");
+  expect(totals()).toEqual(charged);
+  expect(released(f)).toBe(false);
+  f.storage.db.exec("DROP TRIGGER stopped");
+  await f.reopen();
+  expect(totals()).toEqual(right);
+  expect(released(f)).toBe(true);
+  await f.reopen();
+  expect(totals()).toEqual(right);
+}, 60_000);
+
+it("gives back no more than was counted, and leaves an unfinished import to its own cleanup", async () => {
+  const f = await fixture(true);
+  const empty = workspaceUsageBytes(f.storage, "w");
+  await createCollection(f);
+  await createCollection(f, another(101));
+  chargeCeilings(f, [scope.datasetId]);
+  const importing = id(102);
+  f.storage.tx(() => {
+    f.storage.db.prepare("INSERT INTO sync_relay_dataset_usage VALUES('w',?,5000)").run(importing);
+    f.storage.db
+      .prepare(
+        "INSERT INTO dohc_dataset_imports VALUES('unfinished','w',?,'hash','{}',NULL,'staging','token',5000,NULL)",
+      )
+      .run(importing);
+    f.storage.db
+      .prepare(
+        "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+5000 WHERE workspace_id='w'",
+      )
+      .run();
+  });
+  const other = usageOf(f, id(101));
+  await f.reopen();
+  expect(usageOf(f)).toBe(keptBytes(f));
+  // This one never had its ceiling counted, so its row stops at zero.
+  expect(usageOf(f, id(101))).toBe(0);
+  expect(usageOf(f, importing)).toBe(0);
+  expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + usageOf(f));
+  expect(other).toBeGreaterThan(0);
+}, 60_000);
+
+it("counts a Collection that moved here, with its earlier rules, as the bytes the server keeps", async () => {
+  const source = await fixture();
+  // Rules long enough that counting them twice would show.
+  const long = `${schemaSql.replace(/;$/, "")} /* ${"x".repeat(50_000)} */;`;
+  const first = describeDatasetRevision({
+    definition,
+    revision: 1,
+    schemaSql: long,
+    operationSource,
+  });
+  await createCollection(source, { revision: first, schemaSql: long, operationSource });
+  await source.host.invoke(owner, {
+    ...scope,
+    revision: 1,
+    revisionSha256: first.revisionSha256,
+    operationId: id(5),
+    input: { name: "Saved" },
+    idempotencyKey: "first",
+  });
+  const preview = await previewNote(source);
+  await source.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+  const journal = createDatasetJournal({
+    db: source.storage.db,
+    transaction: (run) => source.storage.tx(run),
+  });
+  const sourceCursor = journal.head(scope, () => {}).cursor;
+  journal.fence({ expected: sourceCursor, authorize() {} });
+  const archive = await source.host.exportRecovery(owner, scope);
+  try {
+    const f = await fixture();
+    const empty = workspaceUsageBytes(f.storage, "w");
+    const move = (activate: boolean) =>
+      f.host.importRecovery(owner, {
+        ...scope,
+        transferId: "moved",
+        manifestSha256: createHash("sha256")
+          .update(
+            encodeRecoveryManifest(archive.manifest, {
+              maxTotalBytes: f.storage.options.workspaceQuotaBytes,
+            }),
+          )
+          .digest("hex"),
+        sourceCursor,
+        activate,
+        stream: archive.stream(),
+      });
+    // The ceiling an earlier release counted goes back whether or not the move had finished.
+    for (const activate of [false, true]) {
+      await move(activate);
+      const moved = usageOf(f);
+      expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
+      chargeCeilings(f, [scope.datasetId]);
+      await f.reopen();
+      expect(usageOf(f)).toBe(moved);
+      expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
+    }
+    // The move's own record stays too, so a retry is recognized.
+    expect(usageOf(f)).toBeGreaterThanOrEqual(keptBytes(f));
+    expect(usageOf(f) - keptBytes(f)).toBeLessThan(5 * 1024);
+    await deleteCollection(f);
+    expect(workspaceUsageBytes(f.storage, "w")).toBe(empty);
+  } finally {
+    await archive.dispose();
+  }
+}, 60_000);
+
+it("leaves correct totals when a Collection is deleted before or after its ceiling is given back", async () => {
+  const f = await fixture();
+  const empty = workspaceUsageBytes(f.storage, "w");
+  await createCollection(f);
+  await createCollection(f, another(101));
+  chargeCeilings(f, [scope.datasetId, id(101)]);
+  await deleteCollection(f);
+  expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + usageOf(f, id(101)));
+  await f.reopen();
+  expect(usageOf(f, id(101))).toBe(keptBytes(f, id(101)));
+  expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + usageOf(f, id(101)));
+  await deleteCollection(f, id(101));
+  expect(workspaceUsageBytes(f.storage, "w")).toBe(empty);
+  expect(accountBytes(f)).toBe(empty);
+}, 60_000);
+
+it("keeps every saved record when a full workspace refuses a change, and takes the change once there is room", async () => {
+  const f = await fixture();
+  await createCollection(f);
+  await f.invoke(owner, id(5), { name: "Saved" }, undefined, "first");
+  const kept = usageOf(f);
+  leaveFree(f, 100);
+  const limit = f.storage.options.workspaceQuotaBytes;
+  const refused = f.invoke(owner, id(5), { name: "Waiting" }, undefined, "second");
+  await expect(refused).rejects.toMatchObject({
+    code: "quota_exceeded",
+    message: expect.stringContaining(String(limit)),
+  });
+  const names = async () =>
+    ((await f.invoke(owner, id(6))).result as { name: string }[]).map((row) => row.name).sort();
+  expect(await names()).toEqual(["Saved"]);
+  expect(usageOf(f)).toBe(kept);
+  leaveFree(f, 1024 * 1024);
+  await f.invoke(owner, id(5), { name: "Waiting" }, undefined, "second");
+  await f.invoke(owner, id(5), { name: "Waiting" }, undefined, "second");
+  expect(await names()).toEqual(["Saved", "Waiting"]);
+  expect(usageOf(f)).toBe(keptBytes(f));
+});
+
+it("holds room for two full copies while a field change waits for approval, and refuses it without that room", async () => {
+  const f = await fixture();
+  await createCollection(f);
+  await f.invoke(owner, id(5), { name: "Saved" }, undefined, "first");
+  const kept = usageOf(f);
+  leaveFree(f, 2 * ceiling);
+  await expect(previewNote(f)).rejects.toMatchObject({ code: "quota_exceeded" });
+  // A refused change leaves nothing behind, and the Collection still takes records.
+  expect(usageOf(f)).toBe(kept);
+  await f.invoke(owner, id(5), { name: "Still saves" }, undefined, "second");
+  leaveFree(f, 2 * ceiling + 1024 * 1024);
+  const discarded = await previewNote(f);
+  expect(usageOf(f)).toBeGreaterThan(2 * ceiling);
+  await f.host.discardMigration(owner, { ...scope, candidateId: discarded.candidateId });
+  expect(usageOf(f)).toBe(keptBytes(f));
+  const preview = await previewNote(f);
+  await f.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+  await vi.waitFor(() => expect(usageOf(f)).toBe(keptBytes(f)), 10_000);
+}, 60_000);

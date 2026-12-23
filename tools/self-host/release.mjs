@@ -64,6 +64,7 @@ try {
     "scripts/check-self-host.mjs",
     "tools/self-host/bootstrap.mjs",
     "tools/self-host/config.mjs",
+    "tools/self-host/sync-check.mjs",
     "tools/self-host/Caddyfile",
     "tools/self-host/Caddyfile.private",
     "tools/self-host/compose.private.yml",

@@ -305,7 +305,7 @@ describe("dataset recovery transport", () => {
         authorize() {},
         expectedManifestSha256: recoveryManifestSha256(manifest, limits),
       }),
-    ).rejects.toThrow("reservation");
+    ).rejects.toThrow("larger than the 1 bytes this host can store");
     expect(await readdir(parent)).toEqual([]);
     await expect(
       stageDatasetRecovery({
