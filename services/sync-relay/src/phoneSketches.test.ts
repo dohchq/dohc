@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { UnauthorizedError, type AccountSession, type ResolveAccountSession } from "@dohc/workspace-auth/session";
+import {
+  UnauthorizedError,
+  type AccountSession,
+  type ResolveAccountSession,
+} from "@dohc/workspace-auth/session";
 import { DaemonRefusalError, type EngineTransport } from "@dohc/workspace-engine-client";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
@@ -154,7 +158,6 @@ describe("isAllowedSketchPath", () => {
 });
 
 describe("owner-only sketch ops inside /ops/*", () => {
-
   it("keeps the 256 KiB global /ops/* limit while allowing up to 4 MiB strictly on saveSketch", async () => {
     const { h } = await setup();
     const mediumPayload = "x".repeat(300 * 1024);

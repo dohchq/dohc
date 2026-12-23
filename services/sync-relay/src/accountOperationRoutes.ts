@@ -1,27 +1,66 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
-import { jsonResponse, matchesIfNoneMatch, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import {
+  jsonResponse,
+  matchesIfNoneMatch,
+  readBoundedJson,
+  TokenBucketLimiter,
+} from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
-import { isAccountFileWriteOperation, runAccountFileWrite, UPLOAD_FILE_MAX_BODY_BYTES, type AccountFileWriteLiveHost } from "./accountFileWrites";
+import {
+  isAccountFileWriteOperation,
+  runAccountFileWrite,
+  UPLOAD_FILE_MAX_BODY_BYTES,
+  type AccountFileWriteLiveHost,
+} from "./accountFileWrites";
 import { guardedStreamResponse } from "./linkResponseStreams";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 import type { LiveRooms } from "./liveRoom";
-import { isPhoneWriteOperation, parseMarkRead, parsePhoneWrite, parseRetryWake, runAccountMarkRead, runAccountRetryWake, runAccountWrite } from "./accountChatWrites";
-import { accountDisplayName, type LookupUserDisplayName, type RefreshMentionAccountNames } from "./accountDisplayName";
+import {
+  isPhoneWriteOperation,
+  parseMarkRead,
+  parsePhoneWrite,
+  parseRetryWake,
+  runAccountMarkRead,
+  runAccountRetryWake,
+  runAccountWrite,
+} from "./accountChatWrites";
+import {
+  accountDisplayName,
+  type LookupUserDisplayName,
+  type RefreshMentionAccountNames,
+} from "./accountDisplayName";
 import { pathShown, readAccountFeed, type AccountFeedWaits } from "./accountFeed";
-import { isAccountOperation, runAccountOperation, withAccountReadDeadline } from "./accountOperations";
+import {
+  isAccountOperation,
+  runAccountOperation,
+  withAccountReadDeadline,
+} from "./accountOperations";
 import { untilAborted } from "./namedLiveFrameHost";
 import { parseChatContext, readWakeChanges, runAccountChatContext } from "./accountTalkContext";
 import { isPhoneAppOperation, type PhoneApps } from "./phoneApps";
 import { isPhoneCollectionOperation, type PhoneCollections } from "./phoneCollections";
-import { isPhoneDocumentCollectionReadOperation, isPhoneDocumentCollectionWriteOperation, runPhoneDocumentCollectionRead, runPhoneDocumentCollectionWrite } from "./phoneDocumentCollections";
+import {
+  isPhoneDocumentCollectionReadOperation,
+  isPhoneDocumentCollectionWriteOperation,
+  runPhoneDocumentCollectionRead,
+  runPhoneDocumentCollectionWrite,
+} from "./phoneDocumentCollections";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
 import { runPhoneSearch } from "./phoneSearch";
-import { isPhoneSketchOperation, runPhoneSketchOperation, SAVE_SKETCH_MAX_BODY_BYTES } from "./phoneSketches";
-import { PHONE_SHARE_FILE_LINK, runPhoneShareFileLink, type PhoneShareLinksConfig } from "./phoneShareLinks";
+import {
+  isPhoneSketchOperation,
+  runPhoneSketchOperation,
+  SAVE_SKETCH_MAX_BODY_BYTES,
+} from "./phoneSketches";
+import {
+  PHONE_SHARE_FILE_LINK,
+  runPhoneShareFileLink,
+  type PhoneShareLinksConfig,
+} from "./phoneShareLinks";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -363,8 +402,7 @@ export function createAccountOperationRoute(options: {
       const validated = validateUserWritePath(rawPath);
       if (!validated.ok || validated.normalized !== rawPath) throw notFound();
       const lookup = () => {
-        if (!pathShown(rawPath) || isFolderMarkerPath(rawPath))
-          throw notFound();
+        if (!pathShown(rawPath) || isFolderMarkerPath(rawPath)) throw notFound();
         const current = storage.readCurrentFileState({
           workspaceId: route.workspaceId,
           versionId: "main",

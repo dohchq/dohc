@@ -1,18 +1,38 @@
 import { recordLayoutSnapshots, recordMomentLayouts } from "./layoutRevisions";
 import { canvasListFolderOf } from "../canvasPaths";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
-import { commitHostedSettlement, settlementCommitted, settlementReplacesUnacceptedSave, settlementResponseIdentifier } from "./hostedSettlement";
+import {
+  commitHostedSettlement,
+  settlementCommitted,
+  settlementReplacesUnacceptedSave,
+  settlementResponseIdentifier,
+} from "./hostedSettlement";
 import { admitIncomingWebhookOpsInTransaction } from "./incomingWebhooks";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 import { registerWorkReferencesInTransaction, updateWorkReferenceScopes } from "./workReferences";
 import { type StorageContext } from "./context";
 import { assertAccountStorageQuota } from "./accountPlans";
 import { enforceWorkspaceIdentityInTransaction, assertWorkspaceQuota } from "./workspaces";
-import { type SyncRelayLogInput, type AppendLogBatchGuardContext, type AppendLogBatchResult, type FetchLogPageResult, type SyncRelayLogRow, type SqliteDb } from "./types";
+import {
+  type SyncRelayLogInput,
+  type AppendLogBatchGuardContext,
+  type AppendLogBatchResult,
+  type FetchLogPageResult,
+  type SyncRelayLogRow,
+  type SqliteDb,
+} from "./types";
 import { asRecord } from "@dohc/workspace-core";
 import { SyncRelayConflictError, logBlobsMissing } from "./errors";
 import { referencedBlobShas, versionIdFromVersionCreatePayload } from "./blobReferences";
-import { OBJECT_PATH_UPSERT_SQL, OBJECT_MOMENT_INSERT_SQL, VERSION_SNAPSHOT_BLOB_INSERT_SQL, currentFileStatements, objectPathFromMomentPayload, objectMomentFromMomentPayload, applyCurrentFileOp } from "./currentFiles";
+import {
+  OBJECT_PATH_UPSERT_SQL,
+  OBJECT_MOMENT_INSERT_SQL,
+  VERSION_SNAPSHOT_BLOB_INSERT_SQL,
+  currentFileStatements,
+  objectPathFromMomentPayload,
+  objectMomentFromMomentPayload,
+  applyCurrentFileOp,
+} from "./currentFiles";
 import { rowToLogRow } from "./rows";
 import { insertBrowserWakesInTransaction, type BrowserPostWakes } from "./chatWakes";
 import { notifyDesktopReadiness } from "../desktopReadinessChanges";
@@ -22,7 +42,10 @@ import { confirmLiveApplication } from "./liveApplicationAuthorship";
 import { REFUSED_OP_KIND } from "./relayAdmission";
 import { closeResolvedLineage } from "./liveDocumentAuthority";
 import { parseConflictResolve } from "../conflictResolve";
-import { parseLiveAuthorSnapshot, type LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
+import {
+  parseLiveAuthorSnapshot,
+  type LiveAuthorSnapshot,
+} from "@dohc/live-session-contract/live-authorship";
 import { MESSAGE_TOMBSTONE_OP_KIND, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
 import { stableJsonStringify } from "../canonicalJson";
 import { recordChatMessageAlerts } from "./chatMessageAlerts";
@@ -30,7 +53,13 @@ import { endReplacedCollections } from "./sharedCollections";
 import { NO_LIVE_AUTHORITY } from "../relayWriteChanges";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { deletedAppendDigests, tombstoneForDeletedAppend } from "./messageDeletes";
-import { bindStoppedNoteClient, endIdleRetireHold, isOwnerSaveOfStoppedNote, isOwnerSaveOfUnhostedNote, isResumedHostSave } from "./serviceHostEnrollment";
+import {
+  bindStoppedNoteClient,
+  endIdleRetireHold,
+  isOwnerSaveOfStoppedNote,
+  isOwnerSaveOfUnhostedNote,
+  isResumedHostSave,
+} from "./serviceHostEnrollment";
 
 function withAdmittedChatName(
   op: SyncRelayLogInput,

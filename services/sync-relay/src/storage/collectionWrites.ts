@@ -1,24 +1,67 @@
 import { createHash, randomUUID } from "node:crypto";
 import { parseLiveAuthorSnapshot, parseLiveUpdateIdentifier } from "@dohc/live-session-contract";
-import { datasetBaseFolder, DATASET_METADATA_MAX_BYTES, parseDatasetDefinition, parseDatasetRevision } from "@dohc/security-contract/dataset";
-import { MAX_AUTOMATIONS_FILE_BYTES, hasPersonalStep, parseAutomationsFile, type Automation, type AutomationsFileParseResult } from "@dohc/workspace-contracts/automations";
+import {
+  datasetBaseFolder,
+  DATASET_METADATA_MAX_BYTES,
+  parseDatasetDefinition,
+  parseDatasetRevision,
+} from "@dohc/security-contract/dataset";
+import {
+  MAX_AUTOMATIONS_FILE_BYTES,
+  hasPersonalStep,
+  parseAutomationsFile,
+  type Automation,
+  type AutomationsFileParseResult,
+} from "@dohc/workspace-contracts/automations";
 import { pathCollisionKey } from "../pathCollisionKey";
-import { parseCollectionRecordIdentity, parseCollectionRecordFields, parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
+import {
+  parseCollectionRecordIdentity,
+  parseCollectionRecordFields,
+  parseCollectionSchema,
+} from "@dohc/workspace-contracts/collection-values";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
 import { stableJsonStringify } from "../canonicalJson";
 import { notFound, relayError, RelayError } from "../errors";
-import { proposalBase, proposalMomentPayload, type DirectWriteMomentAuthor } from "../recipientMoments";
+import {
+  proposalBase,
+  proposalMomentPayload,
+  type DirectWriteMomentAuthor,
+} from "../recipientMoments";
 import { COLLECTION_FILE_ORIGIN_PREFIX, personalCollectionOrigin } from "../relayLogInputs";
 import { currentCollectionEditGrant } from "../collectionEditGrant";
 import { authorizeLinkShareAction, type AuthorizedShareAction } from "../shareAuthorization";
-import { COLLECTION_AUTOMATIONS_FILE, COLLECTION_SCHEMA_FILE, filterCollectionWriteForShare, filterPersonalCollectionWrite, MAIN_VERSION_ID, type CollectionWrite, type ProposedChange } from "../shareFilter";
+import {
+  COLLECTION_AUTOMATIONS_FILE,
+  COLLECTION_SCHEMA_FILE,
+  filterCollectionWriteForShare,
+  filterPersonalCollectionWrite,
+  MAIN_VERSION_ID,
+  type CollectionWrite,
+  type ProposedChange,
+} from "../shareFilter";
 import type { StorageContext } from "./context";
 import { assertUploadedBy } from "./shareUploads";
-import { commitLinkEnrollment, linkPrincipalLimitReached, linkPrincipalStorageBytes, linkWriteRefusal, readLinkEnrollment, type LinkEnrollment } from "./linkEnrollment";
-import { agentName, agentWriteAuthorityInTransaction, recordAgentConnectionActionInTransaction, type AgentConnectionRow } from "./agentConnections";
+import {
+  commitLinkEnrollment,
+  linkPrincipalLimitReached,
+  linkPrincipalStorageBytes,
+  linkWriteRefusal,
+  readLinkEnrollment,
+  type LinkEnrollment,
+} from "./linkEnrollment";
+import {
+  agentName,
+  agentWriteAuthorityInTransaction,
+  recordAgentConnectionActionInTransaction,
+  type AgentConnectionRow,
+} from "./agentConnections";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 import type { PersonalCredential } from "./personalAgentChat";
-import { ownedPersonalReachIn, readPersonalAuthority, type PersonalConnectionRow } from "./personalAgents";
+import {
+  ownedPersonalReachIn,
+  readPersonalAuthority,
+  type PersonalConnectionRow,
+} from "./personalAgents";
 import type { SqliteDb } from "./types";
 import { assertContentQuota } from "./accountPlans";
 
@@ -619,7 +662,6 @@ function collectionLinkPublicPrincipal(
   return publicId;
 }
 
-
 // A folder exists while it holds a current file at any depth. "/" sorts
 // just before "0", so the paths under `folder/` fall in [`folder/`, `folder0`).
 function filesUnder(storage: StorageContext, workspaceId: string, folder: string): boolean {
@@ -962,7 +1004,6 @@ function checkBases(storage: StorageContext, workspaceId: string, write: Collect
     throw new CollectionWriteStaleError(change.afterPath!, null);
   }
 }
-
 
 export function automationSwitchableFolder(
   storage: StorageContext,

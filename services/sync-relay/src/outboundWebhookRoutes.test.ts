@@ -1621,5 +1621,4 @@ automations:
     expect(await dispatch()).toEqual(stoppedByRelay);
     expect(sent).toHaveLength(1);
   });
-
 });

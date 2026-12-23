@@ -1,6 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { binding } from "./liveTickets.test-helper";
-import { personalRouteFixture, type PersonalRouteFixtureOptions } from "./personalLiveDocumentRoutes.test-helper";
+import {
+  personalRouteFixture,
+  type PersonalRouteFixtureOptions,
+} from "./personalLiveDocumentRoutes.test-helper";
 import { request } from "./testing";
 
 const cleanup: Array<() => Promise<void> | void> = [];

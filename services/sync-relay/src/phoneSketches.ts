@@ -929,8 +929,7 @@ export async function runPhoneSketchOperation(
         if (result.ok) server.copies.hold(input.visitor.userId, input.workspaceId);
         return {
           result,
-          cursor:
-            readCursor ?? currentAccountFeedCursor(server.storage, input.workspaceId),
+          cursor: readCursor ?? currentAccountFeedCursor(server.storage, input.workspaceId),
         };
       }),
   );

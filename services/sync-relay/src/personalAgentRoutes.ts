@@ -443,11 +443,7 @@ export function createPersonalAgentToolRoutes(input: {
       const { threadId } = read.message;
       if (!keeps.has(threadId)) keeps.set(threadId, kept(threadId));
       if (!keeps.get(threadId)) continue;
-      const next = fitted(
-        linkChatMessage(read.message),
-        room,
-        messages.length === 0,
-      );
+      const next = fitted(linkChatMessage(read.message), room, messages.length === 0);
       if (!next) {
         olderCursor = messages[messages.length - 1]!.relaySeq;
         break;
@@ -884,9 +880,7 @@ export function createPersonalAgentToolRoutes(input: {
       const sameReach = (before: Map<string, string>, within: PersonalScope | null) =>
         within !== null &&
         within.reach.length === before.size &&
-        within.reach.every(
-          (entry) => before.get(entry.workspaceId) === entry.listedLevel,
-        );
+        within.reach.every((entry) => before.get(entry.workspaceId) === entry.listedLevel);
 
       // One subscription per workspace in reach, all released together. The
       // last re-reads the heads once every subscription is in place.
@@ -1056,12 +1050,12 @@ export function createPersonalAgentToolRoutes(input: {
     const filePath =
       channelWireId === null ? commentFileOf(storage, workspaceId, threadId)?.filePath : null;
     if (filePath === undefined) return null;
-    return ({
+    return {
       ...linkChatMessage(read.message),
       workspaceId,
       channelWireId,
       filePath,
-    });
+    };
   }
 
   return async function respondToPersonalAgentTools(

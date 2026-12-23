@@ -5,7 +5,11 @@ import { parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { RelayRouteDeclarations } from "./relayRoutes";
 import type { SyncRelayStorage } from "./storage";
 
-export type MessageDeleteRoute = { route: "message-delete"; workspaceId: string; messageId: string };
+export type MessageDeleteRoute = {
+  route: "message-delete";
+  workspaceId: string;
+  messageId: string;
+};
 
 export const MESSAGE_DELETE_ROUTE_DECLARATIONS = {
   "message-delete": {
@@ -71,5 +75,5 @@ export function createMessageDeleteRoute(options: {
     return jsonResponse({ messageId, threadId: deletedThreadId, deletedAtMs }, 200, {
       "cache-control": "no-store",
     });
-  }
+  };
 }

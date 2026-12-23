@@ -9,7 +9,17 @@ import { hashLinkBearer, hashLinkProfileSecret } from "./linkSecurity.js";
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import { audience, binding, host, key, scope, seedLinkAgent } from "./liveTickets.test-helper.js";
 
-import { fixture, frames, limits, cleanups, phoneState, phoneScope, phoneHeaders, browserHeaders, browserScope } from "./namedLiveRoutes.test-helper";
+import {
+  fixture,
+  frames,
+  limits,
+  cleanups,
+  phoneState,
+  phoneScope,
+  phoneHeaders,
+  browserHeaders,
+  browserScope,
+} from "./namedLiveRoutes.test-helper";
 
 it("refuses desktop cross-account, scope, Origin, cookie, and host changes", async () => {
   const f = await fixture(limits, false, undefined, false, true);

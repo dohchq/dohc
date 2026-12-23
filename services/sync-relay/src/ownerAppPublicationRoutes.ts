@@ -332,20 +332,19 @@ export function createOwnerAppPublicationRoutes(options: {
     const own = audience === "owner";
     const canvas = audience === "canvas";
     const fields = ["candidate", "expectedCurrentPublicationId"];
-    const input =
-      own
-        ? record(raw, ["audience", ...fields], ["agent", "requireActiveBindingsFrom"])
-        : record(
-            raw,
-            [
-              ...(canvas ? ["audience", "reference"] : []),
-              "shareId",
-              "grantId",
-              "expectedGrantGeneration",
-              ...fields,
-            ],
-            canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
-          );
+    const input = own
+      ? record(raw, ["audience", ...fields], ["agent", "requireActiveBindingsFrom"])
+      : record(
+          raw,
+          [
+            ...(canvas ? ["audience", "reference"] : []),
+            "shareId",
+            "grantId",
+            "expectedGrantGeneration",
+            ...fields,
+          ],
+          canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
+        );
     // The version the publisher reviewed against, so an update never silently replaces another one.
     const expected = input.expectedCurrentPublicationId;
     if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))

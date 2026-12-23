@@ -1,36 +1,84 @@
-import { isShareAccessValue, visibleSharePath, type ShareAccess } from "@dohc/security-contract/share-selector";
+import {
+  isShareAccessValue,
+  visibleSharePath,
+  type ShareAccess,
+} from "@dohc/security-contract/share-selector";
 import { createDatasetAutomations, createDatasetAutomationAuthority } from "./datasetAutomations";
 import { createDatasetWebhooks } from "./datasetWebhooks";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { mkdir, realpath } from "node:fs/promises";
-import { resolveCompatibleDatasetRevision, createDatasetHost, DatasetHostError, frozen, type DatasetAuthority, type DatasetAccess, type DatasetHostOptions, type DatasetDataGrant, type DatasetGovernor } from "@dohc/app-backend-runtime/dataset-host";
-import type { AppBackendBinaryUploadMeta, AppBackendJson } from "@dohc/security-contract/app-backend";
+import {
+  resolveCompatibleDatasetRevision,
+  createDatasetHost,
+  DatasetHostError,
+  frozen,
+  type DatasetAuthority,
+  type DatasetAccess,
+  type DatasetHostOptions,
+  type DatasetDataGrant,
+  type DatasetGovernor,
+} from "@dohc/app-backend-runtime/dataset-host";
+import type {
+  AppBackendBinaryUploadMeta,
+  AppBackendJson,
+} from "@dohc/security-contract/app-backend";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { createDatasetAttempts } from "@dohc/app-backend-runtime/dataset-attempts";
 import type { DatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
-import { createDatasetSupervisor, type DatasetSupervisorOptions } from "@dohc/app-backend-runtime/supervisor";
+import {
+  createDatasetSupervisor,
+  type DatasetSupervisorOptions,
+} from "@dohc/app-backend-runtime/supervisor";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
-import { datasetColumnFields, type AppDatasetCapability, type DatasetRevision } from "@dohc/security-contract/dataset";
-import { verifyAppDatasetCapability, hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
+import {
+  datasetColumnFields,
+  type AppDatasetCapability,
+  type DatasetRevision,
+} from "@dohc/security-contract/dataset";
+import {
+  verifyAppDatasetCapability,
+  hasGeneratedDatasetRevision,
+} from "@dohc/security-contract/dataset-authorization";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-import { parseAppPublicationCandidate, type AppPublicationCandidate, type AppPublicationLimits } from "@dohc/security-contract/app-publication";
+import {
+  parseAppPublicationCandidate,
+  type AppPublicationCandidate,
+  type AppPublicationLimits,
+} from "@dohc/security-contract/app-publication";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
 import { assertContentQuota } from "./storage/accountPlans";
 import { canvasShareOf } from "./storage/canvasShares";
-import { canvasAppGrants, canvasPublicationId, prepareCanvasApproval, type CanvasApproval } from "./storage/canvasApps";
+import {
+  canvasAppGrants,
+  canvasPublicationId,
+  prepareCanvasApproval,
+  type CanvasApproval,
+} from "./storage/canvasApps";
 import { canvasAppSource } from "./storage/workReferences";
 import { accountIsFenced } from "./storage/accountDeletion";
 import { carriesAppGrant } from "@dohc/security-contract/app-grants";
-import { activateOwnerPublication, activateSharedPublication, assertActiveDatasetBindings, pendingSharedPublication, publicationIdOf, requireLinkAppPublication, requirePublicationGrant, WHOLE_WORKSPACE } from "./storage/publications";
+import {
+  activateOwnerPublication,
+  activateSharedPublication,
+  assertActiveDatasetBindings,
+  pendingSharedPublication,
+  publicationIdOf,
+  requireLinkAppPublication,
+  requirePublicationGrant,
+  WHOLE_WORKSPACE,
+} from "./storage/publications";
 import { linkWriteRefusal } from "./storage/linkEnrollment";
 import { authorizeShareGrantAction, authorizeShareAction } from "./shareAuthorization";
 import { effectiveShareSelector, MAIN_VERSION_ID, targetVersionId } from "./shareFilter";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
 import { createDatasetFiles } from "./storage/datasetFiles";
-import { createDatasetBlobStore, moveInlineDatasetFiles } from "@dohc/app-backend-runtime/dataset-blobs";
+import {
+  createDatasetBlobStore,
+  moveInlineDatasetFiles,
+} from "@dohc/app-backend-runtime/dataset-blobs";
 import { accountName } from "./storage/accountNames";
 import { createDatasetRecoveryFiles } from "./storage/datasetRecoveryFiles";
 import { collectionFilePresent } from "./storage/collectionFilePresence";
@@ -349,7 +397,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !auth.launch &&
       !storage.workspaces.isOwnedBy(key.workspaceId, auth.userId)
     ) {
-      throw new DatasetHostError("not_authorized", "Only the Owner can change this Collection's rules.");
+      throw new DatasetHostError(
+        "not_authorized",
+        "Only the Owner can change this Collection's rules.",
+      );
     }
     const authority = resolveAuthority(auth, { ...key, access: { kind: "data" } });
     if (authority.caller.kind !== "owner" || authority.agent)
@@ -440,13 +491,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       caller: { kind: "named", userId, grantId, access: effective, helper: false },
       principalKey: datasetPrincipalKey(workspaceId, grantId, userId),
       authorityToken: hash(
-        JSON.stringify([
-          result.grant.generation,
-          result.share.selectorJson,
-          effective,
-          0,
-          null,
-        ]),
+        JSON.stringify([result.grant.generation, result.share.selectorJson, effective, 0, null]),
       ),
       // Below Edit, a named caller runs read-only operations only, whatever its
       // data grant holds. `effective` is in the token above.

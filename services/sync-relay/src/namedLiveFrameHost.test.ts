@@ -1,16 +1,25 @@
 import { EventEmitter } from "node:events";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
-import { EngineClient, FrameDecoder, FrameType, encodeFrame, type EngineClientConnection } from "@dohc/workspace-engine-client/daemon";
+import {
+  EngineClient,
+  FrameDecoder,
+  FrameType,
+  encodeFrame,
+  type EngineClientConnection,
+} from "@dohc/workspace-engine-client/daemon";
 import type { Envelope, JsonValue } from "../../../packages/workspace-engine-client/src/protocol";
 import { createLiveTickets } from "./liveTickets.js";
 import { audience, binding, fixture, host, key, report, scope } from "./liveTickets.test-helper.js";
 import { liveBrowserActor } from "./liveBrowserContext.js";
-import { captureNamedLiveFrameHost, captureOwnerLiveFrameHost, createNamedFrameChanges } from "./namedLiveFrameHost.js";
+import {
+  captureNamedLiveFrameHost,
+  captureOwnerLiveFrameHost,
+  createNamedFrameChanges,
+} from "./namedLiveFrameHost.js";
 import type { LiveUpdateJournalCut, LiveUpdateJournalCommitInput } from "./storage/types.js";
 
 import { queueLiveHostRequests } from "./liveHostRequests.js";
-
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 function deferred<T>() {

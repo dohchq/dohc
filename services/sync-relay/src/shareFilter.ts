@@ -1730,12 +1730,7 @@ function shareReadDecision(
     const record = asRecord(payload);
     if (!record || record.versionId !== "main" || !hasValidShareMomentShape(record))
       return { allowed: false };
-    const moved = boundaryMove(
-      files,
-      record,
-      (path) => pathVisibleThroughShare(files, path),
-      chat,
-    );
+    const moved = boundaryMove(files, record, (path) => pathVisibleThroughShare(files, path), chat);
     // A reader never learns what a file held after it left their reach.
     if (moved?.departs) {
       if (!moved.decision.allowed) return moved.decision;

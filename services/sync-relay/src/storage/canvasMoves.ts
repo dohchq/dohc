@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto";
 import { parseLiveAuthorSnapshot } from "@dohc/live-session-contract";
 import { losslessDatasetNumber } from "@dohc/security-contract/dataset-conversion";
-import { canvasFolder, isWorkCard, Layout, LayoutConflict, marker, moveWidgets, workReferences, type MoveWidgets } from "@dohc/workspace-contracts/canvas";
+import {
+  canvasFolder,
+  isWorkCard,
+  Layout,
+  LayoutConflict,
+  marker,
+  moveWidgets,
+  workReferences,
+  type MoveWidgets,
+} from "@dohc/workspace-contracts/canvas";
 import { stableJsonStringify } from "../canonicalJson";
 import { currentCollectionEditGrant } from "../collectionEditGrant";
 import { notFound, relayError } from "../errors";

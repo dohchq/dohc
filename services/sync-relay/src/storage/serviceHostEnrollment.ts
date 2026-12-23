@@ -8,7 +8,13 @@ import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-author
 import * as Y from "yjs";
 import { LIVE_AUTHOR_CLIENTS } from "./liveAuthorshipSchema";
 import { documentParams, liveJournalSeedClientIds } from "./liveUpdateJournal";
-import { effectiveShareSelector, inSharedCollection, isLiveEditShareSelector, parseStoredAnyShareSelectorJson, pathLevel } from "../shareFilter";
+import {
+  effectiveShareSelector,
+  inSharedCollection,
+  isLiveEditShareSelector,
+  parseStoredAnyShareSelectorJson,
+  pathLevel,
+} from "../shareFilter";
 import { authorizeShareGrantAction } from "../shareAuthorization";
 import { readCurrentShareGrant } from "./currentShareGrant";
 import { parseWorkspaceId } from "../requestInputs";
@@ -22,14 +28,33 @@ import { ORDINARY_ACTIVATION_BASES } from "./ordinaryActivationBasis";
 import { LIVE_ROOM_EDITS } from "./liveRoomEdits";
 import { LIVE_ROOM_PAUSES } from "./liveRoomPauses";
 import { SERVICE_KEPT_EDITS } from "./serviceKeptEdits";
-import { listServiceActivationRetirements, OPEN_RETIREMENT, currentIdentity, openServiceActivationRetirement, retirableServiceActivation, serviceActivationRetirementOpen, type RetirableServiceActivation } from "./serviceActivationRetirement";
+import {
+  listServiceActivationRetirements,
+  OPEN_RETIREMENT,
+  currentIdentity,
+  openServiceActivationRetirement,
+  retirableServiceActivation,
+  serviceActivationRetirementOpen,
+  type RetirableServiceActivation,
+} from "./serviceActivationRetirement";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
 import { LIVE_JOURNAL_TABLE } from "./schema";
 import { badRequest, notFound, relayError } from "../errors";
 import { liveEditors } from "../liveEditors";
 import { NO_LIVE_AUTHORITY, notifyRelayWrite } from "../relayWriteChanges";
 import { hostedSeedSource } from "./objectIndex";
-import { AGENT_ONLY_MAX_DOCUMENTS, AGENT_ONLY_MAX_WORKSPACES, LIVE_NOTE_START_MAX_MS, RECLAIM_MAX_DEPARTING, RECLAIM_MIN_HOLD_MS, RECLAIM_RETENTION_MS, MEMBER_OPEN_DEMAND_MS, MEMBER_OPEN_MAX_DOCUMENTS, SERVICE_HOST_MAX_DOCUMENTS, SERVICE_HOST_MAX_WORKSPACES } from "../liveHostingLimits";
+import {
+  AGENT_ONLY_MAX_DOCUMENTS,
+  AGENT_ONLY_MAX_WORKSPACES,
+  LIVE_NOTE_START_MAX_MS,
+  RECLAIM_MAX_DEPARTING,
+  RECLAIM_MIN_HOLD_MS,
+  RECLAIM_RETENTION_MS,
+  MEMBER_OPEN_DEMAND_MS,
+  MEMBER_OPEN_MAX_DOCUMENTS,
+  SERVICE_HOST_MAX_DOCUMENTS,
+  SERVICE_HOST_MAX_WORKSPACES,
+} from "../liveHostingLimits";
 import type { PersonalCredential } from "./personalAgentChat";
 import { ownedPersonalReachIn, readPersonalAuthority } from "./personalAgents";
 

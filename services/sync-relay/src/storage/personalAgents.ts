@@ -1065,7 +1065,6 @@ export function listPersonalAgents(storage: StorageContext, ownerUserId: string)
   });
 }
 
-
 export type PersonalAgentChange =
   | { kind: "name"; name: string }
   | { kind: "hue"; hue: AgentHue }

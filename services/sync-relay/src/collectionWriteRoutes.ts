@@ -125,13 +125,9 @@ export function createCollectionWriteRoutes(input: {
       throw relayError("share_op_rejected");
     }
     const submitId = parseString(body.submitId, "submitId", MAX_SUBMIT_ID_CHARS);
-    const decision = filterCollectionWriteForShare(
-      authorized.effectiveSelector,
-      body.changes,
-      {
-        channelKind: (wireId) => storage.findChannelCreateKind(share.workspaceId, wireId),
-      },
-    );
+    const decision = filterCollectionWriteForShare(authorized.effectiveSelector, body.changes, {
+      channelKind: (wireId) => storage.findChannelCreateKind(share.workspaceId, wireId),
+    });
     if (!decision.allowed) throw relayError("share_op_rejected", decision.reason);
     return commit(storage, {
       shareId: share.shareId,

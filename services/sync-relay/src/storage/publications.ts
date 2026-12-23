@@ -1318,12 +1318,8 @@ export function disableAppPublication(
     if (!row) throw notFound();
     const current = withOperatorTakedown(
       storage,
-      header(
-        storage,
-        input.publicationId,
-        String(row.workspace_id),
-        String(row.owner_user_id),
-      ).state,
+      header(storage, input.publicationId, String(row.workspace_id), String(row.owner_user_id))
+        .state,
     );
     // A takedown holds the owner's app publishing, and a retry after a lift holds it again.
     storage.db

@@ -352,11 +352,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
           }
         : undefined,
     liveSockets: () =>
-      ownerLive ||
-      namedLive ||
-      linkLive ||
-      personalLive ||
-      desktopLive
+      ownerLive || namedLive || linkLive || personalLive || desktopLive
         ? {
             stopWorkspace: (workspaceId) => {
               ownerLive?.stopWorkspace(workspaceId);
@@ -450,13 +446,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     }),
     ...accountDeletionSteps({
       application: relayApplication,
-      liveRoutes: () => [
-        namedLive,
-        linkLive,
-        personalLive,
-        desktopLive,
-        ownerLive,
-      ],
+      liveRoutes: () => [namedLive, linkLive, personalLive, desktopLive, ownerLive],
       serverWork: () => work,
       liveHosts: () => hosts,
       datasetHost,

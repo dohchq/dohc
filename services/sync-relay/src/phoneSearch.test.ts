@@ -113,5 +113,4 @@ describe("searchWorkspacePages", () => {
     expect(result.results[0]).not.toHaveProperty("related");
     expect(result.results[0]).not.toHaveProperty("objectId");
   });
-
 });

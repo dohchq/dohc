@@ -1,6 +1,11 @@
 import { createAppExternalCalls } from "./appExternalCalls";
 import { accountIsFenced } from "./storage/accountDeletion";
-import { createRelayCallers, createRelayDispatch, type RelayRouteHandler, type RelayRouteHandlers } from "./relayDispatch";
+import {
+  createRelayCallers,
+  createRelayDispatch,
+  type RelayRouteHandler,
+  type RelayRouteHandlers,
+} from "./relayDispatch";
 import { FORMAT_TWO_NOTES_HEADER } from "@dohc/workspace-contracts/relay-values";
 export { SYNC_RELAY_REQUEST_LOG } from "./requestLog";
 import { createWorkReferenceRoutes } from "./workReferenceRoutes";
@@ -20,7 +25,13 @@ import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
-import { createNamedCollectionAttachmentsRoute, createNamedCollectionsRoute, NAMED_COLLECTION_ATTACHMENT_READ_PATH, NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH, NAMED_COLLECTIONS_PATH } from "./namedCollectionsRoute";
+import {
+  createNamedCollectionAttachmentsRoute,
+  createNamedCollectionsRoute,
+  NAMED_COLLECTION_ATTACHMENT_READ_PATH,
+  NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH,
+  NAMED_COLLECTIONS_PATH,
+} from "./namedCollectionsRoute";
 import type { PhoneAppLaunchScope } from "./storage/phoneApps";
 import { readOwnerAppResponses } from "./ownerAppResponseRoutes";
 import { createLinkAppPublicationRoutes } from "./linkAppPublicationRoutes";
@@ -28,12 +39,23 @@ import { createLinkAppCollectionRoutes, type AppCollectionPolicy } from "./appCo
 import { createAppSignIn } from "./appSignInRoutes";
 import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
-import { PUSH_DEVICE_PREFERENCES_PATH, PUSH_DEVICES_PATH } from "@dohc/workspace-contracts/push-subscriptions";
+import {
+  PUSH_DEVICE_PREFERENCES_PATH,
+  PUSH_DEVICES_PATH,
+} from "@dohc/workspace-contracts/push-subscriptions";
 import type { ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
 import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
-import { createCollectionWriteRateLimiter, createCollectionWriteRoutes, createLinkCollectionWriteAdmission, createLinkCollectionWriteRoute, createPersonalCollectionWriteRoute, type LinkCollectionWriteAdmission, readOwnerCollectionWrites } from "./collectionWriteRoutes";
+import {
+  createCollectionWriteRateLimiter,
+  createCollectionWriteRoutes,
+  createLinkCollectionWriteAdmission,
+  createLinkCollectionWriteRoute,
+  createPersonalCollectionWriteRoute,
+  type LinkCollectionWriteAdmission,
+  readOwnerCollectionWrites,
+} from "./collectionWriteRoutes";
 import { createHeldDocumentRoutes, type HeldDocumentHost } from "./heldDocumentRoutes";
 import type { LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
@@ -41,22 +63,62 @@ import { parseRoute } from "./relayRoute";
 import { createLiveRoomPauseRoutes } from "./liveRoomPauseRoutes";
 import { createLiveNoteRoutes } from "./liveNoteRoutes";
 import { randomUUID } from "node:crypto";
-import { createNamedLiveBrowserHttp, type NamedLiveBrowserHttpLimits } from "./namedLiveBrowserHttp";
-import { type AccountSessions, type ResolveAccountSession, type ResolveActor } from "@dohc/workspace-auth/session";
+import {
+  createNamedLiveBrowserHttp,
+  type NamedLiveBrowserHttpLimits,
+} from "./namedLiveBrowserHttp";
+import {
+  type AccountSessions,
+  type ResolveAccountSession,
+  type ResolveActor,
+} from "@dohc/workspace-auth/session";
 import { createNamedShareTransportRoutes } from "./namedShareTransportRoutes";
 import { createKeyEnvelopeRoutes } from "./keyEnvelopeRoutes";
-import { createWorkspaceSecretRateLimiter, createWorkspaceSecretRoutes } from "./workspaceSecretRoutes";
+import {
+  createWorkspaceSecretRateLimiter,
+  createWorkspaceSecretRoutes,
+} from "./workspaceSecretRoutes";
 import { workspaceSecretKeyring, type WorkspaceSecretKeyring } from "./workspaceSecretCrypto";
-import { createOutboundWebhookLimiters, createOutboundWebhookRoutes, executeRelayOutboundWebhook, type OutboundWebhookExecutionDependencies, type OutboundWebhookLimiters } from "./outboundWebhookRoutes";
-import { createIncomingWebhookLimiters, createIncomingWebhookRoutes, MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
-import type { OutboundWebhookDispatchRequest, OutboundWebhookDispatchResponse } from "@dohc/workspace-contracts/http-step-approvals";
-import { createNoticeRoutes, createNoticeWaits, NOTICE_POST_BUCKET_CAPACITY, NOTICE_POST_MAX_SENDERS, NOTICE_POST_REFILL_PER_SECOND } from "./noticeRoutes";
-import { createAutomationPressRateLimiters, createAutomationPressRoutes } from "./automationPressRoutes";
-import { AUTOMATION_HOST_BUCKET_CAPACITY, AUTOMATION_HOST_MAX_OWNERS, AUTOMATION_HOST_REFILL_PER_SECOND, createAutomationHostRoutes } from "./automationHostRoutes";
+import {
+  createOutboundWebhookLimiters,
+  createOutboundWebhookRoutes,
+  executeRelayOutboundWebhook,
+  type OutboundWebhookExecutionDependencies,
+  type OutboundWebhookLimiters,
+} from "./outboundWebhookRoutes";
+import {
+  createIncomingWebhookLimiters,
+  createIncomingWebhookRoutes,
+  MAX_LISTED_CANVAS_LIST_FOLDERS,
+} from "./incomingWebhookRoutes";
+import type {
+  OutboundWebhookDispatchRequest,
+  OutboundWebhookDispatchResponse,
+} from "@dohc/workspace-contracts/http-step-approvals";
+import {
+  createNoticeRoutes,
+  createNoticeWaits,
+  NOTICE_POST_BUCKET_CAPACITY,
+  NOTICE_POST_MAX_SENDERS,
+  NOTICE_POST_REFILL_PER_SECOND,
+} from "./noticeRoutes";
+import {
+  createAutomationPressRateLimiters,
+  createAutomationPressRoutes,
+} from "./automationPressRoutes";
+import {
+  AUTOMATION_HOST_BUCKET_CAPACITY,
+  AUTOMATION_HOST_MAX_OWNERS,
+  AUTOMATION_HOST_REFILL_PER_SECOND,
+  createAutomationHostRoutes,
+} from "./automationHostRoutes";
 import { createAutomationServerRoutes, type ServerRuns } from "./automationServerRoutes";
 import { createWorkspaceBlobRoutes } from "./workspaceBlobRoutes";
 import { createAccountFeedWaits } from "./accountFeed";
-import { createAccountOperationRateLimiter, createAccountOperationRoute } from "./accountOperationRoutes";
+import {
+  createAccountOperationRateLimiter,
+  createAccountOperationRoute,
+} from "./accountOperationRoutes";
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
@@ -72,17 +134,31 @@ import { createLinkCredentialRoutes } from "./linkCredentialRoutes";
 import { createAgentChatRoutes } from "./agentChatRoutes";
 import { createAgentConnectionRoutes } from "./agentConnectionRoutes";
 import { createPersonalAgentToolRoutes } from "./personalAgentRoutes";
-import { createPersonalAgents, respondToWorkspaceName, type PersonalAgents } from "./personalAgents";
+import {
+  createPersonalAgents,
+  respondToWorkspaceName,
+  type PersonalAgents,
+} from "./personalAgents";
 import type { CredentialFence } from "@dohc/workspace-auth/credentialFence";
 import type { SendEmail } from "@dohc/workspace-auth/smtp";
 import type { AppAuth } from "@dohc/workspace-auth/appAuth";
-import { accountDisplayName, createMentionAccountNameRefresher, readAccountDisplayNames, type LookupUserDisplayNames } from "./accountDisplayName";
+import {
+  accountDisplayName,
+  createMentionAccountNameRefresher,
+  readAccountDisplayNames,
+  type LookupUserDisplayNames,
+} from "./accountDisplayName";
 import { createDiscussionRoutes } from "./discussionRoutes";
 import { shareSenderLabel as formatShareSender } from "@dohc/security-contract/share-labels";
 import { createShareReadQueries } from "./shareReadQueries";
 import { createLinkChatRoutes } from "./linkChatRoutes";
 import { createLinkReadRoutes } from "./linkReadRoutes";
-import { createLinkAuthorityResolver, type LinkAuthority, type LinkAuthorityResolver, type LinkJsonResponse } from "./linkAuthority";
+import {
+  createLinkAuthorityResolver,
+  type LinkAuthority,
+  type LinkAuthorityResolver,
+  type LinkJsonResponse,
+} from "./linkAuthority";
 import { createShareSummaries } from "./shareSummaries";
 import { createShareGrantRoutes, type ShareGrantTransitionRoute } from "./shareGrantRoutes";
 import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoutes";
@@ -91,7 +167,28 @@ import type { StorageContext } from "./storage/context";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { canvasInvitationUrlFor } from "./shareInvitationMessage";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
-import { hashRelayExchangeKey, LinkEgressRateLimiter, LINK_EXCHANGE_BUCKET_CAPACITY, LINK_EXCHANGE_REFILL_PER_SECOND, LINK_EXCHANGE_MAX_IPS, LINK_EXCHANGE_GLOBAL_BUCKET_CAPACITY, LINK_EXCHANGE_GLOBAL_REFILL_PER_SECOND, LINK_READ_BUCKET_CAPACITY, LINK_READ_REFILL_PER_SECOND, LINK_READ_MAX_CAPABILITIES, LINK_GRANT_LOG_READ_BUCKET_CAPACITY, LINK_GRANT_LOG_READ_REFILL_PER_SECOND, LINK_GRANT_READ_BUCKET_CAPACITY, LINK_GRANT_READ_REFILL_PER_SECOND, LINK_LOG_READ_BUCKET_CAPACITY, LINK_LOG_READ_REFILL_PER_SECOND, mintLinkBearer, mintLinkHandoffCode, validateLinkCapability, verifyRelayExchangeKey } from "./linkSecurity";
+import {
+  hashRelayExchangeKey,
+  LinkEgressRateLimiter,
+  LINK_EXCHANGE_BUCKET_CAPACITY,
+  LINK_EXCHANGE_REFILL_PER_SECOND,
+  LINK_EXCHANGE_MAX_IPS,
+  LINK_EXCHANGE_GLOBAL_BUCKET_CAPACITY,
+  LINK_EXCHANGE_GLOBAL_REFILL_PER_SECOND,
+  LINK_READ_BUCKET_CAPACITY,
+  LINK_READ_REFILL_PER_SECOND,
+  LINK_READ_MAX_CAPABILITIES,
+  LINK_GRANT_LOG_READ_BUCKET_CAPACITY,
+  LINK_GRANT_LOG_READ_REFILL_PER_SECOND,
+  LINK_GRANT_READ_BUCKET_CAPACITY,
+  LINK_GRANT_READ_REFILL_PER_SECOND,
+  LINK_LOG_READ_BUCKET_CAPACITY,
+  LINK_LOG_READ_REFILL_PER_SECOND,
+  mintLinkBearer,
+  mintLinkHandoffCode,
+  validateLinkCapability,
+  verifyRelayExchangeKey,
+} from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createMessageDeleteRoute } from "./messageDeleteRoute";
 import { PresenceHub } from "./presence";
@@ -102,7 +199,11 @@ import { parseShareId, parseWorkspaceId } from "./requestInputs";
 import type { ShareSelector } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import type { AutomationServer } from "./storage/automationHosts";
-import { authorizeShareAction, type AuthorizedShareAction, type ShareAction } from "./shareAuthorization";
+import {
+  authorizeShareAction,
+  type AuthorizedShareAction,
+  type ShareAction,
+} from "./shareAuthorization";
 import { errorResponse, invalidLinkCapability, notFound, RelayError, relayError } from "./errors";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { serverLogLine } from "./serverLogWords";
@@ -1780,11 +1881,7 @@ export function createSyncRelayHandler({
       fromDesktop(request, actor.userId),
     );
     // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
-    if (
-      answer.ok &&
-      "publicationId" in route &&
-      route.action !== "read"
-    )
+    if (answer.ok && "publicationId" in route && route.action !== "read")
       phoneApps.end({
         userId: actor.userId,
         workspaceId: route.workspaceId,

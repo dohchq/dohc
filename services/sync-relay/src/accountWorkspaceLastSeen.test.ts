@@ -1,12 +1,26 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
-import { UnauthorizedError, type AccountSession, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { LAST_SEEN_FUTURE_SKEW_MS, LAST_SEEN_MAX_BODY_BYTES } from "@dohc/workspace-contracts/last-seen";
+import {
+  UnauthorizedError,
+  type AccountSession,
+  type ResolveAccountSession,
+} from "@dohc/workspace-auth/session";
+import {
+  LAST_SEEN_FUTURE_SKEW_MS,
+  LAST_SEEN_MAX_BODY_BYTES,
+} from "@dohc/workspace-contracts/last-seen";
 import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
 import { maxRequestBodyBytes } from "./relayRoutes";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { claimWorkspace, closeTestStorages, denialBytes, json, testHandler, testStorage } from "./testing";
+import {
+  claimWorkspace,
+  closeTestStorages,
+  denialBytes,
+  json,
+  testHandler,
+  testStorage,
+} from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -202,5 +216,4 @@ describe("workspace last-seen cursor routes", () => {
     }
     expect(status).toBe(503);
   });
-
 });

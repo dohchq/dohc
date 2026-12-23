@@ -13,8 +13,16 @@ import type { ServiceHostedSet } from "./serviceLiveHost";
 import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
 import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import type { ServiceHostedHold } from "./serviceHostedReplication";
-import { fixture as ticketFixture, binding, scope, retainServiceActivation } from "./liveTickets.test-helper";
-import { attachLiveJournalHistory, createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
+import {
+  fixture as ticketFixture,
+  binding,
+  scope,
+  retainServiceActivation,
+} from "./liveTickets.test-helper";
+import {
+  attachLiveJournalHistory,
+  createLiveJournalHistoryAuthority,
+} from "./storage/liveJournalHistory";
 import { createNamedFrameChanges } from "./liveHostChanges";
 import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";

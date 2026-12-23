@@ -1,5 +1,21 @@
-import { chatSideOf, groupChannelIsOrdinary, isGroupSelector, effectiveShareSelector, isLiveEditShareSelector, parseStoredAnyShareSelectorJson, type ShareLabelReader, storedSelectorReadable, type StoredAnyShareSelector } from "./shareFilter";
-import type { SyncRelayStorage, SyncRelayGrantedShareRow, SyncRelayShareWithGrantRow, SyncRelayShareGrantRow, SyncRelayLinkInventoryRow } from "./storage";
+import {
+  chatSideOf,
+  groupChannelIsOrdinary,
+  isGroupSelector,
+  effectiveShareSelector,
+  isLiveEditShareSelector,
+  parseStoredAnyShareSelectorJson,
+  type ShareLabelReader,
+  storedSelectorReadable,
+  type StoredAnyShareSelector,
+} from "./shareFilter";
+import type {
+  SyncRelayStorage,
+  SyncRelayGrantedShareRow,
+  SyncRelayShareWithGrantRow,
+  SyncRelayShareGrantRow,
+  SyncRelayLinkInventoryRow,
+} from "./storage";
 
 // The selector KIND from a stored row, without trusting the rest of it. A
 // row can be damaged in every other dimension and still say honestly which

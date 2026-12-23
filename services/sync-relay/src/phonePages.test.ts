@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
-import { UnauthorizedError, type ResolveAccountSession, type StoredAccountSession } from "@dohc/workspace-auth/session";
+import {
+  UnauthorizedError,
+  type ResolveAccountSession,
+  type StoredAccountSession,
+} from "@dohc/workspace-auth/session";
 import { createAccountFeedWaits } from "./accountFeed";
 import { createAccountOperationRoute } from "./accountOperationRoutes";
 import { createChatWakeWaits } from "./chatWakeRoutes";

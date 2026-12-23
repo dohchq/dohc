@@ -249,10 +249,7 @@ export async function runAccountOperation(
         await authorize();
         const read = await timed(
           "read",
-          untilAborted(
-            answer(server.storage, replica, input.workspaceId, request),
-            signal,
-          ),
+          untilAborted(answer(server.storage, replica, input.workspaceId, request), signal),
         );
         const result =
           request.operation === "groupsFull" && input.visitor.phone
@@ -488,9 +485,7 @@ export function serverChats(
         if (found?.status === "found") {
           known.set(
             objectId,
-            pathShown(found.path)
-              ? { kind: "placed", path: found.path }
-              : { kind: "hidden" },
+            pathShown(found.path) ? { kind: "placed", path: found.path } : { kind: "hidden" },
           );
           continue;
         }
@@ -544,8 +539,7 @@ function withoutSecretFiles(
     placed: ReadonlyMap<string, Placement>,
     objectId: string | undefined,
     hint: string | undefined,
-  ) =>
-    !pathShown(hint) || (objectId !== undefined && placed.get(objectId)?.kind === "hidden");
+  ) => !pathShown(hint) || (objectId !== undefined && placed.get(objectId)?.kind === "hidden");
   // Threads this read already listed, placed as `place` placed them.
   const listed = new Set<string>();
   const threads = async <
@@ -768,9 +762,7 @@ async function serverFileList(
   const { holdsWork } = replica;
   const list = await read();
   if (!list.ok || holdsWork) return list;
-  const logged = storage
-    .accountFeedFilePaths(workspaceId)
-    .filter((file) => pathShown(file.path));
+  const logged = storage.accountFeedFilePaths(workspaceId).filter((file) => pathShown(file.path));
   const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
   const listed = new Set(list.files.map((file) => file.path));
   return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&

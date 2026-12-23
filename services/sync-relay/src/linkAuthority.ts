@@ -147,8 +147,7 @@ export function createLinkAuthorityResolver(input: {
     | "personalCredentialOwner"
     | "authenticatePersonalAuthority"
     | "ownerReach"
-  > &
-    { readonly workspaces: Pick<Workspaces, "intake" | "isOwnedBy"> };
+  > & { readonly workspaces: Pick<Workspaces, "intake" | "isOwnedBy"> };
   /** The account behind the owner's cookie. A fenced account is already refused. */
   resolveActor: ResolveActor;
   /** share-web's origin, which an owner's request names. */
@@ -240,7 +239,10 @@ export function createLinkAuthorityResolver(input: {
   // ownership is checked again on every read.
   const owner = (userId: string, workspaceId: string): LinkAuthority => {
     // An intake's owner reads its records through its Collection, never as files.
-    if (!storage.workspaces.isOwnedBy(workspaceId, userId) || storage.workspaces.intake(workspaceId))
+    if (
+      !storage.workspaces.isOwnedBy(workspaceId, userId) ||
+      storage.workspaces.intake(workspaceId)
+    )
       throw invalidLinkCapability();
     const files = fileSideOf({ kind: "workspace", reach: storage.ownerReach(workspaceId) });
     if (!files) throw invalidLinkCapability();

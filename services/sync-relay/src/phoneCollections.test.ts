@@ -1191,32 +1191,26 @@ it("uploads, attaches, and downloads Collection attachments for the Owner, enfor
   expect(svgUp.status).toBe(200);
   const svgFileId = (svgUp.body.result as { file: { fileId: string } }).file.fileId;
   expect(
-    await f.op(
-      "collectionEdit",
-      {
-        datasetId: ATT_DS,
-        tableId: ATT_TBL,
-        recordId: "exp-1",
-        fieldId: ATT_FILE,
-        value: svgFileId,
-        expectedVersion: 2,
-        revision: 1,
-        revisionSha256: attRev.revisionSha256,
-        idempotencyKey: id(214),
-      },
-    ),
-  ).toEqual(ok({ saved: { version: 3, priorValue: file1.file.fileId } }));
-
-  const svgRead = await f.opRaw(
-    "collectionAttachmentRead",
-    {
+    await f.op("collectionEdit", {
       datasetId: ATT_DS,
       tableId: ATT_TBL,
       recordId: "exp-1",
       fieldId: ATT_FILE,
-      fileId: svgFileId,
-    },
-  );
+      value: svgFileId,
+      expectedVersion: 2,
+      revision: 1,
+      revisionSha256: attRev.revisionSha256,
+      idempotencyKey: id(214),
+    }),
+  ).toEqual(ok({ saved: { version: 3, priorValue: file1.file.fileId } }));
+
+  const svgRead = await f.opRaw("collectionAttachmentRead", {
+    datasetId: ATT_DS,
+    tableId: ATT_TBL,
+    recordId: "exp-1",
+    fieldId: ATT_FILE,
+    fileId: svgFileId,
+  });
   expect(svgRead.status).toBe(200);
   expect(svgRead.headers.get("content-type")).toBe("application/octet-stream");
   expect(svgRead.headers.get("x-content-type-options")).toBe("nosniff");
@@ -1225,16 +1219,13 @@ it("uploads, attaches, and downloads Collection attachments for the Owner, enfor
 
   expect(
     (
-      await f.opRaw(
-        "collectionAttachmentRead",
-        {
-          datasetId: ATT_DS,
-          tableId: ATT_TBL,
-          recordId: "exp-1",
-          fieldId: ATT_FILE,
-          fileId: file1.file.fileId,
-        },
-      )
+      await f.opRaw("collectionAttachmentRead", {
+        datasetId: ATT_DS,
+        tableId: ATT_TBL,
+        recordId: "exp-1",
+        fieldId: ATT_FILE,
+        fileId: file1.file.fileId,
+      })
     ).status,
   ).toBe(404);
 });
