@@ -33,6 +33,7 @@ import { noticeRows } from "./noticeRows";
 import { LiveRecoveryPackageNotices, type LiveRecoveryPackage } from "./LiveRecoveryPackageNotices";
 import { useInstallationNotices } from "./installationNotices";
 import { useOpenShareToEdit } from "./shareCopyEdit";
+import { useSignInNotEndedNotice } from "./useSignInNotEndedNotice";
 import { useUsageRecordStops } from "./usageRecordStops";
 import { useAutomationHolds } from "./useAutomationHolds";
 import { useCaptureHoldNotices } from "./useCaptureHoldNotices";
@@ -478,6 +479,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     [reportShellFailure],
   );
   useUsageRecordStops(reportUsageRecordStop);
+
+  const reportSignInNotEnded = useCallback(
+    (message: string) => reportShellFailure({ message, kind: "sign-in-not-ended" }),
+    [reportShellFailure],
+  );
+  useSignInNotEndedNotice(reportSignInNotEnded);
 
   const reportCollectionCopiesLeft = useCallback(
     (notice: { message: string; toast: boolean; retry: () => void }) =>

@@ -1,0 +1,90 @@
+import type { CloudCredentials } from "./cloudCredentialStore";
+
+// Ends, on the server, the sign-in that Disconnect removed from this computer,
+// so a copy of its token stops working. Disconnect never waits for this.
+//
+// This computer's chat runners are withdrawn with the same token, so that goes
+// first. A withdrawal that hangs holds this up only for SESSION_END_WAIT_MS:
+// the relay's runner lease already covers a missed one. The token is never
+// kept for a later try. When the server doesn't confirm, the person is told
+// that the sign-in there may still be active.
+
+/** How long the chat runners' withdrawal may hold up ending the sign-in. */
+export const SESSION_END_WAIT_MS = 15_000;
+/** How long the server may take to end it. */
+export const SESSION_END_REQUEST_MS = 10_000;
+/** How long quitting may wait for it, well inside the shutdown budget. */
+export const SESSION_END_QUIT_MS = 2_000;
+
+/** A sign-in the server did not confirm it ended. It never carries the token. */
+export interface UnendedCloudSession {
+  serverUrl: string;
+  email: string;
+}
+
+export interface CloudSessionEndOptions {
+  /** Settles once the chat runners of the account that just left are withdrawn, or that has failed. */
+  runnersWithdrawn(): Promise<void>;
+  /** The server did not confirm. Called at most once for each sign-in. */
+  unconfirmed(session: UnendedCloudSession): void;
+  log(error: unknown): void;
+  fetch?: typeof fetch;
+  timeout?(ms: number): AbortSignal;
+}
+
+export interface CloudSessionEnd {
+  /** Ends exactly this sign-in, by its own token, so a newer one is never touched. Never rejects. */
+  end(credentials: Pick<CloudCredentials, "serverUrl" | "email" | "token">): Promise<void>;
+  /** Quit: waits for no withdrawal any more, and gives what is left SESSION_END_QUIT_MS. */
+  stop(): Promise<void>;
+}
+
+export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSessionEnd {
+  const fetchImpl = options.fetch ?? fetch;
+  const timeout = options.timeout ?? ((ms: number) => AbortSignal.timeout(ms));
+  const quitting = new AbortController();
+  const running = new Set<Promise<void>>();
+
+  async function request({ serverUrl, token }: { serverUrl: string; token: string }) {
+    const response = await fetchImpl(`${serverUrl}/api/auth/sign-out`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+      redirect: "error",
+      credentials: "omit",
+      signal: timeout(SESSION_END_REQUEST_MS),
+    });
+    await response.body?.cancel();
+    // 401: the server had already ended it.
+    if (!response.ok && response.status !== 401)
+      throw new Error(`The server answered ${response.status} to ending a sign-in.`);
+  }
+
+  return {
+    end(credentials) {
+      const ending = (async () => {
+        const limit = AbortSignal.any([quitting.signal, timeout(SESSION_END_WAIT_MS)]);
+        await Promise.race([options.runnersWithdrawn().catch(options.log), aborted(limit)]);
+        try {
+          await request(credentials);
+        } catch (error) {
+          options.log(error);
+          options.unconfirmed({ serverUrl: credentials.serverUrl, email: credentials.email });
+        }
+      })().finally(() => running.delete(ending));
+      running.add(ending);
+      return ending;
+    },
+    async stop() {
+      quitting.abort();
+      if (running.size > 0)
+        await Promise.race([Promise.all(running), aborted(timeout(SESSION_END_QUIT_MS))]);
+    },
+  };
+}
+
+function aborted(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    signal.addEventListener("abort", () => resolve(), { once: true });
+  });
+}

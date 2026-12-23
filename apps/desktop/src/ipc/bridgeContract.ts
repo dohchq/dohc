@@ -8243,6 +8243,14 @@ export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 
 export const UsageRecordStoppedEvent = z.undefined();
 
+// Disconnect removed this sign-in from this computer, but its server did not
+// confirm that it ended there.
+export const SignInNotEndedEvent = z.object({
+  serverUrl: z.string().min(1).max(2048),
+  email: z.string().min(1).max(320),
+});
+export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
+
 export const usageRecordOperations = {
   readUsageRecord: {
     capabilityId: "usage.read",
@@ -9973,6 +9981,11 @@ export const windowEvents = {
   usageRecordStopped: {
     channel: "desktop:usage-record-stopped",
     payload: UsageRecordStoppedEvent,
+    audience: "every-window",
+  },
+  signInNotEnded: {
+    channel: "desktop:sign-in-not-ended",
+    payload: SignInNotEndedEvent,
     audience: "every-window",
   },
   crashReportChanged: {

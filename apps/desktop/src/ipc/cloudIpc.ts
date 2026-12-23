@@ -85,6 +85,8 @@ export function registerCloudIpcHandlers<
     "start" | "poll" | "status" | "logout" | "credentials" | "completedAttempt"
   >;
   clearCachedCredentials(): void;
+  /** Ends a session Disconnect removed from this computer on its server, in the background. */
+  endSession(session: CloudCredentials): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
@@ -327,7 +329,10 @@ export function registerCloudIpcHandlers<
     assertTrustedSender(event);
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
-      logout: () => cloudLogin().logout(),
+      logout: async () => {
+        const removed = await cloudLogin().logout();
+        if (removed) dependencies.endSession(removed);
+      },
       clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>

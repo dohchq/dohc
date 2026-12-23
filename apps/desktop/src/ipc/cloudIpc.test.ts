@@ -129,8 +129,9 @@ async function harness() {
     })),
     credentials: vi.fn<CloudLogin["credentials"]>(async () => credentials),
     completedAttempt: vi.fn<CloudLogin["completedAttempt"]>(async () => 1),
-    logout: vi.fn(async () => {
+    logout: vi.fn<CloudLogin["logout"]>(async () => {
       steps.push("logout");
+      return credentials;
     }),
   };
   const stop = vi.fn(async () => {
@@ -292,6 +293,9 @@ async function harness() {
     await options.afterActivityOpen();
   });
   const confirmAccountSwitch = vi.fn(async () => true);
+  const endSession = vi.fn<Dependencies["endSession"]>(() => {
+    steps.push("end-session");
+  });
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   registerCloudIpcHandlers<string, Event, Operation>({
     registerHandler: (channel, handler) => {
@@ -307,6 +311,7 @@ async function harness() {
       steps.push("clear");
       cache.clear();
     },
+    endSession,
     refreshCredentialCache: async () => {
       steps.push("refresh");
       await cache.refresh(login.credentials);
@@ -449,6 +454,7 @@ async function harness() {
     notify,
     changing,
     ready,
+    endSession,
     createFolder,
     cleanup,
     steps,
@@ -480,6 +486,21 @@ describe("registered cloud handlers", () => {
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
     for (const method of Object.values(h.login)) expect(method).not.toHaveBeenCalled();
     expect(h.steps).toEqual([]);
+  });
+
+  it("ends on the server exactly the session Disconnect removed, and nothing when it stays", async () => {
+    const h = await harness();
+    await h.invoke(CHANNELS.cloudLogout);
+    expect(h.endSession).toHaveBeenCalledExactlyOnceWith(credentials);
+    // The cached credentials go first, which starts the chat runners' withdrawal the ending waits for.
+    expect(h.steps.slice(0, 3)).toEqual(["clear", "logout", "end-session"]);
+
+    h.endSession.mockClear();
+    h.login.logout.mockRejectedValueOnce(new Error("disk full"));
+    await expect(h.invoke(CHANNELS.cloudLogout)).rejects.toThrow("disk full");
+    h.login.logout.mockResolvedValueOnce(null);
+    await h.invoke(CHANNELS.cloudLogout);
+    expect(h.endSession).not.toHaveBeenCalled();
   });
 
   it("derives stop from the current window and refuses renderer-supplied identities", async () => {

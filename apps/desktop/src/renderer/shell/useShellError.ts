@@ -98,6 +98,7 @@ export type ShellErrorKind =
   | "cloud-sync"
   | "collections-waiting"
   | "collection-copies-left"
+  | "sign-in-not-ended"
   | "sync-refusal"
   | "share-refresh"
   | "share-capture"
