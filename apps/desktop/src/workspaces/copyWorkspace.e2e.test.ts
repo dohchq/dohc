@@ -52,7 +52,7 @@ const openStore = (workspace: { workspaceId: string; rootPath: string; attachmen
 it.skipIf(engine.missing)(
   "copies notes, a Collection, a canvas and its Room into a workspace that opens on its own",
   async () => {
-    // The engine keeps both workspaces open until afterAll, and Windows deletes no open file.
+    // The old workspace stays open until afterAll, and Windows deletes no open file.
     const scratch = createSuiteTestScratchSync("dohc-copy-e2e-");
     const folder = (name: string) =>
       createWorkspaceFolderWithFreshness({
