@@ -517,8 +517,14 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         );
       if (changed.some(touches)) later(workspaceId);
     },
-    pulled(workspaceId: string, applied: boolean) {
+    pulled(workspaceId: string, applied: boolean, uploadRefused = false) {
       const entry = watch(workspaceId);
+      // Sending uploads first, and the server has no room. The first pull after
+      // an upload gets through sends what arrived meanwhile.
+      if (uploadRefused) {
+        entry.parked ||= applied;
+        return;
+      }
       if (
         sending &&
         (applied ||

@@ -34,7 +34,7 @@ export function syncFailureWords(failure: Pick<CloudSyncFailure, "cause" | "deta
           : failure.cause === "workspace-unavailable"
             ? `${NOT_ON_SERVER} dohc will keep trying to sync.`
             : failure.cause === "limit-reached"
-              ? "Sync is paused because this account or home reached a limit on the server. Your existing work stays readable and exportable."
+              ? "dohc can't send new changes because this account or home reached a limit on the server. Changes from your other devices still arrive. Your existing work stays readable and exportable."
               : "dohc could not sync this workspace. Try again.",
   };
 }
