@@ -1010,7 +1010,7 @@ fn probe_page_target(
         return Ok(state);
     }
     Ok(match probe_target(probe, path, kind) {
-        ProjectionTargetState::Binary { sha256 } if store.holds_whole_content(&sha256)? => {
+        ProjectionTargetState::Binary { sha256 } if store.holds_whole_content(&sha256, true)? => {
             ProjectionTargetState::Binary { sha256 }
         }
         _ => state,

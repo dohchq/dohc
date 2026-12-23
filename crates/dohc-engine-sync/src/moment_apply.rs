@@ -3,6 +3,7 @@ use dohc_engine_collab::live_update_application::ReleasedTails;
 use dohc_engine_collab::reader_resolver::ReaderResolver;
 use dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES;
 use dohc_engine_domain::collections::{COLLECTION_SCHEMA_FILENAME, is_collection_markdown_path};
+use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_files::{
     PathClassification, classify_engine_file_path_normalized, search_policy::SearchPolicySnapshot,
 };
@@ -3352,6 +3353,7 @@ fn ensure_file_object(
             workspace_id,
             &payload.object_id,
             &payload.payload_after_blob_sha256,
+            (payload.operation != "delete").then_some(payload.payload_after_path.as_str()),
         )?;
     }
     Ok(())
@@ -3359,17 +3361,28 @@ fn ensure_file_object(
 
 /// Track a file another computer sent when `sha256` is past the size every
 /// other file stops at, so this computer reads and writes it at that size too.
+/// Refuse one at a text file's `path`: text keeps its limit, so capture would
+/// record a deletion there. dohc itself never puts one there.
 pub(crate) fn track_received_large_file(
     tx: &Transaction<'_>,
     workspace_id: &str,
     object_id: &str,
     sha256: &str,
+    path: Option<&str>,
 ) -> Result<(), SyncError> {
-    if dohc_engine_storage::is_stored_in_parts(tx, sha256)?
-        && require_binary_blob(tx, sha256)? > MAX_CAPTURE_BINARY_FILE_BYTES as i64
+    if !dohc_engine_storage::is_large_content(tx, sha256)?
+        || require_binary_blob(tx, sha256)? <= MAX_CAPTURE_BINARY_FILE_BYTES as i64
     {
-        dohc_engine_storage::track_large_file(tx, workspace_id, object_id)?;
+        return Ok(());
     }
+    if path.is_some_and(|path| is_text_media_type(media_type_for_path(path), path)) {
+        return Err(SyncError::InvalidInput {
+            reason: "a large file cannot take the name of a text file",
+        });
+    }
+    // Content that was here in one row brought no parts, and so no tables.
+    dohc_engine_storage::enable_large_files_in_tx(tx, crate::relay::now_ms())?;
+    dohc_engine_storage::track_large_file(tx, workspace_id, object_id)?;
     Ok(())
 }
 

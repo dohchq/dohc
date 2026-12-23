@@ -542,3 +542,109 @@ fn a_refused_change_does_not_make_a_file_known_elsewhere() {
     assert!(!files.contains("film film.mov"), "{files}");
     assert_eq!(conflicts, None);
 }
+
+#[test]
+fn a_large_file_whose_content_was_here_in_one_row_arrives() {
+    let films = [film(&[]), film(&[(3, 1)])];
+    // Alone, or with a version that comes in parts.
+    for versions in [&films[..1], &films[..]] {
+        let sha256 = hex_sha256(&versions[0]);
+        let (_scratch, _path, mut engine) = home();
+        engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_binary_blob(tx, &versions[0])
+            })
+            .unwrap();
+        let client = RelaySyncClient::new(relay_with(versions));
+        let page = fetch(&client, &mut engine).unwrap();
+        apply(&client, &mut engine, &page, versions.len());
+        assert_eq!(
+            files_and_conflicts(&engine),
+            (Some("film film.mov".into()), None)
+        );
+        assert!(
+            engine
+                .read_with(|conn| is_large_file(conn, "ws", "film"))
+                .unwrap()
+        );
+        assert!(engine.get_binary_blob(&sha256).unwrap().as_ref() == Some(&versions[0]));
+        if let Some(second) = versions.get(1) {
+            assert!(read(&engine, second) == *second);
+        }
+    }
+}
+
+/// Text keeps its limit, so capture would take such a file for a deleted one.
+#[test]
+fn a_large_file_is_refused_at_a_text_files_name() {
+    let versions = [film(&[]), film(&[]), film(&[(3, 1)])];
+    for change in ["write", "rename", "version"] {
+        let (_scratch, _path, mut engine) = home();
+        let mut relay = relay_with(&versions);
+        let op = &mut relay.pages.get_mut(&1).unwrap().ops[0];
+        op.origin_id = "broken-peer".into();
+        op.origin_seq = 0;
+        op.payload["momentId"] = json!("broken");
+        op.payload["payloadAfterPath"] = json!("film.txt");
+        match change {
+            "write" => {
+                op.payload["objectId"] = json!("other");
+                op.payload["path"] = json!("film.txt");
+                op.payload["beforePresent"] = json!("absent");
+                for side in ["ObjectId", "VersionId", "Path", "ContentKind", "BlobSha256"] {
+                    op.payload[format!("before{side}")] = json!(null);
+                }
+                for side in ["BlobSha256", "Path", "ContentKind"] {
+                    op.payload[format!("payloadBefore{side}")] = json!(null);
+                }
+                for side in ["UpdatedAtMs", "LatestMomentId", "Metadata"] {
+                    op.payload[format!("before{side}")] = json!(null);
+                }
+            }
+            "rename" => op.payload["operation"] = json!("rename"),
+            _ => {
+                op.op_kind = "version.create".into();
+                op.payload = json!({
+                    "versionId": "draft", "name": "Draft", "kind": "named",
+                    "forkVersionId": "main", "forkMomentId": "film-0", "createdAtMs": 2_000,
+                    "forkSnapshots": [{
+                        "objectId": "film", "objectCreatedAtMs": 1, "path": "film.txt",
+                        "contentKind": "binary", "blobSha256": hex_sha256(&versions[0]),
+                        "byteLength": versions[0].len(), "updatedAtMs": 2_000,
+                        "latestMomentId": "film-0", "metadata": {"origin": "sync"},
+                    }],
+                });
+            }
+        }
+        // The next change is the film's own, and it still arrives.
+        let op = &mut relay.pages.get_mut(&2).unwrap().ops[0];
+        op.origin_seq = 1;
+        op.payload["beforeLatestMomentId"] = json!("film-0");
+        op.payload["beforeUpdatedAtMs"] = json!(2_000);
+
+        let client = RelaySyncClient::new(relay);
+        let page = fetch(&client, &mut engine).unwrap();
+        apply(&client, &mut engine, &page, 2);
+        let refused: Option<String> = engine
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT group_concat(reason_message) FROM replication_pending_refusals",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert!(
+            refused
+                .as_deref()
+                .is_some_and(|why| why.contains("name of a text file")),
+            "{change}: {refused:?}"
+        );
+        assert_eq!(
+            files_and_conflicts(&engine),
+            (Some("film film.mov".into()), None),
+            "{change}"
+        );
+        assert!(read(&engine, &versions[2]) == versions[2]);
+    }
+}

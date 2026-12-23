@@ -136,8 +136,8 @@ use crate::policy::{
 };
 use dohc_engine_storage::{
     Displacement, DisplacementResolution, DisplacementSpec, DisplacementState, EngineStore,
-    FaultInjector, FaultPoint, JobStatus, MaterializationJob, MaterializationOperation, Preimage,
-    StorageError, hex_sha256,
+    FaultInjector, FaultPoint, JobStatus, MAX_ORDINARY_FILE_BYTES, MaterializationJob,
+    MaterializationOperation, Preimage, StorageError, hex_sha256,
 };
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
@@ -2318,7 +2318,9 @@ fn materialize_cross_volume(
     }
     let recorded_preimage = match &job.preimage {
         Preimage::Present(expected) => {
-            expected == &hex_sha256(b"") || store.holds_whole_content(expected)?
+            let is_large = std::fs::metadata(target)
+                .is_ok_and(|file| file.len() > MAX_ORDINARY_FILE_BYTES as u64);
+            expected == &hex_sha256(b"") || store.holds_whole_content(expected, is_large)?
         }
         Preimage::Absent => true,
     };
@@ -3199,7 +3201,8 @@ fn inspect_displaced(
     let known = if bytes.is_empty() {
         expected == hex_sha256(b"")
     } else {
-        expected_bytes && store.holds_whole_content(&sha256)?
+        expected_bytes
+            && store.holds_whole_content(&sha256, bytes.len() > MAX_ORDINARY_FILE_BYTES)?
     };
     if known {
         Ok(Inspected::Known {

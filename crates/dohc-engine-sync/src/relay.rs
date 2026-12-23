@@ -1046,6 +1046,8 @@ fn store_mutation_stamp(store: &EngineStore) -> Result<StoreMutationStamp, Relay
 struct MissingBlob {
     sha256: String,
     kinds: Vec<BlobKind>,
+    /// Whether it is only a file's own content.
+    file: bool,
     constraint: &'static str,
     limit_bytes: usize,
 }
@@ -6811,7 +6813,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 workspace_id,
                 identity,
                 chunk,
-                &files,
                 false,
                 faults,
             )?;
@@ -6854,7 +6855,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 workspace_id,
                 identity,
                 chunk,
-                &state.uses.files,
                 likely_small,
                 faults,
             )?;
@@ -6996,7 +6996,6 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         workspace_id: &str,
         identity: &crate::SyncIdentity,
         chunk: &[MissingBlob],
-        files: &BTreeSet<String>,
         likely_small: bool,
         faults: &dyn FaultInjector,
     ) -> Result<(usize, Vec<ArrivingFile>), RelayError> {
@@ -7056,9 +7055,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
                 .map_err(|_| RelayError::BlobInvalid)?;
             for kind in &blob.kinds {
-                match verified
-                    .hydrate(store, *kind, files.contains(&blob.sha256), faults)
-                    .map_err(|error| match error {
+                match verified.hydrate(store, *kind, blob.file, faults).map_err(
+                    |error| match error {
                         SyncError::BlobInvalid => RelayError::BlobInvalid,
                         SyncError::BlobTooLarge {
                             constraint,
@@ -7070,7 +7068,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             observed: ObservedBytes::Exact(observed_bytes),
                         },
                         other => local(other),
-                    })? {
+                    },
+                )? {
                     TxnOutcome::Committed(()) => {}
                     TxnOutcome::Crashed { .. } => {
                         return Err(RelayError::Local("injected-crash".to_owned()));
@@ -7086,7 +7085,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
 /// fails.
 const MAX_FILE_PART_LOSSES: usize = 3;
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
@@ -7173,10 +7172,11 @@ fn collect_missing_blobs(
 ) -> Result<Vec<MissingBlob>, RelayError> {
     let mut pending = Vec::new();
     for (sha256, kinds) in blob_refs {
+        let file = files.contains(sha256);
         let mut missing = Vec::new();
         for &kind in kinds {
-            if kind != BlobKind::Text && is_in_parts(store, sha256)? {
-                if !files.contains(sha256) || !file_in_parts_is_whole(store, sha256, whole_files)? {
+            if kind != BlobKind::Text && is_large_or_in_parts(store, sha256, file)? {
+                if !file || !large_file_is_whole(store, sha256, whole_files)? {
                     missing.push(kind);
                 }
                 continue;
@@ -7198,6 +7198,7 @@ fn collect_missing_blobs(
         pending.push(MissingBlob {
             sha256: sha256.clone(),
             kinds: missing,
+            file,
             constraint,
             limit_bytes,
         });
@@ -7205,16 +7206,25 @@ fn collect_missing_blobs(
     Ok(pending)
 }
 
-fn is_in_parts(store: &EngineStore, sha256: &str) -> Result<bool, RelayError> {
+/// Whether the content here is in parts. For a file's own content, also whether
+/// it is past the ordinary limit: something else can have stored the same bytes
+/// in one row before.
+fn is_large_or_in_parts(store: &EngineStore, sha256: &str, file: bool) -> Result<bool, RelayError> {
     store
-        .read_with(|conn| dohc_engine_storage::is_stored_in_parts(conn, sha256))
+        .read_with(|conn| {
+            if file {
+                dohc_engine_storage::is_large_content(conn, sha256)
+            } else {
+                dohc_engine_storage::is_stored_in_parts(conn, sha256)
+            }
+        })
         .map_err(|error| local(error.into()))
 }
 
-/// Whether a file that is stored here in parts can be used. The parts are read
-/// once per pull: apply goes by the recorded length of a large file, and a
-/// damaged file is downloaded again.
-fn file_in_parts_is_whole(
+/// Whether a large file that is stored here can be used. It is read once per
+/// pull: apply goes by its recorded length, and one that is damaged in parts is
+/// downloaded again.
+fn large_file_is_whole(
     store: &EngineStore,
     sha256: &str,
     whole_files: &WholeFiles,

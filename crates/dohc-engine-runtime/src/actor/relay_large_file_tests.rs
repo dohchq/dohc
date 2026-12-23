@@ -210,6 +210,26 @@ async fn run(
         .await
 }
 
+/// Waits until earlier large writes left the store's log. While it is full, the
+/// store refuses work that a test then takes for a refusal of its own.
+async fn log_written(actor: &ActorHandle) {
+    for _ in 0..1_000 {
+        let written = actor
+            .run(|store, _cache| {
+                let busy: Result<i64, rusqlite::Error> = store.read_with(|conn| {
+                    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| row.get(0))
+                });
+                Ok(busy.is_ok_and(|busy| busy == 0))
+            })
+            .await;
+        if matches!(written, Ok(true)) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the store's log stayed full");
+}
+
 async fn write(actor: &ActorHandle, sql: String) {
     actor
         .run(move |store, _cache| {
@@ -292,6 +312,7 @@ async fn arrives(
 /// Pulls what `films` and `deleted` add to the log.
 async fn pull(actor: &ActorHandle, films: &[Vec<u8>], deleted: bool) {
     let relay = Relay::with(films.to_vec(), deleted, Duration::ZERO);
+    log_written(actor).await;
     let fetched = run(actor, &relay, fetch()).await;
     apply(actor, &relay, fetched, 1).await;
 }
@@ -302,6 +323,7 @@ async fn write_page(
     root: &std::path::Path,
     operation: &'static str,
 ) -> Result<(), RuntimeError> {
+    log_written(actor).await;
     actor
         .materialize_relay_page(
             "ws".into(),
@@ -533,6 +555,7 @@ async fn a_page_never_replaces_or_deletes_large_content_only_the_disk_has() {
             4_000,
         )
     };
+    log_written(&actor).await;
     assert!(approve(hex_sha256(&only_here)).await.is_err());
     assert!(std::fs::read(&disk).unwrap() == only_here);
 
@@ -546,6 +569,10 @@ async fn a_page_never_replaces_or_deletes_large_content_only_the_disk_has() {
         ),
     )
     .await;
+    assert!(write_page(&actor, root, "write").await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+    let shortened = "UPDATE binary_blobs SET byte_length=3, bytes=zeroblob(3) WHERE sha256='";
+    write(&actor, format!("{shortened}{}'", hex_sha256(&only_here))).await;
     assert!(write_page(&actor, root, "write").await.is_err());
     assert!(std::fs::read(&disk).unwrap() == only_here);
 

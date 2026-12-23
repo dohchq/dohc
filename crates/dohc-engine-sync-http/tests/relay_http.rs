@@ -1350,6 +1350,9 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
             "film" if request.target.contains("part=1") => TestResponse::bytes(*b"second"),
             "film" => list(json!({"ok": true, "byteLength": 11, "partSha256s": ["a", "b"]})),
             "unreadable" => list(json!({"ok": true})),
+            "endless" => list(json!({
+                "ok": true, "byteLength": 11, "partSha256s": vec!["a"; 8 * 1024],
+            })),
             // An ordinary JSON file, which only the header would make a list.
             "json" => TestResponse::json(200, json!({"byteLength": 1, "partSha256s": []})),
             other => panic!("unexpected blob {other}"),
@@ -1357,7 +1360,7 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
     });
     let blob = |sha256: &str, part| BlobDownloadSpec {
         sha256: sha256.to_owned(),
-        limit_bytes: 1024,
+        limit_bytes: 1024 * 1024,
         part,
     };
     let results = transport(&server)
@@ -1371,6 +1374,7 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
                 blob("film", Some(1)),
                 blob("unreadable", None),
                 blob("json", None),
+                blob("endless", None),
             ],
         })
         .expect("downloads")
@@ -1387,6 +1391,7 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
     assert!(matches!(results[2], Err(RelayError::InvalidResponse)));
     let json = results[3].as_ref().unwrap();
     assert!(json.parts.is_none() && json.bytes.starts_with(b"{"));
+    assert!(matches!(results[4], Err(RelayError::InvalidResponse)));
 
     let targets = targets.lock().unwrap();
     assert!(!targets[0].contains("part="));

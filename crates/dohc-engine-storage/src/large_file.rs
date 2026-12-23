@@ -21,6 +21,9 @@ use std::io::{Read, Write};
 /// same size, so a part can be sent as it is stored.
 pub const FILE_PART_BYTES: usize = 1024 * 1024;
 
+/// The size up to which every file is recorded. A longer one is a large file.
+pub const MAX_ORDINARY_FILE_BYTES: usize = 10 * 1024 * 1024;
+
 /// The tables a store has once large files are enabled.
 pub(crate) const LARGE_FILE_TABLES: &[&str] = &[
     "file_parts",
@@ -218,16 +221,16 @@ pub fn is_stored_in_parts(conn: &Connection, sha256: &str) -> Result<bool, Stora
     .map_err(StorageError::corrupt)
 }
 
-/// Whether the content stored under `sha256` is in parts, or longer than the
-/// 10 MB up to which every file is recorded.
-pub(crate) fn is_large_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
+/// Whether the content stored under `sha256` is in parts, or longer than
+/// [`MAX_ORDINARY_FILE_BYTES`].
+pub fn is_large_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
     let over_the_cap: bool = conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256 = ?1 AND byte_length > ?2)",
         )
         .and_then(|mut select| {
             select.query_row(
-                rusqlite::params![sha256, 10 * FILE_PART_BYTES as i64],
+                rusqlite::params![sha256, MAX_ORDINARY_FILE_BYTES as i64],
                 |row| row.get(0),
             )
         })

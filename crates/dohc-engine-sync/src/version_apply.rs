@@ -274,6 +274,7 @@ fn insert_shipped_snapshot(
             &op.workspace_id,
             &snapshot.object_id,
             &snapshot.blob_sha256,
+            Some(&snapshot.path),
         )?;
     }
     let (content_kind, text_sha, binary_sha) = if is_binary {

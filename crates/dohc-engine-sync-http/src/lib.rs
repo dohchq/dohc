@@ -43,6 +43,8 @@ const RELAY_API_VERSION: &str = "5";
 /// marks an answer that lists them. The relay refuses a home that holds such a
 /// file to an engine that doesn't send it.
 const FILE_PARTS_HEADER: &str = "x-dohc-file-parts";
+/// A list of the 64 parts a file can have takes about 5 KB.
+const MAX_FILE_PARTS_LIST_BYTES: usize = 16 * 1024;
 const CANCELLABLE_BODY_READ_POLL_INTERVAL: Duration = Duration::from_millis(25);
 /// A canceled synchronous read may live until its transport timeout. Each
 /// limit matches the runtime's concurrency for that kind of read and is
@@ -615,15 +617,21 @@ impl HttpRelayTransport {
                                 .get(FILE_PARTS_HEADER)
                                 .is_some_and(|value| value == "1")
                     });
+                let (read_limit_bytes, overflow) = if lists_parts {
+                    (MAX_FILE_PARTS_LIST_BYTES, RelayError::InvalidResponse)
+                } else {
+                    let overflow = RelayError::BlobTooLarge {
+                        constraint: "MAX_INGEST_BLOB_BYTES",
+                        limit_bytes: blob.limit_bytes,
+                        observed: ObservedBytes::AtLeast(read_limit_bytes),
+                    };
+                    (read_limit_bytes, overflow)
+                };
                 let (bytes, _) = self.bytes_cancellable(
                     response,
                     RequestContext::Blob,
                     read_limit_bytes,
-                    RelayError::BlobTooLarge {
-                        constraint: "MAX_INGEST_BLOB_BYTES",
-                        limit_bytes: blob.limit_bytes,
-                        observed: ObservedBytes::AtLeast(read_limit_bytes),
-                    },
+                    overflow,
                     req.likely_small,
                     &cancelled,
                 )?;

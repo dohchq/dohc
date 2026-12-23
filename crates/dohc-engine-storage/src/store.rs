@@ -1156,9 +1156,10 @@ impl EngineStore {
     }
 
     /// [`Self::holds_content`], and a large file reads back whole. For a caller
-    /// about to remove what may be the only other copy.
-    pub fn holds_whole_content(&self, sha256: &str) -> Result<bool, StorageError> {
-        if !crate::large_file::is_large_content(&self.conn, sha256)? {
+    /// about to remove what may be the only other copy. `is_large` says that
+    /// the other copy is a large file, whatever length is recorded here.
+    pub fn holds_whole_content(&self, sha256: &str, is_large: bool) -> Result<bool, StorageError> {
+        if !is_large && !crate::large_file::is_large_content(&self.conn, sha256)? {
             return self.holds_content(sha256);
         }
         match crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink()) {
