@@ -498,6 +498,7 @@ export function createAccount(options: {
           if (!isCurrent()) return;
           // A sign-in this phone couldn't read before may still be there, so its session ends too.
           const replaced = await store.load().catch(() => null);
+          if (!isCurrent()) return;
           await store.save(stored);
           if (replaced && "token" in replaced && replaced.token !== stored.token)
             void endTokenSession(replaced.origin, replaced.token);

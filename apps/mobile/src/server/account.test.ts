@@ -155,6 +155,33 @@ describe("restoring", () => {
     expect(server.calls).toEqual([]);
   });
 
+  it("leaves the saved sign-in and its session alone when the sign-in that would replace it is cancelled", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(2);
+    await account.restore();
+    await account.startOver();
+    serveSignIn(server);
+    serveSessionEnd(server);
+    const release = tokens.holdLoads();
+    let replacing = false;
+    const load = tokens.store.load.bind(tokens.store);
+    tokens.store.load = () => {
+      replacing = true;
+      return load();
+    };
+    const signIn = account.signIn(server.origin, vi.fn());
+    await vi.waitFor(() => expect(replacing).toBe(true));
+    account.cancelSignIn();
+    release();
+    expect(await signIn).toBe("cancelled");
+    await vi.waitFor(() =>
+      expect(server.paths().filter((path) => path.endsWith("/revoke"))).toHaveLength(1),
+    );
+    expect(tokens.current()).toEqual(SAVED);
+    const ended = server.calls.filter((call) => call.path.endsWith("/revoke"));
+    expect(ended.map((call) => call.headers.authorization)).toEqual(["Bearer tok-2"]);
+  });
+
   it("keeps a Sign out pending when the sign-in after it can't be saved", async () => {
     const server = testServer();
     const tokens = memoryStore(SAVED);
