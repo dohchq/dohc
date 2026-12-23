@@ -1,33 +1,12 @@
 [
  {
-  "name": "win-update",
-  "runner": "windows-2025",
-  "artifact": "rc-desktop-Windows-x64",
-  "run": 51386144241,
-  "where": "win",
-  "parts": [
-   "update"
-  ]
- },
- {
-  "name": "win-sync",
-  "runner": "windows-2025",
-  "artifact": "rc-desktop-Windows-x64",
-  "run": 51386144241,
-  "where": "win",
+  "name": "mac-sync",
+  "runner": "macos-15",
+  "artifact": "rc-mac-arm64",
+  "run": 51382675973,
+  "where": "mac",
   "parts": [
    "sync"
-  ]
- },
- {
-  "name": "win-rest",
-  "runner": "windows-2025",
-  "artifact": "rc-desktop-Windows-x64",
-  "run": 51386144241,
-  "where": "win",
-  "parts": [
-   "full",
-   "link"
   ]
  }
 ]
