@@ -60,6 +60,7 @@ import { createSketch } from "../server/phoneSketches";
 import { writesIn } from "../server/phoneWrites";
 import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
+import { useExpectSketch } from "../sketches/useExpectSketch";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { fileRoute } from "../workspace/fileRoute";
@@ -432,6 +433,7 @@ function Files({
         : (rows?.sketches.shown ?? []),
     [showAllSketches, state.value, rows, names],
   );
+  useExpectSketch(canOpenSketch && shownSketches.length > 0);
   const pressInRow = useCallback(
     (row: HomeRow) => {
       if (row.kind === "page") data?.prefetch(views.page(row.path));

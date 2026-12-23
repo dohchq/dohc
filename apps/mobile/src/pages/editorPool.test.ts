@@ -92,7 +92,7 @@ describe("the page web views", () => {
     const loseSpare = () => {
       pool.prepare(URI);
       pool.lost(pool.state().editors[0]!.id);
-      expect(pool.state()).toEqual({ editors: [], wanted: false });
+      expect(pool.state()).toEqual({ editors: [], wanted: false, inUse: false });
     };
     loseSpare();
     pool.resume();
@@ -110,5 +110,29 @@ describe("the page web views", () => {
     pool.lost(taken.id);
     expect(page.lost).toHaveBeenCalledTimes(1);
     expect(pool.state().editors).toHaveLength(1);
+  });
+
+  it("keeps a sketch's spare only while a screen lists one, and never beside an open sketch", () => {
+    const pool = createEditorPool({ onDemand: true });
+    pool.prepare(URI);
+    expect(pool.state()).toEqual({ editors: [], wanted: false, inUse: false });
+
+    const canvas = pool.expect();
+    const home = pool.expect();
+    pool.prepare(URI);
+    const { id } = pool.state().editors[0]!;
+    home();
+    expect(pool.state().editors.map((each) => each.id)).toEqual([id]);
+
+    const open = pool.take(URI, owner());
+    expect(open.id).toBe(id);
+    open.painted();
+    expect(pool.state()).toMatchObject({ wanted: false, inUse: true });
+    open.release();
+    expect(pool.state()).toMatchObject({ wanted: true, inUse: false });
+
+    pool.prepare(URI);
+    canvas();
+    expect(pool.state()).toEqual({ editors: [], wanted: false, inUse: false });
   });
 });

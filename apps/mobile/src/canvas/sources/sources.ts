@@ -291,6 +291,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         (to) => to?.kind === "file" && documentCollectionFolder(to.path) !== null,
       );
     },
+    /** By the names as last read, so it holds while a tapped widget opens or another screen covers the canvas. */
+    placesSketch() {
+      return references.some((ref) => (shown.get(ref) ?? names()?.[ref])?.kind === "sketch");
+    },
     source(cardId: string): Source {
       const card = cards.get(cardId);
       if (!card || !current()) return { kind: "unavailable" };

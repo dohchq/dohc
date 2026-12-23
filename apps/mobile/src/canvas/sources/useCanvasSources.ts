@@ -6,6 +6,7 @@ import { Platform } from "react-native";
 import { useAccountStores } from "../../account/AccountProvider";
 import { useVisible } from "../../conversation/useVisible";
 import { views } from "../../server/workspaceData";
+import { useExpectSketch } from "../../sketches/useExpectSketch";
 import { useFailureReport, useFeed, useView } from "../../workspace/useView";
 import { canvasSources, type Canvas, type Source } from "./sources";
 
@@ -65,5 +66,6 @@ export function useCanvasSources(
   }, [actions, visible, files, reach]);
   // Read only for a canvas that shows one: its cards draw again with the names.
   useView(actions?.placesDocumentCollection() ? views.documentCollections : null);
+  useExpectSketch(actions?.placesSketch() ?? false);
   return actions ?? inactive;
 }
