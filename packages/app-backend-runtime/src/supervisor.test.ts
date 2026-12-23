@@ -398,9 +398,9 @@ it("saves a batch as one event and receipt per row, and skips only the row that 
   const f = await fixture({
     transform: (journal) => ({
       ...journal,
-      commitDrafts(drafts) {
+      commitDrafts(drafts, authorize) {
         transactions++;
-        return journal.commitDrafts(drafts);
+        return journal.commitDrafts(drafts, authorize);
       },
     }),
   });
@@ -461,8 +461,8 @@ it("saves nothing when the worker or the commit is lost, and a retry saves each 
   const f = await fixture({
     transform: (journal) => ({
       ...journal,
-      commitDrafts(drafts) {
-        if (!lose) return journal.commitDrafts(drafts);
+      commitDrafts(drafts, authorize) {
+        if (!lose) return journal.commitDrafts(drafts, authorize);
         lose = false;
         throw Error("process stopped");
       },
@@ -488,8 +488,8 @@ it("answers a batch whose reply was lost from its receipts", async () => {
   const f = await fixture({
     transform: (journal) => ({
       ...journal,
-      commitDrafts(drafts) {
-        const result = journal.commitDrafts(drafts);
+      commitDrafts(drafts, authorize) {
+        const result = journal.commitDrafts(drafts, authorize);
         if (!lose) return result;
         lose = false;
         throw Error("reply lost");
@@ -513,12 +513,12 @@ it("asks for a row again when its key was saved after it ran", async () => {
   const f = await fixture({
     transform: (journal) => ({
       ...journal,
-      commitDrafts(drafts) {
+      commitDrafts(drafts, authorize) {
         if (other) {
           other = false;
-          journal.commitDrafts(drafts.slice(0, 1));
+          journal.commitDrafts(drafts.slice(0, 1), authorize);
         }
-        return journal.commitDrafts(drafts);
+        return journal.commitDrafts(drafts, authorize);
       },
     }),
   });
@@ -604,23 +604,78 @@ it("keeps the rows before one whose accounting refuses, with no trace of the lat
   expect(f.saved().map((row) => row.key)).toEqual(["a", "b", "c"]);
 });
 
-it("commits no row of a batch when access is revoked while it runs", async () => {
-  let revoke = () => {};
-  let seen = 0;
-  const f = await fixture({
-    launch: launcher((command, controls) => {
-      if (command.command.kind === "prepare" && ++seen === 2) revoke();
-      controls.deliver();
-    }),
-  });
-  revoke = () => f.db.exec("UPDATE grants SET allowed=0");
-  await expect(
-    f.invokeMany([
+it.each([
+  { when: "before it starts", ran: 0 },
+  { when: "while a row runs", ran: 3 },
+  { when: "just before its save", ran: 3 },
+  { when: "while its last row is saved", ran: 3 },
+])(
+  "saves no row of a batch when access ends $when, and a retry saves each once",
+  async (moment) => {
+    let allowed = true,
+      ran = 0;
+    const lose = (when: string) => {
+      if (when === moment.when) allowed = false;
+    };
+    const f = await fixture({
+      launch: launcher((command, controls) => {
+        if (command.command.kind === "prepare" && ++ran === 2) lose("while a row runs");
+        controls.deliver();
+      }),
+    });
+    const authorize = () => {
+      if (!allowed) throw Error("denied");
+    };
+    const rows = [
+      { id: "a", value: "1" },
+      { id: "full", refuse: true },
+      {
+        id: "b",
+        value: "2",
+        accountAndAttach: () => lose("while its last row is saved"),
+      },
+    ];
+    lose("before it starts");
+    // The whole call fails, so the row the app refused is not reported as final either.
+    await expect(
+      f.invokeMany(rows, {
+        authorize,
+        beforeCommit: async () => lose("just before its save"),
+      }),
+    ).rejects.toThrow("denied");
+    expect(ran).toBe(moment.ran);
+    expect(f.saved()).toEqual([]);
+    expect(await f.items()).toEqual([]);
+    allowed = true;
+    const retry = () => f.invokeMany(rows.map(({ accountAndAttach: _, ...row }) => row));
+    expect((await retry()).rows).toMatchObject([
+      { kind: "saved", revision: 1, replayed: false },
+      { kind: "refused", code: "full" },
+      { kind: "saved", revision: 2, replayed: false },
+    ]);
+    expect((await retry()).rows).toMatchObject([
+      { kind: "saved", revision: 1, replayed: true },
+      { kind: "refused", code: "full" },
+      { kind: "saved", revision: 2, replayed: true },
+    ]);
+    expect(await f.items()).toEqual([
       { id: "a", value: "1" },
       { id: "b", value: "2" },
-    ]),
-  ).rejects.toThrow("denied");
-  expect(f.saved()).toEqual([]);
+    ]);
+  },
+);
+
+it("checks access as often for a long batch as for a short one", async () => {
+  const f = await fixture();
+  const checks = async (from: number, count: number) => {
+    let seen = 0;
+    const rows = Array.from({ length: count }, (_, n) => ({ id: `${from + n}`, value: "x" }));
+    const batch = await f.invokeMany(rows, { authorize: () => void seen++ });
+    expect(batch.rows.every((row) => row.kind === "saved")).toBe(true);
+    return seen;
+  };
+  await checks(0, 1);
+  expect(await checks(10, 20)).toBe(await checks(100, 2));
 });
 
 it("ends a slow batch after about a second and leaves the rest to send again", async () => {

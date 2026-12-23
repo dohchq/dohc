@@ -789,8 +789,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         }
         return result;
       },
-      commitDrafts(drafts) {
-        const result = rawJournal.commitDrafts(drafts);
+      commitDrafts(drafts, authorize) {
+        const result = rawJournal.commitDrafts(drafts, authorize);
         if (result.saved) {
           const { datasetId, revision } = drafts[result.saved - 1]!.event.cursor;
           notifyChange(datasetId, revision);
