@@ -1,19 +1,17 @@
-// The live canvas on the home page. It starts from HTML the build rendered and
-// keeps everything in memory: nothing is saved or sent.
+// A live canvas on the page. It starts from HTML the build rendered and keeps
+// everything in memory: nothing is saved or sent.
 
 import {
-  canvases as seed,
-  GUEST_STATUSES,
   words,
   type Canvas,
-  type GuestStatus,
   type ListView,
   type PaperStyle,
+  type Seed,
   type Widget,
   type WidgetKind,
 } from "./content.ts";
 import { fitCanvas } from "./fit.ts";
-import { changed, lists, onListChange, repaint, resetLists, sell } from "./store.ts";
+import { cellAt, lists, loadLists, onListChange, repaint, resetLists, step } from "./store.ts";
 import {
   arrowPath,
   bodyHtml,
@@ -22,21 +20,19 @@ import {
   messageHtml,
   planeHtml,
   tabHtml,
+  viewsOf,
   widgetHtml,
   type IconName,
 } from "./view.ts";
 
 const PAPERS: readonly PaperStyle[] = ["Paper", "Mint", "Dusk", "Lakeside"];
-const VIEWS: readonly [ListView, string][] = [
-  ["table", "Table"],
-  ["board", "Board"],
-  ["calendar", "Calendar"],
-];
+const viewName = (view: ListView) => view[0]!.toUpperCase() + view.slice(1);
 const SVG = "http://www.w3.org/2000/svg";
 const STEP = 19;
 
-export function startCanvas(shell: HTMLElement) {
-  let canvases: Canvas[] = structuredClone(seed);
+export function startCanvas(shell: HTMLElement, seed: Seed) {
+  loadLists(seed.lists);
+  let canvases: Canvas[] = structuredClone(seed.canvases);
   const stage = shell.querySelector<HTMLElement>(".cx-stage")!;
   const pop = shell.querySelector<HTMLElement>(".cx-pop")!;
   const toast = shell.querySelector<HTMLElement>(".cx-toast")!;
@@ -147,17 +143,16 @@ export function startCanvas(shell: HTMLElement) {
   }
   const raise = (card: HTMLElement) => (card.style.zIndex = String(++front));
 
-  function redraw(kinds: readonly WidgetKind[]) {
+  onListChange((name) => {
     for (const [id, element] of planes) {
       const owner = canvases.find((c) => c.id === id);
       for (const widget of owner?.widgets ?? []) {
-        if (!kinds.includes(widget.kind)) continue;
+        if (widget.list !== name && !widget.app) continue;
         const body = element.querySelector(`[data-widget="${widget.id}"] .cx-body`);
         if (body) repaint(body, bodyHtml(widget, owner!, lists));
       }
     }
-  }
-  onListChange((name) => redraw(name === "stock" ? ["stock"] : ["guests", "planner"]));
+  });
 
   function hideToast(after: number) {
     clearTimeout(toastTimer);
@@ -182,15 +177,9 @@ export function startCanvas(shell: HTMLElement) {
   }
 
   function addWidget(kind: WidgetKind, title: string, extra: Partial<Widget> = {}) {
-    const size =
-      kind === "guests" || kind === "stock"
-        ? [500, 312]
-        : kind === "room"
-          ? [288, 300]
-          : [270, 220];
+    const [w, h] = kind === "list" ? [500, 312] : kind === "room" ? [288, 300] : [270, 220];
     const [x, y, zoom] = camera();
     const shift = (made++ % 5) * 26;
-    const [w, h] = size as [number, number];
     const widget: Widget = {
       id: `added-${made}`,
       kind,
@@ -293,7 +282,7 @@ export function startCanvas(shell: HTMLElement) {
 
   function reset() {
     closePop();
-    canvases = structuredClone(seed);
+    canvases = structuredClone(seed.canvases);
     for (const element of planes.values()) element.remove();
     planes.clear();
     open = canvases[0]!.id;
@@ -345,32 +334,41 @@ export function startCanvas(shell: HTMLElement) {
   function widgetMenu(owner: HTMLElement) {
     const widget = widgetOf(cardOf(owner)!);
     if (!widget) return;
+    const can = widget.list ? viewsOf(lists[widget.list]!) : [];
     const views =
-      widget.kind === "guests"
-        ? `<p>View as</p>${VIEWS.map(([view, label]) => option(`data-view="${view}"`, view, label, (widget.view ?? "table") === view)).join("")}<hr>`
+      can.length > 1
+        ? `<p>View as</p>${can.map((view) => option(`data-view="${view}"`, view, viewName(view), (widget.view ?? "table") === view)).join("")}<hr>`
         : "";
     openPop(owner, `${views}${option("data-remove", "close", "Remove from canvas")}`, "menu");
   }
 
-  function library(owner: HTMLElement) {
-    const items: [WidgetKind, IconName, string, string][] = [
-      ["note", "note", "Note", ""],
-      ["room", "room", "Room", ""],
-      ["guests", "table", "Guests", "table"],
-      ["guests", "board", "Guests", "board"],
-      ["guests", "calendar", "Guests", "calendar"],
-      ["stock", "table", "Stock", ""],
-      ["planner", "app", "Trip planner", ""],
-      ["photo", "photo", "Cat", ""],
+  /** What the Library offers: every list and app on the page, and a few blank ones. */
+  function extras(): (Partial<Widget> & Pick<Widget, "kind" | "title">)[] {
+    const apps = seed.canvases.flatMap((c) => c.widgets.filter((w) => w.kind === "app"));
+    return [
+      { kind: "note", title: "Note" },
+      { kind: "room", title: "Room" },
+      ...Object.entries(lists).flatMap(([title, list]) =>
+        viewsOf(list).map((view) => ({ kind: "list" as const, title, list: title, view })),
+      ),
+      ...apps.map(({ kind, title, app, image, href }) => ({ kind, title, app, image, href })),
+      {
+        kind: "photo",
+        title: "Cat",
+        image: { src: "/library.png", alt: "A cat asleep by a book and a mug at the window" },
+      },
     ];
-    const label = (name: string, view: string) =>
-      `<span>${esc(name)}${view ? `<small>${view[0]!.toUpperCase()}${view.slice(1)}</small>` : ""}</span>`;
+  }
+  function library(owner: HTMLElement) {
+    const items = extras();
+    const label = (name: string, view?: ListView) =>
+      `<span>${esc(name)}${view ? `<small>${viewName(view)}</small>` : ""}</span>`;
     openPop(
       owner,
       `<p>${esc(words.library)}</p><div class="cx-library">${items
         .map(
-          ([kind, name, title, view]) =>
-            `<button type="button" data-add="${kind}" data-title="${esc(title)}" data-as="${view}"><i>${icon(name, 20)}</i>${label(title, view)}</button>`,
+          ({ kind, title, view }, i) =>
+            `<button type="button" data-add="${i}"><i>${icon(view ?? (kind as IconName), 20)}</i>${label(title, view && viewsOf(lists[title]!).length > 1 ? view : undefined)}</button>`,
         )
         .join("")}</div>`,
       "library",
@@ -457,9 +455,8 @@ export function startCanvas(shell: HTMLElement) {
     );
   }
 
-  function startGuest(down: PointerEvent, chip: HTMLElement) {
-    const guest = lists.guests[Number(chip.dataset.guest)];
-    if (!guest) return;
+  function startChip(down: PointerEvent, chip: HTMLElement) {
+    const cell = cellAt(chip.dataset.chip!);
     const zoom = camera()[2];
     let column: HTMLElement | null | undefined;
     follow(
@@ -470,7 +467,7 @@ export function startCanvas(shell: HTMLElement) {
         const under = document
           .elementsFromPoint(move.clientX, move.clientY)
           .map((el) => el.closest<HTMLElement>("[data-column]"))
-          .find(Boolean);
+          .find((el) => el && chip.closest(".cx-board")!.contains(el));
         if (under === column) return;
         column?.removeAttribute("data-over");
         column = under;
@@ -480,10 +477,7 @@ export function startCanvas(shell: HTMLElement) {
         chip.removeAttribute("data-lift");
         chip.style.translate = "";
         column?.removeAttribute("data-over");
-        if (column && column.dataset.column !== guest.status) {
-          guest.status = column.dataset.column as GuestStatus;
-          changed("guests");
-        }
+        if (column && column.dataset.column !== cell.value) cell.set(column.dataset.column!);
       },
     );
   }
@@ -499,8 +493,8 @@ export function startCanvas(shell: HTMLElement) {
       return;
     }
     const card = cardOf(target);
-    const chip = target.closest<HTMLElement>("[data-guest]");
-    if (chip) startGuest(event, chip);
+    const chip = target.closest<HTMLElement>("[data-chip]");
+    if (chip) startChip(event, chip);
     else if (card && target.closest(".cx-grip")) startDrag(event, card, false);
     else if (card && target.closest(".cx-resize")) {
       event.preventDefault();
@@ -546,9 +540,9 @@ export function startCanvas(shell: HTMLElement) {
   shell.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLElement>("button");
     if (!button) return;
-    const { tab, do: action, view, add, title, as, look: paper, stock, by } = button.dataset;
+    const { tab, do: action, view, add, look: paper, cell, by } = button.dataset;
     if (tab) show(tab);
-    else if (stock) sell(Number(stock), Number(by));
+    else if (cell) step(cell, Number(by));
     else if ("more" in button.dataset) widgetMenu(button);
     else if (view) {
       const card = cardOf(popOwner!)!;
@@ -563,14 +557,8 @@ export function startCanvas(shell: HTMLElement) {
       removeWidget(card);
     } else if (add) {
       closePop();
-      addWidget(add as WidgetKind, title!, {
-        ...(as ? { view: as as ListView } : {}),
-        ...(add === "photo"
-          ? {
-              image: { src: "/library.png", alt: "A cat asleep by a book and a mug at the window" },
-            }
-          : {}),
-      });
+      const { kind, title, ...extra } = extras()[Number(add)]!;
+      addWidget(kind, title, extra);
     } else if (paper) {
       setPaper(paper as PaperStyle);
       for (const each of pop.querySelectorAll("[data-look]"))
@@ -590,11 +578,10 @@ export function startCanvas(shell: HTMLElement) {
 
   shell.addEventListener("change", (event) => {
     const control = event.target as HTMLInputElement | HTMLSelectElement;
-    const guest = lists.guests[Number(control.dataset.paid ?? control.dataset.status ?? -1)];
-    if (!guest) return;
-    if (control instanceof HTMLInputElement) guest.paid = control.checked;
-    else guest.status = control.value as GuestStatus;
-    changed("guests");
+    if (!control.dataset.cell) return;
+    cellAt(control.dataset.cell).set(
+      control instanceof HTMLInputElement ? control.checked : control.value,
+    );
   });
 
   shell.addEventListener("submit", (event) => {
@@ -625,14 +612,14 @@ export function startCanvas(shell: HTMLElement) {
     ];
     if (!move) return;
     const [dx, dy] = move as [number, number];
-    const chip = target.closest<HTMLElement>("[data-guest]");
+    const chip = target.closest<HTMLElement>("[data-chip]");
     if (chip && dx) {
-      const guest = lists.guests[Number(chip.dataset.guest)]!;
-      const next = GUEST_STATUSES[GUEST_STATUSES.indexOf(guest.status) + dx];
+      const cell = cellAt(chip.dataset.chip!);
+      const options = cell.field.options!;
+      const next = options[options.indexOf(String(cell.value)) + dx];
       if (next) {
         event.preventDefault();
-        guest.status = next;
-        changed("guests");
+        cell.set(next);
       }
     } else if (target.closest(".cx-grip")) {
       event.preventDefault();

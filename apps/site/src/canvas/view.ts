@@ -2,13 +2,17 @@
 // is on the page before any script loads. The browser runs the same functions
 // when something changes.
 
+import { appHtml } from "./apps.ts";
 import {
-  GUEST_STATUSES,
   words,
   type Canvas,
-  type Guest,
+  type Cell,
+  type Field,
+  type List,
+  type Lists,
+  type ListView,
   type Message,
-  type Print,
+  type Seed,
   type Widget,
 } from "./content.ts";
 
@@ -41,79 +45,110 @@ export const icon = (name: IconName, size = 17) =>
 export const esc = (text: string) =>
   text.replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
 
-export interface Lists {
-  guests: readonly Guest[];
-  stock: readonly Print[];
-}
+const widgetIcon = (w: Widget): IconName => (w.kind === "list" ? (w.view ?? "table") : w.kind);
 
-const widgetIcon = (w: Widget): IconName =>
-  w.kind === "guests" || w.kind === "stock"
-    ? (w.view ?? "table")
-    : w.kind === "planner"
-      ? "app"
-      : w.kind;
-
-const day = (iso: string) => Number(iso.slice(-2));
-const statusKey = (status: string) => status.replace(/\W/g, "").toLowerCase();
+const date = (iso: string, style: Intl.DateTimeFormatOptions) =>
+  new Date(iso).toLocaleDateString("en-US", { ...style, timeZone: "UTC" });
+const shortDate = (iso: string) => date(iso, { month: "short", day: "numeric" });
 const face = (name: string) =>
   `<i class="cx-face" data-face="${name.charCodeAt(0) % 5}" aria-hidden="true">${esc(name[0] ?? "")}</i>`;
+/** A list of people starts with a Name. Each gets a face. */
+const people = (list: List) => list.fields[0]!.name === "Name";
 
-function paidBox(guest: Guest, index: number, place: string) {
-  return `<input type="checkbox" data-paid="${index}" data-key="${place}-paid-${index}" aria-label="${esc(guest.name)} paid the deposit"${guest.paid ? " checked" : ""}>`;
+/** Colors a choice by where it comes in the list: waiting first, done last. */
+function tone(options: readonly string[], choice: string) {
+  if (choice === "Can't come") return "no";
+  const at = options.indexOf(choice);
+  return choice === "Going" || at === options.length - 1 ? "yes" : ["wait", "next", "soon"][at];
+}
+// Boards group by Status and calendars use the first date.
+const status = (list: List) => list.fields.findIndex((field) => field.name === "Status");
+const dates = (list: List) => list.fields.findIndex((field) => field.type === "date");
+/** The views a list has the fields for. */
+export const viewsOf = (list: List): ListView[] => [
+  "table",
+  ...(status(list) < 0 ? [] : (["board"] as const)),
+  ...(dates(list) < 0 ? [] : (["calendar"] as const)),
+];
+
+function cellHtml(field: Field, value: Cell, name: string, path: string, place: string) {
+  const key = `data-cell="${path}" data-key="${place}-${path}"`;
+  const label = `${esc(name)}: ${esc(field.name)}`;
+  switch (field.type) {
+    case "select":
+      return `<td><select ${key} data-tone="${tone(field.options!, String(value))}" aria-label="${label}">${field.options!.map((o) => `<option${o === value ? " selected" : ""}>${esc(o)}</option>`).join("")}</select></td>`;
+    case "date":
+      return `<td class="cx-date">${value ? shortDate(String(value)) : ""}</td>`;
+    case "checkbox":
+      return `<td class="cx-check"><input type="checkbox" ${key} aria-label="${label}"${value ? " checked" : ""}></td>`;
+    case "number":
+      if (field.step)
+        return `<td><span class="cx-count"><button type="button" data-cell="${path}" data-by="-1" data-key="${place}-less-${path}" aria-label="Remove one ${esc(name)}"${value ? "" : " disabled"}>${icon("minus", 13)}</button><output>${value}</output><button type="button" data-cell="${path}" data-by="1" data-key="${place}-more-${path}" aria-label="Add one ${esc(name)}">${icon("plus", 13)}</button></span></td>`;
+      return `<td>${field.money ? "$" : ""}${value ?? ""}</td>`;
+    default:
+      return `<td>${esc(String(value ?? ""))}</td>`;
+  }
 }
 
-function guestTable(guests: readonly Guest[], place: string) {
-  const rows = guests
-    .map(
-      (guest, i) =>
-        `<tr><th scope="row">${face(guest.name)}${esc(guest.name)}</th><td><select data-status="${i}" data-key="${place}-status-${i}" data-is="${statusKey(guest.status)}" aria-label="Attendance for ${esc(guest.name)}">${GUEST_STATUSES.map((s) => `<option${s === guest.status ? " selected" : ""}>${s}</option>`).join("")}</select></td><td class="cx-date">May ${day(guest.arrives)}</td><td class="cx-check">${paidBox(guest, i, place)}</td></tr>`,
-    )
-    .join("");
-  return `<table class="cx-table"><thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Arrives</th><th scope="col">Paid</th></tr></thead><tbody>${rows}</tbody></table>`;
+function table(list: List, id: string, place: string) {
+  const [, ...rest] = list.fields;
+  const rows = list.rows.map((row, r) => {
+    const name = String(row[0]);
+    const mark = people(list)
+      ? face(name)
+      : list.art
+        ? `<img src="/${list.art[r]}.png" width="44" height="28" alt="" loading="lazy" decoding="async">`
+        : "";
+    return `<tr><th scope="row">${mark}${esc(name)}</th>${rest.map((field, i) => cellHtml(field, row[i + 1]!, name, `${id}/${r}/${i + 1}`, place)).join("")}</tr>`;
+  });
+  return `<table class="cx-table"${people(list) ? " data-people" : ""}><thead><tr>${list.fields.map((field) => `<th scope="col">${esc(field.name)}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table>`;
 }
 
-function guestBoard(guests: readonly Guest[], place: string) {
-  return `<div class="cx-board">${GUEST_STATUSES.map((status) => {
-    const cards = guests.flatMap((guest, i) =>
-      guest.status === status
-        ? [
-            `<button type="button" data-guest="${i}" data-key="${place}-guest-${i}" aria-label="${esc(guest.name)}, ${esc(status)}. Use the left or right arrow to change attendance">${face(guest.name)}<span>${esc(guest.name)}<small>May ${day(guest.arrives)}</small></span></button>`,
-          ]
-        : [],
-    );
-    return `<section data-column="${esc(status)}"><h3 data-is="${statusKey(status)}">${esc(status)}<b>${cards.length}</b></h3>${cards.join("")}</section>`;
-  }).join("")}</div>`;
+function board(list: List, id: string, place: string) {
+  const by = status(list);
+  const field = list.fields[by]!;
+  // Two more details fit under the name.
+  const details = list.fields.flatMap(({ type }, i) =>
+    i && i !== by && (type === "text" || type === "date" || type === "select") ? [i] : [],
+  );
+  return `<div class="cx-board" style="--columns:${field.options!.length}">${field
+    .options!.map((option) => {
+      const cards = list.rows.flatMap((row, r) => {
+        if (row[by] !== option) return [];
+        const name = esc(String(row[0]));
+        const more = details
+          .filter((i) => row[i])
+          .slice(0, 2)
+          .map((i) =>
+            list.fields[i]!.type === "date" ? shortDate(String(row[i])) : esc(String(row[i])),
+          );
+        return `<button type="button" data-chip="${id}/${r}/${by}" data-key="${place}-chip-${r}" aria-label="${name}, ${esc(option)}. Use the left or right arrow to change ${esc(field.name)}">${people(list) ? face(String(row[0])) : ""}<span>${name}<small>${more.join(" · ")}</small></span></button>`;
+      });
+      return `<section data-column="${esc(option)}"><h3 data-tone="${tone(field.options!, option)}">${esc(option)}<b>${cards.length}</b></h3>${cards.join("")}</section>`;
+    })
+    .join("")}</div>`;
 }
 
-function guestCalendar(guests: readonly Guest[]) {
-  const days = Array.from({ length: 14 }, (_, i) => i + 3);
-  return `<div class="cx-calendar"><p>May 2027</p><div class="cx-week" aria-hidden="true">${[..."MTWTFSS"].map((d) => `<span>${d}</span>`).join("")}</div><ol>${days
-    .map((d) => {
-      const here = guests.filter((g) => day(g.arrives) === d && g.status !== "Can't come");
-      return `<li${here.length ? ` title="${esc(here.map((g) => g.name).join(", "))}"` : ""}><span>${d}</span>${here.map((g) => face(g.name) + `<em class="visually-hidden">${esc(g.name)}</em>`).join("")}</li>`;
+const DAY = 864e5;
+function calendar(list: List, skip?: string) {
+  const at = dates(list);
+  const rows = list.rows.filter((row) => row[at] && !row.includes(skip ?? null));
+  const all = list.rows.flatMap((row) => (row[at] ? [Date.parse(String(row[at]))] : []));
+  const first = Math.min(...all);
+  // Start on a Monday and show at least two weeks.
+  const start = first - ((new Date(first).getUTCDay() + 6) % 7) * DAY;
+  const weeks = Math.max(2, Math.floor((Math.max(...all) - start) / DAY / 7) + 1);
+  const days = Array.from({ length: weeks * 7 }, (_, i) => new Date(start + i * DAY));
+  return `<div class="cx-calendar"><p>${date(new Date(first).toISOString(), { month: "long", year: "numeric" })}</p><div class="cx-week" aria-hidden="true">${[..."MTWTFSS"].map((d) => `<span>${d}</span>`).join("")}</div><ol>${days
+    .map((day) => {
+      const iso = day.toISOString().slice(0, 10);
+      const here = rows.filter((row) => row[at] === iso).map((row) => esc(String(row[0])));
+      const items = here.map((name) =>
+        people(list) ? `${face(name)}<em class="visually-hidden">${name}</em>` : `<b>${name}</b>`,
+      );
+      return `<li${here.length ? ` data-has title="${here.join(", ")}"` : ""}><span>${day.getUTCDate()}</span>${items.join("")}</li>`;
     })
     .join("")}</ol></div>`;
-}
-
-function stockTable(stock: readonly Print[], place: string) {
-  return `<table class="cx-table cx-stock"><thead><tr><th scope="col">Print</th><th scope="col">Price</th><th scope="col">Left</th></tr></thead><tbody>${stock
-    .map(
-      (item, i) =>
-        `<tr><th scope="row"><img src="/${item.art}.png" width="44" height="28" alt="" loading="lazy" decoding="async">${esc(item.name)}</th><td>$${item.price}</td><td><span class="cx-count"><button type="button" data-stock="${i}" data-by="-1" data-key="${place}-less-${i}" aria-label="Remove one ${esc(item.name)} print from stock"${item.left ? "" : " disabled"}>${icon("minus", 13)}</button><output>${item.left}</output><button type="button" data-stock="${i}" data-by="1" data-key="${place}-more-${i}" aria-label="Add one ${esc(item.name)} print to stock">${icon("plus", 13)}</button></span></td></tr>`,
-    )
-    .join("")}</tbody></table>`;
-}
-
-function planner(guests: readonly Guest[], place: string) {
-  const coming = guests.map((g, i) => [g, i] as const).filter(([g]) => g.status === "Going");
-  const paid = coming.filter(([g]) => g.paid).length;
-  const share = coming.length ? Math.round((paid / coming.length) * 100) : 0;
-  return `<div class="cx-planner"><p><strong>${paid} of ${coming.length}</strong> ${esc(words.plannerLede)}</p><div class="cx-meter" aria-hidden="true"><i style="width:${share}%"></i></div>${coming
-    .map(
-      ([g, i]) =>
-        `<label>${paidBox(g, i, place)}${esc(g.name)}<span>${g.paid ? "Paid" : ""}</span></label>`,
-    )
-    .join("")}</div>`;
 }
 
 export function messageHtml({ who, text, time }: Message) {
@@ -126,25 +161,33 @@ function room(messages: readonly Message[], place: string) {
 
 function note(widget: Widget) {
   const [title, ...lines] = widget.lines ?? [];
-  const body = title
-    ? `<h2>${esc(title)}</h2><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
-    : "";
+  const body =
+    widget.html ??
+    (title
+      ? `<h2>${esc(title)}</h2><ul>${lines.map((line) => `<li>${esc(line)}</li>`).join("")}</ul>`
+      : "");
   return `<div class="cx-note" contenteditable="plaintext-only" role="textbox" aria-multiline="true" aria-label="${esc(widget.title)}" spellcheck="false" data-placeholder="${esc(words.newNote)}">${body}</div>`;
+}
+
+/** A picture of an app that's too big to run in the demo. */
+function shot({ image, href }: Widget) {
+  const { src, dark, alt } = image!;
+  const img = (from: string, only: string) =>
+    `<img class="cx-shot"${only} src="${from}" alt="${esc(alt)}" loading="lazy" decoding="async" draggable="false">`;
+  return `${dark ? img(src, ' data-only="light"') + img(dark, ' data-only="dark"') : img(src, "")}<a class="cx-about" href="${href}">See this app</a>`;
 }
 
 export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
   const place = `${canvas.id}-${widget.id}`;
   switch (widget.kind) {
-    case "guests":
-      return widget.view === "board"
-        ? guestBoard(lists.guests, place)
-        : widget.view === "calendar"
-          ? guestCalendar(lists.guests)
-          : guestTable(lists.guests, place);
-    case "stock":
-      return stockTable(lists.stock, place);
-    case "planner":
-      return planner(lists.guests, place);
+    case "list": {
+      const list = lists[widget.list!]!;
+      if (widget.view === "board") return board(list, widget.list!, place);
+      if (widget.view === "calendar") return calendar(list, widget.skip);
+      return table(list, widget.list!, place);
+    }
+    case "app":
+      return widget.app ? appHtml(widget.app, lists, place) : shot(widget);
     case "room":
       return room(canvas.room, place);
     case "note":
@@ -198,7 +241,7 @@ export function tabHtml(canvas: Canvas, current: boolean): string {
   return `<button type="button" data-tab="${canvas.id}"${current ? ' aria-current="true"' : ""}><i data-swatch="${canvas.paper}"></i><span>${esc(canvas.name)}</span></button>`;
 }
 
-export function shellHtml(canvases: readonly Canvas[], lists: Lists): string {
+export function shellHtml({ canvases, lists }: Seed): string {
   const first = canvases[0]!;
   const tool = (action: string, label: string, name: IconName) =>
     `<button type="button" class="cx-icon" data-do="${action}" aria-label="${label}" title="${label}">${icon(name)}</button>`;

@@ -1,22 +1,28 @@
-# Example apps
+# Example canvases
 
-Try these apps with sample data. Each download includes the code.
+Try a working canvas in your browser, download it and have your AI agent adapt it for you.
 
-## Featured examples
+{{canvases}}
 
-{{examples}}
+## Pages and lists only
 
-## Try an example locally
+{{plain-canvases}}
 
-1. [Install dohc](/#downloads) and choose **Create folder and canvas** on the welcome screen.
-2. Download and unzip an example. Put the whole example folder directly inside the folder dohc created.
-3. Choose **+ → Apps** on the canvas. Follow **Open in dohc** on the example page to select the app and approve its access.
+## How it works
 
-Apps can send data they read over the internet. Before you approve an app, review its code and the lists and actions it requests.
+1. **Pick a canvas.** Try the preview in your browser to see if it fits your work.
+2. **Have your agent set it up.** Copy the setup prompt on the canvas page and send it to your AI agent.
+3. **Tell it what to change.** Ask your agent to replace the sample data and adapt the canvas for you.
 
-[See which computers can run apps](/docs/desktop-capabilities) or [build your own with an agent](/docs/build-with-agents).
+Apps can send data they read over the internet. Check what an app asks for before you allow it.
 
-## More examples on GitHub
+## Example apps
+
+Try these larger apps on their own, including the ones used in the canvases above.
+
+{{apps}}
+
+## More apps on GitHub
 
 - [Trip poll](https://github.com/dohchq/dohc/tree/main/examples/trip-poll) lets friends vote on where to go.
 - [Tournament](https://github.com/dohchq/dohc/tree/main/examples/tournament) tracks brackets and scores.

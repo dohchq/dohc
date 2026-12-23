@@ -1,6 +1,6 @@
 ## The books
 
-Use the sample data. In **Periods**, open the current fiscal year. In **Accounts**, check which account to use for bank transactions. If the app is narrow, both pages are under **More**.
+Pick the month your fiscal year starts and open the year. In **Accounts**, check which account to use for bank transactions. If the app is narrow, **Accounts** is under **More**.
 
 Debits and credits must balance. You can't edit a posted entry. Reverse it to correct a mistake.
 
