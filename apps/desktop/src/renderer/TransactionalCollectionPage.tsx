@@ -501,7 +501,7 @@ function UnshownChanges({
     <div
       role="group"
       aria-label="Changes dohc did not confirm"
-      className="flex flex-col gap-2 rounded-lg border border-line bg-panel p-3 text-[12px] text-muted"
+      className="flex min-h-0 flex-col gap-2 overflow-y-auto rounded-lg border border-line bg-panel p-3 text-[12px] text-muted"
     >
       {items.map((item, index) =>
         item.kind === "unconfirmed" ? (
@@ -3789,7 +3789,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           <div className="shrink-0 px-5 first:pt-3">{props.rulesNotice}</div>
         ) : null}
         {unshown.length > 0 ? (
-          <div className="shrink-0 px-5 first:pt-3">
+          // Many changes scroll here, so the records stay in view under them.
+          <div className="flex max-h-[40%] shrink-0 flex-col px-5 first:pt-3">
             <UnshownChanges
               items={unshown}
               onRetry={(id) => queue.retry(id)}
