@@ -506,6 +506,22 @@ function listPage(input: JsonValue) {
     ? { input, limit }
     : null;
 }
+/** Whether the input for the page after `result` stays within the input limit. */
+function canFollow(input: Record<string, JsonValue>, result: JsonValue, profile?: "bulk"): boolean {
+  const after = (result as { nextCursor?: JsonValue }).nextCursor ?? null;
+  return (
+    after === null ||
+    Buffer.byteLength(JSON.stringify({ ...input, after })) <=
+      operationLimits(DEFAULT_LIMITS, profile).inputBytes
+  );
+}
+/** Whether `error` refused a run for passing any of its limits. */
+function overLimit(error: unknown): boolean {
+  return (
+    error instanceof AppBackendLimitError ||
+    (isAppBackendRuntimeError(error) && error.refusal.code === "resource_limit")
+  );
+}
 /** Whether `error` refused a result for its size. */
 function tooLong(error: unknown): boolean {
   return (
@@ -2768,27 +2784,40 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const list = generatedRead ? listPage(input) : null;
         if (!list) response = await run(input);
         else {
-          // The limit added below must still fit beside a cursor that nearly fills the input.
-          const long =
-            raw.pageRows !== undefined &&
-            raw.pageRows > list.limit &&
-            Buffer.byteLength(JSON.stringify({ ...list.input, limit: raw.pageRows })) <=
-              operationLimits(DEFAULT_LIMITS, profile).inputBytes;
           let longSource: string | undefined;
-          // A list read answers fewer rows, with a cursor for the rest, when the rows asked for hold too much.
-          for (let limit = long ? raw.pageRows! : list.limit, own = !long; ; own = false) {
-            page = own ? input : { ...list.input, limit };
-            try {
-              response = await run(
-                page,
-                own ? hostSource : (longSource ??= longPageDatasetOperations(pinnedDefinition)),
-              );
-              break;
-            } catch (error) {
-              if (!tooLong(error) || (limit === 1 && !own)) throw error;
-              limit = Math.max(1, Math.floor(limit / 2));
+          // Answers fewer rows, with a cursor for the rest, while the rows asked for hold too much.
+          const upTo = async (limit: number): Promise<DatasetInvocationResult> => {
+            for (;;) {
+              page = { ...list.input, limit };
+              try {
+                return await run(
+                  page,
+                  (longSource ??= longPageDatasetOperations(pinnedDefinition)),
+                );
+              } catch (error) {
+                if (!tooLong(error) || limit === 1) throw error;
+                limit = Math.floor(limit / 2);
+              }
             }
-          }
+          };
+          let long: DatasetInvocationResult | undefined;
+          if (raw.pageRows !== undefined && raw.pageRows > list.limit)
+            try {
+              const answer = await upTo(raw.pageRows);
+              if (canFollow(list.input, answer.result, profile)) long = answer;
+            } catch (error) {
+              if (!overLimit(error)) throw error;
+            }
+          // A long page that cannot run, or whose cursor is too large to send back, gives way to the app's own.
+          if (long) response = long;
+          else
+            try {
+              page = input;
+              response = await run(input);
+            } catch (error) {
+              if (!tooLong(error)) throw error;
+              response = await upTo(Math.max(1, Math.floor(list.limit / 2)));
+            }
         }
         if (approvedLinkRead)
           response = {

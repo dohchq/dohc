@@ -1,4 +1,5 @@
 import { privateFolder } from "./private-folder.test-helper";
+import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
@@ -1583,6 +1584,30 @@ it("answers a long page of a generated read only when the host asks, with the sa
   // Access ends for a long page as for any other.
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.binding });
   await expect(read({}, 900)).rejects.toMatchObject({ code: "not_authorized" });
+});
+
+it("answers an app's own page when a long one cannot run or be followed", async () => {
+  const f = await linkReadFixture();
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
+  const add = (value: string) => f.invoke("owner", id(6), { values: { [id(4)]: value } }, false);
+  for (let row = 100; row < 159; row++) await add(`a${row}`);
+  // The 60th row's value fits in a write, but not in the cursor of a page that ends on it.
+  await add("b" + "x".repeat(65_440));
+  for (let row = 100; row < 160; row++) await add(`c${row}`);
+  type Page = { rows: unknown[]; nextCursor: JsonValue };
+  const sort = { fieldId: id(4), direction: "asc" };
+  const read = async (input: JsonValue, pageRows?: number) =>
+    (await f.invoke("friend", id(7), input, true, pageRows)).result as unknown as Page;
+  const first = await read({ sort }, 60);
+  expect(first.rows).toHaveLength(50);
+  const rest = await read({ sort, after: first.nextCursor }, 900);
+  expect(rest.rows).toHaveLength(70);
+  expect(rest.nextCursor).toBeNull();
+  // Rules that nearly fill their limit leave no room for the host's longer copy.
+  vi.spyOn(f.supervisor, "invoke").mockRejectedValueOnce(
+    new AppBackendLimitError("Operation source exceeded its limit of 262144 bytes."),
+  );
+  expect((await read({ sort }, 55)).rows).toHaveLength(50);
 });
 
 it("seeks to the cursor on generated Collection pages, including ties and search", async () => {
