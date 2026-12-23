@@ -38,7 +38,7 @@ const DESKTOP = "Dinner is at eight.";
 const PHONE = "Bring the tickets.";
 
 // The real desktop, account server, relay, live host and share-web behind one origin, as on a self-hosted server.
-test("an owner signs in on a browser, lands on their canvas, and edits its page with their desktop", async ({
+test("@canvas-cutover-shares an owner signs in on a browser, lands on their canvas, and edits its page with their desktop", async ({
   browser,
 }, info) => {
   test.setTimeout(600_000);

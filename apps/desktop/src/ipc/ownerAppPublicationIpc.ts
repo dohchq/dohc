@@ -65,7 +65,7 @@ export const publicationListUnavailable = (
 
 const PENDING_MS = 10 * 60_000;
 const NOT_SYNCED =
-  "This home isn't connected to a server. Connect a server or turn on dohc Drive, then deploy again.";
+  "This home isn't syncing. Turn on sync with dohc Drive or your own server, then deploy again.";
 const NO_APP_SERVER =
   "This home's server doesn't publish apps. Turn on dohc Drive or update the server, then deploy again.";
 type LinkReads = NonNullable<

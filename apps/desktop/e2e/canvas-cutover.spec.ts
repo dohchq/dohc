@@ -1311,10 +1311,7 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
     await sharing.click();
     await page.getByTestId("sharing-lane-received").click();
-    await page
-      .getByTestId("sharing-received")
-      .getByRole("button", { name: "Connect server" })
-      .click();
+    await page.getByTestId("sharing-received").getByRole("button", { name: "Sign in" }).click();
     const signIn = page.getByTestId("cloud-sync-panel");
     await expect(signIn).toBeVisible();
     await runDohcCli(temp, ["version", "switch", "Draft"]);
@@ -1324,10 +1321,7 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     await expect(sharing).toHaveAttribute("aria-selected", "true");
     // Sharing your own files needs sync, which this home turns on first.
     await page.getByTestId("sharing-lane-granted").click();
-    await page
-      .getByTestId("sharing-granted")
-      .getByRole("button", { name: "Connect server" })
-      .click();
+    await page.getByTestId("sharing-granted").getByRole("button", { name: "Sign in" }).click();
     await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
     await closeCanvasSyncSettings(page);
 

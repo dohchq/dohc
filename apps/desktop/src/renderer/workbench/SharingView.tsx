@@ -161,7 +161,7 @@ const LANE = {
     empty: "Nothing shared with you yet.",
     unexplained:
       "dohc could not check access for your account. Some items may still be shared with you.",
-    signedOut: "Connect a server to see what others share with you.",
+    signedOut: "Sign in to see what others share with you.",
     failed: "dohc could not check shares to your account.",
     moreFailed: "dohc could not load more shares to your account.",
   },

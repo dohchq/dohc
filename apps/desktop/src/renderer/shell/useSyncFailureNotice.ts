@@ -64,12 +64,16 @@ function failedPassKey(failure: SyncFailure, limitWords: string | null): string 
   return `${failure.sinceMs}:${failure.attempts}:${failure.cause}:${failure.detail}:${limitWords ?? ""}`;
 }
 
-// What one failure has already shown, per workspace. Module state, because
-// the shell remounts on every workspace switch and a dismissed failure must
-// not come back when the person returns.
+// What an outage can turn into that needs the person: room on the server, or a
+// server that came back without this home.
+const NEEDS_PERSON = new Set<SyncFailure["cause"]>(["limit-reached", "workspace-unavailable"]);
+
+// What one failure has already shown, per workspace, with the causes it
+// named. Module state, because the shell remounts on every workspace switch
+// and a dismissed failure must not come back when the person returns.
 const shownFailures = new Map<
   string,
-  { sinceMs: number; toasted: boolean; dismissed: boolean; limit: boolean }
+  { sinceMs: number; toasted: boolean; dismissed: boolean; named: Set<SyncFailure["cause"]> }
 >();
 
 export function forgetSyncFailureNoticesForTests(): void {
@@ -149,13 +153,13 @@ export function useSyncFailureNotice(input: {
         if (shown?.sinceMs === next.sinceMs) {
           shown.toasted = true;
           shown.dismissed = false;
-          shown.limit ||= next.cause === "limit-reached";
+          shown.named.add(next.cause);
         } else {
           shownFailures.set(askedFor, {
             sinceMs: next.sinceMs,
             toasted: true,
             dismissed: false,
-            limit: next.cause === "limit-reached",
+            named: new Set([next.cause]),
           });
         }
         file({ ...syncFailureNotice(next, words), detail: next.detail, toast: true }, key);
@@ -210,12 +214,16 @@ export function useSyncFailureNotice(input: {
     }
     let shown = shownFailures.get(workspaceId);
     const listed = shown?.sinceMs === current.sinceMs;
-    // An outage that ends at a limit is news, even to someone who dismissed the outage.
-    const limit = current.cause === "limit-reached";
-    if (shown?.sinceMs !== current.sinceMs || (limit && !shown.limit)) {
-      shown = { sinceMs: current.sinceMs, toasted: false, dismissed: false, limit };
+    if (shown?.sinceMs !== current.sinceMs) {
+      shown = { sinceMs: current.sinceMs, toasted: false, dismissed: false, named: new Set() };
       shownFailures.set(workspaceId, shown);
     }
+    // An outage that ends this way is news, even to someone who dismissed the outage.
+    if (NEEDS_PERSON.has(current.cause) && !shown.named.has(current.cause)) {
+      shown.toasted = false;
+      shown.dismissed = false;
+    }
+    shown.named.add(current.cause);
     if (shown.dismissed) return;
     const toast =
       !shown.toasted &&

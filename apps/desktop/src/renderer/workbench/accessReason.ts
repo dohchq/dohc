@@ -1,3 +1,5 @@
+import { serverDisplayName } from "../../workspaces/cloudConfiguration";
+
 // What explains an Access answer that covers nothing. `checking` waits for
 // the workspace's server connection to be read; it claims nothing.
 export type AccessReason =
@@ -43,9 +45,10 @@ export type AccessContext = {
   ownName?: string;
 };
 
+// Drive by its name, and any other server by its host.
 export function serverName(server: string): string {
   try {
-    return new URL(server).host;
+    return serverDisplayName(server) ?? new URL(server).host;
   } catch {
     return server;
   }

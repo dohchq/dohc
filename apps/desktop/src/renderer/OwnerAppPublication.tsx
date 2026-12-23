@@ -651,7 +651,7 @@ function PublicationDialog(
     [api, props.workspaceId],
   );
 
-  // Signed out of the workspace's server: Share links offers Connect server instead of reading the list.
+  // Signed out of the workspace's server: Share links offers Sign in instead of reading the list.
   // The links view keeps its own errors, so only the review on this device skips the list.
   const linksSignedOut =
     !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
@@ -2196,16 +2196,14 @@ function PublicationDialog(
                     >
                       <LogIn size={12} aria-hidden className="shrink-0 text-muted" />
                       <p className="m-0 min-w-0 flex-1 truncate text-ink">
-                        Not connected to{" "}
+                        Signed out of{" "}
                         {server === null ? (
                           "this workspace's server"
                         ) : (
-                          <span className="font-medium" title={server}>
-                            {serverName(server)}
-                          </span>
+                          <span className="font-medium">{serverName(server)}</span>
                         )}
                       </p>
-                      {/* Connect server opens its own place, so the dialog closes first. */}
+                      {/* Sign in opens its own place, so the dialog closes first. */}
                       <SecondaryButton
                         size="compact"
                         disabled={committing}
@@ -2214,7 +2212,7 @@ function PublicationDialog(
                           connect();
                         }}
                       >
-                        Connect server
+                        Sign in
                       </SecondaryButton>
                     </div>
                   ) : linksFailed ? (

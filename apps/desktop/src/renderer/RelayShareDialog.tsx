@@ -737,7 +737,7 @@ function ShareSetup(props: {
         <SetupBand
           reason="signed-out"
           icon={LogIn}
-          action="Connect server"
+          action="Sign in"
           run={context.connect}
           onLeave={props.onLeave}
           onStartSetup={props.onStartSetup}
@@ -745,11 +745,11 @@ function ShareSetup(props: {
           {server === null &&
           typeof context.facts.cloud === "object" &&
           !context.facts.cloud.workspaceSynced ? (
-            <p className="m-0">Connect a server to share.</p>
+            <p className="m-0">Sign in to share.</p>
           ) : (
             <>
               <p className="m-0">
-                Not connected to{" "}
+                Signed out of{" "}
                 {server === null ? (
                   "this workspace's server"
                 ) : (

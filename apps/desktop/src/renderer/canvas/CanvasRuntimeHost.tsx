@@ -1206,7 +1206,7 @@ export function CanvasRuntimeHost(props: {
                 },
         shareView: false,
       },
-      server: cloudStatus?.serverUrl ?? null,
+      server: cloudStatus?.workspaceServerUrl ?? cloudStatus?.serverUrl ?? null,
       openSyncSettings: () => openSyncSheet("sync"),
       connect: () => openConnectServer(),
       signIn: openAccountSignIn,
