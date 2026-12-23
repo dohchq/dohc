@@ -89,10 +89,11 @@ export function DrawingView({
   refreshAfterConflict,
   workspaceId,
   path,
-  readOnly,
+  readOnly: sharedReadOnly,
   receivedShare,
   autoFocus,
   truncated,
+  notUtf8,
   reopenKey,
   switchReadPending,
   switchUnresyncedRef,
@@ -117,6 +118,7 @@ export function DrawingView({
   receivedShare?: boolean;
   autoFocus?: boolean;
   truncated: boolean;
+  notUtf8?: boolean;
   reopenKey?: number;
   switchReadPending: boolean;
   switchUnresyncedRef: { current: boolean };
@@ -129,6 +131,7 @@ export function DrawingView({
   localBuffer: SharedLocalDocument;
   onButtonError?: ReportButtonError;
 }) {
+  const readOnly = sharedReadOnly || !!notUtf8;
   const engineMode = engine.available && engine.doc !== null;
   const engineReadOnly = !engine.engineMayEdit;
   const hasPeerPane = useHasPeerDrawingPane(localBuffer);
@@ -247,9 +250,9 @@ export function DrawingView({
       : "read-only-transition"
     : drawingChipState !== "read-only"
       ? drawingChipState
-      : readOnly
+      : sharedReadOnly
         ? "read-only"
-        : engineReadOnly
+        : engineReadOnly || notUtf8
           ? "read-only-unavailable"
           : "too-large";
 

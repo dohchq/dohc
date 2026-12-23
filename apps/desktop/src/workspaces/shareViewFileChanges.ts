@@ -1,3 +1,5 @@
+import { documentWords } from "@dohc/interface-words/documents";
+import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import type { Stats } from "node:fs";
 import { lstat, readdir, realpath, type FileHandle } from "node:fs/promises";
@@ -240,6 +242,20 @@ async function applyShareViewTextWrite(
       : (snapshot.sha256 ?? createHash("sha256").update(snapshot.text, "utf8").digest("hex"));
   if (current !== input.expectedContentHash) {
     return { status: "conflict", currentContentHash: current };
+  }
+  if (snapshot?.contentKind === "binary") {
+    const bytes = await store.readBinaryFile({
+      workspaceId: input.workspaceId,
+      versionId: main.id,
+      path,
+    });
+    // The file changed since the read above.
+    if (
+      bytes === null ||
+      createHash("sha256").update(bytes).digest("hex") !== input.expectedContentHash
+    )
+      return { status: "conflict", currentContentHash: null };
+    if (!isUtf8(bytes)) throw new Error(documentWords.notUtf8);
   }
   const changed = [{ path, operation: "write" as const, contentKind: "text" as const }];
   await markMutateMaterializeAndClear(input, { paths: [path], changed }, store, async () => {

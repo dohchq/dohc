@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "./ipc/bridgeConstants";
 import { createChatLinksReader } from "./workspaces/chatLinks";
 import { workspaceRootForOperation, workspaceRootsMatch } from "./workspaces/workspaceRootsMatch";
@@ -7427,6 +7428,9 @@ function createCollectionAutomationsFor(
         const capture = activity.engineCaptureFor(workspaceId);
         if (!capture || operation.workspace.shareView !== undefined)
           return writeWorkspaceText(rootPath, path, text, expectedContentHash);
+        const current = await readWorkspaceTextIfPresent(rootPath, path);
+        if (current?.contentHash === expectedContentHash && !current.truncated && current.notUtf8)
+          throw new Error(documentWords.notUtf8);
         const result = await writeWorkspaceFilesAs(
           operation,
           [

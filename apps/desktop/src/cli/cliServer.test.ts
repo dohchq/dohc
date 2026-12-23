@@ -3233,6 +3233,15 @@ describe("CLI socket server", () => {
       expect((await saved()).cards).toEqual([movedNote]);
     });
 
+    it("refuses to change a canvas whose layout file isn't UTF-8", async () => {
+      const bytes = Buffer.from(JSON.stringify({ ...layout, title: "José" }), "latin1");
+      await writeFile(target, bytes);
+      const widget = { ...owner(), widgetId: list.id, revision: await revisionOf(list.id) };
+      await expect(invokeAny("canvasRemove", widget)).rejects.toThrow("UTF-8");
+      expect(writes).toBe(0);
+      expect(await readFile(target)).toEqual(bytes);
+    });
+
     it("refuses a widget of another canvas, the Room, web pages and cards it does not know", async () => {
       const otherId = "22222222-2222-4222-8222-222222222222";
       const other = `canvas-${otherId}`;

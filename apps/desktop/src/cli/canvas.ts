@@ -5,6 +5,7 @@ import { datasetColumnFields } from "@dohc/security-contract/dataset";
 import { WidgetBounds, WorkCard } from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { documentWords } from "@dohc/interface-words/documents";
 import {
   type Bounds,
   type CanvasView,
@@ -31,6 +32,7 @@ import {
 } from "../workspaces/workspaceTextLimits";
 import {
   awaitingTitle,
+  type CanvasLayoutRecord,
   listCanvasLayouts,
   readCanvasLayout,
   readRoomLayout,
@@ -204,7 +206,7 @@ export async function withRoomLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: layoutBase64(next.layout),
+          contentBase64: layoutBase64(record, next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -268,7 +270,8 @@ export async function nameRoomCanvas(
 }
 
 // The window opens a layout only up to this size, so an agent never saves a larger one.
-function layoutBase64(layout: Layout): string {
+function layoutBase64(record: CanvasLayoutRecord, layout: Layout): string {
+  if (record.notUtf8) throw new CliCommandError(documentWords.notUtf8);
   const bytes = Buffer.from(print(layout));
   if (bytes.length > WORKSPACE_TEXT_EDITOR_MAX_BYTES)
     throw new CliCommandError(workspaceTextLimitReason(bytes.length));
@@ -339,7 +342,7 @@ async function withOwnedCanvasLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: layoutBase64(next.layout),
+          contentBase64: layoutBase64(record, next.layout),
         },
       ],
       editOrigin(context.writer),
