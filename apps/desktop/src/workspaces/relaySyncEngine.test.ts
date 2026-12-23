@@ -197,7 +197,11 @@ afterEach(() => {
 });
 
 describe("relaySyncEngine", () => {
-  it("combines canvas layouts before the pull's other work and uploads the result", async () => {
+  it.each([
+    { opened: "in this pull", result: { conflictsOpened: 1 } },
+    // A page fetched again doesn't count what its first try opened.
+    { opened: "by a page's first try", result: { refetched: true } },
+  ])("combines canvas layouts with a conflict opened $opened and uploads them", async (page) => {
     const events: string[] = [];
     const local = capture();
     vi.mocked(local.combineCanvasLayouts).mockImplementation(async () => {
@@ -214,7 +218,7 @@ describe("relaySyncEngine", () => {
         sharingDeclined: [],
       };
     });
-    pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, conflictsOpened: 1 }));
+    pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, ...page.result }));
     const sync = engine({
       capture: local,
       afterSuccessfulPull: async () => void events.push("after pull"),

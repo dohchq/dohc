@@ -650,8 +650,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     bootstrapPullPending = false;
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
     // Before anything reads the open conflicts, so nobody is asked about two
-    // changes to different widgets. The next pass uploads the result.
-    if (pullResult.conflictsOpened > 0 || conflictCount > 0) {
+    // changes to different widgets. The next pass uploads the result. A page
+    // fetched again doesn't count the conflicts its first try opened.
+    if (pullResult.conflictsOpened > 0 || pullResult.refetched || conflictCount > 0) {
       try {
         if ((await options.capture.combineCanvasLayouts()) > 0) {
           pushHasMore = true;
