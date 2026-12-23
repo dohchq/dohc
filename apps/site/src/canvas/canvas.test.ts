@@ -19,13 +19,19 @@ const guests = lists.Guests!.rows;
 const stock = lists.Stock!;
 const card = (id: string) => `.cx [data-widget="${id}"]`;
 
+let resized: (() => void)[];
+
 // The page as the build writes it, with the scripts that run on it.
 beforeEach(async () => {
+  resized = [];
   vi.resetModules();
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
   vi.stubGlobal(
     "ResizeObserver",
     class {
+      constructor(callback: () => void) {
+        resized.push(callback);
+      }
       observe() {}
     },
   );
@@ -45,6 +51,14 @@ beforeEach(async () => {
   );
   document.body.innerHTML = built.body.innerHTML;
   await import("../main.ts");
+});
+
+it("fits the canvas when the window changed size while the page loaded", () => {
+  vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(720);
+  // What the page's own script leaves behind when it runs at phone width.
+  get(".cx-plane").dataset.camera = "16 62 1";
+  for (const report of resized) report();
+  expect(Number(get(".cx-plane").dataset.camera!.split(" ")[2])).toBeLessThan(1);
 });
 
 it("updates the guest list when the planner marks a deposit as paid", () => {
