@@ -301,7 +301,14 @@ function Card({
         >
           {answer ? (
             <NoticeAnswer answer={answer} stackedAs={id} landing={landing} questionRef={asked} />
-          ) : view.unreadable ? null : (
+          ) : view.unreadable ? (
+            // The question can't show, but what was written for it can.
+            drafts.get(id)?.otherText ? (
+              <Text selectable style={[styles.line, { color: theme.ink }]}>
+                {drafts.get(id)?.otherText}
+              </Text>
+            ) : null
+          ) : (
             <HoldRow />
           )}
           {view.unreadable ? (

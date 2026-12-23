@@ -160,7 +160,7 @@ export function NoticeAnswer({
           onRetry={answer.wakes.retry}
         />
       ) : null}
-      {stacked && !polls && !open
+      {stacked && !open && !decision.options.includes(answer.marks.at(-1)?.body ?? "")
         ? answer.marks.slice(-1).map((mark) => (
             <Landed key={mark.operationId}>
               <Text style={[styles.mine, { color: theme.ink, backgroundColor: theme.mine }]}>
