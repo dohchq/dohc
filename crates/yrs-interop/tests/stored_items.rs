@@ -1,6 +1,9 @@
 use yrs::stored_items::{first_inexact_item, first_misplaced_item, has_skipped_clocks};
 use yrs::updates::decoder::Decode;
-use yrs::{ClientID, Doc, Map, MapPrelim, OffsetKind, Options, Text, Transact, Update, ID};
+use yrs::{
+    ClientID, Doc, GetString, Map, MapPrelim, OffsetKind, Options, ReadTxn, Text, Transact, Update,
+    ID,
+};
 
 fn keeping(offset_kind: OffsetKind) -> Doc {
     Doc::with_options(Options {
@@ -94,6 +97,38 @@ fn clocks_stored_past_a_gap_are_reported_until_the_gap_fills() {
     assert_eq!(first_inexact_item(&doc.transact()), None);
     apply(&doc, &typed(1, "a"));
     assert!(!has_skipped_clocks(&doc.transact()));
+}
+
+/// `len` collected clocks of client 1 from `clock`.
+fn collected(clock: u8, len: u8) -> Vec<u8> {
+    vec![1, 1, 1, clock, 0, len, 0]
+}
+
+/// An update is cut around the clocks the document already has, and what is
+/// left on each side of a cut still has to arrive.
+#[test]
+fn an_update_around_clocks_the_document_has_leaves_no_gap() {
+    let doc = keeping(OffsetKind::Utf16);
+    for update in [collected(2, 1), collected(5, 1)] {
+        apply(&doc, &update);
+        assert!(has_skipped_clocks(&doc.transact()));
+    }
+    apply(&doc, &collected(0, 8));
+    let txn = doc.transact();
+    assert!(!has_skipped_clocks(&txn));
+    assert_eq!(txn.state_vector().get(&ClientID::new(1)), 8);
+}
+
+#[test]
+fn a_text_whose_end_the_document_has_keeps_its_start() {
+    let doc = keeping(OffsetKind::Utf16);
+    let text = doc.get_or_insert_text("t");
+    apply(&doc, &collected(5, 3));
+    apply(&doc, &typed(1, "abcdefgh"));
+    let txn = doc.transact();
+    assert_eq!(text.get_string(&txn), "abcde");
+    assert!(!has_skipped_clocks(&txn));
+    assert_eq!(first_inexact_item(&txn), None);
 }
 
 #[test]
