@@ -1,1 +1,1 @@
-{"clients":[],"lane":true,"holdMinutes":75,"quotaBytes":1000000000}
+{"clients":[],"lane":true,"holdMinutes":75,"quotaBytes":250000,"raiseTo":1000000000,"serverRun":51405892783,"commit":"5fffad9027815ebec4b55b0f24f5bc0edaacab88"}
