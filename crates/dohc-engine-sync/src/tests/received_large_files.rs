@@ -745,7 +745,8 @@ fn a_resolve_that_keeps_a_large_file_at_a_text_files_name_is_refused() {
     for kept in ["film-text", "film-0"] {
         let (_scratch, _path, mut engine) = home();
         let mut relay = relay_with(&versions);
-        relay.pages.get_mut(&1).unwrap().ops = resolve(
+        let page = relay.pages.get_mut(&1).unwrap();
+        page.ops = resolve(
             ["film.txt", "film.mov"],
             true,
             [
@@ -755,6 +756,7 @@ fn a_resolve_that_keeps_a_large_file_at_a_text_files_name_is_refused() {
             ],
             &[],
         );
+        assign_fixture_relay_sequences(page);
         let client = RelaySyncClient::new(relay);
         let page = fetch(&client, &mut engine).unwrap();
         apply(&client, &mut engine, &page, 1);
@@ -776,7 +778,7 @@ fn a_resolve_that_keeps_a_large_file_at_a_text_files_name_is_refused() {
 #[test]
 fn a_refused_resolves_writes_leave_a_large_file_alone() {
     use crate::conflict_resolve_v1::EffectKindV1::{Delete, Write};
-    let versions = [film(&[]), film(&[]), film(&[])];
+    let versions = [film(&[]), film(&[])];
     // The resolve is about another file, or claims to be about this one.
     for object in ["other", "film"] {
         let (_scratch, _path, mut engine) = home();
@@ -793,7 +795,8 @@ fn a_refused_resolves_writes_leave_a_large_file_alone() {
 
         let mut relay = relay_with(&versions);
         let mut photo_added = relay.pages[&0].ops[0].clone();
-        relay.pages.get_mut(&1).unwrap().ops = resolve(
+        let page = relay.pages.get_mut(&1).unwrap();
+        page.ops = resolve(
             ["other.mov", "film.mov/name.txt"],
             false,
             [
@@ -803,9 +806,8 @@ fn a_refused_resolves_writes_leave_a_large_file_alone() {
             ],
             &[Delete, Write],
         );
-        let page = relay.pages.get_mut(&2).unwrap();
-        page.ops.clear();
-        page.has_more = false;
+        page.next_cursor = 4;
+        assign_fixture_relay_sequences(page);
         let client = RelaySyncClient::new(relay);
         let page = fetch(&client, &mut engine).unwrap();
         apply(&client, &mut engine, &page, 2);
