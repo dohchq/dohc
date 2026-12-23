@@ -1379,7 +1379,10 @@ it("lets only owners acknowledge an exact committed response without exposing pa
   expect(() => resume(updated)).toThrow("earlier Collection rules");
 });
 
-async function linkReadFixture(overrides: Partial<DatasetHostOptions<Context>> = {}) {
+async function linkReadFixture(
+  overrides: Partial<DatasetHostOptions<Context>> = {},
+  alter: (generated: typeof definition) => void = () => {},
+) {
   const f = await fixture(overrides);
   const generated = structuredClone(definition);
   generated.name = crypto.randomUUID();
@@ -1431,6 +1434,7 @@ async function linkReadFixture(overrides: Partial<DatasetHostOptions<Context>> =
     ],
   });
   generated.operations[1]!.fieldIds.push(id(10), id(11), id(12));
+  alter(generated);
   const source = generateDatasetOperations(generated);
   const schema =
     "CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL,value TEXT NOT NULL,secret TEXT NOT NULL DEFAULT 'private',tags TEXT,related TEXT,count REAL,_record_version INTEGER NOT NULL DEFAULT 1); CREATE TABLE other(id TEXT PRIMARY KEY NOT NULL,private TEXT NOT NULL,_record_version INTEGER NOT NULL DEFAULT 1);";
@@ -1514,6 +1518,32 @@ it("ends a generated page early, with its cursor, when the rows asked for hold t
   // A long page that is too long, too.
   const { result } = await f.invoke("friend", id(7), {}, true, 900);
   expect((result as unknown as Page).rows).toHaveLength(28);
+});
+
+it("reads rows one by one when two of them hold too many bytes together", async () => {
+  const f = await linkReadFixture({}, (generated) =>
+    generated.operations[0]!.fieldIds.push(id(11)),
+  );
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
+  // One write holds 64 KiB, so a row this large takes two. The query's JSON holds each quote in four bytes.
+  const create = { values: { [id(4)]: "x", [id(11)]: ['"'.repeat(30_000)] } };
+  const edited = { [id(4)]: "x".repeat(40_000) };
+  for (let row = 0; row < 3; row++) {
+    const { result } = await f.invoke("owner", id(6), create, false);
+    const { id: record } = result as { id: string };
+    await f.invoke("owner", id(8), { id: record, expectedVersion: 1, values: edited }, false);
+  }
+  const seen: string[] = [];
+  let after: JsonValue = null;
+  do {
+    const { result } = await f.invoke("friend", id(7), after === null ? {} : { after });
+    const page = result as unknown as { rows: Array<{ id: string }>; nextCursor: JsonValue };
+    expect(page.rows.length).toBeLessThan(2);
+    seen.push(...page.rows.map((row) => row.id));
+    after = page.nextCursor;
+  } while (after !== null);
+  expect(new Set(seen).size).toBe(3);
+  expect(seen).toHaveLength(3);
 });
 
 it("answers a long page of a generated read only when the host asks, with the same access", async () => {

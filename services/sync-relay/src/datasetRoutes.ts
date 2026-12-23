@@ -1243,6 +1243,11 @@ export function createDatasetAppRoutes(
       const asked = raw as Record<string, unknown>;
       const operation = targetCapability.operations.find(({ name }) => name === asked.operation);
       if (!operation || asked.authorityRevision !== authorityRevision) return false;
+      if (route.action === "file" || (route.action === "invoke" && asked.readOnly === true)) {
+        if (!operation.readOnly) return false;
+      } else if (route.action === "attempt") {
+        if (operation.readOnly) return false;
+      } else if (route.action !== "invoke") return false;
       try {
         host.authorize(auth, {
           workspaceId,
