@@ -231,10 +231,10 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     [deleted, setDeleted] = useState(false);
   const restoreLock = useRef(false);
   const [recordsVersion, setRecordsVersion] = useState(0);
-  // Rises when automations changed records; the table reads them again in place.
   // The last read found the Collection on a server. Someone else's always is.
   const [heldOnServer, setHeldOnServer] = useState(false);
   const onServer = !owner || heldOnServer || copy !== undefined;
+  // Rises when automations changed records; the table reads them again in place.
   const [recordsChanged, setRecordsChanged] = useState(0);
   // Rises with each change this page makes, which History beside the table shows.
   const [writes, setWrites] = useState(0);

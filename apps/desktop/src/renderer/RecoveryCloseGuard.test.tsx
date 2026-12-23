@@ -31,7 +31,12 @@ import { deferred, type Deferred } from "../testing/deferred";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import type { TransactionalField } from "./transactionalCollectionModel";
-import { NOT_CONFIRMED, resetWriteQueuesForTests, writeQueueFor } from "./transactionalWriteQueue";
+import {
+  NOT_CONFIRMED,
+  resetWriteQueuesForTests,
+  writeQueueFor,
+  type WriteQueueHost,
+} from "./transactionalWriteQueue";
 
 let disk = draftFilesForTests();
 
@@ -573,7 +578,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     resetWriteQueuesForTests();
   });
 
-  function openTable() {
+  function openTable(rules: Partial<WriteQueueHost> = {}) {
     const closeShell = openCollectionChangeShell("ws-1", {
       onError: vi.fn(),
       onSettled: vi.fn(),
@@ -615,6 +620,7 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
       unconfirmed: vi.fn(),
       read: vi.fn(),
       describe: vi.fn(),
+      ...rules,
     });
     const closePage = page.open();
     closeTable = () => {
@@ -677,6 +683,42 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(dispatchUnload().defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("closes without a warning when this computer keeps the change dohc could not confirm", async () => {
+    const table = openTable({
+      onServer: true,
+      allowOfflineQueue: true,
+      saveChanges: async () => ({ notKept: [], gone: [] }),
+    });
+    renderGuard();
+    table.change(1, "Ada");
+    await waitFor(() => expect(table.answers).toHaveLength(1));
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    expect(dispatchUnload().defaultPrevented, "its answer may come in a moment").toBe(true);
+    await table.lose(0);
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
+    expect(dispatchUnload().defaultPrevented).toBe(false);
+    closeSpy.mockRestore();
+  });
+
+  it("warns before closing when this computer could not keep the change", async () => {
+    const table = openTable({
+      onServer: true,
+      allowOfflineQueue: true,
+      saveChanges: async () => Promise.reject(new Error("The disk is full.")),
+    });
+    renderGuard();
+    table.change(1, "Ada");
+    await waitFor(() => expect(table.answers).toHaveLength(1));
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    dispatchUnload();
+    await table.lose(0);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("Name of record 1 in People")).toBeTruthy();
+    expect(closeSpy).not.toHaveBeenCalled();
     closeSpy.mockRestore();
   });
 });

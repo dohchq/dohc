@@ -446,7 +446,9 @@ const NO_BUTTONS: readonly string[] = [];
 function newRecord(write: QueuedWrite): string {
   const first = Object.values(write.values).find((typed) => !isEmptyValue(typed.value));
   const text = first ? display(first.value) : "";
-  return text ? `the new record “${text.length > 60 ? `${text.slice(0, 60)}…` : text}”` : "the new record";
+  return text
+    ? `the new record “${text.length > 60 ? `${text.slice(0, 60)}…` : text}”`
+    : "the new record";
 }
 function unconfirmedWords(write: QueuedWrite): string {
   if (write.kind === "create") return `dohc could not confirm ${newRecord(write)}.`;
@@ -620,17 +622,27 @@ export function resetKeptCollectionEditsForTests(): void {
 export function TransactionalCollectionPage(props: TransactionalCollectionPageProps) {
   const scope = JSON.stringify([props.workspaceId, props.dataset.datasetId, props.tableId]);
   // The page opens afresh for another account, with nothing the one before typed or changed.
-  const onServer = useRef(props.onServer);
-  onServer.current = props.onServer;
-  const [account, setAccount] = useState(0);
+  const now = useRef(props);
+  now.current = props;
+  const [account, setAccount] = useState<{ number: number; before?: OfflineCollectionWritesRead }>({
+    number: 0,
+  });
   useLayoutEffect(
     () =>
       onAccountChanged(() => {
-        if (onServer.current) setAccount((value) => value + 1);
+        const { onServer, offlineWrites } = now.current;
+        if (onServer) setAccount(({ number }) => ({ number: number + 1, before: offlineWrites }));
       }),
     [],
   );
-  return <ScopedCollectionPage key={`${scope}:${account}`} {...props} />;
+  return (
+    <ScopedCollectionPage
+      key={`${scope}:${account.number}`}
+      {...props}
+      // Read for the account before, until the page is given a newer read.
+      offlineWrites={props.offlineWrites === account.before ? undefined : props.offlineWrites}
+    />
+  );
 }
 /** What the table's callbacks read when they run. They keep one identity, so the table's columns are built once. */
 interface Live {
@@ -1662,12 +1674,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    * can be sent again under a new key: its panel goes, and the queue keeps what it held in the page's list.
    * The same goes for one the queue lists, which it keeps on this computer until the person lets go of it there.
    */
-  function dropped(
-    write: QueuedWrite,
-    reason: string,
-    refused: boolean,
-    listed: boolean,
-  ): boolean {
+  function dropped(write: QueuedWrite, reason: string, refused: boolean, listed: boolean): boolean {
     if (rowCreates.current.delete(write.id)) return false;
     if (listed) {
       if (awaitingRef.current === write.id) closeEditor();

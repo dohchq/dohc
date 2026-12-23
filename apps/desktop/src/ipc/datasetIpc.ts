@@ -1522,9 +1522,10 @@ export function createDatasetHandler<
             return { kind: "grant-updated" as const };
           }
           if (input.action === "describe") {
-            const { place, ...result }: Awaited<
-              ReturnType<NonNullable<OwnerDatasetData["inspect"]>>
-            > =
+            const {
+              place,
+              ...result
+            }: Awaited<ReturnType<NonNullable<OwnerDatasetData["inspect"]>>> =
               "inspect" in data && data.inspect
                 ? await data.inspect(input.datasetId, { includeArchived: input.includeArchived })
                 : {

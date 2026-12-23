@@ -1100,7 +1100,6 @@ export function createDatasetAuthorityRouter(
   });
 }
 
-/** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 /**
  * A Collection on the server at `host`, as the window's page needs it: it says where it is, and refuses a
  * change from a page that still takes it for one on this computer. That page kept no copy of the change, so
@@ -1127,6 +1126,7 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
   };
 }
 
+/** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 export function routeEachDataset(
   target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
   list: OwnerDatasetData["list"],

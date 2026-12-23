@@ -189,9 +189,9 @@ it("finds only a queued list bound to this home, server and current or signed-ou
     { mode: 0o600 },
   );
   const both = new Map(paths).set(next.datasetId, "Orders/dataset.json");
-  expect(
-    await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path),
-  ).toEqual({ path: "Orders/dataset.json", tableId: "orders", uncertain: false });
+  expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toEqual(
+    { path: "Orders/dataset.json", tableId: "orders", uncertain: false },
+  );
   expect(
     await registry.firstWaitingList(input, ownerKey, origin, both, () => false),
   ).toBeUndefined();

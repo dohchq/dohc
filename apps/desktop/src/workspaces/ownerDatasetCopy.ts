@@ -698,7 +698,8 @@ export async function createOwnerDatasetCopy(
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
       return ready(input, 0) !== null;
     },
-    readOfflineWrites: (tableId: string, signal: AbortSignal) => offlineWrites.read(tableId, signal),
+    readOfflineWrites: (tableId: string, signal: AbortSignal) =>
+      offlineWrites.read(tableId, signal),
     /**
      * Asks the server now which epoch it is in, and says which of the saved changes were made under
      * another one. Neither the copy's own state nor its files decide it, so a copy that is behind, or a

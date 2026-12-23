@@ -1880,7 +1880,7 @@ describe("CanvasRuntimeHost", () => {
       files: [before, after].map((p) => ({
         path: p,
         kind: "file",
-        listChangesWaiting: p === path,
+        ...(p === path ? { listChangesWaiting: { tableId: "stock", attention: false } } : {}),
       })),
     });
     let refuse: ((reason: Error) => void) | undefined;
@@ -1915,7 +1915,13 @@ describe("CanvasRuntimeHost", () => {
     const { emitActivity } = setupBridge({
       listWorkspaceFiles: async () => ({
         files: queued
-          ? [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: true }]
+          ? [
+              {
+                path: "Stock/dataset.json",
+                kind: "file",
+                listChangesWaiting: { tableId: "stock", attention: false },
+              },
+            ]
           : [],
       }),
     });
@@ -1970,7 +1976,13 @@ describe("CanvasRuntimeHost", () => {
         return () => listeners.delete(listener);
       },
       listWorkspaceFiles: async () => ({
-        files: [{ path: "Stock/dataset.json", kind: "file", listChangesWaiting: queued }],
+        files: [
+          {
+            path: "Stock/dataset.json",
+            kind: "file",
+            ...(queued ? { listChangesWaiting: { tableId: "stock", attention: false } } : {}),
+          },
+        ],
       }),
     });
     renderHost();
@@ -1982,6 +1994,27 @@ describe("CanvasRuntimeHost", () => {
     expect(mark.textContent).not.toContain("List changes waiting");
     act(() => listeners.forEach((listener) => listener({ phase: "ready" })));
     await waitFor(() => expect(mark.querySelector('[data-dot="synced"]')).toBeTruthy());
+  });
+
+  it("says a list has changes to check when this computer kept one no server confirmed, and opens it", async () => {
+    setupBridge({
+      listWorkspaceFiles: async () => ({
+        files: [
+          {
+            path: "Stock/dataset.json",
+            kind: "file",
+            listChangesWaiting: { tableId: "stock", attention: true },
+          },
+        ],
+      }),
+    });
+    // Sync off for the home's files says nothing of a list that is on a server.
+    renderHost(vi.fn(), { workspace: { ...WORKSPACE, sync: "paused" } });
+    const mark = within(await screen.findByTestId("sync-status"));
+    fireEvent.click(await mark.findByRole("button", { name: "Check list changes" }));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+      "Stock/dataset.json",
+    );
   });
 
   it("keeps the conflict announcement stable across later sync passes", async () => {

@@ -847,7 +847,9 @@ export class WriteQueue {
       .sort((a, b) => a.order - b.order || (a.key < b.key ? -1 : 1));
     if (fresh.length === 0) return this.changed();
     this.lastOrder = Math.max(this.lastOrder, fresh.at(-1)!.order);
-    const firstUnsent = this.writes.findIndex((write) => write.state === "queued" && !write.request);
+    const firstUnsent = this.writes.findIndex(
+      (write) => write.state === "queued" && !write.request,
+    );
     const restored = fresh.map((entry): QueuedWrite => {
       this.asked.add(entry.key);
       const uncertain = entry.uncertain === true || entry.sentRequest !== undefined;
@@ -1294,11 +1296,7 @@ export class WriteQueue {
     const rules = this.rules;
     if (!rules || this.over) return;
     const waiting = this.flight;
-    if (
-      waiting?.write &&
-      !waiting.handed &&
-      waiting.revisionSha256 !== rules.revisionSha256
-    )
+    if (waiting?.write && !waiting.handed && waiting.revisionSha256 !== rules.revisionSha256)
       this.unsend(waiting, waiting.write);
     const stale = this.writes.filter(
       (write) =>
@@ -1426,7 +1424,9 @@ export class WriteQueue {
       if (this.checking !== asked) return;
       this.checking = null;
       if (answer) this.forgetGone(answer.gone);
-      const still = waiting.filter((write) => this.writes.includes(write) && this.needsCheck(write, rules));
+      const still = waiting.filter(
+        (write) => this.writes.includes(write) && this.needsCheck(write, rules),
+      );
       if (!answer?.serverOnline) {
         for (const write of still)
           if (write.doubted || !rules.allowOfflineQueue)
@@ -1748,7 +1748,8 @@ export class WriteQueue {
   private holdUnsent(): void {
     let held = false;
     for (const write of this.writes) {
-      if (write.state !== "queued" || write.request || write.doubted || write.offlineQueued) continue;
+      if (write.state !== "queued" || write.request || write.doubted || write.offlineQueued)
+        continue;
       write.offlineQueued = held = true;
       for (const page of this.pages) page.host?.queuedOffline?.(write);
     }
@@ -1915,7 +1916,8 @@ export class WriteQueue {
     keep = false,
   ): void {
     // Kept, it never goes by itself again: the person was told that it did not save.
-    const entry = keep && this.rules?.saveChanges ? this.entryOf({ ...write, doubted: true }) : null,
+    const entry =
+        keep && this.rules?.saveChanges ? this.entryOf({ ...write, doubted: true }) : null,
       listed = entry !== null || write.restored === true,
       doubted = !ranNothing && write.doubted === true;
     const at = this.writes.indexOf(write);

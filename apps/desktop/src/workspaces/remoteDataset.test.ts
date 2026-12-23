@@ -5,6 +5,7 @@ import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-cont
 import {
   createRemoteDatasetData,
   createDatasetAuthorityRouter,
+  onServer,
   resolveRemoteDatasetRevision,
 } from "./remoteDataset";
 import type { OwnerDatasetData } from "./remoteDataset";
@@ -336,6 +337,22 @@ describe("remote Collection authority", () => {
       }),
     ).rejects.toThrow(/rules changed/);
   });
+});
+
+it("tells a page the Collection is on a server, and refuses a change the page would have kept nowhere", async () => {
+  const f = fixture();
+  const data = onServer(f.data, "relay.example");
+  expect(await data.inspect!(id(1))).toMatchObject({
+    dataset: { datasetId: id(1) },
+    place: { kind: "server", host: "relay.example" },
+  });
+  const invokes = () => f.relay.mock.calls.filter(([, path]) => path.endsWith("/invoke"));
+  await expect(
+    data.invoke({ ...invocation, signal: f.controller.signal, onlyHere: true }),
+  ).rejects.toMatchObject({ code: "operation_refused", refusal: { code: "moved" } });
+  expect(invokes()).toHaveLength(0);
+  await data.invoke({ ...invocation, signal: f.controller.signal });
+  expect(invokes()).toHaveLength(1);
 });
 
 it("checks the deletion review scope, token, acknowledgment and returned identity", async () => {

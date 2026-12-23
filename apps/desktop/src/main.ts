@@ -3223,7 +3223,6 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
   findWorkspace,
   removeWorkspace: (workspaceId) => {
     removeWorkspace(workspaceId);
-    unpersistedOfflineWrites.clearWorkspace(workspaceId);
     // The declarations ledger still names it under its account, so the next publish withdraws it there.
     void chatWakes.runnersChanged();
     // Every removal comes through here, a forgotten workspace and a join that
@@ -12571,7 +12570,10 @@ function registerIpcHandlers(): AgentDoors {
       // The question is about the server alone, so it never waits for the disk.
       if (verifyKeys)
         return opened.source
-          ? { ...none, ...(await opened.copy.verifyOfflineWrites(verifyKeys, opened.source, signal)) }
+          ? {
+              ...none,
+              ...(await opened.copy.verifyOfflineWrites(verifyKeys, opened.source, signal)),
+            }
           : none;
       return { ...none, writes: await opened.copy.readOfflineWrites(tableId, signal) };
     },
@@ -12591,7 +12593,6 @@ function registerIpcHandlers(): AgentDoors {
         }
         unpersistedOfflineWrites.note(
           senderId,
-          `${workspace.workspaceId}\0${datasetId}\0${tableId}`,
           datasetCopyOwnerKey(owner),
           change.put.map(({ key }) => key),
         );

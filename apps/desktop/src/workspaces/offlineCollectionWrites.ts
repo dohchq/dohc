@@ -126,20 +126,14 @@ export async function pendingOfflineWriteKeysInFolder(
  * the windows' memory. Each stays until it is saved or removed.
  */
 export function createUnpersistedOfflineWritesTracker() {
-  type Noted = { scope: string; ownerKey: string };
-  const bySender = new Map<number, Map<string, Noted>>();
-  const drop = (test: (noted: Noted) => boolean) => {
-    for (const [senderId, noted] of bySender) {
-      for (const [key, entry] of noted) if (test(entry)) noted.delete(key);
-      if (noted.size === 0) bySender.delete(senderId);
-    }
-  };
+  /** The owner of each change, by window and then by key. */
+  const bySender = new Map<number, Map<string, string>>();
   return {
-    note(senderId: number, scope: string, ownerKey: string, keys: readonly string[]): void {
+    note(senderId: number, ownerKey: string, keys: readonly string[]): void {
       if (keys.length === 0) return;
-      const noted = bySender.get(senderId) ?? new Map<string, Noted>();
+      const noted = bySender.get(senderId) ?? new Map<string, string>();
       bySender.set(senderId, noted);
-      for (const key of keys) noted.set(key, { scope, ownerKey });
+      for (const key of keys) noted.set(key, ownerKey);
     },
     settled(senderId: number, keys: readonly string[]): void {
       const noted = bySender.get(senderId);
@@ -151,16 +145,15 @@ export function createUnpersistedOfflineWritesTracker() {
       bySender.delete(senderId);
     },
     clearOtherOwners(nextOwnerKey: string): void {
-      drop((noted) => noted.ownerKey !== nextOwnerKey);
-    },
-    /** A removed home's changes: \`scope\` starts with its workspace ID. */
-    clearWorkspace(workspaceId: string): void {
-      drop((noted) => noted.scope.startsWith(`${workspaceId}\0`));
+      for (const [senderId, noted] of bySender) {
+        for (const [key, ownerKey] of noted) if (ownerKey !== nextOwnerKey) noted.delete(key);
+        if (noted.size === 0) bySender.delete(senderId);
+      }
     },
     pendingKeysForOtherAccount(nextOwnerKey: string): Set<string> {
       const keys = new Set<string>();
       for (const noted of bySender.values())
-        for (const [key, { ownerKey }] of noted) if (ownerKey !== nextOwnerKey) keys.add(key);
+        for (const [key, ownerKey] of noted) if (ownerKey !== nextOwnerKey) keys.add(key);
       return keys;
     },
   };

@@ -37,6 +37,13 @@ const render = (ui: ReactElement) =>
 const backend = vi.hoisted(() => ({
   dataset: vi.fn(),
   createWorkspaceFile: vi.fn(),
+  readOfflineCollectionWrites: vi.fn(async () => ({
+    writes: [],
+    serverOnline: false,
+    otherEpoch: [],
+    gone: [],
+  })),
+  saveOfflineCollectionWrites: vi.fn(async (_input: unknown) => ({ notKept: [], gone: [] })),
   deleteWorkspacePath: vi.fn(async (_input: { workspaceId: string; relativePath: string }) => ({
     trashed: true,
   })),
@@ -101,6 +108,7 @@ vi.mock("./bridge", () => ({ bridge: () => backend }));
 const pageInvoke = vi.hoisted(() => ({
   current: null as TransactionalCollectionPageProps["invoke"] | null,
 }));
+const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
 const pageResolveRelation = vi.hoisted(() => ({
   current: null as TransactionalCollectionPageProps["resolveRelation"] | null,
 }));
@@ -168,6 +176,7 @@ vi.mock("./TransactionalCollectionPage", () => ({
     resolveRelation?: TransactionalCollectionPageProps["resolveRelation"];
   }) => {
     pageInvoke.current = props.invoke;
+    page.props = props as TransactionalCollectionPageProps;
     pageResolveRelation.current = props.resolveRelation ?? null;
     return (
       <>
@@ -662,6 +671,82 @@ async function setup() {
   fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
   return { ...rendered, props };
 }
+describe("keeping the owner's changes on this computer", () => {
+  const show = async (described: object) => {
+    backend.readOfflineCollectionWrites.mockClear();
+    backend.dataset.mockImplementation(async (input) =>
+      input.action === "describe"
+        ? { kind: "description", dataset, ...described }
+        : { kind: "invoked", result: { id: "created", version: 1 } },
+    );
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={vi.fn()}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+    await screen.findByLabelText("Collection view state");
+  };
+  const create = () =>
+    act(async () => {
+      await page.props!.invoke(
+        {
+          workspaceId: "workspace-a",
+          datasetId: id(1),
+          revision: 1,
+          revisionSha256: "a".repeat(64),
+          operationId: id(4),
+          input: { values: {} },
+          idempotencyKey: id(9),
+        },
+        new AbortController().signal,
+      );
+    });
+  const sent = () =>
+    backend.dataset.mock.calls.map(([input]) => input).filter(({ action }) => action === "invoke");
+  const place = { kind: "server", host: "relay.example" };
+
+  it("sends a change to a Collection on this computer only for as long as it is there", async () => {
+    await show({});
+    expect(page.props).toMatchObject({ onServer: false });
+    expect(page.props!.onSaveChanges).toBeUndefined();
+    expect(backend.readOfflineCollectionWrites).not.toHaveBeenCalled();
+    await create();
+    expect(sent()).toMatchObject([{ onlyHere: true }]);
+  });
+
+  it("keeps them for a Collection on a server, with or without a copy of its records", async () => {
+    await show({ place });
+    await waitFor(() => expect(backend.readOfflineCollectionWrites).toHaveBeenCalledOnce());
+    expect(page.props).toMatchObject({ onServer: true });
+    // Without a copy, this computer knows no epoch to ask about.
+    expect(page.props!.onCheckChanges).toBeUndefined();
+    await create();
+    expect(sent()[0]).not.toHaveProperty("onlyHere");
+    const change = { put: [], remove: [id(9)] };
+    await page.props!.onSaveChanges!(change);
+    expect(backend.saveOfflineCollectionWrites).toHaveBeenCalledWith({
+      workspaceId: "workspace-a",
+      datasetId: id(1),
+      tableId: id(2),
+      change,
+    });
+  });
+
+  it("still queues while offline after a change, whose answer says nothing of the copy", async () => {
+    const copy = { offline: false, savedAtMs: 1, host: "relay.example" };
+    await show({ place, copy });
+    await create();
+    expect(page.props!.copy).toEqual(copy);
+    expect(page.props!.onCheckChanges).toBeDefined();
+  });
+});
+
 describe("connected CSV transfers", () => {
   it("saves a scoped durable report before invoking its approved create operation", async () => {
     const saved = deferred<{ path: string }>();

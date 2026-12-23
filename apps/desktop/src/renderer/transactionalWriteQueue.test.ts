@@ -491,9 +491,7 @@ describe("owner offline write queue", () => {
   });
 
   it("preserves sent requests and uncertainty across restarts and marks migrated creates uncertain instead of rebuilding", async () => {
-    const snapshots: Array<
-      readonly PersistedOfflineWrite[]
-    > = [];
+    const snapshots: Array<readonly PersistedOfflineWrite[]> = [];
     const rulesV1 = host({
       offline: true,
       allowOfflineQueue: true,

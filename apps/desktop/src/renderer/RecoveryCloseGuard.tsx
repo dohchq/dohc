@@ -290,10 +290,9 @@ const unapproved = (risk: { key: string; safe?: true }) =>
 const changesLost = () => changesAtRisk().filter((risk) => !risk.safe);
 
 function hasUnapprovedRisks(covered = approved): boolean {
-  return [
-    ...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })),
-    ...changesLost(),
-  ].some((risk) => !covered.has(risk.key));
+  return [...atRiskOrphanedDraftIds().map((id) => ({ key: `draft:${id}` })), ...changesLost()].some(
+    (risk) => !covered.has(risk.key),
+  );
 }
 
 function hasUnsettledWrites(): boolean {

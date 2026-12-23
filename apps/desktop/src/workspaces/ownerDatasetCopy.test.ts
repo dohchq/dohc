@@ -578,11 +578,10 @@ it.each(["status", "closing"])(
           (error) => ({ error }),
         );
       await started;
-      await copy.saveOfflineWrites(
-        "items",
-        {
-          remove: [],
-          put: [{
+      await copy.saveOfflineWrites("items", {
+        remove: [],
+        put: [
+          {
             order: 1,
             key: "66666666-6666-4666-8666-666666666666",
             kind: "edit",
@@ -592,9 +591,9 @@ it.each(["status", "closing"])(
             baseVersion: 1,
             label: "Saved the edit",
             undo: false,
-          }],
-        },
-      );
+          },
+        ],
+      });
       host.archiveDataset(actor, scope);
       const preview = host.deletePreview(actor, scope),
         deletion = {

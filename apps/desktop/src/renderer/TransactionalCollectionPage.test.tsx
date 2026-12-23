@@ -4,7 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
+import {
+  collectionWriteFailures,
+  resetCollectionFieldWritesForTests,
+} from "./collections/recordFieldWrites";
+import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
+import { handleOfflineWriteSessionChange } from "./transactionalWriteQueue";
 import {
   resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
@@ -587,6 +592,87 @@ describe("what a change that did not save leaves for the person", () => {
     fireEvent.click(cell("Name"));
     press("Enter");
     expect(editor()).toBeNull();
+  });
+});
+
+describe("the changes this computer kept for the owner of a Collection on a server", () => {
+  type Kept = OfflineCollectionWritesRead["writes"][number];
+  const kept = (n: number, more: Partial<Kept> = {}): Kept => ({
+    key: id(100 + n),
+    order: n,
+    kind: "create",
+    record: null,
+    operationId: create,
+    values: { [name]: { value: `City ${n}`, under: dataset().tables[0]!.fields[0]! } },
+    baseVersion: 0,
+    label: "Created a record",
+    undo: false,
+    hostEpoch: "epoch",
+    ...more,
+  });
+  const onServer = (
+    writes: Kept[],
+  ): Partial<React.ComponentProps<typeof TransactionalCollectionPage>> => ({
+    owner: true,
+    onServer: true,
+    offlineWrites: { writes, serverOnline: false, otherEpoch: [], gone: [] },
+    onSaveChanges: async () => ({ notKept: [], gone: [] }),
+    onCheckChanges: async () => ({ serverOnline: true, otherEpoch: [], gone: [] }),
+  });
+  const offline = { offline: true, savedAtMs: 1_700_000_000_000, host: "relay.example" };
+  const line = () =>
+    screen
+      .getAllByRole("status")
+      .map((found) => found.textContent)
+      .find((text) => text?.startsWith("Offline")) ?? "";
+
+  it("shows a new row nobody confirmed by its name, and sends it only when the person says so", async () => {
+    const { invoke } = setup(onServer([kept(1, { uncertain: true })]));
+    await screen.findByText("Alice");
+    expect(await screen.findByText(/could not confirm the new record “City 1”/)).toBeTruthy();
+    expect(sent(invoke, create)).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+    expect(sent(invoke, create)[0]!.idempotencyKey).toBe(id(101));
+    await waitFor(() => expect(screen.queryByText(/could not confirm/)).toBeNull());
+  });
+
+  it("says changes sync by themselves only of those that do", async () => {
+    const { rerender, props } = setup({ ...onServer([]), copy: offline });
+    await screen.findByText("Alice");
+    expect(line()).toContain("changes sync when relay.example is reachable");
+    rerender(
+      <TransactionalCollectionPage
+        {...props}
+        {...onServer([kept(1, { uncertain: true }), kept(2)])}
+        copy={offline}
+      />,
+    );
+    await waitFor(() =>
+      expect(line()).toContain("1 change queued for relay.example, 1 change needs your attention"),
+    );
+    expect(line()).not.toContain("changes sync when");
+  });
+
+  it("shows another account nothing of them, nor what was typed before it signed in", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { rerender, props, invoke, onError } = setup(onServer([kept(1, { uncertain: true })]));
+    await screen.findByText(/City 1/);
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    await waitFor(() => expect(editor()).not.toBeNull());
+    fireEvent.change(editorInput(), { target: { value: "Secret town" } });
+    act(() => handleOfflineWriteSessionChange("two"));
+    await screen.findByText("Alice");
+    expect(document.body.textContent).not.toMatch(/City 1/);
+    rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    expect(document.body.textContent).not.toMatch(/City 1/);
+    expect(
+      [...document.querySelectorAll("input")].some((input) => input.value === "Secret town"),
+    ).toBe(false);
+    // The table hands over an unfinished row as it closes, which goes nowhere now.
+    expect(collectionWriteFailures()).toEqual([]);
+    expect(sent(invoke, create)).toHaveLength(0);
+    expect(JSON.stringify(onError.mock.calls)).not.toContain("Secret town");
   });
 });
 

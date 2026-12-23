@@ -220,7 +220,10 @@ describe("the limits", () => {
     const large = write(1, "x".repeat(MAX_OFFLINE_WRITES_BYTES));
     const { notKept } = await open().save("t", put(large, write(2)));
     expect(notKept).toEqual([
-      { key: keyOf(1), reason: expect.stringContaining(`at most ${MAX_OFFLINE_WRITES_BYTES} bytes`) },
+      {
+        key: keyOf(1),
+        reason: expect.stringContaining(`at most ${MAX_OFFLINE_WRITES_BYTES} bytes`),
+      },
     ]);
     expect(await ids()).toEqual([2]);
   });
@@ -408,7 +411,8 @@ for (let n = 1; ; n++) {
 }`,
   );
   /** The state after change \`n\`: the last five changes. */
-  const state = (n: number) => Array.from({ length: Math.min(n, 5) }, (_, at) => n - Math.min(n, 5) + 1 + at);
+  const state = (n: number) =>
+    Array.from({ length: Math.min(n, 5) }, (_, at) => n - Math.min(n, 5) + 1 + at);
   const round = async (lane: number, turn: number) => {
     const folder = join(dir, `${lane}-${turn}`);
     await mkdir(folder);
@@ -440,13 +444,11 @@ for (let n = 1; ; n++) {
 
 it("main remembers a change it couldn't save until it is saved or removed", () => {
   const tracker = main.createUnpersistedOfflineWritesTracker();
-  tracker.note(1, "home\0list\0t", "owner-a", ["k1", "k2"]);
-  tracker.note(2, "other\0list\0t", "owner-a", ["k3"]);
+  tracker.note(1, "owner-a", ["k1", "k2"]);
+  tracker.note(2, "owner-a", ["k3"]);
   tracker.settled(1, ["k2"]);
   expect([...tracker.pendingKeysForOtherAccount("owner-b")]).toEqual(["k1", "k3"]);
   expect(tracker.pendingKeysForOtherAccount("owner-a").size).toBe(0);
-  tracker.clearWorkspace("home");
-  expect([...tracker.pendingKeysForOtherAccount("owner-b")]).toEqual(["k3"]);
   tracker.clearOtherOwners("owner-b");
   expect(tracker.pendingKeysForOtherAccount("owner-b").size).toBe(0);
 });
