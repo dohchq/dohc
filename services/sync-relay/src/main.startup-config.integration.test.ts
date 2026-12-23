@@ -175,7 +175,9 @@ describe("sync relay startup guards", () => {
     const relay = await start();
     expect(await claim(relay, "before")).toBe(200);
     // Another writer on the continuity record fails the confirmation that follows a commit.
-    const blocker = new DatabaseSync(join(continuityDirectory, "continuity.sqlite"));
+    const blocker = new DatabaseSync(join(continuityDirectory, "continuity.sqlite"), {
+      timeout: 5_000,
+    });
     try {
       blocker.exec("BEGIN IMMEDIATE");
       expect(await claim(relay, "unconfirmed")).toBe(503);

@@ -44,6 +44,7 @@ An older account database can restore a signed-out session or lose the account t
 Do not pair it with a repaired relay. Matching an email address does not establish the original account ID.
 
 After an interrupted write, start the relay normally.
+The supplied Compose setup does this by itself. After a full disk, make room; the relay may restart several times until then.
 It checks the committed database and updates its continuity record.
 An unacknowledged write that committed may be kept.
 The relay confirms continuity before returning a write or serving its result.
