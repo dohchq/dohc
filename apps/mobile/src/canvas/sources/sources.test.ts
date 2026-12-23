@@ -21,6 +21,7 @@ const reply = (references: Record<string, unknown>): Answer => ({
 const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
 const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
 const scope = { workspace: "ws-1", instance: "4" };
+const tapped = { t0: expect.stringMatching(/^\d+$/) };
 
 function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], android = false) {
   const server = appServer();
@@ -178,12 +179,12 @@ it("opens two placements of one table with their own labels and exact queries", 
 });
 
 it.each([
-  ["new/Price.md", "/page"],
-  ["new/Price.excalidraw", "/sketch"],
-  ["new/Price.pdf", "/file"],
+  ["new/Price.md", "/page", tapped],
+  ["new/Price.excalidraw", "/sketch", {}],
+  ["new/Price.pdf", "/file", {}],
 ])(
   "resolves again on tap, carrying the current path %s and original identity",
-  async (moved, pathname) => {
+  async (moved, pathname, also) => {
     const s = setup();
     s.server.on(
       "POST",
@@ -197,7 +198,7 @@ it.each([
     await s.open("one");
     expect(s.push).toHaveBeenCalledWith({
       pathname,
-      params: { ...scope, path: moved, objectId: note.objectId },
+      params: { ...scope, path: moved, objectId: note.objectId, ...also },
     });
     await s.open("one");
     expect(s.source("one")).toEqual({ kind: "unavailable" });
@@ -240,7 +241,7 @@ it("keeps a failed retry on its widget and opens the recovered source on a later
   await s.open("one");
   expect(s.push).toHaveBeenCalledWith({
     pathname: "/page",
-    params: { ...scope, path: note.path, objectId: note.objectId },
+    params: { ...scope, path: note.path, objectId: note.objectId, ...tapped },
   });
   close();
 });
