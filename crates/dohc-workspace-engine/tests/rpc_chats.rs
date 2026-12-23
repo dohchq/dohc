@@ -1729,6 +1729,70 @@ async fn channel_list_wire_ids_match_get_wire_id() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
+    const THREADS: usize = 10_050;
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let mut handle = open_workspace(&transport, &scratch, 1, "rpc-chat-many").await;
+    let mut id = 10;
+    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+    {
+        let db = engine_db_path(&scratch).expect("db");
+        let mut store = EngineStore::open(&db, 30).expect("reopen own store");
+        store
+            .write_with(&NoFaults, |tx| {
+                // Seven threads share each time, so pages also end between equal times.
+                tx.execute(
+                    "WITH RECURSIVE thread(n) AS ( \
+                       SELECT 0 UNION ALL SELECT n + 1 FROM thread WHERE n + 1 < ?1) \
+                     INSERT INTO chat_threads \
+                       (workspace_id, thread_id, title, created_at_ms, updated_at_ms) \
+                     SELECT 'rpc-chat-many', printf('thread-%05d', n), 'Thread', \
+                       100 + n / 7, 100 + n / 7 FROM thread",
+                    [THREADS as i64],
+                )
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+            })
+            .expect("threads");
+    }
+    id += 1;
+    handle = open_workspace(&transport, &scratch, id, "rpc-chat-many").await;
+
+    let mut listed = Vec::new();
+    let mut params = json!({ "pageLimit": 500 });
+    loop {
+        let page = call(
+            &transport,
+            &handle,
+            &mut id,
+            "chats.threads.list",
+            params.clone(),
+        )
+        .await;
+        let threads = page["threads"].as_array().expect("threads");
+        assert!(!threads.is_empty() && threads.len() <= 500);
+        listed.extend(
+            threads
+                .iter()
+                .map(|thread| thread["threadId"].as_str().expect("thread id").to_owned()),
+        );
+        if page["nextCursor"].is_null() {
+            break;
+        }
+        params["cursor"] = page["nextCursor"].clone();
+    }
+    assert_eq!(listed.len(), THREADS);
+    assert!(
+        listed
+            .iter()
+            .enumerate()
+            .all(|(n, thread_id)| *thread_id == format!("thread-{n:05}")),
+        "every thread is listed once, oldest first"
+    );
+    call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn workspace_handle_overrides_a_spoofed_workspace_identity() {
     let scratch = ScratchDir::new().expect("scratch");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
