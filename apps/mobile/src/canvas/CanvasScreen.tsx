@@ -346,10 +346,8 @@ function Overview() {
     else if (!confirming) setSheet("library");
   }, [adding, drawn?.id, canvas, writable, confirming]);
   const unreachable = useServerUnreachable() !== null;
-  const kept = useKeptContentProblem(
-    home.problem ?? (selected?.status === "error" ? selected.problem : null),
-    retry,
-  );
+  const problem = home.problem ?? (selected?.status === "error" ? selected.problem : null);
+  const kept = useKeptContentProblem(problem, retry);
   const empty = data?.joined
     ? words.joined
     : home.problem === "offline"
@@ -377,6 +375,18 @@ function Overview() {
       <OfflineBand onRetry={retry} />
     </View>
   ) : null;
+  const strip =
+    kept && !unreachable ? (
+      <Strip
+        theme={theme}
+        icon="failed"
+        text={kept.text}
+        action={noticesWords.tryAgain}
+        onAction={retry}
+      />
+    ) : null;
+  // The band says what is wrong and holds Try again, so an empty screen under it doesn't repeat them.
+  const covered = unreachable && problem === "offline";
   if (editing && current) {
     const bound = matches(targetOf(editing), canvas);
     return (
@@ -388,7 +398,7 @@ function Overview() {
             writable={writable && bound}
             checking={writable && (loading || failure)}
             sources={sources}
-            band={band && <View style={side}>{band}</View>}
+            status={band ? <View style={styles.inset}>{band}</View> : strip}
             refresh={refresh}
             close={() => edit(null)}
           />
@@ -469,15 +479,7 @@ function Overview() {
         </SpringPressable>
         <Menu />
       </View>
-      {kept && shownLayout && !unreachable ? (
-        <Strip
-          theme={theme}
-          icon="failed"
-          text={kept.text}
-          action={noticesWords.tryAgain}
-          onAction={retry}
-        />
-      ) : null}
+      {shownLayout ? strip : null}
       <ScrollView
         ref={stage}
         key={drawn?.id ?? selection ?? "empty"}
@@ -494,7 +496,7 @@ function Overview() {
               </Text>
             ) : currentWorkspaceId === null ? (
               <NoWorkspace />
-            ) : (
+            ) : covered ? null : (
               <Text style={[styles.message, { color: theme.muted }]}>
                 {unfinished ? words.unfinished(unfinished.title) : empty}
               </Text>
@@ -504,7 +506,7 @@ function Overview() {
             ) : canCreate && !drawn ? (
               <ActionPill label={words.newCanvas} onPress={create.start} />
             ) : null}
-            {currentWorkspaceId && !data?.joined && (drawn || !canCreate) ? (
+            {currentWorkspaceId && !data?.joined && !covered && (drawn || !canCreate) ? (
               <ActionPill label={noticesWords.tryAgain} onPress={retry} />
             ) : null}
             {!sampleBuild && data ? (
@@ -750,6 +752,7 @@ const styles = StyleSheet.create({
   },
   add: { width: 56, height: 56, borderRadius: 28, boxShadow: "0 4px 12px rgba(35,29,20,0.16)" },
   band: { borderRadius: 24, overflow: "hidden" },
+  inset: { paddingHorizontal: 18 },
   unread: { position: "absolute", right: 7, top: 6, width: 9, height: 9, borderRadius: 5 },
   label: { fontSize: 17, flexShrink: 1, fontWeight: "600" },
   stage: { flexGrow: 1, paddingVertical: 24, gap },

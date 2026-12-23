@@ -45,14 +45,14 @@ type Props = {
   writable: boolean;
   checking: boolean;
   sources: ReturnType<typeof useCanvasSources>;
-  /** Says that the server doesn't answer. Null while it does. */
-  band: ReactNode;
+  /** Why the server can't confirm this canvas, with Try again. Null while nothing is wrong. */
+  status: ReactNode;
   refresh(): Promise<void>;
   close(): void;
 };
 
 export default function Arrange(props: Props) {
-  const { canvas, writable, checking, sources, band, refresh, close } = props;
+  const { canvas, writable, checking, sources, status, refresh, close } = props;
   const { layout, id, objectId, roomId } = canvas;
   const { data, signIn, apps } = useAccountStores();
   const theme = useTheme();
@@ -93,7 +93,7 @@ export default function Arrange(props: Props) {
   const files = useView(views.files).state;
   const file = files.value?.find((f) => f.path === drawing);
   const sketch = useView(useMemo(() => (file ? views.sketch(drawing) : null), [file, drawing]));
-  useFailureNotice("canvas-ink-" + id, words.drawingFailed, sketch.state, sketch.retry);
+  useFailureNotice("canvas-ink-" + id, words.drawingFailed, sketch.state, sketch.retry, true);
   const scene = sketch.state.value;
   const [pen, setPen] = useState(false);
   const [strokes, setStrokes] = useState<CanvasStroke[]>([]);
@@ -481,7 +481,7 @@ export default function Arrange(props: Props) {
           disabled={!stale && (!writable || !dirty || holding || trace.length > 0)}
         />
       </View>
-      {band}
+      {status}
       {scene?.kind === "sketch" && scene.readOnly ? (
         <Text style={{ color: theme.ink, textAlign: "center" }}>{words.drawingConflict}</Text>
       ) : file && scene && scene.kind !== "sketch" ? (
