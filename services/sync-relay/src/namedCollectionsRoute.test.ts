@@ -222,9 +222,10 @@ async function trip() {
       revisionSha256: revision.revisionSha256,
     },
   });
+  const collections = createPhoneCollections({ storage, host });
   const route = createNamedCollectionsRoute({
     storage,
-    collections: createPhoneCollections({ storage, host }),
+    collections,
     resolveAccountSession,
     publicOrigin: VIEWER,
     hasExchangeKey: (request) => request.headers.get("x-dohc-relay-exchange-key") === EXCHANGE,
@@ -267,10 +268,21 @@ async function trip() {
         rows: { id: string; version: number; values: Record<string, unknown> }[];
       }
     ).rows;
-  return { storage, host, call, rows, stamp };
+  return { storage, host, collections, call, rows, stamp };
 }
 
 const notFound = { status: 404, body: expect.objectContaining({ ok: false, code: "not_found" }) };
+
+it("names an owner's table for a canvas inside one read, and nobody else's", async () => {
+  const { storage, host, collections } = await trip();
+  const name = (userId: string, tableId = TABLE) =>
+    storage.readShareTx(() => collections.canvasTable(userId, "w", DATASET, tableId));
+  expect(name("owner")).toBe("Trip budget");
+  expect(name("owner", ITEM)).toBeNull();
+  expect(name("ben")).toBeNull();
+  host.archiveDataset(owner, scope);
+  expect(name("owner")).toBeNull();
+});
 
 it("lets a person invited by name read the table and change one field, and nothing else", async () => {
   const f = await trip();

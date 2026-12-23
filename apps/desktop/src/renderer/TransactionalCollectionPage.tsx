@@ -1,7 +1,7 @@
 import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
-import { WidgetViews } from "./canvas/WidgetSettings";
+import { useInWidget, WidgetList } from "./canvas/WidgetSettings";
 import type {
   OfflineCollectionWritesRead,
   PersistedOfflineWrite,
@@ -36,9 +36,11 @@ import {
   Inbox,
   Pencil,
   LayoutList,
+  Ellipsis,
   Maximize2,
   PanelsTopLeft,
   RefreshCw,
+  Search,
   Shield,
   SlidersHorizontal,
   Trash2,
@@ -75,7 +77,7 @@ import { filterFields, QuickFilter, useColumnTools } from "./collections/QuickFi
 import { readCollectionReopenWait } from "../ipc/errorWords";
 import { EmptyState, FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/controls";
 import { CopyButton } from "./ui/CopyButton";
-import { Menu } from "./ui/Menu";
+import { Menu, type MenuEntry, type MenuItem } from "./ui/Menu";
 import { isComposingKey } from "./ui/keys";
 import { PendingState } from "./ui/PendingState";
 import { TextNotSavedError } from "./shell/copyDetails";
@@ -90,6 +92,8 @@ import { collectionChangeShell } from "./collectionChangeShells";
 import { retainUnsavedCollectionRecord } from "./collections/recordFieldWrites";
 import {
   CollectionFrame,
+  type CollectionFrameCommand,
+  type CollectionFrameMenuSection,
   type CollectionFrameTab,
   type CollectionFrameViewField,
   type CollectionFrameViews,
@@ -738,6 +742,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     );
   const [localView, setLocalView] = useState<CollectionTableView | null>(null);
   const placement = props.placementView;
+  // On a canvas the widget's head and … menu hold this list's controls. A list in a dialog keeps its own.
+  const widget = useInWidget() && placement !== undefined;
+  const [toolsOpen, setToolsOpen] = useState(false);
   const selectedView = placement?.value ?? localView ?? props.activeView;
   useLayoutEffect(() => {
     setLocalView(null);
@@ -975,6 +982,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (alive.current && sequence.current === mine && !abort.signal.aborted) {
         setPage(null);
         setDetails(null);
+        // A placement's search, filters and sort still show, and Refresh reads with them.
+        if (placement) setQuery(next);
         failLoad(`dohc could not load ${table?.name ?? "this Collection"}.`, cause, () => {
           if (alive.current) void load(next, history);
         });
@@ -1853,7 +1862,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const formDisabled = draftLocked || resourceBusy;
   // Records that could not load take no changes until a read shows them; Search and Refresh still read again.
   const writeDisabled = disabled || failure !== null;
-  // ⌘Z and Edit > Undo among the records run Undo last edit while the toolbar offers it.
+  // ⌘Z and Edit > Undo among the records run Undo last edit while it is offered.
   undoByKey.current = () => {
     if (!undo || offline || writeDisabled || queue.size > 0) return false;
     undoLast();
@@ -2960,7 +2969,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       : shownView?.kind === "calendar" && (shownView.dateField || placement)
         ? {
             label: "Calendar date",
-            prefix: placement ? "Show by" : "Date",
+            prefix: placement ? "Date field" : "Date",
             value: shownView.dateField,
             options: dateFields.map((field) => ({ id: field.fieldId, name: field.name })),
             onChange: (dateField) => changeViewField({ dateField }),
@@ -2973,6 +2982,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const activeQuery = {
     disabled: paused,
     items: [
+      ...(widget && query.search
+        ? [
+            {
+              id: "search",
+              label: `“${query.search}”`,
+              onRemove: () => changeQuery({ ...query, after: null, search: "" }),
+            },
+          ]
+        : []),
       ...filters.map(({ fieldId, value }, index) => {
         const field = searchable.find((f) => f.fieldId === fieldId);
         const shown =
@@ -3326,29 +3344,136 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     reason: why(true),
     onSelect: props.onReviewSchema,
   };
-  const widgetViews = placement && (
-    <WidgetViews
-      fields={editFields}
-      kinds={tabs.map((tab) => tab.kind)}
-      current={placement.value.kind}
-      disabled={paused}
-      select={showLayout}
-    />
-  );
-  // Narrow canvas cards expand into the full table, including filters and record creation.
-
-  if (
+  const menu: readonly CollectionFrameMenuSection[] = [
+    {
+      label: "View",
+      commands: [
+        !placement && editFields,
+        saved && {
+          id: "views",
+          label: "Views",
+          icon: icon(PanelsTopLeft),
+          disabled: paused || saved.busy,
+          reason: why() ?? "dohc is reading the saved views.",
+          onSelect: saved.manage,
+        },
+        {
+          id: "refresh",
+          label: "Refresh",
+          icon: icon(RefreshCw),
+          disabled: paused,
+          reason: why(),
+          onSelect: () => (props.onRefresh ? props.onRefresh() : void load(query)),
+        },
+      ],
+    },
+    {
+      label: placement ? "List" : "Collection",
+      commands: [
+        props.automations && {
+          id: "automations",
+          label: "Automations",
+          icon: icon(Zap),
+          count: props.automations.count,
+          disabled: editor !== null,
+          reason: editor !== null ? NEW_RECORD_OPEN : undefined,
+          onSelect: props.automations.onToggle,
+        },
+        props.onCustomize && {
+          id: "customize",
+          label: "Customize…",
+          icon: icon(SlidersHorizontal),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.onCustomize,
+        },
+        canCreateForm &&
+          props.onCreateForm && {
+            id: "form",
+            label: "Create form",
+            icon: icon(FileInput),
+            disabled: writeDisabled || editor !== null,
+            reason: why(true),
+            onSelect: props.onCreateForm,
+          },
+        props.onManageAccess && {
+          id: "access",
+          label: "Manage access",
+          icon: icon(Shield),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.onManageAccess,
+        },
+        props.onTransferCsv && {
+          id: "csv",
+          label: "Import or export CSV",
+          icon: icon(FileSpreadsheet),
+          disabled: writeDisabled || editor !== null,
+          reason: why(true),
+          onSelect: props.onTransferCsv,
+        },
+        props.history && {
+          id: "history",
+          label: "History",
+          icon: icon(History),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.history.onOpen,
+        },
+        props.onPendingResponses && {
+          id: "pending",
+          label: "Pending responses",
+          icon: icon(Inbox),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.onPendingResponses,
+        },
+        props.onExportRecovery && {
+          id: "recovery",
+          label: "Export recovery",
+          icon: icon(Download),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.onExportRecovery,
+        },
+        props.onOpenSource && {
+          id: "source",
+          label: "Open source",
+          icon: icon(FileCode),
+          onSelect: props.onOpenSource,
+        },
+        props.onArchive && {
+          id: "archive",
+          label: "Archive",
+          icon: icon(Archive),
+          disabled: paused,
+          reason: why(),
+          onSelect: props.onArchive,
+        },
+      ],
+    },
+  ];
+  const customActions =
+    onCustomAction && !offline
+      ? operations
+          .filter((operation) => operation.kind === "action")
+          .map((operation) => ({
+            id: operation.operationId,
+            label: operation.label,
+            disabled: writeDisabled,
+            onClick: () => onCustomAction(operation.operationId),
+          }))
+      : [];
+  // Narrow all-text lists read as notes. Pencil opens one, and Search and filter brings the table.
+  const letters =
     placement?.compact &&
-    !search &&
-    !query.sort &&
-    !undo &&
+    !toolsOpen &&
     canLink &&
     page &&
     !visual &&
     openKey === null &&
     !props.activeView &&
-    !query.search &&
-    !filters.length &&
+    !activeQuery.items.length &&
     !previous.length &&
     !page.nextCursor &&
     !props.rulesNotice &&
@@ -3358,11 +3483,82 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     !unshown.length &&
     page.rows.length > 0 &&
     fields.length > 1 &&
-    fields.every((field) => field.type === "text")
-  ) {
+    fields.every((field) => field.type === "text");
+  const widgetEntries = (): MenuEntry[] => {
+    const entries: MenuEntry[] = [];
+    if (tabs.length > 1 || !tabs.some((tab) => tab.kind === placement?.value.kind))
+      entries.push(
+        { section: "View as" },
+        ...tabs.map((tab) => ({
+          id: "view:" + tab.id,
+          label: tab.name,
+          checked: tab.kind === placement?.value.kind,
+          disabled: paused,
+          onSelect: () => showLayout(tab.kind),
+        })),
+      );
+    if (viewField?.options.some((option) => option.id !== viewField.value))
+      entries.push(
+        { section: viewField.prefix },
+        ...viewField.options.map((option) => ({
+          id: "by:" + option.id,
+          label: option.name,
+          checked: option.id === viewField.value,
+          disabled: paused,
+          onSelect: () => viewField.onChange(option.id),
+        })),
+      );
+    if (entries.length) entries.push("separator");
+    // A row that can't run says why under its name.
+    const item = (command: CollectionFrameCommand): MenuItem => ({
+      ...command,
+      description: command.disabled ? command.reason : undefined,
+    });
+    entries.push({
+      id: "search",
+      label: toolsOpen ? "Hide search and filter" : "Search and filter",
+      icon: icon(Search),
+      disabled: paused,
+      onSelect: () => setToolsOpen(!toolsOpen),
+    });
+    if (editFields) entries.push(item(editFields));
+    for (const { id, label, disabled, onClick } of customActions)
+      entries.push({ id: "action:" + id, label, disabled, onSelect: onClick });
+    const more = menu.flatMap(({ commands }) => commands.flatMap((c) => (c ? [item(c)] : [])));
+    if (more.length === 1) entries.push(...more);
+    else if (more.length)
+      entries.push({
+        id: "more",
+        label: "More",
+        icon: icon(Ellipsis),
+        onSelect: () => {},
+        items: more,
+      });
+    return entries;
+  };
+  const widgetList = widget && (
+    <WidgetList
+      entries={widgetEntries()}
+      newRecord={
+        canCreate
+          ? {
+              disabled: writeDisabled || editor !== null,
+              // Notes have no table to hold a new row.
+              onClick: letters ? startPanel : startRecord,
+            }
+          : undefined
+      }
+      undo={
+        undo && !offline
+          ? { disabled: writeDisabled || queue.size > 0, onClick: undoLast }
+          : undefined
+      }
+    />
+  );
+  if (letters)
     return (
       <section ref={setPageAnchor} className="canvas-letters" aria-label={table.name}>
-        {widgetViews}
+        {widgetList}
         {page.rows.map((row) => {
           const name = recordName(row, fields);
           return (
@@ -3387,7 +3583,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         })}
       </section>
     );
-  }
+  // A copy that is up to date needs no words on a canvas.
+  const copyNote =
+    !widget || offline || savedPages || props.copy?.signedOut || props.copy?.updateFailed
+      ? props.copy
+      : undefined;
   return (
     <CollectionFrame
       name={table.name}
@@ -3402,37 +3602,38 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           : `${shownRecords} ${shownRecords === 1 ? "record" : "records"}${previous.length > 0 || (page?.nextCursor ?? null) !== null ? " on this page" : ""}`
       }
       status={
-        props.copy || props.rulesStatus ? (
+        copyNote || props.rulesStatus ? (
           <span className="flex min-w-0 flex-[999_1_0%] items-center justify-end gap-2">
             {props.rulesStatus}
-            {props.rulesStatus && props.copy ? (
+            {props.rulesStatus && copyNote ? (
               <span aria-hidden className="h-3 w-px shrink-0 bg-line" />
             ) : null}
-            {props.copy ? (
+            {copyNote ? (
               <span role="status" className="truncate text-[12px] text-muted">
                 {(() => {
                   const queued = queue.offlineQueuedCount();
                   return savedPages
                     ? "Offline, saved pages only. Saved"
-                    : props.copy.signedOut
+                    : copyNote.signedOut
                       ? "Offline copy, read-only until you connect your server. Saved"
-                      : props.copy.updateFailed
+                      : copyNote.updateFailed
                         ? "Copy on this device, read-only until dohc can update it. Saved"
                         : canQueueOffline
                           ? queued > 0
-                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${props.copy.host ? ` for ${props.copy.host}` : ""}. Saved`
-                            : `Offline — changes sync when ${props.copy.host ?? "your server"} is reachable. Saved`
-                          : props.copy.offline
-                            ? `Offline copy, read-only${props.copy.host ? ` until ${props.copy.host} is reachable` : ""}. Saved`
-                            : `${props.copy.host ? `From ${props.copy.host}, saved` : "Saved"} on this device`;
+                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${copyNote.host ? ` for ${copyNote.host}` : ""}. Saved`
+                            : `Offline — changes sync when ${copyNote.host ?? "your server"} is reachable. Saved`
+                          : copyNote.offline
+                            ? `Offline copy, read-only${copyNote.host ? ` until ${copyNote.host} is reachable` : ""}. Saved`
+                            : `${copyNote.host ? `From ${copyNote.host}, saved` : "Saved"} on this device`;
                 })()}{" "}
-                {new Date(props.copy.savedAtMs).toLocaleString()}
+                {new Date(copyNote.savedAtMs).toLocaleString()}
               </span>
             ) : null}
           </span>
         ) : undefined
       }
       showTabs={!placement}
+      widget={widget ? { tools: toolsOpen } : undefined}
       tabs={tabs}
       activeTabId={
         saved ? (props.activeView?.viewId ?? ALL_RECORDS) : (selectedView?.kind ?? "table")
@@ -3446,7 +3647,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }}
       tabsDisabled={paused || saved?.busy === true}
       views={frameViews}
-      viewField={viewField}
+      viewField={widget ? undefined : viewField}
       activeQuery={activeQuery}
       search={{
         value: search,
@@ -3457,7 +3658,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }}
       actions={[
         ...tools.actions,
-        ...(canCreateForm && props.onCreateForm
+        ...(!widget && canCreateForm && props.onCreateForm
           ? [
               {
                 id: "form",
@@ -3469,7 +3670,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               },
             ]
           : []),
-        ...(undo && !offline
+        ...(!widget && undo && !offline
           ? [
               {
                 id: "undo",
@@ -3480,19 +3681,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               },
             ]
           : []),
-        ...(onCustomAction && !offline
-          ? operations
-              .filter((operation) => operation.kind === "action")
-              .map((operation) => ({
-                id: operation.operationId,
-                label: operation.label,
-                disabled: writeDisabled,
-                onClick: () => onCustomAction(operation.operationId),
-              }))
-          : []),
+        ...(widget ? [] : customActions),
       ]}
       // A new record in the panel holds the side panel until it is created or cancelled, so the ⚡ panel waits.
-      automations={props.automations && { ...props.automations, disabled: editor !== null }}
+      automations={
+        widget
+          ? undefined
+          : props.automations && { ...props.automations, disabled: editor !== null }
+      }
       // In a table that takes a new row, the button starts it. Elsewhere the new record opens in the panel.
       newRecord={
         canCreate
@@ -3500,119 +3696,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           : undefined
       }
       menuLabel={placement ? "Manage list" : "Manage Collection"}
-      menu={[
-        {
-          label: "View",
-          commands: [
-            !placement && editFields,
-            saved && {
-              id: "views",
-              label: "Views",
-              icon: icon(PanelsTopLeft),
-              disabled: paused || saved.busy,
-              reason: why() ?? "dohc is reading the saved views.",
-              onSelect: saved.manage,
-            },
-            {
-              id: "refresh",
-              label: "Refresh",
-              icon: icon(RefreshCw),
-              disabled: paused,
-              reason: why(),
-              onSelect: () => (props.onRefresh ? props.onRefresh() : void load(query)),
-            },
-          ],
-        },
-        {
-          label: placement ? "List" : "Collection",
-          commands: [
-            props.automations && {
-              id: "automations",
-              label: "Automations",
-              icon: icon(Zap),
-              count: props.automations.count,
-              disabled: editor !== null,
-              reason: editor !== null ? NEW_RECORD_OPEN : undefined,
-              onSelect: props.automations.onToggle,
-            },
-            props.onCustomize && {
-              id: "customize",
-              label: "Customize…",
-              icon: icon(SlidersHorizontal),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onCustomize,
-            },
-            canCreateForm &&
-              props.onCreateForm && {
-                id: "form",
-                label: "Create form",
-                icon: icon(FileInput),
-                disabled: writeDisabled || editor !== null,
-                reason: why(true),
-                onSelect: props.onCreateForm,
-              },
-            props.onManageAccess && {
-              id: "access",
-              label: "Manage access",
-              icon: icon(Shield),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onManageAccess,
-            },
-            props.onTransferCsv && {
-              id: "csv",
-              label: "Import or export CSV",
-              icon: icon(FileSpreadsheet),
-              disabled: writeDisabled || editor !== null,
-              reason: why(true),
-              onSelect: props.onTransferCsv,
-            },
-            props.history && {
-              id: "history",
-              label: "History",
-              icon: icon(History),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.history.onOpen,
-            },
-            props.onPendingResponses && {
-              id: "pending",
-              label: "Pending responses",
-              icon: icon(Inbox),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onPendingResponses,
-            },
-            props.onExportRecovery && {
-              id: "recovery",
-              label: "Export recovery",
-              icon: icon(Download),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onExportRecovery,
-            },
-            props.onOpenSource && {
-              id: "source",
-              label: "Open source",
-              icon: icon(FileCode),
-              onSelect: props.onOpenSource,
-            },
-            props.onArchive && {
-              id: "archive",
-              label: "Archive",
-              icon: icon(Archive),
-              disabled: paused,
-              reason: why(),
-              onSelect: props.onArchive,
-            },
-          ],
-        },
-      ]}
+      menu={menu}
       panel={draftPanelNode ?? shownPanel ?? props.panel?.({ tableId, fields, rows })}
       // The table starts at the tabs' line, as a document Collection's does. What stands above or in place of it keeps 12px under the tabs.
     >
-      {widgetViews}
+      {widgetList}
       {changeMarksReader}
       <div ref={setPageAnchor} className="flex min-h-0 flex-1 flex-col gap-3">
         {props.rulesNotice ? (
@@ -3651,20 +3739,34 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         ) : placement &&
           viewField &&
           !viewField.options.some((option) => option.id === viewField.value) ? (
-          <p className="m-auto px-4 text-sm text-muted">
+          <div className="m-auto flex flex-col items-center gap-3 px-4 text-sm text-muted">
             {viewField.options.length
               ? shownView?.kind === "board"
-                ? "Choose a field to group these records."
-                : "Choose a date field for this calendar."
-              : "This view needs a different field. Switch to Table to see the records."}
-          </p>
+                ? "Group records by"
+                : "Choose a date field."
+              : "No suitable field. Switch to Table to see the records."}
+            {widget && viewField.options.length > 0 && (
+              <div className="flex flex-wrap justify-center gap-2">
+                {viewField.options.map((option) => (
+                  <SecondaryButton
+                    key={option.id}
+                    disabled={paused}
+                    onClick={() => viewField.onChange(option.id)}
+                  >
+                    {option.name}
+                  </SecondaryButton>
+                ))}
+              </div>
+            )}
+          </div>
         ) : visual && shownView && queryView === activeViewKey ? (
-          <div className="flex min-h-0 flex-1 flex-col px-5 pb-3 first:pt-3">
+          <div className={`flex min-h-0 flex-1 flex-col ${widget ? "" : "px-5 pb-3 first:pt-3"}`}>
             <PreloadableFallback fallback={<PendingState label="Opening view…" />}>
               <LazyTransactionalCollectionViews
                 key={`${activeViewKey}\0${shownView.groupBy ?? ""}\0${shownView.dateField ?? ""}\0${visualEpoch}`}
                 view={{ ...shownView, ...criteria }}
                 calendarDay={placement ? calendarDay : undefined}
+                widget={widget}
                 fields={fields}
                 refresh={visualRefresh}
                 changed={visualChanged}
@@ -3750,7 +3852,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               layoutKey={tableLayoutKey}
               renderColumnMenu={tools.menu}
               onSortChange={sortTable}
-              onAddField={props.onReviewSchema}
+              onAddField={widget ? undefined : props.onReviewSchema}
               onAddRecord={canCreate ? startRecord : undefined}
               onPasteRows={create && !offline ? props.onPasteRows : undefined}
               actionsDisabled={writeDisabled || editor !== null}
@@ -3778,10 +3880,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 page.rows.length > 0 || (!filters.length && !query.search && canCreate)
                   ? undefined
                   : filters.length
-                    ? "No matching records. Change or remove a filter."
+                    ? "No matching records."
                     : query.search
-                      ? "No records match your search."
-                      : "No records yet. Refresh to check for updates."
+                      ? "No matching records."
+                      : "No records yet."
               }
             />
             {shownRowMenu}

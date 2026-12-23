@@ -30,6 +30,7 @@ import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import { buildSyncCode } from "../workspaces/syncCode";
 import { deferred } from "../testing/deferred";
+import { RelayWorkspaceUnavailableError } from "@dohc/workspace-contracts/relay";
 import { wrapWorkspaceDataKey } from "@dohc/security-contract/secret-key-envelope";
 import { randomBytes } from "node:crypto";
 
@@ -198,6 +199,7 @@ async function harness() {
     steps.push("unlocked");
   });
   const assertCanStartSync = vi.fn<Dependencies["assertCanStartSync"]>(async () => {});
+  const syncHistory = vi.fn<Dependencies["readSyncHistory"]>(async () => "never-synced");
   const sendUp = vi.fn<Dependencies["sendCollectionsUp"]>(async () => {
     steps.push("collections");
   });
@@ -356,6 +358,7 @@ async function harness() {
     enrollWorkspaceKeyEnvelope: enroll,
     installWorkspaceDataKey: installDataKey,
     setWorkspaceRemote: setRemote,
+    readSyncHistory: syncHistory,
     assertCanStartSync,
     sendCollectionsUp: sendUp,
     sendCollectionsUpLater: sendUpLater,
@@ -413,6 +416,7 @@ async function harness() {
     roots,
     joinFolderIdentity,
     closeInterruptedJoin,
+    syncHistory,
     workspace,
     registry,
     authorities,
@@ -624,6 +628,72 @@ describe("registered cloud handlers", () => {
     expect(h.enable).not.toHaveBeenCalled();
   });
 
+  it.each(["remote", "pausedRemote"] as const)(
+    "does not start again on a server that lost a workspace with a saved %s",
+    async (binding) => {
+      const h = await harness();
+      h.workspace[binding] = {
+        serverUrl: credentials.serverUrl,
+        ownerUserId: credentials.userId,
+      };
+      const before = { ...h.workspace };
+      h.probe.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "Sync stopped. This server doesn't have this workspace for your account. Your work is still on this computer.",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.sendUp).not.toHaveBeenCalled();
+      expect(h.enable).not.toHaveBeenCalled();
+      expect(h.workspace).toEqual(before);
+    },
+  );
+
+  it.each(["the window changes workspaces", "another account signs in"])(
+    "claims nothing when %s while the folder's history is read",
+    async (change) => {
+      const h = await harness();
+      h.syncHistory.mockImplementationOnce(async () => {
+        if (change.startsWith("the window")) h.reopenRenderer();
+        else h.cache.set({ ...credentials, userId: "other" });
+        return "never-synced";
+      });
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "Sync setup stopped",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.setRemote).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["synced", "unknown"] as const)(
+    "asks first for a folder removed and added again whose history is %s",
+    async (history) => {
+      const h = await harness();
+      h.syncHistory.mockResolvedValue(history);
+      h.probe.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+      await expect(h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" })).rejects.toThrow(
+        "This server doesn't have this workspace",
+      );
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.workspace.remote).toBeUndefined();
+      // The server has it after all, so sync starts.
+      await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+      expect(h.claim).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("resumes a workspace its server still has, and claims a new one without asking first", async () => {
+    const h = await harness();
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(h.claim).toHaveBeenCalledOnce();
+    h.workspace.pausedRemote = h.workspace.remote!;
+    delete h.workspace.remote;
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.probe).toHaveBeenCalledOnce();
+    expect(h.claim).toHaveBeenCalledTimes(2);
+  });
+
   it("rejects received views and an existing remote owned by another account before claiming", async () => {
     const h = await harness();
     h.workspace.shareView = {
@@ -697,7 +767,15 @@ describe("registered cloud handlers", () => {
       workspaceId: "existing",
       passphrase: "relink passphrase",
     });
-    expect(h.steps).toEqual(["claim", "enroll", "collections", "remote", "enable", "unlocked"]);
+    expect(h.steps).toEqual([
+      "probe",
+      "claim",
+      "enroll",
+      "collections",
+      "remote",
+      "enable",
+      "unlocked",
+    ]);
   });
 
   it("rejects a choice from a different account on the same server before reading it", async () => {

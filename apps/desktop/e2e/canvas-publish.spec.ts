@@ -24,6 +24,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   seedCloudCredentials,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -311,7 +312,7 @@ window.addEventListener("message",event=>{
         await addFromLibrary(LIST, /^Add Requests .+, table/);
         await addFromLibrary(APP, new RegExp(`^Add .+, app, ${APP}$`));
         const app = widget("app");
-        await expect(app.getByTestId("app-access")).toContainText("add records to Requests");
+        await expect(app.getByTestId("app-access")).toContainText("Add records to Requests");
         await expect(app.getByTestId("app-view-webview")).toHaveCount(0);
         await page.getByRole("button", { name: "Fit to canvas" }).click();
         await page.screenshot({ path: info.outputPath("first-open.png") });
@@ -407,7 +408,7 @@ window.addEventListener("message",event=>{
       await page.screenshot({ path: info.outputPath("fair.png") });
       await expect.poll(() => missedAck).toBe(true);
       // Non-breaking schema edits (adding an optional field) succeed without ending the link.
-      await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
+      await widgetMenu(widget("table"), "Fields and names");
       const fields = page.getByRole("dialog", { name: "Fields and names" });
       await fields.getByRole("textbox", { name: "Name", exact: true }).fill("Status");
       await fields.getByRole("button", { name: "Add field", exact: true }).click();
@@ -425,7 +426,7 @@ window.addEventListener("message",event=>{
       await next.close();
       // Breaking schema edits (removing a field the published form collects) are refused before writing revision files.
       const before = await readdir(join(workspace.rootPath, LIST), { recursive: true });
-      await widget("table").getByRole("button", { name: "Add field", exact: true }).click();
+      await widgetMenu(widget("table"), "Fields and names");
       await expect(fields).toBeVisible();
       await fields.getByLabel("Change").selectOption("removeField");
       await fields.getByLabel("Field").selectOption({ label: "Request" });

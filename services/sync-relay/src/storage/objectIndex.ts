@@ -174,6 +174,33 @@ export function findThreadCreateChannelWireId(
   return undefined;
 }
 
+/** The kind a channel's earliest create claims, or null when that create is malformed. */
+export function channelCreateKind(
+  record: Record<string, unknown>,
+  channelWireId: string,
+): "channel" | "dm" | "agent" | null {
+  // The earliest exact create is authoritative even when malformed; do not
+  // skip forward to a later op that could forge a shareable kind. Require
+  // the engine's basic replay shape and reserved agent-wire/kind invariant
+  // before trusting a human kind; malformed creates resolve permanently
+  // unshareable.
+  if (
+    typeof record.channelId !== "string" ||
+    record.channelId.length === 0 ||
+    typeof record.name !== "string" ||
+    record.name.length === 0 ||
+    typeof record.slug !== "string" ||
+    record.slug.length === 0 ||
+    (record.kind !== "channel" && record.kind !== "dm" && record.kind !== "agent") ||
+    typeof record.createdAtMs !== "number" ||
+    !Number.isFinite(record.createdAtMs) ||
+    (record.kind === "agent") !== (agentIdForChannelWireId(channelWireId) !== null)
+  ) {
+    return null;
+  }
+  return record.kind;
+}
+
 export function findChannelCreateKind(
   storage: StorageContext,
   workspaceId: string,
@@ -204,26 +231,7 @@ export function findChannelCreateKind(
     }
     const record = asRecord(payload);
     if (!record || record.wireId !== channelWireId) continue;
-    // The earliest exact create is authoritative even when malformed; do not
-    // skip forward to a later op that could forge a shareable kind. Require
-    // the engine's basic replay shape and reserved agent-wire/kind invariant
-    // before trusting a human kind; malformed creates resolve permanently
-    // unshareable.
-    if (
-      typeof record.channelId !== "string" ||
-      record.channelId.length === 0 ||
-      typeof record.name !== "string" ||
-      record.name.length === 0 ||
-      typeof record.slug !== "string" ||
-      record.slug.length === 0 ||
-      (record.kind !== "channel" && record.kind !== "dm" && record.kind !== "agent") ||
-      typeof record.createdAtMs !== "number" ||
-      !Number.isFinite(record.createdAtMs) ||
-      (record.kind === "agent") !== (agentIdForChannelWireId(channelWireId) !== null)
-    ) {
-      return null;
-    }
-    return record.kind;
+    return channelCreateKind(record, channelWireId);
   }
   return undefined;
 }

@@ -35,15 +35,16 @@ pub mod supervisor;
 
 pub use actor::{
     ActiveVersionSwitch, ActorHandle, AutomationClaimListener, BinaryWriteExecutionResult,
-    CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CheckpointCycle, CollectionReconciliation,
-    HistoryPageRead, LifecycleState, MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS,
-    MergeExecutionResult, PathClearSince, PostCommitMaterializeOutcome, REBUILD_JOB_PREFIX,
-    RebuildCarried, RebuildHead, RebuildJob, RebuildRemoval, RebuildUnsent, RelayConfiguration,
-    RelayOperation, RelayOperationOutcome, RollbackExecutionResult, SecretWriteDisk,
-    SelfWriteRecorder, ShareViewIdentityRecord, SharingDeclined, TextWriteExecutionResult,
-    WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend, YdocCloseMaterialization,
-    YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState, YdocSettleOutcome, YdocSettlement,
-    YdocWriteState,
+    BlockedFile, CAPTURE_NEW_FILE_LIVE, CaptureBatchReads, CheckpointCycle,
+    CollectionReconciliation, HistoryPageRead, LeftHolding, LifecycleState,
+    MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS, MergeExecutionResult,
+    PathClearSince, PostCommitMaterializeOutcome, REBUILD_JOB_PREFIX, RebuildCarried, RebuildHead,
+    RebuildJob, RebuildRemoval, RebuildUnsent, RelayConfiguration, RelayOperation,
+    RelayOperationOutcome, RollbackExecutionResult, SecretWriteDisk, SelfWriteRecorder,
+    ShareViewIdentityRecord, SharingDeclined, SwitchBlock, TextWriteExecutionResult, UnwrittenFile,
+    VersionSwitch, WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend,
+    YdocCloseMaterialization, YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState,
+    YdocSettleOutcome, YdocSettlement, YdocWriteState,
 };
 #[cfg(unix)]
 pub use actor::{

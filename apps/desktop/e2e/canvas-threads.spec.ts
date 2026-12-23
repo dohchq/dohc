@@ -125,10 +125,9 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     if (shots) await page.screenshot({ path: join(shots, "blank.png") });
     const id = await page.locator("[data-current-canvas]").getAttribute("data-current-canvas");
     await welcome.getByRole("button", { name: "New thread" }).click();
-    await page.getByLabel("Thread name").fill(thread.title);
     await page.getByTestId("t3-code-model").selectOption({ label: "Test model" });
     await page.getByLabel("Effort").selectOption("high");
-    await page.getByLabel("First message").fill("Review the shop");
+    await page.getByLabel("First message").fill(thread.title);
     if (shots) await page.screenshot({ path: join(shots, "start.png") });
     await page.getByRole("button", { name: "Start thread" }).click();
     try {
@@ -142,11 +141,13 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
     }
     await expect(page.getByText("The shop is ready for review.")).toBeVisible();
     expect(t3.calls.find((c) => c.tool === "t3_thread_launch")?.args).toMatchObject({
-      message: "Review the shop",
+      title: thread.title,
+      message: thread.title,
       projectId: "shop",
       modelSelection: { instanceId: "codex", model: "test", options: { reasoningEffort: "high" } },
     });
-    await page.getByLabel("Thread and children").selectOption("research");
+    // A child that waits on the person shows without opening a menu.
+    await page.getByRole("button", { name: "Check shipping · Needs you" }).click();
     await expect(page.getByText("Shipping costs checked.")).toBeVisible();
     await page.getByRole("button", { name: "Answer question" }).click();
     const dialog = page.getByTestId("agent-thread-answer-dialog");
@@ -170,13 +171,19 @@ test("canvas threads stay on this device and send directly to T3 Code", async ()
           clientRequestId: expect.any(String),
         },
       ]);
-    await page.getByLabel("Thread and children").selectOption("");
+    await page.getByRole("button", { name: "Main thread" }).click();
+    const card = page.locator(".cv-card", { hasText: "The shop is ready for review." });
+    await expect(card).toBeVisible();
     await page.getByRole("button", { name: "Add", exact: true }).click();
-    await page.getByRole("button", { name: /Room.*Canvas chat/ }).click();
+    await page
+      .getByRole("dialog", { name: "Add to canvas" })
+      .getByRole("button", { name: "Room", exact: true })
+      .click();
     await expect(page.getByTestId("chats-lane-composer")).toBeFocused();
     if (shots) await page.screenshot({ path: join(shots, "room-threads.png") });
-    await page.getByRole("button", { name: "Share with guest" }).click();
-    await expect(page.getByText(/One guest in one browser/)).toBeVisible();
+    await card.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "How to share" }).click();
+    await expect(page.getByText(/one guest in one browser/)).toBeVisible();
     if (shots) await page.screenshot({ path: join(shots, "guest.png") });
     await desktop.close();
     desktop = undefined;

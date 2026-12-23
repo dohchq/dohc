@@ -17,18 +17,18 @@ use sha2::Digest as _;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-const WS: &str = "ws-capture-after-switch";
+pub(crate) const WS: &str = "ws-capture-after-switch";
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
-struct Home {
-    scratch: ScratchDir,
+pub(crate) struct Home {
+    pub(crate) scratch: ScratchDir,
     transport: InProcessTransport<EngineService>,
     handle: WorkspaceHandle,
     id: std::sync::atomic::AtomicU64,
 }
 
 impl Home {
-    async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let scratch = ScratchDir::new().expect("scratch");
         write_root_binding(scratch.path(), TOKEN).expect("root binding");
         let transport = InProcessTransport::new(Arc::new(EngineService::new()));
@@ -62,16 +62,16 @@ impl Home {
         serde_json::from_value(opened.result["workspace"].clone()).expect("handle")
     }
 
-    fn root(&self) -> &std::path::Path {
+    pub(crate) fn root(&self) -> &std::path::Path {
         self.scratch.path()
     }
 
-    async fn call(&self, method: &str, params: Value) -> Value {
+    pub(crate) async fn call(&self, method: &str, params: Value) -> Value {
         let id = self.id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         call(&self.transport, &self.handle, id, method, params).await
     }
 
-    async fn try_call(&self, method: &str, params: Value) -> Result<Value, String> {
+    pub(crate) async fn try_call(&self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.id.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         call_with_busy_retry(
             &self.transport,
@@ -79,13 +79,16 @@ impl Home {
             request(id, method, Some(self.handle.clone()), params),
         )
         .await
-        .map(|response| response.result)
         .map_err(|error| format!("{error:?}"))
+        .and_then(|response| match response.result {
+            files if names_files(&files) => Err(files.to_string()),
+            result => Ok(result),
+        })
     }
 
     /// A forced rescan, as the window asks for after a sync pull or a merge:
     /// capture rebuilds its list and looks at the disk again.
-    async fn look(&self) {
+    pub(crate) async fn look(&self) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
         loop {
             let result = self.call("capture.reconcile", json!({})).await;
@@ -103,19 +106,23 @@ impl Home {
         }
     }
 
-    async fn close(&self) {
+    pub(crate) async fn close(&self) {
         self.call("workspace.close", json!({})).await;
     }
 
     async fn reopen(&mut self) {
-        self.transport = InProcessTransport::new(Arc::new(EngineService::new()));
+        self.reopen_on(EngineService::new()).await;
+    }
+
+    pub(crate) async fn reopen_on(&mut self, service: EngineService) {
+        self.transport = InProcessTransport::new(Arc::new(service));
         self.handle = Self::open_on(&self.transport, &self.scratch).await;
         self.look().await;
     }
 
     /// A save through dohc: `api` is an agent's `dohc_write_file`,
     /// `local-file` a person's save in the window.
-    async fn write_text(&self, version: &str, path: &str, text: &str, origin: &str) {
+    pub(crate) async fn write_text(&self, version: &str, path: &str, text: &str, origin: &str) {
         self.try_call(
             "versionedText.write",
             json!({"versionId": version, "path": path, "text": text, "origin": origin, "publish": true}),
@@ -134,7 +141,7 @@ impl Home {
     }
 
     /// `dohc_create_version`: fork the active version and switch to it.
-    async fn create_version(&self, name: &str) -> String {
+    pub(crate) async fn create_version(&self, name: &str) -> String {
         let created = self
             .call(
                 "versions.createNamed",
@@ -146,7 +153,7 @@ impl Home {
         id
     }
 
-    async fn active(&self) -> String {
+    pub(crate) async fn active(&self) -> String {
         let active = self
             .call("versions.active", json!({"workspaceId": WS}))
             .await;
@@ -157,7 +164,7 @@ impl Home {
             .to_owned()
     }
 
-    async fn switch(&self, version: &str) -> Result<Value, String> {
+    pub(crate) async fn switch(&self, version: &str) -> Result<Value, String> {
         self.try_call(
             "versions.setActive",
             json!({"workspaceId": WS, "versionId": version}),
@@ -178,7 +185,7 @@ impl Home {
         }
     }
 
-    fn disk(&self, path: &str) -> Option<Vec<u8>> {
+    pub(crate) fn disk(&self, path: &str) -> Option<Vec<u8>> {
         std::fs::read(self.root().join(path)).ok()
     }
 
@@ -196,7 +203,7 @@ impl Home {
 
     /// History's head at `path` in `version`: its content's SHA-256 and the
     /// origin of its last change.
-    fn head(&self, version: &str, path: &str) -> Option<(String, String)> {
+    pub(crate) fn head(&self, version: &str, path: &str) -> Option<(String, String)> {
         let conn =
             rusqlite::Connection::open(engine_db_path(&self.scratch).expect("db")).expect("db");
         conn.query_row(
@@ -219,7 +226,7 @@ fn sha(bytes: &[u8]) -> String {
         .collect()
 }
 
-fn captured(bytes: &[u8]) -> Option<(String, String)> {
+pub(crate) fn captured(bytes: &[u8]) -> Option<(String, String)> {
     Some((sha(bytes), "capture".to_owned()))
 }
 
@@ -532,7 +539,7 @@ async fn switched_and_closed() -> (Home, String) {
     (home, draft)
 }
 
-fn store(home: &Home) -> rusqlite::Connection {
+pub(crate) fn store(home: &Home) -> rusqlite::Connection {
     rusqlite::Connection::open(engine_db_path(&home.scratch).expect("db")).expect("db")
 }
 
@@ -901,7 +908,7 @@ async fn a_switch_leaves_text_history_holds_and_deletions_missed() {
     home.close().await;
 }
 
-async fn write_secret(home: &mut Home, version: &str, text: &str) {
+pub(crate) async fn write_secret(home: &mut Home, version: &str, text: &str) {
     home.call(
         "secrets.write",
         json!({"workspaceId": WS, "versionId": version, "path": ".env", "text": text,
@@ -914,7 +921,7 @@ async fn write_secret(home: &mut Home, version: &str, text: &str) {
     assert_eq!(home.disk(".env").as_deref(), Some(text.as_bytes()));
 }
 
-async fn secret(home: &Home, version: &str) -> Value {
+pub(crate) async fn secret(home: &Home, version: &str) -> Value {
     home.call(
         "secrets.materialize",
         json!({"versionId": version, "path": ".env"}),
@@ -973,10 +980,9 @@ async fn a_protected_file_it_cannot_record_refuses_a_version_change() {
     for (edit, reason) in [
         (
             &large[..],
-            ".env is too large to save in History (2.0 MB, limit 1 MB). \
-             Move it out of the folder, then try again.",
+            r#"{"blocked":[{"count":1,"files":[{"byteLength":2097152,"limitBytes":1048576,"path":".env"}],"reason":"too-large"}]}"#,
         ),
-        (&over[..], "(1048577 bytes, limit 1 MB)"),
+        (&over[..], r#""byteLength":1048577,"limitBytes":1048576"#),
         (b"KEY=typed while closed\n", "pre-version-reconcile-failed"),
     ] {
         let (home, draft) = protected_missed_in_draft(edit).await;

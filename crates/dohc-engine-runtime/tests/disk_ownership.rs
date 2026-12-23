@@ -560,7 +560,9 @@ impl Fixture {
                 token(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .complete()
+            .expect("every file switched");
         for path in paths {
             assert_eq!(std::fs::read(self.disk(path)).unwrap(), b"switch body");
         }
@@ -956,6 +958,49 @@ async fn synced_file_stays_in_capture_startup_list() {
     assert!(
         seeded_with(&seed, "synced.md", "sync body"),
         "synced file is missing from capture's startup list: {seed:?}"
+    );
+}
+
+/// A file received by sync but not yet written to disk stays in History: it is
+/// missing because dohc hasn't written it, not because someone deleted it.
+/// Capture doesn't list it at startup, and records no deletion if it finds the
+/// path empty after seeing an earlier file there.
+#[tokio::test]
+async fn synced_file_not_yet_written_stays_in_history() {
+    let fixture = Fixture::new().await;
+    let input = write("main", "received.md", "sync body", "received", "sync");
+    fixture
+        .actor
+        .versioned_text_write(input, Arc::new(NoFaults), token())
+        .await
+        .unwrap();
+    assert!(!fixture.disk("received.md").exists());
+    let seed = fixture.seeded().await;
+    assert!(
+        !seed.iter().any(|(path, _)| path == "received.md"),
+        "a file dohc has not written is listed as on disk: {seed:?}"
+    );
+
+    let history = history_at(&fixture, "received.md").await;
+    fixture.record_deletion("received.md", "earlier body");
+    assert_eq!(history_at(&fixture, "received.md").await, history);
+
+    // It is still there to write.
+    let page = vec![MomentMaterializationChange {
+        version_id: "main".into(),
+        path: "received.md".into(),
+        operation: "write",
+        content_kind: "text",
+    }];
+    let root = fixture.root().into();
+    fixture
+        .actor
+        .materialize_relay_page(WS.into(), root, page, Arc::new(()), 30, token())
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::read(fixture.disk("received.md")).unwrap(),
+        b"sync body"
     );
 }
 

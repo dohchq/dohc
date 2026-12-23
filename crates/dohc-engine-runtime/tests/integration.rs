@@ -66,6 +66,8 @@ mod switch_bench;
 mod switch_file_holds;
 #[path = "switch_prepared_temps.rs"]
 mod switch_prepared_temps;
+#[path = "switch_unwritten_files.rs"]
+mod switch_unwritten_files;
 #[path = "sync_refusal_notices.rs"]
 mod sync_refusal_notices;
 #[path = "unsettled_local_recovery.rs"]

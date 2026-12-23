@@ -327,6 +327,7 @@ export function clearStoredDrafts(): void {
   expected.clear();
   ownedKeys.clear();
   pending.clear();
+  inFlight.clear();
   refused.clear();
   stopHearing?.();
   stopHearing = null;

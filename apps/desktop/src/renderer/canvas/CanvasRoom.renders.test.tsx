@@ -10,10 +10,10 @@ import { CanvasRoom } from "./CanvasRoom";
 
 const lane = vi.hoisted(() => ({ renders: 0, title: "" }));
 vi.mock("../workbench/ChatLane", () => ({
-  ChatLane: (props: { room: { title: string; emptyAction: React.ReactNode } }) => {
+  ChatLane: (props: { room: { title: string } }) => {
     lane.renders += 1;
     lane.title = props.room.title;
-    return <div>{props.room.emptyAction}</div>;
+    return null;
   },
 }));
 

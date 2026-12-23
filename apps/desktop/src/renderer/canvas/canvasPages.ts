@@ -21,11 +21,13 @@ type Shared = {
   canvasTitles: ReadonlyMap<string, string> | undefined;
   link: (source: string, target: string) => string;
   notes: { file: WorkspaceFileEntry; where: string | undefined }[];
+  pages: Map<string, WeakRef<readonly WikilinkFile[]>>;
 };
 
-// Every note card on a canvas reads the same file list, so the link index and
-// the note list are built once per list and shared, not once per card. Each
-// card's own links are cheap and its caller memoizes them, so none are kept here.
+// Every note card on a canvas reads the same file list, so the link index is
+// built once per list. Each card's pages cost a pass over every note in the
+// home, so cards share them too: a link depends on its source only through the
+// source's folder. The cards hold the pages, so a folder's go with its last card.
 const shared = new WeakMap<readonly WorkspaceFileEntry[], Shared>();
 
 const sameFolders = (a: readonly string[] | undefined, b: readonly string[] | undefined) =>
@@ -50,6 +52,7 @@ function sharedFor(
     notes: files
       .filter((file) => fileKindForPath(file.path).displayKind === "markdown")
       .map((file) => ({ file, where: canvasFolderLabel(dirnameOf(file.path), canvasTitles) })),
+    pages: new Map(),
   };
   shared.set(files, next);
   return next;
@@ -63,11 +66,16 @@ export function canvasPages(
   folders: readonly string[] | undefined,
   source: string,
   canvasTitles: ReadonlyMap<string, string> | undefined,
-): WikilinkFile[] {
-  const { link, notes } = sharedFor(files, folders, canvasTitles);
-  return notes.map(({ file, where }) => ({
+): readonly WikilinkFile[] {
+  const { link, notes, pages } = sharedFor(files, folders, canvasTitles);
+  const folder = dirnameOf(source);
+  const kept = pages.get(folder)?.deref();
+  if (kept) return kept;
+  const next = notes.map(({ file, where }) => ({
     ...file,
     link: link(source, file.path),
     ...(where !== undefined ? { where } : {}),
   }));
+  pages.set(folder, new WeakRef(next));
+  return next;
 }

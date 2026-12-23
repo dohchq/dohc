@@ -147,7 +147,8 @@ export async function receivedCanvasApp(input: {
   };
   return {
     publicationId,
-    async launch() {
+    /** `onCrash` hears only that the app stopped. Its error can name the owner's private data. */
+    async launch(onCrash: () => void) {
       if (
         selected.files.reduce((total, file) => total + file.byteLength, 0) >
         APP_PUBLICATION_MAX_BUNDLE_BYTES
@@ -183,7 +184,10 @@ export async function receivedCanvasApp(input: {
         },
       });
       try {
-        const launch = await host.launchSession(publicationId, signal, { keepAlive: true });
+        const launch = await host.launchSession(publicationId, signal, {
+          keepAlive: true,
+          onCrash: () => onCrash(),
+        });
         launch.ended.addEventListener("abort", () => lifetime.abort(), { once: true });
         return launch;
       } catch (error) {

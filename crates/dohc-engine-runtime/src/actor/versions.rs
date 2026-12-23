@@ -4,6 +4,10 @@ use super::materialization::{
     MaterializationReplayScope, SelfWriteRecorder, SupersededWrites, active_head_sha,
     end_superseded_writes, replay_pending_materializations, rollback_job_matches_active,
 };
+use super::switch_files::{
+    SkippedFile, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
+    switch_blocks, unwritten_files,
+};
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
 use dohc_engine_crypto::{SecretDataKey, load_key_file};
@@ -252,7 +256,7 @@ impl ActorHandle {
         input: ActiveVersionSwitch,
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
-    ) -> Result<VersionRecord, RuntimeError> {
+    ) -> Result<VersionSwitch, RuntimeError> {
         self.run(move |store, _cache| {
             switch_active_version_on_store(
                 store,
@@ -306,9 +310,15 @@ impl ActorHandle {
     }
 }
 
-struct SwitchProjection {
-    spec: MaterializationJobSpec,
-    operation: MaterializationOperation,
+pub(super) struct SwitchProjection {
+    pub(super) spec: MaterializationJobSpec,
+    pub(super) operation: MaterializationOperation,
+}
+
+impl SwitchProjection {
+    pub(super) fn is_secret(&self) -> bool {
+        is_secret_switch_job(&self.spec.job_id)
+    }
 }
 
 struct SwitchSnapshotMeta {
@@ -514,7 +524,7 @@ fn relay_delete_precedes_write(path: &[String], writes: &[Vec<String>]) -> bool 
 }
 
 /// Whether a real folder, not a link to one, stands at `path`.
-fn is_folder(root_dir: &std::path::Path, path: &str) -> bool {
+pub(super) fn is_folder(root_dir: &std::path::Path, path: &str) -> bool {
     std::fs::symlink_metadata(root_dir.join(path)).is_ok_and(|metadata| metadata.is_dir())
 }
 
@@ -581,13 +591,15 @@ fn replaces_folder<'a>(
 /// clears that folder: every file in it is one the switch deletes or, for a
 /// plaintext write, a held file, which the write then waits for. Folders and
 /// files the OS writes go with it. Anything else keeps the folder, and the
-/// file is not written, as for any path with untracked content.
+/// file is not written, as for any path with untracked content. Returns each
+/// write it left out.
 fn keep_folder_writes_the_switch_clears(
     store: &EngineStore,
     root_dir: &std::path::Path,
     holds: &PlacementHolds,
     projections: &mut Vec<SwitchProjection>,
-) {
+) -> Vec<SkippedFile> {
+    let mut left_out = Vec::new();
     // Exact spelling: on a disk that tells `trip.md` from `TRIP.md`, a delete
     // of one does not clear the other.
     let deleted: HashSet<String> = projections
@@ -604,16 +616,24 @@ fn keep_folder_writes_the_switch_clears(
         {
             return true;
         }
-        let secret = projection
-            .spec
-            .job_id
-            .starts_with("version-switch-secret-mat_");
+        let secret = projection.is_secret();
         // Only a file this switch deletes clears. A plaintext write may then
         // wait on a held file's delete, but any hold that replay would match
         // keeps a secret write out.
         let cleared = |inner: &str| deleted.contains(inner) && (!secret || !holds.blocks(inner));
-        super::materialization::folder_tree_clears(store, root_dir, path, &cleared, false)
+        let clears =
+            super::materialization::folder_tree_clears(store, root_dir, path, &cleared, false);
+        if !clears {
+            left_out.push(SkippedFile {
+                path: path.to_owned(),
+                operation: MaterializationOperation::Write,
+                secret,
+                unreadable: false,
+            });
+        }
+        clears
     });
+    left_out
 }
 
 /// Remove each folder above `path` that is empty, nearest first, through
@@ -988,6 +1008,7 @@ fn plan_plaintext_switch(
     now_ms: i64,
     token: &CancellationToken,
     holds: &PlacementHolds,
+    skipped: &mut Vec<SkippedFile>,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
     let target = list_switch_snapshot_metadata(store, workspace_id, target_version_id)?;
     let target_paths: HashSet<&str> = target
@@ -1007,6 +1028,10 @@ fn plan_plaintext_switch(
         .into());
     }
     let previous = list_switch_snapshot_metadata(store, workspace_id, previous_version_id)?;
+    let previous_content: HashMap<String, String> = previous
+        .iter()
+        .map(|snapshot| (snapshot.path.clone(), snapshot.content_sha256.clone()))
+        .collect();
     let mut previous_paths: Vec<(String, i64)> = previous
         .into_iter()
         .map(|snapshot| (snapshot.path, snapshot.updated_at_ms))
@@ -1068,7 +1093,17 @@ fn plan_plaintext_switch(
                 {
                     Preimage::Absent
                 }
-                None => continue,
+                None => {
+                    if previous_content.get(&snapshot.path) != Some(&snapshot.content_sha256) {
+                        skipped.push(SkippedFile {
+                            path: snapshot.path.clone(),
+                            operation: MaterializationOperation::Write,
+                            secret: false,
+                            unreadable: state == ProjectionTargetState::Unreadable,
+                        });
+                    }
+                    continue;
+                }
             };
             let desired_sha256 = &snapshot.content_sha256;
             if projection_matches(&state, desired_sha256)
@@ -1126,6 +1161,14 @@ fn plan_plaintext_switch(
                 .map(|(_, hold)| hold.preimage.clone())
                 .or_else(|| projection_preimage(&state))
             else {
+                if state == ProjectionTargetState::Unreadable {
+                    skipped.push(SkippedFile {
+                        path,
+                        operation: MaterializationOperation::Delete,
+                        secret: false,
+                        unreadable: true,
+                    });
+                }
                 continue;
             };
             if held.is_none() && matches!(preimage, Preimage::Absent) {
@@ -1198,6 +1241,7 @@ fn plan_secret_switch(
     token: &CancellationToken,
     secret_key: &mut Option<SecretDataKey>,
     holds: &PlacementHolds,
+    skipped: &mut Vec<SkippedFile>,
 ) -> Result<Vec<SwitchProjection>, RuntimeError> {
     let target = list_secret_files_keyless(store, workspace_id, target_version_id)?;
     let target_paths: HashSet<&str> = target.iter().map(|stat| stat.path.as_str()).collect();
@@ -1241,7 +1285,28 @@ fn plan_secret_switch(
             {
                 Preimage::Absent
             }
-            None => continue,
+            None => {
+                if secret_key.is_none() {
+                    *secret_key = Some(load_projection_secret_key(store)?);
+                }
+                let key = secret_key.as_ref().expect("secret key loaded");
+                let mut text = |version_id: &str| {
+                    SecretFileStore::new(store, key).materialize_secret_file(
+                        workspace_id,
+                        version_id,
+                        &stat.path,
+                    )
+                };
+                if text(previous_version_id)? != text(target_version_id)? {
+                    skipped.push(SkippedFile {
+                        path: stat.path.clone(),
+                        operation: MaterializationOperation::Write,
+                        secret: true,
+                        unreadable: state == ProjectionTargetState::Unreadable,
+                    });
+                }
+                continue;
+            }
         };
         if secret_key.is_none() {
             *secret_key = Some(load_projection_secret_key(store)?);
@@ -1305,6 +1370,14 @@ fn plan_secret_switch(
             .map(|(_, hold)| hold.preimage.clone())
             .or_else(|| projection_preimage(&state))
         else {
+            if state == ProjectionTargetState::Unreadable {
+                skipped.push(SkippedFile {
+                    path: stat.path,
+                    operation: MaterializationOperation::Delete,
+                    secret: true,
+                    unreadable: true,
+                });
+            }
             continue;
         };
         if held.is_none() && matches!(preimage, Preimage::Absent) {
@@ -1354,6 +1427,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         now_ms,
         token,
         &holds,
+        &mut Vec::new(),
     )?;
     keep_folder_writes_the_switch_clears(store, root_dir, &holds, &mut projections);
     if projections.is_empty() && holds.is_empty() {
@@ -1424,7 +1498,7 @@ pub(super) fn switch_active_version_on_store(
     now_ms: i64,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
-) -> Result<VersionRecord, RuntimeError> {
+) -> Result<VersionSwitch, RuntimeError> {
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
@@ -1436,7 +1510,18 @@ pub(super) fn switch_active_version_on_store(
         .find(|version| version.version_id == version_id)
         .ok_or(DomainError::VersionNotFound)?;
     if previous.version_id == version_id {
-        return Ok(target);
+        let unwritten = finish_active_version_on_store(
+            store,
+            workspace_id,
+            version_id,
+            root_dir,
+            self_writes,
+            now_ms,
+        )?;
+        return Ok(VersionSwitch::Active {
+            version: target,
+            unwritten,
+        });
     }
     if target.archived_at_ms.is_some() {
         return Err(DomainError::InvalidInput {
@@ -1447,35 +1532,67 @@ pub(super) fn switch_active_version_on_store(
     let holds = PlacementHolds::load(store, workspace_id)?;
     let mut secret_key = None;
     let probe = ProjectionProbe::new(root_dir).ok();
-    let mut projections = plan_plaintext_switch(
-        store,
-        workspace_id,
-        version_id,
-        &previous.version_id,
-        &[],
-        root_dir,
-        probe.as_ref(),
-        now_ms,
-        token,
-        &holds,
-    )?;
-    projections.extend(plan_secret_switch(
-        store,
-        workspace_id,
-        version_id,
-        &previous.version_id,
-        root_dir,
-        probe.as_ref(),
-        now_ms,
-        token,
-        &mut secret_key,
-        &holds,
-    )?);
-    keep_folder_writes_the_switch_clears(store, root_dir, &holds, &mut projections);
-    if token.is_cancelled() {
-        return Err(RuntimeError::Cancelled);
-    }
-    let outcome = store.write_with(faults, |tx| {
+    let mut last_plan = false;
+    let projections = loop {
+        let mut skipped = Vec::new();
+        let mut projections = plan_plaintext_switch(
+            store,
+            workspace_id,
+            version_id,
+            &previous.version_id,
+            &[],
+            root_dir,
+            probe.as_ref(),
+            now_ms,
+            token,
+            &holds,
+            &mut skipped,
+        )?;
+        projections.extend(plan_secret_switch(
+            store,
+            workspace_id,
+            version_id,
+            &previous.version_id,
+            root_dir,
+            probe.as_ref(),
+            now_ms,
+            token,
+            &mut secret_key,
+            &holds,
+            &mut skipped,
+        )?);
+        skipped.extend(keep_folder_writes_the_switch_clears(
+            store,
+            root_dir,
+            &holds,
+            &mut projections,
+        ));
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        let Some(probe) = &probe else {
+            break projections;
+        };
+        let blocked = switch_blocks(
+            store,
+            workspace_id,
+            probe,
+            &holds,
+            &projections,
+            &skipped,
+            last_plan,
+        )?;
+        if !blocked.is_empty() {
+            return Ok(VersionSwitch::Blocked(blocked));
+        }
+        // A file that did not open for the plan opens now, so plan it too.
+        if !skipped.iter().any(|file| file.unreadable) {
+            break projections;
+        }
+        last_plan = true;
+    };
+    // Files change right after this commit, so a power cut must not undo it.
+    let outcome = store.write_durable_with(faults, |tx| {
         verify_scheduled_text_blobs_in_tx(tx, &projections)?;
         tx.execute(
             "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
@@ -1515,10 +1632,14 @@ pub(super) fn switch_active_version_on_store(
         Some(&selected),
         false,
     )?;
-    let failed_jobs = replay.failed + selected.len().saturating_sub(replay.selected_seen);
-    if failed_jobs > 0 {
-        return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
+    let unseen = selected.len().saturating_sub(replay.selected_seen);
+    if unseen > 0 {
+        return Err(RuntimeError::ActiveVersionMaterializationIncomplete {
+            failed_jobs: replay.failed + unseen,
+        });
     }
+    let mut failed = replay.failed_jobs;
+    failed.extend(replay.kept_out);
 
     // Rollbacks against inactive versions intentionally leave their inverse
     // disk intents pending. Once that version becomes active, drain every
@@ -1553,13 +1674,13 @@ pub(super) fn switch_active_version_on_store(
             Some(&rollback_restores),
             true,
         )?;
-        let failed_jobs =
-            replay.failed + rollback_restores.len().saturating_sub(replay.selected_seen);
-        if failed_jobs > 0 {
-            return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
-        }
+        failed.extend(replay.failed_jobs);
     }
-    Ok(target)
+    let unwritten = unwritten_files(store, workspace_id, version_id, root_dir, &failed)?;
+    Ok(VersionSwitch::Active {
+        version: target,
+        unwritten,
+    })
 }
 
 pub(super) fn ensure_mutation_version_on_store(
@@ -2819,7 +2940,9 @@ pub(super) mod tests {
             &NoFaults,
             &CancellationToken::new(),
         )
-        .unwrap();
+        .unwrap()
+        .complete()
+        .expect("every file switched");
 
         assert_eq!(
             std::fs::read_to_string(scratch.join("diff.md")).unwrap(),
@@ -2847,7 +2970,9 @@ pub(super) mod tests {
             &NoFaults,
             &CancellationToken::new(),
         )
-        .unwrap();
+        .unwrap()
+        .complete()
+        .expect("every file switched");
         assert_eq!(store.binary_blob_count().unwrap(), bin_before);
         assert_eq!(
             std::fs::read_to_string(scratch.join("diff.md")).unwrap(),

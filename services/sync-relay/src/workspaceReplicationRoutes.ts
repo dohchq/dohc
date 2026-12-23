@@ -1,4 +1,5 @@
 import { jsonResponse } from "@dohc/service-http";
+import type { SignedInActor } from "@dohc/workspace-auth/session";
 import { decodeWorkReferenceMapping } from "@dohc/workspace-engine-client/daemon";
 import {
   DiscussionActivityCapacityError,
@@ -18,7 +19,7 @@ import {
   type RefreshMentionAccountNames,
 } from "./accountDisplayName";
 import { cacheLogAuthorNames } from "./logAuthorNameCache";
-import type { ReplicaWatches } from "./replicaWatches";
+import type { OwnerListener, OwnerListeners } from "./ownerListeners";
 import {
   assertChatAuthorship,
   assertClientLogProvenance,
@@ -119,7 +120,8 @@ export function createWorkspaceReplicationRoutes(
   >,
   nowMs: () => number,
   discussionActivity: Pick<DiscussionActivityHub, "wait">,
-  replicaWatches: Pick<ReplicaWatches, "watched">,
+  // Absent for service hosts, which are never told about the owner's computers.
+  ownerListeners: OwnerListeners | undefined,
   lookupUserDisplayName?: LogAuthorNameLookup,
   refreshMentionAccountNames?: RefreshMentionAccountNames,
   onWorkspaceCreated?: () => void,
@@ -194,7 +196,7 @@ export function createWorkspaceReplicationRoutes(
   async function respondToWorkspaceReplication(
     request: Request,
     route: WorkspaceReplicationRoute,
-    actor: { userId: string },
+    actor: Pick<SignedInActor, "userId" | "signIn">,
     guard: () => void = () => {},
     // Resolves the caller's session again, and rejects when it no longer
     // authenticates as `actor`. A held log read awaits it after every wait.
@@ -434,6 +436,20 @@ export function createWorkspaceReplicationRoutes(
           since,
           ...(known === null ? {} : { known: parseHeldReadKnown(known) }),
           reportedWatched: url.searchParams.get("watched") === "1",
+          // Only the owner's desktop app shows another computer's edits as they
+          // arrive. An app that doesn't send `listen` uploads too often when it
+          // is told of another computer, so it is neither told nor counted.
+          ...(url.searchParams.get("listen") === "1" &&
+          reauthenticate !== undefined &&
+          actor.signIn?.clientKind === "desktop"
+            ? {
+                listener: {
+                  workspaceId: route.workspaceId,
+                  ownerId: actor.userId,
+                  sessionId: actor.signIn.sessionId,
+                },
+              }
+            : {}),
           ...(reauthenticate === undefined
             ? { holdMs: 0, reauthenticate: async () => {} }
             : { holdMs, reauthenticate }),
@@ -514,6 +530,7 @@ export function createWorkspaceReplicationRoutes(
       known?: number;
       holdMs: number;
       reportedWatched: boolean;
+      listener?: OwnerListener;
       guard: () => void;
       reauthenticate: () => Promise<void>;
     },
@@ -527,9 +544,12 @@ export function createWorkspaceReplicationRoutes(
           : 0;
     const hasMore = () =>
       storage.logHasMoreThan({ workspaceId, sinceRelaySeq: since, count: known() ?? 0 });
-    const changed = () =>
-      hasMore() || replicaWatches.watched(workspaceId) !== input.reportedWatched;
+    const { listener } = input;
+    const watched = () =>
+      listener !== undefined && ownerListeners?.anotherListens(listener) === true;
+    const changed = () => hasMore() || watched() !== input.reportedWatched;
     const deadlineAtMs = Date.now() + input.holdMs;
+    let parked = false;
     // A wake can leave nothing past `since`, for example a retried link
     // submission that appended nothing. The read then parks again until its
     // deadline, so it answers early only with a change.
@@ -540,10 +560,16 @@ export function createWorkspaceReplicationRoutes(
         await discussionActivity.wait(ownerLogWaitGroup(workspaceId), `owner:${userId}`, {
           holdMs,
           signal: request.signal,
-          shouldPark: () => !changed(),
+          shouldPark: () => {
+            // The read has a slot now, so this computer hears of changes at once.
+            if (listener) ownerListeners?.listen(listener);
+            parked = true;
+            return !changed();
+          },
         });
       } catch (error) {
         if (!(error instanceof DiscussionActivityCapacityError)) throw error;
+        parked = false;
         break;
       }
       // The read was authenticated and authorized before it parked. Check
@@ -557,13 +583,17 @@ export function createWorkspaceReplicationRoutes(
         enforceWorkspaceIdentity(storage, workspaceId, input.identity),
       );
     }
+    const more = hasMore();
+    // A computer that gets new rows, or whose read waited, comes back for more.
+    // One the relay had no room for stops counting once its time is up.
+    if (listener && (parked || more) && !request.signal.aborted) ownerListeners?.refresh(listener);
     return jsonResponse({
       ok: true,
       ops: [],
       nextCursor: input.requestedSince,
-      hasMore: hasMore(),
+      hasMore: more,
       ...(known() === undefined ? {} : { known: known() }),
-      ...(replicaWatches.watched(workspaceId) ? { watched: true } : {}),
+      ...(watched() ? { watched: true } : {}),
     });
   }
 

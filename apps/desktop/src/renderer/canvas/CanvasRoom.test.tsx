@@ -37,6 +37,8 @@ const nova = {
 let chat = inMemoryChat("home");
 const started = () => chat.calls("startChannelThread");
 const empty = { settings: DEFAULT_USER_SETTINGS, source: "default" as const };
+const emptyRoom = () =>
+  waitFor(() => expect(document.querySelector("[data-empty-chat]")).toBeTruthy());
 async function askNova() {
   fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
   fireEvent.click(
@@ -191,7 +193,7 @@ it("leaves the app agent alone after choosing, cancelling or sending a one-messa
 });
 it("names a mentioned agent before sending only where agents can reply", async () => {
   const view = render(room("Shop"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   write("@Nova take stock");
   expect(screen.getByText("Asking Nova in Room")).toBeTruthy();
   view.rerender(room("Shop", nova, undefined, "canvas"));
@@ -200,7 +202,7 @@ it("names a mentioned agent before sending only where agents can reply", async (
 it("lets people post without setup before and after settings arrive", async () => {
   localStorage.setItem('dohc:room:["home","Shop"]:agent', ":setup");
   const view = render(room("Shop", null));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   write("Take stock");
   view.rerender(room("Shop", empty));
   expect(screen.queryByText("Set up an agent")).toBeNull();
@@ -227,9 +229,22 @@ it("drops an explicit request when sharing changes and never restores it", async
   expect(started()[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("says who can read a Room only while its canvas may be shared", async () => {
+  const audience = () =>
+    screen.queryByText("Everyone invited to this canvas can read its history.");
+  const view = render(room("Shop"));
+  expect(audience()).toBeNull();
+  for (const shared of [true, "canvas"] as const) {
+    view.rerender(room("Shop", nova, undefined, shared));
+    expect(audience()).toBeTruthy();
+  }
+  view.rerender(room("Shop"));
+  expect(audience()).toBeNull();
+});
+
 it("chooses a local agent for just one post and keeps the model per Room", async () => {
   const view = render(room("Shop"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   await askNova();
   await choose(/^Model for Nova/, "model-picker", "Opus");
   write("Check stock");
@@ -259,7 +274,7 @@ it("offers one Add menu for copies, workspace files, polls and keyboard mentions
   const importing = vi.fn(async () => ({ imported: ["Shop/picture.jpg"], skipped: 0 }));
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port, importWorkspaceFiles: importing });
   render(room("Shop"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   const add = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
     return within(await screen.findByTestId("canvas-attachment-menu"));
@@ -295,7 +310,7 @@ it("attaches a file to the draft where it was dropped even if the copy finishes 
     getDroppedFilePaths: () => ["/desk/clip.mp4"],
   });
   const view = render(room("Shop"));
-  await screen.findByText("Send a message to the Room");
+  await emptyRoom();
   fireEvent.drop(input(), { dataTransfer: { files: [new File(["clip"], "clip.mp4")] } });
   expect(importing).toHaveBeenCalledWith({
     workspaceId: "home",

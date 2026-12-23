@@ -13,7 +13,9 @@ vi.mock("./betterAuth", () => {
   throw new Error("Session helpers must not initialize Better Auth.");
 });
 
-function fixture(session: { user: { id: string }; session: { clientKind: string } } | null) {
+function fixture(
+  session: { user: { id: string }; session: { id: string; clientKind: string } } | null,
+) {
   const getSession = vi.fn(async () => session);
   const auth = { api: { getSession } } as unknown as WorkspaceAuth;
   return { getSession, resolve: createSessionActorResolver(auth) };
@@ -22,7 +24,7 @@ function fixture(session: { user: { id: string }; session: { clientKind: string 
 it("uses the validated session identity and the requested workspace", async () => {
   const { getSession, resolve } = fixture({
     user: { id: "session-user" },
-    session: { clientKind: "desktop" },
+    session: { id: "sign-in-1", clientKind: "desktop" },
   });
   const request = new Request("https://workspace.example/files?userId=caller-user", {
     headers: { authorization: "Bearer session-token" },
@@ -30,6 +32,7 @@ it("uses the validated session identity and the requested workspace", async () =
   await expect(resolve(request, "workspace-one")).resolves.toEqual({
     userId: "session-user",
     workspaceId: "workspace-one",
+    signIn: { sessionId: "sign-in-1", clientKind: "desktop" },
   });
   expect(getSession).toHaveBeenCalledExactlyOnceWith({ headers: request.headers });
 });
@@ -131,6 +134,7 @@ it("refuses a phone session on every workspace route, and accepts desktop and br
     await expect(createSessionActorResolver(kindAuth(kind))(request, "ws")).resolves.toEqual({
       userId: "account",
       workspaceId: "ws",
+      signIn: { sessionId: "sign-in", clientKind: kind },
     });
 });
 

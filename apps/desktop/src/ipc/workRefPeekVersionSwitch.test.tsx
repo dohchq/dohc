@@ -220,6 +220,7 @@ async function createRealHostHarness() {
 
   const requireVersionCapture = async () => ({
     capture: {
+      finishVersionSwitch: async () => null,
       switchVersion: async (nextVersionId: string) =>
         await withVersionLock(async () => {
           activeVersionId = nextVersionId;

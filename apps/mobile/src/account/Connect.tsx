@@ -36,6 +36,7 @@ type Phase =
       readonly server: string;
       readonly userCode: string;
       readonly approvalUrl: string;
+      readonly reconnecting: boolean;
     };
 
 // Plain HTTP to the development server only in a development build.
@@ -93,19 +94,19 @@ export function Connect() {
   // Leaving this screen ends a sign-in still in progress. Once signed in, it has nothing to end.
   useEffect(() => () => account.cancelSignIn(), [account]);
 
-  // Android Back cancels the device-code wait and returns to the server address form instead of exiting.
+  // Android Back cancels a sign-in in progress, even one still reaching its server, and returns to the server address
+  // form instead of exiting.
   useEffect(() => {
-    if (Platform.OS !== "android" || phase.kind !== "code") return;
+    if (Platform.OS !== "android" || phase.kind === "form") return;
     const sub = BackHandler.addEventListener("hardwareBackPress", () => {
-      account.cancelSignIn();
-      setPhase({ kind: "form" });
+      cancel();
       return true;
     });
     return () => sub.remove();
   }, [account, phase.kind]);
 
   async function connect() {
-    if (blocked) return;
+    if (blocked || phase.kind !== "form") return;
     const checked = check(address);
     if ("problem" in checked) {
       setAddressProblem(ADDRESS_PROBLEM[checked.problem]);
@@ -119,10 +120,16 @@ export function Connect() {
     setOutcome(null);
     setPhase({ kind: "starting" });
     try {
-      const result = await account.signIn(origin, (code) => {
-        setPhase({ kind: "code", server: serverName(origin), ...code });
-        void openApproval(code.approvalUrl);
-      });
+      const result = await account.signIn(
+        origin,
+        (code) => {
+          setPhase({ kind: "code", server: serverName(origin), reconnecting: false, ...code });
+          void openApproval(code.approvalUrl);
+        },
+        (reconnecting) => {
+          setPhase((current) => (current.kind === "code" ? { ...current, reconnecting } : current));
+        },
+      );
       if (result === "cancelled") return;
       void closeApproval();
       if (result === "signed-in") {
@@ -223,7 +230,7 @@ export function Connect() {
               >
                 <ActivityIndicator color={theme.muted} />
                 <Text style={[styles.note, { color: theme.muted }]}>
-                  {accountWords.waitingForApproval}
+                  {phase.reconnecting ? accountWords.reconnecting : accountWords.waitingForApproval}
                 </Text>
               </View>
               <Button label={confirmWords.cancel} quiet onPress={cancel} />
@@ -317,6 +324,7 @@ export function Connect() {
                 disabled={blocked}
                 onPress={() => void connect()}
               />
+              {busy ? <Button label={confirmWords.cancel} quiet onPress={cancel} /> : null}
               {!blocked ? (
                 <>
                   <View style={[styles.scan, { borderColor: theme.line, opacity: busy ? 0.5 : 1 }]}>

@@ -5,12 +5,10 @@ import {
   Bug,
   Copy,
   FileText,
-  Globe,
   MessageCircle,
   Pause,
   RotateCw,
   Save,
-  VenetianMask,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -76,7 +74,7 @@ const item = (id: string, label: string, Icon: LucideIcon, onSelect: () => void)
 function menu(props: Props, page: Page, live?: Live) {
   const start = live && cleanStartPageUrl(page.url);
   const items = [
-    item("external", "Open in external browser", ArrowUpRight, () => {
+    item("external", "Open in browser", ArrowUpRight, () => {
       void openLinkExternally(page.url);
     }),
     item("copy", "Copy link", Copy, () => {
@@ -87,10 +85,10 @@ function menu(props: Props, page: Page, live?: Live) {
     }),
     live &&
       start !== live.saved &&
-      item("start", "Save current URL as start page", Save, () =>
+      item("start", "Set start page", Save, () =>
         props.onSaveStart(page.url, safeBrowserTitle(page.title, page.url)),
       ),
-    item("clip", "Clip to Note", FileText, () => handoff(props, "clip-to-note", page)),
+    item("clip", "Clip to note", FileText, () => handoff(props, "clip-to-note", page)),
     item("room", "Add to Room draft", MessageCircle, () =>
       handoff(props, "add-to-room-draft", page),
     ),
@@ -149,13 +147,10 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
 export function CanvasBrowser(props: Props) {
   const { source } = props;
   if (props.running) return <LiveBrowser {...props} />;
-  const Icon = source.profile === "incognito" ? VenetianMask : Globe;
   return (
     <div className="cv-empty cv-browser-cover">
       <WidgetActions items={menu(props, { url: source.url, title: source.title })} />
-      <Icon />
       <Badge profile={source.profile} />
-      {source.title && <strong>{source.title}</strong>}
       <p className="select-text break-all">{source.url}</p>
       <button className="cv-btn" data-testid="browser-open" onClick={props.onOpen}>
         Open
@@ -317,6 +312,7 @@ function LiveBrowser(props: Props) {
             key={label}
             type="button"
             aria-label={label}
+            title={label}
             disabled={!nav?.[label === "Back" ? "canGoBack" : "canGoForward"]}
             onClick={() => act(label === "Back" ? "back" : "forward")}
           >
@@ -326,6 +322,7 @@ function LiveBrowser(props: Props) {
         <button
           type="button"
           aria-label={nav?.loading && !nav.crashed ? "Stop" : "Reload"}
+          title={nav?.loading && !nav.crashed ? "Stop" : "Reload"}
           disabled={!ready}
           onClick={() => (nav?.crashed ? relaunch() : act(nav?.loading ? "stop" : "reload"))}
         >
@@ -359,7 +356,7 @@ function LiveBrowser(props: Props) {
         <Badge profile={initial.profile} />
         {nav?.control === "agent" && (
           <span role="status" className="cv-browser-badge">
-            Agent active
+            Agent in control
           </span>
         )}
       </form>

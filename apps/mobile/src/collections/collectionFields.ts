@@ -9,6 +9,7 @@ import {
   type RecordValue,
   type RelationLabels,
 } from "../server/phoneCollections";
+import { routeParam } from "../workspace/fileRoute";
 
 // How the phone shows a record's values, read-only and plain, by field type.
 
@@ -131,6 +132,12 @@ export function recordName(
 
 export const supportsSearch = (fields: readonly Pick<CollectionField, "type">[]): boolean =>
   fields.some((f) => f.type === "text" || f.type === "url" || f.type === "select");
+
+/** Opens the editor of the open record's field, on `value` instead of the record's when one is given. */
+export const fieldEditorRoute = (field: string, value?: RecordValue) => ({
+  pathname: "/collection-field" as const,
+  params: { field, ...(value === undefined ? {} : { value: routeParam(JSON.stringify(value)) }) },
+});
 
 export type EditorKind =
   | "text"

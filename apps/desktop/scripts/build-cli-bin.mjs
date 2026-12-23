@@ -2,6 +2,7 @@ import { chmod, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
+import { lazySchemas } from "./lazy-schemas.mjs";
 import { cliLaunchers } from "./mcp-launchers.mjs";
 export { cliLaunchers } from "./mcp-launchers.mjs";
 
@@ -10,6 +11,7 @@ async function bundle(input) {
     configFile: false,
     root: input.repoDir,
     logLevel: "info",
+    plugins: [lazySchemas()],
     build: {
       target: "node22",
       minify: "esbuild",

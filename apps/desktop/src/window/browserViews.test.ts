@@ -747,6 +747,7 @@ it("hands camera gestures to the canvas", async () => {
   guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, "140", 60, -120);
   guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, 140, 60);
   guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, 140, 60, Number.NaN);
+  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {});
   const key = (input: Record<string, unknown>) => {
     const event = { preventDefault: vi.fn() };
     guest!.emit("before-input-event", event, {
@@ -767,6 +768,15 @@ it("hands camera gestures to the canvas", async () => {
   expect(key({ key: "a" })).toBe(false);
   f.window.emit("app-command", { preventDefault: vi.fn() }, "browser-forward");
   const scale = (x: number, y: number) => ({ x: (x - 100) / 2, y: (y + 20) / 2 });
+  // A plain scroll, F6, Alt+Left and "a" each end a camera motion.
+  const stop = {
+    kind: "canvas-input",
+    viewId: "one",
+    placementId: "slot-one",
+    phase: "stop",
+    delta: 0,
+    ...scale(300, 180),
+  };
   expect(sent(f.owner).filter((event) => event.kind !== "state")).toEqual([
     {
       kind: "canvas-input",
@@ -792,6 +802,7 @@ it("hands camera gestures to the canvas", async () => {
       delta: -120,
       ...scale(140, 60),
     },
+    stop,
     {
       kind: "canvas-input",
       viewId: "one",
@@ -800,6 +811,7 @@ it("hands camera gestures to the canvas", async () => {
       delta: 0,
       ...scale(300, 180),
     },
+    stop,
     {
       kind: "canvas-input",
       viewId: "one",
@@ -808,6 +820,7 @@ it("hands camera gestures to the canvas", async () => {
       delta: 0,
       ...scale(300, 180),
     },
+    stop,
     {
       kind: "shortcut",
       viewId: "one",
@@ -818,6 +831,7 @@ it("hands camera gestures to the canvas", async () => {
       altKey: true,
       metaKey: false,
     },
+    stop,
     {
       kind: "shortcut",
       viewId: "one",
@@ -952,7 +966,7 @@ it("builds a page's right-click menu from what Chromium reported, never a passwo
     "Forward",
     "Reload",
     "—",
-    "Clip to Note",
+    "Clip to note",
     "Add to Room draft",
     "—",
     "Inspect element",
@@ -960,7 +974,7 @@ it("builds a page's right-click menu from what Chromium reported, never a passwo
   expect(page.find((i) => i.label === "Forward")!.enabled).toBe(false);
   click(page, "Open link beside");
   expect(actions.link).toHaveBeenCalledWith("beside", "https://example.com/next");
-  click(page, "Clip to Note");
+  click(page, "Clip to note");
   expect(actions.handoff).toHaveBeenCalledWith("clip-to-note", "a".repeat(8000));
 
   // A link the canvas browser won't open, and a password field's selection, are left out.
@@ -1037,6 +1051,11 @@ it("counts an agent's input as no one's, and anything else the page gets meanwhi
     guest!.emit("before-input-event", { preventDefault: vi.fn() }, { type: "keyDown", key: name });
   await f.manager.automation.synthetic(entry, "mouseDown", async () => press(guest!));
   await f.manager.automation.synthetic(entry, "key:a", async () => key("a"));
+  await f.manager.automation.synthetic(
+    entry,
+    "mouseWheel",
+    async () => void guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}),
+  );
   expect(entry.lastPress).toBeUndefined();
   expect(entry.control).toMatchObject({ controller: "none", generation: 0 });
   expect(sent(f.owner).filter((event) => event.kind === "canvas-input")).toEqual([]);

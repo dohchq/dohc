@@ -204,7 +204,10 @@ test("@verification-smoke New canvas opens Room on demand and keeps each convers
     ]);
     await expect(reopened.locator("#cv-reset")).toHaveText("83%");
     await reopened.getByRole("button", { name: "Add", exact: true }).click();
-    await reopened.getByRole("button", { name: /Room.*Canvas chat/ }).click();
+    await reopened
+      .getByRole("dialog", { name: "Add to canvas" })
+      .getByRole("button", { name: "Room", exact: true })
+      .click();
     const restored = reopened.getByTestId("chats-lane-composer");
     await expect(restored).toBeFocused();
     await expect(restored).toHaveValue("Design a flyer");

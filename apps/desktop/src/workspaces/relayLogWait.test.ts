@@ -35,8 +35,8 @@ describe("held relay log reads", () => {
     await expect(wait(9, signal)).resolves.toEqual({ hasMore: false, watched: false });
     expect(relay.urls).toEqual([
       "http://relay.test/sync/work%20space/bootstrap",
-      "http://relay.test/sync/work%20space/log?since=4&hold=25000&replicationEpoch=epoch-1&streamIdentity=stream-1",
-      "http://relay.test/sync/work%20space/log?since=9&hold=25000&replicationEpoch=epoch-1&streamIdentity=stream-1",
+      "http://relay.test/sync/work%20space/log?since=4&hold=25000&listen=1&replicationEpoch=epoch-1&streamIdentity=stream-1",
+      "http://relay.test/sync/work%20space/log?since=9&hold=25000&listen=1&replicationEpoch=epoch-1&streamIdentity=stream-1",
     ]);
   });
 

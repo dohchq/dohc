@@ -6,7 +6,7 @@ import {
   type ServerClient,
   type ServerProblem,
 } from "./client";
-import { sleep, startDeviceSignIn, waitForDeviceToken } from "./deviceFlow";
+import { retryConnection, sleep, startDeviceSignIn, waitForDeviceToken } from "./deviceFlow";
 import { StoreError } from "./keptStore";
 import type { PendingSignOuts } from "./pushRegistration";
 
@@ -33,6 +33,8 @@ export interface SignInStore {
 }
 
 export interface SignIn {
+  /** One owner home to look for again after this server ended the previous session. */
+  readonly resumeHome?: string;
   readonly origin: string;
   readonly userId: string;
   readonly email: string;
@@ -78,6 +80,7 @@ export interface Account {
   signIn(
     origin: string,
     onCode: (code: { readonly userCode: string; readonly approvalUrl: string }) => void,
+    reconnecting?: (active: boolean) => void,
   ): Promise<SignInOutcome>;
   /** Ends a sign-in in progress. A completed sign-in stays. */
   cancelSignIn(): void;
@@ -112,6 +115,7 @@ export function createAccount(options: {
   ) => Promise<void>;
   readonly pendingSignOuts?: PendingSignOuts;
   readonly onSaved?: (saved: Pick<StoredSignIn, "origin" | "userId">) => void;
+  readonly currentOwnerHome?: () => string | null;
 }): Account {
   const { store, fetch } = options;
   const now = options.now ?? Date.now;
@@ -119,6 +123,7 @@ export function createAccount(options: {
   let controller = new AbortController();
   let state: AccountState = { status: "loading" };
   let saved: StoredSignIn | null = null;
+  let previous: { origin: string; userId: string; home: string } | null = null;
   const listeners = new Set<() => void>();
   let writes: Promise<unknown> = Promise.resolve();
   /** Tokens this phone ended whose delete failed, with their servers. */
@@ -200,10 +205,13 @@ export function createAccount(options: {
     });
   }
 
-  /** Deletes the token, then ends its session on the server. Never rejects. */
+  /** Deletes the token, then ends its session on the server, trying again through a short outage. Never rejects. */
   async function endToken(origin: string, token: string): Promise<void> {
     await forget(origin, token);
-    await revoke(origin, token).catch(() => undefined);
+    const runtime = { signal: new AbortController().signal, now, sleep: options.sleep ?? sleep };
+    await retryConnection(runtime, Infinity, REVOKE_TIMEOUT_MS, () => revoke(origin, token)).catch(
+      () => undefined,
+    );
   }
 
   function signedIn(
@@ -212,6 +220,11 @@ export function createAccount(options: {
     name?: string | null,
   ): SignIn {
     saved = stored;
+    const resumeHome =
+      previous?.origin === stored.origin && previous.userId === stored.userId
+        ? previous.home
+        : undefined;
+    previous = null;
     let named: Promise<string | null> | null = name === undefined ? null : Promise.resolve(name);
     const client = createServerClient({
       origin: stored.origin,
@@ -221,6 +234,9 @@ export function createAccount(options: {
       // The server ended the session, so there is nothing to revoke.
       onSignedOut: () => {
         if (current.id !== generation) return;
+        const home = options.currentOwnerHome?.();
+        if (home && signingOut?.ending !== stored)
+          previous = { origin: stored.origin, userId: stored.userId, home };
         advance();
         saved = null;
         setState(signedOut(stored.origin, true));
@@ -228,6 +244,7 @@ export function createAccount(options: {
       },
     });
     return {
+      resumeHome,
       origin: stored.origin,
       userId: stored.userId,
       email: stored.email,
@@ -251,6 +268,7 @@ export function createAccount(options: {
   let signingOut: { readonly ending: StoredSignIn | null; readonly done: Promise<void> } | null =
     null;
   function signOut(): Promise<void> {
+    previous = null;
     const ending = saved ?? unrevoked;
     if (signingOut !== null && signingOut.ending === ending) return signingOut.done;
     const done: Promise<void> = endSignIn().finally(() => {
@@ -356,7 +374,7 @@ export function createAccount(options: {
       return restoring;
     },
 
-    async signIn(origin, onCode) {
+    async signIn(origin, onCode, reconnecting) {
       if (state.status === "signed-in") throw new Error("This phone is already signed in.");
       if (unrevoked) throw new Error("This phone is still signing out.");
       const attempt = advance();
@@ -366,19 +384,29 @@ export function createAccount(options: {
         const start = await startDeviceSignIn(origin, { fetch, signal: attempt.signal, now });
         if (!isCurrent()) throw new ServerError("cancelled");
         onCode({ userCode: start.userCode, approvalUrl: start.approvalUrl });
-        const outcome = await waitForDeviceToken(origin, start, {
+        const runtime = {
           fetch,
           signal: attempt.signal,
           now,
           sleep: options.sleep ?? sleep,
-        });
+          reconnecting,
+        };
+        const outcome = await waitForDeviceToken(origin, start, runtime);
         // Held before the check, so a token that arrived for a superseded sign-in still has its session ended.
         if (outcome.kind === "token") token = outcome.token;
         if (!isCurrent()) throw new ServerError("cancelled");
         if (outcome.kind !== "token") return outcome.kind;
-        const account = await readAccount(
-          createServerClient({ origin, token: outcome.token, fetch, signal: attempt.signal }),
+        const client = createServerClient({
+          origin,
+          token: outcome.token,
+          fetch,
+          signal: attempt.signal,
+        });
+        // The code is spent, so its expiry no longer bounds this read.
+        const account = await retryConnection(runtime, Infinity, start.intervalMs, () =>
+          readAccount(client),
         );
+        if (!isCurrent()) throw new ServerError("cancelled");
         const stored: StoredSignIn = {
           origin,
           token: outcome.token,

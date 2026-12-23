@@ -39,6 +39,10 @@ const NOT_FOUND: Answer = {
 };
 
 function setup(...lists: Answer[]) {
+  return opening(undefined, ...lists);
+}
+
+function opening(resumeHome: string | undefined, ...lists: Answer[]) {
   const server = testServer();
   server.on("GET", "/sync/account/workspaces", ...lists);
   for (const workspaceId of ["ws-a", "ws-b"]) {
@@ -48,6 +52,7 @@ function setup(...lists: Answer[]) {
     });
   }
   const signIn = {
+    resumeHome,
     client: createServerClient({
       origin: server.origin,
       token: "tok",
@@ -87,6 +92,26 @@ function setup(...lists: Answer[]) {
       cacheScope(signIn, workspaceId, role),
   };
 }
+
+describe("returning after browser approval", () => {
+  it("opens the same owner home before starting any other feed", async () => {
+    const context = opening("ws-b", listed(A, B));
+    context.server.on("GET", feedPath("ws-b"), held);
+    await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
+    expect(context.server.paths()).not.toContain("GET " + feedPath("ws-a"));
+  });
+
+  it.each([{ role: "member" as const }, { showOnPhone: false }, { canOpen: false }])(
+    "drops an unavailable choice even if it later becomes eligible (%o)",
+    async (changed) => {
+      const context = opening("ws-b", listed(A, { ...B, ...changed }), listed(A, B));
+      context.server.on("GET", feedPath("ws-a"), held);
+      await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-a"));
+      await context.list.fresh();
+      expect(context.open.state().currentWorkspaceId).toBe("ws-a");
+    },
+  );
+});
 
 async function readA({ server, cache, open, scope }: ReturnType<typeof setup>) {
   await vi.waitFor(() => expect(open.state().currentWorkspaceId).toBe("ws-a"));

@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { wikilinkLookup } from "../editor/wikilinkPlugin";
 import { wikilinkTargets } from "../editor/wikilinkTarget";
 import { canvasPages } from "./canvasPages";
 
@@ -18,20 +19,30 @@ const entries = () => [
 
 afterEach(() => vi.mocked(wikilinkTargets).mockClear());
 
-it("builds the link index once for every note card that reads the same file list", () => {
+it("shares one list and one lookup between note cards in the same folder", () => {
   const files = entries();
   const notes = canvasPages(files, [fair], `${fair}/Notes.md`, titles);
+  // A fresh folder array with the same names still shares.
   const packing = canvasPages(files, [fair], `${fair}/Packing.md`, titles);
-  expect(wikilinkTargets).toHaveBeenCalledTimes(1);
-  // Each card still gets links that read from its own note.
+  expect(packing).toBe(notes);
+  expect(wikilinkLookup(packing)).toBe(wikilinkLookup(notes));
   expect(notes.find((page) => page.path === `${fair}/Packing.md`)?.link).toBe("Packing");
-  expect(packing.find((page) => page.path === "Packing.md")?.link).toBe("/Packing");
+  expect(notes.find((page) => page.path === "Packing.md")?.link).toBe("/Packing");
   expect(notes.map((page) => page.where)).toEqual(["Print fair", "Print fair", undefined]);
-  // A fresh folder array with the same names reuses the index. Each call gets
-  // its own pages, so no card's list outlives the card that asked for it.
-  const again = canvasPages(files, [fair], `${fair}/Notes.md`, titles);
-  expect(again).not.toBe(notes);
-  expect(again).toEqual(notes);
+  expect(wikilinkTargets).toHaveBeenCalledTimes(1);
+});
+
+it("gives cards in different folders links that read from their own folder", () => {
+  const files = entries();
+  const inside = canvasPages(files, [fair], `${fair}/Notes.md`, titles);
+  const top = canvasPages(files, [fair], "Packing.md", titles);
+  const link = (pages: typeof top, path: string) => pages.find((page) => page.path === path)?.link;
+  expect(link(inside, `${fair}/Packing.md`)).toBe("Packing");
+  expect(link(top, `${fair}/Packing.md`)).toBe(`${fair}/Packing`);
+  expect(link(top, "Packing.md")).toBe("Packing");
+  // The same words open the note beside each card.
+  expect(wikilinkLookup(inside).get("Packing")?.path).toBe(`${fair}/Packing.md`);
+  expect(wikilinkLookup(top).get("Packing")?.path).toBe("Packing.md");
   expect(wikilinkTargets).toHaveBeenCalledTimes(1);
 });
 

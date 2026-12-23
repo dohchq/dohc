@@ -961,7 +961,11 @@ import {
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
-import { fetchRelayKeyEnvelope, probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
+import {
+  assertServerKeepsWorkspace,
+  fetchRelayKeyEnvelope,
+  probeRelayWorkspace,
+} from "./workspaces/relayWorkspaceProbe";
 import {
   relayOpenConfiguration,
   type EngineRelayWorkspaceClient,
@@ -3588,7 +3592,13 @@ function engineForWorkspace(
     rootDir: workspace.rootPath,
     relay,
     operations: {
-      claim: () => daemonRelay.claim(),
+      // Turning sync on already claimed this workspace.
+      claim: async () => {
+        await assertServerKeepsWorkspace((signal) =>
+          probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
+        );
+        await daemonRelay.claim();
+      },
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
@@ -8588,8 +8598,7 @@ const activeRuns = () =>
         (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
       ),
     );
-const anyRoomOrAutomationRun = () =>
-  privateAsks.active() || activeRuns().some((run) => isRoomOrAutomationRun(run));
+const anyRoomOrAutomationRun = () => activeRuns().some((run) => isRoomOrAutomationRun(run));
 const anyRoomRun = () => activeRuns().some((run) => !!run?.room);
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
@@ -8745,6 +8754,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     ),
   anyAgentRun,
   anyRoomOrAutomationRun,
+  anyPrivateQuestion: () => privateAsks.active(),
   anyRoomRun,
   privateAsk: privateAsks.caller,
   agentSetup: {
@@ -11609,6 +11619,7 @@ function registerIpcHandlers(): AgentDoors {
       const entry = findWorkspace(workspace.workspaceId);
       if (entry) sendCollectionsUpFor(entry);
     },
+    readSyncHistory,
     setWorkspaceRemote: async (workspaceId, remote) => {
       await setWorkspaceRemote(workspaceId, remote);
       shareRosters.sharesChanged(workspaceId);

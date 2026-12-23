@@ -8,6 +8,7 @@ import { createTextDraft, type TextDraft } from "../workbench/textDraft";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { roomDraft, useRoomQuestion, useRoomReplyDraft } from "./CanvasRoom";
+import { RoomMark } from "./RoomMark";
 
 export type { SharedRoom };
 
@@ -174,8 +175,8 @@ export function SharedRoomPanel(props: {
         room={{
           title: "Room",
           picker: null,
-          picture: null,
-          emptyLabel: draft ? "Send a message to the Room" : "No messages in this Room yet",
+          picture: <RoomMark />,
+          ...(draft ? {} : { emptyLabel: "No messages in this Room yet" }),
           replyDraft,
         }}
         onError={onError}

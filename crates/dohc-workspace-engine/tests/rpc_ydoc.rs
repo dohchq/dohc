@@ -1639,8 +1639,14 @@ async fn a_version_change_whose_close_cannot_write_the_file_leaves_the_close_to_
         }),
     )
     .await
-    .expect_err("the version change reports the close's unwritten file");
-    assert_eq!(fenced.message, "file-write-incomplete");
+    .expect("the version change names the close's unwritten file")
+    .result;
+    assert_eq!(
+        fenced,
+        json!({ "blocked": [
+            { "reason": "open", "count": 1, "files": [{ "path": CLOSE_WINNER_PATH }] },
+        ] })
+    );
 
     let edit = reply(
         6,

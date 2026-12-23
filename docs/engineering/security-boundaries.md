@@ -51,7 +51,14 @@ the workspace's transactional Collections through `/sync/live/named-collections`
 (standard table read, edit, create, delete, and relation lookups only — never
 custom actions, bulk operations, webhooks, or raw SQL) and lists reachable
 workspace and Member apps through `/sync/live/named-apps`, re-checking ownership
-and account fence standing on every read and commit. The other account
+and account fence standing on every read and commit. `/sync/live/named-canvases`
+opens one of the owner's canvases: its layout, its Room's ID, and where each work
+reference on it leads. It takes only a workspace ID and a canvas ID, resolves only
+references that layout holds, and names only files the owner's file reads show. It
+gives an app an address only when the owner published that folder to the
+workspace, never a Member app with the same folder name. It checks the session
+again, then checks ownership and builds the whole answer in one read. It refuses
+an intake workspace. The other account
 routes, member management, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -592,7 +599,7 @@ A web page on a canvas runs in a `<webview>` like a Chrome tab with less reach
 - **Input.** dohc attaches no debugger to a page. Middle-drag panning, Escape and
   dohc's shortcuts reach the canvas from `before-*-event`. Ctrl or Cmd+wheel zoom
   comes from a sandboxed preload in every frame (`browserViewPreload.ts`) that
-  sends only a screen point and a delta. A press or key lets the page open one
+  sends only a screen point and a delta, or that the page scrolled. A press or key lets the page open one
   window, tab or mail link within 5 seconds, until the page navigates.
 
 ## A phone runs an app in a locked web view
@@ -1358,8 +1365,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   CLI and MCP. Creating, renaming, pausing, resuming, rotating, and deleting a webhook are
   owner-only commands, so the socket refuses a Room's agent and an automation in any home. An
   automation's run can't move the host. An agent you run proves who it is with its own secret from
-  Settings › Agents, and while a Room run or an automation works on this computer, a caller of an
-  owner-only command must prove it is neither. The
+  Settings › Agents, and while a Room run or an automation works on this computer, or your agent
+  answers a private question, a caller of an owner-only command must prove it is none of them. The
   MCP tools are owner-level only, and the socket refuses a received share. The desktop handler then
   refuses a shared view and a workspace the caller doesn't own. The relay checks stay the same:
   these doors use the desktop owner session.

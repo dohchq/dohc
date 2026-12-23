@@ -44,6 +44,7 @@ import { useLatest } from "../useLatest";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
+import { fileRoute } from "../workspace/fileRoute";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
 import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchField } from "./CollectionSearchBar";
@@ -143,6 +144,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const router = useRouter();
   const problemText = useProblemText();
   const { data } = useAccountStores();
+  const workspaceId = data?.workspaceId;
   const signIn = useSignIn();
   const { current } = useShownWorkspaces();
   const canEdit = canWriteFiles(data, current);
@@ -520,10 +522,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // The rows' callbacks keep one identity, so a read or a delete re-renders only the rows it changes.
   const removeRef = useRef(removeRecord);
   removeRef.current = removeRecord;
+  const openPath = useCallback(
+    (path: string) => {
+      if (workspaceId !== undefined) router.push(fileRoute("page", workspaceId, path));
+    },
+    [router, workspaceId],
+  );
   const openRecord = useCallback(
-    (record: DocumentCollectionRecord) =>
-      router.push({ pathname: "/page", params: { path: record.path, t0: String(Date.now()) } }),
-    [router],
+    (record: DocumentCollectionRecord) => openPath(record.path),
+    [openPath],
   );
   const openRecordActions = useCallback(
     (record: DocumentCollectionRecord) =>
@@ -534,10 +541,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         if (idx === 0) removeRef.current(record);
       }),
     [],
-  );
-  const openPath = useCallback(
-    (path: string) => router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } }),
-    [router],
   );
   // A board's lane and a calendar's day already say the field they group by, so rows leave it out.
   const grouped =
@@ -835,7 +838,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           onClose={() => setCreating(false)}
           onCreated={(path) => {
             setCreating(false);
-            router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } });
+            openPath(path);
           }}
         />
       ) : null}

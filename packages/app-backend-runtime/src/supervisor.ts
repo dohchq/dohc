@@ -238,6 +238,11 @@ type Lane = {
 };
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const REOPEN_WAIT_MS = 5_000;
+/**
+ * Collections saving a checkpoint at once, however many workers run. Each save reserves its Collection's whole size
+ * limit, 128 MiB by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
+ */
+const MAX_CHECKPOINT_SAVES = 4;
 /** A dataset whose reopen ran out of time or CPU refuses to reopen until its wait ends. */
 export class DatasetReopenWaitError extends Error {
   readonly code = "dataset_reopen_wait";
@@ -481,6 +486,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   async function maintainMaterialization(
     lane: Lane,
     reason: "ordinary" | "replay-checkpoint" | "replay-tail" = "ordinary",
+    signal?: AbortSignal,
   ): Promise<boolean> {
     const afterCostlyReplay = reason !== "ordinary";
     const storage = options.maintenanceStorage,
@@ -495,8 +501,25 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         ),
         { cause },
       );
-    if (afterCostlyReplay) await maintenance.get(key)?.done;
-    if (blockedMaintenance.has(key) || maintenance.has(key) || maintenance.size >= maxWorkers) {
+    const full = () => maintenance.size >= Math.min(maxWorkers, MAX_CHECKPOINT_SAVES);
+    if (afterCostlyReplay) {
+      await maintenance.get(key)?.done;
+      const stop = signal
+        ? AbortSignal.any([signal, lane.lifecycle.signal])
+        : lane.lifecycle.signal;
+      let abort: () => void = () => {};
+      const stopped = new Promise<void>((resolve) => (abort = resolve));
+      stop.addEventListener("abort", abort, { once: true });
+      try {
+        // A save never waits for another Collection, so one of these always ends.
+        while (full() && !stop.aborted)
+          await Promise.race([stopped, ...[...maintenance.values()].map((task) => task.done)]);
+      } finally {
+        stop.removeEventListener("abort", abort);
+      }
+      stop.throwIfAborted();
+    }
+    if (blockedMaintenance.has(key) || maintenance.has(key) || full()) {
       if (reason === "replay-checkpoint") throw notSaved();
       return false;
     }
@@ -1069,7 +1092,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         performance.now() - replayStart >= checkpointIntervalMs
       ) {
         const checkpointStart = performance.now();
-        await maintainMaterialization(lane, "replay-checkpoint");
+        await maintainMaterialization(lane, "replay-checkpoint", input.signal);
         replayedSinceCheckpoint = false;
         replayStart = performance.now();
         checkpointIntervalMs = Math.max(replayCacheMs, 4 * (replayStart - checkpointStart));
@@ -1077,7 +1100,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
     // Cache a completed replay when capacity allows; its journal remains authoritative.
     if (replayedSinceCheckpoint && performance.now() - replayStarted >= replayCacheMs) {
-      reopen.uncachedTail = !(await maintainMaterialization(lane, "replay-tail"));
+      reopen.uncachedTail = !(await maintainMaterialization(lane, "replay-tail", input.signal));
       if (!lane.worker)
         throw new PersistentRuntimeError(
           "replay_not_saved",

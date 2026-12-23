@@ -22,7 +22,6 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  manageList,
   openHomeHistory,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
@@ -46,17 +45,17 @@ test("@apps Create form makes no app on cancel, then saves a local form response
     const choir = await createCanvasList(page, "Choir");
     const apps = page.locator('article[data-cv-kind="app"]');
     const form = page.getByTestId("create-dataset-form-dialog");
-    await manageList(choir, "Create form");
+    await widgetMenu(choir, "Create form");
     await form.getByRole("button", { name: "Cancel" }).click();
     await expect(form).toBeHidden();
     await expect(choir).toBeVisible();
     await expect(apps).toHaveCount(0);
-    await manageList(choir, "Create form");
+    await widgetMenu(choir, "Create form");
     await form.getByRole("button", { name: "Create form", exact: true }).click();
     // The form app opens beside its list and says what it may do before it runs.
     await expect(apps).toHaveCount(1);
     const widget = apps.first();
-    await expect(widget.getByTestId("app-access")).toContainText("add records to Choir");
+    await expect(widget.getByTestId("app-access")).toContainText("Add records to Choir");
     await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
     await widget.getByRole("button", { name: "Allow and open", exact: true }).click();
     const view = widget.getByTestId("app-view-webview");
@@ -223,7 +222,7 @@ test("@apps a standalone page in an older home runs only for the session and lea
     await checkStorage();
     const widget = await placeCanvasApp(page, "garden");
     await expect(widget.getByTestId("app-view-webview")).toBeVisible();
-    await expect(widget.getByText("This session only")).toBeVisible();
+    await expect(widget.getByRole("img", { name: "This session only" })).toBeVisible();
     await checkStorage();
     await desktop.close();
     desktop = await launchDesktopApp({ workspace: temp });
@@ -252,7 +251,7 @@ test("@apps a standalone page in an older home runs only for the session and lea
         }),
       )
       .toBe("Pick the mint");
-    await restored.getByRole("button", { name: "Close app" }).click();
+    await widgetMenu(restored, "Close app");
     await expect(open).toBeVisible();
     await expect(guest).toHaveCount(0);
     await checkStorage();
@@ -286,7 +285,7 @@ test("@apps Library Open rechecks a corrected page and choosing list storage end
     await expect(page.locator('article[data-cv-kind="app"]')).toHaveCount(1);
     const guest = widget.getByTestId("app-view-webview");
     await expect(guest).toBeVisible();
-    await expect(widget.getByText("This session only")).toBeVisible();
+    await expect(widget.getByRole("img", { name: "This session only" })).toBeVisible();
     await page.getByRole("button", { name: "Add", exact: true }).click();
     const picker = page.getByRole("dialog", { name: "Add to canvas" });
     await picker.getByRole("button", { name: "Table", exact: true }).click();
@@ -352,66 +351,63 @@ test("@apps App access cancels a Library Open waiting for a reference", async ()
     const { page, app } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
     await addGardenFromSearch(page);
-    for (const via of ["menu", "widget"]) {
-      const gate = await app.evaluateHandle(({ ipcMain }) => {
-        const handlers = (
-          ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> }
-        )._invokeHandlers;
-        const channel = "desktop:make-work-reference";
-        const original = handlers.get(channel)!;
-        const publication = "desktop:publish-owner-app";
-        const publish = handlers.get(publication)!;
-        let release: (() => void) | undefined;
-        let checked = false;
-        handlers.set(channel, async (...args) => {
-          const result = await original(...args);
-          handlers.set(channel, original);
-          await new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          return result;
+    const gate = await app.evaluateHandle(({ ipcMain }) => {
+      const handlers = (
+        ipcMain as unknown as { _invokeHandlers: Map<string, (...args: unknown[]) => unknown> }
+      )._invokeHandlers;
+      const channel = "desktop:make-work-reference";
+      const original = handlers.get(channel)!;
+      const publication = "desktop:publish-owner-app";
+      const publish = handlers.get(publication)!;
+      let release: (() => void) | undefined;
+      let checked = false;
+      handlers.set(channel, async (...args) => {
+        const result = await original(...args);
+        handlers.set(channel, original);
+        await new Promise<void>((resolve) => {
+          release = resolve;
         });
-        return {
-          waiting: () => !!release,
-          resume() {
-            handlers.set(publication, (...args) => {
-              if ((args[1] as { action: string }).action === "checkLocal") checked = true;
-              return publish(...args);
-            });
-            release!();
-          },
-          finish() {
-            handlers.set(publication, publish);
-            return checked;
-          },
-        };
+        return result;
       });
-      const widget = await placeCanvasApp(page, "garden");
-      await expect.poll(() => gate.evaluate((g) => g.waiting())).toBe(true);
-      if (via === "menu") await widgetMenu(widget, "App access");
-      else await widget.getByTestId("app-view-review").click();
-      const dialog = page.getByTestId("app-publication-dialog");
-      await expect(dialog.getByTestId("app-publication-approve")).toBeVisible();
-      await dialog.getByRole("button", { name: "Close", exact: true }).click();
-      await expect(dialog).toBeHidden();
-      const prompt = widget.getByRole("button", { name: "Open app", exact: true });
-      await expect(prompt).toBeVisible();
-      await gate.evaluate((g) => g.resume());
-      // A second round trip lets the renderer handle the first reply and request
-      // checkLocal if it still thinks the earlier Open is current.
-      await page.evaluate(
-        (workspaceId) =>
-          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.makeWorkReference({
-            workspaceId,
-            target: { kind: "app", path: "garden" },
-          }),
-        workspaceId,
-      );
-      expect(await gate.evaluate((g) => g.finish()), via).toBe(false);
-      await gate.dispose();
-      await expect(prompt).toBeVisible();
-      await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
-    }
+      return {
+        waiting: () => !!release,
+        resume() {
+          handlers.set(publication, (...args) => {
+            if ((args[1] as { action: string }).action === "checkLocal") checked = true;
+            return publish(...args);
+          });
+          release!();
+        },
+        finish() {
+          handlers.set(publication, publish);
+          return checked;
+        },
+      };
+    });
+    const widget = await placeCanvasApp(page, "garden");
+    await expect.poll(() => gate.evaluate((g) => g.waiting())).toBe(true);
+    await widgetMenu(widget, "App access");
+    const dialog = page.getByTestId("app-publication-dialog");
+    await expect(dialog.getByTestId("app-publication-approve")).toBeVisible();
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(dialog).toBeHidden();
+    const prompt = widget.getByRole("button", { name: "Open app", exact: true });
+    await expect(prompt).toBeVisible();
+    await gate.evaluate((g) => g.resume());
+    // A second round trip lets the renderer handle the first reply and request
+    // checkLocal if it still thinks the earlier Open is current.
+    await page.evaluate(
+      (workspaceId) =>
+        (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.makeWorkReference({
+          workspaceId,
+          target: { kind: "app", path: "garden" },
+        }),
+      workspaceId,
+    );
+    expect(await gate.evaluate((g) => g.finish())).toBe(false);
+    await gate.dispose();
+    await expect(prompt).toBeVisible();
+    await expect(page.getByTestId("app-view-webview")).toHaveCount(0);
     await placeCanvasApp(page, "garden");
     await expect(page.getByTestId("app-view-webview")).toBeVisible();
   } finally {
@@ -495,7 +491,7 @@ test("@apps opens a static workspace app in the sandboxed preview", async () => 
         }, guestId),
       )
       .toBe(sentinel);
-    await expect(widget.getByRole("button", { name: "Update app", exact: true })).toBeVisible();
+    await expect(widget.getByRole("button", { name: "Review update", exact: true })).toBeVisible();
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
@@ -521,7 +517,7 @@ test("@apps tells its owner in the browser that an app stopped working, with its
     await openWorkspaceFromFirstRun(page, workspace);
     await createCanvas(page);
     const widget = await placeCanvasApp(page, "broken");
-    await widget.getByTestId("app-view-review").click();
+    await widgetMenu(widget, "App access");
     const publication = page.getByTestId("app-publication-dialog");
     await publication.getByTestId("app-publication-approve").click();
     await expect(publication).toBeHidden();
@@ -867,7 +863,7 @@ test("@apps finds an app declared only by app.publish.json and publishes it agai
     const publishAndOpen = async (root: string) => {
       await createCanvas(page);
       const widget = await placeCanvasApp(page, root);
-      await widget.getByTestId("app-view-review").click();
+      await widgetMenu(widget, "App access");
       const publication = page.getByTestId("app-publication-dialog");
       const approve = publication.getByTestId("app-publication-approve");
       await expect(approve).toHaveText("Approve and open");
@@ -1018,7 +1014,7 @@ test("@apps keeps an approved app off this computer and local networks, and lets
     await openWorkspaceFromFirstRun(page, workspace);
     await createCanvas(page);
     const widget = await placeCanvasApp(page, "probe");
-    await widget.getByTestId("app-view-review").click();
+    await widgetMenu(widget, "App access");
     const publication = page.getByTestId("app-publication-dialog");
     const approve = publication.getByTestId("app-publication-approve");
     await expect(approve).toHaveText("Approve and open");

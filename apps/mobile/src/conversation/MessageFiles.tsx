@@ -14,6 +14,7 @@ import { Image, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import { views } from "../server/workspaceData";
+import { fileRoute } from "../workspace/fileRoute";
 import { useView } from "../workspace/useView";
 import type { Theme } from "../theme";
 import type { LinkedFile } from "./serverMessages";
@@ -80,20 +81,13 @@ function useOpenFile(path: string, heading?: string, objectId?: string) {
   const router = useRouter();
   const { data } = useAccountStores();
   return () => {
+    if (!data) return;
     const kind = fileKindForPath(path).displayKind;
+    const { workspaceId } = data;
     if (kind === "markdown")
-      router.push({
-        pathname: "/page",
-        params: {
-          path,
-          t0: String(Date.now()),
-          ...(heading ? { heading } : {}),
-          ...(objectId ? { objectId } : {}),
-        },
-      });
-    else if (kind === "drawing" && data !== null)
-      router.push({ pathname: "/sketch", params: { path } });
-    else router.push({ pathname: "/file", params: { path, ...(objectId ? { objectId } : {}) } });
+      router.push(fileRoute("page", workspaceId, path, { heading, objectId }));
+    else if (kind === "drawing") router.push(fileRoute("sketch", workspaceId, path, { objectId }));
+    else router.push(fileRoute("file", workspaceId, path, { objectId }));
   };
 }
 

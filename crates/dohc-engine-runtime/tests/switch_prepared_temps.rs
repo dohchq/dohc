@@ -122,7 +122,7 @@ async fn a_job_stopped_after_taking_its_temp_finishes_on_replay() {
             CancellationToken::new(),
         )
         .await;
-    assert!(stopped.is_err());
+    assert_eq!(stopped.unwrap().complete(), None);
     let at_stop = faults
         .temps
         .lock()

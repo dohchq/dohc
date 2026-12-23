@@ -273,6 +273,56 @@ describe("VersionedLiveAdapter", () => {
       params: { path: "notes/held.md" },
     });
   });
+
+  it("throws a version change that files stopped or that left files unwritten", async () => {
+    const version = {
+      id: "v2",
+      workspaceId: WORKSPACE,
+      kind: "named",
+      name: "Two",
+      createdAtMs: 1,
+    };
+    let answer: JsonValue = version;
+    const adapter = new VersionedLiveAdapter(
+      { close() {}, sendRequest: async (request) => ({ id: request.id, result: answer }) },
+      WORKSPACE,
+      { workspaceId: WORKSPACE },
+    );
+    const change = {
+      switch: () => adapter.setActiveVersion({ workspaceId: WORKSPACE, versionId: "v2" }),
+      create: () =>
+        adapter.createNamedVersion({ workspaceId: WORKSPACE, name: "Two", fromVersionId: "main" }),
+    };
+    expect(await change.switch()).toEqual(version);
+    expect(await change.create()).toEqual(version);
+
+    const large = { path: "a.md", byteLength: 12, limitBytes: 10 };
+    const blocked = [
+      { reason: "too-large" as const, count: 1, files: [large] },
+      { reason: "open" as const, count: 4, files: [{ path: "b.md" }] },
+    ];
+    answer = { blocked };
+    // The window reads the code and message every refusal has.
+    const refused = {
+      name: "DaemonRefusalError",
+      wireCode: "INTERNAL",
+      message: "file-write-incomplete",
+      disposition: "terminal",
+      outcome: { kind: "blocked", files: blocked },
+    };
+    await expect(change.switch()).rejects.toMatchObject(refused);
+    await expect(change.create()).rejects.toMatchObject(refused);
+
+    const unwritten = [{ reason: "new-edit" as const, count: 1, files: [{ path: "a.md" }] }];
+    answer = { ...version, unwritten };
+    await expect(change.switch()).rejects.toMatchObject({
+      ...refused,
+      outcome: { kind: "unwritten", files: unwritten },
+    });
+    // Making a version writes no file.
+    await expect(change.create()).rejects.toBeInstanceOf(ProtocolShapeError);
+  });
+
   it("refuses authored text above 10 MiB", async () => {
     const loopback = new VersionedLoopbackEngine();
     const adapter = new VersionedLiveAdapter(

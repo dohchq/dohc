@@ -37,9 +37,10 @@ interface NamedCollectionRouteOptions {
   nowMs(): number;
 }
 
-async function admitBrowserCaller(
+/** A `browser` session's request, sent by share-web with the account cookie, its Origin and the exchange key. */
+export async function admitBrowserCaller(
   request: Request,
-  options: NamedCollectionRouteOptions,
+  options: Omit<NamedCollectionRouteOptions, "collections">,
   requireJsonContentType: boolean,
 ): Promise<{
   caller: AccountSession;

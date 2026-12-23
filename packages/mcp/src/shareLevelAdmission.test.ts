@@ -1,8 +1,9 @@
 // An agent given a share level (--share-access view, comment or edit) is offered the tools that
 // toolsList.main.json lists at that level. Each tool asks the desktop's socket for one verb, and
 // socketAdmission.audit.expected.txt records what the socket answers that verb in a read-only shared
-// view. This test pairs the two tables so a tool offered at a share level whose request the socket
-// always refuses there cannot appear unnoticed. Today's disagreements are listed with their reasons.
+// view and in a canvas someone shared. This test pairs the two tables so a tool offered at a share
+// level whose request the socket always refuses there cannot appear unnoticed. Today's disagreements
+// are listed with their reasons.
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { MCP_RETURNS } from "./reference";
@@ -61,17 +62,23 @@ const audit = readFileSync(
   "utf8",
 );
 
+// The audit situations that stand for each place. A tool counts if it works in either shared view.
+const AUDITED = {
+  "shared view": ["read-only view", "received canvas"],
+  "joined workspace": ["joined workspace"],
+} as const;
+
 /**
- * Whether any audited request of each verb reached its handler in one situation. A verb with
- * several actions counts as reached if any sampled action did.
+ * Whether any audited request of each verb reached its handler in a shared view or a joined
+ * workspace. A verb with several actions counts as reached if any sampled action did.
  */
-function reachesIn(situation: "read-only view" | "joined workspace"): Map<string, boolean> {
+function reachesIn(place: keyof typeof AUDITED): Map<string, boolean> {
   const reaches = new Map<string, boolean>();
   let verb: string | undefined;
   for (const line of audit.split("\n")) {
     const header = /^## (\w+) #\d+ /u.exec(line);
     if (header) verb = header[1];
-    else if (verb && line.startsWith(`${situation}: `)) {
+    else if (verb && AUDITED[place].some((name) => line.startsWith(`${name}: `))) {
       // A request the socket lets through names the first port its handler reached.
       const reached = / reached \w+ → /u.test(line) || line.includes('"dohc: reached:');
       reaches.set(verb, (reaches.get(verb) ?? false) || reached);
@@ -81,7 +88,7 @@ function reachesIn(situation: "read-only view" | "joined workspace"): Map<string
 }
 
 it("offers no tool at a share level that the socket always refuses there, except the known ones", () => {
-  const reaches = reachesIn("read-only view");
+  const reaches = reachesIn("shared view");
   const shared = tools.filter((tool) => SHARE_LEVELS.some((level) => tool.levels.includes(level)));
   const refused: string[] = [];
   const unpaired: string[] = [];
@@ -106,8 +113,8 @@ it("offers resolving a comment only to the owner while replies reach every comme
       .filter((tool) => tool.name === name)
       .flatMap((tool) => tool.levels)
       .sort();
-  for (const situation of ["read-only view", "joined workspace"] as const) {
-    const reaches = reachesIn(situation);
+  for (const place of ["shared view", "joined workspace"] as const) {
+    const reaches = reachesIn(place);
     expect(reaches.get("react")).toBe(reaches.get("reply"));
   }
   expect(reachesIn("joined workspace").get("react")).toBe(true);

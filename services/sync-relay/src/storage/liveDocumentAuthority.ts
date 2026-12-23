@@ -1778,6 +1778,8 @@ export function currentLiveDocumentMoment(
     typeof latest.recorded_at_ms !== "number" ||
     !Number.isSafeInteger(latest.recorded_at_ms) ||
     latest.recorded_at_ms < 0 ||
+    // A canvas layout is not a page, whatever its path.
+    storage.isLayoutRevision(document.workspaceId, document.objectId, latest.blob_sha256) ||
     storage.objectIdAtPathInVersion({
       workspaceId: document.workspaceId,
       versionId: "main",
