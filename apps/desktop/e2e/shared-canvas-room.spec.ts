@@ -38,6 +38,18 @@ async function post(where: Locator, text: string) {
 
 const room = (on: Page) => canvasWidget(on, "Room");
 
+// How far each Room row reaches over the next one, in screen pixels.
+const rowOverlaps = (on: Page) =>
+  room(on)
+    .getByTestId("chats-lane-message")
+    .evaluateAll((rows) => {
+      const boxes = rows.map((row) => row.getBoundingClientRect()).sort((a, b) => a.top - b.top);
+      return boxes.slice(1).flatMap((box, i) => {
+        const overlap = Math.round(boxes[i]!.bottom - box.top);
+        return overlap > 1 ? [overlap] : [];
+      });
+    });
+
 // From the next post on, the post's two checks of the Room pass and the send's
 // own check can't reach the relay. `passing` sets how many Room checks pass.
 async function failRoomSend(app: LaunchedDesktopApp, canvasShareId: string, passing = 2) {
@@ -334,13 +346,17 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     });
     await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 60_000 });
     await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible();
-    // A post at Edit reaches the owner's Room too.
+    // A post at Edit reaches the owner's Room too. The canvas is zoomed out for it.
+    const plane = page.locator(".cv-stage");
+    for (let i = 0; i < 3; i++) await plane.press("-");
     await post(room(page), "The till is set up.");
     await expect(ownerRoom).toContainText("The till is set up.", { timeout: 60_000 });
     await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
       timeout: 30_000,
     });
     await shoot(page, "shared-room-edit-existing");
+    // The post lost its waiting line once sent, and no row covers another.
+    await expect.poll(() => rowOverlaps(page)).toEqual([]);
 
     // A post whose send can't check the Room waits for Try again. A Refresh never sends it.
     await failRoomSend(d.recipient, shared.shareId);
