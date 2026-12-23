@@ -522,8 +522,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     if (!layouts.size) return;
     this.tx(() => {
       const insert = this.db
-        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
-        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+        .prepare(`INSERT INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
+        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?
+        ON CONFLICT (workspace_id,original) DO UPDATE SET projected=excluded.projected, byte_length=excluded.byte_length`);
       for (const [original, layout] of layouts)
         insert.run(layout.sha256, layout.byteLength, workspaceId, original);
     });

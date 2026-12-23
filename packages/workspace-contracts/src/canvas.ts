@@ -317,6 +317,15 @@ function merge<T>(before: T, mine: T, theirs: T) {
 const newerFields = (known: { shape: object }, saved: object): Record<string, unknown> =>
   Object.fromEntries(Object.entries(saved).filter(([name]) => !Object.hasOwn(known.shape, name)));
 
+/** Whether a newer dohc saved something here that this version can't see into. */
+export const hasNewerSettings = (layout: Layout) =>
+  [
+    newerFields(Layout, layout),
+    ...layout.cards.map((c) =>
+      isKnownCard(c) ? newerFields(isBrowserCard(c) ? BrowserCard : WorkCard, c) : c,
+    ),
+  ].some((fields) => Object.keys(fields).length > 0);
+
 // Cards are independent. A concurrent edit or removal of the same card needs a choice.
 export function sameCanvas(a: Layout, b: Pick<Layout, "id" | "roomId" | "channelName">) {
   return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
@@ -359,11 +368,9 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
   );
   if (cards.filter((c) => c.reference === "room").length > 1) throw new LayoutConflict();
-  const [was, ours, saved] = [base, local, disk].map((layout) => newerFields(Layout, layout)) as [
-    Record<string, unknown>,
-    Record<string, unknown>,
-    Record<string, unknown>,
-  ];
+  const was = newerFields(Layout, base);
+  const ours = newerFields(Layout, local);
+  const saved = newerFields(Layout, disk);
   // A field one side removed stays undefined here, which print leaves out.
   const newer = Object.fromEntries(
     Object.keys({ ...saved, ...ours }).map((name) => [

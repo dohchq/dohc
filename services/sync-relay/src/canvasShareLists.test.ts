@@ -837,6 +837,51 @@ describe("recipient canvas layouts", () => {
     expect(await blobStatus(h, id, clean)).toBe(200);
     expect(await blobStatus(h, id, original)).toBe(404);
   });
+  it("reads a layout again after an older server saved that it couldn't", async () => {
+    const { raw, clean } = example("Shop");
+    const newer = JSON.stringify({ ...JSON.parse(raw), grid: "private grid" });
+    const { storage, h } = await seedCanvas(newer);
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [LAYOUT],
+      access: "view",
+    });
+    expect((await readLog(h, id)).text).toContain(sha256(clean));
+    const path = storagePath(storage);
+    closeTestStorage(storage);
+    const unreadable = "{}\n";
+    const db = inspectDatabase(path);
+    const saved = db
+      .prepare(
+        "UPDATE sync_relay_shared_layouts_v1 SET projected=?, byte_length=3 WHERE original=?",
+      )
+      .run(sha256(unreadable), sha256(newer));
+    db.close();
+    expect(Number(saved.changes)).toBe(1);
+
+    const upgraded = testHandler(reopenTestStorage(path));
+    for (let read = 0; read < 2; read++) {
+      const { text } = await readLog(upgraded, id);
+      expect(text).toContain(sha256(clean));
+      expect(text).not.toContain(sha256(unreadable));
+      expect(await blobStatus(upgraded, id, clean)).toBe(200);
+    }
+
+    // One that still can't be read stays that way.
+    const broken = '{"browser":"private"';
+    await putBlob(upgraded, OWNER, WORKSPACE, broken);
+    await appendLog(upgraded, OWNER, WORKSPACE, [
+      moment(LAYOUT, broken, {
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: newer,
+      }),
+    ]);
+    for (let read = 0; read < 2; read++) {
+      expect((await readLog(upgraded, id)).text).toContain(sha256(unreadable));
+      expect(await blobStatus(upgraded, id, unreadable)).toBe(200);
+    }
+  });
   it("rechecks the source after restart and keeps identical ordinary files independent", async () => {
     const { storage, h } = await seedCanvas();
     const id = await createShare(h, OWNER, WORKSPACE, {
