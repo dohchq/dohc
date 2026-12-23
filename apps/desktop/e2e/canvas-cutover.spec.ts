@@ -215,12 +215,10 @@ type Bridge = Pick<
   | "readShareProposalChanges"
   | "readShareProposalFileContent"
   | "settleShareProposal"
-  | "listRelayShares"
   | "openSharedView"
   | "mountShare"
   | "getSyncStatus"
   | "getWorkspaceRegistry"
-  | "workspaceMembers"
 >;
 
 // A rename can preserve the file's identity. Copying and deleting leaves a new file to choose.
@@ -1342,17 +1340,17 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
   }
 });
 
-test("@canvas-cutover @canvas-cutover-shares joined workspace grants Edit to the invited account and locks out another account", async () => {
+test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable for its account and locks out another account", async () => {
   test.setTimeout(240_000);
   const ownerTemp = await createTempWorkspace();
-  const memberTemp = await createTempWorkspace();
+  const recipientTemp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
-  let member: LaunchedDesktopApp | null = null;
-  const OWNER = "e2e-joined-owner";
-  const MEMBER = "e2e-joined-member";
-  const OTHER = "e2e-joined-other";
-  const OWNER_WS = "cutover-joined-owner";
+  let recipient: LaunchedDesktopApp | null = null;
+  const OWNER = "e2e-lockout-owner";
+  const RECIPIENT = "e2e-lockout-recipient";
+  const OTHER = "e2e-lockout-other";
+  const OWNER_WS = "cutover-lockout-owner";
   try {
     await seedWorkspaceManifest(ownerTemp, OWNER_WS);
     await writeWorkspaceFiles(ownerTemp, [
@@ -1401,103 +1399,78 @@ test("@canvas-cutover @canvas-cutover-shares joined workspace grants Edit to the
       )
       .toBe(true);
 
-    // Register member account on relay and invite them as an Edit member.
-    await seedCloudCredentials(memberTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${MEMBER}@dohc.test`,
-      userId: MEMBER,
-      token: `test:${MEMBER}`,
-    });
-    member = await launchDesktopApp({ workspace: memberTemp });
-    await member.page.evaluate(async () => {
-      await (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.listRelayShares();
-    });
-    await owner.page.evaluate(
-      async ({ workspaceId, email }) => {
-        const api = (window as unknown as { dohcDesktop: Bridge }).dohcDesktop;
-        await api.workspaceMembers({ workspaceId, request: { action: "level", level: "edit" } });
-        await api.workspaceMembers({ workspaceId, request: { action: "invite", email } });
-      },
-      { workspaceId: OWNER_WS, email: `${MEMBER}@dohc.test` },
+    const { shareCode } = await owner.page.evaluate(
+      async ({ workspaceId, recipientEmail }) =>
+        (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.createRelayShare({
+          workspaceId,
+          recipientEmail,
+          paths: ["notes/team.txt"],
+          access: "edit",
+        }),
+      { workspaceId: OWNER_WS, recipientEmail: `${RECIPIENT}@dohc.test` },
     );
 
-    // Member opens their joined workspace through the first-run Open share flow.
-    let shareCode = "";
-    await expect
-      .poll(
-        async () => {
-          shareCode = await member!.page.evaluate(async () => {
-            const listed = await (
-              window as unknown as { dohcDesktop: Bridge }
-            ).dohcDesktop.listRelayShares();
-            return (
-              listed.received.find(
-                (entry) =>
-                  entry.selector !== null &&
-                  "kind" in entry.selector &&
-                  entry.selector.kind === "workspace",
-              )?.shareCode ?? ""
-            );
-          });
-          return shareCode;
-        },
-        { timeout: 30_000 },
-      )
-      .not.toBe("");
+    // The recipient opens the share through the first-run Open share flow.
+    await seedCloudCredentials(recipientTemp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${RECIPIENT}@dohc.test`,
+      userId: RECIPIENT,
+      token: `test:${RECIPIENT}`,
+    });
+    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    await recipient.page.getByTestId("first-run-open-share").click();
+    await recipient.page.getByTestId("open-share-code").fill(shareCode);
+    await expect(recipient.page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
+    await recipient.page.getByTestId("open-share-start").click();
 
-    await member.page.getByTestId("first-run-open-share").click();
-    await member.page.getByTestId("open-share-code").fill(shareCode);
-    await expect(member.page.getByTestId("open-share-start")).toBeEnabled({ timeout: 30_000 });
-    await member.page.getByTestId("open-share-start").click();
-
-    await expect(member.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+    await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
       "data-ready",
       "true",
       { timeout: 60_000 },
     );
-    await expect(member.page.locator(".cv-shell")).toHaveCount(0);
-    await expect(member.page.getByTestId("shared-view-banner")).toHaveAttribute(
+    await expect(recipient.page.locator(".cv-shell")).toHaveCount(0);
+    await expect(recipient.page.getByTestId("shared-view-banner")).toHaveAttribute(
       "data-access",
       "edit",
       { timeout: 20_000 },
     );
-    await member.page
+    await recipient.page
       .getByRole("navigation", { name: "Shared files" })
       .getByRole("button", { name: "notes/team.txt", exact: true })
       .click();
-    await expect(member.page.getByRole("textbox").first()).toBeEditable({ timeout: 15_000 });
+    await expect(recipient.page.getByRole("textbox").first()).toBeEditable({ timeout: 15_000 });
 
     // Signing in as another account locks out editing on reopen with the account mismatch notice.
-    await member.close();
-    member = null;
-    await seedCloudCredentials(memberTemp, {
+    await recipient.close();
+    recipient = null;
+    await seedCloudCredentials(recipientTemp, {
       serverUrl: relay.baseUrl,
       relayUrl: relay.baseUrl,
       email: `${OTHER}@dohc.test`,
       userId: OTHER,
       token: `test:${OTHER}`,
     });
-    member = await launchDesktopApp({ workspace: memberTemp });
-    await expect(member.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+    recipient = await launchDesktopApp({ workspace: recipientTemp });
+    await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
       "data-ready",
       "true",
       { timeout: 60_000 },
     );
-    await expect(member.page.getByTestId("shared-view-banner")).toContainText(
+    await expect(recipient.page.getByTestId("shared-view-banner")).toContainText(
       `${OTHER}@dohc.test`,
       {
         timeout: 20_000,
       },
     );
-    await member.page
+    await recipient.page
       .getByRole("navigation", { name: "Shared files" })
       .getByRole("button", { name: "notes/team.txt", exact: true })
       .click();
-    await expect(member.page.getByRole("textbox")).toHaveCount(0);
+    await expect(recipient.page.getByRole("textbox")).toHaveCount(0);
   } finally {
     await relay?.stop();
-    await cleanupDesktopWorkspace(member, memberTemp);
+    await cleanupDesktopWorkspace(recipient, recipientTemp);
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
