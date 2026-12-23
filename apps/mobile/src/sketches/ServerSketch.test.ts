@@ -750,22 +750,57 @@ it("waits for a handover under way when the web view above is replaced", async (
   expect((await page()).ids()).toEqual(["stroke", "newer"]);
 });
 
-it("keeps its canvas and its draft when it never answers", async () => {
+it("pauses a canvas that doesn't answer, and puts its strokes together with those above it", async () => {
   const lower = await launch();
   lower.strokes = [{ ...STROKE, id: "stroke" }];
   await act(async () => lower.say({ kind: "dirty", dirty: true }));
   holdAnswers(lower);
   const { upper, back } = await openAbove();
   await settle(5_000);
-  await draw(upper, "other");
-  expect(kept()).toEqual([]);
-  await save();
-  expect(server.saved).toEqual([["other"]]);
-  await back();
+  await draw(upper, "newer");
   await act(async () => lower.postDraft(lower.handed!.turn));
   await settle();
+  expect(kept()).toEqual([["sketch", ["newer"]]]);
+  await act(async () => sketchPool.lost(upper.id));
+  vi.mocked(lower.say).mockRestore();
+  await back();
+  const again = await page();
+  expect(again.id).not.toBe(lower.id);
+  expect(again.ids().sort()).toEqual(["newer", "stroke"]);
+  await save();
+  expect(server.saved.map((ids) => [...ids].sort())).toEqual([["newer", "stroke"]]);
+  expect(kept()).toEqual([]);
+});
+
+it("starts from what is kept when its canvas never answers", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  holdAnswers(lower);
+  const { upper, back } = await openAbove();
+  await settle(5_000);
+  await draw(upper, "newer");
+  await act(async () => sketchPool.lost(upper.id));
+  await back();
+  await settle(5_000);
+  expect((await page()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it("never writes over what was kept above it when it can't read that", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  holdAnswers(lower);
+  const { upper, back } = await openAbove();
+  await settle(5_000);
+  await draw(upper, "newer");
+  await act(async () => sketchPool.lost(upper.id));
+  vi.mocked(lower.say).mockRestore();
+  disk.failReads = /sketch_drafts/;
+  await back();
   expect(lower.ids()).toEqual(["stroke"]);
-  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  await save();
+  expect(server.saved).toEqual([["stroke"]]);
+  disk.failReads = null;
+  expect(kept()).toEqual([["sketch", ["stroke", "newer"]]]);
 });
 
 it("keeps its canvas when what it shows can't be kept", async () => {

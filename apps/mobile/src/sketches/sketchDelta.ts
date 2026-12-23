@@ -35,6 +35,18 @@ export function collectDelta(
   return changed;
 }
 
+/** Two drafts of one sketch together. Where both changed an element, the newer version, or else the first draft's. */
+export function bothDrafts(first: SketchDraft | null, second: SketchDraft | null): SketchDraft {
+  const elements = new Map((first?.elements ?? []).map((e) => [e.id, e]));
+  const base: Record<string, string | null> = { ...first?.base };
+  for (const e of second?.elements ?? []) {
+    if ((elements.get(e.id)?.version ?? -1) >= e.version) continue;
+    elements.set(e.id, e);
+    base[e.id] = second?.base[e.id] ?? null;
+  }
+  return { elements: [...elements.values()], base };
+}
+
 const serverKey = (e: ElementSnapshot) => JSON.stringify([e.id, e.version, e.versionNonce]);
 
 /**

@@ -41,7 +41,7 @@ import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListSt
 import { withoutEarlierFile } from "../workspace/earlierFile";
 import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
-import type { SketchDraft } from "./sketchDelta";
+import { bothDrafts, type SketchDraft } from "./sketchDelta";
 import { cachedSketchHtmlUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
 
@@ -155,6 +155,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   // The same file opened again above this screen has its draft now. This one has no web view until it's in front again,
   // and then starts from what the phone kept and what the server has, which the other may have changed.
   const [gaveUp, setGaveUp] = useState(false);
+  // Its canvas didn't answer when asked for the draft. It keeps nothing until this screen is in front and it does.
+  const [paused, setPaused] = useState(false);
   const focused = useIsFocused();
   useEffect(() => {
     if (!gaveUp || !focused) return;
@@ -393,6 +395,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     if (
       !data ||
       !editable ||
+      paused ||
       // Not `edit.saving`: a second tap can come before the first one has rendered.
       saveAbortRef.current?.signal.aborted === false ||
       mutatingRef.current ||
@@ -476,25 +479,52 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
       }
     }
-  }, [collectFromWeb, data, editable, keepDraft, keepsDraft, path, problemText, sendScene, signIn]);
+  }, [
+    collectFromWeb,
+    data,
+    editable,
+    keepDraft,
+    keepsDraft,
+    path,
+    paused,
+    problemText,
+    sendScene,
+    signIn,
+  ]);
 
   const inFront = useLatest(focused);
-  // Rejects while this canvas goes on: in front again, or not answering, when only it has its last strokes.
+  // Rejects when this screen is in front again, and its canvas goes on.
   giveUp.current = async () => {
-    if (sceneRef.current !== null) {
-      const draft = await collectFromWeb().catch((e: unknown) => {
-        // Its web view has gone, and the last draft it posted is kept.
-        if (sceneRef.current === null) return null;
-        throw e;
-      });
-      if (inFront.current) throw new Error("in-front");
-      if (draft) keepDraft(draft);
-    }
+    // A Save that hasn't its strokes yet makes way: they stay unsaved, and are kept.
+    if (pendingCollect.current) saveAbortRef.current?.abort();
+    const draft = sceneRef.current && (await collectFromWeb().catch(() => null));
+    if (sceneRef.current && inFront.current) throw new Error("in-front");
     saveAbortRef.current?.abort();
+    if (draft) keepDraft(draft);
     // Nothing it posts from here is kept.
     turnRef.current += 1;
-    setGaveUp(true);
+    // Only its canvas may have its last strokes, unless its web view has gone.
+    if (sceneRef.current && !draft) setPaused(true);
+    else setGaveUp(true);
   };
+  useEffect(() => {
+    if (!paused || !focused || !data || activeObjectId === null) return;
+    let active = true;
+    void collectFromWeb()
+      .catch(() => null)
+      .then(async (own) => {
+        const others = await sketchDrafts.read(signIn, data.workspaceId, activeObjectId);
+        if (!active) return;
+        keepDraft(bothDrafts(others, own));
+        setGaveUp(true);
+      })
+      // Its canvas goes on, and never writes over what it couldn't read.
+      .catch(() => active && setReadDraft((read) => read && { ...read, keeps: false }))
+      .finally(() => active && setPaused(false));
+    return () => {
+      active = false;
+    };
+  }, [activeObjectId, collectFromWeb, data, focused, keepDraft, paused, signIn, sketchDrafts]);
 
   const discardDraft = useCallback(() => {
     turnRef.current += 1;
@@ -576,12 +606,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       sceneRef.current = null;
       turnRef.current += 1;
       setShownId(null);
+      setPaused(false);
       setWebPhase("idle");
       setEdit(CLEAN_EDIT);
     };
   }, [cancelCollect, heard, uri, webShown]);
   const webReady = webShown && activeScene !== null && webPhase === "painted";
-  const canSave = editable && webReady && (edit.dirty || edit.saving);
+  const canSave = editable && webReady && !paused && (edit.dirty || edit.saving);
 
   usePreventRemove(editable && webReady && edit.dirty && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
@@ -888,7 +919,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
             // Android would drop and restore this view, and move the web view, as pointerEvents changes.
             collapsable={false}
             style={pageStyles.web}
-            pointerEvents={edit.saving || mutating ? "none" : "auto"}
+            pointerEvents={edit.saving || mutating || paused ? "none" : "auto"}
           >
             {webShown && shownId !== null ? (
               <PortalHost key={shownId} name={editorHost(shownId)} style={pageStyles.web} />

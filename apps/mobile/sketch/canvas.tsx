@@ -342,8 +342,9 @@ function SketchCanvas() {
         answered = true;
         post("collected", { token, ...currentDraft(canvasElements()) });
       };
+      // Covered by another screen, the canvas draws no frames and its timers can stop.
+      if (document.hidden) return answer();
       requestAnimationFrame(answer);
-      // A canvas another screen covers draws no frames.
       setTimeout(answer, 100);
     };
     post("started");
