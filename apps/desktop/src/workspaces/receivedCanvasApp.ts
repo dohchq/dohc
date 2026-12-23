@@ -174,6 +174,7 @@ export async function receivedCanvasApp(input: {
       const host = await createLocalAppLaunchHost({
         lifetime: lifetime.signal,
         isolated: true,
+        checkOnHandoff: true,
         backend: {
           localBudget: () => false,
           browserPublication: () => ({ files, authorityRevision }),

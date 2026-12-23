@@ -285,7 +285,8 @@ export async function createLocalAppLaunchHost(options: {
   lifetime: AbortSignal;
   /** A received build can reach only its own broker. Its grant must still hold on every handoff. */
   isolated?: boolean;
-  /** Recheck a temporary page before each handoff, including browser refresh. */
+  /** Recheck a temporary page or a received app before each handoff, including browser refresh, and end its session
+   * at once if that fails. */
   checkOnHandoff?: boolean;
   // Counts the days finished since the last count; a work summary read answers after it.
   countWorkSummary?: () => Promise<void> | undefined;
