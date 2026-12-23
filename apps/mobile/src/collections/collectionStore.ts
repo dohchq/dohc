@@ -78,6 +78,12 @@ export const recordRowKey = (record: { readonly id: RecordId }): string =>
 export const canUndo = (last: RecordChange | undefined): boolean =>
   last?.state.kind === "saved" && last.reversible && "priorValue" in last.state;
 
+/** A record keeps one change, so until it saves or is discarded, only its own field takes another. */
+export const changeBlocks = (last: RecordChange | undefined, fieldId: string): boolean =>
+  last !== undefined &&
+  (last.state.kind === "saving" ||
+    (last.state.kind !== "saved" && last.change.fieldId !== fieldId));
+
 // An older read never undoes what the phone holds of a later version, such as a confirmed change's.
 const newest = (read: CollectionRecord, held: CollectionRecord | undefined): CollectionRecord =>
   held && (held.version ?? 0) > (read.version ?? 0) ? held : read;
@@ -195,7 +201,7 @@ export interface WorkspaceCollections {
   changes(): ReadonlyMap<string, RecordChange>;
   /** A field of the open record as its editor starts, or null when the phone can't change it. */
   edit(fieldId: string): FieldEdit | null;
-  /** Sends `value` as `edit` opened it, unless the record's last change is still saving. */
+  /** Sends `value` as `edit` opened it, unless the record's last change blocks it (`changeBlocks`). */
   change(
     edit: FieldEdit,
     value: RecordValue,
@@ -333,7 +339,7 @@ export function createWorkspaceCollections(
   // An answer lands only while its change is still the record's, so one Discard dropped, or a store cleared, never
   // comes back.
   async function send(key: string, entry: Omit<RecordChange, "state">) {
-    if (!isLive() || busy(key)) return;
+    if (!isLive() || busy(key) || changeBlocks(changes.get(key), entry.change.fieldId)) return;
     const sent: RecordChange = { ...entry, state: { kind: "saving" } };
     setChange(key, sent);
     const lands = () => isLive() && changes.get(key) === sent;
@@ -774,15 +780,10 @@ export function createWorkspaceCollections(
       const field = description?.tables
         .find((table) => table.tableId === opened?.tableId)
         ?.fields.find((field) => field.fieldId === fieldId);
-      if (
-        !view ||
-        !opened ||
-        !description ||
-        !field?.editable ||
-        opened.record.version === null ||
-        busy(recordKey(view.datasetId, opened.tableId, opened.record.id))
-      )
+      if (!view || !opened || !description || !field?.editable || opened.record.version === null)
         return null;
+      const key = recordKey(view.datasetId, opened.tableId, opened.record.id);
+      if (busy(key) || changeBlocks(changes.get(key), fieldId)) return null;
       return {
         field,
         from: {

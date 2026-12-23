@@ -29,7 +29,7 @@ import { SpringPressable } from "../SpringPressable";
 // One field of the open record, changed in a sheet: Cancel and Save in its header, as iOS edits a value. Save sends the
 // change and closes the sheet; the record's screen shows it saving, or the Collection's refusal.
 
-/** `value` is the JSON of a value to start from instead of the record's: one a change the server refused held. */
+/** `value` is the JSON of a value to start from instead of the record's: one a change that didn't save held. */
 export function FieldEditorScreen() {
   const { field: fieldId, value } = useLocalSearchParams<{ field?: string; value?: string }>();
   const { collections } = useAccountStores();
@@ -47,11 +47,12 @@ export function FieldEditorScreen() {
       ...(pending && pending.change.fieldId === fieldId ? pending.relationLabels : undefined),
     };
     const fileNames = { ...current?.files, ...pending?.fileNames };
-    return edit && collections ? { store: collections, edit, labels, fileNames } : null;
+    const unsaved = pending !== undefined && pending.state.kind !== "saved";
+    return edit && collections ? { store: collections, edit, labels, fileNames, unsaved } : null;
   });
   const kind = opened ? editorKind(opened.edit.field) : null;
   if (!opened || !kind) return <ScreenFailure text={collectionWords.recordMissing} />;
-  const { store, edit, labels, fileNames } = opened;
+  const { store, edit, labels, fileNames, unsaved } = opened;
   const current = edit.from.value;
   return (
     <Editor
@@ -65,6 +66,7 @@ export function FieldEditorScreen() {
       kind={kind}
       start={value === undefined ? current : parsed(value, current)}
       current={current}
+      unsaved={unsaved}
       initialLabels={labels}
       initialFiles={fileNames}
       onSave={(next, nextLabels, nextFiles) => store.change(edit, next, nextLabels, nextFiles)}
@@ -91,6 +93,8 @@ function Editor(props: {
   kind: EditorKind;
   start: RecordValue;
   current: RecordValue;
+  /** The field shows a change that didn't save, so Save sends even the record's own value to settle it. */
+  unsaved: boolean;
   initialLabels: Readonly<Record<string, string>>;
   initialFiles: Readonly<Record<string, string>>;
   onSave(
@@ -127,7 +131,7 @@ function Editor(props: {
       haptics.refused();
       return;
     }
-    if (JSON.stringify(result.value) !== JSON.stringify(props.current))
+    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current))
       props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
