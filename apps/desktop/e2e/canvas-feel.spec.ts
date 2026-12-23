@@ -88,6 +88,78 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
   }
 });
 
+test("@canvas-feel the Undo and Redo keys take back moves and removals, and typing keeps its own", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    const grip = garden.locator(".cv-grip");
+    const undo = () => page.keyboard.press("ControlOrMeta+z");
+    const redo = () =>
+      page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    const notice = page.getByTestId("workspace-shell-notice");
+    const start = await placed(garden);
+
+    const box = (await grip.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 60, { steps: 8 });
+    // A press while a widget is held does nothing.
+    await undo();
+    await page.mouse.up();
+    const dragged = await placed(garden);
+    expect(dragged).not.toEqual(start);
+    for (let i = 0; i < 5; i++) await grip.press("ArrowDown");
+    const nudged = await placed(garden);
+    expect(nudged.y).toBeGreaterThan(dragged.y);
+
+    // Typing in the note takes back typing, and leaves the canvas alone.
+    const editor = garden.getByTestId("markdown-editor");
+    await editor.getByText("Garden plan").click();
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" for spring");
+    await expect(editor).toContainText("Garden plan for spring");
+    await undo();
+    await expect(editor).not.toContainText("for spring");
+    expect(await placed(garden)).toEqual(nudged);
+
+    // The five presses are one step, and the drag before them another.
+    await grip.focus();
+    await undo();
+    await expect.poll(() => placed(garden)).toEqual(dragged);
+    await undo();
+    await expect.poll(() => placed(garden)).toEqual(start);
+    await redo();
+    await expect.poll(() => placed(garden)).toEqual(dragged);
+
+    await garden.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await expect(garden).toHaveCount(0);
+    await expect(notice).toContainText("Removed from canvas.");
+    // Edit > Undo does the same as the key, and uses up the notice.
+    await app.evaluate(({ BrowserWindow, Menu }) => {
+      const edit = Menu.getApplicationMenu()!.items.find((item) => item.label === "Edit")!;
+      const item = edit.submenu!.items.find((entry) => entry.label === "Undo")!;
+      const [window] = BrowserWindow.getAllWindows();
+      item.click(undefined, window, window!.webContents);
+    });
+    await expect(garden).toHaveCount(1);
+    expect(await placed(garden)).toEqual(dragged);
+    await expect(notice).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
   test.setTimeout(120_000);
   const server = createServer((_request, response) => {
@@ -176,6 +248,16 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     expect(await seen()).toBeGreaterThan(3);
     await kept();
     await button("Undo").click();
+    await expect.poll(() => Promise.all(guests.map(placed))).toEqual(before);
+    await still();
+    await kept();
+    // The keys do the same, without restarting either.
+    await demo.locator(".cv-grip").focus();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await expect.poll(() => Promise.all(guests.map(placed))).not.toEqual(before);
+    await still();
+    await kept();
+    await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(() => Promise.all(guests.map(placed))).toEqual(before);
     await still();
     await kept();
