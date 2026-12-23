@@ -23,13 +23,40 @@ const {
   sha256,
 } = relayProcessFixture();
 
-/** Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `drops` cuts off. */
+/**
+ * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `drops` cuts off
+ * and the settings each new connection checks, which it answers as a database that stores commits safely.
+ */
 async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
-  const message = (type: string, body = "") => {
+  const message = (type: string, body: string | Buffer = "") => {
     const head = Buffer.alloc(5);
     head.write(type);
     head.writeInt32BE(body.length + 4, 1);
     return Buffer.concat([head, Buffer.from(body)]);
+  };
+  const row = (values: Record<string, string>) => {
+    const count = Buffer.alloc(2);
+    count.writeInt16BE(Object.keys(values).length);
+    const fields = Object.keys(values).map((name) => {
+      const type = Buffer.alloc(18);
+      type.writeInt32BE(25, 6);
+      type.writeInt16BE(-1, 10);
+      return Buffer.concat([Buffer.from(`${name}\0`), type]);
+    });
+    const cells = Object.values(values).map((value) => {
+      const size = Buffer.alloc(4);
+      size.writeInt32BE(value.length);
+      return Buffer.concat([size, Buffer.from(value)]);
+    });
+    return Buffer.concat([
+      message("T", Buffer.concat([count, ...fields])),
+      message("D", Buffer.concat([count, ...cells])),
+    ]);
+  };
+  const settings = (sql: string) => {
+    if (sql.includes("set_config")) return row({ mode: "on" });
+    if (sql.includes("'fsync'")) return row({ mode: "on", fsync: "on", standbys: "" });
+    return Buffer.alloc(0);
   };
   const ready = message("Z", "I");
   const server = createServer((socket) => {
@@ -51,8 +78,9 @@ async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
         if (type === "P") parsed = text[1]!;
         if (!started) socket.write(Buffer.concat([message("R", "\0\0\0\0"), ready]));
         else if (type === "Q" || type === "S") {
-          if (drops(type === "Q" ? text[0]! : parsed)) return void socket.destroy();
-          socket.write(Buffer.concat([message("C", "SELECT 0\0"), ready]));
+          const sql = type === "Q" ? text[0]! : parsed;
+          if (drops(sql)) return void socket.destroy();
+          socket.write(Buffer.concat([settings(sql), message("C", "SELECT 0\0"), ready]));
         }
         started = true;
       }

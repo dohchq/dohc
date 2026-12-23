@@ -502,7 +502,7 @@ test(
     let control;
     for (let attempt = 1; ; attempt++) {
       control = await api((host) => signIn(host, credentials));
-      // A reload wakes the background writer, which then waits its full delay again.
+      // A reload wakes the WAL writer, which then waits its full delay again.
       await admin("select pg_reload_conf()");
       await delay(500);
       const ended = await query(name, 'delete from "session" where id = $1 returning id', [
