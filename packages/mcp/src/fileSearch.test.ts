@@ -1,6 +1,7 @@
 import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import type { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Every file status and file read a search makes, by the path it names.
@@ -14,7 +15,7 @@ const calls = vi.hoisted(() => ({
 const bytesRead = vi.hoisted(() => new Map<string, number>());
 // Set to run before a file opens, after the search has its size.
 const before = vi.hoisted(() => ({
-  open: null as null | ((path: string) => Promise<void> | null),
+  open: null as null | ((path: string) => Promise<unknown> | null),
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -43,6 +44,35 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           return result;
         },
       });
+    },
+  };
+});
+
+// The threads a search starts, and how many the system lets it have.
+const threads = vi.hoisted(() => ({
+  started: [] as Worker[],
+  online: [] as Promise<unknown>[],
+  most: Infinity,
+  // Whether each stops as soon as it is sent files.
+  fail: false,
+  sent: 0,
+}));
+vi.mock("node:worker_threads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:worker_threads")>();
+  return {
+    ...actual,
+    Worker: class extends actual.Worker {
+      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+        if (threads.started.length >= threads.most) throw new Error("no more threads");
+        super(...args);
+        threads.started.push(this);
+        threads.online.push(new Promise((resolve) => this.once("online", resolve)));
+      }
+      override postMessage(message: unknown) {
+        threads.sent += 1;
+        if (threads.fail) void this.terminate();
+        else super.postMessage(message);
+      }
     },
   };
 });
@@ -316,5 +346,107 @@ describe("dohc_search_files", () => {
 
     expect(result.skipped.map((skip) => skip.path)).toEqual(order.slice(0, 100));
     expect(result.skippedCount).toBe(130);
+  });
+
+  describe("with more files than it reads by itself", () => {
+    const folders = ["a", "b", "c", "d"];
+    const perFolder = 200;
+    const write = (name: string, text: string) => writeFile(join(ctx.root, name), text);
+    beforeEach(async () => {
+      Object.assign(threads, { started: [], online: [], most: Infinity, fail: false, sent: 0 });
+      for (const folder of folders) {
+        await mkdir(join(ctx.root, folder));
+        await Promise.all(
+          Array.from({ length: perFolder }, (_, index) =>
+            write(`${folder}/page-${index}.md`, `first\r\n${"é".repeat(300)} Needle ${index}`),
+          ),
+        );
+      }
+      // Once other threads start, this one waits until they all run.
+      before.open = () =>
+        calls.open.length > 256 && threads.most === Infinity ? Promise.all(threads.online) : null;
+    });
+    // A thread that has ended has no ID.
+    const expectNoneLeft = () =>
+      expect(threads.started.filter((thread) => thread.threadId !== -1)).toEqual([]);
+    afterEach(expectNoneLeft);
+
+    it("finds the same matches and skips as a search of each folder", async () => {
+      const odd = {
+        "photo.jpg": "needle",
+        "large.md": "needle".repeat(4000),
+        "zeros.txt": "needle\0",
+        "late.txt": `needle ${"x".repeat(9000)}\0`,
+        "long.md": `${"x\n".repeat(9000)}needle`,
+        "none.md": "nothing here",
+        "empty.md": "",
+        "many.md": "needle needle\n\nNEEDLE",
+        ".env": "needle",
+      };
+      for (const folder of folders) {
+        for (const [name, text] of Object.entries(odd)) await write(`${folder}/${name}`, text);
+        await symlink(base, join(ctx.root, folder, "link"), "junction");
+      }
+
+      for (const query of [
+        { query: "needle" },
+        { query: "n(?=eedle)", regex: true },
+        { query: "Needle", caseSensitive: true },
+        { query: "a" },
+      ]) {
+        const args = { maxResults: 1000, maxFileBytes: 20_000, ...query };
+        const each = [];
+        for (const path of await readdir(ctx.root)) each.push(await found({ ...args, path }));
+        expect(threads.started).toEqual([]);
+        const all = await found(args);
+        expect(threads.sent).toBeGreaterThan(0);
+        // The other threads read most of the files.
+        expect(calls.open.length).toBeLessThan((folders.length * perFolder) / 2);
+        expectNoneLeft();
+        Object.assign(threads, { started: [], online: [], sent: 0 });
+        expect(all.matches).toEqual(each.flatMap((one) => one.matches).slice(0, 1000));
+        if (!all.limitHit) expect(all.skipped).toEqual(each.flatMap((one) => one.skipped));
+        expect(all.skipped.length).toBeGreaterThan(0);
+      }
+    }, 60_000);
+
+    // This pattern never finishes on the text written below.
+    it.each<[string, (path: string) => Parameters<typeof found>[0]]>([
+      [
+        "the file after a text match",
+        () => ({ query: "Needle|^(a+)+$", mode: "content", maxResults: 600 }),
+      ],
+      ["the file after a path match", () => ({ query: "page-|^(a+)+$", maxResults: 600 })],
+      ["a file whose path matches", (path) => ({ query: `^${path}$|^(a+)+$`, maxResults: 1 })],
+    ])(
+      "stops at maxResults without searching the text of %s",
+      async (_, query) => {
+        const names = await found({ query: "page-", mode: "path", maxResults: 1000 });
+        const slow = names.matches[600]!.path;
+        await write(slow, `${"a".repeat(60)}!`);
+
+        const args = query(slow);
+        const result = await found({ ...args, regex: true });
+
+        expect(threads.sent).toBeGreaterThan(0);
+        expect(result.limitHit).toBe(true);
+        expect(result.matchCount).toBe(args.maxResults);
+      },
+      60_000,
+    );
+
+    it.each([
+      ["stop", { fail: true }],
+      ["can't all start", { most: 1 }],
+    ])(
+      "reads the files itself when other threads %s",
+      async (_, trouble) => {
+        Object.assign(threads, trouble);
+        const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
+        expect(threads.started.length).toBeGreaterThan(0);
+        expect(result.matchCount).toBe(folders.length * perFolder);
+      },
+      60_000,
+    );
   });
 });
