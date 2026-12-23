@@ -666,6 +666,7 @@ export function CloudSyncSettings(props: {
             )}
           </SettingRow>
           <WorkspaceCopyRow
+            key={props.workspaceId}
             workspaceId={props.workspaceId}
             home={home}
             offered={
