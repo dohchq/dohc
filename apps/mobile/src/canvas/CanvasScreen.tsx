@@ -372,6 +372,11 @@ function Overview() {
     router.push("/home");
   };
   const side = { paddingLeft: 18 + insets.left, paddingRight: 18 + insets.right };
+  const band = unreachable ? (
+    <View style={styles.band}>
+      <OfflineBand onRetry={retry} />
+    </View>
+  ) : null;
   if (editing && current) {
     const bound = matches(targetOf(editing), canvas);
     return (
@@ -383,6 +388,7 @@ function Overview() {
             writable={writable && bound}
             checking={writable && (loading || failure)}
             sources={sources}
+            band={band && <View style={side}>{band}</View>}
             refresh={refresh}
             close={() => edit(null)}
           />
@@ -477,7 +483,7 @@ function Overview() {
         key={drawn?.id ?? selection ?? "empty"}
         contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
-        <OfflineBand onRetry={retry} />
+        {band}
         {busy || (confirming && !shownLayout) ? (
           <HoldScreen />
         ) : !shownLayout ? (
@@ -743,6 +749,7 @@ const styles = StyleSheet.create({
     overflow: "hidden",
   },
   add: { width: 56, height: 56, borderRadius: 28, boxShadow: "0 4px 12px rgba(35,29,20,0.16)" },
+  band: { borderRadius: 24, overflow: "hidden" },
   unread: { position: "absolute", right: 7, top: 6, width: 9, height: 9, borderRadius: 5 },
   label: { fontSize: 17, flexShrink: 1, fontWeight: "600" },
   stage: { flexGrow: 1, paddingVertical: 24, gap },

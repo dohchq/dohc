@@ -4,7 +4,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { canvasWords as words } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath, marker, type CanvasStroke } from "@dohc/workspace-contracts/canvas";
 import { randomUUID } from "expo-crypto";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Pressable,
   StyleSheet,
@@ -45,12 +45,14 @@ type Props = {
   writable: boolean;
   checking: boolean;
   sources: ReturnType<typeof useCanvasSources>;
+  /** Says that the server doesn't answer. Null while it does. */
+  band: ReactNode;
   refresh(): Promise<void>;
   close(): void;
 };
 
 export default function Arrange(props: Props) {
-  const { canvas, writable, checking, sources, refresh, close } = props;
+  const { canvas, writable, checking, sources, band, refresh, close } = props;
   const { layout, id, objectId, roomId } = canvas;
   const { data, signIn, apps } = useAccountStores();
   const theme = useTheme();
@@ -479,6 +481,7 @@ export default function Arrange(props: Props) {
           disabled={!stale && (!writable || !dirty || holding || trace.length > 0)}
         />
       </View>
+      {band}
       {scene?.kind === "sketch" && scene.readOnly ? (
         <Text style={{ color: theme.ink, textAlign: "center" }}>{words.drawingConflict}</Text>
       ) : file && scene && scene.kind !== "sketch" ? (
