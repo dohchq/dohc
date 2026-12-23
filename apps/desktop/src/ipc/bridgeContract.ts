@@ -8754,8 +8754,14 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:unlink-canvas-thread",
-    result: z.strictObject({ undoUntil: z.number() }),
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid() }),
+    // Null when `from` no longer holds.
+    result: z.strictObject({ undoUntil: z.number() }).nullable(),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      // With this, the thread goes only while it still lies here.
+      from: CanvasThreadBounds.optional(),
+    }),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",

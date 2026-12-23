@@ -354,7 +354,10 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
   expect(await handlers.listCanvasThreads(scope, ctx)).toEqual([link]);
   canvasExists.mockResolvedValueOnce(false);
   expect(await hasLinks()).toBe(false);
-  await handlers.unlinkCanvasThread(target, ctx);
+  // Redo removes a thread only while it lies where Undo put it back.
+  expect(await handlers.unlinkCanvasThread({ ...target, from: moved }, ctx)).toBeNull();
+  expect(await hasLinks()).toBe(true);
+  expect(await handlers.unlinkCanvasThread({ ...target, from: bounds }, ctx)).not.toBeNull();
   expect(await hasLinks()).toBe(true);
   expect(await start().hasLinks()).toBe(false);
   await expect(

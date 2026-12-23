@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
-import { movedBack } from "../canvasPlacement";
+import { movedBack, sameBounds } from "../canvasPlacement";
 import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeContract";
 import type { OperationHandlers } from "../ipc/operationTable";
 import { T3CodeError } from "./t3Code";
@@ -68,7 +68,7 @@ export function createCanvasThreads(deps: {
       await check(scope, op);
       const result = update(rows);
       // An Undo or Redo that no longer applies.
-      if (result === false) return result;
+      if (!result) return result;
       await atomicWriteFile(deps.file, JSON.stringify(rows) + "\n");
       deps.changed();
       return result;
@@ -79,8 +79,10 @@ export function createCanvasThreads(deps: {
     );
     return next;
   }
+  const linked = (rows: LocalLink[], target: Target) =>
+    rows.find((r) => here(target, r) && r.id === target.linkId);
   function find(rows: LocalLink[], target: Target) {
-    const row = rows.find((r) => here(target, r) && r.id === target.linkId);
+    const row = linked(rows, target);
     if (!row) throw new Error("This thread is no longer linked to this canvas.");
     return row;
   }
@@ -155,7 +157,7 @@ export function createCanvasThreads(deps: {
     moveCanvasThread(target, { operation }) {
       return edit(target, operation, (rows) => {
         const { from, bounds } = target;
-        if (from && !rows.some((r) => here(target, r) && r.id === target.linkId)) return false;
+        if (from && !linked(rows, target)) return false;
         const row = find(rows, target);
         const next = from ? movedBack(row.bounds, from, bounds) : bounds;
         if (next) row.bounds = next;
@@ -164,6 +166,8 @@ export function createCanvasThreads(deps: {
     },
     unlinkCanvasThread(target, { operation }) {
       return edit(target, operation, (rows) => {
+        const at = linked(rows, target)?.bounds;
+        if (target.from && !(at && sameBounds(at, target.from))) return null;
         const row = find(rows, target);
         rows.splice(rows.indexOf(row), 1);
         const undoUntil = Date.now() + 60_000;

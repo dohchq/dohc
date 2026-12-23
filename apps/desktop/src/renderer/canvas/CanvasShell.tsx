@@ -811,12 +811,13 @@ function Desk({
             ...(checked && { from: was }),
           });
         if (was) {
-          if (checked) {
-            const links = await threadsOn(workspaceId, canvasId);
-            if (!links.some((link) => link.id === linkId && sameBounds(link.bounds, was)))
-              return false;
-          }
-          change.until = (await bridge().unlinkCanvasThread({ ...scope, linkId })).undoUntil;
+          const removed = await bridge().unlinkCanvasThread({
+            ...scope,
+            linkId,
+            ...(checked && { from: was }),
+          });
+          if (!removed) return false;
+          change.until = removed.undoUntil;
         } else if (!bounds || Date.now() >= (change.until ?? 0)) return false;
         else
           await bridge().linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } });
@@ -2618,7 +2619,7 @@ function Desk({
       focus === document.body ||
       focus?.matches(".cv-stage, .cv-card, .cv-grip") ||
       (focus?.matches("button:not([data-cv-undo])") &&
-        !focus.closest('[role="menu"], .cv-pop') &&
+        !focus.closest('[role="menu"], .cv-pop, .cv-quick') &&
         focus.closest(".cv-top, .cv-footer, .cv-head"));
     if (!id || !onCanvas || sheet || expanded || drawing) return false;
     if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;

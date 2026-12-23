@@ -120,6 +120,7 @@ test("@canvas-feel the Undo and Redo keys take back moves and removals, and typi
     // Typing in the note takes back typing, and leaves the canvas alone.
     const editor = garden.getByTestId("markdown-editor");
     await editor.getByText("Garden plan").click();
+    await expect(editor).toBeFocused();
     await page.keyboard.press("End");
     await page.keyboard.type(" for spring");
     await expect(editor).toContainText("Garden plan for spring");

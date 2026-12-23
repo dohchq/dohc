@@ -105,7 +105,7 @@ export function removeCard(layout: Layout, id: string): Layout {
   return cards.length === layout.cards.length ? layout : { ...layout, cards };
 }
 
-const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", view));
+export const settings = (view: CanvasView | undefined) => JSON.stringify(tableView("", view));
 
 /**
  * Put a removed card back, unless it is already there or the same Widget is there with the same

@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import type { Bounds, Layout } from "../../canvasLayout";
-import { moveCards, removeCard, restoreCard } from "../../canvasPlacement";
+import type { Bounds, CanvasView, Card, Layout } from "../../canvasLayout";
+import { changeView, moveCards, removeCard, restoreCard } from "../../canvasPlacement";
 import { createCanvasUndo, type SavedThreads, type Step, type ThreadChange } from "./canvasUndo";
 import { newCanvas } from "./canvasStore";
 
@@ -59,6 +59,8 @@ function setup(ids = ["a", "b"]) {
   };
 }
 
+const saves = (until: (saved: () => void) => void) =>
+  new Promise<SavedThreads>((resolve) => until(() => resolve({ done: [], failed: [] })));
 // Every step here is saved at once, so only the queue's own promises are left to settle.
 const settled = () => new Promise((resolve) => setTimeout(resolve));
 
@@ -167,7 +169,11 @@ it("waits for a thread still being saved, and passes over one that has moved sin
   move("a", 50);
   const thread = { linkId: "t", before: at(0), after: at(700) };
   let saved = () => {};
-  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  undo.record(
+    canvas,
+    { cards: [], threads: [thread] },
+    saves((r) => (saved = r)),
+  );
   back();
   await settled();
   expect(desk.saveThreads).not.toHaveBeenCalled();
@@ -221,7 +227,11 @@ it("leaves a step made while Undo waited for a save, which ends Redo", async () 
   move("a", 50);
   let saved = () => {};
   const thread = { linkId: "t", before: at(0), after: at(700) };
-  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  undo.record(
+    canvas,
+    { cards: [], threads: [thread] },
+    saves((r) => (saved = r)),
+  );
   back();
   back();
   move("b", 900);
@@ -238,7 +248,11 @@ it("redoes at once after an Undo that still waits", async () => {
   const { undo, desk, canvas, back, forward } = setup();
   let saved = () => {};
   const thread = { linkId: "t", before: at(0), after: at(700) };
-  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  undo.record(
+    canvas,
+    { cards: [], threads: [thread] },
+    saves((r) => (saved = r)),
+  );
   expect(back()).toBe(true);
   expect(forward()).toBe(true);
   saved();
@@ -274,6 +288,46 @@ it("forgets arrow key presses that end where they began", async () => {
   back();
   await settled();
   expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("keeps a saved move of a thread when the press after it could not be saved", async () => {
+  const { undo, desk, canvas, back } = setup();
+  const right = { linkId: "t", before: at(0), after: at(8) };
+  const left = { linkId: "t", before: at(8), after: at(0) };
+  const press = (thread: ThreadChange, saved: SavedThreads) =>
+    undo.record(canvas, { cards: [], threads: [thread], nudge: true }, Promise.resolve(saved));
+  press(right, { done: [right], failed: [] });
+  press(left, { done: [], failed: [left] });
+  back();
+  await settled();
+  expect(desk.saveThreads).toHaveBeenCalledExactlyOnceWith(canvas, [right], "before");
+});
+
+it("leaves a list that was filtered since, but not one that filled in its own field", async () => {
+  const { does, back, forward, elsewhere, layout } = setup([]);
+  const list = (name: string) => ({
+    ...card("c", 0),
+    reference: name.repeat(43),
+    view: { kind: "board" },
+  });
+  const view = (next: object) => elsewhere((l) => changeView(l, "c", next as CanvasView));
+  const shown = () => layout().cards.map((c) => c.reference[0]);
+  does((l) => restoreCard(l, list("A") as Card));
+  view({ kind: "board", field: "status" });
+  does((l) => ({ ...l, cards: [list("B")] }) as Layout);
+  view({ kind: "board", field: "status", search: "pears" });
+  back(); // Nothing it may take back, neither the change of list nor the widget.
+  await settled();
+  expect(shown()).toEqual(["B"]);
+
+  does((l) => ({ ...l, cards: [list("C")] }) as Layout);
+  view({ kind: "board", field: "status" });
+  back();
+  await settled();
+  expect(shown()).toEqual(["B"]);
+  forward();
+  await settled();
+  expect(shown()).toEqual(["C"]);
 });
 
 it("keeps the newest hundred steps", async () => {

@@ -1,5 +1,5 @@
 import { isKnownCard, isWorkCard, type Bounds, type Card, type Layout } from "../../canvasLayout";
-import { movedBack, removeCard, restoreCard, sameBounds } from "../../canvasPlacement";
+import { movedBack, removeCard, restoreCard, sameBounds, settings } from "../../canvasPlacement";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { removedCalendar } from "../collections/calendarDateChoice";
 import type { CanvasPosition } from "./CanvasStage";
@@ -42,6 +42,11 @@ const LIMIT = 100;
 const other = (side: Side): Side => (side === "before" ? "after" : "before");
 const shows = (card: Card) =>
   JSON.stringify([card.reference, isWorkCard(card) ? card.view : undefined]);
+// Whether a list still has the search, filters and sort a step left. A board or calendar fills in its own field.
+const asLeft = (was: Card, now: Card) =>
+  !isWorkCard(was) ||
+  !isWorkCard(now) ||
+  settings({ kind: "table", field: now.view?.field, ...was.view }) === settings(now.view);
 
 export function createCanvasUndo(session: WorkspaceSession) {
   // The steps each way, newest last. `saving` is what the next one waits for. `added` and `pressed` are when the
@@ -92,6 +97,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
       const now = layout.cards.find((card) => card.id === change.id);
       let left = change[other(to)];
       let next = layout;
+      const same = !!was && !!now && asLeft(was, now);
       const put = (card: Card) => ({
         ...layout,
         cards: layout.cards.map((c) => (c === now ? card : c)),
@@ -100,12 +106,11 @@ export function createCanvasUndo(session: WorkspaceSession) {
         if (want && !now) next = restoreCard(layout, want);
       } else if (!now || now.reference !== was.reference) continue;
       else if (!want) {
-        if (isOpen(now.id) || !sameBounds(now.bounds, was.bounds)) continue;
+        if (isOpen(now.id) || !same || !sameBounds(now.bounds, was.bounds)) continue;
         left = keep(layout.id, now);
         next = removeCard(layout, now.id);
       } else if (shows(was) !== shows(want)) {
-        if (isOpen(now.id)) continue;
-        left = () => now;
+        if (isOpen(now.id) || !same) continue;
         // Its place stays, since it may have moved since.
         next = put({ ...want, bounds: now.bounds, z: now.z });
       } else {
@@ -114,7 +119,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
       }
       if (next === layout) continue;
       layout = next;
-      done.push({ ...change, [other(to)]: left });
+      done.push({ ...change, [other(to)]: left, [to]: want ? () => want : null });
     }
     return { layout, done };
   }
@@ -141,27 +146,21 @@ export function createCanvasUndo(session: WorkspaceSession) {
   const history = {
     desk: null as UndoDesk | null,
     changes,
-    record(canvas: string, step: Step, saving?: Promise<unknown>) {
+    record(canvas: string, step: Step, saving?: Promise<SavedThreads>) {
       const c = of(canvas);
-      if (saving) hold(c, saving);
+      const { pressed } = c;
       c.added = step.made = ++clock;
-      const last = c.before.at(-1);
-      // A press of Undo that still waits takes the last step as it was.
-      if (!c.after.length && last && last.made! > c.pressed && carriesOn(last, step)) {
-        for (const card of last.cards) card.after = step.cards.find((n) => n.id === card.id)!.after;
-        for (const thread of last.threads)
-          thread.after = step.threads.find((n) => n.linkId === thread.linkId)!.after;
-        // Back where they started, there is nothing left to undo.
-        if (
-          last.cards.every((n) => sameBounds(n.before!().bounds, n.after!().bounds)) &&
-          last.threads.every((n) => sameBounds(n.before!, n.after!))
-        )
-          c.before.pop();
-        return;
-      }
       c.after.length = 0;
       c.before.push(step);
       if (c.before.length > LIMIT) c.before.shift()!.dismiss?.();
+      if (!saving) return join(c, step, pressed);
+      const saved = Promise.resolve(c.saving).then(async () => {
+        const { failed } = await saving;
+        // A thread that could not be saved has nothing to undo.
+        step.threads = step.threads.filter((thread) => !failed.includes(thread));
+        join(c, step, pressed);
+      });
+      hold(c, saved);
     },
     /**
      * Undoes or redoes the newest step that still changes something, or only the one given. A step made while this
@@ -191,6 +190,23 @@ export function createCanvasUndo(session: WorkspaceSession) {
       return true;
     },
   };
+
+  // Makes a nudge part of the one before it, unless Undo or Redo was pressed in between.
+  function join(c: History, step: Step, pressed: number) {
+    const at = c.before.indexOf(step);
+    if (at < 0) return;
+    const last = c.before[at - 1];
+    if (!step.cards.length && !step.threads.length) c.before.splice(at, 1);
+    if (!last || last.made! < pressed || !carriesOn(last, step)) return;
+    for (const card of last.cards) card.after = step.cards.find((n) => n.id === card.id)!.after;
+    for (const thread of last.threads)
+      thread.after = step.threads.find((n) => n.linkId === thread.linkId)!.after;
+    // Back where they started, there is nothing left to undo.
+    const still =
+      last.cards.every((n) => sameBounds(n.before!().bounds, n.after!().bounds)) &&
+      last.threads.every((n) => sameBounds(n.before!, n.after!));
+    c.before.splice(still ? at - 1 : at, still ? 2 : 1);
+  }
 
   // Undo keeps the order steps were made in. A step made since the press has ended Redo.
   function put(c: History, side: Side, step: Step, pressed: number) {
