@@ -26,7 +26,7 @@ test.skip(
   "Run with disposable POSTGRES_URL and DOHC_REQUIRE_POSTGRES=1.",
 );
 
-test("a copied sign-in stops working after Disconnect, and a new sign-in keeps working", async ({
+test("@self-host-onboarding a copied sign-in stops working after Disconnect, and a new sign-in keeps working", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(240_000);
