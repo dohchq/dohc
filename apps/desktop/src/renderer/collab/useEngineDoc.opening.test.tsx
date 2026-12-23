@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { useEngineDoc } from "./useEngineDoc";
 
@@ -150,4 +151,36 @@ it("takes no edits while the open has not answered, and names no reason yet", as
   expect(screen.getByTestId("opening").textContent).toBe("true");
   expect(screen.getByTestId("engine-may-edit").textContent).toBe("false");
   expect(screen.getByTestId("read-only-reason").textContent).toBe("none");
+});
+
+it.each([
+  ["only the sync status changed", []],
+  ["a save to another file shares the status change's batch", ["notes/other.md"]],
+])("opens a page waiting for its live host again when %s", async (_name, paths) => {
+  const bridge = deferredBridge();
+  const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+  const open = vi.fn(async () => ({ available: false, liveHostUnavailable: true }));
+  vi.stubGlobal("dohcDesktop", {
+    ...bridge.api,
+    openEngineYDocSession: open,
+    onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+  });
+  const statusChanged = () =>
+    act(() => {
+      for (const listener of listeners) listener({ workspaceId: "ws-1", chatChanged: true, paths });
+    });
+  render(<Harness path="notes/a.md" />);
+  await waitFor(() => expect(screen.getByTestId("live-host-unavailable").textContent).toBe("true"));
+  expect(open).toHaveBeenCalledOnce();
+
+  open.mockImplementation(bridge.api.openEngineYDocSession as never);
+  statusChanged();
+  await waitFor(() => expect(open).toHaveBeenCalledTimes(2));
+  bridge.bind();
+  await waitFor(() => expect(screen.getByTestId("available").textContent).toBe("true"));
+  statusChanged();
+  expect(open).toHaveBeenCalledTimes(2);
 });

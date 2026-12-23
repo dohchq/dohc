@@ -989,9 +989,13 @@ function Desk({
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
   const sources = useRef(new Map<string, Source>());
+  const statusChanged = useRef(false);
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
-    load: () => resolveCardsReporting(workspaceId, references, sources.current),
+    load: () => {
+      statusChanged.current = false;
+      return resolveCardsReporting(workspaceId, references, sources.current);
+    },
   });
   const opening = useSourcesOpening(references.join(","), lookup);
   const resolved = lookup.value?.sources;
@@ -1011,6 +1015,16 @@ function Desk({
     const timer = setTimeout(() => void lookup.retry(), 1000);
     return () => clearTimeout(timer);
   }, [unresolved, lookup.retry, files]);
+  // A widget keeps its last source when only its own lookup failed.
+  const lookAgain = unresolved || lookup.error !== null || lookup.value?.missed === true;
+  const waitingForSource = useRef(lookAgain);
+  useLayoutEffect(() => {
+    waitingForSource.current = lookAgain;
+  }, [lookAgain]);
+  // The status can change while a lookup that fails is still running.
+  useEffect(() => {
+    if (lookAgain && statusChanged.current) void lookup.retry();
+  }, [lookAgain, lookup.value, lookup.error, lookup.retry]);
   const sourceFor = (card: Card): Source | undefined =>
     isBrowserCard(card)
       ? browserCardSource(card)
@@ -1277,6 +1291,11 @@ function Desk({
     const stop = bridge().onWorkspaceActivity((e) => {
       if (e.workspaceId && e.workspaceId !== workspaceId) return;
       if (e.chatChanged || !e.paths) setRevision((r) => r + 1);
+      // A sync pass can bring what a widget points to without writing a file.
+      if (e.chatChanged) {
+        if (waitingForSource.current) refs.schedule();
+        else statusChanged.current = true;
+      }
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));

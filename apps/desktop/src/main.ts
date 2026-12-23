@@ -1527,6 +1527,7 @@ let shareDirectWrites: {
 const {
   withWorkspaceAttachment,
   withWorkspaceAttachmentAsync,
+  notifyStatusChanged,
   createRelayOnChange,
   onWatcherBatch,
   onObservationResync,
@@ -3310,6 +3311,7 @@ const desktopChatBookmarks = createDesktopChatBookmarks({
   warmCredentialCache,
   localUserId,
   sharedViewOf,
+  filesWritten: (workspaceId, paths) => notifyRenderer({ workspaceId, paths }),
   activity: {
     listOpenWorkspaceIds: () => activity.listOpenWorkspaceIds(),
     engineCaptureFor: (workspaceId, rootPath) => activity.engineCaptureFor(workspaceId, rootPath),
@@ -5225,7 +5227,7 @@ const chatDispatchService = createChatDispatchService({
   },
   onMessagePosted: (workspace, threadId) => {
     withWorkspaceAttachment(workspace, () => {
-      notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+      notifyStatusChanged(workspace);
       queueChatBookmarkProjection(workspace.workspaceId);
       activity.queueCloudSync(workspace.workspaceId);
       void withWorkspaceAttachmentAsync(workspace, () =>
@@ -5242,10 +5244,7 @@ const chatDispatchService = createChatDispatchService({
     void refreshDispatchTray().catch((error) => console.error("[desktop] dispatch tray:", error));
     windowEmit.chatDispatchPaused({ paused });
   },
-  onRunUpdated: (workspace) =>
-    withWorkspaceAttachment(workspace, () =>
-      notifyRenderer({ workspaceId: workspace.workspaceId }),
-    ),
+  onRunUpdated: notifyStatusChanged,
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;

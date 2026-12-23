@@ -174,8 +174,11 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     () =>
       bridge().onWorkspaceActivity?.((event) => {
         if (event.workspaceId !== undefined && event.workspaceId !== input.workspaceId) return;
-        if (event.paths?.length && !event.paths.includes(input.path)) return;
-        if (!activityAffectsFiles(event)) return;
+        // Sync reaching its server again can end a wait too. It names no file,
+        // and may share its batch with a save to another one.
+        const affectsPath =
+          activityAffectsFiles(event) && (!event.paths?.length || event.paths.includes(input.path));
+        if (!affectsPath && !event.chatChanged) return;
         activityRevision.current++;
         if (waiting.current) setDeliveryRetry((value) => value + 1);
       }),

@@ -39,12 +39,16 @@ export function useTypingRecoveryNotices(
     if (!ready) return;
     let cancelled = false;
     let request = 0;
+    // Until a read succeeds, any activity reads again.
+    let unread = true;
     let shown = new Set<string>();
     const refresh = async (action: "read" | "retry" = "read") => {
       const asked = ++request;
+      unread = true;
       try {
         const { failures } = await bridge().typingRecovery({ workspaceId, action });
         if (cancelled || asked !== request) return;
+        unread = false;
         const listed = new Set(
           failures.flatMap((f) => (f.checkpointId ? [`typing-import:${f.checkpointId}`] : [])),
         );
@@ -161,11 +165,14 @@ export function useTypingRecoveryNotices(
           }
         }
       } catch {
-        /* A later activity event that names no files retries the main-process read. */
+        // The next activity event reads again.
       }
     };
     const unsubscribe = bridge().onWorkspaceActivity((event) => {
-      if (event.workspaceId === undefined || (event.workspaceId === workspaceId && !event.paths))
+      if (
+        event.workspaceId === undefined ||
+        (event.workspaceId === workspaceId && (unread || !event.paths))
+      )
         void refresh();
     });
     void refresh();

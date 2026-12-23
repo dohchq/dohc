@@ -94,7 +94,7 @@ describe("desktop workspace callbacks", () => {
     const retired = test.authorities.invalidate(original.workspaceId);
     try {
       test.callbacks.onWatcherBatch(original, events);
-      oldRelay();
+      oldRelay({ files: true });
       expect(test.handleWatcherEvents).not.toHaveBeenCalled();
       expect(test.notifyRenderer).not.toHaveBeenCalled();
       expect(test.scanWorkspace).not.toHaveBeenCalled();
@@ -109,11 +109,12 @@ describe("desktop workspace callbacks", () => {
     expect(test.callbacks.withWorkspaceAttachment(original, () => "read")).toBeUndefined();
     expect(test.callbacks.withWorkspaceAttachment(replacement, () => "read")).toBe("read");
     test.callbacks.onWatcherBatch(original, events);
-    oldRelay();
+    oldRelay({ files: false });
+    test.callbacks.notifyStatusChanged(original);
     expect(test.handleWatcherEvents).not.toHaveBeenCalled();
     expect(test.notifyRenderer).not.toHaveBeenCalled();
     test.callbacks.onWatcherBatch(replacement, events);
-    test.callbacks.createRelayOnChange(replacement)();
+    test.callbacks.createRelayOnChange(replacement)({ files: true });
     expect(test.handleWatcherEvents).toHaveBeenCalledOnce();
     expect(test.notifyRenderer).toHaveBeenCalledWith({
       workspaceId: original.workspaceId,
@@ -149,13 +150,13 @@ describe("desktop workspace callbacks", () => {
       return scan.promise;
     });
     const callback = test.callbacks.createRelayOnChange(workspace);
-    expect(callback()).toBeUndefined();
+    expect(callback({ files: false })).toBeUndefined();
     await started.promise;
     const retired = test.authorities.invalidate(workspace.workspaceId);
     try {
       expect(test.disposed).toEqual([]);
       expect(() => test.attach()).toThrow("This workspace was closed. Open it again.");
-      callback();
+      callback({ files: false });
       test.callbacks.onWatcherBatch(workspace, events);
       expect(test.notifyRenderer).toHaveBeenCalledOnce();
       expect(test.scanWorkspace).toHaveBeenCalledExactlyOnceWith(workspace.workspaceId);

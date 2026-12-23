@@ -85,6 +85,8 @@ export function createDesktopChatBookmarks<
   warmCredentialCache(): Promise<void>;
   localUserId(): string;
   sharedViewOf(workspaceId: string): unknown;
+  /** Hears the files each write may have changed. The message or pull behind it names none. */
+  filesWritten(workspaceId: string, paths: readonly string[]): void;
   activity: {
     listOpenWorkspaceIds(): string[];
     engineCaptureFor(workspaceId: string, rootPath?: string): BookmarkCapture | null;
@@ -98,6 +100,7 @@ export function createDesktopChatBookmarks<
     warmCredentialCache,
     localUserId,
     sharedViewOf,
+    filesWritten,
     activity,
   } = dependencies;
   type Lease = WorkspaceAuthorityLease<Workspace, State>;
@@ -166,7 +169,9 @@ export function createDesktopChatBookmarks<
             bookmark,
             archivedPath,
             capture,
-          });
+          }).finally(() =>
+            filesWritten(workspace.workspaceId, [bookmark.destinationPath, archivedPath]),
+          );
           const ready = await store.markBookmarkReady({
             workspaceId: workspace.workspaceId,
             ownerUserId: bookmark.ownerUserId,
@@ -259,7 +264,7 @@ export function createDesktopChatBookmarks<
           bookmark,
           text,
           capture,
-        });
+        }).finally(() => filesWritten(workspace.workspaceId, [bookmark.destinationPath]));
         const ready = await store.markBookmarkReady({
           workspaceId: workspace.workspaceId,
           ownerUserId: bookmark.ownerUserId,

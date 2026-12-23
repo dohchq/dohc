@@ -128,3 +128,31 @@ it("asks once before Discard, keeps the copy on Cancel, and cancels on a workspa
   expect(state.read).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("reads again on the next activity after a failed read, and not on every status change", async () => {
+  const input = options();
+  state.read.mockRejectedValueOnce(new Error("not open yet"));
+  render(<Harness {...input} />);
+  await waitFor(() => expect(state.read).toHaveBeenCalledOnce());
+  await act(async () => undefined);
+  state.read.mockResolvedValue({ failures: [refused] });
+  const status = { workspaceId: "a", chatChanged: true, paths: [] };
+  act(() => state.listeners.forEach((listener) => listener(status)));
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledOnce());
+  act(() => state.listeners.forEach((listener) => listener(status)));
+  expect(state.read).toHaveBeenCalledTimes(2);
+});
+
+it("reads again on a status change that arrives while a read that fails is still running", async () => {
+  const input = options();
+  let fail = (_error: Error) => {};
+  state.read.mockImplementationOnce(() => new Promise((_resolve, reject) => (fail = reject)));
+  render(<Harness {...input} />);
+  await waitFor(() => expect(state.read).toHaveBeenCalledOnce());
+  state.read.mockResolvedValue({ failures: [refused] });
+  const status = { workspaceId: "a", chatChanged: true, paths: [] };
+  act(() => state.listeners.forEach((listener) => listener(status)));
+  await act(async () => fail(new Error("not open yet")));
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledOnce());
+  expect(state.read).toHaveBeenCalledTimes(2);
+});

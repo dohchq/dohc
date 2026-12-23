@@ -67,14 +67,22 @@ export function createDesktopWorkspaceCallbacks<State>(
     });
   }
 
+  /** Tells chat, run and sync views to read again. Never for a change that may have written a file. */
+  function notifyStatusChanged(workspace: { workspaceId: string; attachmentId?: symbol }): void {
+    withWorkspaceAttachment(workspace, () =>
+      notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true, paths: [] }),
+    );
+  }
+
   function createRelayOnChange(workspace: {
     workspaceId: string;
     rootPath: string;
     attachmentId?: symbol;
   }) {
-    return () => {
+    return ({ files }: { files: boolean }) => {
       withWorkspaceAttachment(workspace, () => {
-        notifyRenderer({ workspaceId: workspace.workspaceId, pathSetChanged: false });
+        if (files) notifyRenderer({ workspaceId: workspace.workspaceId, pathSetChanged: false });
+        else notifyStatusChanged(workspace);
         void withWorkspaceAttachmentAsync(workspace, () =>
           dependencies.chatDispatchService.scanWorkspace(workspace.workspaceId),
         ).catch((error) => {
@@ -103,6 +111,7 @@ export function createDesktopWorkspaceCallbacks<State>(
   return {
     withWorkspaceAttachment,
     withWorkspaceAttachmentAsync,
+    notifyStatusChanged,
     createRelayOnChange,
     onWatcherBatch,
     onObservationResync,

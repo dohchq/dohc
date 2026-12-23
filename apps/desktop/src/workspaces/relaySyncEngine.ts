@@ -36,7 +36,8 @@ export interface CloudSyncEngineOptions {
   // individual pass cannot fall back across relay identity protocols.
   operations: RelaySyncOperations;
   capture: WorkspaceEngineCapture;
-  onChange: () => void;
+  // `files` is false when only the sync status changed, so no file needs reading again.
+  onChange: (change: { files: boolean }) => void;
   // Join bootstrap: this engine belongs to a freshly joined
   // workspace, so it must never append ops to the relay before its first
   // successful pull — pushing first could seed local boilerplate into the
@@ -263,9 +264,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       },
     });
 
-  function emitChange(): void {
+  function emitChange(files = false): void {
     changeEvents += 1;
-    options.onChange();
+    options.onChange({ files });
   }
 
   function setSyncFailure(value: CloudSyncFailure | null): void {
@@ -554,7 +555,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   }
 
   // Resolves true when the workspace pull applied ops or held ones it fetched,
-  // or the shared-channel pass applied ops. A held op, such as a newer save
+  // the pass moved to a fresh origin, or the shared-channel pass applied ops. A held op, such as a newer save
   // behind an open conflict, changes what an open review shows though nothing
   // applied. The echo of this computer's own upload is skipped, so it stays
   // quiet. The shared-channel pass tells the renderer itself, and the
@@ -572,6 +573,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     changeReported = undefined;
     let passOwnerPending = ownerAdmissionPending;
     let pushHasMore = false;
+    let rebased = false;
     const push = async () => {
       if (retryClaim) {
         retryClaim = false;
@@ -618,15 +620,16 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         // onto a fresh origin — preserving local-only work as conflicts where
         // it clashes, never dropping it — then push under the fresh origin.
         await operations.recoverOrigin();
+        rebased = true;
         await push();
       }
     }
-    // A move that stopped waiting needs no pull. The pass then changes nothing
-    // a person sees, a bootstrap engine stays pull-only, and the change it
-    // would have served waits for the next pull.
+    // A move that stopped waiting needs no pull. Unless it recovered the origin,
+    // the pass then changes nothing a person sees. A bootstrap engine stays
+    // pull-only, and the change it would have served waits for the next pull.
     const skipPull = () => {
       changeReported ??= servedChange;
-      return false;
+      return rebased;
     };
     if (guard?.signal.aborted) return skipPull();
     let pullResult: PullWorkspaceFromRelayResult;
@@ -638,6 +641,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       // own relay echo. Re-baseline that origin, preserve its local suffix,
       // and retry the pass instead of backing off against the same page.
       await operations.recoverOrigin();
+      rebased = true;
       if (!bootstrapPass) {
         await push();
       }
@@ -652,13 +656,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // Before anything reads the open conflicts, so nobody is asked about two
     // changes to different widgets. The next pass uploads the result. A page
     // fetched again doesn't count the conflicts its first try opened.
+    let combinedCanvas = false;
     if (pullResult.conflictsOpened > 0 || pullResult.refetched || conflictCount > 0) {
       try {
         if ((await options.capture.combineCanvasLayouts()) > 0) {
+          combinedCanvas = true;
           pushHasMore = true;
           if (pushed) pushed.hasMore = true;
         }
       } catch (error) {
+        // It may have written some layouts first.
+        combinedCanvas = true;
         console.error(`[desktop] combining canvas layouts failed for ${options.rootDir}:`, error);
       }
     }
@@ -719,7 +727,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         guard ? debounceMs : 0,
       );
     }
-    return applied || pullResult.fetched > pullResult.skipped || sharedChannelsApplied;
+    // Work held from an earlier pull, or a retry of one cut off, writes files
+    // while every op it fetched counts as skipped.
+    return (
+      rebased ||
+      applied ||
+      combinedCanvas ||
+      pullResult.fetched > pullResult.skipped ||
+      pullResult.fastForwardedPaths.length > 0 ||
+      pullResult.conflictsOpened > 0 ||
+      sharedChannelsApplied
+    );
   }
 
   // What the snapshot shows a person. `syncing` and `lastSyncedAtMs` move on
@@ -799,7 +817,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         if (!guard) retryQueued = false;
         const eventsBefore = changeEvents;
         const stateBefore = visibleState();
+        const conflictsBefore = conflictCount;
         let received = false;
+        // A pass that throws may have written the pages it pulled first.
+        let files = true;
         let failed = false;
         let statusChanged = false;
         syncing = true;
@@ -807,6 +828,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         if (!quiet) emitChange();
         try {
           received = await doPass(retryClaim, pushed, guard);
+          files = received || conflictCount !== conflictsBefore;
         } catch (error) {
           failed = !(error instanceof EngineWorkspaceShuttingDownError);
           handleFailure(error, displacedDueAtMs, retry?.countsAsAttempt ?? true);
@@ -822,7 +844,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
             changeEvents !== eventsBefore ||
             visibleState() !== stateBefore
           ) {
-            emitChange();
+            emitChange(files || statusChanged);
           }
         }
       } finally {

@@ -1,0 +1,324 @@
+// @vitest-environment jsdom
+import type { Card } from "@dohc/workspace-contracts/canvas";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
+import {
+  broadcastWorkspaceActivity,
+  coalesceWorkspaceActivity,
+  workspaceActivityPayload,
+  type WorkspaceActivityScope,
+} from "../../ipc/workspaceActivityBroadcast";
+import { createDesktopWorkspaceCallbacks } from "../../workspaces/desktopWorkspaceCallbacks";
+import type { RegistryEntry } from "../../workspaces/registryStore";
+import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
+import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
+import { canvasFolder, newCanvas } from "./canvasStore";
+
+vi.hoisted(() => {
+  class ObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  Object.assign(globalThis, {
+    ResizeObserver: ObserverStub,
+    IntersectionObserver: ObserverStub,
+  });
+});
+
+Element.prototype.scrollIntoView = () => undefined;
+
+const { CanvasShell } = await import("./CanvasShell");
+const { PendingSendsProvider } = await import("../workbench/pendingSends");
+
+const HOME: WorkspaceSummary = {
+  workspaceId: "home",
+  rootPath: "/tmp/home",
+  kind: "personal",
+  mode: "local-first",
+  sync: "on",
+};
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+/** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
+async function openHome(cards: Card[] = [], firstLookupError?: Error) {
+  const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
+    ...newCanvas(title),
+    roomId: `room-${index}`,
+    cards,
+  }));
+  const texts = new Map(
+    layouts.map((layout) => [
+      `${canvasFolder(layout.id)}/canvas.dohc.json`,
+      JSON.stringify(layout),
+    ]),
+  );
+  const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
+  const known = new Map<string, string>();
+  const failing = new Set<string>();
+  const held: { lookup?: Promise<void> } = {};
+  const cache = new WorkspaceFileListingCache();
+  const attachment = Symbol("home");
+  const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+  const named: Record<string, unknown> = {
+    platform: "win32",
+    openWorkspace: async () => ({ workspace: HOME }),
+    onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    listChatChannels: async () => ({
+      channels: layouts.map((layout, index) => ({
+        id: layout.roomId,
+        name: layout.channelName,
+        folderPath: canvasFolder(layout.id),
+        kind: "channel",
+        type: "chat",
+        createdAtMs: index,
+      })),
+    }),
+    listWorkspaceFiles: async () => {
+      reads.listings += 1;
+      const listing = await cache.list({
+        workspaceId: HOME.workspaceId,
+        attachmentId: attachment,
+        allowCached: true,
+        load: async () => {
+          reads.walks += 1;
+          return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
+        },
+      });
+      return { ...listing, visibility: { status: "ready", rules: [] } };
+    },
+    readWorkspaceText: async ({ relativePath }: { relativePath: string }) => {
+      const text = texts.get(relativePath);
+      if (text === undefined) throw new Error(`No ${relativePath}`);
+      reads.layouts += 1;
+      return { text, contentHash: text, truncated: false };
+    },
+    describeWorkReferences: async ({ references }: { references: string[] }) => {
+      reads.links += 1;
+      if (firstLookupError && known.size === 0) throw firstLookupError;
+      await held.lookup;
+      if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
+      return {
+        links: references.map((reference) => {
+          const path = failing.has(reference) ? undefined : known.get(reference);
+          return {
+            reference,
+            kind: path ? "file" : null,
+            label: path ?? "",
+            open: path ? { to: "file", path } : null,
+          };
+        }),
+      };
+    },
+    listChatUnread: async () => {
+      reads.runs += 1;
+      return { chats: [] };
+    },
+  };
+  vi.stubGlobal(
+    "dohcDesktop",
+    new Proxy(named, {
+      get(target, key) {
+        if (typeof key !== "string" || key === "then") return undefined;
+        if (key in target) return target[key];
+        if (/^on[A-Z]/u.test(key)) return () => () => undefined;
+        return () => new Promise(() => undefined);
+      },
+    }),
+  );
+  const entry: RegistryEntry = {
+    workspaceId: HOME.workspaceId,
+    rootPath: HOME.rootPath,
+    kind: "personal",
+    mode: "local-first",
+  };
+  const authorities = createWorkspaceAuthorityOwner({
+    findWorkspace: () => entry,
+    canonicalizeRoot: (path) => path,
+    createState: () => ({}),
+    disposeState: () => undefined,
+  });
+  const send = coalesceWorkspaceActivity((scope) =>
+    broadcastWorkspaceActivity({
+      windows: [
+        {
+          webContents: {
+            id: 1,
+            send: (_channel, event) => {
+              for (const listener of listeners) listener(event as WorkspaceActivityEvent);
+            },
+          },
+        },
+      ],
+      activeWorkspaceIdOf: () => HOME.workspaceId,
+      scope,
+    }),
+  );
+  const notifyRenderer = (scope?: WorkspaceActivityScope) => {
+    cache.invalidate(workspaceActivityPayload(scope));
+    send(scope);
+  };
+  const callbacks = createDesktopWorkspaceCallbacks({
+    findWorkspace: () => entry,
+    requireWorkspaceAuthority: (id) => authorities.acquire(id),
+    notifyRenderer,
+    workspaceAuthorities: authorities,
+    chatDispatchService: { scanWorkspace: async () => undefined },
+    collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
+  });
+  render(
+    <PendingSendsProvider workspaceId={HOME.workspaceId}>
+      <CanvasShell
+        workspace={HOME}
+        workspaces={[HOME]}
+        settings={null}
+        accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
+        refreshWorkspaceRegistry={async () => [HOME]}
+      />
+    </PendingSendsProvider>,
+  );
+  const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
+  await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
+  // The desk reconciles every canvas once after it opens.
+  await settle();
+  const after = async (event: () => void) => {
+    const before = { ...reads };
+    act(event);
+    await settle();
+    return {
+      layouts: reads.layouts - before.layouts,
+      listings: reads.listings - before.listings,
+      walks: reads.walks - before.walks,
+      runs: reads.runs - before.runs,
+      links: reads.links - before.links,
+    };
+  };
+  return {
+    after,
+    known,
+    failing,
+    held,
+    notifyRenderer,
+    statusChanged: callbacks.notifyStatusChanged,
+    sync: callbacks.createRelayOnChange(entry),
+    entry,
+  };
+}
+
+it("rereads run status, and no layout or file listing, when only a message, a run or the sync status changed", async () => {
+  const home = await openHome();
+  const quiet = { layouts: 0, listings: 0, walks: 0, runs: 1, links: 0 };
+  expect(await home.after(() => home.statusChanged(home.entry))).toEqual(quiet);
+  expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
+});
+
+const reference = "a".repeat(43);
+const card = {
+  id: "00000000-0000-4000-8000-000000000001",
+  reference,
+  z: 0,
+  bounds: { x: 0, y: 0, width: 400, height: 300 },
+};
+
+it("looks again for a widget's missing file on a status change, until it is found", async () => {
+  const home = await openHome([card]);
+  // The canvas asks once more by itself, then waits.
+  await home.after(() => undefined);
+  expect(await home.after(() => undefined)).toMatchObject({ links: 0 });
+  const looked = { layouts: 0, listings: 0, walks: 0, links: 1 };
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
+  home.known.set(reference, "Notes/late.md");
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again for a widget's missing file when a save elsewhere shares the status change's batch", async () => {
+  const home = await openHome([card]);
+  await home.after(() => undefined);
+  const saved = () =>
+    home.notifyRenderer({
+      workspaceId: HOME.workspaceId,
+      paths: ["Notes/other.md"],
+      pathSetChanged: false,
+    });
+  expect(await home.after(saved)).toMatchObject({ links: 0 });
+  const reads = await home.after(() => {
+    home.sync({ files: false });
+    saved();
+  });
+  expect(reads).toMatchObject({ layouts: 0, links: 1 });
+});
+
+it("looks again on a status change after the first lookup failed", async () => {
+  const home = await openHome([card], new Error("restarting"));
+  await home.after(() => undefined);
+  home.known.set(reference, "Notes/late.md");
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({
+    layouts: 0,
+    links: 1,
+  });
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again on a status change after one widget's lookup failed and kept its old file", async () => {
+  const other = "b".repeat(43);
+  const second = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: other };
+  const home = await openHome([card, second]);
+  home.known.set(reference, "Notes/moved.md").set(other, "Notes/other.md");
+  await home.after(() => home.sync({ files: true }));
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+  home.failing.add(reference);
+  await home.after(() => home.sync({ files: true }));
+  home.failing.clear();
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again after a lookup that failed for one widget, when the status changed while it ran", async () => {
+  const other = "b".repeat(43);
+  const second = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: other };
+  const home = await openHome([card, second]);
+  home.known.set(reference, "Notes/moved.md").set(other, "Notes/other.md");
+  await home.after(() => home.sync({ files: true }));
+  home.failing.add(reference);
+  let release = () => {};
+  home.held.lookup = new Promise((resolve) => (release = resolve));
+  await home.after(() => home.sync({ files: true }));
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+  // The held lookup asks for the failed widget alone, then all of it runs once more.
+  expect(await home.after(() => release())).toMatchObject({ links: 3 });
+  home.failing.clear();
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("rereads every layout and the listing after a sync pass that may have changed files", async () => {
+  const home = await openHome();
+  const reads = await home.after(() => home.sync({ files: true }));
+  expect(reads).toMatchObject({ layouts: 3, runs: 1 });
+  expect(reads.listings).toBeGreaterThan(0);
+});
+
+it("keeps a file change broad when a status change shares its batch", async () => {
+  const home = await openHome();
+  const reads = await home.after(() => {
+    home.sync({ files: false });
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+    home.statusChanged(home.entry);
+  });
+  expect(reads).toMatchObject({ layouts: 3, walks: 1 });
+});
