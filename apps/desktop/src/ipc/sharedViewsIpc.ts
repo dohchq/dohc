@@ -233,6 +233,14 @@ export function registerSharedViewsIpcHandlers<
   const SHARE_INFO_READ_TIMEOUT_MS = 15_000;
   const accessStatements = new Map<string, number>();
   const accessStatementsFor = (workspaceId: string) => accessStatements.get(workspaceId) ?? 0;
+  // The same for whether a link's grant decides, which refreshes also save.
+  const fromLinkStatements = new Map<string, number>();
+  const fromLinkStatementsFor = (workspaceId: string) => fromLinkStatements.get(workspaceId) ?? 0;
+  const countFromLinkStatement = (workspaceId: string) => {
+    const count = fromLinkStatementsFor(workspaceId) + 1;
+    fromLinkStatements.set(workspaceId, count);
+    return count;
+  };
 
   // Truthy when the copy can take its level: "recorded" when it has the
   // identity, "unneeded" when its levels list no Edit, so it sends no file
@@ -1137,6 +1145,8 @@ export function registerSharedViewsIpcHandlers<
                 }
                 const overtaken = levelReadOvertaken();
                 if (overtaken) widenedPin = null;
+                const statedFromLink = overtaken ? undefined : info.fromLink;
+                if (statedFromLink !== undefined) countFromLinkStatement(workspace.workspaceId);
                 statedLevel =
                   info.statedShareId === current.shareView.shareId
                     ? recordedShareSelector(info.selector)?.access
@@ -1153,7 +1163,7 @@ export function registerSharedViewsIpcHandlers<
                     info,
                   ),
                   genericChatWritable: info.genericChatWritable,
-                  ...(info.fromLink !== undefined ? { fromLink: info.fromLink } : {}),
+                  ...(statedFromLink !== undefined ? { fromLink: statedFromLink } : {}),
                   // Forget clears the email, so a reopened share takes the server's. A share that has one keeps it.
                   granterEmail: current.shareView.granterEmail ?? info.granterEmail,
                   subjectName: info.subjectName,
@@ -1548,11 +1558,18 @@ export function registerSharedViewsIpcHandlers<
                 recordedShareSelector(operation.workspace.shareView?.grantedSelector)?.access;
               let stated;
               let levelAtRead: ShareAccess | undefined = pin.access;
+              let fromLinkBefore = fromLinkStatementsFor(workspace.workspaceId);
               try {
                 stated = await readAccess();
-                if (pinnedLevel() !== levelAtRead) {
+                // A refresh or another window's check answered meanwhile, and
+                // nothing says which answer is newer, so this one asks again.
+                if (
+                  pinnedLevel() !== levelAtRead ||
+                  fromLinkStatementsFor(workspace.workspaceId) !== fromLinkBefore
+                ) {
                   scoped.assertCurrent();
                   levelAtRead = pinnedLevel();
+                  fromLinkBefore = fromLinkStatementsFor(workspace.workspaceId);
                   stated = await readAccess();
                 }
               } catch (error) {
@@ -1583,6 +1600,11 @@ export function registerSharedViewsIpcHandlers<
               }
               scoped.assertCurrent();
               const statedAccess = stated.access;
+              const fromLinkStatement =
+                stated.fromLink !== undefined &&
+                fromLinkStatementsFor(workspace.workspaceId) === fromLinkBefore
+                  ? countFromLinkStatement(workspace.workspaceId)
+                  : null;
               // Main's write gate reads a membership's levels from its stored
               // reach, so the relay's reach goes in with a new level. It is read
               // under the same deadline, before the record it is compared with.
@@ -1725,8 +1747,13 @@ export function registerSharedViewsIpcHandlers<
                 notifyRenderer({ workspaceId: workspace.workspaceId, summaryChanged: true });
               }
               // A name can end while the link they opened still gives the same
-              // level. No pull reports that, so this check keeps it current.
-              if (stated.fromLink !== undefined && committed.fromLink !== stated.fromLink) {
+              // level. No pull reports that, so this check keeps it current,
+              // unless a newer answer went in while it saved the level.
+              if (
+                fromLinkStatement !== null &&
+                fromLinkStatement === fromLinkStatementsFor(workspace.workspaceId) &&
+                committed.fromLink !== stated.fromLink
+              ) {
                 await setWorkspaceShareView(workspace.workspaceId, {
                   ...committed,
                   fromLink: stated.fromLink,

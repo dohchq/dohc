@@ -182,6 +182,70 @@ describe("metadata-only access checks", () => {
     expect(h.fetchInfo).not.toHaveBeenCalled();
   });
 
+  describe("when a refresh and a check overlap as the deciding grant changes", () => {
+    const check = (h: Awaited<ReturnType<typeof harness>>) =>
+      h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
+    const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger: "background" | "manual") =>
+      h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger });
+
+    it.each([
+      ["a name that ended", false, true],
+      ["an invitation the refresh claimed", true, false],
+    ])("asks again when a refresh answered first: %s", async (_case, before, after) => {
+      const h = await harness();
+      h.workspace.shareView!.fromLink = before;
+      const older = Promise.withResolvers<{ access: "edit"; fromLink: boolean }>();
+      h.fetchAccess
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValue({ access: "edit", fromLink: after });
+      const checking = check(h);
+      await vi.waitFor(() => expect(h.fetchAccess).toHaveBeenCalledOnce());
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink: after });
+      await refresh(h, "manual");
+      expect(h.workspace.shareView!.fromLink).toBe(after);
+      older.resolve({ access: "edit", fromLink: before });
+      await checking;
+      expect(h.fetchAccess).toHaveBeenCalledTimes(2);
+      expect(h.workspace.shareView!.fromLink).toBe(after);
+    });
+
+    it("keeps a check's answer over a refresh that asked first, and refreshes again", async () => {
+      const h = await harness();
+      h.workspace.shareView!.fromLink = false;
+      const older = Promise.withResolvers<typeof info & { fromLink: boolean }>();
+      h.fetchInfo.mockReturnValueOnce(older.promise);
+      const refreshing = refresh(h, "manual");
+      await vi.waitFor(() => expect(h.fetchInfo).toHaveBeenCalledOnce());
+      h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: true });
+      await check(h);
+      older.resolve({ ...info, fromLink: false });
+      await refreshing;
+      expect(h.workspace.shareView!.fromLink).toBe(true);
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
+      await refresh(h, "background");
+      expect(h.fetchInfo).toHaveBeenCalledTimes(2);
+      expect(h.workspace.shareView!.fromLink).toBe(true);
+    });
+
+    it("keeps the later answer when two windows check at once", async () => {
+      const h = await harness();
+      h.workspace.shareView!.fromLink = true;
+      const older = Promise.withResolvers<{ access: "edit"; fromLink: boolean }>();
+      h.fetchAccess
+        .mockReturnValueOnce(older.promise)
+        .mockResolvedValue({ access: "edit", fromLink: true });
+      const first = check(h);
+      await vi.waitFor(() => expect(h.fetchAccess).toHaveBeenCalledOnce());
+      const { channel } = sharedViewAccessOperations.checkSharedViewAccess;
+      expect(
+        await h.handlers.get(channel)!({ sender: "another window", trusted: true }, payload),
+      ).toMatchObject({ status: "current" });
+      older.resolve({ access: "edit", fromLink: false });
+      await first;
+      expect(h.workspace.shareView!.fromLink).toBe(true);
+    });
+  });
+
   describe("when the owner raised this person's level", () => {
     const check = (h: Awaited<ReturnType<typeof harness>>) =>
       h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
