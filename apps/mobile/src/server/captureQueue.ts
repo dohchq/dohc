@@ -235,7 +235,7 @@ export function createCaptureQueue(options: {
   /** Captures the server has, whose rows are still to go. They are never sent or read again. */
   const saved = new Map<string, Extract<CaptureReply, { ok: true }>>();
   /** Being discarded, so they are never sent while their rows' delete waits its turn. */
-  const discarding = new Set<string>();
+  const discarding = new Map<string, Promise<void>>();
   const notified = new Set<string>();
   const listeners = new Set<() => void>();
 
@@ -654,24 +654,40 @@ export function createCaptureQueue(options: {
         throw new Error("The sign-in ended.");
       return photo;
     },
-    async discard(requestId) {
+    discard(requestId) {
       const at = epoch;
       const item = items.get(requestId);
       // Only the signed-in account's: another's row stays, whoever asks.
-      if (!item || item.origin !== session?.origin || item.accountId !== session.userId) return;
-      discarding.add(requestId);
+      if (!item || item.origin !== session?.origin || item.accountId !== session.userId)
+        return Promise.resolve();
+      const under = discarding.get(requestId);
+      if (under) return under;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
-      try {
-        const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
-        if (await mutateDb(at, ...deletes)) {
-          settle(requestId);
-          changed();
-        }
-      } finally {
-        discarding.delete(requestId);
-        pump();
-      }
+      const run = mutateDb(at, ...ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId)))
+        .then(
+          (deleted) => {
+            if (!deleted) return;
+            settle(requestId);
+            changed();
+          },
+          (error: unknown) => {
+            // The person meant it gone, so it is never sent. Its row says so, and Discard tries again.
+            const left = items.get(requestId);
+            if (epoch === at && left) {
+              const reason = workspaceWords.captureCouldntDiscard;
+              items.set(requestId, { ...left, stage: "withheld", reason });
+              changed();
+            }
+            throw error;
+          },
+        )
+        .finally(() => {
+          if (discarding.get(requestId) === run) discarding.delete(requestId);
+          pump();
+        });
+      discarding.set(requestId, run);
+      return run;
     },
     signOutCount() {
       if (status !== "ready") return null;

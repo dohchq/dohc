@@ -113,15 +113,15 @@ function SettingsScreen() {
     ]);
     const counts = outbox.signOutCounts();
     // A damaged file goes whole, with what every account left in it.
-    const message =
-      outbox.state().status === "damaged"
-        ? chatWords.deleteDamagedBody
-        : accountWords.signOutBody(
-            counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
-            captureQueue.signOutCount(),
-            sketches,
-            pages,
-          );
+    const damaged = outbox.state().status === "damaged";
+    const message = damaged
+      ? chatWords.deleteDamagedBody
+      : accountWords.signOutBody(
+          counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+          captureQueue.signOutCount(),
+          sketches,
+          pages,
+        );
     if (
       await confirm({
         title: accountWords.signOutTitle(server),
@@ -129,8 +129,10 @@ function SettingsScreen() {
         confirm: accountWords.signOut,
         destructive: true,
       })
-    )
+    ) {
+      if (damaged) outbox.agreeToDestroy();
       leave();
+    }
   }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
   // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
   const retrySignOut = () => (outbox.state().status === "damaged" ? void signOut() : leave());

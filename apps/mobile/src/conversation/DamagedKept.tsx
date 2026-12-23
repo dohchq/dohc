@@ -9,13 +9,16 @@ import type { Outbox } from "../server/outbox";
 import { useTheme } from "../theme";
 
 /** Asks before anything deletes a damaged kept.db, which can't say whose anything in it is. */
-export const confirmDeleteDamaged = () =>
-  confirm({
+export async function confirmDeleteDamaged(outbox: Outbox): Promise<boolean> {
+  const agreed = await confirm({
     title: chatWords.deleteDamagedTitle,
     message: chatWords.deleteDamagedBody,
     confirm: chatWords.deleteDamagedConfirm,
     destructive: true,
   });
+  if (agreed) outbox.agreeToDestroy();
+  return agreed;
+}
 
 // A damaged kept.db stays until the person deletes it: nothing replaces a damaged file on its own. A failed delete says
 // so in place, with Try again, which repeats the delete already confirmed, unless `live` says the screen has moved on.
@@ -29,7 +32,7 @@ export function DamagedKept(props: { outbox: Outbox; live(): boolean; onDeleted?
     });
   };
   const ask = async () => {
-    if (await confirmDeleteDamaged()) remove();
+    if (await confirmDeleteDamaged(props.outbox)) remove();
   };
   return (
     <View>

@@ -182,7 +182,7 @@ export function Connect() {
 
   // kept.db can be found damaged since the person agreed, and Sign out then deletes it whole.
   async function retrySignOut() {
-    if (outbox.state().status === "damaged" && !(await confirmDeleteDamaged())) return;
+    if (outbox.state().status === "damaged" && !(await confirmDeleteDamaged(outbox))) return;
     await account.signOut().catch(() => undefined);
   }
 

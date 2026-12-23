@@ -752,6 +752,25 @@ describe("a damaged kept.db", () => {
     await vi.waitFor(() => expect(requests(server, "post")).toHaveLength(1));
     second.stop();
   });
+
+  it("goes at Sign out only once the person has agreed to lose all of it", async () => {
+    const disk = keptDisk();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    const { outbox, stop } = launch(disk, testServer());
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    let left = 0;
+    const leave = async () => void (left += 1);
+    // They agreed to lose their own work, before the file was found damaged.
+    await expect(outbox.signOut(leave)).rejects.toEqual(new OutboxError("not-deleted"));
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    expect(left).toBe(0);
+    expect(readFileSync(disk.path, "utf8")).toContain("not a database");
+    outbox.agreeToDestroy();
+    await outbox.signOut(leave);
+    expect(left).toBe(1);
+    expect(outbox.state().status).toBe("ready");
+    stop();
+  });
 });
 
 describe("Sign out on disk", () => {

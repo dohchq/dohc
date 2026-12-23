@@ -609,9 +609,8 @@ function Files({
                 {capture.stage === "queued"
                   ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
                   : `${workspaceWords.captureFailed(captureTitle(capture))} ${
-                      capture.stage === "withheld"
-                        ? workspaceWords.captureCouldntKeep
-                        : (capture.reason ?? "")
+                      capture.reason ??
+                      (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
                     }`}
               </Text>
               {canEditFiles && capture.stage !== "queued" ? (

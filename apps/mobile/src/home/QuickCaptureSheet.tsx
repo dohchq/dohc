@@ -418,6 +418,11 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
+        {unread && !error ? (
+          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+            {workspaceWords.capturePhotoLost}
+          </Text>
+        ) : null}
         {picture || unread ? (
           <View style={styles.photo}>
             {picture ? (

@@ -754,6 +754,27 @@ describe("a capture's photo", () => {
     expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
   });
 
+  it("stays unsent when its discard fails, however often it was pressed, until one goes through", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await queue.enqueue({ ...photo, requestId: "r-1" });
+    disk.failWrites = /DELETE FROM captures/;
+    const presses = [queue.discard("r-1"), queue.discard("r-1")];
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    for (const press of presses) await expect(press).rejects.toThrow();
+    queue.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(queue.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    disk.failWrites = null;
+    await queue.discard("r-1");
+    expect([queue.state().items, photos(disk)]).toEqual([[], []]);
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
   it("rests after a failed try, so another home's goes, and stops where photos are no longer taken", async () => {
     const disk = keptDisk();
     const server = testServer();

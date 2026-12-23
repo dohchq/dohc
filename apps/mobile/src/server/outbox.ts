@@ -223,6 +223,11 @@ export interface Outbox {
     target: DiscardTarget,
     options?: { readonly unsent?: boolean; readonly withheld?: boolean },
   ): Promise<void>;
+  /**
+   * The person agreed that a damaged kept.db goes whole, with every account's work in it. Sign out destroys one only
+   * then, since the file can be found damaged after they agreed to lose their own.
+   */
+  agreeToDestroy(): void;
   /** Deletes a damaged kept.db, which the person was warned holds every message waiting on this phone, then reads. */
   deleteDamaged(): Promise<void>;
   /**
@@ -443,6 +448,7 @@ export function createOutbox(options: {
   /** Aborts to cut every retry wait short. */
   let nudge = new AbortController();
   let snapshot: OutboxState | null = null;
+  let agreed = false;
 
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(run: () => Promise<T>): Promise<T> {
@@ -1191,6 +1197,10 @@ export function createOutbox(options: {
       });
     },
 
+    agreeToDestroy() {
+      agreed = true;
+    },
+
     deleteDamaged() {
       const at = epoch;
       return serial(async () => {
@@ -1290,9 +1300,12 @@ export function createOutbox(options: {
       status = "loading";
       changed();
       return serial(async () => {
-        // A damaged file can't be read for its rows. The sheet warned that Sign out deletes any it has.
-        if (damaged) await store.destroy();
-        else if (accounts.some((account) => account !== null)) {
+        // A damaged file can't be read for its rows, so it goes whole or not at all.
+        if (damaged) {
+          if (!agreed) throw new OutboxError("not-deleted");
+          await store.destroy();
+          agreed = false;
+        } else if (accounts.some((account) => account !== null)) {
           await transact(async (sql) => {
             for (const account of accounts) if (account) await deleteAccountRows(sql, account);
             // Every account's Notice list is a read copy the sign-in change deletes anyway. Deleting it here puts it
