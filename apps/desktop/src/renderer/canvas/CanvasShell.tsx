@@ -158,6 +158,7 @@ import {
   markerId,
   newCanvas,
   referenceFor,
+  threadsOn,
   activityMovesSources,
   listHistoryCards,
   resolveCardsReporting,
@@ -969,6 +970,25 @@ function Desk({
   }, [records, id]);
   const cameraFor = (canvas: string): Camera => cameras.current[canvas] ?? blankCamera;
   const camera = id ? cameraFor(id) : blankCamera;
+  // The part of a canvas in view, or the part it opens on.
+  function viewOf(canvas: string) {
+    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
+    const camera = cameras.current[canvas];
+    const saved = camera ? null : readLocal(localKey + ":" + canvas, CameraState);
+    const zoom = camera?.zoom ?? saved?.zoom ?? 1;
+    return {
+      center:
+        (selected.current === canvas ? stage.current?.center() : null) ??
+        saved?.center ??
+        world(camera ?? blankCamera, area.center),
+      size: { width: area.width / zoom, height: area.height / zoom },
+    };
+  }
+  // The threads a new widget must not cover. A failed read doesn't stop the widget.
+  async function threadsToClear(canvas: string) {
+    if (canvas === id && localThreads) return localThreads;
+    return threadsOn(workspaceId, canvas).catch(() => []);
+  }
   const warmCanvases = useWarmCanvases(
     workspaceId,
     id,
@@ -1197,21 +1217,18 @@ function Desk({
       if (!record.layout.cards.some((c) => c.id === placementId && isBrowserCard(c)))
         return ack({ error: "No matching canvas browser is open." });
     } else {
-      const camera = cameraFor(canvasId);
-      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-      const size = { width: area.width / camera.zoom, height: area.height / camera.zoom };
-      const center = world(camera, area.center);
+      const threads = await threadsToClear(canvasId);
+      const { center, size } = viewOf(canvasId);
       let placed: string | undefined;
       const added = edit(canvasId, (now) => {
         const { focus } = placeCards(now, [{ source, reference: "browser" }], center, size, center);
         if (!focus) return now;
         placed = focus.id;
-        const links = canvasId === id ? (localThreads ?? []) : [];
-        const others = [...now.cards.filter((c) => !isBrowserCard(c)), ...links];
+        const others = [...now.cards.filter((c) => !isBrowserCard(c)), ...threads];
         const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
         placedBounds =
           onNewestPage(now.cards, others, focus.bounds, view) ??
-          freeSpace([...now.cards, ...links], focus.bounds, center, size);
+          freeSpace([...now.cards, ...threads], focus.bounds, center, size);
         return { ...now, cards: [...now.cards, { ...focus, bounds: placedBounds }] };
       });
       placementId = added ? placed : undefined;
@@ -1668,10 +1685,7 @@ function Desk({
     setPrefs((p) => ({ ...p, pinned: toggle(p.pinned, canvas) }));
   }
   function threadBounds(layout: Layout) {
-    const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-    const camera = cameraFor(layout.id);
-    const center = stage.current?.center() ?? world(camera, area.center);
-    const size = { width: area.width / camera.zoom, height: area.height / camera.zoom };
+    const { center, size } = viewOf(layout.id);
     return freeSpace(
       [...layout.cards, ...(localThreads ?? [])],
       {
@@ -1930,15 +1944,8 @@ function Desk({
         else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
       });
-      const camera = cameraFor(canvas);
-      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-      const center =
-        (selected.current === canvas ? stage.current?.center() : null) ??
-        world(camera, area.center);
-      const size = {
-        width: area.width / camera.zoom,
-        height: area.height / camera.zoom,
-      };
+      const { center, size } = viewOf(canvas);
+      const threads = await threadsToClear(canvas);
       const items: { source: Source; reference: string }[] = [];
       for (let i = 0; i < pending.length; i += 16) {
         const batch = pending.slice(i, i + 16);
@@ -2025,7 +2032,7 @@ function Desk({
             !at &&
             !position.current &&
             items.length === 1 &&
-            !localThreads?.length &&
+            !threads.length &&
             now.cards.length === 1
           ) {
             const bounds = beside(now.cards[0]!.bounds, focus.bounds, size);
@@ -2035,13 +2042,7 @@ function Desk({
             }
           }
           if (!existing && items.length === 1) {
-            const bounds = freeSpace(
-              [...now.cards, ...(localThreads ?? [])],
-              focus.bounds,
-              center,
-              size,
-              at,
-            );
+            const bounds = freeSpace([...now.cards, ...threads], focus.bounds, center, size, at);
             stage.current?.reveal(bounds, "nearest");
             return { ...now, cards: [...now.cards, { ...focus, bounds }] };
           }
@@ -2466,6 +2467,8 @@ function Desk({
     tabs,
     notice,
     report,
+    viewOf,
+    threadsToClear,
     moveThread,
     removeThread,
     startRunning,
@@ -2483,7 +2486,6 @@ function Desk({
     launches,
     threadDrafts,
     roomReads,
-    localKey,
     workspaceSync: !!workspace.sync,
     stage,
     setNames,
@@ -3423,6 +3425,8 @@ interface LayerDeskBridge {
   tabs: ReadonlyArray<{ id: string; title: string }>;
   notice: CanvasContext["notice"];
   report: CanvasContext["report"];
+  viewOf: (canvas: string) => { center: Point; size: Pick<Bounds, "width" | "height"> };
+  threadsToClear: (canvas: string) => Promise<readonly CanvasThreadLink[]>;
   moveThread: (canvasId: string, linkId: string, bounds: Bounds) => Promise<void>;
   removeThread: (canvasId: string, linkId: string, bounds: Bounds) => void;
   startRunning: (target: View) => void;
@@ -3440,7 +3444,6 @@ interface LayerDeskBridge {
   launches: RefObject<Map<string, string>>;
   threadDrafts: RefObject<ThreadDrafts>;
   roomReads: ChatThreadReads;
-  localKey: string;
   workspaceSync: boolean;
   stage: RefObject<CanvasStageHandle | null>;
   setNames: Dispatch<SetStateAction<Record<string, string>>>;
@@ -3713,7 +3716,7 @@ const CanvasLayer = memo(function CanvasLayer({
     [canvas, threadsByKey, deskRef],
   );
   const onReuse = useCallback(
-    (key: string, target: string) => {
+    async (key: string, target: string) => {
       const d = deskRef.current;
       const tab = d.tabs.find((t) => t.id === target);
       if (!visible || !tab || target === canvas) return;
@@ -3723,17 +3726,11 @@ const CanvasLayer = memo(function CanvasLayer({
         return d.notice("Open this widget’s source before adding it to another canvas.");
       if (source.kind === "room") return d.notice("Each canvas has its own Room.");
       const copyId = crypto.randomUUID();
-      const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-      const targetCamera = d.cameras.current[target];
-      const saved = targetCamera ? null : readLocal(d.localKey + ":" + target, CameraState);
-      const center = targetCamera
-        ? world(targetCamera, area.center)
-        : (saved?.center ?? { x: 0, y: 0 });
-      const zoom = targetCamera?.zoom ?? saved?.zoom ?? 1;
-      const size = { width: area.width / zoom, height: area.height / zoom };
+      const threads = await d.threadsToClear(target);
+      const { center, size } = d.viewOf(target);
       let present = false;
       const added = d.edit(target, (layout) => {
-        const bounds = freeSpace(layout.cards, card.bounds, center, size);
+        const bounds = freeSpace([...layout.cards, ...threads], card.bounds, center, size);
         const next = restoreCard(layout, {
           ...card,
           id: copyId,
