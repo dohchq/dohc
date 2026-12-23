@@ -27,6 +27,7 @@ export const accountWords = {
   scanOnComputer: "On a connected computer, look for Connect a phone in Settings.",
   checkServer: (host: string) => `Connect to ${host}?`,
   reconnecting: "Reconnecting to finish signing in…",
+  finishingSignIn: "Finishing sign-in…",
   signingInTo: (server: string) => `Signing in to ${server}`,
   forgetFailed: "dohc could not delete the sign-in saved on this phone.",
   couldNotSignIn: (server: string) =>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAccount, type Account, type StoredSignIn } from "./account";
+import { createAccount, parseSignIn, type Account, type StoredSignIn } from "./account";
 import { listWorkspaces } from "./api";
 import { ServerError } from "./client";
 import { type PendingSignOuts } from "./pushRegistration";
@@ -103,12 +103,18 @@ describe("signing in", () => {
       status: 200,
       body: { user: { id: "u-1", email: SAVED.email } },
     });
-    const reconnecting = vi.fn();
+    const steps: string[] = [];
     const code = vi.fn();
-    expect(await account.signIn(server.origin, code, reconnecting)).toBe("signed-in");
+    const signIn = account.signIn(
+      server.origin,
+      code,
+      (active) => steps.push(active ? "reconnecting" : "reconnected"),
+      () => steps.push("approved"),
+    );
+    expect(await signIn).toBe("signed-in");
     expect(tokens.current()?.userId).toBe("u-1");
     expect(code).toHaveBeenCalledOnce();
-    expect(reconnecting.mock.calls).toEqual([[true], [false]]);
+    expect(steps).toEqual(["approved", "reconnecting", "reconnected"]);
     expect(server.paths().filter((path) => path.endsWith("/token"))).toHaveLength(1);
   });
 
@@ -190,6 +196,69 @@ describe("signing in", () => {
       expect(signedIn(account).resumeHome).toBe(expected);
     },
   );
+
+  it("offers the ended sign-in again after a relaunch, until someone signs in or out", async () => {
+    const server = testServer();
+    const { store } = memoryStore(SAVED);
+    const launch = async () => {
+      const account = createAccount({
+        store,
+        fetch: server.fetch,
+        sleep: async () => {},
+        currentOwnerHome: () => "home-b",
+      });
+      await account.restore();
+      return account;
+    };
+    const end = async (account: Account) => {
+      server.on("GET", "/sync/account/workspaces", { status: 401 });
+      await expect(listWorkspaces(signedIn(account).client)).rejects.toMatchObject({
+        problem: "signed-out",
+      });
+      await vi.waitFor(async () =>
+        expect(await store.load()).toEqual({
+          origin: SAVED.origin,
+          userId: SAVED.userId,
+          home: "home-b",
+        }),
+      );
+    };
+    await end(await launch());
+    const relaunched = await launch();
+    expect(relaunched.state()).toMatchObject({ origin: SAVED.origin, ended: true });
+
+    serveSignIn(server, { status: 200, body: { user: { id: "u-1", email: SAVED.email } } });
+    await relaunched.signIn(SAVED.origin, vi.fn());
+    expect(signedIn(relaunched).resumeHome).toBe("home-b");
+
+    await end(relaunched);
+    await (await launch()).signOut();
+    expect((await launch()).state()).toMatchObject({ origin: null, ended: false });
+
+    // Signing out says so when what it should delete is still there.
+    await store.save({ origin: SAVED.origin, userId: SAVED.userId, home: null });
+    const stuck = await launch();
+    vi.spyOn(store, "clear").mockRejectedValueOnce(new Error("Keychain"));
+    await expect(stuck.signOut()).rejects.toThrow("Keychain");
+    await stuck.signOut();
+    expect(await store.load()).toBeNull();
+  });
+
+  it("reads back a saved or ended sign-in, and nothing damaged", () => {
+    const ended = { origin: SAVED.origin, userId: "u-1", home: null };
+    expect(parseSignIn(JSON.stringify(SAVED))).toEqual(SAVED);
+    expect(parseSignIn(JSON.stringify(ended))).toEqual(ended);
+    for (const damaged of [
+      "{",
+      "null",
+      JSON.stringify({ ...SAVED, email: undefined }),
+      JSON.stringify({ ...SAVED, origin: "not an address" }),
+      JSON.stringify({ ...ended, origin: "not an address" }),
+      JSON.stringify({ ...ended, origin: SAVED.origin + "/path" }),
+      JSON.stringify({ ...ended, userId: 1 }),
+    ])
+      expect(parseSignIn(damaged)).toBeNull();
+  });
 
   it("saves the token with its server and account, then signs in", async () => {
     const { server, tokens, account } = setup(null);

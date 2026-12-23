@@ -1,5 +1,5 @@
 import type { Fetch } from "./client";
-import type { SignInStore, StoredSignIn } from "./account";
+import type { EndedSignIn, SignInStore, StoredSignIn } from "./account";
 
 // Tests only: a server whose answers each test scripts, and a token store in memory.
 
@@ -86,7 +86,7 @@ export function deferred<T>() {
 
 export function memoryStore(initial: StoredSignIn | null = null) {
   const log: string[] = [];
-  let value = initial;
+  let value: StoredSignIn | EndedSignIn | null = initial;
   let saving: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
   let failingClears = 0;
@@ -96,7 +96,10 @@ export function memoryStore(initial: StoredSignIn | null = null) {
       return value;
     },
     async save(next) {
-      log.push("save");
+      if (!("token" in next)) {
+        log.push("end");
+        if (failingClears > 0) throw new Error("keychain refused the write");
+      } else log.push("save");
       if (saving) await saving;
       value = next;
     },
@@ -116,7 +119,8 @@ export function memoryStore(initial: StoredSignIn | null = null) {
   return {
     store,
     log,
-    current: () => value,
+    /** The sign-in with its token, or null once the token is gone. */
+    current: () => (value && "token" in value ? value : null),
     /** Holds every save until the returned function runs. */
     holdSaves() {
       const held = hold();

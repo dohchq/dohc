@@ -37,6 +37,8 @@ type Phase =
       readonly userCode: string;
       readonly approvalUrl: string;
       readonly reconnecting: boolean;
+      /** The code is spent. Only the account is left to read. */
+      readonly approved: boolean;
     };
 
 // Plain HTTP to the development server only in a development build.
@@ -123,11 +125,23 @@ export function Connect() {
       const result = await account.signIn(
         origin,
         (code) => {
-          setPhase({ kind: "code", server: serverName(origin), reconnecting: false, ...code });
+          setPhase({
+            kind: "code",
+            server: serverName(origin),
+            reconnecting: false,
+            approved: false,
+            ...code,
+          });
           void openApproval(code.approvalUrl);
         },
         (reconnecting) => {
           setPhase((current) => (current.kind === "code" ? { ...current, reconnecting } : current));
+        },
+        () => {
+          void closeApproval();
+          setPhase((current) =>
+            current.kind === "code" ? { ...current, approved: true } : current,
+          );
         },
       );
       if (result === "cancelled") return;
@@ -209,20 +223,24 @@ export function Connect() {
               <Text style={[styles.title, { color: theme.ink }]}>
                 {accountWords.signingInTo(phase.server)}
               </Text>
-              <Text style={[styles.body, { color: theme.ink }]}>
-                {accountWords.approveInBrowser}
-              </Text>
-              <Text
-                style={[styles.code, { color: theme.ink }]}
-                selectable
-                accessibilityLabel={phase.userCode.split("").join(" ")}
-              >
-                {phase.userCode}
-              </Text>
-              <Button
-                label={accountWords.openBrowser}
-                onPress={() => void openApproval(phase.approvalUrl)}
-              />
+              {phase.approved ? null : (
+                <>
+                  <Text style={[styles.body, { color: theme.ink }]}>
+                    {accountWords.approveInBrowser}
+                  </Text>
+                  <Text
+                    style={[styles.code, { color: theme.ink }]}
+                    selectable
+                    accessibilityLabel={phase.userCode.split("").join(" ")}
+                  >
+                    {phase.userCode}
+                  </Text>
+                  <Button
+                    label={accountWords.openBrowser}
+                    onPress={() => void openApproval(phase.approvalUrl)}
+                  />
+                </>
+              )}
               <View
                 style={styles.waiting}
                 accessibilityRole="text"
@@ -230,7 +248,11 @@ export function Connect() {
               >
                 <ActivityIndicator color={theme.muted} />
                 <Text style={[styles.note, { color: theme.muted }]}>
-                  {phase.reconnecting ? accountWords.reconnecting : accountWords.waitingForApproval}
+                  {phase.reconnecting
+                    ? accountWords.reconnecting
+                    : phase.approved
+                      ? accountWords.finishingSignIn
+                      : accountWords.waitingForApproval}
                 </Text>
               </View>
               <Button label={confirmWords.cancel} quiet onPress={cancel} />
