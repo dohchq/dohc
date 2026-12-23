@@ -11,25 +11,25 @@ import {
   siteHeader,
   siteFooter,
 } from "./pages.ts";
-import { canvases, guests, stock } from "./src/canvas/content.ts";
-import { fitCanvas } from "./src/canvas/fit.ts";
+import { liveHtml } from "./kits.ts";
+import { home } from "./src/canvas/content.ts";
 import { standHtml } from "./src/canvas/stand.ts";
-import { shellHtml } from "./src/canvas/view.ts";
 import { prefersMarkdown } from "./src/worker.ts";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const DEV_ASSETS = {
   headTags:
     '<link rel="stylesheet" href="/styles.css" /><link rel="stylesheet" href="/guides.css" />\n<script type="module" src="/src/navigation.ts"></script><script type="module" src="/src/analytics.ts"></script>',
+  canvasTags: '<link rel="stylesheet" href="/canvas.css" />',
 };
 const PAGE_BY_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.route, page]));
 const PAGE_BY_MD = new Map(GENERATED_PAGES.map((page) => [`/${page.markdownPath}`, page]));
 
-function exampleZip(slug: string) {
-  // Ship only the committed example, never local files dropped into its folder.
+function exampleZip(folders: readonly string[]) {
+  // Ship only the committed files, never local ones dropped into a folder.
   return execFileSync(
     "git",
-    ["archive", "--format=zip", "--add-file=LICENSE", "HEAD:examples", slug],
+    ["archive", "--format=zip", "--add-file=LICENSE", "HEAD:examples", ...folders],
     {
       cwd: REPO_ROOT,
     },
@@ -37,16 +37,11 @@ function exampleZip(slug: string) {
 }
 
 // The home page's canvas is in the HTML, so it paints before any script loads.
-// fitCanvas runs beside it to size the canvas to the window.
 function renderHomeCanvas(html: string): string {
   return html
-    .replace(
-      "<!-- canvas-demo -->",
-      () =>
-        `${shellHtml(canvases, { guests, stock })}<script>(${fitCanvas.toString()})(document.querySelector(".cx"))</script>`,
-    )
-    .replace("<!-- stand-shop -->", () => standHtml(stock, "shop"))
-    .replace("<!-- stand-fair -->", () => standHtml(stock, "fair"));
+    .replace("<!-- canvas-demo -->", () => liveHtml(home))
+    .replace("<!-- stand-shop -->", () => standHtml(home.lists.Stock!, "shop"))
+    .replace("<!-- stand-fair -->", () => standHtml(home.lists.Stock!, "fair"));
 }
 
 function escapeStyleContent(css: string): string {
@@ -85,10 +80,10 @@ function dohcPagesPlugin(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const pathname = (req.url ?? "/").split(/[?#]/)[0]!;
-        const slug = exampleArchives.get(pathname);
-        if (slug) {
+        const folders = exampleArchives.get(pathname);
+        if (folders) {
           res.setHeader("content-type", "application/zip");
-          res.end(exampleZip(slug));
+          res.end(exampleZip(folders));
           return;
         }
         if (pathname === "/guide-index.json") {
@@ -156,6 +151,27 @@ function dohcPagesPlugin(): Plugin {
         throw new Error("Expected index.html, privacy.html, and 404.html assets in Vite bundle.");
       }
 
+      const takeStyles = (name: string) => {
+        const asset = Object.values(bundle).find(
+          (each) => each.type === "asset" && each.names.includes(name),
+        );
+        if (asset?.type !== "asset" || typeof asset.source !== "string")
+          throw new Error(`Missing ${name} in site build`);
+        delete bundle[asset.fileName];
+        return `<style>${escapeStyleContent(asset.source)}</style>`;
+      };
+      const preload = (source: string) => {
+        const chunk = Object.values(bundle).find(
+          (each) => each.type === "chunk" && each.moduleIds.some((id) => id.endsWith(source)),
+        );
+        if (!chunk) throw new Error(`Missing ${source} in site build`);
+        return `<link rel="modulepreload" href="/${chunk.fileName}">`;
+      };
+      // Keep the guide styles off the home page, and the canvas styles off
+      // guides without a canvas.
+      const guideTags = takeStyles("guides.css");
+      const canvasTags = takeStyles("canvas.css");
+
       // Inline the small site stylesheet into every HTML entry so no page
       // waits on a render-blocking CSS round-trip.
       const inlinedAssets = new Set<string>();
@@ -166,24 +182,18 @@ function dohcPagesPlugin(): Plugin {
         delete bundle[assetPath];
       }
 
-      const assets = extractBuildPageAssets(privacy.source as string, notFound.source as string);
-      // Fetch the guide controls alongside navigation, only on pages that use them.
-      const controls = Object.values(bundle).find(
-        (asset) => asset.type === "chunk" && asset.isDynamicEntry && asset.name === "guides",
+      const { headTags } = extractBuildPageAssets(
+        privacy.source as string,
+        notFound.source as string,
       );
-      if (!controls) throw new Error("Missing guide controls in site build");
-      assets.headTags = `<link rel="modulepreload" href="/${controls.fileName}">\n${assets.headTags}`;
-      // Keep guide styles off the home page, but inline them for every guide.
-      const guides = Object.values(bundle).find(
-        (asset) => asset.type === "asset" && asset.names.includes("guides.css"),
-      );
-      if (guides?.type !== "asset" || typeof guides.source !== "string")
-        throw new Error("Missing guides.css in site build");
-      assets.headTags += `<style>${escapeStyleContent(guides.source)}</style>`;
-      delete bundle[guides.fileName];
-      const pages = renderAllGeneratedPages(REPO_ROOT, assets);
-      for (const [path, slug] of exampleArchives) {
-        this.emitFile({ type: "asset", fileName: path.slice(1), source: exampleZip(slug) });
+      // Fetch the controls alongside navigation, only on pages that use them.
+      const pages = renderAllGeneratedPages(REPO_ROOT, {
+        headTags: `${preload("/src/guides.ts")}\n${headTags}${guideTags}`,
+        canvasTags,
+        canvasScript: preload("/src/canvas/canvas.ts"),
+      });
+      for (const [path, folders] of exampleArchives) {
+        this.emitFile({ type: "asset", fileName: path.slice(1), source: exampleZip(folders) });
       }
       this.emitFile({
         type: "asset",
@@ -203,7 +213,7 @@ export default defineConfig({
   plugins: [dohcPagesPlugin()],
   build: {
     rolldownOptions: {
-      input: ["index.html", "privacy.html", "404.html", "guides.css"],
+      input: ["index.html", "privacy.html", "404.html", "guides.css", "canvas.css"],
     },
   },
   server: {

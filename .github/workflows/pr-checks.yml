@@ -176,6 +176,16 @@ jobs:
               - 'examples/workshop-island/**'
               - 'examples/quant-workbench/**'
               - 'examples/team-roadmap/**'
+              # Example canvases: apps/site draws them, and the desktop compiles their apps.
+              - 'examples/trip/**'
+              - 'examples/print-shop/**'
+              - 'examples/photoshoot/**'
+              - 'examples/pickleball-day/**'
+              - 'examples/product/**'
+              - 'examples/bookkeeping/**'
+              - 'examples/house-move/**'
+              - 'examples/content-calendar/**'
+              - 'examples/job-search/**'
               # The desktop daemon prebuild reads Cargo configuration.
               - '.cargo/**'
               # build-artifacts.test.mjs reads the desktop ignore rules.

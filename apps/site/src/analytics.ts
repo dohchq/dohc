@@ -153,8 +153,11 @@ function whenIdle() {
     if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 5000 });
     else setTimeout(load, 1000);
   };
-  // A browser can be idle before it has painted anything, so let two frames pass first.
-  requestAnimationFrame(() => requestAnimationFrame(idle));
+  // A browser can be idle before it has painted anything, so wait for the first paint.
+  new PerformanceObserver((_, observer) => {
+    observer.disconnect();
+    idle();
+  }).observe({ type: "paint", buffered: true });
 }
 
 if (document.readyState === "complete") whenIdle();

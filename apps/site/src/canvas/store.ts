@@ -1,33 +1,45 @@
-// The two lists the page shares. Every widget that shows a list draws from
-// here, so a change made in one place appears in all of them.
+// The lists on the page. Every widget that shows a list draws from here, so a
+// change made in one place appears in all of them.
 
-import { guests, stock, type Guest, type Print } from "./content.ts";
+import type { Cell, Lists } from "./content.ts";
 
-type ListName = "guests" | "stock";
-const copy = () => ({
-  guests: guests.map((g) => ({ ...g })),
-  stock: stock.map((p) => ({ ...p })),
-});
+export const lists: Lists = {};
+let seed: Lists = {};
+const watchers = new Set<(name: string) => void>();
 
-export const lists: { guests: Guest[]; stock: Print[] } = copy();
-const watchers = new Set<(name: ListName) => void>();
-
-export function onListChange(watch: (name: ListName) => void) {
+export function loadLists(from: Lists) {
+  seed = from;
+  Object.assign(lists, structuredClone(from));
+}
+export function onListChange(watch: (name: string) => void) {
   watchers.add(watch);
 }
-export function changed(name: ListName) {
+const changed = (name: string) => {
   for (const watch of watchers) watch(name);
-}
-export function sell(index: number, by = -1) {
-  const item = lists.stock[index];
-  if (!item || item.left + by < 0) return;
-  item.left += by;
-  changed("stock");
-}
+};
 export function resetLists() {
-  Object.assign(lists, copy());
-  changed("guests");
-  changed("stock");
+  loadLists(seed);
+  for (const name of Object.keys(lists)) changed(name);
+}
+
+/** A control's `data-cell` names the list, row and field it changes. */
+export function cellAt(path: string) {
+  const [name, row, field] = path.split("/") as [string, string, string];
+  const list = lists[name]!;
+  return {
+    field: list.fields[Number(field)]!,
+    value: list.rows[Number(row)]![Number(field)]!,
+    set(value: Cell) {
+      list.rows[Number(row)]![Number(field)] = value;
+      changed(name);
+    },
+  };
+}
+/** Adds to a count. It never goes below zero. */
+export function step(path: string, by: number) {
+  const cell = cellAt(path);
+  const next = Number(cell.value) + by;
+  if (next >= 0) cell.set(next);
 }
 
 /** Redraws an element and puts keyboard focus back on the same control. */

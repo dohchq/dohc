@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { beforeEach, expect, it, vi } from "vitest";
 import page from "../../index.html?raw";
-import { canvases, guests, stock } from "./content.ts";
+import { home } from "./content.ts";
 import { standHtml } from "./stand.ts";
 import { shellHtml } from "./view.ts";
 
@@ -11,6 +11,9 @@ const get = <T extends Element = HTMLElement>(selector: string) => {
   return found;
 };
 const click = (selector: string) => get(selector).click();
+const { canvases, lists } = home;
+const guests = lists.Guests!.rows;
+const stock = lists.Stock!;
 const card = (id: string) => `.cx [data-widget="${id}"]`;
 
 // The page as the build writes it, with the scripts that run on it.
@@ -32,7 +35,7 @@ beforeEach(async () => {
   vi.spyOn(Element.prototype, "clientWidth", "get").mockReturnValue(1200);
   const built = new DOMParser().parseFromString(
     page
-      .replace("<!-- canvas-demo -->", shellHtml(canvases, { guests, stock }))
+      .replace("<!-- canvas-demo -->", shellHtml(home))
       .replace("<!-- stand-shop -->", standHtml(stock, "shop"))
       .replace("<!-- stand-fair -->", standHtml(stock, "fair")),
     "text/html",
@@ -42,15 +45,17 @@ beforeEach(async () => {
 });
 
 it("updates the guest list when the planner marks a deposit as paid", () => {
-  const leo = guests.findIndex((guest) => guest.name === "Leo");
+  const leo = guests.findIndex(([name]) => name === "Leo");
   expect(get(card("planner")).textContent).toContain("2 of 4");
-  click(`${card("planner")} [data-paid="${leo}"]`);
-  expect(get<HTMLInputElement>(`${card("guests")} [data-paid="${leo}"]`).checked).toBe(true);
+  click(`${card("planner")} [data-cell="Guests/${leo}/3"]`);
+  expect(get<HTMLInputElement>(`${card("guests")} [data-cell="Guests/${leo}/3"]`).checked).toBe(
+    true,
+  );
   expect(get(card("planner")).textContent).toContain("3 of 4");
 });
 
 it("changes the stock everywhere it shows when a print sells", () => {
-  const left = stock[0]!.left;
+  const left = Number(stock.rows[0]![2]);
   click('[data-tab="shop"]');
   click('[data-stand="fair"] [data-sell="0"]');
   expect(get('[data-stand="shop"] output').textContent).toBe(`${left - 1} left`);
@@ -84,8 +89,8 @@ it("moves a guest and a widget with the arrow keys and keeps focus", () => {
     document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true }));
   click(`${card("guests")} [data-more]`);
   click('.cx-pop [data-view="board"]');
-  const jo = guests.findIndex((guest) => guest.name === "Jo");
-  get(`${card("guests")} [data-guest="${jo}"]`).focus();
+  const jo = guests.findIndex(([name]) => name === "Jo");
+  get(`${card("guests")} [data-chip="Guests/${jo}/1"]`).focus();
   press("ArrowRight");
   expect(document.activeElement!.closest("section")!.dataset.column).toBe("Going");
   expect(get(card("planner")).textContent).toContain("2 of 5");

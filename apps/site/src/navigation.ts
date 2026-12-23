@@ -76,3 +76,10 @@ if (guides) {
 
 const dialog = document.querySelector<HTMLDialogElement>(".doc-search");
 if (dialog) void import("./guides").then(({ setupGuides }) => setupGuides(dialog));
+
+const seed = document.querySelector("#canvas-seed");
+const shell = document.querySelector<HTMLElement>(".cx");
+if (seed && shell)
+  void import("./canvas/canvas").then(({ startCanvas }) =>
+    startCanvas(shell, JSON.parse(seed.textContent!)),
+  );

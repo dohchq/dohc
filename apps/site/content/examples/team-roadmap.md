@@ -1,9 +1,9 @@
 ## Try it
 
-1. In `roadmap-pm`, choose **Load sample roadmap**.
+1. In **Roadmap**, choose **Load sample roadmap**.
 2. Choose **+ → Apps** and select `team-roadmap/eng-triage`. Review **… → App access** and choose **Approve and open**.
 3. Choose **Triage** on a new item. Enter an estimate in days and choose **Mark triaged**.
-4. In `roadmap-pm`, choose **Plan** on that item. Pick a priority and a milestone, then choose **Save plan**.
+4. In **Roadmap**, choose **Plan** on that item. Pick a priority and a milestone, then choose **Save plan**.
 5. Add `team-roadmap/exec-rollup` from **+ → Apps** and approve its read access. Check how many items are planned.
 
 ## How the apps work together
@@ -12,9 +12,9 @@ All three apps use the same **Roadmap** list. Each can only use the actions you 
 
 | App | What you can do |
 | --- | --- |
-| `roadmap-pm` | Add items, plan milestones and archive finished work. |
-| `eng-triage` | Estimate, start, finish or reopen work. |
-| `exec-rollup` | Check progress by status, milestone and area. |
+| **Roadmap** (`roadmap-pm`) | Add items, plan milestones and archive finished work. |
+| **Triage** (`eng-triage`) | Estimate, start, finish or reopen work. |
+| **Progress** (`exec-rollup`) | Check progress by status, milestone and area. |
 
 ## When work can start
 

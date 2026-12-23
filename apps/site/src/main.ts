@@ -1,23 +1,24 @@
 import { startCanvas } from "./canvas/canvas.ts";
-import { lists, onListChange, repaint, sell } from "./canvas/store.ts";
+import { home } from "./canvas/content.ts";
+import { lists, onListChange, repaint, step } from "./canvas/store.ts";
 import { standHtml } from "./canvas/stand.ts";
 
 const shell = document.querySelector<HTMLElement>(".cx");
-if (shell) startCanvas(shell);
+if (shell) startCanvas(shell, home);
 
 // The Shop and Print fair canvases side by side. Both draw the one stock list,
 // which the demo's Shop canvas shows too.
 const stands = document.querySelectorAll<HTMLElement>("[data-stand]");
 onListChange((name) => {
-  if (name !== "stock") return;
-  for (const stand of stands) repaint(stand, standHtml(lists.stock, stand.dataset.stand!));
+  if (name !== "Stock") return;
+  for (const stand of stands) repaint(stand, standHtml(lists.Stock!, stand.dataset.stand!));
 });
 for (const stand of stands)
   stand.addEventListener("click", (event) => {
     const button = (event.target as Element).closest<HTMLElement>("[data-sell]");
     if (!button) return;
     const index = Number(button.dataset.sell);
-    sell(index);
+    step(`Stock/${index}/2`, -1);
     for (const each of stands) each.children[index]?.toggleAttribute("data-sold", true);
   });
 

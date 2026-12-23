@@ -3,22 +3,24 @@
 
 export type PaperStyle = "Paper" | "Mint" | "Dusk" | "Lakeside";
 export type ListView = "table" | "board" | "calendar";
-export type GuestStatus = "Invited" | "Going" | "Can't come";
-export const GUEST_STATUSES: readonly GuestStatus[] = ["Invited", "Going", "Can't come"];
+export type Cell = string | number | boolean | null;
 
-export interface Guest {
+export interface Field {
   name: string;
-  status: GuestStatus;
-  arrives: string;
-  paid: boolean;
+  type: "text" | "select" | "date" | "checkbox" | "number";
+  options?: readonly string[];
+  /** A number with buttons to add or remove one. */
+  step?: boolean;
+  money?: boolean;
 }
 
-export interface Print {
-  name: string;
-  art: string;
-  left: number;
-  price: number;
+export interface List {
+  fields: readonly Field[];
+  rows: Cell[][];
+  /** A small picture for each row. */
+  art?: readonly string[];
 }
+export type Lists = Record<string, List>;
 
 export interface Message {
   who: string;
@@ -29,7 +31,7 @@ export interface Message {
 /** x, y, width and height in canvas pixels. */
 export type Box = readonly [x: number, y: number, w: number, h: number];
 
-export type WidgetKind = "note" | "guests" | "stock" | "planner" | "room" | "photo";
+export type WidgetKind = "note" | "list" | "app" | "room" | "photo";
 
 export interface Widget {
   id: string;
@@ -38,9 +40,19 @@ export interface Widget {
   box: Box;
   /** Where it sits on a phone, where the canvas scrolls sideways. */
   phone: Box;
+  /** The list it shows, for a list widget. */
+  list?: string;
   view?: ListView;
+  /** Leaves out rows with this choice. */
+  skip?: string;
+  /** The small app it runs, or none for a picture of a bigger one. */
+  app?: string;
+  /** A note's first line and its list, or the whole page as HTML. */
   lines?: readonly string[];
-  image?: { src: string; alt: string };
+  html?: string;
+  image?: { src: string; dark?: string; alt: string };
+  /** The page about a pictured app. */
+  href?: string;
 }
 
 export interface Canvas {
@@ -53,24 +65,46 @@ export interface Canvas {
   room: Message[];
 }
 
-export const guests: Guest[] = [
-  { name: "Maya", status: "Going", arrives: "2027-05-07", paid: true },
-  { name: "Leo", status: "Going", arrives: "2027-05-07", paid: false },
-  { name: "Nina", status: "Going", arrives: "2027-05-07", paid: true },
-  { name: "Sam", status: "Going", arrives: "2027-05-08", paid: false },
-  { name: "Jo", status: "Invited", arrives: "2027-05-08", paid: false },
-  { name: "Ben", status: "Can't come", arrives: "2027-05-07", paid: false },
-];
+export interface Seed {
+  canvases: Canvas[];
+  lists: Lists;
+}
 
-export const stock: Print[] = [
-  { name: "Night swim", art: "night-small", left: 8, price: 25 },
-  { name: "Blue hour", art: "observatory", left: 4, price: 30 },
-  { name: "Last tram", art: "tram", left: 6, price: 20 },
-  { name: "Fig tree", art: "trail", left: 2, price: 25 },
-  { name: "Low tide", art: "coast", left: 5, price: 30 },
-];
+const lists: Lists = {
+  Guests: {
+    fields: [
+      { name: "Name", type: "text" },
+      { name: "Status", type: "select", options: ["Invited", "Going", "Can't come"] },
+      { name: "Arrives", type: "date" },
+      { name: "Paid", type: "checkbox" },
+    ],
+    rows: [
+      ["Maya", "Going", "2027-05-07", true],
+      ["Leo", "Going", "2027-05-07", false],
+      ["Nina", "Going", "2027-05-07", true],
+      ["Sam", "Going", "2027-05-08", false],
+      ["Jo", "Invited", "2027-05-08", false],
+      ["Ben", "Can't come", "2027-05-07", false],
+    ],
+  },
+  Stock: {
+    fields: [
+      { name: "Print", type: "text" },
+      { name: "Price", type: "number", money: true },
+      { name: "Left", type: "number", step: true },
+    ],
+    rows: [
+      ["Night swim", 25, 8],
+      ["Blue hour", 30, 4],
+      ["Last tram", 20, 6],
+      ["Fig tree", 25, 2],
+      ["Low tide", 30, 5],
+    ],
+    art: ["night-small", "observatory", "tram", "trail", "coast"],
+  },
+};
 
-export const canvases: Canvas[] = [
+const canvases: Canvas[] = [
   {
     id: "trip",
     name: "Lisbon trip",
@@ -108,7 +142,8 @@ export const canvases: Canvas[] = [
       },
       {
         id: "guests",
-        kind: "guests",
+        kind: "list",
+        list: "Guests",
         title: "Guests",
         view: "table",
         box: [306, 0, 536, 318],
@@ -116,16 +151,19 @@ export const canvases: Canvas[] = [
       },
       {
         id: "planner",
-        kind: "planner",
+        kind: "app",
+        app: "trip-planner",
         title: "Trip planner",
         box: [322, 362, 236, 234],
         phone: [0, 0, 290, 238],
       },
       {
         id: "arrivals",
-        kind: "guests",
+        kind: "list",
+        list: "Guests",
         title: "Arrivals",
         view: "calendar",
+        skip: "Can't come",
         box: [594, 348, 272, 248],
         phone: [936, 0, 290, 238],
       },
@@ -160,7 +198,8 @@ export const canvases: Canvas[] = [
       },
       {
         id: "stock",
-        kind: "stock",
+        kind: "list",
+        list: "Stock",
         title: "Stock",
         view: "table",
         box: [390, 0, 500, 312],
@@ -208,6 +247,9 @@ export const canvases: Canvas[] = [
   },
 ];
 
+/** The home page's canvases. */
+export const home: Seed = { canvases, lists };
+
 export const words = {
   added: "Added {name} to this canvas.",
   removed: "Removed {name} from this canvas only.",
@@ -218,5 +260,4 @@ export const words = {
   roomPlaceholder: "Message the Room…",
   library: "Library",
   reset: "Reset demo",
-  plannerLede: "deposits paid",
 };
