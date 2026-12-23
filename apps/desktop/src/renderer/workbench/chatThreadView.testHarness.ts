@@ -5,6 +5,7 @@ import type {
   ChatDecisionRecord,
   ChatDispatchStateForThreadResult,
   ChatMessageRecord,
+  ChatRunRecord,
   DohcDesktopBridge,
   JoinedSharedChannelRow,
   ListChatChannelSharesResult,
@@ -32,6 +33,7 @@ interface Thread {
   messages: ChatMessageRecord[];
   decisions: ChatDecisionRecord[];
   attachments: ChatAttachmentRecord[];
+  runs: Record<string, ChatRunRecord>;
 }
 
 const IDLE: ChatDispatchStateForThreadResult = {
@@ -105,6 +107,7 @@ export function inMemoryChat(workspaceId = "workspace-a") {
       messages: [],
       decisions: [],
       attachments: [],
+      runs: {},
     });
   };
   const owns = (input: { workspaceId: string }) => {
@@ -184,7 +187,9 @@ export function inMemoryChat(workspaceId = "workspace-a") {
         attachments: [...thread(input.threadId).attachments],
       })),
     chatRunRecordsForThread: (input) =>
-      answer("chatRunRecordsForThread", input, () => ({ runs: {} })),
+      answer("chatRunRecordsForThread", input, () => ({
+        runs: { ...thread(input.threadId).runs },
+      })),
     chatDispatchStateForThread: (input) =>
       answer("chatDispatchStateForThread", input, () => ({ ...dispatch })),
     markChatThreadRead: (input) =>
@@ -316,6 +321,46 @@ export function inMemoryChat(workspaceId = "workspace-a") {
     // A message saved in a thread, unread until marked.
     post(threadId: string, id: string, body = id): ChatMessageRecord {
       return save(threadId, id, body);
+    },
+    // A message deleted elsewhere keeps its place without its words.
+    remove(threadId: string, messageId: string) {
+      at += 1;
+      const saved = thread(threadId);
+      saved.messages = saved.messages.map((each) =>
+        each.id === messageId ? { ...each, body: "", deletedAtMs: at } : each,
+      );
+      saved.revision += 1;
+    },
+    // A message is linked to the finished run it came from. No revision says so.
+    linkRun(threadId: string, messageId: string) {
+      at += 1;
+      thread(threadId).runs[messageId] = {
+        runId: `run-${messageId}`,
+        threadId,
+        triggerMessageId: messageId,
+        command: "nova reply",
+        startedAtMs: at,
+        endedAtMs: at,
+        exitCode: 0,
+      };
+    },
+    // An automation on this computer wrote a message, and its Collection is in
+    // `collectionPath` now. No revision says so.
+    automate(threadId: string, messageId: string, collectionPath: string | null) {
+      const saved = thread(threadId);
+      saved.messages = saved.messages.map((each) =>
+        each.id === messageId
+          ? {
+              ...each,
+              authorKind: "automation",
+              automation: { automationId: "restock", collectionPath },
+            }
+          : each,
+      );
+    },
+    // A question in a thread, answered elsewhere.
+    settle(threadId: string, messageId: string, by: string, chosenOption?: string) {
+      resolve(threadId, messageId, by, chosenOption);
     },
     // A message in a thread asks a question, or a poll with options.
     ask(threadId: string, messageId: string, options?: readonly string[]) {

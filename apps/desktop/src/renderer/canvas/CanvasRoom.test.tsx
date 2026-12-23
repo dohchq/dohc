@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { Profiler, useLayoutEffect } from "react";
+import { type ComponentProps, Profiler, useLayoutEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
+import { useChatThreadReads } from "../workbench/chatThreadView";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
@@ -46,6 +48,14 @@ async function askNova() {
   );
 }
 
+// The desk keeps its Rooms' last reads while it switches between them.
+function DeskRoom({
+  linked,
+  ...props
+}: Omit<ComponentProps<typeof CanvasRoom>, "reads"> & { linked: boolean }) {
+  return <CanvasRoom {...props} reads={useChatThreadReads(linked)} />;
+}
+
 function room(
   id: string,
   settings: CanvasContext["settings"] = nova,
@@ -54,12 +64,14 @@ function room(
   shared: boolean | "canvas" = false,
   open: CanvasContext["open"] = vi.fn(),
   revision = 0,
+  linked = false,
 ) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
-          <CanvasRoom
+          <DeskRoom
+            linked={linked}
             focusComposer={focusComposer}
             ctx={{
               workspaceId: "home",
@@ -679,3 +691,194 @@ it("opens a section a Room message links to at that section", async () => {
     { anchor: "Plan", nonce: expect.any(Number) },
   );
 });
+
+// Two Rooms with something in each. The first is read, then hidden by the second.
+async function leaveShop() {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Stock is low");
+  chat.post("shop-talk", "m2", "Order more");
+  chat.addThread("fair-talk", "Fair");
+  chat.post("fair-talk", "f1", "Book a stall");
+  const view = render(room("Shop"));
+  await screen.findByText("Order more");
+  await waitFor(() => expect(shopMarks()).toHaveLength(1));
+  view.rerender(room("Fair"));
+  await screen.findByText("Book a stall");
+  expect(screen.queryByText("Order more")).toBeNull();
+  return view;
+}
+const shopMarks = () =>
+  chat
+    .calls("markChatThreadRead")
+    .filter((call) => (call as { threadId: string }).threadId === "shop-talk");
+const shopReads = () =>
+  chat
+    .calls("listChatMessages")
+    .filter((call) => (call as { threadId: string }).threadId === "shop-talk");
+
+it("opens an unchanged Room again without reading its messages, and goes on from there", async () => {
+  const view = await leaveShop();
+  view.rerender(room("Shop"));
+  expect(await screen.findByText("Stock is low")).toBeTruthy();
+  expect(screen.getByText("Order more")).toBeTruthy();
+  expect(screen.queryByText("Book a stall")).toBeNull();
+  expect(shopReads()).toHaveLength(1);
+
+  write("Ordering now");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(shopReads()).toHaveLength(2));
+  await waitFor(() => expect(screen.getAllByText("Ordering now")).toHaveLength(1));
+  await waitFor(() =>
+    expect(shopMarks().at(-1)).toEqual({
+      workspaceId: "home",
+      threadId: "shop-talk",
+      upToSequence: 3,
+    }),
+  );
+  chat.post("shop-talk", "m4", "On its way");
+  await act(async () => chat.emit());
+  expect(await screen.findByText("On its way")).toBeTruthy();
+});
+
+it("reads a Room again when a message came while it was hidden, and marks where it starts", async () => {
+  const view = await leaveShop();
+  chat.post("shop-talk", "m3", "Order arrived");
+  view.rerender(room("Shop"));
+  expect(await screen.findByText("Order arrived")).toBeTruthy();
+  const divider = await screen.findByTestId("chats-lane-new-divider");
+  expect(divider.closest("[data-message-id]")?.getAttribute("data-message-id")).toBe("m3");
+  await waitFor(() =>
+    expect(shopMarks().at(-1)).toEqual({
+      workspaceId: "home",
+      threadId: "shop-talk",
+      upToSequence: 3,
+    }),
+  );
+});
+
+it("never shows a message deleted while its Room was hidden, even when the read fails", async () => {
+  const view = await leaveShop();
+  chat.remove("shop-talk", "m2");
+  chat.fail("listChatMessages");
+  view.rerender(room("Shop"));
+  const retry = await screen.findByTestId("chats-lane-retry");
+  expect(screen.queryByText("Order more")).toBeNull();
+  fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("Stock is low")).toBeTruthy();
+  expect(screen.queryByText("Order more")).toBeNull();
+  expect(screen.getByTestId("chats-lane-message-deleted")).toBeTruthy();
+});
+
+it("shows a question answered while its Room was hidden as answered", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Which stall?");
+  chat.ask("shop-talk", "m1", ["Corner", "Middle"]);
+  const view = render(room("Shop"));
+  await screen.findByTestId("chats-lane-poll-send");
+  await waitFor(() => expect(shopMarks()).toHaveLength(1));
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  chat.settle("shop-talk", "m1", "elsewhere", "Middle");
+  const release = chat.hold("listChatMessages");
+  view.rerender(room("Shop"));
+  await waitFor(() => expect(shopReads()).toHaveLength(2));
+  expect(screen.queryByText("Which stall?")).toBeNull();
+  await act(async () => release());
+  expect(await screen.findByTestId("chats-lane-decision-resolved")).toBeTruthy();
+  expect(screen.queryByTestId("chats-lane-poll-send")).toBeNull();
+});
+
+it("shows run details linked to a reply while its Room was hidden", async () => {
+  const view = await leaveShop();
+  chat.linkRun("shop-talk", "m2");
+  view.rerender(room("Shop"));
+  await screen.findByText("Order more");
+  expect(shopReads()).toHaveLength(1);
+  fireEvent.click(screen.getByTestId("chats-lane-more"));
+  expect(await screen.findByTestId("chats-lane-more-run-details")).toBeTruthy();
+});
+
+it("opens an automation in the folder its Collection moved to while its Room was hidden", async () => {
+  const open = vi.fn();
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Stock is low");
+  chat.automate("shop-talk", "m1", "Stock");
+  const view = render(room("Shop"));
+  await screen.findByRole("button", { name: "Open automation" });
+  await waitFor(() => expect(shopMarks()).toHaveLength(1));
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  chat.automate("shop-talk", "m1", "Shelf");
+  view.rerender(room("Shop", nova, undefined, false, open));
+  fireEvent.click(await screen.findByRole("button", { name: "Open automation" }));
+  expect(open.mock.lastCall?.[0]).toEqual({ kind: "file", path: "Shelf/automations.yaml" });
+});
+
+it("reads a Room again after its home connects to a server", async () => {
+  const view = await leaveShop();
+  const linked = (id: string) => room(id, nova, undefined, false, undefined, 0, true);
+  view.rerender(linked("Fair"));
+  view.rerender(linked("Shop"));
+  await screen.findByText("Order more");
+  expect(shopReads()).toHaveLength(2);
+});
+
+it("shows a message sent in a Room opened again before it is read", async () => {
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Stock is low");
+  const view = render(room("Shop"));
+  await screen.findByText("Stock is low");
+  write("Ordering now");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(shopReads()).toHaveLength(2));
+  await waitFor(() => expect(shopMarks()).toHaveLength(2));
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  await screen.findByText("Ordering now");
+  expect(shopReads()).toHaveLength(2);
+
+  const release = chat.hold("listChatMessages");
+  write("Ordered");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  await waitFor(() => expect(shopReads()).toHaveLength(3));
+  expect(screen.getByText("Ordered").closest("[data-message-id]")).toBeTruthy();
+  await act(async () => release());
+  expect(screen.getAllByText("Ordered")).toHaveLength(1);
+});
+
+it.each(["while it was hidden", "while it was open"])(
+  "reads a Room again after the account changes %s",
+  async (when) => {
+    type Listener = Parameters<DohcDesktopBridge["onCloudSessionChanged"]>[0];
+    const listeners = new Set<Listener>();
+    vi.stubGlobal("dohcDesktop", {
+      ...bridgeMock,
+      ...chat.port,
+      onCloudSessionChanged: (listener: Listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
+      },
+    });
+    const changed = () => {
+      for (const listener of listeners)
+        listener({ sessionKey: null, phase: "ready", settled: true });
+    };
+    const view = await leaveShop();
+    if (when === "while it was open") {
+      view.rerender(room("Shop"));
+      await screen.findByText("Order more");
+      act(() => changed());
+      // The open Room lands a new state without reading its messages.
+      chat.setDispatch({ paused: true });
+      await act(async () => chat.emit());
+      expect(await screen.findByTestId("chats-lane-dispatch-status")).toBeTruthy();
+      expect(shopReads()).toHaveLength(1);
+      view.rerender(room("Fair"));
+      await screen.findByText("Book a stall");
+    } else act(() => changed());
+    view.rerender(room("Shop"));
+    await screen.findByText("Order more");
+    expect(shopReads()).toHaveLength(2);
+  },
+);

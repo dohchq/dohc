@@ -4,6 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
 import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
+import { emptyChatThreadReads } from "../workbench/chatThreadView";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasRoom } from "./CanvasRoom";
@@ -32,10 +33,11 @@ const kept = {
   open: vi.fn(),
   refresh: vi.fn(),
 };
+const reads = emptyChatThreadReads();
 // The desk builds a new context and new handlers on each render.
 const room = (title: string) => (
   <WorkspaceSessionProvider workspaceId="home">
-    <CanvasRoom ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext} />
+    <CanvasRoom ctx={{ ...kept, title, revision: 0 } as unknown as CanvasContext} reads={reads} />
   </WorkspaceSessionProvider>
 );
 

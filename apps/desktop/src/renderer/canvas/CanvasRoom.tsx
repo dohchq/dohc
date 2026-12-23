@@ -30,6 +30,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { widgetSource } from "../../canvasLayout";
 import { WorkReferences, useWorkReferenceLinks } from "../workbench/workReferences";
 import { ChatLane } from "../workbench/ChatLane";
+import type { ChatThreadReads } from "../workbench/chatThreadView";
 import { createChatFileAdder } from "../workbench/chatAttachments";
 import {
   MAX_POLL_CHOICES,
@@ -288,6 +289,7 @@ export function useRoomQuestion({
 
 type RoomProps = {
   ctx: CanvasContext;
+  reads: ChatThreadReads;
   focusComposer?: () => void;
   focusMessageId?: string;
   focusThreadId?: string;
@@ -311,6 +313,7 @@ export function CanvasRoom(props: RoomProps) {
       key={scope}
       scope={scope}
       ctx={held.current}
+      reads={props.reads}
       focusComposer={props.focusComposer}
       focusMessageId={props.focusMessageId}
       focusThreadId={props.focusThreadId}
@@ -326,6 +329,7 @@ function sameFields(a: CanvasContext, b: CanvasContext) {
 
 const Room = memo(function Room({
   ctx,
+  reads,
   scope,
   focusComposer,
   focusMessageId,
@@ -465,6 +469,7 @@ const Room = memo(function Room({
           }
           workspaceId={workspaceId}
           channel={channel}
+          reads={reads}
           // The lane hears the workspace's activity itself. The desk's revision
           // counts the same activity, and passing it read each message twice.
           revision={0}

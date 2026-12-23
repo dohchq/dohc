@@ -103,6 +103,7 @@ import {
   useSourcesOpening,
   widgetHeading,
 } from "./canvasReport";
+import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -742,6 +743,8 @@ function Desk({
   });
   const [placingThread, setPlacingThread] = useState(false);
   const threadDrafts = useRef<ThreadDrafts>(new Map());
+  // A Room unmounts when its canvas is hidden, so the desk keeps its last read.
+  const roomReads = useChatThreadReads(!!workspace.sync);
   const localThreads = threads.value;
   const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
@@ -2479,6 +2482,7 @@ function Desk({
     namesFor,
     launches,
     threadDrafts,
+    roomReads,
     localKey,
     workspaceSync: !!workspace.sync,
     stage,
@@ -3435,6 +3439,7 @@ interface LayerDeskBridge {
   namesFor: RefObject<Map<string, (title: string) => void>>;
   launches: RefObject<Map<string, string>>;
   threadDrafts: RefObject<ThreadDrafts>;
+  roomReads: ChatThreadReads;
   localKey: string;
   workspaceSync: boolean;
   stage: RefObject<CanvasStageHandle | null>;
@@ -3921,6 +3926,7 @@ const CanvasLayer = memo(function CanvasLayer({
         return visible && !pendingPlanMatches && (!expandedId || expandedId === p.id) ? (
           <CanvasRoom
             ctx={contextForCard}
+            reads={d.roomReads}
             focusComposer={focusRoomHere ? d.focused : undefined}
             focusMessageId={roomFocusHere?.messageId}
             focusThreadId={roomFocusHere?.threadId}

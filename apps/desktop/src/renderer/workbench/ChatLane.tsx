@@ -57,7 +57,7 @@ import { focusMessage, TARGET_FLASH_MS } from "./landOnMessage";
 import { WorkStatus } from "./WorkCard";
 import { neutralPresentation } from "./actorPresentation";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import { useChatThreadView } from "./chatThreadView";
+import { type ChatThreadReads, useChatThreadView } from "./chatThreadView";
 import { agentModelTool, ModelPicker, usePickedModel } from "./ModelPicker";
 
 // The change to a Collection's rules a message asks a person to apply.
@@ -79,6 +79,8 @@ const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 export function ChatLane(props: {
   workspaceId: string;
   channel: ChatChannelRecord;
+  // The host's last reads, so an unchanged Room opened again reads nothing more.
+  reads?: ChatThreadReads;
   mentionCandidates: readonly MentionCandidate[];
   fileCandidates?: readonly FileMentionCandidate[];
   onAddFiles?: AddMessageFiles;
@@ -140,6 +142,7 @@ export function ChatLane(props: {
   const view = useChatThreadView({
     workspaceId,
     scope: { lane: channelId, withPosts: false },
+    reads: props.reads,
     computerPaused: dispatchPaused,
     revision: props.revision,
     focusMessageId,
