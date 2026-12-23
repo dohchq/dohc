@@ -8,10 +8,17 @@ import {
   type BrowserCard,
 } from "@dohc/workspace-contracts/canvas";
 import { expect, expectTypeOf, it, vi } from "vitest";
+import { createAccount } from "../../server/account";
 import { createServerClient } from "../../server/client";
 import { createCacheRows } from "../../server/cacheRows";
 import { keptDisk } from "../../server/testKeptDisk";
-import { deferred, testServer, type Answer } from "../../server/testServer";
+import {
+  deferred,
+  memoryStore,
+  serveSessionEnd,
+  testServer,
+  type Answer,
+} from "../../server/testServer";
 import {
   cacheScope,
   createReadCache,
@@ -556,6 +563,61 @@ it("removes a saved canvas from screen and disk when the phone loses access", as
   again.close();
   again.data.stop();
 });
+
+it.each(["signs out", "is signed out by the server"])(
+  "keeps a saved canvas through an outage, and clears it once the account %s",
+  async (how) => {
+    const disk = keptDisk().cache;
+    const { server } = fixture();
+    const saved = { origin: server.origin, token: "tok", userId: "owner", email: "o@example.com" };
+    async function launch() {
+      const rows = createCacheRows(disk.launch());
+      const cache = createReadCache(rows);
+      const account = createAccount({
+        store: memoryStore(saved).store,
+        fetch: server.fetch,
+        sleep: async () => {},
+      });
+      cache.follow(account);
+      await account.restore();
+      const state = account.state();
+      if (state.status !== "signed-in") throw new Error("Not signed in");
+      const data = createWorkspaceData({ signIn: state.signIn, workspaceId: "home", cache });
+      const model = connectedCanvases(data, state.signIn);
+      const close = model.subscribe(() => {});
+      const end = () => {
+        close();
+        data.stop();
+      };
+      return { account, rows, model, end };
+    }
+    const first = await launch();
+    await expect.poll(() => first.model.snapshot().canvases[0]?.status).toBe("ready");
+    await first.rows.flush();
+    first.end();
+
+    for (const read of ["listFiles", "groupsFull"]) server.on("POST", prefix + read, "offline");
+    const out = await launch();
+    await expect.poll(() => out.model.snapshot().status).toBe("error");
+    expect(out.model.snapshot()).toMatchObject({ problem: "offline", canvases: [] });
+    expect(out.model.snapshot().drawn).toEqual(drawing);
+    expect(out.account.state().status).toBe("signed-in");
+
+    if (how === "signs out") {
+      serveSessionEnd(server);
+      await out.account.signOut();
+    } else {
+      server.on("POST", prefix + "listFiles", { status: 401 });
+      await out.model.refresh();
+    }
+    expect(out.account.state().status).toBe("signed-out");
+    expect(out.model.snapshot()).toMatchObject({ status: "unavailable", drawn: [] });
+    out.end();
+    await out.rows.flush();
+    const left = await createCacheRows(disk.launch()).readListings(cacheScope(saved, "home"));
+    expect([...left.views, ...left.lazy]).toEqual([]);
+  },
+);
 
 it("hides a deleted canvas and observes its restoration without a listing change", async () => {
   const { open, server } = fixture();
