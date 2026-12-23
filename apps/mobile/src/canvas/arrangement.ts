@@ -28,7 +28,7 @@ export type DraftCard = Pick<CanvasCard, "id" | "bounds" | "z" | "reference" | "
 export type Cards = readonly DraftCard[];
 export type Point = { x: number; y: number };
 export type Camera = Point & { zoom: number };
-type Size = { width: number; height: number };
+export type Size = { width: number; height: number };
 export function fit(frame: Size, area?: Point & Size): Camera {
   const { width, height } = frame;
   const zoom = area
@@ -46,6 +46,7 @@ export function fit(frame: Size, area?: Point & Size): Camera {
 }
 
 export function magnify(camera: Camera, by: number, focus: Point) {
+  "worklet";
   const zoom = Math.max(0.00001, Math.min(3, camera.zoom * by));
   const ratio = zoom / camera.zoom;
   return {
@@ -55,7 +56,10 @@ export function magnify(camera: Camera, by: number, focus: Point) {
   };
 }
 
-const limit = (n: number) => Math.max(-1_000_000, Math.min(1_000_000, n));
+function limit(n: number) {
+  "worklet";
+  return Math.max(-1_000_000, Math.min(1_000_000, n));
+}
 export function penPath(points: Point[]) {
   return inkPathData("line", { x: 0, y: 0, width: 0, height: 0 }, points);
 }
@@ -79,6 +83,61 @@ export function shifted(cards: Cards, id: string, dx: number, dy: number) {
       ? { ...c, bounds: { ...c.bounds, x: limit(c.bounds.x + dx), y: limit(c.bounds.y + dy) } }
       : c,
   );
+}
+
+export function putAt(cards: Cards, id: string, { x, y }: Point) {
+  return cards.map((c) => (c.id === id ? { ...c, bounds: { ...c.bounds, x, y } } : c));
+}
+
+/** The whole-number place a carried card is set down at. */
+export function resting(n: number) {
+  "worklet";
+  return limit(Math.round(n));
+}
+
+type Span = { start: number; size: number };
+
+/** Every start along one axis that puts a card of `size` edge to edge or centre to centre with one of `others`. */
+export function alignments(size: number, others: readonly Span[]) {
+  "worklet";
+  return others.flatMap((o) => {
+    const end = o.start + o.size;
+    return [o.start, end, o.start - size, end - size, o.start + (o.size - size) / 2].map(resting);
+  });
+}
+
+// In points on the screen. A line lets go further out than it draws, so a wobble at its edge meets it once.
+const DRAWS_AT = 6;
+const LETS_GO_AT = 10;
+
+/** The alignment a card carried to `at` is drawn to, or null. `held` is the one it is on already. */
+export function aligned(at: number, starts: readonly number[], zoom: number, held: number | null) {
+  "worklet";
+  if (held !== null && Math.abs(at - held) * zoom < LETS_GO_AT) return held;
+  let nearest: number | null = null;
+  let gap = DRAWS_AT / zoom;
+  for (const start of starts) {
+    const away = Math.abs(at - start);
+    if (away > gap) continue;
+    gap = away;
+    nearest = start;
+  }
+  return nearest;
+}
+
+/** How far along one axis a glide from `at` may take the canvas and still show some of its `content`. */
+export function glideRange(
+  at: number,
+  frame: number,
+  content: Span,
+  zoom: number,
+): [number, number] {
+  "worklet";
+  const keep = Math.min(48, frame / 2);
+  return [
+    Math.min(at, keep - (content.start + content.size) * zoom),
+    Math.max(at, frame - keep - content.start * zoom),
+  ];
 }
 
 export function changes(before: readonly CanvasCard[], after: Cards) {
