@@ -30,14 +30,7 @@ const composer = (
   lanes: Lanes,
   submit: SubmitOutcome | Promise<SubmitOutcome> = kept,
   lane = "chat",
-  picked = false,
-) =>
-  lanes.composer(
-    lane,
-    picked,
-    async () => submit,
-    () => {},
-  );
+) => lanes.composer(lane, async () => submit);
 /** The composer draws, and its field reports the draft it shows, as the native one does. */
 const open = (lanes: Lanes) => {
   const field = composer(lanes);
@@ -223,52 +216,19 @@ describe("a sent draft", () => {
   });
 });
 
-it("doesn't keep text written as a reply, which has nowhere of its own to go", async () => {
+it("keeps text written as a reply, until it's sent", async () => {
   const drafts = run();
   await drafts.load(me);
-  const lanes = chat(drafts);
-  const field = composer(lanes);
-  field.onText?.("To the chat");
+  const field = composer(chat(drafts));
+  field.onText?.("Typed, then Reply tapped");
   await saved();
-  lanes.choose("chat");
-  field.onText?.("To one message");
-  await saved();
+  const again = await relaunch();
+  const next = composer(chat(again));
+  next.onText?.(next.initialText!);
+  expect(next.initialText).toBe("Typed, then Reply tapped");
+  await next.onSubmit("reply", "Typed, then Reply tapped", "");
+  await vi.advanceTimersByTimeAsync(0);
   expect(rows()).toEqual([]);
-  lanes.choose(null);
-  field.onCancelReply();
-  await saved();
-  expect(rows()).toEqual([{ account_id: "a", text: "To one message" }]);
-});
-
-it("keeps what's typed after a reply in a chat that opened on one", async () => {
-  const drafts = run();
-  await drafts.load(me);
-  const lanes = chat(drafts);
-  const field = composer(lanes, kept, "chat", true);
-  field.onText?.("The reply");
-  await field.onSubmit("reply", "The reply", "");
-  lanes.choose(null);
-  field.onText?.("");
-  field.onText?.("One more thing");
-  await saved();
-  expect(shown(await relaunch())).toBe("One more thing");
-});
-
-it("doesn't show a sent reply again when its context was cancelled mid-send", async () => {
-  const drafts = run();
-  await drafts.load(me);
-  let answer!: (outcome: SubmitOutcome) => void;
-  const lanes = chat(drafts);
-  const field = composer(lanes, new Promise((resolve) => (answer = resolve)), "chat", true);
-  field.onText?.("The reply");
-  const sending = field.onSubmit("reply", "The reply", "");
-  lanes.choose(null);
-  field.onCancelReply();
-  lanes.leave();
-  answer(kept);
-  await sending;
-  await saved();
-  expect(shown(await relaunch())).toBe("");
 });
 
 it("Sign out deletes the account's, and nothing typed before it is kept after", async () => {

@@ -196,18 +196,8 @@ export function createDraftStore(
 
 export type DraftStore = ReturnType<typeof createDraftStore>;
 
-/**
- * A lane's field: the draft it was given, its text, its edits, the Sends the outbox hasn't answered, and whether it
- * holds a reply's context.
- */
-type Lane = Holder & {
-  given: string;
-  text: string;
-  edits: number;
-  sending: number;
-  marked: boolean;
-  picked: boolean;
-};
+/** A lane's field: its text, its edits, and the Sends the outbox hasn't answered. */
+type Lane = Holder & { text: string; edits: number; sending: number };
 type Submit = (...args: ["send" | "post" | "reply", string, string]) => Promise<SubmitOutcome>;
 
 /** Whether the outbox keeps the text, or may. */
@@ -218,29 +208,23 @@ const tookText = (outcome: SubmitOutcome) =>
 
 /**
  * A screen's composers by lane. Each is given its draft until its first edit, keeps its text as it's typed, and gives it
- * back on leave. Text typed with a reply's context isn't kept, so it never goes to the chat as a message of its own.
+ * back on leave. Only the text of a reply is kept, so it comes back as an ordinary draft.
  */
 export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => string) {
   const epoch = store.epoch();
   const lanes = new Map<string, Lane>();
   let left = false;
-  const keep = (own: Lane) => store.edit(own, own.marked ? "" : own.text);
   return {
-    composer(lane: string | null, picked: boolean, onSubmit: Submit, onCancelReply: () => void) {
-      if (lane === null) return { onSubmit, onCancelReply };
-      const own: Lane = lanes.get(lane) ?? {
+    composer(lane: string | null, onSubmit: Submit) {
+      if (lane === null) return { onSubmit };
+      const own = lanes.get(lane) ?? {
         place: placeOf(lane),
         epoch,
-        given: "",
         text: "",
         edits: 0,
         sending: 0,
-        marked: picked,
-        picked,
       };
       lanes.set(lane, own);
-      // An untouched field is given its draft, even one the phone reads after the field first showed.
-      if (own.edits === 0) own.given = own.marked ? "" : store.peek(own);
       const submit: Submit = async (...args) => {
         const at = own.edits;
         own.sending += 1;
@@ -254,32 +238,17 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
         return outcome;
       };
       return {
-        initialText: own.edits === 0 ? own.given : own.text,
+        // An untouched field is given its draft, even one the phone reads after the field first showed.
+        initialText: own.edits === 0 ? store.peek(own) : own.text,
         onText(next: string) {
           // The field reports the draft it shows. One typed in first never shows it, so the store keeps both.
-          if (own.edits === 0 && next === own.given) store.take(own, next);
+          if (own.edits === 0) store.take(own, next);
           own.text = next;
           own.edits += 1;
-          if (next === "" && !own.picked) own.marked = false;
-          keep(own);
-        },
-        onCleared: () => void (own.marked = own.picked),
-        onCancelReply: () => {
-          own.marked = false;
-          keep(own);
-          onCancelReply();
+          store.edit(own, next);
         },
         onSubmit: submit,
       };
-    },
-    /** The lane with a reply or answer chosen, or null. */
-    choose(chosen: string | null) {
-      for (const [lane, own] of lanes) {
-        own.picked = lane === chosen;
-        if (own.picked) own.marked = true;
-        else if (own.text === "") own.marked = false;
-        keep(own);
-      }
     },
     leave() {
       left = true;

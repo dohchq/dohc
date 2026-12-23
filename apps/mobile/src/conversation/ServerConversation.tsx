@@ -558,7 +558,6 @@ function WritableStream({
   const drafts = useDraftLanes(groupId);
   const draftLane =
     shownLane ?? (lanes && lanes.post !== lanes.send ? (lanes.post ? "posts" : "chat") : null);
-  useEffect(() => drafts.choose(replyTo ? draftLane : null), [drafts, replyTo, draftLane]);
   const chooseLane = useCallback((next: Lane) => {
     setLane(next);
     setReplyTo(null);
@@ -706,7 +705,8 @@ function WritableStream({
           problem={problem}
           replies={shown && replyTo !== null}
           replyTo={shown ? (replyTo?.to ?? null) : null}
-          {...drafts.composer(draft, shown && replyTo !== null, submit, cancelReply)}
+          {...drafts.composer(draft, submit)}
+          onCancelReply={cancelReply}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           revalidating={room === "revalidating"}
@@ -840,7 +840,6 @@ function WritableThread({
   const [answering, setAnswering] = useState<string | null>(answerId);
   const drafts = useDraftLanes(threadId);
   const picked = chosen !== null || answering !== null;
-  useEffect(() => drafts.choose(picked ? "reply" : null), [drafts, picked]);
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the
   // read doesn't show, as one that went before the thread opened from a Notice, keeps the reply context with Send off
   // until the person cancels Reply or chooses another, so its text never goes to the thread's top.
@@ -987,13 +986,14 @@ function WritableThread({
           replies
           replyTo={question?.to ?? parent}
           closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-          {...drafts.composer("reply", picked, submit, cancelReply)}
+          {...drafts.composer("reply", submit)}
+          onCancelReply={cancelReply}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           files={files}
         />
       ),
-    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts, picked],
+    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts],
   );
   const threadWrites = useMemo<ScreenWrites>(
     () => ({
