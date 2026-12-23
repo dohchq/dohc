@@ -296,7 +296,7 @@ if (waitlist) {
 
 const bench = document.querySelector(".bench");
 bench?.addEventListener("click", () => {
-  const access = document.getElementById("access");
-  access.hidden = !access.hidden;
-  bench.setAttribute("aria-expanded", String(!access.hidden));
+  const example = document.getElementById(bench.getAttribute("aria-controls"));
+  example.hidden = !example.hidden;
+  bench.setAttribute("aria-expanded", String(!example.hidden));
 });
