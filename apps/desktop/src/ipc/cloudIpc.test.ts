@@ -628,6 +628,43 @@ describe("registered cloud handlers", () => {
     expect(h.enable).not.toHaveBeenCalled();
   });
 
+  it.each(["the first upload", "the window", "the protected files"])(
+    "says sync is on once the home is saved, even when %s fails next",
+    async (step) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const h = await harness();
+      if (step === "the first upload")
+        h.enable.mockRejectedValueOnce(new Error("no engine could start"));
+      if (step === "the window")
+        h.enable.mockImplementationOnce(async () => {
+          h.retireRenderer();
+        });
+      if (step === "the protected files")
+        h.unlocked.mockRejectedValueOnce(new Error("could not restore"));
+      await expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).resolves.toMatchObject({ state: expect.any(String) });
+      expect(h.workspace.remote).toEqual({
+        serverUrl: credentials.serverUrl,
+        ownerUserId: credentials.userId,
+      });
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    },
+  );
+
+  it("keeps the server's key copy when a saved home turns sync on again without a passphrase", async () => {
+    const h = await harness();
+    h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.enroll).toHaveBeenLastCalledWith(expect.objectContaining({ resume: true }));
+    h.setCloudActive(false);
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" });
+    expect(h.enroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resume: false, passphrase: "a new one" }),
+    );
+  });
+
   it.each(["remote", "pausedRemote"] as const)(
     "does not start again on a server that lost a workspace with a saved %s",
     async (binding) => {

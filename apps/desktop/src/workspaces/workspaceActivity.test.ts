@@ -744,6 +744,116 @@ describe("workspaceActivity cloud sync nudge", () => {
     });
   });
 
+  describe("a home that turns sync on again", () => {
+    const engine = (over: { claimRefused?: boolean; authExpired?: boolean } = {}) => ({
+      start: vi.fn(async () => {}),
+      stop: vi.fn(async () => {}),
+      snapshot: () => ({
+        syncFailure: over.claimRefused
+          ? { cause: "claim-refused", detail: "", sinceMs: 1, attempts: 1 }
+          : null,
+        retrying: false,
+        syncing: false,
+        lastSyncedAtMs: null,
+        pendingChangeCount: 0,
+        conflictCount: 0,
+        authExpired: over.authExpired === true,
+        sharingDeclined: [],
+      }),
+    });
+
+    async function opened(first: ReturnType<typeof engine>) {
+      const next = engine();
+      const built = [first, next];
+      const service = createPhysicalWorkspaceActivity(() => {}, {
+        observationFor: idleObservation,
+        cloudStateFor: () => ({}),
+        engineFor: () => built.shift() as never,
+      });
+      const state = new WorkspaceActivityState();
+      await service.open(workspace(), state);
+      return { service, state, next };
+    }
+
+    it.each([{ claimRefused: true }, { authExpired: true }])(
+      "gets a new engine in place of one that waits for the person (%o)",
+      async (why) => {
+        const first = engine(why);
+        const { service, state, next } = await opened(first);
+        expect(service.isCloudActive(state)).toBe(false);
+        await service.enableCloud(workspace(), state);
+        expect(first.stop).toHaveBeenCalledOnce();
+        expect(next.start).toHaveBeenCalledOnce();
+        expect(service.isCloudActive(state)).toBe(true);
+        await service.stop(state);
+      },
+    );
+
+    it("keeps an engine that tries again by itself", async () => {
+      const first = engine();
+      const { service, state, next } = await opened(first);
+      await service.enableCloud(workspace(), state);
+      expect(first.stop).not.toHaveBeenCalled();
+      expect(next.start).not.toHaveBeenCalled();
+      await service.stop(state);
+    });
+
+    it.each(["closes", "signs out"])(
+      "starts no engine if it %s while the old one stops",
+      async (change) => {
+        const first = engine({ claimRefused: true });
+        const { service, state, next } = await opened(first);
+        let stopped!: () => void;
+        const stopping = new Promise<void>((resolve) => (stopped = resolve));
+        first.stop.mockReturnValue(stopping);
+        const enabling = service.enableCloud(workspace(), state);
+        const ended =
+          change === "closes" ? service.close(workspace(), state) : service.stopEngine(state);
+        stopped();
+        await Promise.all([enabling, ended]);
+        expect(next.start).not.toHaveBeenCalled();
+        expect(service.isCloudActive(state)).toBe(false);
+        await service.stop(state);
+      },
+    );
+  });
+
+  it.each(["The server is busy.", "dohc could not reach the server.", "relay-server-internal"])(
+    "keeps the engine when the first upload fails after sync is saved (%s)",
+    async (message) => {
+      const failing = {
+        start: vi.fn(async () => {
+          throw new Error(message);
+        }),
+        stop: vi.fn(async () => {}),
+        snapshot: () => ({
+          syncFailure: { cause: "unknown", detail: message, sinceMs: 1, attempts: 1 },
+          retrying: false,
+          syncing: false,
+          lastSyncedAtMs: null,
+          pendingChangeCount: 1,
+          conflictCount: 0,
+          authExpired: false,
+          sharingDeclined: [],
+        }),
+      };
+      let saved = false;
+      const service = createPhysicalWorkspaceActivity(() => {}, {
+        observationFor: idleObservation,
+        cloudStateFor: () => ({}),
+        engineFor: () => (saved ? (failing as never) : null),
+      });
+      const state = new WorkspaceActivityState();
+      await service.open(workspace(), state);
+      saved = true;
+      await service.enableCloud(workspace(), state);
+      expect(failing.stop).not.toHaveBeenCalled();
+      expect(service.isCloudActive(state)).toBe(true);
+      expect(service.getStatus(workspace(), state).state).toBe("sync-failed");
+      await service.stop(state);
+    },
+  );
+
   it("keeps the engine when a home turned on at a limit is refused, but not a failed join", async () => {
     const stop = vi.fn(async () => undefined);
     const refused = {

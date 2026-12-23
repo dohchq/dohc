@@ -351,6 +351,15 @@ export function registerCloudIpcHandlers<
   registerHandler(CHANNELS.cloudEnableSync, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudEnableSyncPayload.parse(payload);
+    // Once the home is saved as synced, sync is on whatever fails next: the
+    // engine tries again by itself, and its status says what it waits for.
+    let saved: SyncStatusResult | null = null;
+    const status = () => SyncStatusResult.parse(activity.getStatus(input.workspaceId));
+    const afterSaving = (error: unknown) =>
+      console.error(
+        `[desktop] sync is on for ${input.workspaceId}, but a later step failed:`,
+        error,
+      );
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -444,7 +453,12 @@ export function registerCloudIpcHandlers<
           await enrollWorkspaceKeyEnvelope({
             workspaceId: workspace.workspaceId,
             dataKey,
-            resume: !keyOnlyUpdate && workspace.pausedRemote !== undefined,
+            // A home already saved here keeps the server's key copy, unless the
+            // person typed a passphrase to replace it.
+            resume:
+              !keyOnlyUpdate &&
+              (workspace.pausedRemote !== undefined ||
+                (workspace.remote !== undefined && input.passphrase === undefined)),
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
             transport: daemonRelay,
             installDataKey: async (unwrapped) =>
@@ -462,21 +476,28 @@ export function registerCloudIpcHandlers<
               serverUrl: credentials.serverUrl,
               ownerUserId: credentials.userId,
             });
+            saved = status();
             // A Collection made here while the others went up stayed here. New ones go to the server from now on.
             sendCollectionsUpLater(workspace);
-            operation.assertCurrent();
-            await activity.enableCloud(workspace);
-            operation.assertCurrent();
+            await activity.enableCloud(workspace).catch(afterSaving);
           }
           if (dataKey !== "missing" || input.passphrase !== undefined) {
             await activity.protectedFilesUnlocked(workspace, {
               confirmed: hasLocalKey || input.passphrase !== undefined,
             });
-            operation.assertCurrent();
           }
-          return SyncStatusResult.parse(activity.getStatus(workspace.workspaceId));
+          return status();
         }),
-    );
+    ).catch((error: unknown) => {
+      if (!saved) throw error;
+      afterSaving(error);
+      try {
+        return status();
+      } catch {
+        // The home closed meanwhile. It syncs again when it opens.
+        return saved;
+      }
+    });
   });
 
   registerOperations<typeof workspaceSyncOperations, Event, Operation>(
