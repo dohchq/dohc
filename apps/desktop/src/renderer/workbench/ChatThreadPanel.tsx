@@ -493,6 +493,7 @@ export function ChatThreadPanel(props: {
   rowActions?: (message: ChatMessageRecord) => ReactNode;
   listRef?: RefObject<ChatMessageListHandle | null>;
   flashMessageId?: string | null;
+  settledMessageId?: string | null;
   working?: ChatWorking | null;
   banner?: ReactNode;
   composer: ReactNode;
@@ -602,6 +603,7 @@ export function ChatThreadPanel(props: {
         key={parentId ?? "none"}
         listRef={props.listRef}
         flashMessageId={props.flashMessageId}
+        settledMessageId={props.settledMessageId}
         mentionCandidates={props.mentionCandidates}
         onOpenPath={props.onOpenPath}
         reactionControls={props.reactionControls}

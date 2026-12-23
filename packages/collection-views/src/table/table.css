@@ -79,7 +79,7 @@
   display: block;
 }
 
-.dohc-grid-cell > input[type="checkbox"] {
+.dohc-grid-cell input[type="checkbox"] {
   width: 15px;
   height: 15px;
   accent-color: var(--grid-key);

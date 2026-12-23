@@ -870,6 +870,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   reactionControls?: ChatReactionControls;
   renderMessageFooter?: (message: ChatMessageRecord) => ReactNode;
   flashMessageId?: string | null;
+  settledMessageId?: string | null;
   // A "New" hairline sits before this message, the first the reader has not seen.
   firstUnreadMessageId?: string | null;
   // More buttons on a row's hover bar, after the reactions.
@@ -1162,7 +1163,11 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
           data-continues={continues ? "true" : "false"}
           data-open={open ? "true" : undefined}
           className={`relative flex flex-col ${props.column ? STREAM_COLUMN : ""} ${
-            props.flashMessageId === message.id ? "dohc-target-flash" : ""
+            props.flashMessageId === message.id
+              ? "dohc-target-flash"
+              : props.settledMessageId === message.id
+                ? "dohc-settle"
+                : ""
           }`}
         >
           {newDay && anchor === "end" ? (

@@ -3,7 +3,13 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { requestDeclaredTool, switchVersion, type ToolContext } from "./tools";
+import {
+  deleteWorkspacePath,
+  FILE_DELETE_UNAVAILABLE_REASON,
+  requestDeclaredTool,
+  switchVersion,
+  type ToolContext,
+} from "./tools";
 
 const transport = vi.hoisted(() => ({
   socket: undefined as undefined | EventEmitter,
@@ -40,6 +46,41 @@ it.each([
       "desktop app did not respond within 90 seconds. The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again.",
   },
 ])("bounds $tool by the CLI's wait and names it", async ({ call, timeoutMs, reason }) => {
+  const result = await answerless(call, (socket) => {
+    expect(transport.setTimeout).toHaveBeenCalledWith(timeoutMs);
+    socket.emit("connect");
+    socket.emit("timeout");
+  });
+  expect(result).toEqual({ ok: false, reason });
+});
+
+const deletePlan = (ctx: ToolContext) => deleteWorkspacePath(ctx, { path: "plan.md" });
+
+it.each(["end", "error"])(
+  "says a sent delete may have happened when the connection drops with %s",
+  async (event) => {
+    const result = await answerless(deletePlan, (socket) => {
+      socket.emit("connect");
+      socket.emit(event);
+    });
+    expect(result).toEqual({
+      ok: false,
+      reason:
+        "desktop app closed the connection before it answered. If you asked for a change, check whether it happened before you try again.",
+    });
+  },
+);
+
+it("says dohc is not running when it never connects", async () => {
+  const result = await answerless(deletePlan, (socket) => socket.emit("error"));
+  expect(result).toEqual({ ok: false, reason: FILE_DELETE_UNAVAILABLE_REASON });
+});
+
+// Makes one call whose app never answers; `drop` plays what the socket does instead.
+async function answerless(
+  call: (ctx: ToolContext) => Promise<unknown>,
+  drop: (socket: EventEmitter) => void,
+): Promise<unknown> {
   const home = await mkdtemp(join(tmpdir(), "dohc-mcp-wait-"));
   transport.socket = undefined;
   transport.setTimeout.mockClear();
@@ -50,11 +91,9 @@ it.each([
     await writeFile(join(home, "dohc-cli-endpoint"), `\\\\.\\pipe\\dohc-cli-${"b".repeat(32)}`);
     const pending = call({ root: home, home });
     await vi.waitFor(() => expect(transport.socket?.listenerCount("timeout")).toBe(1));
-    expect(transport.setTimeout).toHaveBeenCalledWith(timeoutMs);
-    transport.socket!.emit("connect");
-    transport.socket!.emit("timeout");
-    expect(await pending).toEqual({ ok: false, reason });
+    drop(transport.socket!);
+    return await pending;
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-});
+}

@@ -862,6 +862,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     else placement.change(shownView);
   }, [placement, shownView, temporary, automatic, props.addingDateField]);
   const [search, setSearch] = useState("");
+  // Letters in the box that no read has yet. `due`: they were sent while a read or a new record held the page, so they wait.
+  const unsent = useRef<{ text: string; due: boolean } | null>(null);
+  function showSearch(text: string): void {
+    unsent.current = null;
+    setSearch(text);
+  }
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
     if (!placement) return void load(next, []);
@@ -953,6 +959,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     readActive = useRef<AbortController | null>(null);
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
+  // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
+  const [replacing, setReplacing] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
   const currentQuery = useRef(query);
   currentQuery.current = query;
@@ -1018,7 +1026,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     setFailure(null);
     props.onSettled?.(loadIdentity);
   }
-  async function load(next: Query, history = previous): Promise<void> {
+  async function load(next: Query, history = previous, replaces = false): Promise<void> {
     if (!read || !alive.current) return;
     readActive.current?.abort();
     if (visual) {
@@ -1039,6 +1047,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       shows = view.readStarted();
     locked.current = true;
     setBusy(true);
+    setReplacing(replaces);
     let shown: readonly TransactionalRow[] | null = null;
     try {
       const response = await invoke(
@@ -1047,6 +1056,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       );
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      if (replaces) {
+        const grid = tableBox.current?.querySelector('[role="grid"]');
+        if (grid) grid.scrollTop = 0;
+      }
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       setQuery(next);
@@ -1307,19 +1320,21 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     setInvalid({});
     setEditor(kept.editor);
   }, [page, visual, visualRefresh, visualBusy]);
+  const shownViewId = useRef<string | null>(null);
   useEffect(() => {
-    const view = selectedView;
+    const view = selectedView,
+      viewId = JSON.stringify([view?.viewId, view?.kind]),
+      sameView = shownViewId.current === viewId,
+      search = view?.search ?? "";
+    shownViewId.current = viewId;
     setQueryView(activeViewKey);
-    setPage(null);
-    setSearch(view?.search ?? "");
+    // Another search, filter or sort of the same view keeps its rows until the new ones arrive, and letters typed since.
+    if (!sameView) setPage(null);
+    if (!sameView || !unsent.current) showSearch(search);
     void load(
-      {
-        after: null,
-        search: view?.search ?? "",
-        filters: view?.filters,
-        sort: view?.sort ?? undefined,
-      },
+      { after: null, search, filters: view?.filters, sort: view?.sort ?? undefined },
       [],
+      sameView && placement !== undefined,
     );
   }, [activeViewKey]);
   useEffect(() => {
@@ -1965,6 +1980,26 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
   const sent = awaiting === null ? undefined : queue.find(awaiting);
   // A full read, a view opening, or an upload holds the page's own controls. A change waiting to be confirmed never does.
   const disabled = busy || visualBusy || resourceBusy;
+  // The page's own controls wait for a read or a new record open in the panel.
+  const paused = disabled || editor !== null;
+  function submitSearch(text: string): void {
+    if (paused || locked.current) {
+      unsent.current = { text, due: true };
+      return;
+    }
+    unsent.current = null;
+    // A placement's own filters and sort can be newer than the last read's.
+    if (placement) placement.change({ ...placement.value, search: text });
+    else changeQuery({ ...query, after: null, search: text });
+  }
+  useEffect(() => {
+    if (!paused && unsent.current?.due) submitSearch(unsent.current.text);
+  }, [paused]);
+  // A box that is hidden or disabled drops its own send, so the page sends the letters left in it.
+  const searchOpen = editor === null && (!widget || toolsOpen);
+  useEffect(() => {
+    if (!searchOpen && unsent.current) submitSearch(unsent.current.text);
+  }, [searchOpen]);
   // The new record's fields wait for a read, and while its change is with the host. An upload does not hold them,
   // so the file's own editor can still stop it.
   const draftLocked = busy || visualBusy || sent !== undefined;
@@ -2984,8 +3019,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     </div>
   );
   const canCreateForm = !offline && operations.some(isFormCreate);
-  // The page's own controls wait for a read or a new record open in the panel. A menu row says why.
-  const paused = disabled || editor !== null;
+  // A menu row says why the page's own controls wait.
   const why = (needsRecords = false) =>
     editor !== null
       ? NEW_RECORD_OPEN
@@ -3098,7 +3132,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
             {
               id: "search",
               label: `“${query.search}”`,
-              onRemove: () => changeQuery({ ...query, after: null, search: "" }),
+              onRemove: () => {
+                showSearch("");
+                changeQuery({ ...query, after: null, search: "" });
+              },
             },
           ]
         : []),
@@ -3132,7 +3169,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
         : []),
     ],
     onClearAll: () => {
-      setSearch("");
+      showSearch("");
       changeQuery({ after: null, search: "" });
     },
   };
@@ -3677,7 +3714,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
               <div className="flex items-center gap-2">
                 <span aria-hidden>{Array.from(name)[0]}</span>
                 <strong className="min-w-0 flex-1 truncate">{name}</strong>
-                <button type="button" aria-label={`Open ${name}`} onClick={() => openPanel(row)}>
+                <button
+                  type="button"
+                  aria-label={`Open ${name}`}
+                  disabled={paused}
+                  onClick={() => openPanel(row)}
+                >
                   <Pencil size={15} aria-hidden />
                 </button>
               </div>
@@ -3757,10 +3799,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       activeQuery={activeQuery}
       search={{
         value: search,
-        onChange: setSearch,
-        disabled: paused,
-        onSubmit: (nextSearch = search) =>
-          changeQuery({ ...query, after: null, search: nextSearch }),
+        onChange: (text) => {
+          unsent.current = { text, due: false };
+          setSearch(text);
+        },
+        // A read never stops typing: what is sent during one waits for it.
+        disabled: editor !== null,
+        onSubmit: (nextSearch = search) => submitSearch(nextSearch),
       }}
       actions={[
         ...tools.actions,
@@ -3826,16 +3871,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
             />
           </div>
         ) : null}
-        {/* Lines stand in only for records not yet shown; a page already shown keeps its records and says it is loading. */}
-        {busy ? (
-          page ? (
-            <p role="status" className="m-0 px-5 text-[12px] text-muted first:pt-3">
-              Loading records…
-            </p>
-          ) : (
-            <PendingState label="Loading records…" className="first:mt-3" />
-          )
-        ) : null}
+        {/* Lines stand in only for records not yet shown; a table already shown keeps its records under a loading line. */}
+        {busy && !page ? <PendingState label="Loading records…" className="first:mt-3" /> : null}
         {shownView?.kind === "calendar" &&
         !dateFields.length &&
         (!placement || props.onAddDateField) ? (
@@ -3969,7 +4006,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
               recordName={nameRecord}
               onCellChange={changeCell}
               onDraftAbandoned={keepDraft}
-              editingDisabled={readOnlyOffline}
+              editingDisabled={readOnlyOffline || (busy && replacing)}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
               changeMarks={transactionalChangeMarks}
@@ -3993,6 +4030,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
                       : "No records yet."
               }
             />
+            {busy ? (
+              <div
+                role="status"
+                className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
+              >
+                <span className="sr-only">Loading records…</span>
+                <div aria-hidden className="dohc-progress-slide h-full bg-accent" />
+              </div>
+            ) : null}
             {shownRowMenu}
           </div>
         ) : null}
