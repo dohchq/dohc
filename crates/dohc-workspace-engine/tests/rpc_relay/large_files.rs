@@ -291,6 +291,7 @@ async fn an_unsaved_edit_stays_with_a_large_file_that_moves() {
 }
 
 /// Apply the next page, which must fail.
+#[cfg(windows)]
 async fn pull_fails(here: &Home) {
     let page = here
         .call("sync.fetchPull", json!({"workspaceId": WS}))
