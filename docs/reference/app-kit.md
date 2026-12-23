@@ -199,7 +199,7 @@ To bind 1 to 16 Collections on the same host, replace `dataset` with a `datasets
 Give each Collection a lowercase alias matching `^[a-z][a-z0-9_-]{0,63}$`. The names `constructor` and `prototype` are reserved.
 Each alias points to one Collection. Two aliases can't share a `datasetId`.
 
-Share links and Member apps also support `datasets` and receive updates when any bound Collection changes.
+Share links also support `datasets` and receive updates when any bound Collection changes.
 
 ```json
 {

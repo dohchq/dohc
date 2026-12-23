@@ -156,9 +156,6 @@ It excludes other input and result fields. If the record hasn't changed, choose 
 Manage explicit data grants through **… → More → Manage access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
 
-In a server-hosted workspace, an Admin can list and describe every Collection and run every read-only action without a grant, including Owner-only actions.
-Their agents have the same read access. Changing records still requires a grant or a default.
-
 Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for a verb's fields.
 The [CLI, MCP, and SDK reference](../reference/cli-mcp-sdk.md) also lists each verb's result, and shows how an app page calls an approved operation.
 For React, backend hooks, UI components, and charts without vendoring `node_modules`, see the [built-in app kit reference](../reference/app-kit.md).
