@@ -112,6 +112,8 @@ export const accountWords = {
   signOutUnfinished: (server: string) => `dohc could not finish signing out of ${server}.`,
   signOutNotStarted: "dohc could not start signing out, so this phone is still signed in.",
   savedUnreadable: "dohc could not read what it saved on this phone.",
+  /** Under it, when the saved sign-in stays unreadable. */
+  signInAgain: "Sign in again",
 
   alerts: "Alerts",
   alertsDetail: "Mentions, direct messages, replies, and agent answers.",

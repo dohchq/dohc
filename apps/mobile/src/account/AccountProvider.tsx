@@ -29,7 +29,13 @@ import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
-import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
+import {
+  createAccount,
+  restoreInFront,
+  type Account,
+  type AccountState,
+  type SignIn,
+} from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
@@ -57,6 +63,7 @@ import { createSketchDrafts, type SketchDrafts } from "../sketches/sketchDrafts"
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
 import { keepFields } from "./accountValues";
+import { Button } from "./Button";
 import { Connect } from "./Connect";
 import { ProblemLine } from "./ProblemLine";
 import { secureSignInStore } from "./secureSignInStore";
@@ -218,11 +225,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
     const subscription = AppState.addEventListener("change", (next) => {
       if (next !== "active") return void drafts.save();
+      void restoreInFront(account);
       outbox.wake();
       captureQueue.wake();
     });
     return () => subscription.remove();
-  }, [outbox, captureQueue, drafts]);
+  }, [account, outbox, captureQueue, drafts]);
 
   // The saved list shows until the server's answers, so a relaunch opens the last workspace from the cache.
   const list = useMemo<WorkspaceListStore | null>(
@@ -509,6 +517,9 @@ export function AccountGate({ children }: { children: ReactNode }) {
         <ProblemLine text={accountWords.savedUnreadable} onRetry={() => void account.restore()} />
         {damaged ? (
           <DamagedKept outbox={outbox} live={() => true} onDeleted={() => void account.restore()} />
+        ) : null}
+        {state.what === "sign-in" ? (
+          <Button quiet label={accountWords.signInAgain} onPress={account.startOver} />
         ) : null}
       </View>
     );

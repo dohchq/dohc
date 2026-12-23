@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAccount, parseSignIn, type Account, type StoredSignIn } from "./account";
+import {
+  createAccount,
+  parseSignIn,
+  restoreInFront,
+  type Account,
+  type StoredSignIn,
+} from "./account";
 import { listWorkspaces } from "./api";
 import { ServerError } from "./client";
 import { type PendingSignOuts } from "./pushRegistration";
@@ -91,6 +97,47 @@ describe("restoring", () => {
       forgetFailed: false,
       pendingSignOut: null,
     });
+  });
+
+  it("isn't signed out while the token store refuses, and signs in once the app comes forward", async () => {
+    const { server, tokens, account } = setup();
+    const statuses: string[] = [];
+    account.subscribe(() => statuses.push(account.state().status));
+    tokens.failLoads(1);
+    await account.restore();
+    expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
+    await restoreInFront(account);
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+    expect(statuses).toEqual(["unreadable", "signed-in"]);
+
+    const { signIn } = account.state() as { signIn: unknown };
+    await restoreInFront(account);
+    expect(signedIn(account)).toBe(signIn);
+    expect(tokens.log).toEqual([]);
+    expect(server.calls).toEqual([]);
+  });
+
+  it("reads again when the app comes forward during a read that then fails", async () => {
+    const { tokens, account } = setup();
+    const release = tokens.holdLoads();
+    tokens.failLoads(1);
+    void account.restore();
+    const front = restoreInFront(account);
+    release();
+    await front;
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+  });
+
+  it("lets a person sign in again when the saved sign-in stays unreadable", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(Infinity);
+    await restoreInFront(account);
+    expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
+    account.startOver();
+    expect(account.state()).toMatchObject({ status: "signed-out", origin: null, ended: false });
+    serveSignIn(server);
+    await expect(account.signIn(server.origin, vi.fn())).resolves.toBe("signed-in");
+    expect(tokens.current()?.token).toBe("tok-2");
   });
 });
 

@@ -78,7 +78,11 @@ export interface SignIn {
 
 export type AccountState =
   | { readonly status: "loading" }
-  | { readonly status: "unreadable" }
+  /**
+   * The phone couldn't read what it saved, so it doesn't know whether it is signed in: `sign-in` when the token store
+   * refused, as a locked phone's does, and `sign-out` when a saved sign-in may have a Sign out pending.
+   */
+  | { readonly status: "unreadable"; readonly what: "sign-in" | "sign-out" }
   /**
    * `origin` is the last server, to sign in to again; `ended` when the server ended the session. `forgetFailed` while
    * a token this phone signed out of is still in the store, because deleting it failed. `pendingSignOut` while a
@@ -100,6 +104,8 @@ export interface Account {
   subscribe(listener: () => void): () => void;
   /** Reads the saved sign-in at launch, and again after `unreadable`. */
   restore(): Promise<void>;
+  /** After an unreadable sign-in, gives up on reading it and shows signed out, to sign in again. */
+  startOver(): void;
   /**
    * Signs in to `origin` through the device flow, superseding any sign-in in progress. `onCode` gets the code and the
    * approval page while the sign-in is still current. `approved` runs once the code is spent, before the account is
@@ -123,6 +129,15 @@ export interface Account {
    */
   signOut(): Promise<void>;
   retryForget(): Promise<void>;
+}
+
+/** Reads the saved sign-in again as the app comes forward, when the last read failed or is still running. */
+export async function restoreInFront(account: Pick<Account, "state" | "restore">): Promise<void> {
+  const unread = () => ["loading", "unreadable"].includes(account.state().status);
+  if (!unread()) return;
+  // A read already running may have begun while the phone was locked.
+  await account.restore();
+  if (unread()) await account.restore();
 }
 
 const REVOKE_TIMEOUT_MS = 5000;
@@ -379,7 +394,11 @@ export function createAccount(options: {
   let restoring: Promise<void> | null = null;
   async function readSaved(): Promise<void> {
     const current = { id: generation, signal: controller.signal };
-    const loaded = await write(() => store.load()).catch(() => null);
+    let refused = false;
+    const loaded = await write(() => store.load()).catch(() => {
+      refused = true;
+      return null;
+    });
     // A token this phone already signed out of is never signed in with again.
     const stored = loaded && "token" in loaded && !unforgotten.has(loaded.token) ? loaded : null;
     if (stored) options.onSaved?.(stored);
@@ -392,7 +411,8 @@ export function createAccount(options: {
       if (stored) void endToken(stored.origin, stored.token);
       return;
     }
-    if (pending === null) return setState({ status: "unreadable" });
+    if (refused) return setState({ status: "unreadable", what: "sign-in" });
+    if (pending === null) return setState({ status: "unreadable", what: "sign-out" });
     if (pending && stored) {
       unrevoked = stored;
       setState(signedOut(stored.origin, false));
@@ -414,6 +434,12 @@ export function createAccount(options: {
     restore() {
       restoring ??= readSaved().finally(() => (restoring = null));
       return restoring;
+    },
+
+    startOver() {
+      if (state.status !== "unreadable" || state.what !== "sign-in") return;
+      advance();
+      setState(signedOut(null, false));
     },
 
     async signIn(origin, onCode, reconnecting, approved) {

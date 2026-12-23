@@ -234,7 +234,7 @@ let instances = 0;
 
 /**
  * Deletes every account's Notice list from kept.db each time the account's sign-in changes: sign-out, a 401, or a new
- * sign-in. The saved sign-in read at launch keeps it, and a launch with none deletes it. Marks stay for their account.
+ * sign-in. The saved sign-in read at launch keeps it, also after a read that failed, and a launch with none deletes it. Marks stay for their account.
  * At Sign out this runs after the checkpoint, but finds nothing: Sign out's own commit deleted every list before it.
  */
 export function clearNoticeListsOnSignInChange(
@@ -248,7 +248,9 @@ export function clearNoticeListsOnSignInChange(
     const next = account.state();
     serving = next;
     const changed =
-      last.status === "loading" ? next.status === "signed-out" : signInOf(next) !== signInOf(last);
+      last.status === "loading" || last.status === "unreadable"
+        ? next.status === "signed-out"
+        : signInOf(next) !== signInOf(last);
     if (changed)
       store.transaction((sql) => sql.run("DELETE FROM notice_lists", [])).catch(() => undefined);
   });
