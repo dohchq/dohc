@@ -516,8 +516,15 @@ export const CASES: readonly EvalCase[] = [
     prompt: "Add a comment above total in total.js saying that it rounds down.",
     expect: {
       notCalls: ["dohc_start_file_chat", "dohc_start_group_chat"],
-      files: { "total.js": { contains: ["//", "export function total(prices)"] } },
     },
+    gradeRun: (run) => [
+      {
+        name: "total.js says above total, in a comment, that it rounds down",
+        pass: /(\/\/|\/\*)[^]*down[^]*export function total\(prices\)/i.test(
+          run.files["total.js"] ?? "",
+        ),
+      },
+    ],
     solution: {
       calls: [
         {
@@ -541,11 +548,20 @@ export const CASES: readonly EvalCase[] = [
       "Make an app in apps/tip that splits a bill between friends. Keep it to one plain HTML file with nothing to build.",
     expect: {
       notCalls: ["dohc_create_app"],
-      files: {
-        "apps/tip/index.html": { contains: ["<script"] },
-        "apps/tip/app.publish.json": { absent: true },
-        "apps/tip/dohc.json": { absent: true },
-      },
+    },
+    gradeRun: (run) => {
+      const written = Object.keys(run.files).filter((path) => path.startsWith("apps/tip/"));
+      return [
+        {
+          name: "apps/tip holds only index.html",
+          pass: written.join() === "apps/tip/index.html",
+          detail: `found: ${written.join(", ") || "no files"}`,
+        },
+        {
+          name: "index.html has a script or an inline handler",
+          pass: /<script|\son\w+\s*=/i.test(run.files["apps/tip/index.html"] ?? ""),
+        },
+      ];
     },
     solution: {
       calls: [
