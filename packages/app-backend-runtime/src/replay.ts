@@ -1,7 +1,8 @@
+import { isUtf8 } from "node:buffer";
 import { closeSync, openSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { sqliteFilePath } from "./sqlite-path.js";
-import { DatabaseSync, constants } from "node:sqlite";
+import { DatabaseSync, constants, type SQLInputValue, type SQLOutputValue } from "node:sqlite";
 import { databaseBytes, HEARTBEAT_ROWS, reject, unbudgeted } from "./persistent-protocol.js";
 import type { CpuBudgets } from "./persistent-protocol.js";
 
@@ -76,6 +77,9 @@ function stageTable(
   return names;
 }
 
+// SQLite returns up to 2,000 values, and an exact copy reads two for each column.
+const MAX_EXACT_COLUMNS = 1000;
+
 function copyRows(
   source: DatabaseSync,
   target: DatabaseSync,
@@ -83,14 +87,97 @@ function copyRows(
   columns: string[],
   heartbeat: () => void,
 ): void {
-  const select = source.prepare(`SELECT ${columns.map(quote).join(",")} FROM ${quote(table)}`);
+  const names = columns.map(quote);
+  const select = source.prepare(`SELECT ${names.join(",")} FROM ${quote(table)} LIMIT -1 OFFSET ?`);
   select.setReadBigInts(true);
   const insert = target.prepare(
-    `INSERT INTO ${quote(table)} (${columns.map(quote).join(",")}) VALUES (${columns.map(() => "?").join(",")})`,
+    `INSERT INTO ${quote(table)} (${names.join(",")}) VALUES (${names.map(() => "?").join(",")})`,
+  );
+  let rows = 0;
+  // Returns false at the first record whose text JavaScript might have changed, if asked to check.
+  const copy = (checkText: boolean): boolean => {
+    for (const row of select.iterate(rows)) {
+      const values = columns.map((column) => row[column]!);
+      // JavaScript reads bytes that are not UTF-8 as this character.
+      if (
+        checkText &&
+        values.some((value) => typeof value === "string" && value.includes("\uFFFD"))
+      )
+        return false;
+      insert.run(...values);
+      if (++rows % HEARTBEAT_ROWS === 0) heartbeat();
+    }
+    return true;
+  };
+  const canCopyExactly =
+    names.length <= MAX_EXACT_COLUMNS &&
+    [source, target].every((db) => db.prepare("PRAGMA encoding").get()!.encoding === "UTF-8");
+  if (copy(canCopyExactly)) return;
+  // An exact copy takes more memory, so a table whose text is all valid continues as before. Checking after
+  // `copy` returns keeps its last record out of memory.
+  if (hasInvalidText(source, table, names, heartbeat))
+    copyExactRows(source, target, table, names, heartbeat);
+  else copy(false);
+}
+
+function hasInvalidText(
+  source: DatabaseSync,
+  table: string,
+  names: string[],
+  heartbeat: () => void,
+): boolean {
+  const select = source.prepare(
+    `SELECT ${names
+      .map((name) => `CASE typeof(${name}) WHEN 'text' THEN CAST(${name} AS BLOB) END`)
+      .join(",")} FROM ${quote(table)}`,
+  );
+  select.setReturnArrays(true);
+  let rows = 0;
+  for (const row of select.iterate()) {
+    const texts = row as unknown as (Uint8Array | null)[];
+    if (texts.some((bytes) => bytes && !isUtf8(bytes))) return true;
+    if (++rows % HEARTBEAT_ROWS === 0) heartbeat();
+  }
+  return false;
+}
+
+/** Copies a table again from its first record, with text that is not UTF-8 as bytes. */
+function copyExactRows(
+  source: DatabaseSync,
+  target: DatabaseSync,
+  table: string,
+  names: string[],
+  heartbeat: () => void,
+): void {
+  target.exec(`DELETE FROM ${quote(table)}`);
+  const select = source.prepare(
+    `SELECT ${names
+      .map(
+        (name) =>
+          `typeof(${name})='text',CASE typeof(${name}) WHEN 'text' THEN CAST(${name} AS BLOB) ELSE ${name} END`,
+      )
+      .join(",")} FROM ${quote(table)}`,
+  );
+  select.setReadBigInts(true);
+  select.setReturnArrays(true);
+  const insert = target.prepare(
+    `INSERT INTO ${quote(table)} (${names.join(",")}) VALUES (${names
+      .map(() => "CASE ? WHEN 1 THEN CAST(? AS TEXT) ELSE ? END")
+      .join(",")})`,
   );
   let rows = 0;
   for (const row of select.iterate()) {
-    insert.run(...columns.map((column) => row[column]));
+    const read = row as unknown as SQLOutputValue[];
+    insert.run(
+      ...names.flatMap((_, index): SQLInputValue[] => {
+        const value = read[index * 2 + 1]!;
+        if (read[index * 2] !== 1n) return [0, null, value];
+        const bytes = value as Uint8Array;
+        return isUtf8(bytes)
+          ? [0, null, Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString()]
+          : [1, bytes, null];
+      }),
+    );
     if (++rows % HEARTBEAT_ROWS === 0) heartbeat();
   }
 }

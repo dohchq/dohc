@@ -1,7 +1,10 @@
 import { privateFolder } from "./private-folder.test-helper";
 import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
+import {
+  earlierDatasetSchema,
+  generateDatasetSchema,
+} from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -2546,4 +2549,43 @@ it("takes a batch only from the owner, and refuses a malformed one before any ro
   ).rejects.toThrow();
   expect(f.db.prepare("SELECT count(*) n FROM dohc_dataset_events").get()!.n).toBe(0);
   expect((await send("owner", [row("a")])).rows).toMatchObject([{ kind: "saved" }]);
+});
+
+it("still recognises the link rules dohc generated before it avoided a linked table's own names", () => {
+  const linked = (column: string) => {
+    const links = structuredClone(definition);
+    links.tables[0]!.fields.push({
+      fieldId: id(11),
+      name: "Related",
+      sqlColumn: "related",
+      type: "relation",
+      relation: { datasetId: id(1), tableId: id(20), fieldId: id(21), many: true },
+      required: false,
+      unique: false,
+    });
+    const text = { type: "text", required: true, unique: true } as const;
+    links.tables.push({
+      tableId: id(20),
+      name: "Other",
+      sqlName: "other",
+      primaryKey: "id",
+      fields: [
+        { ...text, fieldId: id(21), name: "ID", sqlColumn: "id" },
+        { ...text, fieldId: id(22), name: "Label", sqlColumn: column },
+      ],
+    });
+    return links;
+  };
+  // Only a name that clashes changes the generated text, so every other Collection keeps the rules it has.
+  expect(generateDatasetSchema(linked("label"))).toBe(earlierDatasetSchema(linked("label")));
+  const clashing = linked("N"),
+    earlier = earlierDatasetSchema(clashing);
+  expect(generateDatasetSchema(clashing)).not.toBe(earlier);
+  // Longer rules could pass the size limit of a schema that fits today.
+  expect(generateDatasetSchema(clashing).length).toBeLessThanOrEqual(earlier.length);
+  expect(hasGeneratedDatasetSchema(generateDatasetSchema(clashing), clashing)).toBe(true);
+  expect(hasGeneratedDatasetSchema(earlier, clashing)).toBe(true);
+  expect(
+    hasGeneratedDatasetSchema(earlier.replace("Unknown related record", "Changed"), clashing),
+  ).toBe(false);
 });

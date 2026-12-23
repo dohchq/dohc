@@ -115,6 +115,8 @@ function committedRecords(): DatabaseSync {
   }
   return committed;
 }
+// The code of a commit that SQLite refuses over a deferred link.
+const SQLITE_CONSTRAINT_FOREIGNKEY = 787;
 // Exported by Node's SQLite binding but missing from the installed Node type declarations.
 const changesetConstraint = (
   constants as typeof constants & { SQLITE_CHANGESET_CONSTRAINT: number }
@@ -598,10 +600,20 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     if (command.input.changesetSha256 !== pending.changesetSha256)
       reject("invalid_input", "The saved change differs from the prepared one.");
     progress("saving the change");
+    const { changeset } = pending;
     writeMarker(command.input);
-    db.exec("COMMIT");
+    try {
+      db.exec("COMMIT");
+    } catch (error) {
+      if ((error as { errcode?: unknown }).errcode !== SQLITE_CONSTRAINT_FOREIGNKEY) throw error;
+      // SQLite counts some deferred links as broken when they hold, such as a row's link to itself between columns of
+      // different types. Prepare checked every link and History has the change, so apply it as every copy does.
+      rollback();
+      applyEvent({ ...command.input, changeset }, false);
+      return cursor;
+    }
     transaction = false;
-    sidecar!.record(pending.changeset);
+    sidecar!.record(changeset);
     pending = undefined;
     cursor = { revision: command.input.revision, digest: command.input.digest };
     return cursor;

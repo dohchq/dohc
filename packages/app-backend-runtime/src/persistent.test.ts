@@ -1,3 +1,4 @@
+import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import { mkdtemp, mkdir, rm, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1710,4 +1711,112 @@ it("saves an action that catches a type error while an accepted record no longer
     });
     expect(prepared.result).toBe(1);
   });
+});
+
+it("saves a deferred link that holds, though SQLite refuses to commit it", async () => {
+  await hostAndCopy(
+    async ({ save, refused, rows, reopen }) => {
+      // The link compares 1 with '1', which a foreign key counts as equal. SQLite misses that when a row links to itself.
+      expect(await save("INSERT INTO nodes VALUES(1,'1',1)")).toEqual([1]);
+      expect(await save("INSERT INTO nodes VALUES(2,'2',1)")).toEqual([1]);
+      expect(await refused("INSERT INTO nodes VALUES(3,'3',9)")).toMatchObject({
+        code: "relation_conflict",
+      });
+      expect(await rows()).toEqual({
+        nodes: [
+          { id: 1, key: "1", parent: 1 },
+          { id: 2, key: "2", parent: 1 },
+        ],
+      });
+      await reopen();
+    },
+    `CREATE TABLE nodes(id INTEGER PRIMARY KEY, key TEXT UNIQUE,
+       parent INTEGER REFERENCES nodes(key) DEFERRABLE INITIALLY DEFERRED) STRICT;`,
+    ["nodes"],
+  );
+});
+
+it.each([
+  ["a checkbox named n", "other", "n", "checkbox"],
+  ["text named N", "other", "N", "text"],
+  ["a number named n", "other", "n", "number"],
+  ["a table named Positions", "Positions", "label", "text"],
+] as const)("checks links to many records in %s", async (_, table, column, type) => {
+  const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
+  const key = { name: "ID", sqlColumn: "id", type: "text", required: true, unique: true } as const;
+  const schemaSql = generateDatasetSchema({
+    formatVersion: 1,
+    datasetId: id(1),
+    name: "Links",
+    schemaPath: "links/schema.sql",
+    operationsPath: "links/operations.js",
+    tables: [
+      {
+        tableId: id(2),
+        name: "Items",
+        sqlName: "items",
+        primaryKey: "id",
+        fields: [
+          { ...key, fieldId: id(3) },
+          {
+            fieldId: id(4),
+            name: "Related",
+            sqlColumn: "related",
+            type: "relation",
+            relation: { datasetId: id(1), tableId: id(5), fieldId: id(6), many: true },
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+      {
+        tableId: id(5),
+        name: "Other",
+        sqlName: table,
+        primaryKey: "id",
+        fields: [
+          { ...key, fieldId: id(6) },
+          {
+            fieldId: id(7),
+            name: "Label",
+            sqlColumn: column,
+            type,
+            required: false,
+            unique: false,
+          },
+        ],
+      },
+    ],
+    operations: [],
+  });
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save(
+        `INSERT INTO ${table}(id,${column}) VALUES('a',0),('b',1),('c',NULL),('unlinked',0)`,
+      );
+      expect(
+        await save(
+          `INSERT INTO items(id,related) VALUES('one','["a","b","c"]')`,
+          `INSERT INTO items(id,related) VALUES('none','[]')`,
+          `INSERT INTO items(id,related) VALUES('two','["a","missing"]')`,
+          `UPDATE items SET related='["missing","a"]' WHERE id='none'`,
+          `DELETE FROM ${table} WHERE id='c'`,
+          `UPDATE ${table} SET id='d' WHERE id='b'`,
+          `DELETE FROM ${table} WHERE id='unlinked'`,
+        ),
+      ).toEqual([
+        1,
+        1,
+        "Unknown related record",
+        "Unknown related record",
+        "Record is still linked",
+        "Record is still linked",
+        1,
+      ]);
+      await rows();
+      await reopen();
+    },
+    schemaSql,
+    ["items", table],
+  );
 });

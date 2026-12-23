@@ -379,3 +379,69 @@ it("scopes shadow staging and rebuild to tables touched by the changeset while p
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+// Replays a swap of two unique values, which copies every record of the table, and returns the source and the copy.
+function swapped(schema: string, targetSchema = schema) {
+  const directory = mkdtempSync(join(tmpdir(), "dohc-replay-swap-"));
+  const source = new DatabaseSync(":memory:"),
+    target = new DatabaseSync(":memory:");
+  try {
+    source.exec(schema);
+    target.exec(targetSchema);
+    const session = source.createSession();
+    source.exec(
+      "UPDATE items SET value='temp' WHERE id=1; UPDATE items SET value='a' WHERE id=2; UPDATE items SET value='b' WHERE id=1;",
+    );
+    const changeset = session.changeset();
+    session.close();
+    replayThroughShadow(
+      target,
+      { directory, tables: ["items"], changeset, databaseBytes: 16 * 1024 * 1024 },
+      () => {},
+    );
+    const rows = (db: DatabaseSync) =>
+      db
+        .prepare(
+          "SELECT id,typeof(value) AS type,hex(value) AS value,typeof(other) AS otherType,quote(other) AS other,hex(other) AS otherBytes FROM items ORDER BY id",
+        )
+        .all();
+    return { source: rows(source), target: rows(target) };
+  } finally {
+    source.close();
+    target.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+it.each([
+  ["UTF-8", ""],
+  // JavaScript reads both of these as the same string.
+  ["not UTF-8", ",(8,CAST(x'61ff' AS TEXT),x'61ff'),(9,CAST(x'61fe' AS TEXT),CAST(x'ff' AS TEXT))"],
+  ["UTF-8 with a replacement character", ",(8,'a\uFFFD','\uFEFFb'),(9,'c2','after')"],
+])("keeps every record's exact text and bytes when text is %s", (_, more) => {
+  const rows =
+    swapped(`CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT UNIQUE,other ANY) STRICT;
+    INSERT INTO items VALUES(1,'a',NULL),(2,'b',1.0),(3,'c',x'61ff'),(4,'d',x''),(5,'',''),
+      (6,CAST(x'610062' AS TEXT),9223372036854775807),(7,'é😀','1')${more};`);
+  expect(rows.target).toEqual(rows.source);
+});
+
+it("keeps text in a database that doesn't store it as UTF-8", () => {
+  const rows = swapped(`PRAGMA encoding='UTF-16le';
+    CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT UNIQUE,other TEXT) STRICT;
+    INSERT INTO items VALUES(1,'a','x'),(2,'b','hello \uFFFD');`);
+  expect(rows.target).toEqual(rows.source);
+});
+
+it.each([
+  ["with as many columns as SQLite can change", 995, 995, "CAST(x'ff' AS TEXT)"],
+  ["with more columns than the change", 0, 1500, "'\uFFFD'"],
+])("replays a table %s", (_, sourceColumns, targetColumns, other) => {
+  const items = (count: number) =>
+    `CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT UNIQUE,other TEXT${Array.from(
+      { length: count },
+      (_, index) => `,c${index} TEXT DEFAULT 'x'`,
+    ).join("")}) STRICT; INSERT INTO items(id,value,other) VALUES(1,'a',${other}),(2,'b','y');`;
+  const rows = swapped(items(sourceColumns), items(targetColumns));
+  expect(rows.target).toEqual(rows.source);
+});
