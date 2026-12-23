@@ -2,6 +2,7 @@ import { existsSync, type Stats } from "node:fs";
 import {
   mkdir,
   rm,
+  appendFile,
   readdir,
   readFile,
   realpath,
@@ -111,6 +112,23 @@ it("gives a file too large to sync its full size before its bytes arrive", async
   const original = await readFile(source);
   for (const name of ["film.mp4", "film (2).mp4"])
     expect((await readFile(join(root, name))).equals(original)).toBe(true);
+});
+
+it("copies a dropped file as it was when the copy started", async () => {
+  const source = join(await createTestScratch("growing-copy-"), "film.mp4");
+  await writeFile(source, "started");
+  fsHooks.opened = (path, handle) => {
+    if (path !== source) return handle;
+    const read = handle.read.bind(handle) as (...args: unknown[]) => Promise<never>;
+    return Object.assign(handle, {
+      read: async (...args: unknown[]) => {
+        await appendFile(source, " and grew");
+        return await read(...args);
+      },
+    });
+  };
+  await importDroppedPaths(root, [source], []);
+  expect(await readFile(join(root, "film.mp4"), "utf8")).toBe("started");
 });
 
 describe("createFile", () => {

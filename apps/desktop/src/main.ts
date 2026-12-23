@@ -14605,15 +14605,12 @@ function registerIpcHandlers(): AgentDoors {
       // No scan takes in a file too large to sync, so placing it does.
       if (target.kind === "file") {
         const { path } = target;
+        // Leaving the workspace in this window stops it, even while another window keeps it open.
+        const signal = AbortSignal.any([operation.signal, operation.session.signal]);
         const bytes = await noteFileBytes(operation.workspace.rootPath, path);
         if (bytes !== null)
-          await largeFiles.keep(
-            operation.workspace,
-            { path, bytes },
-            event.sender,
-            operation.signal,
-          );
-        operation.signal.throwIfAborted();
+          await largeFiles.keep(operation.workspace, { path, bytes }, event.sender, signal);
+        signal.throwIfAborted();
       }
       // One capture scan serves every item of a drop.
       const made = await makeAfterCapture(target, make, async () => {

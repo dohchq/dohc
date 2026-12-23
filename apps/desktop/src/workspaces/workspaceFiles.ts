@@ -891,8 +891,7 @@ async function copyWithoutOverwrite(
   source: string,
   absDir: string,
   name: string,
-  place: (target: string) => Promise<unknown> = (target) =>
-    copyFile(source, target, constants.COPYFILE_EXCL),
+  place: (target: string) => Promise<unknown>,
 ): Promise<string | { skip: "too-long" | "taken" }> {
   // One budget, used both to shape the candidates and to classify a failure.
   // Two copies of this fact can disagree, and did.
@@ -1237,19 +1236,25 @@ async function copyDroppedFile(
   }
 }
 
-// Copies an open file into one this creates.
+// Copies an open file, at the size it has now, into one this creates.
 async function copyOpenedFile(from: FileHandle, target: string): Promise<void> {
+  const { size } = await from.stat();
   const to = await open(target, "wx");
   const created = await to.stat({ bigint: true }).catch(() => null);
   try {
     // The folder scan can look before the copy ends. At its full size, a file
     // too large to sync never passes for a small one.
-    const { size } = await from.stat();
     const large = size > MAX_CANVAS_FILE_BYTES;
     if (large) await to.truncate(size);
     const buffer = Buffer.allocUnsafe(1024 * 1024);
     let copied = 0;
-    for (let read; (read = (await from.read(buffer, 0, buffer.length)).bytesRead) > 0;) {
+    while (copied < size) {
+      const { bytesRead: read } = await from.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - copied),
+      );
+      if (read === 0) break;
       // A write can take fewer bytes than it was given.
       for (let written = 0; written < read;) {
         written += (await to.write(buffer, written, read - written)).bytesWritten;

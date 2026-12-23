@@ -53,6 +53,15 @@ it("asks again when the files a yes was for never came in", async () => {
   expect(ask).toHaveBeenCalledTimes(2);
 });
 
+it("asks about a small file from the same drop once it has grown too large", async () => {
+  const { ask, large } = setup();
+  await large.allow(home, "window");
+  large.copied(home, ["film.mp4", "clip.mp4"]);
+  await large.keep(home, { path: "clip.mp4", bytes: MB }, "window");
+  await large.keep(home, { path: "clip.mp4", bytes: 11 * MB }, "window");
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
 it("changes nothing when the window left the workspace before the answer", async () => {
   const { ask, track, large } = setup();
   const left = new AbortController();
@@ -109,4 +118,13 @@ it("catches the engine up when a synced file has just grown too large", async ()
   await large.keep(home, film, "window");
   expect(capture).toHaveBeenCalledTimes(1);
   expect(track).toHaveBeenCalledTimes(2);
+});
+
+it("does not try again once the window left the workspace", async () => {
+  const { track, capture, large } = setup({ enabled: true, paths: [] });
+  const left = new AbortController();
+  track.mockRejectedValueOnce(new Error("large-file-replaces-synced"));
+  capture.mockImplementationOnce(async () => left.abort());
+  await expect(large.keep(home, film, "window", left.signal)).rejects.toThrow();
+  expect(track).toHaveBeenCalledTimes(1);
 });

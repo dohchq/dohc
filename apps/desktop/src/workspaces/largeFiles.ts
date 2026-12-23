@@ -102,16 +102,20 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       window: Window,
       signal?: AbortSignal,
     ): Promise<void> {
+      // A yes covers this placement only, so a small file can't keep one for later.
+      const copiedAfterYes = agreed.delete(copy(workspace, path));
       if (bytes <= MAX_CANVAS_FILE_BYTES) return;
       if (!staysHere(path, bytes))
         throw new WorkFileTooLargeError(basename(path), bytes, isText(path));
       const { enabled, paths } = await read(workspace);
       if (paths.includes(path)) return;
       signal?.throwIfAborted();
-      if (!enabled && !agreed.delete(copy(workspace, path)) && !(await agree(workspace, window)))
+      if (!enabled && !copiedAfterYes && !(await agree(workspace, window)))
         throw new LargeFileDeclinedError(basename(path));
-      signal?.throwIfAborted();
-      const track = () => deps.track(workspace, { path, upgrade: !enabled });
+      const track = async () => {
+        signal?.throwIfAborted();
+        await deps.track(workspace, { path, upgrade: !enabled });
+      };
       try {
         await track();
       } catch (error) {
