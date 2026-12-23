@@ -1268,6 +1268,63 @@ impl ActorHandle {
         .await
     }
 
+    /// Record a large file and keep its later versions. The store takes in
+    /// large files for good once the first one passes the checks here.
+    pub async fn track_large_file(
+        &self,
+        input: CaptureIngestBinary,
+        leases: LeaseRegistry,
+        faults: Arc<dyn FaultInjector>,
+        token: CancellationToken,
+    ) -> Result<CaptureIngestBinaryResult, RuntimeError> {
+        self.run(move |store, cache| {
+            if !store.read_with(dohc_engine_storage::has_large_file_tables)? {
+                super::store_root::check_root()?;
+                store.read_with(|conn| {
+                    dohc_engine_domain::store::refuse_tracking_recorded_path(
+                        conn,
+                        &input.workspace_id,
+                        &input.version_id,
+                        &input.path,
+                    )
+                })?;
+                if token.is_cancelled() {
+                    return Err(RuntimeError::Cancelled);
+                }
+                store.enable_large_files(input.now_ms)?;
+            }
+            with_local_file_mutation_cache_evict(
+                cache,
+                || capture_ingest_binary_on_store(store, &input, &leases, faults.as_ref(), &token),
+                |result| {
+                    (!result.released_capture_hold).then(|| {
+                        DocKey::new(&input.workspace_id, &input.version_id, &result.object_id)
+                    })
+                },
+            )
+        })
+        .await
+    }
+
+    /// Whether the store takes in large files, and those in the active version.
+    pub async fn large_files(
+        &self,
+        workspace_id: String,
+    ) -> Result<(bool, Vec<String>), RuntimeError> {
+        self.run(move |store, _| {
+            if !store.read_with(dohc_engine_storage::has_large_file_tables)? {
+                return Ok((false, Vec::new()));
+            }
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let mut paths = store.read_with(|conn| {
+                dohc_engine_storage::large_file_paths(conn, &workspace_id, &version.version_id)
+            })?;
+            paths.sort_unstable();
+            Ok((true, paths))
+        })
+        .await
+    }
+
     /// Every captured path with its content identity, for seeding a fresh
     /// files-layer manifest on workspace (re)open (deleted-while-closed
     /// files must retire against the seed, never survive an empty baseline).

@@ -2172,6 +2172,55 @@ fn read_wiped(mut reader: impl Read, size_hint: usize) -> std::io::Result<Zeroiz
     Ok(bytes)
 }
 
+pub(crate) enum LargeFileRead {
+    Bytes(Vec<u8>),
+    Missing,
+    /// Text keeps its own cap.
+    Text,
+    TooLarge {
+        byte_length: u64,
+    },
+}
+
+/// Read a file that a person asked dohc to keep, as the scan reads a tracked
+/// large file: never through a link, and never outside the workspace.
+pub(crate) fn read_large_file(root: &Path, path: &str) -> Result<LargeFileRead, CaptureError> {
+    let media_type = dohc_engine_files::media::media_type_for_path(path);
+    if is_text_media_type(media_type, path) {
+        return Ok(LargeFileRead::Text);
+    }
+    let captured_root = CapturedRoot::bind(root)?;
+    match path_containment_with_root(root, path, || Ok(captured_root.canonical_path.as_path())) {
+        Containment::Contained => {}
+        Containment::Absent => return Ok(LargeFileRead::Missing),
+        Containment::Escaped => return Err(ESCAPES_ROOT),
+    }
+    let byte_length = match std::fs::symlink_metadata(root.join(path)) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if absent_error(&error) => return Ok(LargeFileRead::Missing),
+        Err(_) => return Err(READ_FAILED),
+    };
+    if byte_length > dohc_engine_storage::MAX_BLOB_BYTES as u64 {
+        return Ok(LargeFileRead::TooLarge { byte_length });
+    }
+    let content = read_contained_current(
+        root,
+        &captured_root.canonical_path,
+        path,
+        media_type,
+        None,
+        || Ok(true),
+    )?;
+    if !captured_root.still_names(root) {
+        return Err(ESCAPES_ROOT);
+    }
+    match content {
+        CurrentContent::Binary(bytes) => Ok(LargeFileRead::Bytes(bytes)),
+        CurrentContent::Absent | CurrentContent::NonOwnable => Ok(LargeFileRead::Missing),
+        CurrentContent::Text(_) => Ok(LargeFileRead::Text),
+    }
+}
+
 enum CurrentContent {
     Text(String),
     /// Present, engine-ownable binary bytes.

@@ -686,15 +686,17 @@ impl EngineStore {
 
     /// Let this store hold files too large for one row. An older build then
     /// refuses the whole store and asks for an update, so call this only once
-    /// the person has agreed to that. Safe to repeat. Nothing in the app calls
-    /// it yet.
+    /// the person has agreed to that. Safe to repeat.
     pub fn enable_large_files(&mut self, now_ms: i64) -> Result<(), StorageError> {
         if self.is_passive() {
             return Err(StorageError::InvalidInput {
                 reason: "passive store cannot enable large files",
             });
         }
-        crate::migration::enable_large_files(&mut self.conn, now_ms)
+        self.prepare_write(false)?;
+        crate::migration::enable_large_files(&mut self.conn, now_ms)?;
+        self.request_checkpoint();
+        Ok(())
     }
 
     /// Install or remove a connection hook. rusqlite needs exclusive access to

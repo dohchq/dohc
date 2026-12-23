@@ -3021,6 +3021,19 @@ pub fn captures_large_file(
     )?)
 }
 
+pub const LARGE_FILE_REPLACES_SYNCED: &str = "a large file cannot replace a file that syncs";
+
+/// Whether a large file can be tracked at `path`, before the store has any.
+pub fn refuse_tracking_recorded_path(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<(), DomainError> {
+    let object_id = alias_object_id(conn, workspace_id, version_id, path)?;
+    refuse_tracking_recorded_file(conn, workspace_id, object_id.as_deref())
+}
+
 /// Refuse to track a file that History already has untracked. Sync may have
 /// sent its versions, and a tracked file stays on this computer.
 pub(crate) fn refuse_tracking_recorded_file(
@@ -3032,7 +3045,7 @@ pub(crate) fn refuse_tracking_recorded_file(
         && !dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
     {
         return Err(DomainError::InvalidInput {
-            reason: "a large file cannot replace a file that syncs",
+            reason: LARGE_FILE_REPLACES_SYNCED,
         });
     }
     Ok(())

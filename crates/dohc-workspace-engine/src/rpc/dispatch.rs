@@ -40,6 +40,8 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
             method,
             "files.resolve"
                 | "files.materializeHeads"
+                | "files.large"
+                | "files.trackLarge"
                 | "workReferences.make"
                 | "workReferences.resolve"
                 | "documents.heldChange"
@@ -464,6 +466,10 @@ impl EngineService {
             "files.replace" => {
                 self.files_replace(request.workspace, request.params)
                     .await?
+            }
+            "files.large" => self.files_large(request.workspace).await?,
+            "files.trackLarge" => {
+                Box::pin(self.files_track_large(&ctx, request.workspace, request.params)).await?
             }
             "files.materializeHeads" => {
                 self.files_materialize_heads(&ctx, request.workspace, request.params)
