@@ -1,4 +1,9 @@
-import { datasetColumnFields, type DatasetColumnField, type DatasetDefinition } from "./dataset";
+import {
+  datasetColumnFields,
+  type DatasetColumnField,
+  type DatasetDefinition,
+  type DatasetTable,
+} from "./dataset";
 
 const quote = (name: string) => `"${name}"`;
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
@@ -11,7 +16,28 @@ function sqlDefault(field: DatasetColumnField): string {
   return literal(typeof field.default === "string" ? field.default : JSON.stringify(field.default));
 }
 
+// A many-link rule counts the places in a list as n in a table of its own. A linked table can have a column named n or
+// be named positions, and SQL would then read that instead. No table can start with dohc_, so these names can't clash.
+// Other Collections' rules keep their exact text.
+const PLAIN = { positions: "positions", place: "n" };
+const RESERVED = { positions: "dohc_p", place: "dohc_p.n" };
+const clashes = (target: DatasetTable) =>
+  target.sqlName.toLowerCase() === "positions" ||
+  datasetColumnFields(target).some((field) => field.sqlColumn.toLowerCase() === "n");
+
 export function generateDatasetSchema(definition: DatasetDefinition): string {
+  return schema(definition, (target) => (clashes(target) ? RESERVED : PLAIN));
+}
+
+/** The schema dohc generated before it avoided a linked table's own names. Collections keep it until their next rebuild. */
+export function earlierDatasetSchema(definition: DatasetDefinition): string {
+  return schema(definition, () => PLAIN);
+}
+
+function schema(
+  definition: DatasetDefinition,
+  namesFor: (target: DatasetTable) => typeof PLAIN,
+): string {
   const statements: string[] = [];
   for (const table of definition.tables) {
     const columns = datasetColumnFields(table).map((field) => {
@@ -79,19 +105,20 @@ export function generateDatasetSchema(definition: DatasetDefinition): string {
         (candidate) => candidate.fieldId === field.relation!.fieldId,
       )!;
       const suffix = field.fieldId.replaceAll("-", "");
+      const { positions, place } = namesFor(target);
       // json_each is a virtual table outside the approved table capability. Use scalar JSON functions instead.
       const indices = (column: string) =>
-        `WITH RECURSIVE positions(n) AS (SELECT 0 WHERE json_array_length(${column}) > 0 UNION ALL SELECT n+1 FROM positions WHERE n+1 < json_array_length(${column}))`;
+        `WITH RECURSIVE ${positions}(n) AS (SELECT 0 WHERE json_array_length(${column}) > 0 UNION ALL SELECT n+1 FROM ${positions} WHERE n+1 < json_array_length(${column}))`;
       const column = `NEW.${quote(field.sqlColumn)}`;
-      const extracted = `json_extract(${column},'$[' || n || ']')`;
+      const extracted = `json_extract(${column},'$[' || ${place} || ']')`;
       const types = targetField.type === "number" ? "'integer','real'" : "'text'";
-      const missing = `EXISTS (${indices(column)} SELECT 1 FROM positions WHERE json_type(${column},'$[' || n || ']') NOT IN (${types}) OR NOT EXISTS (SELECT 1 FROM ${quote(target.sqlName)} AS target WHERE target.${quote(targetField.sqlColumn)}=${extracted}))`;
+      const missing = `EXISTS (${indices(column)} SELECT 1 FROM ${positions} WHERE json_type(${column},'$[' || n || ']') NOT IN (${types}) OR NOT EXISTS (SELECT 1 FROM ${quote(target.sqlName)} AS target WHERE target.${quote(targetField.sqlColumn)}=${extracted}))`;
       for (const event of ["INSERT", "UPDATE"])
         statements.push(
           `CREATE TRIGGER ${quote(`rel_${suffix}_${event.toLowerCase()}`)} BEFORE ${event} ON ${quote(table.sqlName)} WHEN ${missing} BEGIN SELECT RAISE(ABORT,'Unknown related record'); END;`,
         );
       const source = `source.${quote(field.sqlColumn)}`;
-      const linked = `EXISTS (SELECT 1 FROM ${quote(table.sqlName)} AS source WHERE EXISTS (${indices(source)} SELECT 1 FROM positions WHERE json_extract(${source},'$[' || n || ']')=OLD.${quote(targetField.sqlColumn)}))`;
+      const linked = `EXISTS (SELECT 1 FROM ${quote(table.sqlName)} AS source WHERE EXISTS (${indices(source)} SELECT 1 FROM ${positions} WHERE json_extract(${source},'$[' || n || ']')=OLD.${quote(targetField.sqlColumn)}))`;
       statements.push(
         `CREATE TRIGGER ${quote(`rel_${suffix}_delete`)} BEFORE DELETE ON ${quote(target.sqlName)} WHEN ${linked} BEGIN SELECT RAISE(ABORT,'Record is still linked'); END;`,
       );

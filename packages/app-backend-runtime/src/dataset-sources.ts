@@ -7,7 +7,10 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
-import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
+import {
+  earlierDatasetSchema,
+  generateDatasetSchema,
+} from "@dohc/security-contract/dataset-schema";
 
 function tableConstraints(sql: string): string[] {
   const start = sql.indexOf("("),
@@ -49,7 +52,13 @@ const generatedSchemaCache = new Map<string, boolean>();
 
 /** Compare physical constraints, including earlier ALTER ADD output, before accepting a generated schema. */
 export function hasGeneratedDatasetSchema(actual: string, definition: DatasetDefinition): boolean {
-  const expected = generateDatasetSchema(definition);
+  return (
+    matchesSchema(actual, generateDatasetSchema(definition), definition) ||
+    matchesSchema(actual, earlierDatasetSchema(definition), definition)
+  );
+}
+
+function matchesSchema(actual: string, expected: string, definition: DatasetDefinition): boolean {
   // Exact source proves predicates, while structural inspection accepts only dohc's known ALTER ADD layout.
   if (actual === expected) return true;
   const cacheKey = createHash("sha256").update(expected).update("\0").update(actual).digest("hex");

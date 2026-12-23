@@ -34,6 +34,7 @@ try {
     import {join} from 'node:path';
     import {writeFileSync, mkdirSync} from 'node:fs';
     import {createHash} from 'node:crypto';
+    import {DatabaseSync} from 'node:sqlite';
     import {openPersistentAppBackend} from '@dohc/app-backend-runtime/persistent';
     import {createAutomationEvaluator} from '@dohc/app-backend-runtime/automation';
     import {createDesktopAppBackendRuntime, createDesktopAppRuntimeLauncher} from ${JSON.stringify(join(desktopRoot, "src/workspaces/localAppBackendRuntime.ts"))};
@@ -88,6 +89,25 @@ try {
           const standard=await bulk.prepare({...report,profile:undefined}).then(()=>null,error=>error.message);
           bulkResult={imported:prepared.result.length,reported:(await bulk.prepare(report)).result.length,standard};
         } finally {await bulk.close();}
+        // Reapplying swapped unique values copies every record. It must fit SQLite's memory limit, which plain Node doesn't enforce.
+        const swapSchema='CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT UNIQUE, a ANY, b TEXT, c TEXT) STRICT;';
+        const swapResult=[];
+        // The replacement character in the second run makes the replay check the table for text that isn't UTF-8.
+        for(const extra of ['x',String.fromCharCode(0xfffd)]){
+          const swapDirectory=join(app.getPath('userData'),'swap'+swapResult.length);mkdirSync(swapDirectory);
+          const swapPath=swapDirectory+'.sqlite',seed=new DatabaseSync(swapPath);
+          const text="replace(hex(zeroblob(4194304)),'0','x')";
+          seed.exec(swapSchema+"INSERT INTO items VALUES (1,'a',zeroblob(12582912),NULL,NULL),(2,'b',"+text+","+text+","+text+"||'"+extra+"')");
+          const session=seed.createSession();
+          const swap=(first,second)=>seed.exec("UPDATE items SET value='temp' WHERE id=1;UPDATE items SET value='"+first+"' WHERE id=2;UPDATE items SET value='"+second+"' WHERE id=1;");
+          swap('a','b');const changeset=session.changeset();session.close();swap('b','a');seed.close();
+          const swapped=await openPersistentAppBackend({...config,directory:swapDirectory,tables:['items'],schemaSql:swapSchema,checkpointPath:swapPath},options);
+          try {
+            const expected=await swapped.apply({previousDigest:cursor.digest,revision:1,digest:hash('swap'),changesetSha256:hash(changeset),changeset});
+            swapResult.push((await swapped.prepare({expected,caller:{kind:'owner'},operation:'read',readOnly:true,input:{},requestId:'swap-read',nowMs:4,
+              source:"globalThis.operations={read(ctx){return ctx.db.query('SELECT value,length(a) AS a,length(b) AS b,length(c) AS c,substr(c,-1) AS last FROM items ORDER BY id');}}"})).result);
+          } finally {await swapped.close();}
+        }
         // ctx.search builds its FTS5 index with the SQLite built into this Electron, and keeps vectors beside it.
         const searchDirectory=join(app.getPath('userData'),'search');mkdirSync(searchDirectory);
         const searchSchema='CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, emb ANY) STRICT;';
@@ -115,7 +135,7 @@ try {
         let formulaResult;
         try {formulaResult=await evaluator.evaluate({trigger:{kind:'record-added'},person:null,now:'2026-09-25T09:30:00.000+08:00'},[{kind:'expression',source:'dateAdd(today(), 3, "days")'}]);}
         finally {await evaluator.close();}
-        writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({result:accepted.result,changesetBytes:accepted.changeset.byteLength,persistentResult,recoveredResult,sqliteMemoryRefusal,bulkResult,searchResult,budgetResult,formulaResult,electron:process.versions.electron}));
+        writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({result:accepted.result,changesetBytes:accepted.changeset.byteLength,persistentResult,recoveredResult,sqliteMemoryRefusal,bulkResult,swapResult,searchResult,budgetResult,formulaResult,electron:process.versions.electron}));
         app.exit(0);
       } catch(error) {writeFileSync(${JSON.stringify(resultPath)},JSON.stringify({error:String(error)}));app.exit(1);}
     });`;
@@ -193,6 +213,13 @@ try {
   assert.equal(result.bulkResult.imported, 2500);
   assert.equal(result.bulkResult.reported, 10_000);
   assert.match(result.bulkResult.standard, /1000 rows.*1001 rows/);
+  assert.deepEqual(
+    result.swapResult,
+    ["x", "\uFFFD"].map((last) => [
+      { value: "b", a: 12_582_912, b: null, c: null, last: null },
+      { value: "a", a: 8_388_608, b: 8_388_608, c: 8_388_609, last },
+    ]),
+  );
   assert.deepEqual(result.searchResult, [
     ["b", "a"],
     ["a", "b", "c"],
@@ -200,7 +227,7 @@ try {
   assert.equal(result.budgetResult, "worker_budget");
   assert.deepEqual(result.formulaResult, [{ ok: true, value: "2026-09-28" }]);
   console.log(
-    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, FTS5 and hybrid search ranked, over-budget worker ended, automation formulas evaluated.`,
+    `App backend directory smoke passed: Electron ${result.electron}, RunAsNode disabled, snapshot and persistent workers in resources, persistent checkpoint restored, large records reapplied, FTS5 and hybrid search ranked, over-budget worker ended, automation formulas evaluated.`,
   );
 } finally {
   await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
