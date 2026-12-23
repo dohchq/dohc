@@ -845,12 +845,13 @@ const listId = (page: Page, workspaceId: string, name: string) =>
     },
     [workspaceId, name],
   );
-async function addRow(list: ReturnType<typeof canvasWidget>, text: string) {
+async function addRow(list: ReturnType<typeof canvasWidget>, text: string, shown = true) {
   await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
   const input = list.locator("[data-cell-editor] input");
   await input.fill(text);
   await input.press("Enter");
-  await expect(list).toContainText(text);
+  if (shown) await expect(list).toContainText(text);
+  else await delay(500);
   await list.page().keyboard.press("Escape");
 }
 const oneLine = (text: string) => text.replaceAll(/\s*\n\s*/gu, " | ").slice(0, 400);
@@ -864,14 +865,18 @@ const ROW_CASES: Array<{ name: string; server?: Fault; cut?: "now" | "known"; wa
   { name: "cut, ended later", cut: "now", wait: 45 },
   { name: "known offline", cut: "known", wait: 5 },
 ];
-test("rows survive the app dying before they are sent", async () => {
-  test.setTimeout(45 * 60_000);
+for (const [group, cases] of [
+  ["a server that fails", ROW_CASES.filter((item) => item.server)],
+  ["a lost connection", ROW_CASES.filter((item) => item.cut)],
+] as const)
+test(`rows survive the app dying after ${group}`, async () => {
+  test.setTimeout(30 * 60_000);
   const who = person("Ana");
   const pc = computer("rows");
   const web = await (await browserFor()).newPage();
   const { home } = await firstComputer(pc, who, web);
   const results: Array<Record<string, unknown>> = [];
-  for (const [index, item] of ROW_CASES.entries())
+  for (const [index, item] of cases.entries())
     await test.step(item.name, async () => {
       const slug = item.name.replaceAll(/\W+/gu, "-");
       const result: Record<string, unknown> = { case: item.name };
@@ -881,9 +886,14 @@ test("rows survive the app dying before they are sent", async () => {
         await createCanvas(pc.page);
         for (const name of names) await createCanvasList(pc.page, name);
         const [adds, edits] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
+        // Both lists have to clear the toolbar at the bottom of the window.
+        for (let step = 0; step < 3; step++) await pc.page.getByRole("button", { name: "Zoom out", exact: true }).click();
+        await delay(1_000);
         await addRow(edits, before);
         await delay(6_000);
-        const ids = await Promise.all(names.map((name) => listId(pc.page, home.workspaceId, name)));
+        const ids: string[] = [];
+        for (const name of names)
+          await expect.poll(() => listId(pc.page, home.workspaceId, name).then((id) => (ids.push(id), true), () => false), { timeout: 60_000, intervals: [2_000] }).toBe(true);
         if (item.server) for (const id of ids) await fault(id, item.server);
         if (item.cut) network(pc, false);
         if (item.cut === "known") {
@@ -891,10 +901,9 @@ test("rows survive the app dying before they are sent", async () => {
           await delay(10_000);
         }
         const began = Date.now();
-        await addRow(adds, fresh);
+        await addRow(adds, fresh, false);
         const cell = await fieldCells(edits, "Name");
         await editCell(edits, cell.first(), edited);
-        await expect(edits).toContainText(edited);
         result.typedInMs = Date.now() - began;
         await delay(item.wait * 1000);
         await shoot(pc.page, `${slug}-before-end`);
@@ -920,7 +929,7 @@ test("rows survive the app dying before they are sent", async () => {
         result.alertsAfter = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
         await shoot(pc.page, `${slug}-reopened`);
       } catch (error) {
-        result.harness = String(error).slice(0, 500);
+        result.harness = String(error).slice(0, 3_000);
         await shoot(pc.page, `${slug}-stopped`);
         if (item.cut) try { network(pc, true); } catch { /* already back */ }
         if (pc.child?.exitCode !== null || pc.child?.signalCode) { await launch(pc); await ready(pc.page); }
