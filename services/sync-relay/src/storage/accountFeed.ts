@@ -188,7 +188,11 @@ export function threadShownOnPhone(
   workspaceId: string,
   threadId: string,
 ): boolean {
-  const paths = threadPathsInTransaction(storage, workspaceId, threadId);
+  return shownThreadPaths(threadPathsInTransaction(storage, workspaceId, threadId));
+}
+
+/** Whether the phone shows a thread with these paths: the log holds its create, and puts it on no hidden file. */
+export function shownThreadPaths(paths: ReturnType<typeof threadPathsInTransaction>): boolean {
   return (
     paths.created &&
     !paths.named.some(hiddenFile) &&
