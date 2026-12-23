@@ -726,7 +726,6 @@ function ShareSetup(props: {
             <CloudLogin
               embedded
               untitled
-              showDrive
               handOffSession
               initialServerUrl={server ?? undefined}
               onConnected={props.onConnected}

@@ -74,8 +74,12 @@ export type CloudSettings = {
   // Reads the status again. The shell ignores a call made for a workspace
   // it no longer shows.
   onChanged: () => void;
-  // Opens server sign-in, at the given server when there is one.
+  // Signs in to the given server, or asks for your own server's address.
   onConnect: (serverUrl?: string) => void;
+  // A sign-in to your own server that this page asked for just finished, so
+  // this home syncs with it. Taken once.
+  signedInToSync?: number | null;
+  onSignedInToSyncTaken?: () => void;
   // The server stopped accepting this computer's sign-in, which only the
   // workspace's sync status knows: the saved session still matches.
   signInExpired?: boolean;
@@ -145,7 +149,7 @@ export function CloudSyncSettings(props: {
   // arrives after either paints nothing here.
   const requests = useRequestSequence([props.workspaceId]);
   // Drive's sign-in waits on the browser, so it counts apart: pausing sync
-  // meanwhile neither ends it nor leaves it hanging.
+  // meanwhile doesn't end it. This home then stays paused once it finishes.
   const driveRequests = useRequestSequence([props.workspaceId]);
   // Read between polls: a sign-in finished elsewhere ends Drive's wait.
   const connected = useRef(status?.connected === true);
@@ -318,6 +322,8 @@ export function CloudSyncSettings(props: {
       if (here()) driveRequests.next();
       setDrive({ kind: "idle" });
     };
+    // Main resumes a home that already syncs, unless it was paused meanwhile.
+    const syncsNext = !props.sharedView && !sync.workspaceSynced;
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
@@ -350,7 +356,7 @@ export function CloudSyncSettings(props: {
       }
       setDrive({ kind: "idle" });
       cloud.onChanged();
-      if (!props.sharedView) await enableSync({ loginAttempt: started.attempt });
+      if (syncsNext) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
@@ -369,6 +375,16 @@ export function CloudSyncSettings(props: {
       });
     }
   }
+
+  // Your own server's address is asked for above this page. Its sign-in ends
+  // here the way Drive's does, with this home syncing.
+  const signedInToSync = props.cloud.signedInToSync ?? null;
+  useEffect(() => {
+    if (signedInToSync === null || !status?.settled || !status.connected) return;
+    props.cloud.onSignedInToSyncTaken?.();
+    if (!props.sharedView && !status.workspaceSynced)
+      void enableSync({ loginAttempt: signedInToSync });
+  }, [signedInToSync, status]);
 
   // A local pause: main keeps the workspace's relay claim, shares, and history,
   // and turning sync on again resumes it.
@@ -479,7 +495,8 @@ export function CloudSyncSettings(props: {
           <DriveConnectionHelp />
         ) : !props.sharedView && !status.workspaceSynced ? (
           <>
-            Turning on Drive signs you in and uploads {home}. You choose what to share separately.
+            Signing in uploads all of {home} and keeps it in sync. You choose what to share
+            separately.
           </>
         ) : undefined
       }
@@ -504,13 +521,16 @@ export function CloudSyncSettings(props: {
         </>
       ) : (
         <>
-          <SecondaryButton
-            data-testid="settings-cloud-connect"
-            disabled={drive.kind === "starting"}
-            onClick={() => props.cloud.onConnect()}
-          >
-            Use a different server
-          </SecondaryButton>
+          {/* A home that belongs to Drive syncs nowhere else. */}
+          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : (
+            <SecondaryButton
+              data-testid="settings-cloud-connect"
+              disabled={drive.kind === "starting"}
+              onClick={() => props.cloud.onConnect()}
+            >
+              Use your own server
+            </SecondaryButton>
+          )}
           <PrimaryButton
             ref={connectButton}
             data-testid="settings-cloud-drive"
@@ -602,7 +622,7 @@ export function CloudSyncSettings(props: {
                   SYNC_OFF_KEEPS
                 )
               ) : (
-                <>Sync uploads {home} to your server. You choose what to share separately.</>
+                <>Sync uploads all of {home} to your server. You choose what to share separately.</>
               )
             }
           >

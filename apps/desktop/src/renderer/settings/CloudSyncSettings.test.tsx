@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult, CloudStopSyncResult } from "../../ipc/bridgeContract";
 import { ipcWireError, readError } from "../../ipc/errorWords";
-import { driveConnectionError } from "../../workspaces/cloudConfiguration";
+import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
@@ -531,7 +531,7 @@ describe("Turn on dohc Drive", () => {
     expect(bridgeMock.cloudEnableSync).toHaveBeenCalledTimes(2);
   });
 
-  it("keeps waiting for the browser, with its controls, when sync is paused meanwhile", async () => {
+  it("signs in but stays paused when sync is paused while the browser waits", async () => {
     vi.useFakeTimers();
     await startDrive(cloud(SIGNED_OUT_SYNCED));
     await act(async () => {
@@ -547,12 +547,23 @@ describe("Turn on dohc Drive", () => {
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
-    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledWith({
-      workspaceId: "ws-1",
-      loginAttempt: 7,
-    });
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
     expect((screen.getByTestId("settings-cloud-drive") as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it("stays paused when sync is paused outside Settings while the browser waits", async () => {
+    vi.useFakeTimers();
+    const settings = cloud(SIGNED_OUT_SYNCED);
+    const { rerender } = await startDrive(settings);
+    const status = { ...SIGNED_OUT, syncPause: PAUSE_BY_YOU };
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status }} />);
+    bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "complete" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(3000);
+    });
+    expect(settings.onChanged).toHaveBeenCalled();
+    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
   });
 
   it("opens the browser again, and Cancel stops waiting", async () => {
@@ -615,5 +626,27 @@ describe("Turn on dohc Drive", () => {
     );
     fireEvent.click(screen.getByTestId("settings-cloud-connect"));
     expect(settings.onConnect).toHaveBeenCalledWith("https://dohc.hollis.studio");
+  });
+
+  it("offers only Drive to a signed-out home that syncs with Drive", () => {
+    const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(screen.getByTestId("settings-cloud-drive")).toBeTruthy();
+    expect(screen.queryByTestId("settings-cloud-connect")).toBeNull();
+  });
+
+  it("syncs this home once a sign-in to your own server finishes", async () => {
+    const taken = vi.fn();
+    const settings = cloud(SIGNED_OUT, { signedInToSync: 9, onSignedInToSyncTaken: taken });
+    const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(taken).not.toHaveBeenCalled();
+    const signedIn = { ...settings, status: { ...SIGNED_IN, sessionKey: "approved" } };
+    await act(async () => rerender(<CloudSyncSettings workspaceId="ws-1" cloud={signedIn} />));
+    expect(taken).toHaveBeenCalledOnce();
+    expect(bridgeMock.cloudEnableSync).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "ws-1",
+      expectedSessionKey: "approved",
+      loginAttempt: 9,
+    });
   });
 });

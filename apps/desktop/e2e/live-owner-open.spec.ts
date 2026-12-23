@@ -94,7 +94,10 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
         await createVerifiedAccount(ownerApproval, stack!.account, ownerAccount, approval);
         await approveDesktop(ownerApproval, ownerAccount);
         await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-        await page.getByRole("switch", { name: "Sync this workspace" }).click();
+        await expect(page.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
+          "aria-checked",
+          "true",
+        );
         await expect(page.getByTestId("cloud-sync-code")).toBeVisible();
         await closeCanvasSyncSettings(page);
         await waitForWorkspaceFile(page, opened.workspaceId, PATH);

@@ -1,5 +1,5 @@
 import { Check, Cloud } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { CloudSyncedHomesResult } from "../../ipc/bridgeContract";
 import { buildSyncCode } from "../../workspaces/syncCode";
 import { bridge } from "../bridge";
@@ -13,11 +13,16 @@ export function SyncedHomesList(props: {
   account: string;
   selected?: string;
   onPick: (home: Home) => void;
+  // The account has one home to choose. The join screen picks it unless the
+  // person already chose something.
+  onOnlyHome?: (home: Home) => void;
   disabled?: boolean;
 }) {
   const [homes, setHomes] = useState<Home[] | "loading" | "failed">("loading");
   const [reads, setReads] = useState(0);
   const requests = useRequestSequence([props.account, reads]);
+  const onlyHome = useRef(props.onOnlyHome);
+  onlyHome.current = props.onOnlyHome;
   useEffect(() => {
     const request = requests.next();
     setHomes("loading");
@@ -33,6 +38,7 @@ export function SyncedHomesList(props: {
           }
         });
         setHomes(listed.length && !available.length ? "failed" : available);
+        if (listed.length === 1 && available[0]) onlyHome.current?.(available[0]);
       })
       .catch(() => {
         if (requests.isCurrent(request)) setHomes("failed");

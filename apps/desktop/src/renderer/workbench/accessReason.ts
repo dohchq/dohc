@@ -22,6 +22,8 @@ export type AccessContext = {
   server?: string | null;
   openSyncSettings: () => void;
   connect: () => void;
+  // Signs in without syncing this home, for shares sent to you.
+  signIn: () => void;
   // Opens the Share dialog for a file this workspace owns.
   share?: (path: string) => void;
   openSharing?: (target: { lane: "granted"; shareId: string }) => void;

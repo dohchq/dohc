@@ -1310,8 +1310,9 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     await openCanvasSyncSettings(page);
     const sharing = page.getByRole("tab", { name: "Sharing", exact: true });
     await sharing.click();
+    await page.getByTestId("sharing-lane-received").click();
     await page
-      .getByTestId("sharing-granted")
+      .getByTestId("sharing-received")
       .getByRole("button", { name: "Connect server" })
       .click();
     const signIn = page.getByTestId("cloud-sync-panel");
@@ -1321,6 +1322,13 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
     await page.keyboard.press("Escape");
     await expect(signIn).toHaveCount(0);
     await expect(sharing).toHaveAttribute("aria-selected", "true");
+    // Sharing your own files needs sync, which this home turns on first.
+    await page.getByTestId("sharing-lane-granted").click();
+    await page
+      .getByTestId("sharing-granted")
+      .getByRole("button", { name: "Connect server" })
+      .click();
+    await expect(page.getByTestId("settings-cloud-drive")).toBeVisible();
     await closeCanvasSyncSettings(page);
 
     // Open the document Collection in Draft, switch to Main, and create a new board record in Doing.

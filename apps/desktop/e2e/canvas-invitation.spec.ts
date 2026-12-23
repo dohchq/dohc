@@ -119,7 +119,10 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
       await createVerifiedAccount(approvalPage, stack!.account, ownerAccount, approval);
       await approveDesktop(approvalPage, ownerAccount);
       await expect(desk.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-      await desk.getByRole("switch", { name: "Sync this workspace" }).click();
+      await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
       await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
       await closeCanvasSyncSettings(desk);
       const made = await createCanvas(desk);

@@ -2566,7 +2566,7 @@ export function SharingView(props: {
   ) => void;
 }) {
   const { workspaceId, context, focus, onShare, onOpenShare, onSharingSnapshot } = props;
-  const { facts, openSyncSettings, connect } = context;
+  const { facts, openSyncSettings, connect, signIn } = context;
   const sessionEpoch = props.cloudSession?.epoch ?? 0;
   const sessionChanging = props.cloudSession?.changing ?? false;
   const sessionReadyCount = props.cloudSession?.readyCount ?? 0;
@@ -2845,9 +2845,9 @@ export function SharingView(props: {
     (lane: SharingLane): AccessSetup => ({
       reason: accessReasonForLane(facts, lane),
       openSyncSettings,
-      connect,
+      connect: lane === "received" ? signIn : connect,
     }),
-    [connect, facts, openSyncSettings],
+    [connect, facts, openSyncSettings, signIn],
   );
   const waiting = useMemo(() => waitingByShare(props.proposals), [props.proposals]);
   const closeConfirm = (key: string | null) =>

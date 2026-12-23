@@ -376,7 +376,7 @@ Never record a key, password, token, cookie, or email address.
 
 1. **Approval:** Send the first delivery test only after approval.
 2. **Operator:** Connect a desktop to Drive, as in [Connect the desktop app](../how-to/self-host.md#connect-the-desktop-app), with an approved address for its account.
-   Its verification email is the delivery test. Open its link, approve the device, and turn on **Sync this workspace**.
+   Its verification email is the delivery test. Open its link, approve the device, and check that **Sync this workspace** is on.
 
 The check passes when the account's email arrives, and the mail provider's delivery record shows that the receiving server accepted it over TLS.
 If the record does not show the transport, open the received message's headers.

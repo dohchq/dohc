@@ -170,12 +170,12 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 
 ## Connect the desktop app
 
-1. Open **Settings → Sync and sharing** and select **Use a different server**.
+1. Open **Settings → Sync and sharing** and select **Use your own server**.
 2. Enter the HTTPS address you configured above.
 3. Follow the browser sign-in flow.
 4. Create an account on your server and open the link in the email it sends.
 5. Approve the device after checking the displayed code.
-6. Return to dohc. Settings opens on **Sync and sharing**; turn on **Sync this workspace**.
+6. Return to dohc. **Sync this workspace** is on, and your whole home starts uploading to your server.
 
 The server account belongs to your server.
 A dohc Drive account is not required.

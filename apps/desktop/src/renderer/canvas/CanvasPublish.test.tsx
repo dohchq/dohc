@@ -124,8 +124,8 @@ it.each([false, true])(
       }),
       form.appRoot,
     );
-    expect(await screen.findByLabelText("Server address")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Connect to dohc Drive" })).toBeTruthy();
+    expect(await screen.findByRole("button", { name: "Sign in to dohc Drive" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Use your own server" })).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Publish app" })).toBeNull();
   },
 );

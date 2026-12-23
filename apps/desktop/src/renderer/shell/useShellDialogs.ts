@@ -16,7 +16,9 @@ export type ShellDialogPayloads = {
   };
   // The address the sign-in opens with, and whether it signs in again to the
   // session's server.
-  cloud: { serverUrl: string; renew: boolean };
+  // `ownServer` came from Settings' "Use your own server", which syncs this
+  // home once the sign-in finishes.
+  cloud: { serverUrl: string; renew: boolean; ownServer?: boolean };
 };
 
 export type ShellDialog = keyof ShellDialogPayloads;

@@ -14,7 +14,12 @@ import type { AccessContext, AccessFacts } from "./workbench/accessReason";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 function accessContextFor(cloud: AccessFacts["cloud"]): AccessContext {
-  return { facts: { cloud, shareView: false }, openSyncSettings: vi.fn(), connect: vi.fn() };
+  return {
+    facts: { cloud, shareView: false },
+    openSyncSettings: vi.fn(),
+    connect: vi.fn(),
+    signIn: vi.fn(),
+  };
 }
 const SYNCED: AccessFacts["cloud"] = {
   connected: true,
