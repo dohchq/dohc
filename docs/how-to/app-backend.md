@@ -1,8 +1,8 @@
 # Build an app connected to a Collection
 
-A list on your canvas stores records in a Collection. A form, an app and a table can all use those same records. For example, a new signup in [Fundraiser](../../examples/fundraiser/README.md) reserves a place on the organizer's list.
+Use a Collection when you want a form, an app, and a table to show the same records. For example, a new signup in [Fundraiser](../../examples/fundraiser/README.md) reserves a place on the organizer's list.
 
-You can start in the desktop app. For the command examples, keep dohc open and run the commands in your workspace folder. Find `workspaceId` in `.dohc/manifest.json`. Replace the other uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
+You can start in the desktop app. For the command examples, keep dohc open and run the commands in your workspace folder. Replace uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
 
 ## Create the Collection first
 
@@ -22,7 +22,7 @@ For a related-record field, first [offer choices for it](#offer-choices-for-a-re
 If the workspace syncs with a server, dohc creates the Collection on that server.
 Each of your computers then uses the same records. Giving a person access or publishing an app moves nothing.
 A change shows at once and waits for the server to confirm it. If the server refuses the change, dohc says why and shows the saved value.
-Each computer keeps a copy of the records it opened. Offline, a signed-in owner with a working copy can queue additions, edits and deletions in the list. The server checks them when you reconnect. [Shared copies](#read-shared-records-offline) are read-only offline.
+Each computer keeps a copy of the records it opened. Offline, you can read that copy, but dohc refuses changes until the server is reachable again.
 If sync is paused, the Collections stay on the server.
 If the workspace has no server, its Collections stay on one computer.
 
@@ -76,29 +76,23 @@ Configure a [self-hosted server](self-host.md) with the [app-origin and publicat
 Enable `DOHC_RELAY_APP_PUBLICATIONS=1`.
 Use the release tooling so the server includes its compiled runtime and QuickJS dependencies.
 
-Turn on workspace sync and check the app folder for private files. Create a view link with a fresh UUID for `NEW_UUID`. Reuse the UUID if you retry this request.
-
-```sh
-dohc app createLink '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser","access":"view","operationId":"NEW_UUID"}'
-```
-
-Keep the returned `url` private. Anyone with it can read the shared files, even before publication. Use `shareId` and `grantId` for the next command. Review the files and requested operations before you approve.
+Share the app source folder, then prepare and approve the publication:
 
 ```sh
 dohc app prepare '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser","shareId":"SHARE_ID","grantId":"LINK_GRANT_ID"}'
 dohc app approve '{"workspaceId":"WORKSPACE_ID","approvalId":"APPROVAL_ID","candidateDigest":"CANDIDATE_DIGEST"}'
 ```
 
-Insert the returned `appQuery` just before the `#` in `url` to make the app link. The Collection is already on the workspace's server, so publishing moves nothing.
+The Collection is already on the workspace's server, so publishing moves nothing.
 Keep the server online while friends submit.
 Dataset records and uploaded files do not require ordinary file-share selectors.
 
-To update the app, repeat `prepare` and `approve` on the same link. On the widget, use **… → Publish app → Publish changes** and confirm with **Publish**.
+To update the app, run the same two commands, or choose **Publish changes** in the app's sharing dialog.
 The new version replaces the old one once its Collections are connected, so the link never opens an app without its records.
 The share link and app links copied from any earlier version open the new version.
 Someone with the old version open sees a message to reopen the share link.
 If someone else shared another version after you prepared yours, approving is refused. Prepare again.
-To go back to an earlier version, open **… → Publish app → Manage publications** and choose **Review and republish** on that version. It replaces the current version the same way.
+To go back to an earlier version, republish it from **Manage publications**. It replaces the current version the same way.
 
 Friends open the share link and launch the app. The browser broker supplies only granted operations and files.
 It does not supply owner credentials. The frontend can use ordinary networking, so review where it sends data.
@@ -113,16 +107,19 @@ Drag a column heading to move it. Open the heading menu to fit the column to the
 Column order and widths stay on this device for the current view.
 
 To find one of two people with the same name, search for the name, then choose **Filter** and pick a field such as Role.
-Choose the filter above the table to change it, or use its × to remove it. Each widget keeps its own filters.
+Choose the filter above the table to change it, or use its × to remove it. These quick filters leave a saved view unchanged.
 
 To bring in a list from a spreadsheet, select a cell and paste the rows. In an empty list, click the table first.
 The owner can check the columns, mark a heading row and review the number of records to add.
 Confirm to add the rows as new records. Existing records stay as they were.
 To change an editable text cell, select it, paste one value and press Enter.
 
-On the widget, choose **… → View as** and pick **Table**, **Board** or **Calendar**.
-Use **Group by** to choose a board's grouping field or **Show by** to choose a calendar's date field.
-To keep a table on one canvas and a board on another, choose **+ → Board** on the second canvas and select the same list. Each widget keeps its own view.
+The tabs above the records are the Collection's views. **All records** is always the first.
+Choose **+** beside the tabs to add a **Table**, **Board**, or **Calendar** view.
+A board asks which field to group by. A calendar asks which date field to use.
+Change either later with **Group by** or **Date**, at the right of the tabs.
+To give a view a search, a sort, or filters, open its tab's menu and choose **Edit view…**.
+Someone who cannot save views gets **Table**, **Board**, and **Calendar** tabs. Those change the layout on that computer only.
 Boards page through groups and their records. Calendars request the visible date range.
 Moving a card or date invokes the permitted edit operation with the record's current version.
 Read-only access cannot move records. A refused move leaves the saved record unchanged.
@@ -144,7 +141,7 @@ Add `expectedDatasetId` to refuse a call when another Collection now has that pa
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.
-Inside a list, **Manage list → History** shows the owner saved record operations and changes to fields or rules.
+History shows saved record operations and field or rule revisions to the owner.
 For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
 Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
 
@@ -286,7 +283,7 @@ SQL that the operation can't use, such as a table the operation doesn't list, is
 The host verifies `ctx.caller`.
 `ctx.caller.kind` says who asked: `owner`, `named` for a person the owner granted access, `link` for someone with a share link, `automation` for an automation on the Collection, or `webhook` for an incoming webhook.
 A webhook caller has `webhookId`. It runs only an action whose `access` is `"webhook"`, with the post's JSON body as the input, and anyone who has the webhook's address can send that body. No app, grant, link, or folder default can run such an action.
-A link caller has `grantId`, the link's ID. The owner can find it under **dohc → Settings → Sync and sharing → Sharing**. Expand the folder under **Shared by me**, choose **Open Share…**, then **Link options → Copy link ID**.
+A link caller has `grantId`, the link's ID. The owner copies it from **Share**, the link's **Link options**, then **Copy link ID**.
 An automation caller has `automationId`, such as `collection:Invoices#mark-paid`.
 It is not the owner: an operation that allows only the owner refuses it.
 An action can name its reverse with `"reversedBy": "<action name>"` in the dataset descriptor.
@@ -369,14 +366,14 @@ Then [approve and open the app](#approve-and-open-the-local-app).
 
 ## Change fields and rules
 
-On a list widget, use **… → Fields and names** to add a field or rename a field or the list.
+Use **Fields and names** to add fields or rename fields, tables, and the Collection.
 Renaming keeps authored operation source intact. Adding a field does not expand public or collaborator access.
 For custom operations, update their source explicitly before using a new field.
 A table can have up to 128 fields. The limit covers table metadata, validation, generated controls, and operation field grants.
 It is the tested limit, not a SQLite column limit.
 The dataset descriptor must fit 256 KiB, and generated operation source must fit its compilation limit.
 
-Under **Change**, choose **Edit field** to review supported conversions on generated Collections.
+Choose **Change field type or requirement** to review supported conversions on generated Collections.
 Text-to-number conversions must preserve the original value. Conflicting values stop preparation instead of losing information.
 Fix those records and prepare again. Required fields must have values; newly added required fields need a default.
 For fields governed by custom rules, the error names the affected actions and source file.
@@ -416,11 +413,11 @@ Review the affected access before using those apps or grants again.
 
 ## Reverse a saved change
 
-Inside the list, open **Manage list → History**. Expand a change to the fields or rules, then choose **Compare change**.
+Open **History**, expand a **Fields and rules** entry, then choose **Compare change**.
 Compare the saved fields, actions, schema, and operation source before and after that change.
 The source paths and SHA-256 hashes identify the approved bytes, even if workspace files have since changed.
 Choose **Open current rules file** or **Open current schema file** to open its workspace source.
-Use **History → All changes** on the canvas to inspect that file's changes. Restoring a file does not activate Collection rules or permissions.
+Use that file's History to inspect its file changes. Restoring a file does not activate Collection rules or permissions.
 
 Choose **Review reversal** to prepare a new revision against the current records.
 The reversal targets the selected change and preserves unrelated later names, rules, records, and current access.
@@ -441,9 +438,9 @@ It returns `kind: "migrated"` with the reversal's new `revision`.
 
 ### Undo the latest change, records included
 
-Until a record is saved after the latest change to fields or rules, **Review reversal** on that change undoes it completely.
+Until a record is saved after the latest **Fields and rules** change, **Review reversal** on that change undoes it completely.
 The rules it replaced come back, and so do the records exactly as they were just before it, including values its migration converted, cleared, or removed.
-On a canvas, the review says **Undo list change**. Only the owner can choose **Undo change**.
+The review says **Undo Collection change**, and only the Owner can approve it.
 After the first record is saved, the change can no longer be undone this way. **Review reversal** then prepares a reversal against the current records, as above.
 An undo leaves workspace rule files as they are.
 
@@ -452,7 +449,7 @@ It runs on the restored records. Through the CLI, prepare the undo with `dataset
 
 ### Restore one field after saving more records
 
-In a private local list, open **Manage list → History**. Expand the latest change to fields or rules and choose **Compare change**, then **Review reversal**.
+On desktop, open a private local list’s **History**. Expand the latest **Fields and rules** entry and choose **Compare change**, then **Review reversal**.
 If that change removed a single optional field, you may see **Restore Delivery** (or the name of your field).
 Check the saved values beside the current record names before choosing **Restore Delivery**.
 Later edits stay in place. Records added after removal get a blank field, and deleted records stay deleted.
@@ -475,7 +472,7 @@ An archive can preserve a separate copy for recovery on clean host storage, subj
 
 ## Export and recover
 
-Use **Manage list → Import or export CSV** for tabular interchange. CSV import invokes the approved create operation for each row.
+Use **Import or export CSV** for tabular interchange. CSV import invokes the approved create operation for each row.
 The saved retry report preserves row identities across interruptions. Each row commits separately.
 Spreadsheet-safe CSV export escapes formula-like text and includes only the read operation's declared fields.
 

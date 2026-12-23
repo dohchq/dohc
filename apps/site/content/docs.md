@@ -1,26 +1,29 @@
 # Get started
 
-dohc keeps your canvases in one folder on your computer. You can work offline without an account or an agent.
+A canvas is a space where you arrange notes, lists and apps. dohc keeps your canvases in one folder on your computer. You can work offline without an account or an agent.
 
 ## Open a folder
 
 1. [Download dohc](/#downloads) and open it.
-2. Check where dohc will save your work. To pick a different name or location, choose **Change**, then **Save changes**. Choose **Create folder and canvas**.
-3. On the dotted canvas, choose **+ → Note** and write down a few places to visit.
+2. Check where dohc will save your work. To change the folder name or location, choose **Change**, then **Save changes**.
+3. Choose **Create folder and canvas**.
+4. On the dotted canvas, choose **+ → Note**. Write down a few places to visit.
 
-Your note is a Markdown file in the canvas folder. You can open it in any text editor.
+dohc saves your note as a Markdown file in the canvas folder. You can open it in any text editor.
 
-Already have notes? Try a copy first. dohc is in alpha and saving a note can change its formatting. Choose **Open an existing folder** on the welcome screen or **dohc → Settings → Open folder** from a canvas. If the folder has no canvas yet, choose **New canvas**.
+Already have notes? Use a copy first. dohc is in alpha, and saving a note can change its formatting.
 
-[Set up your first canvas](/docs/canvas) to put a list beside your note or draw a route between stops.
+Choose **Open an existing folder** on the welcome screen or **dohc → Settings → Open folder** from a canvas. If the folder has no canvas, choose **New canvas**.
+
+[Set up your first canvas](/docs/canvas) to add a list beside your note or draw a route between stops.
 
 ## Try the Lisbon trip
 
-In the [demo](/#demo), the **Lisbon trip** canvas has a **Guests** list, a small planner, a note and a Room. Check the box beside Leo in **Trip planner**. The **Paid** box beside Leo in **Guests** updates too.
+In the [demo](/#demo), open **Lisbon trip**. Check the box beside Leo in **Trip planner**. The **Paid** box beside Leo in **Guests** updates too.
 
-The planner can update that list because its owner allowed it. An app can send what it reads over the internet, so check its code and access before you approve it.
+The owner gave the planner permission to edit the list. Apps can send data they read over the internet. Check each app's code and permissions before you approve it.
 
-## Make your own
+## Build an app
 
 - [Run an example](/examples) with sample data and edit the code.
 - [Ask your agent to build a planner](/docs/build-with-agents).
@@ -28,7 +31,7 @@ The planner can update that list because its owner allowed it. An app can send w
 
 ## Share your work
 
-[Share a canvas](/docs/canvas#invite-someone) to work together or [publish an app](/docs/share-an-app) for friends to use in a browser. While [dohc Drive](/#drive) is paused, both need [your own server](/docs/self-host).
+[Share a canvas](/docs/canvas#invite-someone) to work together or [publish an app](/docs/share-an-app) for friends to use in a browser. Both need [your own server](/docs/self-host) while [dohc Drive](/#drive) is paused.
 
 ## Requirements and privacy
 
