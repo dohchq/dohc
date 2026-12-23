@@ -212,7 +212,13 @@ it("says nothing of edits when the server had them all", async () => {
   expect(screen.textContent).toBe(documentWords.couldntOpen);
 });
 
-const draft = { lineage: "claim-1", updates: ["AAA="], markdown: "Hello there", refused: false };
+const draft = {
+  lineage: "claim-1",
+  updates: ["AAA="],
+  seen: "AAA=",
+  markdown: "Hello there",
+  refused: false,
+};
 /** The page tells the app what the server hasn't confirmed. */
 const keep = (page: Page) =>
   act(async () => page.say({ kind: "keep", n: 1, draft, restored: [], setAside: [] }));

@@ -15,6 +15,8 @@ export interface PageDraft {
   readonly lineage: string;
   /** The unconfirmed Yjs updates, in order, in base64. */
   readonly updates: readonly string[];
+  /** What the page held then, those updates too: its Yjs snapshot, in base64. It tells what others changed since. */
+  readonly seen: string;
   /** The page as it read with them, to copy when they can't go back. */
   readonly markdown: string;
   /** The edits can't go back by themselves: the server refused them, or the page changed under them. */
@@ -62,16 +64,17 @@ function parse(row: unknown): PageDraft | null {
     draft = JSON.parse(String(row));
   } catch {}
   if (isFields(draft)) {
-    const { path, lineage, markdown, refused } = draft;
+    const { path, lineage, seen, markdown, refused } = draft;
     const updates = each(draft.updates, (update) => (typeof update === "string" ? update : null));
     if (
       text(path, 4096) &&
       text(lineage, 256) &&
       updates &&
+      typeof seen === "string" &&
       typeof markdown === "string" &&
       typeof refused === "boolean"
     )
-      return { path, lineage, updates, markdown, refused };
+      return { path, lineage, updates, seen, markdown, refused };
   }
   return null;
 }

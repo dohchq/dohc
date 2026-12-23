@@ -51,6 +51,7 @@ export interface OfferedEdits {
   readonly id: string;
   readonly lineage: string;
   readonly updates: readonly string[];
+  readonly seen: string;
 }
 /**
  * What the page tells the app about its unconfirmed edits, numbered by itself: it outlives an open, whose messages stop
@@ -63,6 +64,7 @@ export interface KeepMessage {
   readonly draft: {
     readonly lineage: string;
     readonly updates: readonly string[];
+    readonly seen: string;
     readonly markdown: string;
     readonly refused: boolean;
   } | null;
@@ -154,6 +156,7 @@ export function readKeep(value: unknown): KeepMessage | null {
       (record(draft) &&
         id(draft.lineage) &&
         strings(draft.updates) &&
+        typeof draft.seen === "string" &&
         typeof draft.markdown === "string" &&
         typeof draft.refused === "boolean"))
     ? (value as unknown as KeepMessage)

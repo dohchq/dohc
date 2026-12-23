@@ -1,7 +1,8 @@
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import { beforeEach, expect, it, vi } from "vitest";
-import { createKeptEdits } from "../../editor/keptEdits";
+import * as Y from "yjs";
+import { createKeptEdits, fits } from "../../editor/keptEdits";
 import { createLiveAdapter } from "../../editor/liveAdapter";
 import type { SignIn } from "../server/account";
 import type { OpenSocket } from "../server/client";
@@ -11,7 +12,8 @@ import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { createKeptPage, type KeptPageEdits } from "./keptPage";
 import { createPageDrafts, type KeptPage, type PageDrafts } from "./pageDrafts";
 import { createPageLive, type PageLive } from "./pageLive";
-import { createSampleRelay, LIVE_PAGE, samplePageOps } from "./sample";
+import { fromBase64 } from "./liveBridge";
+import { createSampleRelay, LIVE_PAGE, PACKING_DOC, samplePageOps } from "./sample";
 
 // A page's unconfirmed edits through everything but the web view: the editor's provider, the page session, a relay that
 // keeps the document, and a real kept.db.
@@ -262,6 +264,150 @@ it.each([
   expect(rows()).toBe(1);
 });
 
+it.each([
+  ["removal", new Map(), ["stage"]],
+  ["rename", new Map([["status", "draft"]]), ["stage"]],
+])("shows the %s of a property someone set again since", async (_, values, removed) => {
+  const start = await open();
+  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
+  await confirmed(start);
+  await start.close();
+  const page = await open();
+  page.line.up = false;
+  patchFrontmatter(page.doc, values, removed);
+  page.type("Beside it. ");
+  await saved("Beside it.");
+  relaunch();
+  const other = await open(account("b"));
+  patchFrontmatter(other.doc, new Map([["stage", "desktop"]]));
+  await confirmed(other);
+  await other.close();
+
+  const again = await open();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(again.text()).toContain("stage: desktop");
+  expect(again.text()).not.toContain("Beside it.");
+  expect(rows()).toBe(1);
+});
+
+/** The body, with a mark for the start of each line. */
+const body = (doc: Y.Doc) =>
+  (doc.getText("sequence").toDelta() as { insert: unknown }[])
+    .map(({ insert }) => (typeof insert === "string" ? insert : "\n"))
+    .join("");
+const LINE = "\nSwimwear for Cascais";
+const cut = (doc: Y.Doc, text: string) =>
+  doc.getText("sequence").delete(body(doc).indexOf(text), text.length);
+const put = (doc: Y.Doc, after: string, text: string) =>
+  doc.getText("sequence").insert(body(doc).indexOf(after) + after.length, text);
+
+it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
+  ["at the end of a line deleted since", (doc) => put(doc, LINE, " Mine"), (doc) => cut(doc, LINE)],
+  ["inside a line deleted since", (doc) => put(doc, "Swimwear", " Mine"), (doc) => cut(doc, LINE)],
+  [
+    "beside words replaced since",
+    (doc) => put(doc, "Swimwear", " Mine"),
+    (doc) => (put(doc, "Swimwear", "Towels"), cut(doc, "Swimwear")),
+  ],
+  [
+    "over a line someone typed in since",
+    (doc) => (cut(doc, LINE), put(doc, "Passports", " Mine")),
+    (doc) => put(doc, "Swimwear", " theirs"),
+  ],
+])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
+  const page = await open();
+  page.line.up = false;
+  mine(page.doc);
+  await saved("Mine");
+  relaunch();
+  const other = await open(account("b"));
+  theirs(other.doc);
+  await confirmed(other);
+  const now = other.text();
+  await other.close();
+
+  const again = await open();
+  await vi.waitFor(() => expect(asked).toHaveLength(1));
+  expect(asked[0]!.draft.markdown).toContain("Mine");
+  expect(again.text()).toBe(now);
+  expect(rows()).toBe(1);
+});
+
+it("puts edits back only where the words around them still are, whatever two people did", () => {
+  let seed = 7;
+  const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
+  const start = fromBase64(PACKING_DOC);
+  let back = 0;
+  let shown = 0;
+  let apart = 0;
+  for (let round = 0; round < 400; round += 1) {
+    const [phone, server] = [new Y.Doc(), new Y.Doc()];
+    const updates: Uint8Array[] = [];
+    Y.applyUpdate(phone, start);
+    Y.applyUpdate(server, start);
+    phone.on("update", (update: Uint8Array) => updates.push(update));
+    /** Types a word beside another, or deletes a word or a line. Answers the lines changed and what was typed where. */
+    const change = (doc: Y.Doc, name: string) => {
+      const typed: [word: string, beside: string][] = [];
+      const lines = new Set<number>();
+      for (let step = 0; step <= random(3); step += 1) {
+        const rows = body(doc).split("\n").slice(1);
+        const line = random(rows.length);
+        const words = [...rows[line]!.matchAll(/\S+/g)];
+        if (words.length === 0) continue;
+        const { 0: word, index } = words[random(words.length)]!;
+        const from = rows.slice(0, line).reduce((sum, row) => sum + row.length + 1, 0);
+        const at = from + 1 + index;
+        const text = doc.getText("sequence");
+        const kind = random(3);
+        if (kind === 0) text.delete(at, word.length);
+        else if (kind === 1 && !typed.length) text.delete(from, rows[line]!.length + 1);
+        else {
+          const added = `${name}${step}`;
+          text.insert(at + word.length, ` ${added}`);
+          typed.push([added, word]);
+        }
+        lines.add(line);
+      }
+      return { typed, lines };
+    };
+    const mine = change(phone, "Mine");
+    const theirs = change(server, "Theirs");
+    if (updates.length === 0) continue;
+    const seen = Y.encodeSnapshot(Y.snapshot(phone));
+    const whole = fits(server, updates, seen);
+    if (mine.lines.size === 1 && theirs.lines.size === 1) {
+      const [a, b] = [[...mine.lines][0]!, [...theirs.lines][0]!];
+      if (Math.abs(a - b) > 1) {
+        apart += 1;
+        expect(whole, `round ${round}`).toBe(true);
+      }
+    }
+    if (!whole) {
+      shown += 1;
+      continue;
+    }
+    back += 1;
+    const pages = [body(phone), body(server)];
+    for (const update of updates) Y.applyUpdate(server, update);
+    const merged = body(server).split("\n");
+    for (const [side, { typed }] of [mine, theirs].entries())
+      for (const [added, word] of typed) {
+        // Its author still had both on one line.
+        if (!pages[side]!.split("\n").some((row) => row.includes(added) && row.includes(word)))
+          continue;
+        const row = merged.find((text) => text.includes(added));
+        expect(row, `round ${round}: ${added}`).toContain(word);
+      }
+    const once = body(server);
+    for (const update of updates) Y.applyUpdate(server, update);
+    expect(body(server)).toBe(once);
+  }
+  expect(back).toBeGreaterThan(50);
+  expect(shown).toBeGreaterThan(20);
+  expect(apart).toBeGreaterThan(20);
+});
+
 it("puts back a property removed on the server before the phone set it again", async () => {
   const start = await open();
   patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
@@ -294,7 +440,14 @@ it("keeps the last text it could read when the page moves to a format it can't",
 });
 
 it("doesn't bring back discarded edits when an earlier save of them had failed", async () => {
-  const draft = { path: LIVE_PAGE, lineage: "l", updates: ["AAA="], markdown: "x", refused: false };
+  const draft = {
+    path: LIVE_PAGE,
+    lineage: "l",
+    updates: ["AAA="],
+    seen: "AAA=",
+    markdown: "x",
+    refused: false,
+  };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const first = drafts.open(me, "sample", "file");
@@ -326,7 +479,14 @@ it("doesn't bring back discarded edits when an earlier save of them had failed",
 
 it("offers the edits it can read beside a row it can't", async () => {
   const session = drafts.open(me, "sample", "file");
-  session.keep({ path: "a.md", lineage: "l", updates: [], markdown: "x", refused: false });
+  session.keep({
+    path: "a.md",
+    lineage: "l",
+    updates: [],
+    seen: "AAA=",
+    markdown: "x",
+    refused: false,
+  });
   session.end();
   await drafts.count(me);
   await store.transaction((sql) =>
@@ -363,6 +523,7 @@ it("asks about edits made on a document since replaced, or refused, and keeps no
     path: LIVE_PAGE,
     lineage: "gone",
     updates: ["AAA="],
+    seen: "AAA=",
     markdown: "x",
     refused: false,
   };
@@ -391,7 +552,14 @@ it("asks about edits made on a document since replaced, or refused, and keeps no
 
 it("finds edits kept for a page that doesn't open, by its file or its path", async () => {
   const session = drafts.open(me, "sample", "file");
-  session.keep({ path: "a.md", lineage: "l", updates: [], markdown: "x", refused: false });
+  session.keep({
+    path: "a.md",
+    lineage: "l",
+    updates: [],
+    seen: "AAA=",
+    markdown: "x",
+    refused: false,
+  });
   const at = (objectId: string | null, path = "a.md") =>
     drafts.stranded(me, "sample", { objectId, path });
   expect(await at("file")).toEqual([]);
@@ -407,7 +575,14 @@ it("finds edits kept for a page that doesn't open, by its file or its path", asy
 it("Sign out deletes the account's, and nothing is added after", async () => {
   const mine = drafts.open(me, "sample", "file");
   const theirs = drafts.open(account("b"), "sample", "file");
-  const draft = { path: "a.md", lineage: "l", updates: [], markdown: "x", refused: false };
+  const draft = {
+    path: "a.md",
+    lineage: "l",
+    updates: [],
+    seen: "AAA=",
+    markdown: "x",
+    refused: false,
+  };
   mine.keep(draft);
   theirs.keep(draft);
   expect(await drafts.count(me)).toBe(1);

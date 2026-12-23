@@ -32,7 +32,7 @@ export function createKeptPage(options: {
       for (const page of good) taken.set(page.id, page);
       if (good.length > 0)
         offer(
-          good.map(({ id, draft }) => ({ id, lineage: draft.lineage, updates: draft.updates })),
+          good.map(({ id, draft: { lineage, updates, seen } }) => ({ id, lineage, updates, seen })),
         );
       for (const page of pages) if (page.draft.refused) void show(page);
     },

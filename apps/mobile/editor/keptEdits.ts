@@ -1,5 +1,5 @@
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BODY_SEQUENCE_FIELD, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import * as Y from "yjs";
 import { fromBase64, toBase64, type KeepMessage, type OfferedEdits } from "../src/pages/liveBridge";
 import { opensFormat } from "./format";
@@ -23,53 +23,63 @@ const REFUSALS: readonly (string | null)[] = [
 ];
 
 /**
- * Whether the kept updates go into `doc` whole, and undo nothing done since: a property or block setting has one value,
- * so of two set apart one would replace the other unseen, one removed since would come back, and text put in a place
- * that's gone would go with it.
+ * Whether the kept updates go into `doc` whole and nobody changed since what they changed. `seen` is the page's snapshot
+ * with them in it. What this refuses, the person is asked about, so it refuses too much rather than too little:
+ * - a property or block setting that was also set or removed since, as it holds one value;
+ * - text put next to something deleted since, as the end of a line that's gone would join the line above;
+ * - a deletion next to something written since.
  */
-export function fits(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
+export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Array): boolean {
   const copy = new Y.Doc({ gc: false });
   try {
     declareBodySequence(copy);
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
     const kept = Y.mergeUpdates([...updates]);
     const { ds } = Y.decodeUpdate(kept);
-    const named = (client: number, clock: number, len: number) => {
+    const then = Y.decodeSnapshot(seen);
+    const before = Y.snapshot(copy);
+    const has = ({ sv }: Y.Snapshot, { client, clock }: Y.ID) => clock < (sv.get(client) ?? 0);
+    const named = (client: number, clock: number, len = 1) => {
       for (let at = clock; at < clock + len; at += 1)
         if (!Y.isDeleted(ds, Y.createID(client, at))) return false;
       return true;
+    };
+    /** A setting someone else removed or replaced since, that the kept edits also replace or remove. */
+    const contested = (struct: Y.Item | Y.GC) => {
+      if (!(struct instanceof Y.Item) || struct.parentSub === null) return false;
+      const { origin } = struct;
+      if (!has(before, struct.id))
+        return (
+          origin !== null &&
+          named(origin.client, origin.clock) &&
+          has(before, origin) &&
+          Y.isDeleted(before.ds, origin)
+        );
+      if (struct.deleted || has(then, struct.id)) return false;
+      let { left } = struct;
+      while (left && !(has(then, left.id) && has(before, left.id))) left = left.left;
+      return left !== null && named(left.id.client, left.id.clock);
     };
     let whole = false;
     // Read before the transaction ends, when Yjs may tidy formatting marks of its own accord.
     copy.transact((transaction) => {
       Y.applyUpdate(copy, kept);
-      const before = ({ client, clock }: Y.ID) =>
-        clock < (transaction.beforeState.get(client) ?? 0) &&
-        !transaction.deleteSet.clients
-          .get(client)
-          ?.some((range) => clock >= range.clock && clock < range.clock + range.len);
-      // A kept setting that replaces one already gone from `doc`: someone else removed it since.
-      const removed = (struct: Y.Item | Y.GC) =>
-        struct instanceof Y.Item &&
-        struct.parentSub !== null &&
-        struct.origin !== null &&
-        named(struct.origin.client, struct.origin.clock, 1) &&
-        before(struct.origin);
       whole =
         !copy.store.pendingStructs &&
         !copy.store.pendingDs &&
         [...transaction.deleteSet.clients].every(([client, ranges]) =>
           ranges.every(({ clock, len }) => named(client, clock, len)),
         ) &&
-        [...copy.store.clients].every(([client, structs]) => {
-          const had = transaction.beforeState.get(client) ?? 0;
-          return structs.every(
+        [...copy.store.clients.values()].every((structs) =>
+          structs.every(
             (struct) =>
-              struct.id.clock + struct.length <= had ||
-              (!removed(struct) &&
-                (!struct.deleted || named(client, struct.id.clock, struct.length))),
-          );
-        });
+              !contested(struct) &&
+              (!struct.deleted ||
+                has(before, struct.id) ||
+                named(struct.id.client, struct.id.clock, struct.length)),
+          ),
+        ) &&
+        !textMeets(copy.getText(BODY_SEQUENCE_FIELD), then, before);
     });
     return whole;
   } catch {
@@ -77,6 +87,36 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[]): boolean {
   } finally {
     copy.destroy();
   }
+}
+
+/** Whether one side's new text is next to what the other side deleted, on the page as each side had it. */
+function textMeets(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot): boolean {
+  const NEW = 1;
+  const GONE = 2;
+  let phone = 0;
+  let others = 0;
+  for (let item = sequence._start; item; item = item.right) {
+    if (!item.countable && !item.deleted) continue;
+    const { client, clock } = item.id;
+    const thenHad = then.sv.get(client) ?? 0;
+    const beforeHad = before.sv.get(client) ?? 0;
+    for (let at = clock; at < clock + item.length; at += 1) {
+      const id = Y.createID(client, at);
+      if (at < thenHad && !Y.isDeleted(then.ds, id)) {
+        // The phone's page: what it typed, and what others deleted since.
+        const side = at >= beforeHad ? NEW : Y.isDeleted(before.ds, id) ? GONE : 0;
+        if (phone + side === NEW + GONE) return true;
+        phone = side;
+      }
+      if (at < beforeHad && !Y.isDeleted(before.ds, id)) {
+        // The others' page: what they typed since, and what the phone deleted.
+        const side = at >= thenHad ? NEW : item.deleted ? GONE : 0;
+        if (others + side === NEW + GONE) return true;
+        others = side;
+      }
+    }
+  }
+  return false;
 }
 
 export function createKeptEdits(
@@ -135,6 +175,7 @@ export function createKeptEdits(
           ? {
               lineage: binding.lineageClaimId,
               updates: updates.map(toBase64),
+              seen: toBase64(Y.encodeSnapshot(Y.snapshot(made.doc))),
               markdown,
               refused,
             }
@@ -160,9 +201,10 @@ export function createKeptEdits(
     const isLive = () => made?.state().status === "live";
     if (!made || !isLive() || !shows(made) || offered.length === 0) return;
     while (offered.length > 0 && isLive()) {
-      const { id, lineage, updates } = offered.shift()!;
+      const { id, lineage, updates, seen } = offered.shift()!;
       const bytes = updates.map(fromBase64);
-      const put = lineage === made.state().binding?.lineageClaimId && fits(made.doc, bytes);
+      const put =
+        lineage === made.state().binding?.lineageClaimId && fits(made.doc, bytes, fromBase64(seen));
       if (put) for (const update of bytes) Y.applyUpdate(made.doc, update, KEPT);
       // One the page couldn't take whole stops it, and never goes back by itself again.
       (put && isLive() ? restored : setAside).push(id);
