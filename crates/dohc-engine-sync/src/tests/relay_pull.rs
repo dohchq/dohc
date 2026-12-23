@@ -1060,7 +1060,7 @@ fn other_device_base(
 }
 
 /// A device that syncs `ws` and has edited nothing.
-pub(crate) fn synced_store() -> (tempfile::TempDir, std::path::PathBuf, EngineStore) {
+pub(crate) fn synced_store() -> (ScratchDir, std::path::PathBuf, EngineStore) {
     let (scratch, path, mut engine) = open_store();
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
