@@ -6,6 +6,7 @@ import { bridge } from "../bridge";
 import { CloudLogin } from "../CloudLogin";
 import { ipcErrorMessage } from "../ipcError";
 import { CopyButton } from "../ui/CopyButton";
+import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import "./publish.css";
@@ -250,12 +251,15 @@ export function CanvasPublish({
         <>
           {account && active ? (
             <p>
-              This app was published on {active.serverUrl}. The current account can’t manage its
-              link. Disconnect to switch accounts. This pauses sync for every workspace on this
-              computer.
+              This app was published on {serverName(active.serverUrl)}. The current account can’t
+              manage its link. Disconnect to switch accounts. This pauses sync for every workspace
+              on this computer.
             </p>
           ) : active ? (
-            <p>Sign in to the publishing account on {active.serverUrl} to receive submissions.</p>
+            <p>
+              Sign in to the publishing account on {serverName(active.serverUrl)} to receive
+              submissions.
+            </p>
           ) : (
             <p>
               Sign in to dohc Drive or your own server to publish this form. Signing in keeps your
@@ -273,7 +277,7 @@ export function CanvasPublish({
         !closed && (
           <>
             <p>
-              {account.email} · {active?.serverUrl ?? account.serverUrl}
+              {account.email} · {serverName(active?.serverUrl ?? account.serverUrl)}
             </p>
             {active?.phase === "live" ? (
               <p role="status">

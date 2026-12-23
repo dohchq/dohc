@@ -1071,7 +1071,7 @@ describe("CanvasRuntimeHost", () => {
     await act(async () => {});
     act(() => runtime!.accessContext.share!("plan.md"));
     const setup = await screen.findByTestId("share-setup");
-    fireEvent.click(within(setup).getByRole("button", { name: "Connect server" }));
+    fireEvent.click(within(setup).getByRole("button", { name: "Sign in" }));
     fireEvent.click(await screen.findByTestId("settings-cloud-connect"));
     const panel = await screen.findByTestId("cloud-sync-panel");
     // Closing reads the status again, and sync is on by then.

@@ -2679,7 +2679,11 @@ function Desk({
       )}
       {!current && !starting && (
         <div className="cv-empty cv-start">
-          <h1>{allRecords.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
+          <h1>
+            {allRecords.length || unavailableIds.length
+              ? "Ready for another canvas?"
+              : "No canvases here yet"}
+          </h1>
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}

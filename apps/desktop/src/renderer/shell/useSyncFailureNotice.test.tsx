@@ -158,6 +158,31 @@ describe("useSyncFailureNotice", () => {
     expect(view.rows()).toEqual([]);
   });
 
+  it("says the server came back without the home once, even after the outage was dismissed", () => {
+    const view = renderNotice({ failure: unreachable(100, 1) });
+    const show = (failure: Failure) => view.rerender({ workspaceId: "ws-a", failure });
+    const dismiss = () =>
+      act(() => {
+        view.result.current.notice.noteDismissed();
+        view.result.current.errors.clearSyncFailure();
+      });
+    const missing = (attempts: number): Failure => ({
+      cause: "workspace-unavailable",
+      detail: "RelayWorkspaceUnavailableError: Relay workspace is unavailable.",
+      sinceMs: 100,
+      attempts,
+    });
+    dismiss();
+    show(missing(2));
+    expect(view.toasts()).toHaveLength(1);
+    expect(view.rows()[0]!.message).toMatch(/doesn't have this workspace/);
+    dismiss();
+    show(missing(3));
+    show(unreachable(100, 4));
+    show(missing(5));
+    expect(view.rows()).toEqual([]);
+  });
+
   it("lists an unreachable server without a toast, and toasts if a different failure follows", () => {
     const view = renderNotice({ failure: unreachable(100, 1) });
     expect(view.rows()).toHaveLength(1);

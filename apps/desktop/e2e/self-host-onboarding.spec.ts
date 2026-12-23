@@ -126,6 +126,9 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
     await chooseJoinFolder(right.page);
     await right.page.getByTestId("join-workspace-start").click();
     await waitForWorkspaceReady(right.page);
+    // The home arrived with files and no canvases, so the screen leads to the files.
+    await expect(right.page.getByRole("heading", { name: "No canvases here yet" })).toBeVisible();
+    await expect(right.page.getByTestId("canvas-home-browse-files")).toBeVisible();
     await waitForWorkspaceFile(right.page, workspace.workspaceId, "welcome.md");
     await expect
       .poll(() => readFileIfPresent(join(second.rootPath, "welcome.md")))

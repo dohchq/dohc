@@ -213,7 +213,7 @@ export function AccessChecked(props: { testId: string; answer: AccessAnswer; sco
   );
 }
 
-export const SIGNED_OUT_ACCESS = "Connect your server to check who has access.";
+export const SIGNED_OUT_ACCESS = "Sign in to check who has access.";
 const MISSING: Record<AccessNoun, string> = {
   file: "This file is no longer available at this path.",
   chat: "This chat is no longer in this workspace.",
@@ -270,11 +270,11 @@ export function AccessUnknown(props: {
           reason="signed-out"
           introduction={props.introduction}
           icon={LogIn}
-          action={{ label: "Connect server", run: setup.connect }}
+          action={{ label: "Sign in", run: setup.connect }}
         >
           {setup.server ? (
             <>
-              Connect to <span className="font-medium">{serverName(setup.server)}</span> to check
+              Sign in to <span className="font-medium">{serverName(setup.server)}</span> to check
               who has access.
             </>
           ) : (

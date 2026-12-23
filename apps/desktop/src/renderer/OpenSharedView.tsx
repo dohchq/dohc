@@ -554,7 +554,7 @@ export function OpenSharedView(
           className="flex flex-col gap-2 rounded-md border border-line bg-bg p-3"
         >
           <p id="open-share-sign-in-description" className="sr-only">
-            Shares are addressed to your account on the server. Connect to that server to open this
+            Shares are addressed to your account on the server. Sign in to that server to open this
             share.
           </p>
           <CloudLogin

@@ -28,6 +28,7 @@ import {
 import { PendingState } from "../ui/PendingState";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useRequestSequence } from "../useRequestSequence";
+import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { SettingRow, SettingsSection } from "./SettingRow";
@@ -874,7 +875,7 @@ export function WorkspaceSecretsSettings(props: {
         >
           <div className="flex flex-col gap-2">
             <p className="m-0">
-              {`dohc will copy ${copyableLocalNames.join(", ")} to ${state.serverUrl}${state.accountEmail ? ` (${state.accountEmail})` : ""}.`}
+              {`dohc will copy ${copyableLocalNames.join(", ")} to ${serverName(state.serverUrl)}${state.accountEmail ? ` (${state.accountEmail})` : ""}.`}
             </p>
             <p className="m-0 text-muted">
               Your server operator can unseal secrets stored on the server. Existing secrets on the

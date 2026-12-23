@@ -479,7 +479,7 @@ export function CloudSyncSettings(props: {
         data-testid="settings-cloud-connect"
         onClick={() => props.cloud.onConnect(otherServer)}
       >
-        Connect server
+        Sign in
       </PrimaryButton>
     </SettingRow>
   ) : (
