@@ -12,7 +12,7 @@
   <a href="https://dohc.computer/discord">Discord</a>
 </p>
 
-**dohc** is an open-source, local-first workspace for people and AI agents. Bring Markdown notes, files, lists and web apps together on a canvas. Edit them directly or ask an agent to work on the same files and records.
+**dohc** is an open-source, local-first workspace and app runtime for people and AI agents. Bring Markdown notes, files, lists and web apps together on a canvas. Build apps that work directly with your data, on your own or with an agent.
 
 Your files and app source live in a folder on your computer. You can work offline without an account, a server or an agent.
 
@@ -24,8 +24,9 @@ Your files and app source live in a folder on your computer. You can work offlin
 - **Canvases** — Reuse files, lists and apps across canvases. Each canvas has its own layout, drawings and chat.
 - **Lists** — Switch between table, board and calendar views of the same records.
 - **History** — See who changed a file, compare versions and restore earlier work.
-- **Agents** — [Connect Claude Code or Codex](docs/how-to/build-with-agents.md), or use the [CLI and MCP server](docs/reference/cli-mcp-sdk.md) with other tools.
-- **Apps** — Run [editable web apps](docs/how-to/app-backend.md) locally. Control which records each app can read and which actions it can perform.
+- **App runtime** — Run [editable web apps](docs/how-to/app-backend.md) locally. Control which records each app can read and which actions it can perform.
+- **Built-in app kit** — Build with React, UI components, charts and data queries without installing packages.
+- **Agents** — [Connect Claude Code, Codex or another MCP-compatible agent](docs/how-to/build-with-agents.md) to work with the same files, records and apps you use.
 - **Collaboration** — [Self-host sync and sharing](docs/how-to/self-host.md) to edit together, share a canvas or [publish an app](docs/how-to/self-host.md#publish-apps).
 
 <details>
@@ -53,6 +54,10 @@ pnpm dev
 `pnpm dev` builds the Rust engine and starts the Electron desktop. Local development needs no server or environment file.
 
 ## Development
+
+dohc includes a Rust engine, an app runtime and a desktop client. Build apps with the built-in app kit, automate your workspace through the CLI or connect agents through MCP.
+
+[App kit](docs/reference/app-kit.md) · [CLI & MCP](docs/reference/cli-mcp-sdk.md) · [Building apps](docs/how-to/app-backend.md)
 
 | Directory | Contents |
 | --- | --- |
