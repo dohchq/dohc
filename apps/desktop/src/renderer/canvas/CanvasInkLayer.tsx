@@ -23,6 +23,10 @@ import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
 import { bridge } from "../bridge";
 import { useEngineDoc } from "../collab/useEngineDoc";
+import {
+  notifyPendingEditorDraftSettled,
+  registerPendingEditorDraft,
+} from "../pendingEditorDrafts";
 import { appendDrawingDraft } from "./CanvasRoom";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
@@ -205,6 +209,16 @@ export function CanvasInk(props: Props) {
   const [creation, setCreation] = useState<"idle" | "creating" | "created" | "opened" | "failed">(
     "idle",
   );
+  // The list of files hears of a new drawing late, so only a drawing it has
+  // shown can be gone. Then Draw starts another, and marks still here can be saved.
+  const [listed, setListed] = useState(props.exists);
+  if (listed !== props.exists) {
+    setListed(props.exists);
+    if (!props.exists && creation === "opened") {
+      setCreation("idle");
+      setFirst(undefined);
+    } else if (!props.exists && creation === "created") setCreation("failed");
+  }
   const exists = props.exists || creation === "created" || creation === "opened";
   const engine = useEngineDoc({
     workspaceId,
@@ -258,8 +272,7 @@ export function CanvasInk(props: Props) {
         initialText: exportPortableScene(doc),
         exclusive: true,
       });
-      if (!creations.isCurrent(token)) return false;
-      setCreation("created");
+      if (creations.isCurrent(token)) setCreation("created");
       return true;
     } catch (error) {
       if (creations.isCurrent(token)) {
@@ -292,12 +305,45 @@ export function CanvasInk(props: Props) {
   }
   const [storing, setStoring] = useState(false);
   const unsaved = storing || (!!first && !session && creation !== "idle" && creation !== "opened");
+  const saving = making && !(creation === "created" && unavailable && retryKey >= 4);
+  const cantOpen = unsaved && creation === "created" && !session && !saving && !engine.opening;
   const tellUnsaved = useEffectEvent(props.onUnsaved);
+  const saveFirst = useEffectEvent(async () => {
+    if (first && !exists && !(await firstMarks(first, true)))
+      throw Error("Couldn’t save the first marks.");
+  });
+  const closed = useRef(false);
+  useLayoutEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
+  // An exit or a version change waits for what is only here, and stops if it
+  // can't be saved. If the canvas closes first, its marks still wait to be saved.
   useLayoutEffect(() => {
     if (!unsaved) return;
+    let waiting = true;
+    const saved = Promise.withResolvers<void>();
     tellUnsaved(true);
-    return () => tellUnsaved(false);
-  }, [unsaved]);
+    const unregister = registerPendingEditorDraft(
+      () => waiting,
+      async () => {
+        if (cantOpen) throw Error("The first drawing couldn’t open.");
+        await saveFirst();
+        if (closed.current) waiting = false;
+        else await saved.promise;
+      },
+      () => {},
+    );
+    return () => {
+      tellUnsaved(false);
+      waiting = closed.current;
+      saved.resolve();
+      unregister();
+      if (!waiting) notifyPendingEditorDraftSettled();
+    };
+  }, [unsaved, cantOpen]);
 
   // The editor stays once Draw has opened, so undo survives Done. A different
   // document gets a new one.
@@ -516,7 +562,6 @@ export function CanvasInk(props: Props) {
     }
   }
 
-  const saving = making && !(creation === "created" && unavailable && retryKey >= 4);
   const missing = !images.failures
     ? null
     : images.failures === 1
