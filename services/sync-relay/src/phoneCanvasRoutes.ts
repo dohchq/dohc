@@ -1,5 +1,7 @@
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
-import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
+import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
+import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
+import { asRecord } from "@dohc/workspace-core";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { createHmac, randomBytes } from "node:crypto";
@@ -19,11 +21,14 @@ import {
 import { deletedMessageKey } from "./storage/messageDeletes";
 import { authorizeShareAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
+import type { PhoneCollections } from "./phoneCollections";
+import { accountIsFenced } from "./storage/accountDeletion";
 
 export type PhoneCanvasRoute =
   | { route: "phone-canvases" }
   | { route: "phone-canvas"; shareId: string }
   | { route: "phone-canvas-room"; shareId: string }
+  | { route: "phone-canvas-lists"; shareId: string }
   | { route: "phone-canvas-file"; shareId: string; revision: string };
 
 const cursor = cursorCodec<{ shareId: string }>({ shareId: "id" }, "cursor");
@@ -40,6 +45,22 @@ function previewRefusal(
   return jsonResponse({ ok: false, code: "payload_too_large", error, previewLimit }, 413, {
     "cache-control": "private, no-store",
   });
+}
+
+async function readAction(request: Request, limit: number) {
+  try {
+    const value = asRecord(
+      await readBoundedJson(
+        request,
+        limit,
+        AbortSignal.any([request.signal, AbortSignal.timeout(10_000)]),
+      ),
+    );
+    if (value) return value;
+  } catch (error) {
+    if (error instanceof RangeError) throw relayError("payload_too_large");
+  }
+  throw badRequest("Expected a JSON object.");
 }
 
 /** A canvas invitation cannot be inferred from a path, workspace membership, or a Room. */
@@ -122,6 +143,7 @@ export function createPhoneCanvasRoutes(
       "reads" | "activity" | "lookupUserDisplayName"
     > & {
       storage: SyncRelayStorage;
+      phoneCollections: PhoneCollections;
       linkKey?: string | Uint8Array;
       resolveAccountSession: ResolveAccountSession;
       lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
@@ -313,16 +335,21 @@ export function createPhoneCanvasRoutes(
 
   return async (request: Request, route: PhoneCanvasRoute) => {
     const room = route.route === "phone-canvas-room";
-    if (request.method !== "GET") throw relayError("method_not_allowed");
+    const lists = route.route === "phone-canvas-lists";
+    if (request.method !== (lists ? "POST" : "GET")) throw relayError("method_not_allowed");
     const session = async () => {
       const current = await bearerAccountSession(storage, options.resolveAccountSession, request);
       request.signal.throwIfAborted();
       if (current.clientKind !== "phone") throw notFound();
       return current;
     };
-    const { userId, sessionId } = await session();
+    const caller = await session();
+    const { userId, sessionId } = caller;
     if (
-      !options.limiter.allow((room ? "received-room:" : "received:") + sessionId, options.nowMs())
+      !options.limiter.allow(
+        (lists ? "received-lists:" : room ? "received-room:" : "received:") + sessionId,
+        options.nowMs(),
+      )
     )
       throw relayError("server_busy");
     const recheck = async () => {
@@ -330,6 +357,60 @@ export function createPhoneCanvasRoutes(
       if (userId !== current.userId || sessionId !== current.sessionId) throw notFound();
     };
     const query = new URL(request.url).searchParams;
+    if (lists) {
+      const { shareId } = route;
+      const initial = received(storage, userId, shareId);
+      if (!initial || query.size) throw notFound();
+      const { workspaceId } = initial.share;
+      const { grantId, generation } = initial.grant;
+      const holds = () => {
+        request.signal.throwIfAborted();
+        const fresh = received(storage, userId, shareId);
+        if (
+          !fresh ||
+          fresh.share.workspaceId !== workspaceId ||
+          fresh.grant.grantId !== grantId ||
+          fresh.grant.generation !== generation ||
+          accountIsFenced(storage, userId) ||
+          storage.workspaces.isOwnedBy(workspaceId, userId)
+        )
+          throw notFound();
+      };
+      const authorize = async () => {
+        await recheck();
+        holds();
+      };
+      const input = await readAction(request, APP_BACKEND_REQUEST_BYTES);
+      const { operation } = input;
+      const args = asRecord(input.args);
+      if (
+        !args ||
+        Object.keys(input).length !== 2 ||
+        typeof operation !== "string" ||
+        !["collections", "collection", "collectionRecords"].includes(operation)
+      )
+        throw notFound();
+      if (
+        operation === "collectionRecords" &&
+        Object.keys(args).some((key) => !["datasetId", "tableId", "after"].includes(key))
+      )
+        throw notFound();
+      await authorize();
+      const response = await options.phoneCollections.respond({
+        caller,
+        member: { grantId },
+        canvas: true,
+        workspaceId,
+        operation,
+        args,
+        holds,
+        authorize,
+        signal: request.signal,
+      });
+      holds();
+      response.headers.set("cache-control", "private, no-store");
+      return response;
+    }
     if (room) return roomRequest(request, userId, route.shareId, query, recheck);
     const listing = route.route === "phone-canvases";
     if (

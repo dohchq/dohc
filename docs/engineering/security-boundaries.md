@@ -715,6 +715,15 @@ workspace. The channel must be the ordinary chat in this canvas folder. View
 allows reading. This route takes no posts. The phone clears history on
 backgrounding.
 
+The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
+The relay supplies the workspace and grant from the invitation. Only this
+person's data grants for this canvas apply, even when the recipient is an Admin.
+The list catalog omits hidden and archived lists and lists with no remaining
+operations. Its cursor names a visible list. Descriptions and record pages use
+the same Collection operations as other phones, including the checks on
+relation labels. The phone displays the current page in memory and clears it
+when it leaves the foreground or a refresh fails.
+
 ## A Member reads a joined workspace on their phone
 
 The phone lists the workspaces its account owns and the ones it joined as a

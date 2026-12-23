@@ -72,6 +72,12 @@ export function namesOf(names: readonly string[], none: string): string {
 export const sharingWords = {
   heading: "Sharing",
   receivedCanvases: "Shared canvases",
+  lists: "Lists",
+  previousPage: "Previous page",
+  nextPage: "Next page",
+  noLists: "There are no lists to show here.",
+  noListRead: (table: string) => `This invitation doesn’t include reading records in ${table}.`,
+  listUnavailable: "This list or canvas is no longer available to you.",
   olderMessages: "Older messages",
   omittedMessage: "This message is too large to show.",
   roomReadOnly: "You can read this Room on your phone. You can’t post from here yet.",

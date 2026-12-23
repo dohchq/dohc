@@ -1,6 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { appWords } from "@dohc/interface-words/apps";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, usePathname, useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
@@ -205,6 +206,7 @@ export default function RootLayout() {
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="received" options={utility} />
+          <Stack.Screen name="received-lists" options={{ ...utility, title: sharingWords.lists }} />
           <Stack.Screen
             name="received-room"
             options={{

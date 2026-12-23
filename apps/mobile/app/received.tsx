@@ -177,11 +177,17 @@ function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
       ListHeaderComponent={
         <>
           <Label canvas={result} />
-          <View style={{ alignItems: "flex-start", padding: 16 }}>
+          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap", padding: 16 }}>
             <ActionPill
               label={canvasWords.room}
               onPress={() =>
                 router.push({ pathname: "/received-room", params: { shareId: result.shareId } })
+              }
+            />
+            <ActionPill
+              label={words.lists}
+              onPress={() =>
+                router.push({ pathname: "/received-lists", params: { shareId: result.shareId } })
               }
             />
           </View>
