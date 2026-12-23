@@ -189,7 +189,7 @@ async function sketch(canvas) {
   const label = scene.elements.find((e) => e.text === "Sketch");
   assert.ok(label);
   assert.ok(snapshot.selection.some((e) => e.id === label.id && e.version === label.version));
-  assert.ok(!snapshot.selection.some((e) => e.type === "line"), "Included an unrelated stroke");
+  assert.ok(!snapshot.selection.some((e) => e.type === "freedraw"), "Included an unrelated stroke");
   const input = {
     path,
     add: [

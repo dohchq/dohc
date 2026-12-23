@@ -86,7 +86,7 @@ import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
-import { hasBlockingModal } from "../modalFocus";
+import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
@@ -999,6 +999,13 @@ function Desk({
     id,
     (canvas) => !settledSet.has(canvas) && records.some((r) => r.layout.id === canvas),
   );
+  // Canvases whose first marks have no file yet. They stay open until they do.
+  const [unsavedInk, setUnsavedInk] = useState<readonly string[]>([]);
+  const onUnsavedInk = useCallback(
+    (canvas: string, unsaved: boolean) =>
+      setUnsavedInk((all) => [...all.filter((c) => c !== canvas), ...(unsaved ? [canvas] : [])]),
+    [],
+  );
   const findCanvases = useMemo(() => {
     if (sheet !== "find") return;
     const rank = (layout: Layout) => {
@@ -1011,6 +1018,7 @@ function Desk({
     (r) =>
       r.layout.id === id ||
       warmCanvases.includes(r.layout.id) ||
+      unsavedInk.includes(r.layout.id) ||
       running.some((v) => v.canvas === r.layout.id),
   );
   const references = Array.from(
@@ -1466,7 +1474,7 @@ function Desk({
   });
   // Search, from ⌘K or Edit > Find, while no dialog is open.
   function openSearch() {
-    if (sheet || document.querySelector('[aria-modal="true"]')) return;
+    if (sheet || hasBlockingModal()) return;
     if (id) show("find");
     else runtime.openHomeFiles();
   }
@@ -1478,7 +1486,7 @@ function Desk({
   function openCanvasNumber(number: number) {
     // A list's filter or another small dialog holds unfinished input too, even
     // with focus out of it.
-    const dialogs = [...document.querySelectorAll('[role="dialog"]')];
+    const dialogs = [...document.querySelectorAll(`[role="dialog"]${NOT_COLOR_ROW}`)];
     if (sheet || hasBlockingModal()) return;
     if (dialogs.some((dialog) => dialog.checkVisibility({ visibilityProperty: true }))) return;
     const tab = tabs[number - 1];
@@ -1493,7 +1501,7 @@ function Desk({
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || sheet || document.querySelector('[aria-modal="true"]')) return;
+      if (e.defaultPrevented || sheet || hasBlockingModal()) return;
       if (e.key === "Escape" && !e.isComposing && !e.repeat) {
         if (!list && !menu) {
           if (expanded) setExpanded(null);
@@ -2621,7 +2629,7 @@ function Desk({
       {visited.map((record) => {
         const canvas = record.layout.id;
         const visible = canvas === id;
-        const warmHere = visible || warmCanvases.includes(canvas);
+        const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
         const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
@@ -2631,6 +2639,7 @@ function Desk({
             record={record}
             visible={visible}
             warmHere={warmHere}
+            onUnsavedInk={onUnsavedInk}
             style={styleFor(canvas)}
             camera={cameraFor(canvas)}
             wheelZoom={prefs.wheelZoom}
@@ -3484,6 +3493,7 @@ type CanvasLayerProps = {
   record: CanvasRecord;
   visible: boolean;
   warmHere: boolean;
+  onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
   camera: Camera;
   wheelZoom: boolean | undefined;
@@ -3543,6 +3553,7 @@ const CanvasLayer = memo(function CanvasLayer({
   record,
   visible,
   warmHere,
+  onUnsavedInk,
   style,
   camera,
   wheelZoom,
@@ -3680,19 +3691,24 @@ const CanvasLayer = memo(function CanvasLayer({
     for (const link of localThreads) map.set("thread:" + link.id, link);
     return map;
   }, [localThreads]);
+  // Once Draw has opened here, the drawing stays: its first file may still be on the way.
+  const [drew, setDrew] = useState(drawingHere);
+  if (drawingHere && !drew) setDrew(true);
   const ink = useMemo(
     () =>
-      warmHere && drawHere && (inkHere || drawingHere)
+      warmHere && drawHere && (inkHere || drew)
         ? {
             ctx: contextForCard,
             active: drawingHere && !expandedId,
             exists: inkHere,
             canAsk,
+            dark: style === "Dusk",
             onReady: () => {
               const d = deskRef.current;
               if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
+            onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
             cards,
           }
         : undefined,
@@ -3700,13 +3716,17 @@ const CanvasLayer = memo(function CanvasLayer({
       warmHere,
       drawHere,
       inkHere,
+      drew,
       drawingHere,
       contextForCard,
       expandedId,
       canAsk,
+      style,
       visible,
       cards,
       deskRef,
+      onUnsavedInk,
+      record.layout.id,
     ],
   );
   const onExitFocus = useMemo(

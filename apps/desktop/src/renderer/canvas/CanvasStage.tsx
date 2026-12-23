@@ -50,6 +50,7 @@ import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
 import { CanvasInk, type InkProps } from "./CanvasInkLayer";
+import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import "./stage.css";
 
@@ -177,11 +178,15 @@ const directions: Record<string, [number, number]> = {
   ArrowDown: [0, 1],
 };
 
+// The drawing itself, not the toolbar and panels around it, which scroll.
+const onDrawing = (target: EventTarget | null) =>
+  target instanceof Element && target.matches(".cv-draw :is(canvas, textarea)");
+
 // The ink surface is a direct child of the stage, so this skips the cards.
 function inkWorld(stage: HTMLElement) {
   for (const child of stage.children)
     if (child.classList.contains("cv-ink-surface"))
-      return child.querySelector<SVGGElement>(":scope > .cv-ink-world");
+      return child.querySelector<HTMLElement>(":scope > .cv-ink-world");
   return null;
 }
 
@@ -196,6 +201,7 @@ type Drafts = {
 const InkOverlay = memo(function InkOverlay(props: {
   ink: InkProps;
   boundsRef: RefObject<Bounds | undefined>;
+  camera: CameraLink;
   placements: readonly Placement[];
   subscribeDraft: (listener: () => void) => () => void;
   getDrafts: () => Drafts | null;
@@ -219,6 +225,7 @@ const InkOverlay = memo(function InkOverlay(props: {
       key={props.ink.ctx.versionEpoch}
       {...props.ink}
       boundsRef={props.boundsRef}
+      camera={props.camera}
       placements={placements}
       sliding={!!drafts?.sliding}
     />
@@ -288,6 +295,21 @@ function CanvasStageInner(props: Props) {
   const motion = useRef<{ course: CameraMotion; start?: number } | null>(null);
   // Whether each of the last two presses stopped a flick, so catching one never makes a note.
   const caught = useRef<[boolean, boolean]>([false, false]);
+  // The drawing editor moves with the stage, and moves the stage when someone
+  // pans or zooms with its own hand tool and keys.
+  const cameraListeners = useRef(new Set<() => void>());
+  const followCamera = useRef<(c: Camera) => void>(() => {});
+  const cameraLink = useMemo<CameraLink>(
+    () => ({
+      get: () => draftCamera.current ?? shown.current,
+      subscribe(listener) {
+        cameraListeners.current.add(listener);
+        return () => void cameraListeners.current.delete(listener);
+      },
+      follow: (c) => followCamera.current(c),
+    }),
+    [],
+  );
   const paint = useCallback(
     (c: Camera) => {
       const spacing = 19 * c.zoom * (c.zoom < 0.25 ? 4 : c.zoom < 0.55 ? 2 : 1);
@@ -312,6 +334,7 @@ function CanvasStageInner(props: Props) {
       const label = zoomLabel?.current;
       const percent = `${Math.round(c.zoom * 100)}%`;
       if (label && label.textContent !== percent) label.textContent = percent;
+      for (const listener of cameraListeners.current) listener();
       window.dispatchEvent(new Event(CANVAS_MOVED));
     },
     [expandedId, zoomLabel],
@@ -463,6 +486,16 @@ function CanvasStageInner(props: Props) {
     markMoving();
     frame.current ??= requestAnimationFrame(step);
   }
+  useLayoutEffect(() => {
+    followCamera.current = (c) => {
+      if (gesture.current || expandedId || !active()) return paint(cameraLink.get());
+      // The editor zooms further than the canvas does.
+      change(zoomAt(c, center(), 1));
+      // It has already drawn this, so the widgets move in the same frame.
+      cancelFrame();
+      paint(shown.current);
+    };
+  });
   const glideTo = (next: Camera, position?: CanvasPosition | null) =>
     change(next, glide(shown.current, next), position);
   // Stay where the screen is now.
@@ -733,11 +766,7 @@ function CanvasStageInner(props: Props) {
     const target = event.target as Element;
     if (!event.currentTarget.contains(target) || gesture.current || !active()) return;
     if (!target.closest('.cv-ink-tools, [role="menu"]')) halt();
-    if (
-      target.closest(".cv-ink-tools") ||
-      (!hand && event.button === 0 && target.closest(".cv-ink-surface"))
-    )
-      return;
+    if (target.closest(".cv-ink-tools") || (!hand && target.closest(".cv-draw"))) return;
     const card = target.closest<HTMLElement>(".cv-card");
     const p = card && placements.find((item) => item.id === card.dataset.cvId);
     if (target.closest('[role="menu"]')) return;
@@ -797,6 +826,7 @@ function CanvasStageInner(props: Props) {
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (expandedId || !active() || event.defaultPrevented || !(event.target instanceof Element))
       return;
+    if (event.target.closest(".cv-draw") && !onDrawing(event.target)) return;
     const modified = event.ctrlKey || event.metaKey;
     if (event.target.closest('[role="menu"]') || (!modified && event.target.closest(".cv-body")))
       return;
@@ -944,6 +974,13 @@ function CanvasStageInner(props: Props) {
     window.addEventListener("keydown", shortcut);
     window.addEventListener("keyup", shortcut);
     window.addEventListener("paste", paste);
+    // Over the drawing, the stage takes the wheel before the editor does.
+    const drawingWheel = (event: WheelEvent) => {
+      if (!onDrawing(event.target)) return;
+      wheel(event);
+      event.stopPropagation();
+    };
+    root.addEventListener("wheel", drawingWheel, { passive: false, capture: true });
     root.addEventListener("wheel", wheel, { passive: false });
     window.addEventListener("blur", cancel);
     const unsubscribe = window.dohcDesktop?.onAppViewEvent?.(guest);
@@ -955,6 +992,7 @@ function CanvasStageInner(props: Props) {
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
       window.removeEventListener("paste", paste);
+      root.removeEventListener("wheel", drawingWheel, true);
       root.removeEventListener("wheel", wheel);
       window.removeEventListener("blur", cancel);
       unsubscribe?.();
@@ -1066,6 +1104,38 @@ function CanvasStageInner(props: Props) {
     if (list.length) onDropFiles(list, world(shown.current, at));
   }
 
+  // While someone draws, a picture dropped on the drawing joins it. Any other
+  // file lands on the canvas, as it does at any other time.
+  function drawingFiles(event: DragEvent<HTMLDivElement>) {
+    const draw = (event.target as Element).closest(".cv-draw");
+    if (!draw || !event.dataTransfer.types.includes("Files")) return;
+    const dropped = Array.from(event.dataTransfer.items).filter((item) => item.kind === "file");
+    const pictures = dropped.length > 0 && dropped.every((item) => item.type.startsWith("image/"));
+    if (!draw.matches("[data-on]") || !pictures) {
+      files(event);
+      event.stopPropagation();
+    } else if (event.type === "drop" && !event.shiftKey) {
+      // Excalidraw opens a picture that carries its own drawing in place of this
+      // one. With Shift it adds those marks here instead.
+      event.preventDefault();
+      event.stopPropagation();
+      const { clientX, clientY, dataTransfer } = event;
+      event.target.dispatchEvent(
+        new DragEvent("drop", {
+          bubbles: true,
+          cancelable: true,
+          shiftKey: true,
+          clientX,
+          clientY,
+          dataTransfer,
+        }),
+      );
+    }
+  }
+  function paperFiles(event: DragEvent<HTMLDivElement>) {
+    if (!(event.target as Element).closest(".cv-draw")) files(event);
+  }
+
   const surface = (
     <div
       className="cv-stage"
@@ -1095,8 +1165,10 @@ function CanvasStageInner(props: Props) {
           return;
         props.onNewNote?.(world(shown.current, local(client(event))));
       }}
-      onDragOver={files}
-      onDrop={files}
+      onDragOverCapture={drawingFiles}
+      onDropCapture={drawingFiles}
+      onDragOver={paperFiles}
+      onDrop={paperFiles}
       onDragLeave={(event) => {
         if (
           !(
@@ -1242,6 +1314,7 @@ function CanvasStageInner(props: Props) {
         <InkOverlay
           ink={props.ink}
           boundsRef={drawingBounds}
+          camera={cameraLink}
           placements={inkPlacements}
           subscribeDraft={subscribeCardDraft}
           getDrafts={getDrafts}

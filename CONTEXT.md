@@ -8,7 +8,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | --- | --- |
 | **Workspace** | The folder that holds a person’s canvases and reusable work. Call it a folder during setup. |
 | **Canvas** | A named arrangement of widgets with its own Room and optional Sketch. Switch canvases along the bottom. |
-| **Draw on canvas** | Sketch across widgets on the desktop. An arrow attached to a widget follows that placement. The first mark creates an Excalidraw file in the canvas folder. |
+| **Draw on canvas** | Sketch across widgets on the desktop with Excalidraw’s drawing tools. An arrow attached to a widget follows that placement. The first mark creates an Excalidraw file in the canvas folder. |
 | **Ask my agent** | Ask your own agent a private question about a Room message or saved changes. You choose what to send. Adding an answer to the Room draft leaves it unsent. |
 | **Thread widget** | A view of a T3 Code agent thread on this device. New thread and Link thread leave it out of canvas shares. Messages and question answers go straight to T3 Code. |
 | **Ask in Room** | Prepare an editable message with a picture of the selected marks, or your marks on the canvas, and a file describing them. The person chooses when to send it. |
