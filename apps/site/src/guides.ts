@@ -2,42 +2,128 @@ import type { RenderedPage } from "../pages";
 
 type Index = RenderedPage["search"];
 
+function queryTerms(query: string) {
+  const words = query
+    .toLowerCase()
+    .replace(/[?!.]+$/, "")
+    .trim()
+    .split(/\s+/);
+  const terms = words.filter((word) => !/^(?:how|do|i|can|a|an|the|to|my|in|is|where)$/.test(word));
+  return terms.length ? terms : words;
+}
+
 export function matches(index: Index, query: string) {
-  const terms = query.toLowerCase().trim().split(/\s+/);
+  const terms = queryTerms(query);
+  const phrase = terms.join(" ");
   const scored = [];
   for (const row of index) {
     const heading = row.title.toLowerCase();
     const text = row.text.toLowerCase();
+    const page = row.page.toLowerCase();
     if (
-      !terms.every(
-        (word) =>
-          heading.includes(word) || text.includes(word) || row.page.toLowerCase().includes(word),
-      )
+      !terms.every((word) => heading.includes(word) || text.includes(word) || page.includes(word))
     )
       continue;
+    const headingHits = terms.filter((word) => heading.includes(word)).length;
     const score =
-      terms.filter((word) => heading.includes(word)).length +
-      Number(heading === query.trim().toLowerCase()) * 2;
+      (heading === phrase ? 20 : 0) +
+      (heading.startsWith(terms[0]!) ? 3 : 0) +
+      5 * headingHits +
+      (text.includes(phrase) ? 2 : 0) +
+      (page === phrase ? 4 : 0);
     scored.push({ row, score });
   }
   return scored.sort((a, b) => b.score - a.score).map((entry) => entry.row);
 }
 
+// Show the words that matched, even halfway down a long reference section.
+function excerpt(text: string, terms: string[]) {
+  const node = document.createElement("small");
+  const lower = text.toLowerCase();
+  const phrase = terms.join(" ");
+  const hit = [phrase, ...terms].find((term) => lower.includes(term));
+  if (!hit) {
+    node.textContent = text.length > 140 ? text.slice(0, 137) + "…" : text;
+    return node;
+  }
+  const at = lower.indexOf(hit);
+  const start = at > 55 ? at - 45 : 0;
+  const end = Math.max(start + 145, at + hit.length);
+  const mark = document.createElement("mark");
+  mark.textContent = text.slice(at, at + hit.length);
+  node.append(
+    (start ? "…" : "") + text.slice(start, at),
+    mark,
+    text.slice(at + hit.length, end),
+    end < text.length ? "…" : "",
+  );
+  return node;
+}
+
+function setupTrip(root: HTMLElement) {
+  const boxes = root.querySelectorAll<HTMLInputElement>('input[type="checkbox"]');
+  root.querySelector("fieldset")!.disabled = false;
+  const progress = root.querySelector("progress")!;
+  const count = root.querySelector("output b")!;
+  function update() {
+    const paid = Array.from(boxes).filter((box) => box.checked).length;
+    count.textContent = `${paid} of ${boxes.length}`;
+    progress.value = paid;
+  }
+  root.addEventListener("change", update);
+  window.addEventListener("pageshow", update);
+  update();
+}
+
 export function setupGuides(dialog: HTMLDialogElement) {
-  const input = dialog.querySelector("input")!;
+  const input = dialog.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const scope = dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
   const results = dialog.querySelector("nav")!;
   const status = dialog.querySelector("p")!;
+  const trip = document.querySelector<HTMLElement>(".trip-exercise");
+  if (trip) setupTrip(trip);
+
+  for (const button of document.querySelectorAll<HTMLButtonElement>("[data-copy-page]")) {
+    button.addEventListener("click", async () => {
+      try {
+        const response = await fetch(button.dataset.copyPage!);
+        if (!response.ok) throw new Error();
+        await navigator.clipboard.writeText(await response.text());
+        button.textContent = "Copied";
+      } catch {
+        button.textContent = "Use View Markdown";
+      }
+      button.addEventListener(
+        "blur",
+        () => {
+          button.textContent = "Copy Markdown";
+        },
+        { once: true },
+      );
+    });
+  }
+
   let index: Index | undefined;
   function update() {
     if (!index) return;
     const query = input.value.trim();
-    const found = query ? matches(index, query) : index.filter((item) => !item.url.includes("#"));
+    const terms = queryTerms(query);
+    const candidates = scope.checked
+      ? index.filter((row) => row.url.split("#")[0] === scope.value)
+      : index;
+    const found = query
+      ? matches(candidates, query)
+      : scope.checked
+        ? candidates
+        : index.filter((item) => !item.url.includes("#"));
     results.replaceChildren();
     status.textContent = query
       ? found.length
         ? `${found.length} ${found.length === 1 ? "result" : "results"}`
         : "No matches. Try a different word."
-      : "Docs and examples";
+      : scope.checked
+        ? "Sections on this page"
+        : "Docs and examples";
     for (const row of found) {
       const link = document.createElement("a");
       link.href = row.url;
@@ -48,6 +134,7 @@ export function setupGuides(dialog: HTMLDialogElement) {
           ? "Examples"
           : "Docs";
       link.append(where, row.title);
+      if (query && row.text) link.append(excerpt(row.text, terms));
       results.append(link);
     }
     results.scrollTop = 0;
@@ -56,7 +143,10 @@ export function setupGuides(dialog: HTMLDialogElement) {
     dialog.showModal();
     input.focus();
     input.select();
-    if (index) return;
+    if (index) {
+      update();
+      return;
+    }
     status.textContent = "Loading docs…";
     try {
       const response = await fetch("/guide-index.json");
@@ -73,8 +163,18 @@ export function setupGuides(dialog: HTMLDialogElement) {
     if (e.target instanceof Element && e.target.closest("a")) dialog.close();
   });
   input.addEventListener("input", update);
+  scope.addEventListener("change", update);
   document.addEventListener("keydown", (e) => {
-    if (!dialog.open && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    if (
+      e.target instanceof HTMLElement &&
+      (e.target.isContentEditable ||
+        e.target.matches('textarea, input:not([type="checkbox"]), select'))
+    )
+      return;
+    const shortcut =
+      (e.key === "/" && !e.metaKey && !e.ctrlKey) ||
+      (e.key.toLowerCase() === "k" && (e.ctrlKey || e.metaKey));
+    if (!dialog.open && shortcut && !e.altKey) {
       e.preventDefault();
       void open();
     }
@@ -86,10 +186,14 @@ export function setupGuides(dialog: HTMLDialogElement) {
       dialog.close();
       return;
     }
-    if (e.key === "Enter" && current === input) results.querySelector("a")?.click();
+    if (e.key === "Enter" && current === input && !e.isComposing) {
+      e.preventDefault();
+      results.querySelector("a")?.click();
+    }
     if (!["ArrowDown", "ArrowUp"].includes(e.key) || !(current instanceof HTMLElement)) return;
     e.preventDefault();
     const items: HTMLElement[] = [input, ...Array.from(results.querySelectorAll("a"))];
+    if (!items.includes(current)) return;
     items[items.indexOf(current) + (e.key === "ArrowDown" ? 1 : -1)]?.focus();
   });
 
@@ -112,7 +216,17 @@ export function setupGuides(dialog: HTMLDialogElement) {
       if (active === next) return;
       links[active]?.removeAttribute("aria-current");
       active = next;
-      links[active]?.setAttribute("aria-current", "location");
+      const current = links[active];
+      if (current) {
+        current.setAttribute("aria-current", "location");
+        const pane = details.parentElement!;
+        if (!narrow.matches && details.open) {
+          const linkRect = current.getBoundingClientRect();
+          const box = pane.getBoundingClientRect();
+          if (linkRect.bottom > box.bottom) pane.scrollTop += linkRect.bottom - box.bottom;
+          else if (linkRect.top < box.top) pane.scrollTop -= box.top - linkRect.top;
+        }
+      }
     };
     window.addEventListener("scroll", updateSection, { passive: true });
     updateSection();

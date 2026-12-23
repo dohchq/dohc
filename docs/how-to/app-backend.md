@@ -2,17 +2,19 @@
 
 A Collection stores the records in a list on your canvas. Forms, apps and tables can all use the same records. In [Fundraiser](../../examples/fundraiser/README.md), each signup reserves a place on the organizer's list.
 
-Start in the desktop app. To follow the command examples, keep dohc open and run them from your workspace folder.
+Start with a signup form in the desktop app. No code or server needed. If you already have a list, you can [connect a custom app](#connect-a-custom-app), [restrict each person to their own records](#keep-each-persons-records-separate) or [export your data](#export-and-recover).
+
+For the command examples, keep dohc open and run them from your workspace folder.
 Find `workspaceId` in `.dohc/manifest.json`. Replace the other uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
 
 ## Create the Collection first
 
 Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
 
-1. Choose **+ → Table → New table**. Name the list `Club signups`, keep **Name** as the first field and choose **Create**. If you already have a list, pick it under **+ → Table** instead.
+1. Choose **+ → Table → New table**. Name the list `Club signups` and choose **Create**. If you already have a list, pick it under **+ → Table** instead.
 2. On the list widget, choose **… → More → Create form**. Pick the fields to show and choose **Create form**.
 3. A form widget opens beside the list. Check which fields the form can submit, then choose **Allow and open**. This runs it on your computer. Sharing takes a separate step.
-4. Submit a name in the form. Look for that name in **Club signups**. It's a real record. To remove it, open the row's menu and choose **Delete record…**.
+4. Submit a sample name in the form. Look for that name in **Club signups**. It's a real record. To remove it, open the row's menu and choose **Delete record…**.
 
 The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.
 For a related-record field, first [offer choices for it](#offer-choices-for-a-related-record). Those choices also give the form a read action.

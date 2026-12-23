@@ -1,8 +1,10 @@
-# How dohc isolates workspace apps and bounds their data access
+# What an app can access
 
 Adding an app to your canvas gives it no access to your lists. On the app's widget, open **… → App access** to review the code version and the actions you're approving. A trip planner might read bookings and edit guests without ever seeing your expenses.
 
 > An app can send data it reads over the internet. Check what it requests and what its code does before you approve it.
+
+**Review a trip planner.** A guest list and a deposit tracker can use the same records. If the planner asks to delete guests or open an unrelated list, leave it unapproved until you understand why. [See how approval works](/docs/app-backend#approve-and-open-the-local-app).
 
 For implementation details, see [App compiler containment](../../../../docs/engineering/app-compiler.md), [Security boundaries](../../../../docs/engineering/security-boundaries.md) and the [app backend runtime README](../../../../packages/app-backend-runtime/README.md).
 

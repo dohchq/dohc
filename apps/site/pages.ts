@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { escapeHtml } from "@dohc/workspace-core/html";
 import { Marked, type Tokens } from "marked";
+import { guests } from "./src/canvas/content.ts";
 
 export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
@@ -54,11 +55,11 @@ export const exampleArchives = new Map(
 );
 
 const groups = [
+  ["Get started", "/docs", "/docs/canvas", "/docs/troubleshooting"],
   [
-    "Get started",
-    "/docs",
-    "/docs/canvas",
+    "Build apps",
     "/docs/build-with-agents",
+    "/docs/runtime",
     "/docs/app-backend",
     "/docs/share-an-app",
   ],
@@ -122,9 +123,9 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs",
     "apps/site/content/docs.md",
     "docs",
-    "Overview",
-    "Get started | dohc docs",
-    "Create a folder and canvas, write a note and try the Lisbon trip demo.",
+    "Start here",
+    "Get started with dohc | dohc docs",
+    "Try an interactive guest list, make a canvas and save your first note on your computer.",
   ],
   [
     "/docs/canvas",
@@ -133,6 +134,22 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "Your first canvas",
     "Set up your first canvas | dohc docs",
     "Arrange notes and apps, use one list on two canvases, draw, chat and undo changes.",
+  ],
+  [
+    "/docs/troubleshooting",
+    "apps/site/content/troubleshooting.md",
+    "docs",
+    "Troubleshooting",
+    "Troubleshooting | dohc docs",
+    "Find missing widgets, recover work, reconnect an agent and check what you shared.",
+  ],
+  [
+    "/docs/runtime",
+    "apps/site/content/runtime.md",
+    "docs",
+    "How the runtime works",
+    "How the dohc runtime works | dohc docs",
+    "Follow a print sale to see how your agent, your app and the dohc runtime work with one stock list.",
   ],
   [
     "/docs/share-an-app",
@@ -466,9 +483,30 @@ export const siteFooter = `<footer class="footer"><div class="footer-inner">
 </div></footer>
 `;
 
-const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">
+const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/ Control+k Meta+k">
   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
   Search <kbd>/</kbd></button>`;
+
+// The docs use the same four confirmed guests as the Lisbon canvas.
+function tripExercise() {
+  const coming = guests.filter((guest) => guest.status === "Going");
+  const paid = coming.filter((guest) => guest.paid).length;
+  const rows = coming
+    .map(
+      ({ name, paid }) =>
+        `<label><input type="checkbox"${paid ? " checked" : ""}><span>${escapeHtml(name)}</span></label>`,
+    )
+    .join("");
+  return `<div class="trip-exercise" data-demo role="group" aria-label="Lisbon trip example">
+    <fieldset disabled><legend>Guests</legend>${rows}</fieldset>
+    <div class="trip-summary">
+      <img src="/tram.png" width="544" height="344" alt="" decoding="async">
+      <div><strong>Trip planner</strong>
+      <output aria-live="polite"><b>${paid} of ${coming.length}</b> deposits paid</output>
+      <progress aria-label="Deposits paid" value="${paid}" max="${coming.length}"></progress></div>
+    </div>
+  </div>`;
+}
 
 function guideLayout(
   page: GeneratedPageDef,
@@ -498,26 +536,27 @@ function guideLayout(
   const source = gallery
     ? `${GITHUB_REPO}/tree/main/examples`
     : `${GITHUB_REPO}/blob/main/${page.sourcePath}`;
-  const meta = `<div class="doc-meta"><a href="/${page.markdownPath}">View Markdown</a><a href="${source}">View source ↗</a></div>`;
+  const meta = `<div class="doc-meta"><button type="button" data-copy-page="/${page.markdownPath}" aria-live="polite">Copy Markdown</button><a href="/${page.markdownPath}">View Markdown</a><a href="${source}">View source ↗</a></div>`;
   const routes: string[] = sections.flatMap(([, ...items]): string[] => items);
-  const next = GENERATED_PAGES.find(
-    (item) => item.route === routes[routes.indexOf(page.route) + 1],
-  );
-  const nextLink = next
-    ? `<a class="doc-next" href="${next.route}"><span>Next</span>${escapeHtml(next.navLabel)} →</a>`
-    : "";
-  const article = `<article class="doc-prose">
+  const position = routes.indexOf(page.route);
+  function neighbor(offset: number, direction: string) {
+    const item = GENERATED_PAGES.find((entry) => entry.route === routes[position + offset]);
+    if (!item) return "";
+    return `<a rel="${offset < 0 ? "prev" : "next"}" href="${item.route}"><span>${direction}</span>${escapeHtml(item.navLabel)}</a>`;
+  }
+  const neighbors = `<nav class="doc-pager" aria-label="Guide navigation">${neighbor(-1, "← Previous")}${neighbor(1, "Next →")}</nav>`;
+  const article = `<article id="guide-content" tabindex="-1" class="doc-prose">
     <nav class="doc-breadcrumbs" aria-label="Breadcrumb"><a href="${hubRoute}">${label}</a> / <span aria-current="page">${escapeHtml(page.navLabel)}</span></nav>
     ${body}
-    ${nextLink}
+    ${neighbors}
     ${meta}
     </article>`;
   const dialog = `<dialog class="doc-search" aria-label="Search docs and examples">
     <div><input type="search" aria-label="Search docs and examples" placeholder="Search docs and examples" autocomplete="off" autofocus><button type="button">Close</button></div>
-    <p role="status"></p><nav aria-label="Search results"></nav>
+    <header><p role="status"></p><label><input type="checkbox" value="${page.route}"> This page only</label></header><nav aria-label="Search results"></nav>
   </dialog>`;
   if (gallery) return `<main class="gallery doc-prose">${body}${meta}</main>${dialog}`;
-  return `<main class="doc-shell">
+  return `<a href="#guide-content" class="skip-guide">Skip to guide</a><main class="doc-shell">
   <aside class="doc-sidebar">
     ${searchButton}
     <button class="guide-toggle" type="button" aria-expanded="false" aria-controls="guides">Browse ${label.toLowerCase()}</button>
@@ -651,7 +690,12 @@ ${assembled}
         headingCounts.set(base, suffix);
         headingIds.add(id);
         if (depth === 2) outline.push({ id, label: stripTagsAndDecode(inlineHtml) });
-        const heading = `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>`;
+        const linked = depth === 2 || depth === 3;
+        const title =
+          linked && !inlineHtml.includes("<a ") && page.route !== "/examples"
+            ? `<a class="section-link" href="#${escapeHtml(id)}">${inlineHtml}</a>`
+            : inlineHtml;
+        const heading = `<h${depth} id="${escapeHtml(id)}">${title}</h${depth}>`;
         if (depth === 1 && page.route === "/examples")
           return `<div class="gallery-head">${heading}${searchButton}</div>`;
         if (depth === 1 && page.route === "/docs")
@@ -660,9 +704,18 @@ ${assembled}
           return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
         return heading + "\n";
       },
+      paragraph({ tokens }) {
+        const first = tokens[0];
+        const exercise =
+          page.route === "/docs" && first?.type === "link" && first.href === "/#demo";
+        return `${exercise ? tripExercise() : ""}<p>${this.parser.parseInline(tokens)}</p>\n`;
+      },
       code({ text, lang }) {
         const language = (lang ?? "").trim().split(/\s+/)[0] ?? "";
-        const label = escapeHtml(language || "text");
+        const label =
+          page.route === "/docs/build-with-agents" && language === "text"
+            ? "Prompt for your agent"
+            : escapeHtml(language || "text");
         const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
         return `<div class="code-bar">${label}<button type="button" aria-live="polite">Copy</button></div><pre><code${classAttr}>${escapeHtml(text)}</code></pre>\n`;
       },
@@ -671,7 +724,7 @@ ${assembled}
       },
       table(token: Tokens.Table) {
         const head = token.header
-          .map((c) => `<th>${this.parser.parseInline(c.tokens)}</th>`)
+          .map((c) => `<th scope="col">${this.parser.parseInline(c.tokens)}</th>`)
           .join("");
         const body = token.rows
           .map(
@@ -730,6 +783,7 @@ ${assembled}
             part
               .slice(match[0].length)
               .replace(/<div class="code-bar">.*?<\/div>/g, " ")
+              .replace(/<\/?(?:strong|em|code|a|b|i|mark|span|s)\b[^>]*>/g, "")
               .replace(/<[^>]+>/g, " "),
           )
             .replace(/\s+/g, " ")

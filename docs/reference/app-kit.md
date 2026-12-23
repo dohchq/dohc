@@ -2,7 +2,7 @@
 
 Import React, form controls, charts and queries for lists (Collections) directly in your app. dohc includes fixed versions, so there's nothing to install.
 
-Start with the [smallest working example](#minimal-example) or find an import below.
+Start with the [smallest working example](#minimal-example). To use a list, [connect your app](../how-to/app-backend.md#connect-a-custom-app) and [read rows a page at a time](#paged-reads). To change the look, see [styles and theming](#styles-and-theming).
 
 ## Available imports
 

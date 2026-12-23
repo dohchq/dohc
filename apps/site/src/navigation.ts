@@ -1,4 +1,5 @@
-import { setupGuides } from "./guides";
+export {};
+
 const root = document.documentElement;
 const themeToggle = document.querySelector<HTMLButtonElement>(".theme-toggle");
 
@@ -52,9 +53,26 @@ if (nav && menu) {
 }
 
 const guides = document.querySelector<HTMLButtonElement>(".guide-toggle");
-guides?.addEventListener("click", () => {
-  guides.setAttribute("aria-expanded", String(guides.getAttribute("aria-expanded") !== "true"));
-});
+if (guides) {
+  const expanded = () => guides.getAttribute("aria-expanded") === "true";
+  const close = () => guides.setAttribute("aria-expanded", "false");
+  guides.addEventListener("click", () => guides.setAttribute("aria-expanded", String(!expanded())));
+  guides.parentElement?.addEventListener("keydown", (event) => {
+    if (event.key === "Escape" && expanded()) {
+      close();
+      guides.focus();
+    }
+  });
+  document.addEventListener("click", (event) => {
+    if (
+      expanded() &&
+      event.target instanceof Node &&
+      !guides.contains(event.target) &&
+      !nav?.contains(event.target)
+    )
+      close();
+  });
+}
 
 const dialog = document.querySelector<HTMLDialogElement>(".doc-search");
-if (dialog) setupGuides(dialog);
+if (dialog) void import("./guides").then(({ setupGuides }) => setupGuides(dialog));

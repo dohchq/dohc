@@ -75,14 +75,15 @@ The home page works like one long canvas. Its sections are widgets, the tabs at 
 jump between them, and the background follows the current tab's canvas style.
 
 The valley uses one pixel illustration per theme and a separate composition for narrow screens.
-The garage links to the engine. Lifting the covers shows what Trip planner can access.
+The garage links to the engine. Lifting the covers shows how the runtime handles a sale.
 The site header and footer come from `pages.ts`. Vite inserts them at the markers in
 the home, privacy, and 404 pages. The generated pages use the same markup.
 
 ## Guides and examples
 
 The docs and examples use the route list in `pages.ts`. The site builds each guide as HTML
-and Markdown. Search loads a local index of the rendered sections when someone opens it.
+and Markdown. Vite inlines `guides.css` only on these pages. The overview uses the same sample guests as the home page.
+Search loads a local index of the rendered sections when someone opens it.
 The examples gallery and the setup steps share the app names, folder names and descriptions
 in `pages.ts`. Each walkthrough continues in `content/examples/`.
 

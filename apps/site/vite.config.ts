@@ -20,7 +20,7 @@ import { prefersMarkdown } from "./src/worker.ts";
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const DEV_ASSETS = {
   headTags:
-    '<link rel="stylesheet" href="/styles.css" />\n<script type="module" src="/src/navigation.ts"></script><script type="module" src="/src/analytics.ts"></script>',
+    '<link rel="stylesheet" href="/styles.css" /><link rel="stylesheet" href="/guides.css" />\n<script type="module" src="/src/navigation.ts"></script><script type="module" src="/src/analytics.ts"></script>',
 };
 const PAGE_BY_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.route, page]));
 const PAGE_BY_MD = new Map(GENERATED_PAGES.map((page) => [`/${page.markdownPath}`, page]));
@@ -167,6 +167,20 @@ function dohcPagesPlugin(): Plugin {
       }
 
       const assets = extractBuildPageAssets(privacy.source as string, notFound.source as string);
+      // Fetch the guide controls alongside navigation, only on pages that use them.
+      const controls = Object.values(bundle).find(
+        (asset) => asset.type === "chunk" && asset.isDynamicEntry && asset.name === "guides",
+      );
+      if (!controls) throw new Error("Missing guide controls in site build");
+      assets.headTags = `<link rel="modulepreload" href="/${controls.fileName}">\n${assets.headTags}`;
+      // Keep guide styles off the home page, but inline them for every guide.
+      const guides = Object.values(bundle).find(
+        (asset) => asset.type === "asset" && asset.names.includes("guides.css"),
+      );
+      if (guides?.type !== "asset" || typeof guides.source !== "string")
+        throw new Error("Missing guides.css in site build");
+      assets.headTags += `<style>${escapeStyleContent(guides.source)}</style>`;
+      delete bundle[guides.fileName];
       const pages = renderAllGeneratedPages(REPO_ROOT, assets);
       for (const [path, slug] of exampleArchives) {
         this.emitFile({ type: "asset", fileName: path.slice(1), source: exampleZip(slug) });
@@ -189,7 +203,7 @@ export default defineConfig({
   plugins: [dohcPagesPlugin()],
   build: {
     rolldownOptions: {
-      input: ["index.html", "privacy.html", "404.html"],
+      input: ["index.html", "privacy.html", "404.html", "guides.css"],
     },
   },
   server: {

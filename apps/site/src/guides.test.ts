@@ -30,6 +30,19 @@ it("finds exact commands before pages mentioning them, including in long referen
   expect(matches(index, "nonsense2040999")).toEqual([]);
 });
 
+it("finds instructions in everyday questions and exact tools in the command reference", () => {
+  expect(matches(index, "How do I share a canvas?")[0]?.url).toBe(
+    "/docs/canvas#share-a-canvas-by-link",
+  );
+  expect(matches(index, "How do I restore a file?")[0]?.url).toBe(
+    "/docs/canvas#undo-a-change-or-restore-a-file",
+  );
+  expect(matches(index, "Claude Desktop")[0]?.url).toBe(
+    "/docs/build-with-agents#already-running-your-own-agent",
+  );
+  expect(matches(index, "dohc_read_document")[0]?.url).toBe("/docs/cli-mcp-sdk#dohc_read_document");
+});
+
 it("pairs every example with its own archive and local setup steps", () => {
   for (const [path, slug] of exampleArchives) {
     const route = `/examples/${slug}`;
