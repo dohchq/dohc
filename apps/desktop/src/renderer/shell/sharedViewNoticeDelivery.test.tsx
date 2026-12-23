@@ -166,6 +166,7 @@ async function pendingBurst(rootPath?: string) {
       admission,
       enabled: true,
       onVerified() {},
+      endWait: () => undefined,
       followStatedLevel: async () => undefined,
       onPersistentFailure(error) {
         throw error;

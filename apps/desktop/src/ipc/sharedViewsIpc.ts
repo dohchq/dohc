@@ -82,6 +82,26 @@ import type { ShareViewRebuildOutcome } from "../workspaces/shareViewRebuild";
 
 // How long a held pull waits at the relay, under its 30 s limit.
 const SHARE_VIEW_HOLD_MS = 25_000;
+// The most a wait pauses between reads of a log that work outside the share keeps moving.
+const MOVING_LOG_PAUSE_MS = 4_000;
+
+/** The relay holds as many waiting reads as it can. It still answers a plain one. */
+const noRoomToWait = (error: unknown) =>
+  error instanceof Error && "status" in error && error.status === 429;
+
+const pause = (ms: number, signal: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    signal.throwIfAborted();
+    const stop = () => {
+      clearTimeout(timer);
+      reject(signal.reason);
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", stop);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", stop, { once: true });
+  });
 
 const ENDED_BEFORE_OPENING =
   "This share ended before it could be opened. Ask the owner to share again.";
@@ -116,6 +136,19 @@ export function registerSharedViewsIpcHandlers<
   fetchShareViewAccess: typeof fetchShareViewAccess;
   // A received canvas's Room, pulled in under its own grant, or null.
   readLinkedRoom(workspaceId: string): Promise<LinkedRoom | null>;
+  // Waits for news in the Room this view last read, then pulls it in unless
+  // `signal` ended. False when it pulled nothing, or there is no Room.
+  followLinkedRoom(
+    workspaceId: string,
+    wait: (
+      roomShareId: string,
+      since: number,
+      reached: (since: number) => void,
+    ) => Promise<boolean>,
+    signal: AbortSignal,
+  ): Promise<boolean>;
+  // Ends when the credentials change in any way.
+  currentCredentialLifetime(): AbortSignal;
   // Pushes this view's Room: Try again sends its unsent posts while the Room
   // takes them.
   sendLinkedRoomPosts(workspaceId: string, mode: RoomPushMode): Promise<unknown>;
@@ -876,6 +909,22 @@ export function registerSharedViewsIpcHandlers<
     return { baseUrl: credentials.relayUrl, token: credentials.token };
   }
   const cacheClosers = new Map<Sender, () => void>();
+  // Each window's held pull, from its first step, and what ends its wait.
+  // `room`: the Room share it waits on, once it waits on one.
+  type HeldPull = { workspaceId: string; end: AbortController; room?: string };
+  const heldPulls = new Map<Sender, HeldPull>();
+  // Each window's running refresh, which its held pull must follow, not repeat.
+  const refreshes = new Map<Sender, Promise<unknown>>();
+  // Whether each window's last wait on its Room failed, and whether the window must still hear that this changed.
+  const roomWaits = new Map<Sender, { workspaceId: string; failed: boolean; tell: boolean }>();
+  const roomWaitOf = (sender: Sender, workspaceId: string) => {
+    const before = roomWaits.get(sender);
+    if (before?.workspaceId === workspaceId) return before;
+    if (!before) dependencies.onSenderClosed(sender, () => void roomWaits.delete(sender));
+    const state = { workspaceId, failed: false, tell: false };
+    roomWaits.set(sender, state);
+    return state;
+  };
   const clearCache = (sender: Sender) => {
     pullCache.delete(sender);
     cacheClosers.get(sender)?.();
@@ -900,9 +949,9 @@ export function registerSharedViewsIpcHandlers<
     event: Event,
     input: RefreshSharedViewPayload,
     pressBurst: boolean,
-    held: boolean,
+    held?: HeldPull,
   ): Promise<RefreshSharedViewResult> {
-    const heldResult = held ? { held: true as const } : {};
+    let heldResult: { held?: true } = held ? { held: true } : {};
     const session = dependencies.currentRendererSession(event.sender);
     const retirement =
       session &&
@@ -993,24 +1042,130 @@ export function registerSharedViewsIpcHandlers<
           closed = true;
           controller.abort();
         });
+        const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
+        const { shareId, nextCursor: since, level, reach } = cached;
+        const files = {
+          shareId,
+          since,
+          ...(level ? { level } : {}),
+          ...(reach ? { reach } : {}),
+        };
+        const signal = AbortSignal.any([controller.signal, retirement!]);
+        const probeOnce = () => dependencies.probeShareViewLog({ relay, ...files, signal });
+        // The share's log and its canvas's Room each wait at the relay. News of
+        // either ends both, as does anything the window asks next, a window
+        // that leaves, or another sign-in.
+        const waitForNews = async (pull: HeldPull) => {
+          const end = AbortSignal.any([
+            signal,
+            pull.end.signal,
+            dependencies.currentCredentialLifetime(),
+          ]);
+          const deadlineMs = Date.now() + SHARE_VIEW_HOLD_MS;
+          const readLog = (share: typeof files, hold?: number) =>
+            dependencies.probeShareViewLog({
+              relay,
+              ...share,
+              signal: end,
+              ...(hold ? { hold } : {}),
+            });
+          // Whether the relay took a wait. With none taken, the next pull comes at the ordinary pace.
+          let parked = false;
+          // The relay parks a read only at the log's end, and work outside a
+          // share moves that end. So a wait goes on from where each answer read
+          // to, until news or the end of its time. The first catches up. Later
+          // ones pause, so a busy log is not asked over and over.
+          const waitPast = async (share: typeof files, reached: (since: number) => void) => {
+            let { since } = share;
+            for (let pauseMs = 0; ; pauseMs = Math.min(MOVING_LOG_PAUSE_MS, pauseMs * 2 || 500)) {
+              if (pauseMs) await pause(pauseMs, end);
+              let full = false;
+              const hold = Math.max(1, deadlineMs - Date.now());
+              const probe = await readLog({ ...share, since }, hold).catch((error: unknown) => {
+                if (!noRoomToWait(error)) throw error;
+                full = true;
+                return readLog({ ...share, since });
+              });
+              parked ||= !full;
+              if (!probe.unchanged || probe.levelChanged) return probe;
+              const moved = probe.nextCursor !== undefined && probe.nextCursor > since;
+              if (moved) reached((since = probe.nextCursor!));
+              if (!moved || full || Date.now() >= deadlineMs) return probe;
+            }
+          };
+          // The next wait starts where this one got to. A full refresh reads
+          // from the engine's own cursor.
+          const news = waitPast(files, (since) => (cached!.nextCursor = since));
+          // The window hears at once that the Room's wait failed, or works again.
+          const roomWait = roomWaitOf(event.sender, input.workspaceId);
+          const turned = Promise.withResolvers<void>();
+          const turn = (failed: boolean) => {
+            if (end.aborted || roomWait.failed === failed) return;
+            roomWait.failed = failed;
+            roomWait.tell = true;
+            turned.resolve();
+          };
+          const room = dependencies
+            .followLinkedRoom(
+              input.workspaceId,
+              async (roomShareId, since, reached) => {
+                pull.room = roomShareId;
+                const share = { shareId: roomShareId, since };
+                if (roomWait.failed) {
+                  // The window reads the Room itself once it hears that it works.
+                  await readLog(share);
+                  turn(false);
+                  return false;
+                }
+                const probe = await waitPast(share, reached);
+                return !probe.unchanged || probe.levelChanged === true;
+              },
+              end,
+            )
+            .catch(() => {
+              turn(true);
+              return false;
+            });
+          const quiet = { unchanged: true };
+          try {
+            const probe = await Promise.race([
+              // The share's own read can end early, which must not stop the Room's.
+              news.then(async (probe) => {
+                if (probe.unchanged && !probe.levelChanged) await room;
+                return probe;
+              }),
+              room.then((read) => (read ? quiet : news)),
+              turned.promise.then(() => quiet),
+            ]);
+            if (!parked && probe !== quiet) heldResult = {};
+            return probe;
+          } catch (error) {
+            if (end.aborted) return quiet;
+            throw error;
+          } finally {
+            pull.end.abort();
+          }
+        };
         const timeout = setTimeout(
           () => controller.abort(),
           held ? SHARE_VIEW_HOLD_MS + 10_000 : 10_000,
         );
         try {
-          const probe = await dependencies.probeShareViewLog({
-            relay: { baseUrl: credentials.relayUrl, token: credentials.token },
-            shareId: cached.shareId,
-            since: cached.nextCursor,
-            signal: AbortSignal.any([controller.signal, retirement!]),
-            ...(held ? { hold: SHARE_VIEW_HOLD_MS } : {}),
-            ...(cached.level ? { level: cached.level } : {}),
-            ...(cached.reach ? { reach: cached.reach } : {}),
-          });
+          const probe: Awaited<ReturnType<typeof probeShareViewLog>> = await (held
+            ? waitForNews(held)
+            : probeOnce());
           controller.signal.throwIfAborted();
-          scoped.assertCurrent();
-          if (probe.unchanged || (probe.levelChanged && (!probe.hasOps || cached.wholeWorkspace))) {
-            if (probe.levelChanged) {
+          // A wait another sign-in ended brought nothing. The next pull asks as that account.
+          const signedInElse =
+            held && credentialGeneration !== dependencies.currentCredentialGeneration();
+          if (signedInElse) assertSession();
+          else scoped.assertCurrent();
+          if (
+            signedInElse ||
+            probe.unchanged ||
+            (probe.levelChanged && (!probe.hasOps || cached.wholeWorkspace))
+          ) {
+            if (probe.levelChanged && !signedInElse) {
               if (!cached.wholeWorkspace && !cached.reach) cached.pendingLevel = cached.level;
               delete cached.level;
             }
@@ -1021,7 +1176,7 @@ export function registerSharedViewsIpcHandlers<
               status: "unchanged",
               probed: true,
               ...heldResult,
-              ...(probe.levelChanged ? { levelChanged: true } : {}),
+              ...(probe.levelChanged && !signedInElse ? { levelChanged: true } : {}),
               changedPaths: 0,
               excludedPaths: [],
               unjournalablePaths: [],
@@ -1534,11 +1689,29 @@ export function registerSharedViewsIpcHandlers<
       openSharedView,
       refreshSharedView: async (input, { event }) => {
         const pressBurst = input.trigger === "press-burst";
-        const held = input.trigger === "held";
+        const held: HeldPull | undefined =
+          input.trigger === "held"
+            ? { workspaceId: input.workspaceId, end: new AbortController() }
+            : undefined;
+        // Whatever the window asks ends a wait that knew less.
+        heldPulls.get(event.sender)?.end.abort();
+        if (held) {
+          heldPulls.set(event.sender, held);
+          await refreshes.get(event.sender)?.catch(() => undefined);
+        }
         if (pressBurst || held) input = { ...input, trigger: "background" };
         try {
-          const result = await refreshSharedView(event, input, pressBurst, held);
-          return withKeptEdits(input.workspaceId, result);
+          const running = refreshSharedView(event, input, pressBurst, held);
+          if (!held) refreshes.set(event.sender, running);
+          const result = await running.finally(() => {
+            if (refreshes.get(event.sender) === running) refreshes.delete(event.sender);
+          });
+          const answer = withKeptEdits(input.workspaceId, result);
+          const roomWait = roomWaits.get(event.sender);
+          if (!answer.ok || !roomWait?.tell || roomWait.workspaceId !== input.workspaceId)
+            return answer;
+          roomWait.tell = false;
+          return { ...answer, askRoom: true };
         } catch (error) {
           if (input.trigger !== "background" || !(error instanceof RelayUnauthorizedError))
             throw error;
@@ -1548,7 +1721,13 @@ export function registerSharedViewsIpcHandlers<
             errorKind: "unauthorized",
             errorMessage: error.message,
           };
+        } finally {
+          if (held && heldPulls.get(event.sender) === held) heldPulls.delete(event.sender);
         }
+      },
+      endSharedViewWait: async (input, { event }) => {
+        const held = heldPulls.get(event.sender);
+        if (held?.workspaceId === input.workspaceId) held.end.abort();
       },
       // The copy is closed, so no session names this window: the handler
       // starts only the rebuild the membership's record names.
@@ -1591,10 +1770,15 @@ export function registerSharedViewsIpcHandlers<
         await setWorkspaceShareView(input.workspaceId, rest);
         notifyRenderer({ workspaceId: input.workspaceId, summaryChanged: true });
       },
-      sharedRoom: async (input, { operation }) => {
+      sharedRoom: async (input, { operation, event }) => {
         operation.assertCurrent();
         const room = await dependencies.readLinkedRoom(input.workspaceId);
         operation.assertCurrent();
+        // The running wait began before this Room was read, so it doesn't hear
+        // of it. The next one does.
+        const held = heldPulls.get(event.sender);
+        if (room && held?.workspaceId === input.workspaceId && held.room !== room.roomShareId)
+          held.end.abort();
         // The result's schema keeps only which Room it is and this person's access.
         return { room };
       },

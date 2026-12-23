@@ -68,5 +68,6 @@ export async function installPrivateAgent(temp: TempWorkspace) {
     },
   };
   await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), JSON.stringify(settings));
-  return env;
+  // The fake writes each private question it runs here.
+  return { ...env, FAKE_RUNNER_ASKS: join(temp.baseDir, "private-asks.jsonl") };
 }

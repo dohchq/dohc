@@ -65,6 +65,7 @@ export const OPERATION_TABLE_CHANNELS = {
   dismissStopAndRestore: "desktop:dismiss-stop-and-restore",
   downloadUpdate: "desktop:download-update",
   drawingRead: "desktop:drawing-read",
+  endSharedViewWait: "desktop:end-shared-view-wait",
   exportDocumentFile: "desktop:export-document-file",
   exportWorkspaceZip: "desktop:export-workspace-zip",
   findAutomationCollection: "desktop:find-automation-collection",

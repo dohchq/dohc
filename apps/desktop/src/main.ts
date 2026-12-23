@@ -8403,7 +8403,8 @@ function linkedRoomRelay(
 ): LinkedRoomRelay {
   const view = workspace.shareView;
   return {
-    resolve: async () => (view ? await roomOf(workspace.workspaceId, view, relay) : null),
+    resolve: async (signal) =>
+      view ? await roomOf(workspace.workspaceId, view, relay, undefined, signal) : null,
     client: receivedRelayClient(workspace, relay),
   };
 }
@@ -8414,11 +8415,12 @@ function roomOf(
   shareView: NonNullable<RegistryEntry["shareView"]>,
   relay: { baseUrl: string; token: string },
   ask?: { signal?: AbortSignal },
+  signal = ask?.signal,
 ): Promise<LinkedRoom | null> {
   return resolveLinkedRoom(
     { workspaceId, shareView, forPrivateAsk: !!ask },
     { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
-    ask?.signal,
+    signal,
   );
 }
 
@@ -8474,6 +8476,11 @@ const linkedRoomSync = createLinkedRoomSync({
   reach: (workspaceId, push) =>
     withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
 });
+
+const readLinkedRoom = (workspaceId: string, signal?: AbortSignal) =>
+  withReceivedRelay(workspaceId, (workspace, relay) =>
+    linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay), signal),
+  );
 
 // A post checks the live Room. A private question also holds its canvas grant.
 async function linkedRoomFor(
@@ -14217,10 +14224,10 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
-    readLinkedRoom: (workspaceId) =>
-      withReceivedRelay(workspaceId, (workspace, relay) =>
-        linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
-      ),
+    readLinkedRoom,
+    followLinkedRoom: (workspaceId, wait, signal) =>
+      linkedRoomSync.follow(workspaceId, wait, (end) => readLinkedRoom(workspaceId, end), signal),
+    currentCredentialLifetime: () => ownerDeliveryCredentialLifetime.signal,
     sendLinkedRoomPosts: linkedRoomSync.send,
     moveReceivedWidgets: moveWidgetsInShare,
     fetchShareViewReach,

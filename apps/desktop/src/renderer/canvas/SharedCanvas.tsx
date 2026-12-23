@@ -58,6 +58,8 @@ type Props = {
   revision: number;
   // Moves with it, and on every manual Refresh, so a list reads its grant again.
   listRevision: number;
+  // Moves when following the canvas's Room failed, or works again.
+  roomChecks: number;
   // What the share's own Files view refreshes on, and whether access ended.
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
@@ -91,7 +93,8 @@ const LATER: Record<"room" | "browser", string> = {
 // widgets open to them by asking the server, which changes the owner's layout.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { listRevision, roomChecks, refreshCauses, accessEnded, report, notice, changeReports } =
+    props;
   const { canArrange, pull } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
@@ -208,7 +211,7 @@ export function SharedCanvas(props: Props) {
   const askRoom = room.retry;
   useEffect(() => {
     if (hasRoom && !accessEnded) void askRoom();
-  }, [askRoom, hasRoom, listRevision, accessEnded]);
+  }, [askRoom, hasRoom, listRevision, roomChecks, accessEnded]);
   // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
   const [failure, setFailure] = useState<unknown>(null);
   useEffect(() => {

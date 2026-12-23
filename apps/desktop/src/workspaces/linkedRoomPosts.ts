@@ -21,7 +21,7 @@ const POSTS_PER_PUSH = 1_000;
 
 export interface LinkedRoomRelay {
   // The Room as the relay states it now (`resolveLinkedRoom`).
-  resolve(): Promise<LinkedRoom | null>;
+  resolve(signal?: AbortSignal): Promise<LinkedRoom | null>;
   client: Pick<EngineRelayWorkspaceClient, "pullSharedChannel" | "pushSharedChannel">;
 }
 
@@ -48,6 +48,8 @@ export function createLinkedRoomSync(dependencies: {
   // store changes with it, so the view's thread revisions count it instead.
   const changes = new Map<string, number>();
   const sending = new Map<string, Promise<void>>();
+  // The Room share each view last read, and how far that read got in its log.
+  const reached = new Map<string, { roomShareId: string; since: number }>();
   const postsOf = (view: string) => posts.get(view) ?? new Map<string, RoomPostDelivery>();
   // The posts a push still asks about: waiting, unanswered, or not sent after
   // an earlier try.
@@ -164,11 +166,47 @@ export function createLinkedRoomSync(dependencies: {
   }
 
   return {
-    async read(view: string, relay: LinkedRoomRelay): Promise<LinkedRoom | null> {
-      const room = await relay.resolve();
-      if (!room) return null;
-      if ((await pullLinkedRoom(relay.client, room)).applied > 0) dependencies.changed(view);
+    async read(
+      view: string,
+      relay: LinkedRoomRelay,
+      signal?: AbortSignal,
+    ): Promise<LinkedRoom | null> {
+      const room = await relay.resolve(signal);
+      signal?.throwIfAborted();
+      if (!room) {
+        reached.delete(view);
+        return null;
+      }
+      // The engine keeps each page it applied, even when a later one stops.
+      let applied = false;
+      try {
+        const pulled = await pullLinkedRoom(relay.client, room, signal, () => (applied = true));
+        applied ||= pulled.applied > 0;
+        reached.set(view, { roomShareId: room.roomShareId, since: pulled.nextCursor });
+      } finally {
+        if (applied) dependencies.changed(view);
+      }
       return room;
+    },
+    // Waits for news in the Room this view last read, then reads it, unless
+    // `signal` ended meanwhile. False when it read nothing, or this view shows
+    // no Room. The next wait starts where this one got to.
+    async follow(
+      view: string,
+      wait: (
+        roomShareId: string,
+        since: number,
+        reached: (since: number) => void,
+      ) => Promise<boolean>,
+      read: (signal: AbortSignal) => Promise<unknown>,
+      signal: AbortSignal,
+    ): Promise<boolean> {
+      const at = reached.get(view);
+      if (!at) return false;
+      const news = await wait(at.roomShareId, at.since, (since) => (at.since = since));
+      if (!news || signal.aborted) return false;
+      await read(signal);
+      return true;
     },
     // A post saved in the Room it was admitted under, waiting for its send.
     queued(view: string, messageId: string, room: LinkedRoom) {

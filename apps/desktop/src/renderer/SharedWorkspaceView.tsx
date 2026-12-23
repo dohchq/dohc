@@ -338,6 +338,8 @@ function View(props: SharedWorkspaceViewProps) {
   const [editVerified, setEditVerified] = useState(0);
   // Each manual Refresh, changed or not: a canvas's lists read their grants again.
   const [refreshed, setRefreshed] = useState(0);
+  // Rises when the canvas's Room can't be followed, and when it can again: the canvas asks about it.
+  const [roomChecks, setRoomChecks] = useState(0);
   // Lists open only for the account the share came to, so every settled sign-in
   // reads them again. Main has no sign-in to read them with before "ready".
   const [signIns, setSignIns] = useState(0);
@@ -435,6 +437,7 @@ function View(props: SharedWorkspaceViewProps) {
           reportShellError("dohc could not refresh the shared view.", error, retry);
           return "stale";
         }
+        if (outcome.askRoom) setRoomChecks((n) => n + 1);
         if (outcome.probed)
           return outcome.levelChanged ? "level-changed" : outcome.held ? "held" : "current";
         clearIdentity(COLLISION_ROW);
@@ -516,12 +519,13 @@ function View(props: SharedWorkspaceViewProps) {
     workspaceId,
     enabled: ready && !damaged && !ended,
     admission,
-    pull: async (pressBurst) => {
+    pull: async (pressBurst, hold) => {
       const pulled = await refreshRef.current(
-        pressBurst ? "press-burst" : membership ? "held" : "background",
+        pressBurst ? "press-burst" : hold ? "held" : "background",
       );
       return pulled === "held" || pulled === "level-changed" ? pulled : "other";
     },
+    endWait: () => void bridge().endSharedViewWait({ workspaceId }).catch(NOOP),
     followStatedLevel: () => refreshRef.current("manual"),
     onPersistentFailure: (error) =>
       reportShellError(
@@ -1227,6 +1231,7 @@ function View(props: SharedWorkspaceViewProps) {
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
                 listRevision={reopenKey + epoch + refreshed + signIns}
+                roomChecks={roomChecks}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
