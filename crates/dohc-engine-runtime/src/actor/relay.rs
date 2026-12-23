@@ -1100,6 +1100,12 @@ impl ActorHandle {
         .await
     }
 
+    /// Whether this home can track large files, which a pull can move on disk.
+    pub async fn can_track_large_files(&self) -> Result<bool, RuntimeError> {
+        self.run(|store, _cache| Ok(store.read_with(dohc_engine_storage::has_large_file_tables)?))
+            .await
+    }
+
     pub async fn sync_refusal_notices(
         &self,
         workspace_id: String,

@@ -564,11 +564,7 @@ fn set_status(
 /// would let a disk delete retire an API-written secret. Ownership is stamped
 /// only where capture itself observed the file — see
 /// [`stamp_secret_capture_owned`].
-pub(crate) fn mark_complete(
-    conn: &Connection,
-    job_id: &str,
-    now_ms: i64,
-) -> Result<(), StorageError> {
+pub fn mark_complete(conn: &Connection, job_id: &str, now_ms: i64) -> Result<(), StorageError> {
     set_status(conn, job_id, JobStatus::Complete, now_ms)?;
     crate::held_outside_changes::end_replaced_in(conn, job_id)
 }

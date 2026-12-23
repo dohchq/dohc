@@ -99,8 +99,9 @@ pub use materialize::{
     Displacement, DisplacementResolution, DisplacementSpec, DisplacementState, JobStatus,
     MaterializationJob, MaterializationJobSpec, MaterializationOperation, Preimage,
     RetainedDisplacement, RetainedSummary, StagedDacl, cancel_pending_jobs_for_path,
-    enqueue_delete_job, enqueue_job, holds_content, pending_switch_jobs_in, record_completed_job,
-    stamp_secret_capture_owned, upsert_projection_job,
+    enqueue_delete_job, enqueue_job, holds_content, mark_complete as mark_job_complete,
+    pending_switch_jobs_in, record_completed_job, stamp_secret_capture_owned,
+    upsert_projection_job,
 };
 pub use page_check::PagesDamaged;
 pub use recovery::{PreparedRecovery, RecoveryError, open_for_recovery};

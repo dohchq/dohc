@@ -15,17 +15,16 @@ pub(super) fn install(
     identity: EngineDbIdentity,
     bound: bool,
 ) -> Result<(), StorageError> {
-    let workspace_store = path.parent().is_some_and(|engine| {
-        engine.file_name().is_some_and(|name| name == "engine")
-            && engine
-                .parent()
-                .and_then(std::path::Path::file_name)
-                .is_some_and(|name| name == ".dohc")
-    });
-    if workspace_store {
-        let named = std::path::absolute(path).map_err(StorageError::persist_public)?;
+    let named = std::path::absolute(path).map_err(StorageError::persist_public)?;
+    let folder = named
+        .parent()
+        .filter(|engine| engine.file_name().is_some_and(|name| name == "engine"))
+        .and_then(std::path::Path::parent)
+        .filter(|data| data.file_name().is_some_and(|name| name == ".dohc"))
+        .and_then(std::path::Path::parent);
+    if let Some(folder) = folder {
+        dohc_engine_sync::install_moment_store_check(check, folder.to_owned());
         STORE.with(|store| *store.borrow_mut() = Some((named, identity)));
-        dohc_engine_sync::install_moment_store_check(check);
     } else if bound {
         return Err(StorageError::InvalidInput {
             reason: "workspace store is outside its workspace folder",
