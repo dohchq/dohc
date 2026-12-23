@@ -44,22 +44,22 @@ describe("mobile architectural invariants", () => {
     expect(offenders).toEqual([]);
   });
 
-  it("names the workspace in every link that opens a file by its path", () => {
+  it("opens every file by its path through fileRoute", () => {
     // The sample build has one workspace, and its test routes open a page before any screen has read it.
-    const allowed = new Set(["src/testRoute/sample.ts"]);
+    // A canvas card's link also names its store instance.
+    const allowed = new Set(["src/testRoute/sample.ts", "src/canvas/sources/sources.ts"]);
     const link =
       /pathname:[^,]*"\/(?:page|sketch|file|document-collection)"[^,]*,\s*params:\s*(\{(?:[^{}]|\{[^{}]*\})*\})/g;
-    const unnamed: string[] = [];
+    const handWritten: string[] = [];
     for (const file of allSources()) {
       const rel = slashed(relative(ROOT, file));
       if (allowed.has(rel)) continue;
       const source = readFileSync(file, "utf8");
-      for (const match of source.matchAll(link)) {
-        const params = match[1]!;
-        if (/\bpath\b/.test(params) && !/\bworkspace:|\.\.\.scope\b/.test(params))
-          unnamed.push(`${rel}:${source.slice(0, match.index).split("\n").length}`);
-      }
+      for (const match of source.matchAll(link))
+        // A record's attachment opens by its ID instead.
+        if (/\bpath\b/.test(match[1]!))
+          handWritten.push(`${rel}:${source.slice(0, match.index).split("\n").length}`);
     }
-    expect(unnamed).toEqual([]);
+    expect(handWritten).toEqual([]);
   });
 });

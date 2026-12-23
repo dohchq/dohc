@@ -5,10 +5,11 @@ import { LocalRouteParamsContext } from "expo-router/build/Route";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import { fieldEditorRoute } from "../collections/collectionFields";
 import { fileRoute } from "./fileRoute";
 
 /** What the screen a route opens reads from it. */
-function received(route: ReturnType<typeof fileRoute>) {
+function received(route: ReturnType<typeof fileRoute | typeof fieldEditorRoute>) {
   const seen: unknown[] = [];
   function Destination() {
     seen.push(useLocalSearchParams());
@@ -36,3 +37,11 @@ it("keeps the object and the heading a link names", () => {
     received(fileRoute("page", "ws-1", "a.md", { objectId: "obj%2D1", heading: "50%25 off" })),
   ).toMatchObject({ workspace: "ws-1", path: "a.md", objectId: "obj%2D1", heading: "50%25 off" });
 });
+
+it.each(["Save 50%25 now", "100%", "%22", "%7B", ["a%20b"]])(
+  "gives the field editor the value %j exactly as it was entered",
+  (value) => {
+    const { value: sent } = received(fieldEditorRoute("discount", value)) as { value: string };
+    expect(JSON.parse(sent)).toEqual(value);
+  },
+);

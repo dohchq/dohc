@@ -9,6 +9,7 @@ import { workspaceName } from "../chats/workspaceName";
 import { ActionPill } from "../notices/ActionPill";
 import { serverName } from "../server/origin";
 import { useTheme, workspaceMarkFills } from "../theme";
+import { fileRoute } from "../workspace/fileRoute";
 import { outboxProblem } from "./Composer";
 import { ProblemLine } from "../account/ProblemLine";
 import { blockedBy } from "./conversationWrites";
@@ -70,12 +71,7 @@ export function OutboxRecovery() {
           pathname: "/chat/[id]",
           params: { id: threadId, thread: "1", workspace: row.workspaceId },
         });
-    if (row.filePath)
-      return () =>
-        router.push({
-          pathname: "/page",
-          params: { path: row.filePath!, workspace: row.workspaceId },
-        });
+    if (row.filePath) return () => router.push(fileRoute("page", row.workspaceId, row.filePath!));
     return null;
   };
   const empty = state?.status === "ready" && rows.length === 0 && unreadable.length === 0;
