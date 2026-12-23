@@ -5,7 +5,7 @@ import { QUICK_MS, SETTLE } from "../motion";
 /** From under the composer, whose bar covers the list's end. */
 const BELOW = 56;
 
-export const RISE = () => {
+const RISE = () => {
   "worklet";
   return {
     initialValues: { opacity: 0, transform: [{ translateY: BELOW }] },

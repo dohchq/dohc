@@ -23,16 +23,22 @@ import {
   KeyboardController,
   useKeyboardState,
 } from "react-native-keyboard-controller";
-import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native-reanimated";
+import Animated, {
+  Keyframe,
+  ReduceMotion,
+  useReducedMotion,
+  withDelay,
+  withSpring,
+  withTiming,
+} from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { workspaceName } from "../chats/workspaceName";
 import { blockedBy } from "../conversation/conversationWrites";
 import { PollDrafts, type PollDraftStore } from "../conversation/pollDrafts";
-import { RISE } from "../conversation/Rise";
 import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { CircleMinus } from "../icons";
-import { QUICK_MS } from "../motion";
+import { QUICK_MS, SETTLE } from "../motion";
 import { readChats, readThread } from "../server/workspaceReads";
 import { useTheme } from "../theme";
 import { HoldRow } from "../workspace/ListStates";
@@ -160,7 +166,7 @@ export function NeedsYou() {
         {view.kind === "question" ? (
           <Animated.View
             key={view.question.id}
-            entering={reduced ? undefined : RISE}
+            entering={reduced ? undefined : RISES}
             exiting={LEAVES}
           >
             <Card
@@ -206,6 +212,8 @@ function Card({
   const actions = useLocalActions(editor.recovery, blocked);
   const { question, landing } = view;
   const { id, workspaceId, threadId, messageId, askedAtMs } = question;
+  // An answered card keeps its height until it leaves, though its controls have gone.
+  const [height, setHeight] = useState(0);
   // A swipe would fight the caret, and an answer on its way can't be put aside.
   const typing = useKeyboardState((state) => state.isVisible);
   const swipe = useRef<SwipeRowMethods>(null);
@@ -279,9 +287,14 @@ function Card({
       rightIcon={<CircleMinus size={22} color={theme.ink} strokeWidth={2} />}
     >
       <View style={[styles.stack, { backgroundColor: theme.bg }]}>
-        <View style={[styles.card, surface]}>
+        <View
+          style={[styles.card, surface, landing && { minHeight: height }]}
+          onLayout={({ nativeEvent }) => {
+            if (!landing) setHeight(nativeEvent.layout.height);
+          }}
+        >
           {answer ? (
-            <NoticeAnswer answer={answer} stackedAs={id} questionRef={asked} />
+            <NoticeAnswer answer={answer} stackedAs={id} landing={landing} questionRef={asked} />
           ) : view.unreadable ? null : (
             <HoldRow />
           )}
@@ -363,10 +376,22 @@ const dismissKeyboardOnDrag =
 /** Room kept between the field and the keyboard, where a poll's Send answer sits. */
 const UNDER_FIELD = 88;
 /** Longer than a card takes to rise: VoiceOver can't land on one still fading in. */
-const RISEN_MS = 300;
+const RISEN_MS = 600;
 const OPTIONS = { title: noticesWords.needsYou };
 
-/** An answered card lifts away as the next rises. */
+/** The next card comes up from under the last once that one has lifted away. */
+const RISES = () => {
+  "worklet";
+  return {
+    initialValues: { opacity: 0, transform: [{ translateY: 72 }] },
+    animations: {
+      opacity: withDelay(QUICK_MS, withTiming(1, { duration: QUICK_MS })),
+      transform: [{ translateY: withDelay(QUICK_MS, withSpring(0, { ...SETTLE, duration: 280 })) }],
+    },
+  };
+};
+
+/** An answered card lifts away. */
 const LEAVES = new Keyframe({
   0: { opacity: 1, transform: [{ translateY: 0 }] },
   100: { opacity: 0, transform: [{ translateY: -24 }] },
