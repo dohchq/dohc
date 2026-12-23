@@ -11,9 +11,7 @@ import {
   parseAppDatasetCapability,
 } from "@dohc/security-contract/dataset";
 
-/** The longest share or grant id a publication request holds. */
-export const APP_LINK_ID_MAX_LENGTH = 200;
-const id = z.string().min(1).max(APP_LINK_ID_MAX_LENGTH);
+const id = z.string().min(1).max(200);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const canvasReference = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
 const canvasApproval = z.strictObject({

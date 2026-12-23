@@ -402,14 +402,19 @@ describe("deploy", () => {
     await expect(h.confirm(review)).rejects.toThrow("expired");
   });
 
-  it("refuses an app that only its link's fields push over the size limit, before making the link", async () => {
+  it.each([
+    ["accepts an app that fills the size limit with its link's fields", 0],
+    ["refuses an app its link's fields push over the size limit, before making the link", 1],
+  ])("%s", async (_name, over) => {
     const small = harness();
     await small.publishFirst();
     const published = small.server.bodies.find(
       ({ method, path }) => method === "POST" && path.endsWith("/app-publications"),
     );
+    // The server gives a new link two UUIDs.
+    const body = { ...(published!.body as object), shareId: randomUUID(), grantId: randomUUID() };
     const padding =
-      APP_PUBLICATION_MAX_REQUEST_BYTES + 1 - Buffer.byteLength(JSON.stringify(published!.body));
+      APP_PUBLICATION_MAX_REQUEST_BYTES + over - Buffer.byteLength(JSON.stringify(body));
     const h = harness({
       compile: async (...input) => {
         const built = await compileClosedApp(...input);
@@ -417,7 +422,8 @@ describe("deploy", () => {
         return built;
       },
     });
-    await expect(h.deploy()).rejects.toThrow("supported publication size");
+    if (over) await expect(h.deploy()).rejects.toThrow("supported publication size");
+    else await expect(h.deploy()).resolves.toMatchObject({ kind: "deployReview" });
     expect(h.server.links).toEqual([]);
   });
 

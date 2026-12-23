@@ -15,7 +15,6 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { RelaySessionError } from "../mainChatIpcHandlers";
-import { APP_LINK_ID_MAX_LENGTH } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -68,6 +67,7 @@ const NOT_SYNCED =
   "This home isn't syncing. Turn on sync with dohc Drive or your own server, then deploy again.";
 const NO_APP_SERVER =
   "This home's server doesn't publish apps. Turn on dohc Drive or update the server, then deploy again.";
+const NIL_UUID = "00000000-0000-0000-0000-000000000000";
 /** Deploy's first review, before the app's link exists. Only deploy makes one. */
 type UnlinkedPrepare = {
   action: "prepare";
@@ -490,13 +490,13 @@ export function createOwnerAppPublicationHandler<
             agent,
           };
         return {
-          // The first review has no link yet. It measures the largest link fields the relay could
-          // send, so an app that passes review still fits once its link exists.
+          // The first review has no link yet. It measures the fields a new link gets, two UUIDs at
+          // generation 1, so an app that passes review still fits once its link exists.
           ...(selection.audience === "unlinked"
             ? {
-                shareId: "x".repeat(APP_LINK_ID_MAX_LENGTH),
-                grantId: "x".repeat(APP_LINK_ID_MAX_LENGTH),
-                expectedGrantGeneration: Number.MAX_SAFE_INTEGER,
+                shareId: NIL_UUID,
+                grantId: NIL_UUID,
+                expectedGrantGeneration: 1,
               }
             : {
                 shareId: selection.shareId,
