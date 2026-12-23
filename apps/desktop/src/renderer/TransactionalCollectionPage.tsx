@@ -3603,7 +3603,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               <div className="flex items-center gap-2">
                 <span aria-hidden>{Array.from(name)[0]}</span>
                 <strong className="min-w-0 flex-1 truncate">{name}</strong>
-                <button type="button" aria-label={`Open ${name}`} onClick={() => openPanel(row)}>
+                <button
+                  type="button"
+                  aria-label={`Open ${name}`}
+                  disabled={paused}
+                  onClick={() => openPanel(row)}
+                >
                   <Pencil size={15} aria-hidden />
                 </button>
               </div>

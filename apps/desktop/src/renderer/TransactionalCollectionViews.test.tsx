@@ -381,28 +381,43 @@ it("offers Undo in a widget's head only after an edit", async () => {
   expect(await screen.findByRole("button", { name: "Undo last edit" })).toBeTruthy();
 });
 
+const text = { type: "text", required: false, unique: false } as const;
+const notes = {
+  owner: true,
+  compact: true,
+  dataset: {
+    ...adding,
+    tables: [
+      {
+        ...adding.tables[0]!,
+        fields: [
+          { ...text, fieldId: "name", name: "Name", required: true },
+          { ...text, fieldId: "note", name: "Note" },
+        ],
+      },
+    ],
+    operations: adding.operations.map((operation) => ({
+      ...operation,
+      fieldIds: ["name", "note"],
+    })),
+  },
+};
+it("opens no old note while a search sent as its box was hidden reads", async () => {
+  const rows = [{ id: 1, version: 1, values: { name: "Rose", note: "Red" } }];
+  const invoke = ({ input }: TransactionalInvoke) =>
+    (input as Record<string, AppBackendJson>).search
+      ? new Promise<{ result: AppBackendJson }>(() => {})
+      : Promise.resolve({ result: { ...empty, rows } as AppBackendJson });
+  widgetList(table, { ...notes, invoke });
+  const open = () => screen.findByRole<HTMLButtonElement>("button", { name: "Open Rose" });
+  expect((await open()).disabled).toBe(false);
+  await pick("Search and filter");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ri" } });
+  await pick("Hide search and filter");
+  await waitFor(async () => expect((await open()).disabled).toBe(true));
+});
 it("adds a record from a narrow list of notes", async () => {
-  const text = { type: "text", required: false, unique: false } as const;
-  widgetList(table, {
-    owner: true,
-    compact: true,
-    dataset: {
-      ...adding,
-      tables: [
-        {
-          ...adding.tables[0]!,
-          fields: [
-            { ...text, fieldId: "name", name: "Name", required: true },
-            { ...text, fieldId: "note", name: "Note" },
-          ],
-        },
-      ],
-      operations: adding.operations.map((operation) => ({
-        ...operation,
-        fieldIds: ["name", "note"],
-      })),
-    },
-  });
+  widgetList(table, notes);
   await screen.findByText("Rose");
   expect(screen.queryByRole("grid")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "New record" }));
