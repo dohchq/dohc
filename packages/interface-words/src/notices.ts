@@ -176,7 +176,7 @@ export const chatWords = {
     "dohc could not delete the messages waiting on this phone. Try again in Settings.",
   deleteDamagedTitle: "Delete messages waiting on this phone?",
   deleteDamagedBody:
-    "Messages that haven't been sent will be lost. Messages the server has stay in their chats.",
+    "Messages and notes for Incoming that haven't been sent will be lost, and so will unsaved changes to sketches. Messages the server has stay in their chats.",
   deleteDamagedConfirm: "Delete messages",
   /** The damaged file's delete failed: it stays, still damaged, with Try again. */
   deleteDamagedFailed: "dohc could not delete the damaged file.",

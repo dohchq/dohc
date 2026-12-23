@@ -5,7 +5,13 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
-import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
+import {
+  Stack,
+  useFocusEffect,
+  useLocalSearchParams,
+  usePreventRemove,
+  useRouter,
+} from "expo-router";
 import { EllipsisVertical, Link2 } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
@@ -33,6 +39,7 @@ import { useTheme } from "../theme";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
+import type { SketchDraft } from "./sketchDelta";
 import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
 
@@ -43,6 +50,14 @@ const CLEAN_EDIT = {
   conflicts: 0,
   missingAssets: 0,
 };
+
+const NOT_KEPT = { draft: null as SketchDraft | null, keeps: false };
+
+/** The draft in one of the page's messages. */
+const draftIn = (message: Record<string, unknown>): SketchDraft => ({
+  elements: Array.isArray(message.elements) ? (message.elements as ElementSnapshot[]) : [],
+  base: (message.base ?? {}) as SketchDraft["base"],
+});
 
 export function ServerSketch() {
   const theme = useTheme();
@@ -86,7 +101,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const router = useRouter();
   const scheme = useColorScheme() === "dark" ? "dark" : "light";
   const problemText = useProblemText();
-  const { data } = useAccountStores();
+  const { data, sketchDrafts } = useAccountStores();
   const signIn = useSignIn();
   const { current: currentWorkspace } = useShownWorkspaces();
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
@@ -116,7 +131,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const mutatingRef = useRef(false);
   const dirtyRef = useRef(false);
   dirtyRef.current = edit.dirty;
-  const latchedNeedsFresh = useRef(viewState.value?.kind === "sketch" && viewState.loading);
+  /** Whether the server has answered since the sketch opened, so the scene isn't only what the phone had cached. */
+  const [fresh, setFresh] = useState(false);
   const checkedMountRef = useRef(false);
   const activeScene = savedScene ?? latchedScene;
   const refusal =
@@ -126,15 +142,54 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const writable = writesIn(data) && !isCanvasFile(path);
   const editable = writable && !conflictReadOnly && !mutating;
 
+  // What this sketch kept unsaved on the phone, read once for each web view. A scene waits for it, so nothing is posted
+  // over a draft not yet read. A sketch that can't be edited here leaves its draft for when it can.
+  const activeObjectId = activeScene?.objectId ?? null;
+  const readsDraft = writable && !conflictReadOnly;
+  const [readDraft, setReadDraft] = useState<
+    (typeof NOT_KEPT & { readonly attempt: number; readonly objectId: string }) | null
+  >(null);
+  useEffect(() => {
+    if (!readsDraft || activeObjectId === null || !data) return;
+    let active = true;
+    const settle = (read: typeof NOT_KEPT) => {
+      if (!active) return;
+      if (read.draft) {
+        // The scene the phone holds may be older than what these changes were made on.
+        if (!data.state(sketchView).loading) void data.refresh(sketchView);
+        setFresh(false);
+      }
+      setReadDraft({ ...read, attempt, objectId: activeObjectId });
+    };
+    sketchDrafts.read(signIn, data.workspaceId, activeObjectId).then(
+      (draft) => settle({ draft, keeps: true }),
+      () => settle(NOT_KEPT),
+    );
+    return () => {
+      active = false;
+      setReadDraft(null);
+    };
+  }, [activeObjectId, attempt, data, readsDraft, signIn, sketchDrafts, sketchView]);
+  const kept = !readsDraft
+    ? NOT_KEPT
+    : readDraft?.attempt === attempt && readDraft.objectId === activeObjectId
+      ? readDraft
+      : null;
+
+  /** The scene the canvas was last given, or the newest read under unsaved changes. Null while the web view holds none. */
   const sceneRef = useRef<SketchScene | null>(null);
-  const loadedIntoWeb = useRef(false);
+  /** Whether the canvas was told the server answered with `sceneRef`. */
+  const sentFresh = useRef(false);
+  /** Raised when what the page posts next must not be mixed with what it posted before: a load, a Save, a Discard. */
+  const turnRef = useRef(1);
+  const draftRef = useRef<SketchDraft | null>(null);
   const startedWithInitial = useRef(false);
   const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
     token: number;
     timer: ReturnType<typeof setTimeout>;
-    resolve(elements: ElementSnapshot[]): void;
+    resolve(draft: SketchDraft): void;
     reject(e: Error): void;
   } | null>(null);
   const saveAbortRef = useRef<AbortController | null>(null);
@@ -173,15 +228,32 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     };
   }, [attempt]);
 
+  const workspaceId = data?.workspaceId;
+  const keepDraft = useCallback(
+    (draft: SketchDraft | null) => {
+      const objectId = sceneRef.current?.objectId;
+      if (workspaceId === undefined || objectId === undefined) return;
+      const none = !draft?.elements.length;
+      if (none && !draftRef.current?.elements.length) return;
+      draftRef.current = draft;
+      sketchDrafts.write(signIn, workspaceId, objectId, draft);
+    },
+    [signIn, sketchDrafts, workspaceId],
+  );
+  // The same sketch opened again above this one may have saved or discarded its row. This canvas still shows its own.
+  useFocusEffect(useCallback(() => keepDraft(draftRef.current), [keepDraft]));
+
   const scenePayload = useCallback(
-    (scene: SketchScene, preserved?: readonly ElementSnapshot[]) =>
+    (scene: SketchScene, fresh: boolean, { draft, keeps }: typeof NOT_KEPT) =>
       JSON.stringify({
         elements: scene.elements,
         appState: scene.appState,
         files: scene.files,
         readOnly: !writable || scene.readOnly === true || mutatingRef.current,
         theme: scheme,
-        ...(preserved?.length ? { preserved } : {}),
+        draft,
+        fresh,
+        turn: keeps ? turnRef.current : null,
       }),
     [writable, scheme],
   );
@@ -190,14 +262,17 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     (
       scene: SketchScene,
       fn: "__dohcSketchLoad" | "__dohcSketchRefresh" | "__dohcSketchApplySaved",
-      preserved?: readonly ElementSnapshot[],
-    ) => web.current?.injectJavaScript(`window.${fn}?.(${scenePayload(scene, preserved)}); true;`),
+      fresh: boolean,
+      unsaved: typeof NOT_KEPT,
+    ) =>
+      web.current?.injectJavaScript(
+        `window.${fn}?.(${scenePayload(scene, fresh, unsaved)}); true;`,
+      ),
     [scenePayload],
   );
 
   useEffect(() => {
     if (data?.joined && refusal !== null) {
-      loadedIntoWeb.current = false;
       startedWithInitial.current = false;
       sceneRef.current = null;
       setWebPhase("idle");
@@ -206,72 +281,84 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     }
     if (!checkedMountRef.current) {
       checkedMountRef.current = true;
-      if (data?.state(sketchView).loading) {
-        latchedNeedsFresh.current = true;
-        return;
-      }
+      if (data?.state(sketchView).loading) return;
     }
     if (viewState.value?.kind !== "sketch") return;
+    const answered =
+      !viewState.loading &&
+      viewState.problem === null &&
+      viewState.readAt !== undefined &&
+      !viewState.stale;
     if (latchedScene === null) {
-      latchedNeedsFresh.current = viewState.loading;
       setLatchedScene(viewState.value);
+      setFresh(answered);
       return;
     }
-    if (!latchedNeedsFresh.current || viewState.loading) return;
-    latchedNeedsFresh.current = false;
+    // A Save under way decides what this read is compared with, and its answer replaces it.
+    if (fresh || !answered || edit.saving || savedScene !== null || mutating) return;
+    // Another file at the path, or one that can't be edited now, waits until nothing here is unsaved.
     if (
-      dirtyRef.current ||
-      edit.saving ||
-      savedScene !== null ||
-      mutatingRef.current ||
-      viewState.value === latchedScene
+      dirtyRef.current &&
+      (viewState.value.readOnly === true || viewState.value.objectId !== latchedScene.objectId)
     )
       return;
-    const nextScene = viewState.value;
-    setLatchedScene(nextScene);
-    if (webPhase !== "idle") {
-      // The canvas keeps its view when the fresh scene matches the cached one, and loads in full if it holds none.
-      loadedIntoWeb.current = true;
-      sceneRef.current = nextScene;
-      setEdit((prev) =>
-        prev.missingAssets === nextScene.missingAssets
-          ? prev
-          : { ...prev, missingAssets: nextScene.missingAssets },
-      );
-      sendScene(nextScene, "__dohcSketchRefresh");
-    }
+    setLatchedScene(viewState.value);
+    setFresh(true);
   }, [
     data,
+    edit.dirty,
     edit.saving,
+    fresh,
     latchedScene,
+    mutating,
     savedScene,
-    sendScene,
     sketchView,
     viewState.loading,
+    viewState.problem,
+    viewState.readAt,
+    viewState.stale,
     viewState.value,
-    webPhase,
   ]);
+  const activeFresh = savedScene !== null || fresh;
 
   // A sketch already in memory when the web view mounts rides in before the page loads, so it draws on its first frame.
   const [early, setEarly] = useState<{
     attempt: number;
     scene: SketchScene | null;
+    fresh: boolean;
     script?: string;
   } | null>(null);
 
   useEffect(() => {
-    if (webPhase === "idle" || activeScene === null || loadedIntoWeb.current) return;
-    loadedIntoWeb.current = true;
+    if (webPhase === "idle" || activeScene === null || kept === null) return;
+    if (sceneRef.current === activeScene && (sentFresh.current || !activeFresh)) return;
+    const given = startedWithInitial.current && early?.attempt === attempt ? early : null;
+    const before = sceneRef.current ?? given?.scene;
+    if (sceneRef.current === null) {
+      draftRef.current = kept.draft;
+      sentFresh.current = given?.fresh === true;
+    }
+    const same = before === activeScene && (sentFresh.current || !activeFresh);
     sceneRef.current = activeScene;
+    sentFresh.current = activeFresh;
     setEdit((prev) =>
       prev.missingAssets === activeScene.missingAssets
         ? prev
         : { ...prev, missingAssets: activeScene.missingAssets },
     );
-    const given = startedWithInitial.current && early?.attempt === attempt ? early.scene : null;
-    if (given === null) sendScene(activeScene, "__dohcSketchLoad");
-    else if (given !== activeScene) sendScene(activeScene, "__dohcSketchRefresh");
-  }, [webPhase, activeScene, sendScene, early, attempt]);
+    if (same) return;
+    // The canvas keeps its view, and any unsaved change, when it holds an earlier read of the same sketch.
+    if (before?.objectId === activeScene.objectId && before.readOnly === activeScene.readOnly) {
+      sendScene(activeScene, "__dohcSketchRefresh", activeFresh, {
+        draft: null,
+        keeps: kept.keeps,
+      });
+      return;
+    }
+    turnRef.current += 1;
+    draftRef.current = kept.draft;
+    sendScene(activeScene, "__dohcSketchLoad", activeFresh, kept);
+  }, [webPhase, activeScene, activeFresh, kept, sendScene, early, attempt]);
 
   useEffect(() => {
     if (webPhase !== "idle")
@@ -280,7 +367,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
 
   const collectFromWeb = useCallback(
     () =>
-      new Promise<ElementSnapshot[]>((resolve, reject) => {
+      new Promise<SketchDraft>((resolve, reject) => {
         cancelCollect("superseded");
         const token = ++collectToken.current;
         const timer = setTimeout(() => cancelCollect("collect-timeout"), 5_000);
@@ -290,6 +377,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     [cancelCollect],
   );
 
+  const keepsDraft = kept?.keeps === true;
   const performSave = useCallback(async (): Promise<boolean> => {
     if (
       !data ||
@@ -300,11 +388,11 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       !web.current
     )
       return false;
-    setEdit((prev) => ({ ...prev, saving: true, error: null, conflicts: 0 }));
+    setEdit((prev) => ({ ...prev, saving: true, error: null }));
     const controller = new AbortController();
     saveAbortRef.current = controller;
     try {
-      const elements = await collectFromWeb();
+      const { elements, base } = await collectFromWeb();
       if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
       const attemptState = nextSaveAttempt(saveAttemptRef.current, elements, Crypto.randomUUID);
       saveAttemptRef.current = attemptState;
@@ -323,10 +411,16 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       saveAttemptRef.current = null;
       if (answer.kind === "saved") {
         sceneRef.current = answer;
-        loadedIntoWeb.current = true;
+        sentFresh.current = true;
         savedOnMountRef.current = true;
         setSavedScene(answer);
-        const preserved = preserveLostElements(elements, answer);
+        const lost = preserveLostElements(elements, answer);
+        const draft = {
+          elements: lost,
+          base: Object.fromEntries(lost.map((e) => [e.id, base[e.id] ?? null])),
+        };
+        turnRef.current += 1;
+        if (keepsDraft) keepDraft(draft);
         const hasConflicts = answer.lostElementIds.length > 0;
         setEdit({
           dirty: hasConflicts,
@@ -335,7 +429,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           conflicts: answer.lostElementIds.length,
           missingAssets: answer.missingAssets,
         });
-        sendScene(answer, "__dohcSketchApplySaved", preserved);
+        sendScene(answer, "__dohcSketchApplySaved", true, { draft, keeps: keepsDraft });
         void data.refresh(views.files);
         return !hasConflicts;
       }
@@ -367,33 +461,51 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       if (saveAbortRef.current === controller) saveAbortRef.current = null;
       setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
     }
-  }, [collectFromWeb, data, edit.saving, editable, path, problemText, sendScene, signIn]);
+  }, [
+    collectFromWeb,
+    data,
+    edit.saving,
+    editable,
+    keepDraft,
+    keepsDraft,
+    path,
+    problemText,
+    sendScene,
+    signIn,
+  ]);
+
+  const discardDraft = useCallback(() => {
+    turnRef.current += 1;
+    if (keepsDraft) keepDraft(null);
+  }, [keepDraft, keepsDraft]);
 
   const discardConflicts = useCallback(() => {
     if (!sceneRef.current) return;
     saveAttemptRef.current = null;
-    sendScene(sceneRef.current, "__dohcSketchApplySaved");
+    discardDraft();
+    sendScene(sceneRef.current, "__dohcSketchApplySaved", true, { draft: null, keeps: keepsDraft });
     setEdit((prev) => ({ ...prev, dirty: false, conflicts: 0, error: null }));
-  }, [sendScene]);
+  }, [discardDraft, keepsDraft, sendScene]);
 
   const retry = () => {
     if (assetError) {
-      loadedIntoWeb.current = false;
+      sceneRef.current = null;
       startedWithInitial.current = false;
       setWebPhase("idle");
       setAttempt((n) => n + 1);
     }
     if (viewState.problem !== null || (activeScene === null && refusal !== null)) {
-      if (activeScene !== null) latchedNeedsFresh.current = true;
+      setFresh(false);
       retryView();
     }
   };
-  const kept = useKeptContentProblem(activeScene !== null ? viewState.problem : null, retry);
+  const keptProblem = useKeptContentProblem(activeScene !== null ? viewState.problem : null, retry);
   const webFailed = () => {
     cancelCollect("webview-error");
     saveAbortRef.current?.abort();
     saveAttemptRef.current = null;
-    loadedIntoWeb.current = false;
+    sceneRef.current = null;
+    turnRef.current += 1;
     startedWithInitial.current = false;
     setWebPhase("idle");
     setEdit(CLEAN_EDIT);
@@ -426,17 +538,22 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     />
   ) : null;
 
-  const webShown = failure === null && uri !== null;
+  // A sketch already read starts once its draft is: the page then draws both on its first frame.
+  const webShown =
+    failure === null &&
+    uri !== null &&
+    (early?.attempt === attempt || activeScene === null || kept !== null);
   if (!webShown) {
     if (early !== null) setEarly(null);
   } else if (early === null || early.attempt !== attempt) {
     setEarly({
       attempt,
       scene: activeScene,
+      fresh: activeFresh,
       script:
-        activeScene === null
+        activeScene === null || kept === null
           ? undefined
-          : `window.__dohcSketchInitial = ${scenePayload(activeScene)}; true;`,
+          : `window.__dohcSketchInitial = ${scenePayload(activeScene, activeFresh, kept)}; true;`,
     });
   }
   const webReady = webShown && activeScene !== null && webPhase === "painted";
@@ -453,7 +570,14 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           text: workspaceWords.sketchSave,
           onPress: () => void performSave().then((ok) => ok && leave()),
         },
-        { text: documentWords.discardEdits, style: "destructive", onPress: leave },
+        {
+          text: documentWords.discardEdits,
+          style: "destructive",
+          onPress: () => {
+            discardDraft();
+            leave();
+          },
+        },
       ],
       { cancelable: true },
     );
@@ -475,26 +599,33 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     } else if (msg.kind === "painted") setWebPhase("painted");
     else if (msg.kind === "dirty" && typeof msg.dirty === "boolean") {
       if (mutatingRef.current) return;
-      setEdit((prev) =>
-        prev.dirty === msg.dirty ? prev : { ...prev, dirty: msg.dirty as boolean },
-      );
+      const { dirty } = msg;
+      setEdit((prev) => {
+        const counted = typeof msg.conflicts === "number" ? msg.conflicts : prev.conflicts;
+        const conflicts = dirty ? counted : 0;
+        return prev.dirty === dirty && prev.conflicts === conflicts
+          ? prev
+          : { ...prev, dirty, conflicts };
+      });
+    } else if (msg.kind === "draft") {
+      if (msg.turn === turnRef.current) keepDraft(draftIn(msg));
     } else if (msg.kind === "collected" && pendingCollect.current?.token === msg.token) {
       const p = pendingCollect.current;
       if (!p) return;
       clearTimeout(p.timer);
       pendingCollect.current = null;
-      p.resolve(Array.isArray(msg.elements) ? (msg.elements as ElementSnapshot[]) : []);
+      p.resolve(draftIn(msg));
     }
   };
 
   const strips = [
-    kept && activeScene !== null
+    keptProblem && activeScene !== null
       ? {
           key: "kept-problem",
           icon: "failed" as const,
-          text: kept.text,
+          text: keptProblem.text,
           action: documentWords.tryAgain,
-          onAction: kept.retry,
+          onAction: keptProblem.retry,
         }
       : null,
     remoteGone

@@ -1,0 +1,445 @@
+// @vitest-environment jsdom
+import {
+  act,
+  createElement as h,
+  useCallback,
+  useImperativeHandle,
+  useSyncExternalStore,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SignIn } from "../server/account";
+import type { ServerClient } from "../server/client";
+import { createOpenWorkspace } from "../server/openWorkspace";
+import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
+import { createReadCache, type View, type WorkspaceData } from "../server/workspaceData";
+import type { WorkspaceListStore } from "../server/workspaceList";
+import { ServerSketch } from "./ServerSketch";
+import type { SketchDraft } from "./sketchDelta";
+import { createSketchDrafts, type SketchDrafts } from "./sketchDrafts";
+
+// The signed-in sketch screen over a real kept.db and the store that opens workspaces. The web view is a stand-in that
+// keeps strokes only in itself, as the real page does, and posts them as sketch/canvas.tsx does.
+
+type Stroke = SketchDraft["elements"][number];
+interface Handed {
+  readonly fresh: boolean;
+  readonly draft: SketchDraft | null;
+  readonly turn: number | null;
+}
+
+/** The page inside the web view: what the screen handed it, what was drawn, and what it says back. */
+class Page {
+  handed: Handed | null = null;
+  refreshed: Handed | null = null;
+  strokes: readonly Stroke[] = [];
+  constructor(readonly say: (message: Record<string, unknown>) => void) {}
+  injectJavaScript(script: string) {
+    const token = /Collect\?\.\((\d+)\)/.exec(script)?.[1];
+    if (token) this.say({ kind: "collected", token: Number(token), ...this.draft() });
+    const handed = /(?:Load|ApplySaved)\?\.\((.*)\); true;$/.exec(script)?.[1];
+    if (handed) this.take(JSON.parse(handed) as Handed);
+    const refreshed = /Refresh\?\.\((.*)\); true;$/.exec(script)?.[1];
+    if (refreshed) this.refreshed = JSON.parse(refreshed) as Handed;
+  }
+  take(handed: Handed) {
+    this.handed = handed;
+    this.strokes = handed.draft?.elements ?? [];
+    this.say({ kind: "dirty", dirty: this.strokes.length > 0, conflicts: 0 });
+  }
+  draft(): SketchDraft {
+    return {
+      elements: this.strokes,
+      base: Object.fromEntries(this.strokes.map((each) => [each.id, null])),
+    };
+  }
+  draw(id: string) {
+    const stroke = { id, type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
+    this.strokes = [...this.strokes, stroke];
+    this.say({ kind: "dirty", dirty: true });
+    this.postDraft(this.handed?.turn ?? null);
+  }
+  postDraft(turn: number | null) {
+    if (turn !== null) this.say({ kind: "draft", turn, ...this.draft() });
+  }
+  start(initial: string | undefined) {
+    this.say({ kind: "started", initial: initial !== undefined });
+    const handed = /^window\.__dohcSketchInitial = (.*); true;$/.exec(initial ?? "")?.[1];
+    if (handed) this.take(JSON.parse(handed) as Handed);
+    this.say({ kind: "painted" });
+  }
+  ids() {
+    return this.strokes.map((each) => each.id);
+  }
+}
+
+const world = vi.hoisted(() => ({
+  open: null as unknown,
+  signIn: null as unknown,
+  sketchDrafts: null as unknown,
+  pages: [] as { page: unknown; initial: string | undefined }[],
+  prompts: [] as { text: string; onPress?: () => void }[][],
+  guard: { on: false, ask: (_event: { repeat(): void }) => {} },
+  focus: () => {},
+  save: null as (() => void) | null,
+}));
+const openWorkspace = () => world.open as ReturnType<typeof createOpenWorkspace>;
+
+vi.mock("react-native", () => ({
+  ActivityIndicator: () => null,
+  Alert: {
+    alert: (_title: string, _body: string, buttons: (typeof world.prompts)[number]) =>
+      world.prompts.push(buttons),
+  },
+  Platform: { OS: "ios" },
+  StyleSheet: { create: (styles: unknown) => styles },
+  useColorScheme: () => "light",
+  View: ({ children }: { children?: ReactNode }) => h("div", null, children),
+}));
+vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: {} }));
+vi.mock("react-native-webview", () => ({
+  WebView: (props: {
+    ref: Ref<Page>;
+    injectedJavaScriptBeforeContentLoaded?: string;
+    onMessage(event: { nativeEvent: { data: string } }): void;
+  }) => {
+    useImperativeHandle(
+      props.ref,
+      () => {
+        const page = new Page((message) =>
+          props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }),
+        );
+        world.pages.push({ page, initial: props.injectedJavaScriptBeforeContentLoaded });
+        return page;
+      },
+      [],
+    );
+    return null;
+  },
+}));
+vi.mock("expo-crypto", () => ({ randomUUID: () => "request" }));
+vi.mock("expo-router", () => {
+  const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
+  const Button = ({ onPress }: { onPress: () => void }) => {
+    world.save = onPress;
+    return null;
+  };
+  const Menu = Object.assign(() => null, {});
+  return {
+    Stack: { Screen: () => null, Toolbar: Object.assign(Pass, { Button, Menu, View: Pass }) },
+    useFocusEffect: (effect: () => void) => (world.focus = effect),
+    useLocalSearchParams: () => ({ path: "Plan.excalidraw", workspace: "home" }),
+    usePreventRemove: (on: boolean, ask: typeof world.guard.ask) => (world.guard = { on, ask }),
+    useRouter: () => ({}),
+  };
+});
+vi.mock("../account/AccountProvider", () => ({
+  useAccountStores: () => {
+    const { data } = useSyncExternalStore(openWorkspace().subscribe, openWorkspace().state);
+    return { data, sketchDrafts: world.sketchDrafts };
+  },
+  useSignIn: () => world.signIn,
+}));
+vi.mock("../icons", () => ({}));
+vi.mock("../AndroidHeader", () => ({}));
+vi.mock("../chats/Workspaces", () => ({ useShownWorkspaces: () => ({ current: null }) }));
+vi.mock("../home/FileNameSheet", () => ({ useFileLifecycle: () => ({ deletingPath: null }) }));
+vi.mock("../notices/Toast", () => ({ useShowToast: () => () => {} }));
+vi.mock("../pages/editorFile", () => ({ isOutOfSpace: () => false }));
+vi.mock("../pages/pageParts", () => ({
+  PageLoading: () => null,
+  pageStyles: {},
+  Strip: ({ text }: { text: string }) => h("p", null, text),
+}));
+vi.mock("../server/phoneShareLinks", () => ({}));
+vi.mock("../theme", () => ({ useTheme: () => ({}) }));
+vi.mock("../workspace/ListStates", () => ({
+  NoWorkspace: () => null,
+  ScreenFailure: ({ text }: { text: string }) => h("p", null, text),
+  useWorkspaceGap: () => null,
+}));
+vi.mock("../workspace/useView", () => ({
+  useKeptContentProblem: () => null,
+  useProblemText: () => () => "",
+  useView: (view: View<unknown>) => {
+    const data = openWorkspace().state().data as WorkspaceData;
+    const subscribe = useCallback((run: () => void) => data.subscribe(view, run), [data, view]);
+    return { retry() {}, state: useSyncExternalStore(subscribe, () => data.state(view)) };
+  },
+}));
+vi.mock("./sketchFile", () => ({
+  cachedSketchHtmlUri: () => "file://sketch",
+  sketchFolderUri: "file://",
+  sketchHtmlUri: async () => "file://sketch",
+}));
+
+let disk: KeptDisk;
+let server: {
+  objectId: string;
+  readOnly?: true;
+  slow?: Promise<void>;
+  lost: string[];
+  saved: string[][];
+};
+let shown: boolean;
+let listeners: Set<() => void>;
+let unmount: (() => Promise<void>) | null = null;
+
+/** Lets every read, write and render settle, then goes `ms` further. */
+const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  disk = keptDisk();
+  server = { objectId: "sketch", lost: [], saved: [] };
+  world.pages = [];
+  world.prompts = [];
+});
+afterEach(async () => {
+  await unmount?.();
+  unmount = null;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+/** One run of the app, open at the sketch. */
+async function launch() {
+  await unmount?.();
+  disk.crash();
+  shown = true;
+  listeners = new Set();
+  const client = {
+    async send(_method: string, url: string, read: (body: unknown) => unknown, body: unknown) {
+      const scene = {
+        ok: true,
+        path: "Plan.excalidraw",
+        objectId: server.objectId,
+        elements: [],
+        appState: {},
+        files: {},
+        missingAssets: 0,
+        ...(server.readOnly ? { readOnly: true } : {}),
+      };
+      if (url.endsWith("/saveSketch")) {
+        const { elements } = body as { elements: Stroke[] };
+        server.saved.push(elements.map((each) => each.id));
+        return read({ ok: true, result: { ...scene, lostElementIds: server.lost } });
+      }
+      if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
+      await server.slow;
+      return read({ ok: true, cursor: "0.1.0", result: scene });
+    },
+  } as unknown as ServerClient;
+  const signIn = {
+    client,
+    isCurrent: () => true,
+    origin: "https://example.test",
+    userId: "someone",
+  } as unknown as SignIn;
+  const workspace = (workspaceId: string, showOnPhone: boolean) => ({
+    workspaceId,
+    name: workspaceId,
+    canOpen: true,
+    role: "owner" as const,
+    showOnPhone,
+  });
+  const list = {
+    state: () => ({
+      status: "ready",
+      workspaces: [workspace("home", shown), workspace("studio", true)],
+    }),
+    subscribe: (run: () => void) => (listeners.add(run), () => listeners.delete(run)),
+    reload() {},
+    setShowOnPhone() {},
+  } as unknown as WorkspaceListStore;
+  world.signIn = signIn;
+  world.sketchDrafts = createSketchDrafts({ store: disk.launch(), held: () => false });
+  world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
+  const root = createRoot(document.createElement("div"));
+  unmount = () => act(async () => root.unmount());
+  await act(async () => root.render(h(ServerSketch)));
+  return page();
+}
+
+/** The page of the web view on screen, loaded. */
+async function page() {
+  await settle();
+  const { page: opened, initial } = world.pages.at(-1) as { page: Page; initial?: string };
+  await act(async () => opened.start(initial));
+  await settle();
+  return opened;
+}
+
+/** Another device hides the workspace, or shows it again. */
+async function show(next: boolean) {
+  shown = next;
+  await act(async () => listeners.forEach((run) => run()));
+  await settle();
+}
+
+const draw = async (on: Page, id: string) => {
+  await act(async () => on.draw(id));
+  await settle();
+};
+const save = async () => {
+  await act(async () => world.save?.());
+  await settle();
+};
+const kept = () =>
+  disk
+    .sql("SELECT object_id, draft FROM sketch_drafts ORDER BY object_id")
+    .map(({ object_id, draft }) => [
+      object_id,
+      (JSON.parse(String(draft)) as SketchDraft).elements.map((each) => each.id),
+    ]);
+
+it("restores unsaved changes when its workspace is hidden and shown again", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  expect(world.guard.on).toBe(true);
+  await show(false);
+  await show(true);
+  const again = await page();
+  expect(again).not.toBe(first);
+  expect(again.ids()).toEqual(["stroke"]);
+  expect(world.guard.on).toBe(true);
+  await save();
+  expect(server.saved).toEqual([["stroke"]]);
+});
+
+it("restores unsaved changes after the app closes", async () => {
+  await draw(await launch(), "stroke");
+  expect((await launch()).ids()).toEqual(["stroke"]);
+});
+
+it("lets saved changes go, even when the page posts them late", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  const before = { turn: first.handed!.turn, strokes: first.strokes };
+  await save();
+  expect(kept()).toEqual([]);
+  first.strokes = before.strokes;
+  await act(async () => first.postDraft(before.turn));
+  await settle();
+  expect(kept()).toEqual([]);
+  expect((await launch()).ids()).toEqual([]);
+});
+
+it("keeps only what a Save didn't take", async () => {
+  const first = await launch();
+  await draw(first, "mine");
+  await draw(first, "theirs");
+  server.lost = ["theirs"];
+  await save();
+  expect(kept()).toEqual([["sketch", ["theirs"]]]);
+  expect(first.ids()).toEqual(["theirs"]);
+});
+
+it("lets discarded changes go, even when the page posts them late", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  const left = vi.fn();
+  await act(async () => world.guard.ask({ repeat: left }));
+  await act(async () => world.prompts[0]!.at(-1)!.onPress!());
+  await act(async () => first.postDraft(first.handed!.turn));
+  await settle();
+  expect(left).toHaveBeenCalledOnce();
+  expect(kept()).toEqual([]);
+});
+
+it("never gives them to another sketch at the same path", async () => {
+  await draw(await launch(), "stroke");
+  server.objectId = "replacement";
+  const other = await launch();
+  expect(other.ids()).toEqual([]);
+  await draw(other, "other");
+  expect(kept()).toEqual([
+    ["replacement", ["other"]],
+    ["sketch", ["stroke"]],
+  ]);
+});
+
+it("holds them back while the sketch can't be edited", async () => {
+  await draw(await launch(), "stroke");
+  server.readOnly = true;
+  const locked = await launch();
+  expect(locked.handed).toMatchObject({ draft: null, turn: null });
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
+
+it("never writes over changes it couldn't read", async () => {
+  await draw(await launch(), "stroke");
+  disk.failReads = /sketch_drafts/;
+  const blind = await launch();
+  expect(blind.handed?.turn).toBeNull();
+  await draw(blind, "another");
+  await save();
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
+
+it("checks them against the server's sketch when it opened over the phone's copy", async () => {
+  await draw(await launch(), "stroke");
+  await show(false);
+  await show(true);
+  const again = await page();
+  expect(again.handed?.fresh).toBe(false);
+  expect(again.refreshed).toMatchObject({ fresh: true, turn: again.handed!.turn });
+  expect(again.ids()).toEqual(["stroke"]);
+});
+
+it("shows the file that replaced the sketch once nothing is unsaved", async () => {
+  await draw(await launch(), "stroke");
+  await show(false);
+  server.objectId = "replacement";
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  await show(true);
+  const again = await page();
+  answer();
+  await settle();
+  expect(again.ids()).toEqual(["stroke"]);
+  again.strokes = [];
+  await act(async () => {
+    again.postDraft(again.handed!.turn);
+    again.say({ kind: "dirty", dirty: false });
+  });
+  await settle();
+  expect(kept()).toEqual([]);
+  expect(again.handed).toMatchObject({ fresh: true, draft: null });
+});
+
+it("keeps trying to write them without another change", async () => {
+  const first = await launch();
+  disk.failWrites = /sketch_drafts/;
+  await draw(first, "stroke");
+  expect(kept()).toEqual([]);
+  disk.failWrites = null;
+  await settle(5_000);
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
+
+it("discards them for good even if the phone couldn't write at that moment", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  disk.failWrites = /sketch_drafts/;
+  await act(async () => world.guard.ask({ repeat() {} }));
+  await act(async () => world.prompts[0]!.at(-1)!.onPress!());
+  await unmount?.();
+  unmount = null;
+  disk.failWrites = null;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(kept()).toEqual([]);
+});
+
+it("keeps what it shows again when the same sketch, opened above it, let its row go", async () => {
+  await draw(await launch(), "stroke");
+  (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null);
+  await settle();
+  expect(kept()).toEqual([]);
+  await act(async () => world.focus());
+  await settle();
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
