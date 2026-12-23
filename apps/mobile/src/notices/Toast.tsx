@@ -2,7 +2,6 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -68,11 +67,19 @@ let lastLanded: string | undefined;
 
 // The desktop's toast on a phone: bottom, full width in 16pt gutters above the active dock.
 // Copy and × on the title line, worded actions on a row under the text. Closing it keeps its row in Notices.
-export function Toast({ message, onClose }: { message: ToastMessage; onClose(): void }) {
+export function Toast({
+  message,
+  keyboardHeight,
+  onClose,
+}: {
+  message: ToastMessage;
+  /** From `useKeyboardCover`, called where it outlives the toast. */
+  keyboardHeight: number;
+  onClose(): void;
+}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const dock = useContext(ToastDockValue);
-  const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
   const success = message.tone === "success";
   // A toast's text column is narrower than a row's, so its title gets a fourth line. A tap shows the rest.
   const titleLines = useLineClamp(message.titleLines ?? 4);

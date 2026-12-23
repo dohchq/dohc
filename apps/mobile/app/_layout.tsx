@@ -46,6 +46,7 @@ import {
   showToast,
   type ToastSlots,
 } from "../src/notices/toastSlots";
+import { useKeyboardCover } from "../src/notices/useKeyboardCover";
 import { AlertTaps } from "../src/push/AlertTaps";
 import { ChoiceSheetHost } from "../src/ChoiceSheet";
 import { PageEditors } from "../src/pages/PageEditors";
@@ -107,8 +108,16 @@ function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
 // The toast on screen. It alone follows the route, so a navigation renders it again and not the Notices under it.
 function ShownToast({ message, onClose }: { message: ToastMessage | null; onClose(): void }) {
   const pathname = usePathname();
+  const keyboardHeight = useKeyboardCover();
   if (!message || (pathname === "/notices" && !message.holdsUndo)) return null;
-  return <Toast key={message.id ?? message.title} message={message} onClose={onClose} />;
+  return (
+    <Toast
+      key={message.id ?? message.title}
+      message={message}
+      keyboardHeight={keyboardHeight}
+      onClose={onClose}
+    />
+  );
 }
 
 function ToastHost({ children }: { children: ReactNode }) {
