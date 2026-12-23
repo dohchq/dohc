@@ -1862,12 +1862,9 @@ pub(super) fn end_superseded_writes(
     now_ms: i64,
 ) -> Result<Option<EndedWrites>, RuntimeError> {
     use dohc_engine_files::ProjectionTargetState as File;
+    let kind = store.read_with(super::history_operations::compared_file_kind)?;
     if !matches!(
-        dohc_engine_files::probe_projection_target(
-            root_dir,
-            path,
-            dohc_engine_files::ProjectionTargetKind::Plaintext,
-        ),
+        dohc_engine_files::probe_projection_target(root_dir, path, kind),
         File::Text { sha256 } | File::Binary { sha256 } if sha256 == head_sha256
     ) {
         return Ok(None);

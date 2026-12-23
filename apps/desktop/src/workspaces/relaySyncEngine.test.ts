@@ -642,6 +642,73 @@ describe("relaySyncEngine", () => {
   // A joining machine must never append ops to the
   // relay before its first successful pull — pushing first could seed
   // boilerplate into the remote workspace or mint conflicts against it.
+  describe("while large files take several fetches to arrive", () => {
+    it("sends edits made meanwhile, and counts them as sent", async () => {
+      const operations = mockOperations();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            sync.queueSync();
+            expect(sync.snapshot().pendingChangeCount).toBe(1);
+            await filesArriving();
+            expect(pushMock).toHaveBeenCalledTimes(2);
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
+    it("sends nothing before a joined workspace has its first pull", async () => {
+      const operations = mockOperations();
+      const sync = createRelaySyncEngine({
+        rootDir: "/tmp/workspace",
+        relay: { baseUrl: "http://relay.test", token: "token" },
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+        capture: capture(),
+        onChange: vi.fn(),
+        joinBootstrap: true,
+        nowMs: () => 12345,
+      });
+      await sync.start();
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(pushMock).not.toHaveBeenCalled();
+      await sync.stop();
+    });
+
+    it("ends at the next fetch once sync stopped, and reports no failure", async () => {
+      const operations = mockOperations();
+      const between = Promise.withResolvers<void>();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await between.promise;
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      const started = sync.start().catch(() => undefined);
+      const stopped = sync.stop();
+      between.resolve();
+      await Promise.all([started, stopped]);
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot().syncFailure).toBeNull();
+    });
+  });
+
   it("join bootstrap pulls before any push and only pushes after the first successful pull", async () => {
     const sync = createRelaySyncEngine({
       rootDir: "/tmp/workspace",

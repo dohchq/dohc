@@ -2930,7 +2930,7 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
                     blobs
                         .get(&blob.sha256)
                         .cloned()
-                        .map(|bytes| dohc_engine_sync::BlobDownloadResponse { bytes })
+                        .map(|bytes| dohc_engine_sync::BlobDownloadResponse { bytes, parts: None })
                         .ok_or(dohc_engine_sync::RelayError::BlobMissing)
                 })
                 .collect(),

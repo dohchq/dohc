@@ -572,7 +572,7 @@ impl RelayTransport for HostedFeed {
                     blobs
                         .get(&blob.sha256)
                         .cloned()
-                        .map(|bytes| BlobDownloadResponse { bytes })
+                        .map(|bytes| BlobDownloadResponse { bytes, parts: None })
                         .ok_or(RelayError::BlobMissing)
                 })
                 .collect(),

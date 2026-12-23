@@ -398,6 +398,9 @@ pub(super) struct PagedRelay {
     origin_max_probe_elapsed: Mutex<Vec<std::time::Duration>>,
     pub(super) pages: BTreeMap<i64, PullResponse>,
     blobs: BTreeMap<String, Vec<u8>>,
+    /// Served in parts, and what each part's download answers instead, once.
+    large_files: BTreeMap<String, Vec<u8>>,
+    part_faults: Mutex<BTreeMap<usize, Result<Vec<u8>, RelayError>>>,
     coordinates: Mutex<BTreeMap<(String, i64), LogCoordinateResponse>>,
     pulls: Mutex<Vec<(i64, usize)>>,
     reference_pulls: Mutex<Vec<(Option<String>, bool)>>,
@@ -421,6 +424,8 @@ impl PagedRelay {
             relay_seq_offset: 100,
             origin_max_probe_elapsed: Mutex::new(Vec::new()),
             blobs: BTreeMap::new(),
+            large_files: BTreeMap::new(),
+            part_faults: Mutex::new(BTreeMap::new()),
             coordinates: Mutex::new(BTreeMap::new()),
             pulls: Mutex::new(Vec::new()),
             reference_pulls: Mutex::new(Vec::new()),
@@ -442,6 +447,28 @@ impl PagedRelay {
             .expect("coordinate responses")
             .insert((origin_id.to_owned(), origin_seq), response);
         self
+    }
+}
+
+impl PagedRelay {
+    fn large_file(
+        &self,
+        file: &[u8],
+        part: Option<usize>,
+    ) -> Result<BlobDownloadResponse, RelayError> {
+        let mut parts = file.chunks(dohc_engine_storage::FILE_PART_BYTES);
+        let Some(part) = part else {
+            return Ok(BlobDownloadResponse {
+                bytes: Vec::new(),
+                parts: Some(FileParts {
+                    byte_length: file.len() as u64,
+                    part_sha256s: parts.map(dohc_engine_storage::hex_sha256).collect(),
+                }),
+            });
+        };
+        let fault = self.part_faults.lock().unwrap().remove(&part);
+        let bytes = fault.unwrap_or_else(|| Ok(parts.nth(part).unwrap().to_vec()))?;
+        Ok(BlobDownloadResponse { bytes, parts: None })
     }
 }
 
@@ -597,10 +624,13 @@ impl RelayTransport for PagedRelay {
                 .blobs
                 .into_iter()
                 .map(|blob| {
+                    if let Some(file) = self.large_files.get(&blob.sha256) {
+                        return self.large_file(file, blob.part);
+                    }
                     self.blobs
                         .get(&blob.sha256)
                         .cloned()
-                        .map(|bytes| BlobDownloadResponse { bytes })
+                        .map(|bytes| BlobDownloadResponse { bytes, parts: None })
                         .ok_or(RelayError::BlobMissing)
                 })
                 .collect(),
@@ -938,7 +968,7 @@ impl RelayTransport for PagedShareRelay {
         self.view_blobs
             .get(&req.sha256)
             .cloned()
-            .map(|bytes| BlobDownloadResponse { bytes })
+            .map(|bytes| BlobDownloadResponse { bytes, parts: None })
             .ok_or(RelayError::InvalidResponse)
     }
 
@@ -1231,6 +1261,7 @@ mod ordinary_pull_progress;
 mod outbound_authors;
 pub(crate) mod owner_publication;
 mod queued_updates;
+mod received_large_files;
 mod record_file_edit;
 mod recover;
 mod recovery_converges;

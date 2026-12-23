@@ -719,6 +719,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
             blobs: vec![BlobDownloadSpec {
                 sha256: "b".repeat(64),
                 limit_bytes: dohc_engine_sync::MAX_INGEST_BLOB_BYTES,
+                part: None,
             }],
         })
         .expect("blob download batch")
@@ -1058,6 +1059,7 @@ fn a_hosted_transport_sends_the_log_blobs_and_coordinates_to_the_hosted_feed() {
                 blobs: vec![BlobDownloadSpec {
                     sha256: sha256.clone(),
                     limit_bytes: 1024,
+                    part: None,
                 }],
             })
             .expect("blob download");
@@ -1298,6 +1300,7 @@ fn gzip_zip_bomb_exceeding_response_limits_is_rejected() {
             blobs: vec![BlobDownloadSpec {
                 sha256: "b".repeat(64),
                 limit_bytes: 1024,
+                part: None,
             }],
         })
         .expect("batch returns per-blob result");
@@ -1332,4 +1335,60 @@ fn gzip_zip_bomb_exceeding_response_limits_is_rejected() {
         Err(RelayError::ServerInternal),
         "gzipped error body expanding past 64 KiB must be discarded rather than parsed"
     );
+}
+
+#[test]
+fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
+    let targets = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&targets);
+    let server = FakeServer::start(move |request| {
+        assert_eq!(request.header("x-dohc-file-parts"), Some("1"));
+        seen.lock().unwrap().push(request.target.clone());
+        let list =
+            |body: Value| TestResponse::json(200, body).with_header("x-dohc-file-parts", "1");
+        match request.path().trim_start_matches("/sync/ws/blobs/") {
+            "film" if request.target.contains("part=1") => TestResponse::bytes(*b"second"),
+            "film" => list(json!({"ok": true, "byteLength": 11, "partSha256s": ["a", "b"]})),
+            "unreadable" => list(json!({"ok": true})),
+            // An ordinary JSON file, which only the header would make a list.
+            "json" => TestResponse::json(200, json!({"byteLength": 1, "partSha256s": []})),
+            other => panic!("unexpected blob {other}"),
+        }
+    });
+    let blob = |sha256: &str, part| BlobDownloadSpec {
+        sha256: sha256.to_owned(),
+        limit_bytes: 1024,
+        part,
+    };
+    let results = transport(&server)
+        .download_blobs(BlobDownloadBatchRequest {
+            workspace_id: "ws".to_owned(),
+            replication_epoch: "epoch".to_owned(),
+            stream_identity: "stream".to_owned(),
+            likely_small: false,
+            blobs: vec![
+                blob("film", None),
+                blob("film", Some(1)),
+                blob("unreadable", None),
+                blob("json", None),
+            ],
+        })
+        .expect("downloads")
+        .results;
+
+    let film = results[0].as_ref().unwrap();
+    assert!(film.bytes.is_empty());
+    let parts = film.parts.as_ref().expect("a list of parts");
+    assert_eq!(parts.byte_length, 11);
+    assert_eq!(parts.part_sha256s, ["a", "b"]);
+    let second = results[1].as_ref().unwrap();
+    assert_eq!(second.bytes, b"second");
+    assert!(second.parts.is_none());
+    assert!(matches!(results[2], Err(RelayError::InvalidResponse)));
+    let json = results[3].as_ref().unwrap();
+    assert!(json.parts.is_none() && json.bytes.starts_with(b"{"));
+
+    let targets = targets.lock().unwrap();
+    assert!(!targets[0].contains("part="));
+    assert!(targets[1].contains("part=1"));
 }

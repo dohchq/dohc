@@ -25,7 +25,10 @@ import type { RelayLogChange } from "./relayLogWait";
 export interface RelaySyncOperations {
   claim(): Promise<void>;
   push(): Promise<PushWorkspaceToRelayResult>;
-  pull(runBatch: RunRelayPullBatch): Promise<PullWorkspaceFromRelayResult>;
+  pull(
+    runBatch: RunRelayPullBatch,
+    filesArriving: () => Promise<void>,
+  ): Promise<PullWorkspaceFromRelayResult>;
   recoverOrigin(): Promise<RecoverRelayOriginResult>;
 }
 
@@ -601,7 +604,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     pushed?: PushOutcome,
     guard?: { signal: AbortSignal },
   ): Promise<boolean> {
-    const beforePending = pendingChangeCount;
+    let beforePending = pendingChangeCount;
     const failureBefore = syncFailure;
     const bootstrapPass = bootstrapPullPending;
     // This pass pulls whatever change the relay reported before it started.
@@ -612,6 +615,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     let rebased = false;
     const push = async () => {
       uploadRefused = null;
+      beforePending = pendingChangeCount;
       if (retryClaim) {
         retryClaim = false;
         await claim();
@@ -639,16 +643,22 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const pull = async () => {
       const ended = options.pullStarting?.();
       try {
-        return await operations.pull((apply) =>
-          options.capture.runRelaySync((materializePage) =>
-            apply(async (changed) => {
-              try {
-                await materializePage(changed);
-              } finally {
-                options.pagePulled?.(changed);
-              }
-            }),
-          ),
+        return await operations.pull(
+          (apply) =>
+            options.capture.runRelaySync((materializePage) =>
+              apply(async (changed) => {
+                try {
+                  await materializePage(changed);
+                } finally {
+                  options.pagePulled?.(changed);
+                }
+              }),
+            ),
+          // Large files can take many minutes. Edits made meanwhile don't wait for them.
+          async () => {
+            if (stopped) throw new EngineWorkspaceShuttingDownError();
+            if (!bootstrapPass) await push();
+          },
         );
       } finally {
         ended?.();

@@ -268,6 +268,14 @@ fn insert_shipped_snapshot(
         ],
     )
     .map_err(SyncError::persist)?;
+    if is_binary {
+        crate::moment_apply::track_received_large_file(
+            tx,
+            &op.workspace_id,
+            &snapshot.object_id,
+            &snapshot.blob_sha256,
+        )?;
+    }
     let (content_kind, text_sha, binary_sha) = if is_binary {
         ("binary", None, Some(snapshot.blob_sha256.as_str()))
     } else {

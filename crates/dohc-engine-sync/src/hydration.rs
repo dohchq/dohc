@@ -1,7 +1,10 @@
 use dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES;
 use dohc_engine_domain::{MAX_CAPTURE_BINARY_FILE_BYTES, MAX_TEXT_BYTES};
 use dohc_engine_storage::text;
-use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, TxnOutcome, hex_sha256};
+use dohc_engine_storage::{
+    EngineStore, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
+    is_stored_in_parts, put_file_blob,
+};
 use rusqlite::{OptionalExtension, params};
 
 use crate::SyncError;
@@ -161,6 +164,16 @@ impl<'a> VerifiedBlob<'a> {
                 // A Y.Doc payload shares `binary_blobs` with a captured file: the
                 // table is content-addressed and kind-free. Only the CEILING is
                 // per-kind, and that was already applied above.
+                // The same content can be here in parts, as an earlier size of a
+                // large file. It keeps that form.
+                None if is_stored_in_parts(tx, sha256)? => {
+                    put_file_blob(tx, sha256, bytes.len() as u64, &mut &bytes[..]).map_err(
+                        |error| match error {
+                            StorageError::BlobIntegrity { .. } => SyncError::BlobInvalid,
+                            error => error.into(),
+                        },
+                    )?;
+                }
                 None => {
                     let existing: Option<(i64, Vec<u8>)> = tx
                         .query_row(

@@ -949,6 +949,7 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
         // hosted commit, each fit to its budget.
         RelayOperationOutcome::HostedPass { .. }
         | RelayOperationOutcome::PullFetched(_)
+        | RelayOperationOutcome::FilesArriving
         | RelayOperationOutcome::PullRetry
         | RelayOperationOutcome::HostedCursorCommitted { .. } => {
             return Err(WireError::new(
@@ -1503,11 +1504,17 @@ impl EngineService {
                     "sync.fetchPull",
                 )
                 .await?;
-            let RelayOperationOutcome::PullFetched(page) = outcome else {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "unexpected pull fetch outcome",
-                ));
+            let page = match outcome {
+                RelayOperationOutcome::PullFetched(page) => page,
+                RelayOperationOutcome::FilesArriving => {
+                    return Ok(json!({ "filesArriving": true }));
+                }
+                _ => {
+                    return Err(WireError::new(
+                        ErrorCode::Internal,
+                        "unexpected pull fetch outcome",
+                    ));
+                }
             };
             fetched_page = Some(Arc::clone(&page));
             if !Arc::ptr_eq(&self.open(handle.as_ref())?, &open) {

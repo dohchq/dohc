@@ -2160,6 +2160,15 @@ fn require_imported_roots(
         .iter()
         .chain(&validated.ydoc_blob_sha256s)
     {
+        if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
+            match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
+                Ok(Some(_)) => continue,
+                Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
+                    return Err(SyncError::BlobInvalid);
+                }
+                Err(error) => return Err(error.into()),
+            }
+        }
         let bytes: Option<Vec<u8>> = tx
             .query_row(
                 "SELECT bytes FROM binary_blobs WHERE sha256=?1",

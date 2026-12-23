@@ -1,6 +1,8 @@
-//! A tracked large file stays on this computer, so another device can add a
-//! file at its name without knowing about it. The other device's file takes
-//! the name, as it does everywhere else, and the large file moves beside it.
+//! A tracked large file that no server has stays on this computer, so another
+//! device can add a file at its name without knowing about it. The other
+//! device's file takes the name, as it does everywhere else, and the large file
+//! moves beside it. A large file that synced is in the way of nothing: the
+//! other device knew about it.
 
 use std::path::Path;
 
@@ -71,8 +73,8 @@ impl Renamed {
     }
 }
 
-/// A new name for each tracked large file at the path `op` claims, in any case
-/// or normalization, or at a folder above it.
+/// A new name for each tracked large file only this computer has at the path
+/// `op` claims, in any case or normalization, or at a folder above it.
 fn names_beside(
     conn: &Connection,
     op: &ReplicationEnvelope,
@@ -83,10 +85,14 @@ fn names_beside(
     };
     let workspace_id = &op.workspace_id;
     let large = dohc_engine_storage::large_file_paths(conn, workspace_id, version_id)?;
-    let in_the_way: Vec<&String> = large
-        .iter()
-        .filter(|held| dohc_engine_files::path_is_held(held, claimed))
-        .collect();
+    let mut in_the_way = Vec::new();
+    for held in &large {
+        if dohc_engine_files::path_is_held(held, claimed)
+            && !is_synced(conn, workspace_id, version_id, held)?
+        {
+            in_the_way.push(held);
+        }
+    }
     if in_the_way.is_empty() {
         return Ok(Vec::new());
     }
@@ -112,6 +118,33 @@ fn names_beside(
         names.push((held.clone(), to_path));
     }
     Ok(names)
+}
+
+/// Whether the log has a change to the file at `path`, from this computer or
+/// another one. Then other devices know the file.
+fn is_synced(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, SyncError> {
+    let synced: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
+               ON r.workspace_id=a.workspace_id AND r.op_kind='moment.append' \
+               AND json_extract(r.payload_json,'$.versionId')=a.version_id \
+               AND json_extract(r.payload_json,'$.objectId')=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
+             OR EXISTS(SELECT 1 FROM path_aliases a JOIN fork_base_snapshots f \
+               ON f.workspace_id=a.workspace_id AND f.version_id=a.version_id \
+               AND f.object_id=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)",
+        )
+        .and_then(|mut select| {
+            select.query_row(params![workspace_id, version_id, path], |row| row.get(0))
+        })
+        .map_err(SyncError::corrupt)?;
+    Ok(synced)
 }
 
 /// Rename each large file in the way of `op`. The rename stays off the relay,

@@ -774,6 +774,27 @@ describe("EngineRelayClient", () => {
     };
   }
 
+  it("goes on fetching while large files arrive, and applies only the finished page", async () => {
+    let stages = 0;
+    const daemon = new MockDaemon((request) =>
+      request.method === "sync.fetchPull" && ++stages <= 3 ? { filesArriving: true } : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    const batch = vi.fn();
+    const filesArriving = vi.fn(async () => expect(batch).not.toHaveBeenCalled());
+    try {
+      await client.pull(async (apply) => {
+        batch();
+        return await apply(async () => undefined);
+      }, filesArriving);
+      expect(filesArriving).toHaveBeenCalledTimes(3);
+      expect(stages).toBeGreaterThan(3);
+      expect(batch).toHaveBeenCalledTimes(stages - 3);
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
   it("fetches a page again when a busy store used it up", async () => {
     const { daemon, fetches } = daemonThatLosesPages(1);
     const { sessions, client } = await harness(daemon);

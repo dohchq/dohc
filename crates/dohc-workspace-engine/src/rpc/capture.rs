@@ -413,7 +413,7 @@ impl EngineService {
         Ok(json!({ "replaced": true }))
     }
 
-    /// `files.materializeHeads`: bring text files to their heads where the
+    /// `files.materializeHeads`: bring text and large files to their heads where the
     /// disk still holds what the caller approved, in one actor turn.
     pub(super) async fn files_materialize_heads(
         &self,

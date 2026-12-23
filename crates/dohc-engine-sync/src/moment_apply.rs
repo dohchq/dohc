@@ -1,6 +1,7 @@
 use dohc_engine_collab::DocKey;
 use dohc_engine_collab::live_update_application::ReleasedTails;
 use dohc_engine_collab::reader_resolver::ReaderResolver;
+use dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES;
 use dohc_engine_domain::collections::{COLLECTION_SCHEMA_FILENAME, is_collection_markdown_path};
 use dohc_engine_files::{
     PathClassification, classify_engine_file_path_normalized, search_policy::SearchPolicySnapshot,
@@ -3164,6 +3165,17 @@ fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncErro
 }
 
 fn require_binary_blob(tx: &Transaction<'_>, sha: &str) -> Result<i64, SyncError> {
+    // The pull that brought this content read every part of it. Reading a large
+    // file again here would hold it all in memory.
+    if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
+        return tx
+            .query_row(
+                "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
+                [sha],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt);
+    }
     get_binary_blob(tx, sha)?
         .map(|bytes| bytes.len() as i64)
         .ok_or(SyncError::BlobInvalid)
@@ -3330,6 +3342,31 @@ fn ensure_file_object(
         ],
     )
     .map_err(SyncError::persist)?;
+    if ContentKind::from_wire(payload.payload_after_content_kind.as_deref()) == ContentKind::Binary
+    {
+        track_received_large_file(
+            tx,
+            workspace_id,
+            &payload.object_id,
+            &payload.payload_after_blob_sha256,
+        )?;
+    }
+    Ok(())
+}
+
+/// Track a file another computer sent when `sha256` is past the size every
+/// other file stops at, so this computer reads and writes it at that size too.
+pub(crate) fn track_received_large_file(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    object_id: &str,
+    sha256: &str,
+) -> Result<(), SyncError> {
+    if dohc_engine_storage::is_stored_in_parts(tx, sha256)?
+        && require_binary_blob(tx, sha256)? > MAX_CAPTURE_BINARY_FILE_BYTES as i64
+    {
+        dohc_engine_storage::track_large_file(tx, workspace_id, object_id)?;
+    }
     Ok(())
 }
 
