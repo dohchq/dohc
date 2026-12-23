@@ -222,7 +222,6 @@ impl<'a> IncomingBase<'a> {
     fn checked(bytes: &[u8]) -> Result<Ydoc, CollabError> {
         validate_update_size(bytes)?;
         let doc = validate_replay_parity_with_scratch(&Ydoc::wire(), bytes)?;
-        doc.check_format_two_roots()?;
         // A base is the update the lineage's empty note takes, and every
         // later update is judged on the note it leaves.
         crate::sound_note::check_base(&doc, bytes)?;
@@ -812,7 +811,6 @@ pub(crate) fn append_and_index_update(
     CollabError,
 > {
     let projection = crate::validate_replay_parity_with_scratch(base, update)?;
-    projection.check_format_two_roots()?;
     let (seq, record_facts) = append_validated_and_index_update(
         conn,
         key,
@@ -977,7 +975,6 @@ fn append_local_update(
         Some(elsewhere) => {
             let (projection, deletions) =
                 crate::replay_parity::validate_replay_parity_seeing_deletions(&base, update)?;
-            projection.check_format_two_roots()?;
             let appended = append_validated_and_index_update(
                 conn,
                 key,
@@ -1138,9 +1135,6 @@ fn append_local_update_cached(
                 &mut probe.scratch_mutated,
                 update,
             )?;
-            if let Some(after) = validation.rebuilt_scratch.as_ref().or(scratch) {
-                after.check_format_two_roots()?;
-            }
             let (seq, record_facts) = append_validated_and_index_update(
                 conn,
                 key,
@@ -1181,9 +1175,6 @@ fn append_local_update_cached(
                 &mut probe.scratch_mutated,
                 update,
             )?;
-            if let Some(after) = &validation.rebuilt_scratch {
-                after.check_format_two_roots()?;
-            }
             let (seq, record_facts) = append_validated_and_index_update(
                 conn,
                 key,

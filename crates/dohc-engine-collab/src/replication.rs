@@ -324,9 +324,6 @@ pub fn admit_remote_update_in(
             scratch_mutated,
             &remote.bytes,
         )?;
-        if let Some(after) = validation.rebuilt_scratch.as_ref().or(scratch) {
-            after.check_format_two_roots()?;
-        }
         let (seq, record_facts) = append_validated_and_index_update(
             tx,
             key,
