@@ -55,6 +55,25 @@ export interface Widget {
   href?: string;
 }
 
+/** A question for the agent, below the Room's messages. The page answers it from a script. */
+export interface Ask {
+  question: string;
+  /** What the agent may edit. */
+  scope: string;
+  /** The change it makes to a list, as a `data-cell` path. */
+  cell: string;
+  value: Cell;
+  /** The note it adds a line to. */
+  note: string;
+  line: string;
+  answer: string;
+  /** Its answer when that note is no longer on the canvas. */
+  answerWithoutNote: string;
+  working?: boolean;
+  /** What it answered, once it's done. */
+  said?: string;
+}
+
 export interface Canvas {
   id: string;
   name: string;
@@ -63,6 +82,7 @@ export interface Canvas {
   /** Arrows drawn between two widgets. They follow when either moves. */
   arrows: readonly (readonly [from: string, to: string])[];
   room: Message[];
+  ask?: Ask;
 }
 
 export interface Seed {
@@ -115,15 +135,26 @@ const canvases: Canvas[] = [
       { who: "Maya", text: "Who can pick up the keys at 4?", time: "10:12" },
       { who: "Nina", text: "I can! I land at noon.", time: "10:14" },
       { who: "Leo", text: "I'll pay my deposit tonight. Meet at the flat at 6?", time: "10:16" },
-      { who: "Maya", text: "Yep. Bring a jacket for the lookout.", time: "10:17" },
+      { who: "Jo", text: "I'm in! I land Saturday, May 8 at 2.", time: "10:21" },
     ],
+    ask: {
+      question: "Can you mark Jo as going and note when they land?",
+      scope: "Can edit Guests and Trip plan",
+      cell: "Guests/4/1",
+      value: "Going",
+      note: "plan",
+      line: "Jo lands Saturday, May 8 at 2",
+      // True even when someone changes Jo's row before the agent is done.
+      answer: "Guests and Trip plan are up to date. Check off Jo's deposit when it comes in.",
+      answerWithoutNote: "Guests is up to date. Check off Jo's deposit when it comes in.",
+    },
     widgets: [
       {
         id: "plan",
         kind: "note",
         title: "Trip plan",
-        box: [0, 0, 262, 268],
-        phone: [0, 262, 290, 200],
+        box: [0, 0, 262, 300],
+        phone: [596, 262, 290, 200],
         lines: [
           "First night",
           "Friday, May 7",
@@ -137,8 +168,8 @@ const canvases: Canvas[] = [
         id: "photo",
         kind: "photo",
         title: "tram.png",
-        box: [14, 312, 236, 196],
-        phone: [936, 262, 290, 200],
+        box: [14, 344, 236, 196],
+        phone: [898, 262, 290, 200],
         image: { src: "/tram.png", alt: "A yellow Lisbon tram beside the Tagus" },
       },
       {
@@ -148,15 +179,15 @@ const canvases: Canvas[] = [
         title: "Guests",
         view: "table",
         box: [306, 0, 536, 318],
-        phone: [312, 0, 300, 462],
+        phone: [284, 0, 300, 462],
       },
       {
         id: "planner",
         kind: "app",
         app: "trip-planner",
         title: "Trip planner",
-        box: [322, 362, 236, 234],
-        phone: [0, 0, 290, 238],
+        box: [322, 362, 236, 256],
+        phone: [596, 0, 290, 238],
       },
       {
         id: "arrivals",
@@ -164,15 +195,15 @@ const canvases: Canvas[] = [
         list: "Guests",
         title: "Arrivals",
         view: "calendar",
-        box: [594, 348, 272, 248],
-        phone: [936, 0, 290, 238],
+        box: [594, 362, 272, 248],
+        phone: [898, 0, 290, 238],
       },
       {
         id: "room",
         kind: "room",
         title: "Room",
-        box: [890, 6, 288, 414],
-        phone: [634, 0, 280, 462],
+        box: [890, 0, 296, 618],
+        phone: [0, 0, 272, 462],
       },
     ],
   },
@@ -258,6 +289,10 @@ export const words = {
   emptyBody: "Choose + to add a note, list or app.",
   newNote: "Start writing…",
   roomPlaceholder: "Message the Room…",
+  ask: "Ask my agent",
+  askButton: "Ask",
+  askWorking: "Working…",
+  askScripted: "Scripted demo. Nothing is sent.",
   library: "Library",
   reset: "Reset demo",
 };

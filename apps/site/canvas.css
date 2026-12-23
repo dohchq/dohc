@@ -201,6 +201,7 @@
   transition: box-shadow .15s ease-out;
 }
 .cx-card[data-lift] .cx-body { box-shadow: 0 0 0 1px color-mix(in srgb, var(--cx-accent) 47%, var(--cx-line)), 0 6px 14px -7px var(--cx-depth), 0 21px 46px -9px var(--cx-depth); }
+.cx-card[data-changed] .cx-body { box-shadow: 0 0 0 2.5px var(--cx-accent), 0 14px 34px -12px var(--cx-depth); }
 .cx-resize { position: absolute; right: -4px; bottom: -4px; width: 26px; height: 26px; cursor: nwse-resize; touch-action: none; }
 .cx-resize::after { content: ''; position: absolute; right: 4px; bottom: 4px; width: 17px; height: 17px; border: solid var(--cx-accent); border-width: 0 2px 2px 0; border-radius: 0 0 100%; opacity: 0; }
 .cx-card:hover .cx-resize::after { opacity: 1; }
@@ -315,6 +316,14 @@
 .cx-room input::placeholder { color: var(--cx-muted); opacity: 1; }
 .cx-room form button { display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 10px; background: var(--cx-ink); }
 .cx .cx-room form button { color: var(--cx-card); }
+.cx-ask { flex: none; margin: 2px 10px 6px; padding: 11px 13px 13px; border-radius: 14px; background: color-mix(in srgb, var(--cx-accent) 9%, transparent); }
+.cx-ask h3 { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; color: var(--cx-accent); font-size: 13.5px; font-weight: 620; }
+.cx-ask small { display: block; margin-top: 3px; font-size: 12.5px; color: var(--cx-muted); }
+.cx-ask button { width: 100%; min-height: 36px; margin-top: 10px; border: 0; border-radius: 11px; background: var(--cx-accent); font-weight: 620; }
+.cx .cx-ask button { color: var(--cx-card); }
+.cx-ask button[aria-disabled] { opacity: .75; cursor: progress; }
+.cx-ask:has(.cx-answer) > p { color: var(--cx-muted); }
+.cx-answer { margin-top: 7px; font-weight: 550; }
 
 /* The bars around the canvas. */
 .cx-glass { background: var(--cx-glass); border-radius: 18px; box-shadow: 0 1px 2px #5039110b, 0 7px 18px -8px var(--cx-depth), 0 0 0 1px var(--cx-line); }
@@ -402,5 +411,6 @@
 @media (prefers-reduced-motion: no-preference) {
   .cx-pop:not([hidden]), .cx-toast:not(:empty) { animation: cx-arrive .15s cubic-bezier(.2, .7, .2, 1); }
   .cx-meter i { transition: width .3s ease-out; }
+  .cx[data-gliding] .cx-plane { transition: transform .6s cubic-bezier(.3, .7, .2, 1); }
 }
 @keyframes cx-arrive { from { opacity: 0; } }

@@ -5,6 +5,7 @@
 import { appHtml } from "./apps.ts";
 import {
   words,
+  type Ask,
   type Canvas,
   type Cell,
   type Field,
@@ -37,6 +38,8 @@ const PATHS = {
   reset: '<path d="M4 12a8 8 0 1 0 2.5-5.8L4 8.5M4 4v4.5h4.5"/>',
   send: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   close: '<path d="M6 6l12 12M18 6 6 18"/>',
+  agent:
+    '<path d="M12 8V4H8"/><rect x="4" y="8" width="16" height="12" rx="2"/><path d="M2 14h2M20 14h2M15 13v2M9 13v2"/>',
 } as const;
 export type IconName = keyof typeof PATHS;
 export const icon = (name: IconName, size = 17) =>
@@ -155,8 +158,16 @@ export function messageHtml({ who, text, time }: Message) {
   return `<li>${face(who)}<p><b>${esc(who)}</b> <time>${esc(time)}</time><br>${esc(text)}</p></li>`;
 }
 
-function room(messages: readonly Message[], place: string) {
-  return `<div class="cx-room"><ul tabindex="0" aria-label="Messages">${messages.map(messageHtml).join("")}</ul><form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form></div>`;
+/** The part of the agent's card that changes: the button, then the answer. */
+export function askHtml(ask: Ask, place: string) {
+  const key = `data-key="${place}-ask"`;
+  return ask.said
+    ? `<p class="cx-answer" tabindex="-1" ${key}>${esc(ask.said)}</p>`
+    : `<small>${esc(ask.scope)}</small><button type="button" data-ask ${key}${ask.working ? ' aria-disabled="true"' : ""}>${esc(ask.working ? words.askWorking : words.askButton)}</button>`;
+}
+
+function room({ room: messages, ask }: Canvas, place: string) {
+  return `<div class="cx-room"><ul tabindex="0" aria-label="Messages">${messages.map(messageHtml).join("")}</ul>${ask ? `<section class="cx-ask" aria-label="${esc(words.ask)}"><h3>${icon("agent", 16)}${esc(words.ask)}</h3><p>${esc(ask.question)}</p><div aria-live="polite" data-place="${place}">${askHtml(ask, place)}</div><small>${esc(words.askScripted)}</small></section>` : ""}<form data-room><input data-key="${place}-say" autocomplete="off" aria-label="${esc(words.roomPlaceholder)}" placeholder="${esc(words.roomPlaceholder)}"><button aria-label="Send">${icon("send", 15)}</button></form></div>`;
 }
 
 function note(widget: Widget) {
@@ -189,7 +200,7 @@ export function bodyHtml(widget: Widget, canvas: Canvas, lists: Lists): string {
     case "app":
       return widget.app ? appHtml(widget.app, lists, place) : shot(widget);
     case "room":
-      return room(canvas.room, place);
+      return room(canvas, place);
     case "note":
       return note(widget);
     case "photo":

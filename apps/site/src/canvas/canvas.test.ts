@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { salesByPrint } from "../../../../examples/print-shop/sales-dashboard/sales.ts";
 import { settleUp } from "../../../../examples/trip/trip-planner/settle.ts";
 import page from "../../index.html?raw";
@@ -54,6 +54,8 @@ beforeEach(async () => {
   get(".cx-plane").dataset.camera = "16 62 1";
   await import("../main.ts");
 });
+
+afterEach(() => vi.useRealTimers());
 
 it("fits the canvas when the window changed size while the page loaded", () => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(720);
@@ -207,6 +209,60 @@ it("shows a Room message as text and clears everything on reset", () => {
   click('[data-do="reset"]');
   expect(document.querySelectorAll(".cx [data-tab]")).toHaveLength(canvases.length);
   expect(get(card("room")).textContent).not.toContain("<img");
+});
+
+it("lets the agent change the guest list and the trip plan", () => {
+  vi.useFakeTimers();
+  const { ask } = canvases[0]!;
+  const going = () => get<HTMLSelectElement>(`${card("guests")} [data-cell="${ask!.cell}"]`).value;
+  get("[data-ask]").focus();
+  click("[data-ask]");
+  click("[data-ask]");
+  expect(going()).toBe("Invited");
+  vi.runAllTimers();
+  expect(going()).toBe("Going");
+  expect(get(card("planner")).textContent).toContain("2 of 5");
+  expect(get(card("plan")).textContent!.split(ask!.line)).toHaveLength(2);
+  expect(document.activeElement!.textContent).toBe(ask!.answer);
+});
+
+it("doesn't say the agent changed a note that's gone", () => {
+  vi.useFakeTimers();
+  const { ask } = canvases[0]!;
+  click("[data-ask]");
+  click(`${card("plan")} [data-more]`);
+  click(".cx-pop [data-remove]");
+  vi.advanceTimersByTime(5000);
+  expect(get(".cx-answer").textContent).toBe(ask!.answerWithoutNote);
+  click(".cx-toast button");
+  expect(get(card("plan")).textContent).not.toContain(ask!.line);
+});
+
+it("leaves Undo and someone typing alone when the agent finishes on a phone", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  vi.useFakeTimers();
+  const { camera } = get(".cx-plane").dataset;
+  click("[data-ask]");
+  click(`${card("plan")} [data-more]`);
+  click(".cx-pop [data-remove]");
+  get(`${card("room")} input`).focus();
+  vi.advanceTimersByTime(3200);
+  expect(get(".cx-answer").textContent).toBe(canvases[0]!.ask!.answerWithoutNote);
+  expect(get(".cx-plane").dataset.camera).toBe(camera);
+  click(".cx-toast button");
+  expect(get(card("plan"))).toBeTruthy();
+});
+
+it("stops the agent when the demo is reset", () => {
+  vi.useFakeTimers();
+  click("[data-ask]");
+  vi.advanceTimersByTime(1500);
+  expect(get(card("planner")).textContent).toContain("2 of 5");
+  click('[data-do="reset"]');
+  vi.runAllTimers();
+  expect(get(card("planner")).textContent).toContain("2 of 4");
+  expect(get(card("plan")).textContent).not.toContain(canvases[0]!.ask!.line);
+  expect(get("[data-ask]").textContent).toBe("Ask");
 });
 
 it("says what each level of sharing allows", () => {
