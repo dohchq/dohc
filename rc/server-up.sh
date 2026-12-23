@@ -10,14 +10,28 @@ echo "Server image $id, revision $(jq -r .revision release.json)"
 
 curl -fsSL -o "$work/cloudflared" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
 chmod +x "$work/cloudflared"
-nohup "$work/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:1791 > "$work/tunnel.log" 2>&1 &
-echo $! > "$work/tunnel.pid"
-for _ in $(seq 60); do
-  origin="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$work/tunnel.log" | grep -v '//api\.' | head -1 || true)"
-  [[ -n "$origin" ]] && break; sleep 1
+# A new name sometimes gets no public DNS record, so take one only once two public resolvers know it.
+for attempt in 1 2 3 4 5; do
+  nohup "$work/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:1791 > "$work/tunnel.log" 2>&1 &
+  echo $! > "$work/tunnel.pid"
+  origin=""; known=""
+  for _ in $(seq 60); do
+    origin="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$work/tunnel.log" | grep -v '//api\.' | head -1 || true)"
+    [[ -n "$origin" ]] && break; sleep 1
+  done
+  if [[ -n "$origin" ]]; then
+    host="${origin#https://}"; echo "::add-mask::$origin"; echo "::add-mask::$host"; echo "::add-mask::${host%%.*}"
+    sleep 5
+    for second in $(seq 5 5 90); do
+      if [[ -n "$(dig +short +time=3 +tries=1 @1.1.1.1 "$host" A)" && -n "$(dig +short +time=3 +tries=1 @8.8.8.8 "$host" A)" ]]; then known=1; break; fi
+      sleep 5
+    done
+  fi
+  [[ -n "$known" ]] && { echo "Attempt $attempt: the temporary address resolves after about $second s"; break; }
+  echo "Attempt $attempt: the temporary address never resolved; taking a new one"
+  cp "$work/tunnel.log" "$work/tunnel-attempt-$attempt.log"; kill "$(cat "$work/tunnel.pid")"; sleep 2
 done
-[[ -n "$origin" ]] || { echo "::error::No tunnel address."; exit 1; }
-echo "::add-mask::$origin"; echo "::add-mask::${origin#https://}"; label="${origin#https://}"; echo "::add-mask::${label%%.*}"
+[[ -n "$known" ]] || { echo "::error::No tunnel address resolved."; exit 1; }
 mailroute="rc-mail-$(openssl rand -hex 24)"; echo "::add-mask::$mailroute"
 password="Rc-$(openssl rand -hex 18)"; echo "::add-mask::$password"
 printf '%s' "$origin" > "$work/origin"

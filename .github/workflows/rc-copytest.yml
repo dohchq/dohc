@@ -1,0 +1,40 @@
+# Runs one desktop test on Windows at the pinned commit, as it is and with rc/patches/copy-test.patch.
+# This file lives only on the drive/release-candidate branch and never merges.
+name: Release candidate copy test
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-copytest.yml']
+permissions:
+  contents: read
+jobs:
+  copy:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults: { run: { shell: bash } }
+    env: { DOHC_REQUIRE_ENGINE_E2E: '1' }
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { path: branch, sparse-checkout: rc, persist-credentials: false }
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { ref: 8bdcefa54e9b96070a815b5b1985249764cd5160, path: dohc, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: dohc/.node-version }
+      - run: |
+          echo "TEMP=$RUNNER_TEMP" >> "$GITHUB_ENV"; echo "TMP=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          corepack enable && corepack prepare pnpm@11.20.0 --activate
+      - working-directory: dohc
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          pnpm install --frozen-lockfile
+          pnpm --filter @dohc/app-backend-runtime build
+          pnpm qa:prepare
+      - name: As it is, then with the change
+        working-directory: dohc
+        run: |
+          run() { pnpm --filter @dohc/desktop exec vitest run src/workspaces/copyWorkspace.e2e.test.ts --maxWorkers=1 --retry=0 2>&1 | tail -30; return "${PIPESTATUS[0]}"; }
+          before=0; run || before=$?
+          git apply --ignore-whitespace ../branch/rc/patches/copy-test.patch
+          after=0; for n in 1 2 3; do run || after=$?; done
+          echo "as it is: exit $before; with the change, three runs: exit $after"
+          (( before != 0 && after == 0 ))
