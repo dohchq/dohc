@@ -69,11 +69,12 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     calls.push("secrets");
   });
   const removed = vi.fn();
+  const identify = vi.fn(async () => world.identity);
   const copies = createEndedCopies({
     findWorkspace: find,
     listWorkspaces: () => world.rows,
     shareStanding: async () => world.standing,
-    folderIdentity: async () => world.identity,
+    folderIdentity: identify,
     isInside: async (parent, child) => child.startsWith(`${parent}/`),
     unsentFiles: async () => world.unsent,
     hasTyping: async () => world.typing,
@@ -105,7 +106,7 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     return { copyId, previewToken: preview.previewToken };
   };
   return {
-    ...{ world, calls, copies, token, removeWorkspace, removeDrafts },
+    ...{ world, calls, copies, token, identify, removeWorkspace, removeDrafts },
     ...{ trashItem, remember, drop, removeSecrets, removed },
   };
 }
@@ -286,6 +287,27 @@ it("undoes the mark of a move that never happened, and only that one", async () 
   const left = harness({ shareView: { ...view, detached: "moved" } });
   await left.copies.restoreInterrupted();
   expect(left.world.rows[0]!.shareView).toMatchObject({ detached: "moved" });
+});
+
+it("undoes an interrupted move before Remove from list, only when the copy is whole", async () => {
+  const listedAs = async (identity: () => Promise<string | null>) => {
+    const h = harness({ shareView: { ...view, detached: "moving" } });
+    h.identify.mockImplementation(identity);
+    let seen: unknown = "never ran";
+    await h.copies.removeFromList(copyId, async () => {
+      seen = h.world.rows[0]!.shareView!.detached;
+    });
+    return seen;
+  };
+  const failing = (code: string) => async () => {
+    throw Object.assign(new Error(code), { code });
+  };
+  // Its drive came back after dohc started.
+  expect(await listedAs(async () => "folder-1")).toBeUndefined();
+  expect(await listedAs(async () => null)).toBe("moving");
+  expect(await listedAs(failing("ENOENT"))).toBe("moving");
+  // A copy dohc can't check may be whole, so it stays in the list.
+  await expect(listedAs(failing("EACCES"))).rejects.toThrow("EACCES");
 });
 
 it("says the files moved when only the row or the secrets stayed", async () => {

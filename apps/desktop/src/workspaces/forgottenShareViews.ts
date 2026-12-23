@@ -247,6 +247,10 @@ export function createForgottenShareViews(dependencies: {
         else if (kept.length < records.length) await save(kept);
       });
     },
+    /** Whether this workspace has a record. Throws when the profile file can't be read. */
+    has(workspaceId: string): Promise<boolean> {
+      return serial(async () => (await load()).some((each) => each.workspaceId === workspaceId));
+    },
     /** Drops the record for this workspace, so its folder opens as an ordinary one. */
     async drop(workspaceId: string): Promise<void> {
       await serial(async () => {

@@ -1075,7 +1075,7 @@ describe("a window left from before Forget", () => {
           throw error;
         },
       }),
-      forgottenShareViews: { remember: async () => undefined },
+      forgottenShareViews: { remember: async () => undefined, has: async () => false },
       shareStanding: async () => "removed",
       removeSecrets: async () => undefined,
       clearNotices: () => undefined,

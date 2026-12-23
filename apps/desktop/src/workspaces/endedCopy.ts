@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import type { UnsentFiles } from "./endedCopyFiles";
 import type { ForgottenShareViews } from "./forgottenShareViews";
-import type { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
+import { folderIsMissing, type createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
 import { recordedShareSelector } from "./shareViewRecords";
 import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
@@ -171,6 +171,24 @@ export function createEndedCopies(dependencies: {
       );
   }
 
+  // Takes back the mark of a move that dohc stopped before the files left.
+  async function undoInterrupted(workspaceId: string): Promise<void> {
+    const interrupted = () => {
+      const workspace = dependencies.findWorkspace(workspaceId);
+      return workspace?.shareView?.detached === "moving" ? workspace : null;
+    };
+    const workspace = interrupted();
+    if (!workspace) return;
+    const { rootPath } = workspace;
+    const whole = await dependencies
+      .folderIdentity({ workspaceId, rootPath })
+      .catch((error: unknown) => {
+        if (folderIsMissing(error)) return null;
+        throw error;
+      });
+    if (whole !== null && interrupted()) await reattach(workspaceId);
+  }
+
   async function act(
     input: EndedCopyActionInput,
     what: string,
@@ -254,24 +272,24 @@ export function createEndedCopies(dependencies: {
   }
 
   return {
-    /** Undoes the mark of a move that dohc stopped before the files left. */
+    /** Undoes, at startup, the marks of moves that dohc stopped before the files left. */
     async restoreInterrupted(): Promise<void> {
-      for (const { workspaceId, rootPath } of dependencies.listWorkspaces()) {
-        const interrupted = () =>
-          dependencies.findWorkspace(workspaceId)?.shareView?.detached === "moving";
-        if (!interrupted()) continue;
-        await exclusive(workspaceId, async () => {
-          const whole = await dependencies
-            .folderIdentity({ workspaceId, rootPath })
-            .catch(() => null);
-          if (whole !== null && interrupted()) await reattach(workspaceId);
-        });
-      }
+      for (const { workspaceId } of dependencies.listWorkspaces())
+        await exclusive(workspaceId, () => undoInterrupted(workspaceId)).catch((error: unknown) =>
+          dependencies.logError("[desktop] could not check an ended copy's folder", error),
+        );
     },
 
-    /** Lets Remove from list wait its turn, so one copy never leaves twice at once. */
+    /**
+     * Lets Remove from list wait its turn, so one copy never leaves twice at
+     * once. A copy still whole after an interrupted move, such as one whose
+     * drive came back later, leaves the way any copy does.
+     */
     async removeFromList(workspaceId: string, forget: () => Promise<void>): Promise<void> {
-      const refused = await exclusive(workspaceId, forget);
+      const refused = await exclusive(workspaceId, async () => {
+        await undoInterrupted(workspaceId);
+        await forget();
+      });
       if (refused) throw new Error(refused.reason);
     },
 

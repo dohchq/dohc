@@ -116,6 +116,8 @@ async function harness(home: string) {
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const stateDir = await createTestScratch("forgotten-share-state-");
   const bin = await createTestScratch("forgotten-share-bin-");
+  // Leaves a row as it is when dohc stops after the files left.
+  const stops = { beforeMoved: false };
   const endedCopies = createEndedCopies({
     findWorkspace,
     listWorkspaces: () => registry.list(),
@@ -127,7 +129,10 @@ async function harness(home: string) {
     hasTyping: async () => false,
     hasSecrets: async () => false,
     removeSecrets: async () => undefined,
-    setShareView: async (workspaceId, view) => registry.setShareView(workspaceId, view),
+    setShareView: async (workspaceId, view) => {
+      if (stops.beforeMoved && view.detached === "moved") throw new Error("dohc stopped");
+      registry.setShareView(workspaceId, view);
+    },
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     removePhysicalWorkspace,
     forgottenShareViews,
@@ -155,7 +160,8 @@ async function harness(home: string) {
     prioritizePreferredWorkspace: (rows) => rows,
     createWorkspaceFolder: createWorkspaceFolderWithFreshness,
     thisComputer: () => computer,
-    forgetWorkspace,
+    forgetWorkspace: (workspaceId) =>
+      endedCopies.removeFromList(workspaceId, () => forgetWorkspace(workspaceId)),
     showItemInFolder: () => undefined,
     forgetAccessSaved: async () => undefined,
     openWorkspaceWindow: async () => undefined,
@@ -183,7 +189,7 @@ async function harness(home: string) {
     });
     return (JSON.parse(text) as { forgotten: Array<Record<string, unknown>> }).forgotten;
   };
-  return { registry, profileFile, openFolder, forget, records, bin, end };
+  return { registry, profileFile, openFolder, forget, records, bin, end, stops };
 }
 
 async function forgottenShare(prefix: string, shareView: ShareViewIdentity = opened) {
@@ -263,6 +269,34 @@ describe("a copy whose share ended", () => {
     expect(own.workspaceId).not.toBe("ws-share-view");
     expect(h.registry.find(own.workspaceId)?.shareView).toBeUndefined();
     expect(await readFile(join(share.rootPath, "itinerary.md"), "utf8")).toBe("# Day 1\n");
+  });
+
+  it("still comes back as the share when dohc stopped after the move and another folder took its place", async () => {
+    const { home, share, h } = await forgottenShare("ended-copy-stopped-trash-", ended);
+    h.stops.beforeMoved = true;
+    await h.end("trash", "ws-share-view");
+    expect(h.registry.find("ws-share-view")?.shareView?.detached).toBe("moving");
+    await mkdir(share.rootPath);
+    await h.forget("ws-share-view");
+    expect(h.registry.list()).toEqual([]);
+
+    await rename(share.rootPath, join(home, "other"));
+    await rename(join(h.bin, "trip-from-alex"), share.rootPath);
+    await h.openFolder(share.rootPath);
+    expect(h.registry.find("ws-share-view")?.shareView).toEqual(reopened({ ended: true }));
+  });
+
+  it("has no way back into the share when dohc stopped after it kept the files", async () => {
+    const { share, h } = await forgottenShare("ended-copy-stopped-keep-", ended);
+    h.stops.beforeMoved = true;
+    await h.end("keep", "ws-share-view");
+    await h.forget("ws-share-view");
+    expect(h.registry.list()).toEqual([]);
+    expect(await h.records()).toEqual([]);
+
+    await rename(join(h.bin, ".dohc"), join(share.rootPath, ".dohc"));
+    const own = await h.openFolder(share.rootPath);
+    expect(h.registry.find(own.workspaceId)?.shareView).toBeUndefined();
   });
 
   it("leaves a folder that took the copy's place", async () => {

@@ -41,12 +41,13 @@ function harness(
     confirmRemoval,
   });
   const remember = vi.fn<ForgottenShareViews["remember"]>(async () => {});
+  const has = vi.fn(async (_workspaceId: string) => false);
   const shareStanding = vi.fn(async (): Promise<ShareStanding> => "removed");
   const forget = createWorkspaceForget({
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     findWorkspace: () => registered,
     removePhysicalWorkspace: remove,
-    forgottenShareViews: { remember },
+    forgottenShareViews: { remember, has },
     shareStanding,
     removeSecrets,
     clearNotices,
@@ -63,6 +64,7 @@ function harness(
     removeSecrets,
     onError,
     remember,
+    has,
     shareStanding,
     clearNotices,
     notifyRenderer,
@@ -208,21 +210,26 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
 });
 
-it("saves the record of a copy whose move dohc stopped before its files left", async () => {
+it("keeps the record an interrupted move chose when another folder, or the kept files, are there now", async () => {
   const h = harness();
   h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "moving" } });
   await h.forget("workspace");
-  expect(h.remember).toHaveBeenCalledOnce();
-  expect(h.removeSecrets).toHaveBeenCalledOnce();
+  expect(h.current()).toBeNull();
+  expect(h.remember).not.toHaveBeenCalled();
 });
 
-it("removes a copy dohc stopped recording after its folder left, whatever the server says", async () => {
+it("removes a missing copy dohc stopped while moving without asking the server only once its record is saved", async () => {
   const h = harness();
   h.canonicalizeRoot.mockImplementation(() => {
     throw Object.assign(new Error("no such folder"), { code: "ENOENT" });
   });
   h.shareStanding.mockResolvedValue("open");
   h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "moving" } });
+  // It may be whole on a drive that comes back, and would open as a workspace.
+  await expect(h.forget("workspace")).rejects.toThrow("Put it back or connect its drive");
+  expect(h.current()).not.toBeNull();
+
+  h.has.mockResolvedValue(true);
   await h.forget("workspace");
   expect(h.current()).toBeNull();
 });
