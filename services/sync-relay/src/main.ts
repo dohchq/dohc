@@ -477,19 +477,22 @@ const accountResolvers: {
   ? { actor: createTestActorResolver(), phoneCapableSession: createTestAccountSessionResolver() }
   : await (async () => {
       const { createWorkspaceAuth } = await import("@dohc/workspace-auth/betterAuth");
+      const checkAccountStore = accountStoreGuard(expectedNamespace, fatal);
       pool = new Pool({
-        onConnect: accountStoreGuard(expectedNamespace, fatal),
+        // Each connection logs its own failure, idle or in use. The pool listens only
+        // while a connection is idle, so without this a connection lost during a query
+        // ends the process instead of failing that query in its caller.
+        onConnect(client) {
+          client.on("error", (error) =>
+            console.error("[sync-relay] A database connection failed.", serverLogLine(error)),
+          );
+          return checkAccountStore(client);
+        },
         connectionString: process.env.POSTGRES_URL ?? DEV_POSTGRES_URL,
         // A request waiting for a connection Postgres can't give fails instead of hanging.
         connectionTimeoutMillis: 5_000,
       });
-      // pg pools emit 'error' for idle-client failures (Postgres restart,
-      // network partition). Without a listener that is an uncaught 'error'
-      // event and takes the whole relay process down; with one, only the
-      // in-flight requests fail (as a 5xx via the handler's error path).
-      pool.on("error", (error) => {
-        console.error("[sync-relay] postgres pool error", serverLogLine(error));
-      });
+      pool.on("error", () => undefined);
       if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
         (await pool.connect()).release();
       const auth = createWorkspaceAuth({
