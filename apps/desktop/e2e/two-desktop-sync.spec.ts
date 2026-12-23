@@ -1006,11 +1006,9 @@ test("@two-client a server that lost everything gets each computer's work back i
     for (const rootPath of [first.rootPath, second.rootPath])
       for (const text of ["Left offline.", "Right offline.", "After the copy."])
         await expect.poll(() => note(rootPath), { timeout: 150_000 }).toContain(text);
-    // Reopening the folder forgot which canvas was open.
-    await right.page
-      .getByRole("navigation", { name: "Open canvases" })
-      .getByRole("button", { name: stockCanvas, exact: true })
-      .click();
+    // A list that was refused while sync was off reads again when the window reopens.
+    await right.page.reload();
+    await waitForWorkspaceReady(right.page);
     await expect(canvasWidget(right.page, "Stock")).toContainText("Brass lantern", {
       timeout: 90_000,
     });
