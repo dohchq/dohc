@@ -1,6 +1,6 @@
 import { LogOut, Network, Trash2 } from "lucide-react";
 import { useId, useRef, useState, type ReactNode } from "react";
-import { canonicalCloudOrigin } from "../../workspaces/cloudConfiguration";
+import { canonicalCloudOrigin, serverDisplayName } from "../../workspaces/cloudConfiguration";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import type { ConnectionErrorReport } from "../shell/connectionNotices";
@@ -60,7 +60,7 @@ async function endSession(report: (error: ConnectionErrorReport) => void): Promi
 
 // Who this machine is signed in as, on which server, and Disconnect. The
 // session belongs to the installation, so Disconnect stops sync for every
-// workspace here; Connect server takes its place and signs in again.
+// workspace here; the sign-in buttons take its place.
 export function CloudAccountRow(props: {
   // The account's own presentation from the cloud status; the app-wide one when absent.
   presentation?: ActorPresentation;
@@ -111,7 +111,7 @@ export function CloudAccountRow(props: {
       }
       description={
         <span className="flex flex-wrap items-center gap-x-2">
-          <span data-testid="cloud-connected-server">{server}</span>
+          <span data-testid="cloud-connected-server">{serverDisplayName(server) ?? server}</span>
           {props.networkAccess === "private" ? (
             <Explained
               explanation={PRIVATE_NETWORK_EXPLANATION}

@@ -692,6 +692,24 @@ describe("Turn on dohc Drive", () => {
     expect(settings.onConnect).toHaveBeenCalledWith("https://dohc.hollis.studio");
   });
 
+  it("names Drive where it would show your own server's address", () => {
+    const onDrive = cloud({ ...SIGNED_IN, serverUrl: DRIVE_SERVER_ORIGIN });
+    const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={onDrive} />);
+    const phone = screen.getByTestId("settings-row-connect-phone");
+    expect(screen.getByTestId("cloud-connected-server").textContent).toBe("dohc Drive");
+    expect(phone.textContent).toContain("dohc Drive");
+    expect(phone.textContent).not.toContain(new URL(DRIVE_SERVER_ORIGIN).host);
+
+    const onOwn = cloud({ ...SIGNED_IN, serverUrl: "https://dohc.hollis.studio" });
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={onOwn} />);
+    expect(screen.getByTestId("cloud-connected-server").textContent).toBe(
+      "https://dohc.hollis.studio",
+    );
+    expect(screen.getByTestId("settings-row-connect-phone").textContent).toContain(
+      "dohc.hollis.studio",
+    );
+  });
+
   it("offers only Drive to a signed-out home that syncs with Drive", () => {
     const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
