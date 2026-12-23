@@ -5,7 +5,7 @@ description: Prepare, build, or publish a dohc desktop nightly or versioned rele
 
 # Release dohc
 
-Follow [desktop-release.md](../../../docs/engineering/desktop-release.md) and check live workflow inputs.
+Follow [desktop-release.md](../../../docs/engineering/desktop-release.md) and check live workflow inputs. Preparation or rehearsal means `dry_run=true` and stops after reporting (adds no macOS files). Publish only when explicitly authorized in the conversation.
 
 ## Choose and dispatch
 
@@ -16,7 +16,7 @@ Default to `channel=latest`, `platforms=windows-linux` (Windows or Linux alone i
 
 ## macOS upload and verification
 
-`desktop-release.yml` builds Windows and Linux only. Complete publication immediately via [macOS upload](../../../docs/engineering/desktop-release.md#add-the-macos-files) on the Apple silicon release Mac (`pnpm release:macos`); publication is unfinished until read-back confirms the Mac files.
+For published releases, `desktop-release.yml` builds Windows and Linux only: complete publication immediately via [macOS upload](../../../docs/engineering/desktop-release.md#add-the-macos-files) on the Apple silicon release Mac (`pnpm release:macos`). Publication is unfinished until read-back confirms the Mac files.
 
 - Never request, read, pass, create, change, or delete the release keychain password. Stop on unlock failure or upload refusal. Run asset deletion commands only when the release owner asks.
-- Verify artifacts per [artifact verifier](../../../docs/engineering/desktop-release.md#verify-a-downloaded-artifact) and test packaged apps in an isolated profile and workspace. Report version, commit, platforms, signing status, URLs, Mac read-back, and any unverified checks.
+- Verify artifacts per [artifact verifier](../../../docs/engineering/desktop-release.md#verify-a-downloaded-artifact) and test packaged apps in an isolated profile and workspace. Report version, commit, platforms, signing status, URLs, Mac read-back (for published releases), and any unverified checks.

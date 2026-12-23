@@ -13,7 +13,7 @@ description: Run dohc Rust checks, verify a Rust PR locally, or budget a long Ca
 
 - Require a complete `== summary ==` with every row passing, including both `doctests` and `reader tests` (the workspace run covers neither). Exit status alone is insufficient.
 - Paste the `EVIDENCE` line into the PR ([verifier](../../../tools/rust-engine-program/require-ci-pass-verdict.mjs) parses it).
-- Let queued build slots wait (leave other owners alone); keep >= 40 GB free disk; investigate > 30 min without output as a possible deadlock.
+- Let queued build slots wait (leave other owners alone); respect the configured disk floor (40 GB default; see [build-slot.mjs](../../../tools/rust-engine-program/build-slot.mjs)); investigate > 30 min without output as a possible deadlock.
 
 ## Cargo outside the gate
 

@@ -18,6 +18,6 @@ Reuse `@dohc/interface-words`.
 ## Controls
 
 - Use 17 pt Dynamic Type body text, SF Symbols with `symbolFallback` for iOS chrome, and Lucide for content. Omit tooltips.
-- Use `src/touch.ts` (44 pt iOS / 48 dp Android targets, Android ripples) and `src/confirm.ts` (mark Delete, Forget, Leave, and Remove as destructive).
+- Use `src/touch.ts` (44 pt iOS / 48 dp Android targets, Android ripples) and `src/confirm.ts` (mark Delete, Forget, Leave, and Remove as destructive). Give every swipe or long press a visible alternative.
 - Dock the composer to the keyboard; place dismissible toasts above the composer or canvas controls with a visible close button.
 - Android utility screens use `src/AndroidHeader.tsx` (mirror iOS `Stack.Toolbar` actions in `headerRight` with `HeaderButton`) and handle Back via `src/backCloses.ts`.

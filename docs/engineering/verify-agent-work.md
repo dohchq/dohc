@@ -47,7 +47,7 @@ A merge requires every selected job to pass on a commit covering the change. See
 
 - Reuse a passing run after a rebase if unchanged; rerun only what new edits affect.
 - Check platform-specific behavior on that platform. Windows screenshot differences do not block merge (note them for follow-up).
-- **Cloud PR checks** ([pr-checks.yml](../../.github/workflows/pr-checks.yml)) run on ready repo PRs (not drafts or forks) and replace local `pnpm verify:pr`. Android, Windows package (8 to 14 min), and `editing together` run in the cloud only. iOS UI tests are advisory. If a confinement job fails, use **Re-run all jobs**, not **Re-run failed jobs**. Timing targets/limits: 300 s / 400 s JS, 600 s / 700 s Rust.
+- **Cloud PR checks** ([pr-checks.yml](../../.github/workflows/pr-checks.yml)) run on ready repo PRs (not drafts or forks) and replace local `pnpm verify:pr`. Android, Windows package, and `editing together` run in the cloud only. iOS UI tests are advisory. If a confinement job fails, use **Re-run all jobs**, not **Re-run failed jobs**. Timing targets/limits: 300 s / 400 s JS, 600 s / 700 s Rust; receipt `timing` is `within budget`, `over target` (passes with warning), `over budget` (fails), or `unmeasured` (>30 s runner wait).
 
 ### Run the gates locally
 
@@ -58,7 +58,7 @@ Flags: `--job js|rust`, `--full`, `--keep-going`, `--reuse-rust <result.json>` (
 
 ### Affected packages
 
-The JS gate tests changed packages plus dependents; root/lockfile/crate changes test all; docs test none ([selection.mjs](../../scripts/verification/selection.mjs)).
+The JS gate tests changed packages plus dependents; root/lockfile/crate changes test all; most Markdown changes test none (site docs, `docs/reference/`, and `skills/` are exceptions; run `pnpm verify:plan`; rules in [selection.mjs](../../scripts/verification/selection.mjs)).
 
 ### Repository tests
 
