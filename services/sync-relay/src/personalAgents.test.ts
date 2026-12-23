@@ -1622,6 +1622,25 @@ const BOTH_COMMENT: Reach = [
 ];
 
 describe("a personal agent in a workspace its person joined", () => {
+  it("lists a file kept in parts only in a home its person owns", async () => {
+    const f = await fixture();
+    joinCommunity(f, { level: "view" });
+    const agent = await signIn(f, { reach: BOTH_COMMENT });
+    const large = await communityWrite(f, "video.mov", "in parts");
+    await communityWrite(f, "note.md", "note");
+    await putBlob(f.h, OWNER, WS_A, "in parts");
+    await appendLog(f.h, OWNER, WS_A, [moment("video.mov", "in parts", { originSeq: 0 })]);
+    vi.spyOn(f.storage.largeFiles, "stored").mockImplementation(
+      (_, sha256s) => new Set([...sha256s].filter((sha) => sha === large)),
+    );
+    const paths = async (workspaceId: string) =>
+      ((await ok(await tool(f, agent, "files", { workspaceId }))).files as { path: string }[]).map(
+        (file) => file.path,
+      );
+    expect(await paths(WS_A)).toEqual(["video.mov"]);
+    expect(await paths(COMMUNITY)).toEqual(["note.md"]);
+  });
+
   it("trims a joined canvas layout for a personal agent and keeps its owner’s copy intact", async () => {
     const f = await fixture();
     joinCommunity(f, { level: "view" });

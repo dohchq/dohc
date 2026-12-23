@@ -1,4 +1,5 @@
 import { collectionCreateGroups } from "@dohc/security-contract/share-proposal-bound";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { type StorageContext } from "./context";
 import {
   type ShareProposalOpRow,
@@ -84,6 +85,7 @@ export function insertShareProposal(
         state: existing.state as ShareProposalState,
       };
     }
+    assertProposedFilesFit(storage, input.workspaceId, input.ops);
     storage.db
       .prepare(
         `INSERT INTO sync_relay_share_proposals (
@@ -124,6 +126,32 @@ export function insertShareProposal(
     }
     return { proposalId: input.proposalId, created: true, state: "open" };
   });
+}
+
+/**
+ * A home that takes larger files in parts takes none sent whole, so the owner
+ * couldn't accept one. Its sender hears that now.
+ */
+function assertProposedFilesFit(
+  storage: StorageContext,
+  workspaceId: string,
+  ops: readonly ShareProposalOpRow[],
+): void {
+  if (!storage.largeFiles.present) return;
+  // The recorded length can be damaged, so the content's own length counts too.
+  const length = storage.db.prepare(`SELECT max(byte_length,length(content)) AS bytes
+    FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+  const limit = MAX_VERSIONED_BINARY_FILE_BYTES;
+  for (const { afterPath, afterBlobSha256 } of ops) {
+    if (afterBlobSha256 === null) continue;
+    const bytes = Number(length.get(workspaceId, afterBlobSha256)?.bytes ?? 0);
+    if (bytes > limit)
+      throw relayError(
+        "payload_too_large",
+        `A file you propose can be up to ${limit / (1024 * 1024)} MiB (${limit} bytes). ` +
+          `${afterPath} is ${bytes} bytes.`,
+      );
+  }
 }
 
 export function getShareProposal(

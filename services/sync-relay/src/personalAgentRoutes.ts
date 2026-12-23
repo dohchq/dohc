@@ -572,7 +572,10 @@ export function createPersonalAgentToolRoutes(input: {
       versionId: MAIN_VERSION_ID,
       selectorPaths: [],
       limit: input.maxFiles,
-      visible: (path) => pathLevel(reach, path) !== null,
+      // Work someone shared doesn't include files kept in parts.
+      visible: (path, blobSha256) =>
+        pathLevel(reach, path) !== null &&
+        (access.owned || storage.largeFiles.stored(workspaceId, [blobSha256]).size === 0),
     });
     const layouts = projectLayouts(storage, workspaceId, access.owned);
     const files = snapshot.files.map((file) => {

@@ -514,6 +514,28 @@ describe("sharing a canvas", () => {
     expect((await json(await phone())).canvases).toEqual([]);
   });
 
+  it("lists no file kept in parts on the phone of someone the canvas is shared with", async () => {
+    const { h, storage } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+    });
+    const { shareId } = await shared(h, {});
+    const large = await putBlob(h, OWNER, WS, "in parts");
+    await putBlob(h, OWNER, WS, "note");
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/video.mov", "in parts"),
+      moment(CANVAS + "/note.md", "note"),
+    ]);
+    vi.spyOn(storage.largeFiles, "stored").mockImplementation(
+      (_, sha256s) => new Set([...sha256s].filter((sha256) => sha256 === large)),
+    );
+    const response = await h(
+      request(null, "/sync/account/received-canvases/" + shareId, {
+        headers: { authorization: "Bearer phone:" + BEN },
+      }),
+    );
+    expect((await json(response)).files).toMatchObject([{ path: "note.md" }]);
+  });
+
   it("keeps a renamed layout off the phone but opens a separate file with the same bytes", async () => {
     const { h } = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,

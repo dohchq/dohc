@@ -76,6 +76,7 @@ export function createShareReadQueries(
     | "objectCurrentPath"
     | "objectIdAtPath"
     | "messageDeleted"
+    | "largeFiles"
     | "fetchLogPage"
     | "hasRefusedSettlement"
     | "fetchLogPageDescending"
@@ -252,16 +253,50 @@ export function createShareReadQueries(
     }
     if (isCurrentState(workspaceId, selector, row, served.payloadAfterPath ?? served.path))
       return served;
-    if (served.operation !== "rename" || typeof served.payloadBeforePath !== "string") return null;
-    return {
-      operation: "delete",
-      versionId: served.versionId,
-      metadata: served.metadata,
-      payloadBeforeBlobSha256: null,
-      path: served.payloadBeforePath,
-      payloadBeforePath: served.payloadBeforePath,
-      ...(served.objectId !== undefined ? { objectId: served.objectId } : {}),
-    };
+    return served.operation === "rename" ? removedBefore(served) : null;
+  };
+
+  // The delete of the path an op started from, without content.
+  const removedBefore = (served: Record<string, unknown>) =>
+    typeof served.payloadBeforePath !== "string"
+      ? null
+      : {
+          operation: "delete",
+          versionId: served.versionId,
+          metadata: served.metadata,
+          payloadBeforeBlobSha256: null,
+          path: served.payloadBeforePath,
+          payloadBeforePath: served.payloadBeforePath,
+          ...(served.objectId !== undefined ? { objectId: served.objectId } : {}),
+        };
+
+  // A share carries no file kept in parts. An op that leaves one becomes a delete
+  // of the path it started from, so a recipient never keeps an outdated copy there.
+  const withoutLargeFiles = (
+    workspaceId: string,
+    row: Pick<SyncRelayLogRow, "opKind" | "payloadJson">,
+    served: Record<string, unknown>,
+  ): Record<string, unknown> | null => {
+    const isLarge = (sha256: unknown) =>
+      typeof sha256 === "string" && storage.largeFiles.stored(workspaceId, [sha256]).size > 0;
+    if (row.opKind === "version.create") {
+      if (Array.isArray(served.forkSnapshots))
+        served.forkSnapshots = served.forkSnapshots.filter(
+          (snapshot: Record<string, unknown>) => !isLarge(snapshot.blobSha256),
+        );
+      return served;
+    }
+    if (row.opKind !== "moment.append") return served;
+    if (served.operation !== "delete")
+      return isLarge(served.payloadAfterBlobSha256)
+        ? removedBefore(served)
+        : isLarge(served.payloadBeforeBlobSha256)
+          ? { ...served, payloadBeforeBlobSha256: null }
+          : served;
+    // The engine records the deleted content as a delete's after-hash.
+    return isLarge(served.payloadBeforeBlobSha256) || isLarge(served.payloadAfterBlobSha256)
+      ? removedBefore(served)
+      : served;
   };
 
   const filteredLogPage = (
@@ -357,6 +392,10 @@ export function createShareReadQueries(
           // Classify the original path before a link shortens its roots. The
           // current feed below uses the latest file, not this row's revision.
           if (!currentOnly && !owner) {
+            if (storage.largeFiles.present) {
+              payload = withoutLargeFiles(workspaceId, row, payload as Record<string, unknown>);
+              if (payload === null) return null;
+            }
             const served = payload as Record<string, unknown>;
             if (row.opKind === "moment.append" && !layouts.moment(served, row.relaySeq))
               return null;
@@ -402,7 +441,9 @@ export function createShareReadQueries(
             const current = currentFiles.get(objectId)!;
             if (current === "reset") return reset;
             const projected =
-              current === null || visibleSharePath(fileSelector, current.path) === null
+              current === null ||
+              visibleSharePath(fileSelector, current.path) === null ||
+              (!owner && storage.largeFiles.stored(workspaceId, [current.blobSha256]).size > 0)
                 ? null
                 : accountlessProjection.projectPath(current.path);
             const sha =

@@ -187,6 +187,67 @@ it("exports stale snapshot files without continuity and preserves original evide
   await expect(salvageRelayContent(directory, output)).rejects.toThrow();
 });
 
+it("puts a file kept in parts back together, and skips one with a damaged part", async () => {
+  const f = fixture(),
+    directory = join(f.root, "snapshot"),
+    output = join(f.root, "salvage");
+  const live = openRelayDeployment(f.configPath, { largeFiles: true });
+  const MiB = 1024 * 1024;
+  const files = [
+    { path: "good.mov", chunks: [Buffer.alloc(MiB, 1), Buffer.alloc(MiB, 1), Buffer.from("a")] },
+    { path: "bad.mov", chunks: [Buffer.alloc(MiB, 2), Buffer.from("b")] },
+  ].map((file) => ({ ...file, bytes: Buffer.concat(file.chunks) }));
+  try {
+    const { storage } = live;
+    storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    for (const { path, chunks, bytes } of files) {
+      const partSha256s = chunks.map(sha256);
+      for (const [i, content] of chunks.entries())
+        storage.putBlob({ workspaceId: "w", sha256: partSha256s[i]!, content, createdAtMs: 1 });
+      expect(
+        await storage.largeFiles.store({
+          workspaceId: "w",
+          objectId: path,
+          versionId: "main",
+          file: { sha256: sha256(bytes), byteLength: bytes.length, partSha256s },
+          nowMs: 1,
+        }),
+      ).toEqual([]);
+    }
+    const ops = files.map(({ path, bytes }) =>
+      moment(path, "", {
+        objectId: path,
+        payload: { payloadAfterBlobSha256: sha256(bytes), payloadAfterContentKind: "binary" },
+      }),
+    );
+    storage.appendLogBatch({
+      workspaceId: "w",
+      originId: "origin",
+      fileParts: true,
+      ops: ops.map(({ payload, ...op }, originSeq) => ({
+        ...op,
+        originSeq,
+        payloadJson: JSON.stringify(payload),
+      })),
+    });
+    const context = storage as StorageContext;
+    context.tx(() =>
+      context.db
+        .prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?")
+        .run(Buffer.from("c"), sha256("b")),
+    );
+  } finally {
+    live.storage.close();
+  }
+  await backupRelayDeployment(f.configPath, directory);
+  expect(await salvageRelayContent(directory, output)).toEqual({ exported: 1, skipped: 1 });
+  const base = join(output, "files", sha256("w"), sha256("main"));
+  expect(readFileSync(join(base, "good.mov")).equals(files[0]!.bytes)).toBe(true);
+  expect(existsSync(join(base, "bad.mov"))).toBe(false);
+  expect(readFileSync(join(output, "files.jsonl"), "utf8")).toContain("blob-integrity-failed");
+  expect(io.events).toContainEqual({ kind: "write", path: join(base, "good.mov"), flush: true });
+});
+
 it("does not mark salvage complete if evidence synchronization fails", async () => {
   const f = fixture(),
     directory = join(f.root, "snapshot"),

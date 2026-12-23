@@ -6,6 +6,9 @@ import { DatabaseSync } from "node:sqlite";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { parseRelaySnapshotManifest } from "./relaySnapshot";
+import { hasLargeFileTables, readFileLayout } from "./storage/fileLayouts";
+import { FilePartsError } from "./storage/fileParts";
+import type { SqliteDb } from "./storage/types";
 
 const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 async function fileDigest(path: string): Promise<string> {
@@ -23,6 +26,7 @@ async function canonical(path: string): Promise<void> {
     throw new Error("Use absolute recovery paths without symbolic links.");
   }
 }
+class DamagedContent extends Error {}
 async function syncPath(path: string, directory = false): Promise<void> {
   if (directory && process.platform === "win32") return;
   const handle = await open(path, process.platform === "win32" ? "r+" : "r");
@@ -95,6 +99,33 @@ export async function salvageRelayContent(
     const content = db.prepare(
       "SELECT content, byte_length FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?",
     );
+    // One read of the snapshot. Closing the database ends it.
+    db.exec("BEGIN");
+    const sqlite = db as unknown as SqliteDb;
+    const inParts = hasLargeFileTables(sqlite);
+    const stored = (workspaceId: string, sha256: string): Uint8Array | null => {
+      const blob = content.get(workspaceId, sha256);
+      if (!(blob?.content instanceof Uint8Array)) return null;
+      if (blob.byte_length !== blob.content.byteLength) throw new DamagedContent();
+      return blob.content;
+    };
+    /** A whole file, or its parts in order, each read only when its turn comes. */
+    const chunks = (workspaceId: string, sha256: string): Iterable<Uint8Array> | null => {
+      const whole = stored(workspaceId, sha256);
+      if (whole) return [whole];
+      const file = inParts ? readFileLayout(sqlite, workspaceId, sha256) : null;
+      return (
+        file && {
+          *[Symbol.iterator]() {
+            for (const id of file.partSha256s) {
+              const part = stored(workspaceId, id);
+              if (!part) throw new DamagedContent();
+              yield part;
+            }
+          },
+        }
+      );
+    };
     for (const row of db
       .prepare("SELECT * FROM sync_relay_current_files ORDER BY workspace_id, version_id, path")
       .iterate()) {
@@ -117,21 +148,28 @@ export async function salvageRelayContent(
         classifyEngineFilePath(path).kind !== "tracked"
       )
         reason = "path-cannot-be-materialized";
-      const blob = reason ? undefined : content.get(workspaceId, String(row.blob_sha256));
-      if (!reason && (!blob || !(blob.content instanceof Uint8Array))) reason = "missing-blob";
-      if (
-        !reason &&
-        (blob!.byte_length !== (blob!.content as Uint8Array).byteLength ||
-          sha256(blob!.content as Uint8Array) !== row.blob_sha256)
-      )
-        reason = "blob-integrity-failed";
+      let body: Iterable<Uint8Array> | null = null;
+      if (!reason) {
+        try {
+          body = chunks(workspaceId, String(row.blob_sha256));
+          if (!body) reason = "missing-blob";
+          else {
+            const hash = createHash("sha256");
+            for (const chunk of body) hash.update(chunk);
+            if (hash.digest("hex") !== row.blob_sha256) throw new DamagedContent();
+          }
+        } catch (error) {
+          if (!(error instanceof DamagedContent || error instanceof FilePartsError)) throw error;
+          reason = "blob-integrity-failed";
+        }
+      }
       if (!reason) {
         const destination = join(output, base, path);
         try {
           await mkdir(dirname(destination), { recursive: true, mode: 0o700 });
           for (let parent = dirname(destination); parent !== output; parent = dirname(parent))
             directories.add(parent);
-          await writeFile(destination, blob!.content as Uint8Array, {
+          await writeFile(destination, body!, {
             flag: "wx",
             mode: 0o600,
             flush: true,
