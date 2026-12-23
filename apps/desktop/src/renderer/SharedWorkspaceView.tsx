@@ -2,6 +2,7 @@ import { levelAtPath } from "@dohc/security-contract/listed-reach";
 import { shareSenderLabel } from "@dohc/security-contract/share-labels";
 import {
   SHARED_COLLECTION_DEFINITION,
+  shareAccessRank,
   sharedCollectionLevel,
 } from "@dohc/security-contract/share-selector";
 import { RefreshCw } from "lucide-react";
@@ -57,6 +58,7 @@ import { NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { hasUnacknowledgedShareSkips, shareSkipNoticeLines } from "./shareSkipNotice";
 import { shareUnjournalableNotice } from "./shareUnjournalableNotice";
 import { useAccessSavedNotice } from "./shell/accessSavedNotice";
+import { ShareEditStands } from "./shell/shareAccessCheck";
 import { collectionFile } from "./shell/findNoticeAutomation";
 import { noticeRows } from "./shell/noticeRows";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
@@ -481,12 +483,13 @@ function View(props: SharedWorkspaceViewProps) {
   );
   refreshRef.current = refreshShareView;
 
+  const keepsFolderEditAt = (level: Access | undefined) =>
+    membership && view.canSendChanges === true && level === view.access;
+  const stillEdits = ({ status, access: level }: CheckSharedViewAccessResult) =>
+    status === "current" && (level === "edit" || keepsFolderEditAt(level));
   const onVerified = (result: CheckSharedViewAccessResult) => {
-    const keepsFolderEdit =
-      membership && view.canSendChanges === true && result.access === view.access;
-    if (result.status === "current" && (result.access === "edit" || keepsFolderEdit)) {
-      setEditVerified((n) => n + 1);
-    }
+    const keepsFolderEdit = keepsFolderEditAt(result.access);
+    if (stillEdits(result)) setEditVerified((n) => n + 1);
     const lost =
       result.status === "ended" ||
       result.status === "needs-reopen" ||
@@ -536,7 +539,43 @@ function View(props: SharedWorkspaceViewProps) {
     onVerified,
   });
 
+  const latestAccessCheck = useRef(checkShareAccess);
+  latestAccessCheck.current = checkShareAccess;
+  const latestStillEdits = useRef(stillEdits);
+  latestStillEdits.current = stillEdits;
+  const editStands = useCallback(async () => {
+    const result = await latestAccessCheck.current();
+    return result.status === "unverified" || latestStillEdits.current(result);
+  }, []);
+
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
+  // The level this person last saw. Its Room and lists read their grants again under a new one.
+  const seenAccess = useRef(access);
+  useEffect(() => {
+    const before = seenAccess.current;
+    if (!access || access === before || membership || ended || damaged || editingNotReady) return;
+    seenAccess.current = access;
+    if (!before) return;
+    setRefreshed((n) => n + 1);
+    const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
+    if (shareAccessRank(access) < shareAccessRank(before))
+      showWarningNotice(words, { change: true, identity: "share-level-lowered" });
+    else {
+      clearIdentity("share-level-lowered");
+      showSuccessNotice(words);
+    }
+  }, [
+    access,
+    membership,
+    ended,
+    damaged,
+    editingNotReady,
+    view.sharerName,
+    granter,
+    showWarningNotice,
+    showSuccessNotice,
+    clearIdentity,
+  ]);
   const canReadSent =
     ready && !ended && !membership && !damaged && !otherAccount && !accountUnverified;
   const [sentRevision, setSentRevision] = useState(0);
@@ -1033,7 +1072,7 @@ function View(props: SharedWorkspaceViewProps) {
                 : `Shared view from ${granter}, read-only. Ask ${view.granterEmail ?? "the owner"} for changes.`;
   const skipLines = skipped ? shareSkipNoticeLines(skipped, view.granterEmail) : [];
 
-  return (
+  const shownView = (
     <ShellErrorReporter.Provider value={reportShellFailure}>
       <ShellNoticeClear.Provider value={clearIdentity}>
         <CollectionFieldMarksProvider workspaceId={workspaceId}>
@@ -1430,4 +1469,5 @@ function View(props: SharedWorkspaceViewProps) {
       </ShellNoticeClear.Provider>
     </ShellErrorReporter.Provider>
   );
+  return <ShareEditStands.Provider value={editStands}>{shownView}</ShareEditStands.Provider>;
 }
