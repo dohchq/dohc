@@ -182,7 +182,9 @@ export function NeedsYou() {
         ) : clear ? (
           <AllClear lands={met.current} />
         ) : (
-          <Rest view={view} onUnskip={stack.unskip} onRetry={stack.retry} />
+          <Animated.View key="rest" entering={reduced ? undefined : RISES}>
+            <Rest view={view} onUnskip={stack.unskip} onRetry={stack.retry} />
+          </Animated.View>
         )}
       </KeyboardAwareScrollView>
     </>
@@ -383,7 +385,7 @@ const UNDER_FIELD = 88;
 const RISEN_MS = 600;
 const OPTIONS = { title: noticesWords.needsYou };
 
-/** The next card comes up from under the last once that one has lifted away. */
+/** The next card, or what's left, comes up from under the last once that one has lifted away. */
 const RISES = () => {
   "worklet";
   return {
