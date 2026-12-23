@@ -33,7 +33,11 @@ const table = (tableId: string, name: string) => ({
   tableId,
   name,
   primaryFieldId: "f-name",
-  fields: [field("f-name", "Name", "text", true), field("f-paid", "Paid", "checkbox", false)],
+  fields: [
+    field("f-name", "Name", "text", true),
+    field("f-paid", "Paid", "checkbox", false),
+    field("f-note", "Note", "text", true),
+  ],
   createFields: [],
   canRead: tableId !== "t-notes",
   canCreate: true,
@@ -415,6 +419,48 @@ describe("a record's change", () => {
     // Try again is only for a change with no answer.
     collections.retry(KEY);
     expect(edits(server)).toHaveLength(2);
+  });
+
+  it.each<[string, Answer]>([
+    ["got no answer", "offline"],
+    ["was refused", ok({ refused: { code: "stale_record", message: "This record changed." } })],
+    ["met new rules", ok({ rulesChanged: true })],
+  ])("keeps a change that %s until it saves or is discarded", async (_, answer) => {
+    const { server, collections } = await onRecord();
+    const other = collections.edit("f-note")!;
+    server.on("POST", EDIT, answer, ok({ saved: { version: 2, priorValue: "a0" } }));
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    const kept = collections.changes().get(KEY);
+    expect(collections.edit("f-note")).toBeNull();
+    collections.change(other, "Vegetarian");
+    expect(collections.changes().get(KEY)).toBe(kept);
+    expect(edits(server)).toHaveLength(1);
+    // Its own field can be entered again, and then the others can too.
+    change(collections, "f-name", "Maya R");
+    await answered(collections);
+    expect(state(collections)?.kind).toBe("saved");
+    expect(collections.edit("f-note")).not.toBeNull();
+  });
+
+  it("doesn't save over a newer value the person hasn't seen when a failed change is entered again", async () => {
+    const { server, collections } = await onRecord();
+    server.on("POST", EDIT, "offline", ok({ saved: { version: 2, priorValue: "a0" } }));
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    server.on(
+      "POST",
+      `${OPS}/collectionRecords`,
+      page([{ id: "a0", version: 2, values: { "f-name": "Zoe" } }]),
+    );
+    await collections.reload();
+    expect(collections.view()?.opened?.record.version).toBe(2);
+    change(collections, "f-name", "Maya R");
+    await answered(collections);
+    expect(edits(server)).toEqual([
+      expect.objectContaining({ value: "Maya", expectedVersion: 1 }),
+      expect.objectContaining({ value: "Maya R", expectedVersion: 1 }),
+    ]);
   });
 
   it("keeps a confirmed edit over an older read that lands after it, from the table or Reload", async () => {
