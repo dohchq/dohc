@@ -270,7 +270,7 @@ export type SubmitFailure =
 
 /**
  * Whether Send stays off because `replyTo`, the reply the composer names now, is the one whose post or send can't take
- * it. Its text never goes anywhere else until the person cancels Reply or chooses another message.
+ * it. Its text never goes anywhere else until the person cancels Reply, chooses another message or leaves.
  */
 export const replyParentGone = (failure: SubmitFailure | null, replyTo: object | null) =>
   replyTo !== null && failure?.kind === "parent-gone" && failure.replyTo === replyTo;

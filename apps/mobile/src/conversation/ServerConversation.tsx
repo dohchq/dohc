@@ -671,7 +671,7 @@ function WritableStream({
         if (!next) return { kind: "blocked" as const };
         const outcome = await writes.submit(workspaceId, next.write, next.dependsOn);
         // Kept: the reply context goes, unless another was chosen. One whose post or send can't take it stays, with
-        // Send off, until the person cancels Reply or chooses another message, so its text never goes to the stream.
+        // Send off, until the person cancels Reply, chooses another message or leaves, which keeps only its text.
         if (outcome.kind === "kept" || outcome.kind === "withheld")
           setReplyTo((current) => (current === chosen ? null : current));
         return outcome;
@@ -842,7 +842,7 @@ function WritableThread({
   const picked = chosen !== null || answering !== null;
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the
   // read doesn't show, as one that went before the thread opened from a Notice, keeps the reply context with Send off
-  // until the person cancels Reply or chooses another, so its text never goes to the thread's top.
+  // until the person cancels Reply, chooses another or leaves, which keeps only its text.
   const replyTarget = useMemo(
     () => threadReplyTarget(threadId, chosen, thread?.messages ?? []),
     [threadId, chosen, thread],
@@ -853,8 +853,8 @@ function WritableThread({
     return entry ? { name: entry.authorName, excerpt: entry.body } : UNSHOWN_MESSAGE;
   }, [chosen, thread]);
   // While Answer names a question, the text only ever answers it. Once a read shows the question answered, or no longer
-  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message. A
-  // deleted question is one the read no longer shows.
+  // shows it, the context and text stay with Send off, until the person cancels Answer, chooses another message or
+  // leaves. A deleted question is one the read no longer shows.
   const question = useMemo(() => {
     if (answering === null) return null;
     const messages = thread?.messages ?? [];
