@@ -1,5 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
-import { mkdir } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
@@ -111,17 +111,50 @@ test("widget lineup", async () => {
     const plan = await placeCanvasFile(page, "Plan.md");
     await expect(plan.getByTestId("markdown-editor")).toContainText("Doors open at nine");
     await shoot(page, "08-note");
+    await plan.getByRole("button", { name: "Widget settings", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Export", exact: true })).toBeVisible();
+    await shoot(page, "08-note-menu");
+    await page.getByRole("menuitem", { name: "Export", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "PDF…", exact: true })).toBeVisible();
+    await shoot(page, "08-note-export");
+    await page.keyboard.press("Escape");
 
     await blankCanvas(page);
     const prices = await placeCanvasFile(page, "Prices.csv");
     await expect(prices.getByTestId("csv-cell").first()).toBeVisible();
     await shoot(page, "09-file");
+    await prices.getByRole("button", { name: "Widget settings", exact: true }).click();
+    await expect(page.getByRole("menuitemradio", { name: "CSV text", exact: true })).toBeVisible();
+    await shoot(page, "09-file-menu");
+    await page.keyboard.press("Escape");
 
     await blankCanvas(page);
     const app = await placeCanvasApp(page, "Counter");
     await expect(page.getByText(/^(Checking access…|Opening…)$/)).toHaveCount(0);
     await expect(app.getByRole("button", { name: "Try again", exact: true })).toHaveCount(0);
-    await shoot(page, "10-app");
+    await expect(app.locator("webview")).toHaveCSS("opacity", "1");
+    // The app draws in a frame of its own inside the webview.
+    await expect
+      .poll(() =>
+        desktop!.app.evaluate(({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .find((entry) => entry.getType() === "webview")
+            ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc")
+            ?.executeJavaScript(
+              "new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(document.querySelector('button')?.textContent))))",
+            ),
+        ),
+      )
+      .toBe("0");
+    // Playwright's pictures leave that frame out, so the window takes this one.
+    await page.mouse.move(2, 2);
+    const png = await desktop.app.evaluate(async ({ BrowserWindow }) =>
+      (await BrowserWindow.getAllWindows()[0]!.webContents.capturePage())
+        .toPNG()
+        .toString("base64"),
+    );
+    await writeFile(join(SHOT_DIR, "10-app.png"), png, "base64");
 
     await blankCanvas(page);
     const canvas = page.locator("[data-current-canvas]");

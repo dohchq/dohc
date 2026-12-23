@@ -66,7 +66,7 @@ export function ThreadedChat(props: {
   chatIds?: readonly string[];
   messages: readonly ChatMessageRecord[];
   loading: boolean;
-  emptyLabel: string;
+  emptyLabel: string | undefined;
   emptyPicture?: ReactNode;
   failed?: ReactNode;
   // Where a thread is, for its header: "# general" or a name.

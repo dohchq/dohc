@@ -223,9 +223,11 @@ export function EmptyState({
         >
           {picture}
         </span>
-        <span className="mt-3 max-w-64 text-sm leading-relaxed text-balance text-muted wrap-anywhere">
-          {title}
-        </span>
+        {title ? (
+          <span className="mt-3 max-w-64 text-sm leading-relaxed text-balance text-muted wrap-anywhere">
+            {title}
+          </span>
+        ) : null}
         {children ? (
           <div className="mt-4 flex max-w-full flex-wrap items-center justify-center gap-2">
             {children}

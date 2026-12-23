@@ -1,6 +1,8 @@
 import { useRequestSequence } from "./useRequestSequence";
 import { useContext, useEffect, useRef, useState } from "react";
-import { Menu } from "./ui/Menu";
+import { Copy, Download } from "lucide-react";
+import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
+import { Menu, type MenuItem } from "./ui/Menu";
 import { bridge } from "./bridge";
 import {
   ShellErrorReporter,
@@ -14,11 +16,11 @@ import {
 // does and what the menu says about it afterwards.
 type DocumentMenuItemId = "copy-markdown" | "export-markdown" | "export-html" | "export-pdf";
 
-const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string }> = [
+const ITEMS: ReadonlyArray<{ id: DocumentMenuItemId; label: string; underExport?: string }> = [
   { id: "copy-markdown", label: "Copy as Markdown" },
-  { id: "export-markdown", label: "Export as Markdown…" },
-  { id: "export-html", label: "Export as HTML…" },
-  { id: "export-pdf", label: "Export as PDF…" },
+  { id: "export-markdown", label: "Export as Markdown…", underExport: "Markdown…" },
+  { id: "export-html", label: "Export as HTML…", underExport: "HTML…" },
+  { id: "export-pdf", label: "Export as PDF…", underExport: "PDF…" },
 ];
 
 // How long a quiet inline confirmation ("Copied") replaces an item's label —
@@ -49,6 +51,7 @@ const openNotes = new Map<string, Set<{ current: DocumentMenuProps }>>();
 // Each note's newest Copy, from any of its menus or notices. Only that Copy
 // reports a failure for the note or takes its notice back.
 const newestCopies = new Map<string, number>();
+let copies = 0;
 
 function noteKey(note: CopiedNote): string {
   return JSON.stringify([note.workspaceId, note.path]);
@@ -56,7 +59,7 @@ function noteKey(note: CopiedNote): string {
 
 function nextCopy(note: CopiedNote): () => boolean {
   const key = noteKey(note);
-  const copy = (newestCopies.get(key) ?? 0) + 1;
+  const copy = ++copies;
   newestCopies.set(key, copy);
   return () => newestCopies.get(key) === copy;
 }
@@ -97,23 +100,34 @@ function reportNoteCopyFailure(notices: CopyNotices, failure: unknown, note: Cop
 
 // A notice's Copy as Markdown, or its Try again: the named note's text as it
 // is now, with no menu to answer on. When the note is not showing, it copies
-// nothing and says so. Only the note's newest Copy speaks.
-export function copyNoteAsMarkdown(note: CopiedNote, notices: CopyNotices): void {
+// nothing and says so. Only the note's newest Copy speaks. A widget reads its
+// own note, since another canvas can show the same one, and stops a Copy still
+// reading when it goes. The clipboard is for the last note asked for.
+export function copyNoteAsMarkdown(
+  note: CopiedNote,
+  notices: CopyNotices,
+  read: DocumentMenuProps["getMarkdown"] = () =>
+    [...(openNotes.get(noteKey(note)) ?? [])][0]?.current.getMarkdown() ?? null,
+  showing: () => boolean = () => true,
+): void {
   const newest = nextCopy(note);
+  const copy = copies;
   void (async () => {
     let failure: unknown;
+    let writing = false;
     try {
-      const [menu] = openNotes.get(noteKey(note)) ?? [];
-      const markdown = menu ? await menu.current.getMarkdown() : null;
-      if (!newest()) return;
+      const markdown = await read();
+      if (!newest() || !showing()) return;
       if (markdown === null) throw new NoteNotOpen();
+      if (copy !== copies) return;
+      writing = true;
       await writeClipboard(markdown);
       if (newest()) notices.clear?.(copyNoticeIdentity(note));
       return;
     } catch (error) {
       failure = error ?? new Error("clipboard write failed");
     }
-    if (newest()) reportNoteCopyFailure(notices, failure, note);
+    if (newest() && (writing || showing())) reportNoteCopyFailure(notices, failure, note);
   })();
 }
 
@@ -160,6 +174,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
       if (menus.size === 0 && openNotes.get(key) === menus) openNotes.delete(key);
     };
   }, [props.workspaceId, props.path]);
+  // A widget's one … menu holds these rows. It closes on a pick, so a
+  // failure goes to the notices.
+  const inWidget = useInWidget();
   const [open, setOpen] = useState(false);
   // The transient half: an item's label swaps for 1.2s to say what happened.
   const [feedback, setFeedback] = useState<Partial<Record<DocumentMenuItemId, string>>>({});
@@ -178,6 +195,12 @@ export function DocumentMenu(props: DocumentMenuProps) {
   // success needs no message, but a failure still owes them one, unless a
   // later action took over or the document went away.
   const actions = useRequestSequence([props.workspaceId, props.suggestedName, props.documentKey]);
+  // A widget's Copy counts alone, so an export started after it doesn't stop it.
+  const widgetCopies = useRequestSequence([
+    props.workspaceId,
+    props.suggestedName,
+    props.documentKey,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -234,7 +257,8 @@ export function DocumentMenu(props: DocumentMenuProps) {
     } catch (error) {
       console.error(`${what} failed`, error);
       const speaks = actions.isCurrent(action) && attempts.isCurrent(attempt);
-      if (speaks) showFeedback(id, failureLabel);
+      if (speaks && inWidget) reportExportFailure(error);
+      else if (speaks) showFeedback(id, failureLabel);
       // A closed menu cancelled this Copy, so only an open one reports.
       if (id === "copy-markdown" && speaks && newest()) reportCopyFailure(error);
       return null;
@@ -295,6 +319,18 @@ export function DocumentMenu(props: DocumentMenuProps) {
     reportNoteCopyFailure(notices, failure, currentNote());
   }
 
+  function reportExportFailure(failure: unknown): void {
+    report?.({
+      message:
+        failure instanceof NoteNotOpen
+          ? `dohc could not export ${props.suggestedName} because it is not open.`
+          : `dohc could not export ${props.suggestedName}.`,
+      cause: failure,
+      identity: `export:${noteKey(currentNote())}`,
+      target: { to: "file", path: props.path },
+    });
+  }
+
   function currentNote(): CopiedNote {
     return {
       workspaceId: props.workspaceId,
@@ -320,6 +356,10 @@ export function DocumentMenu(props: DocumentMenuProps) {
     const documentMarkdown = serialized.markdown;
     if (documentMarkdown === null) {
       if (!attempts.isCurrent(attempt)) return;
+      if (inWidget) {
+        reportExportFailure(new NoteNotOpen());
+        return;
+      }
       // Before closing: the feedback replaces the item's label, so a refusal
       // shown into a closed menu is a refusal the user never sees — the
       // export would just appear to do nothing.
@@ -350,9 +390,9 @@ export function DocumentMenu(props: DocumentMenuProps) {
       });
     } catch (error) {
       // The save dialog's own cancel path never throws — a rejection here is
-      // a real (uncommon) failure. No toast infra for this: a console trace
-      // is enough to debug, and the menu is already closed.
+      // a real (uncommon) failure, and the menu is already closed.
       console.error(`Export as ${kind.toUpperCase()} failed`, error);
+      if (inWidget && actions.isCurrent(action)) reportExportFailure(error);
     }
   }
 
@@ -376,6 +416,41 @@ export function DocumentMenu(props: DocumentMenuProps) {
       id === "export-pdf" ? "pdf" : id === "export-html" ? "html" : "markdown",
       action,
       attempt,
+    );
+  }
+
+  if (inWidget) {
+    const row = ({ id, label, underExport }: (typeof ITEMS)[number]): MenuItem => ({
+      id,
+      label: underExport ?? label,
+      testId: `document-menu-item-${id}`,
+      onSelect: () => {
+        if (id !== "copy-markdown") return runItem(id);
+        const copy = widgetCopies.next();
+        copyNoteAsMarkdown(currentNote(), notices, props.getMarkdown, () =>
+          widgetCopies.isCurrent(copy),
+        );
+      },
+    });
+    const [copy, ...exports] = ITEMS.map(row);
+    return (
+      <WidgetMenuItems
+        order={1}
+        entries={
+          props.disabled || !copy
+            ? []
+            : [
+                { ...copy, icon: <Copy size={15} /> },
+                {
+                  id: "export",
+                  label: "Export",
+                  icon: <Download size={15} />,
+                  items: exports,
+                  onSelect: () => {},
+                },
+              ]
+        }
+      />
     );
   }
 

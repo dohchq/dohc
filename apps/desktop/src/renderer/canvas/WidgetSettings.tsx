@@ -1,7 +1,9 @@
 import { Ellipsis, Minimize2, Plus, Undo2 } from "lucide-react";
 import {
   createContext,
+  useCallback,
   useContext,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,21 +22,15 @@ type ListControls = {
 };
 
 const ListContext = createContext<((list: ListControls | null) => void) | null>(null);
-const ExtraMenuContext = createContext<((entries: readonly MenuEntry[]) => void) | null>(null);
+type ExtraMenu = { source: string; order: number; entries: readonly MenuEntry[] };
+const ExtraMenuContext = createContext<((menu: ExtraMenu) => void) | null>(null);
 
-// Allows a mounted widget body (such as an app) to publish mode controls into its own … menu.
-export function WidgetMenuItems({ entries }: { entries: readonly MenuEntry[] }) {
-  const publish = useContext(ExtraMenuContext);
-  useLayoutEffect(() => {
-    publish?.(entries);
-  }, [publish, entries]);
-  useLayoutEffect(() => () => publish?.([]), [publish]);
-  return null;
-}
+/** Whether a widget's head and … menu hold what is shown here. */
+export const useInWidget = () => useContext(ExtraMenuContext) !== null;
 
-/** Whether a widget's head and … menu hold this list's controls. */
-export const useInWidget = () => useContext(ListContext) !== null;
-
+// What a menu shows. Rows publish only when it changes, and their actions always reach the latest props.
+const shownIn = (value: unknown) =>
+  JSON.stringify(value, (key, part: unknown) => (key === "icon" ? undefined : part));
 const isItem = (entry: MenuEntry): entry is MenuItem => typeof entry !== "string" && "id" in entry;
 const rowsOf = (entries: readonly MenuEntry[]): MenuItem[] =>
   entries.filter(isItem).flatMap((entry) => [entry, ...rowsOf(entry.items ?? [])]);
@@ -53,15 +49,33 @@ const relay = (entries: readonly MenuEntry[], latest: () => readonly MenuEntry[]
       : entry,
   );
 
+// Rows a widget's body, such as an app or a note, adds to its … menu, lowest `order` first.
+// Their labels are plain text.
+export function WidgetMenuItems({
+  entries,
+  order = 0,
+}: {
+  entries: readonly MenuEntry[];
+  order?: number;
+}) {
+  const publish = useContext(ExtraMenuContext);
+  const source = useId();
+  const latest = useRef(entries);
+  latest.current = entries;
+  const shown = shownIn(entries);
+  useLayoutEffect(() => {
+    publish?.({ source, order, entries: relay(latest.current, () => latest.current) });
+  }, [publish, source, order, shown]);
+  useLayoutEffect(() => () => publish?.({ source, order, entries: [] }), [publish, source, order]);
+  return null;
+}
+
 // A mounted list owns its controls and knows when an edit holds them. Its labels are plain text.
 export function WidgetList(props: ListControls) {
   const publish = useContext(ListContext);
   const latest = useRef(props);
   latest.current = props;
-  // Publish only when what the frame shows changes; actions always reach the latest props.
-  const shown = JSON.stringify(props, (key, value: unknown) =>
-    key === "icon" ? undefined : value,
-  );
+  const shown = shownIn(props);
   useLayoutEffect(() => {
     const { entries, newRecord, undo } = latest.current;
     publish?.({
@@ -135,7 +149,16 @@ export function WidgetFrame({
   children: ReactNode;
 }) {
   const [list, setList] = useState<ListControls | null>(null);
-  const [extraMenu, setExtraMenu] = useState<readonly MenuEntry[]>([]);
+  const [extraMenus, setExtraMenus] = useState<readonly ExtraMenu[]>([]);
+  const setExtraMenu = useCallback(
+    (menu: ExtraMenu) =>
+      setExtraMenus((menus) => [
+        ...menus.filter((other) => other.source !== menu.source),
+        ...(menu.entries.length ? [menu] : []),
+      ]),
+    [],
+  );
+  const extraMenu = [...extraMenus].sort((a, b) => a.order - b.order).flatMap((m) => m.entries);
   const [own, setOwn] = useState<MenuItem[]>([]);
   const [open, setOpen] = useState(false);
   const items: MenuEntry[] = own.length ? [...own, "separator"] : [];
