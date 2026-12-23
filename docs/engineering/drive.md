@@ -417,7 +417,7 @@ Record the command's output. Its `sed` step hides the cookie.
 ### App entries
 
 A published app saves its visitors' entries in the owner's Collection, through the actions the owner approves.
-A form's link accepts entries from 1,000 different visitors, each able to submit more than once. The workspace's 2 GiB limit applies to the entries too.
+A form's link accepts entries from 1,000 different visitors, each able to submit more than once. The workspace's [storage limit](../how-to/self-host.md#workspace-storage-limit) applies to the entries too.
 This check uses the form that the desktop creates for a Collection.
 
 1. **Operator:** On the desktop you connected in [Account email](#account-email), open a synced workspace.
