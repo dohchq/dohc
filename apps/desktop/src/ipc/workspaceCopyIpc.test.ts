@@ -96,7 +96,10 @@ beforeEach(async () => {
     createFolder,
     folderIdentity: async () => "id",
     engineSessions: () => sessions,
-    register,
+    reserve: (workspace) => ({
+      register: () => void register(workspace),
+      release: async () => undefined,
+    }),
   };
   registerWorkspaceCopyIpc<null, { workspace: RegistryEntry; signal: AbortSignal }>(
     {

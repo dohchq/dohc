@@ -158,7 +158,7 @@ it.skipIf(engine.missing)(
             }).resolveWorkReference({ workspaceId: old.workspaceId, reference: wanted }),
           ),
         open: async (created) => openUnlistedWorkspaceEngine(sessions, created, openStore),
-        register: () => undefined,
+        reserve: () => ({ register: () => undefined, release: async () => undefined }),
       },
       { rootPath: old.rootPath, destination: join(scratch, "new") },
     );

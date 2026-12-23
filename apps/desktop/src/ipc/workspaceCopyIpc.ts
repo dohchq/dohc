@@ -17,7 +17,6 @@ import {
   type CopySource,
 } from "../workspaces/copyWorkspaceFiles";
 import { planCollections, type CollectionSource } from "../workspaces/copyWorkspaceCollections";
-import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { withWorkspaceSyncTransition } from "../workspaces/stopWorkspaceSync";
@@ -52,7 +51,7 @@ export interface WorkspaceCopyIpcDependencies<Event> {
   createFolder: WorkspaceCopyHost["createFolder"];
   folderIdentity: WorkspaceCopyHost["folderIdentity"];
   engineSessions(): EngineWorkspaceSessions | null;
-  register(workspace: CreatedWorkspace): void;
+  reserve: WorkspaceCopyHost["reserve"];
 }
 
 function named(paths: readonly string[]): CopyNames {
@@ -183,7 +182,7 @@ export function registerWorkspaceCopyIpc<
                 dependencies.openCollectionStore,
               );
             },
-            register: dependencies.register,
+            reserve: dependencies.reserve,
           },
           { rootPath: workspace.rootPath, destination: chosen, signal: operation.signal },
         ),

@@ -53,8 +53,15 @@ export interface WorkspaceCopyHost {
   open(workspace: CreatedWorkspace): Promise<UnlistedWorkspaceEngine>;
   /** Null when the folder isn't this workspace's any more, or its drive gives folders no identity. */
   folderIdentity(workspace: CreatedWorkspace): Promise<string | null>;
+  /** Keeps every other window from listing the folder. Throws when one already did. */
+  reserve(workspace: CreatedWorkspace): ReservedWorkspace;
+}
+
+export interface ReservedWorkspace {
   /** Lists the finished workspace. */
-  register(workspace: CreatedWorkspace): void;
+  register(): void;
+  /** Lets the folder go unlisted. Throws when dohc lists it after all. */
+  release(): Promise<void>;
 }
 
 export interface WorkspaceCopyReport {
@@ -163,6 +170,9 @@ export async function copyWorkspace(
   signal?.throwIfAborted();
   const release = await host.holdNotes();
   let created: { workspace: CreatedWorkspace; folder: string } | null = null;
+  let reserved: ReservedWorkspace | null = null;
+  // Someone's own change in the new folder must not go with the unfinished copy.
+  let edited = false;
   const stillThere = async ({ workspace, folder }: NonNullable<typeof created>) =>
     (await host.folderIdentity(workspace).catch(() => null)) === folder;
   const assertStillThere = async (made: NonNullable<typeof created>) => {
@@ -182,6 +192,7 @@ export async function copyWorkspace(
         "dohc can't copy to that drive, because it can't tell if a folder there is replaced. Choose a folder on another drive.",
       );
     created = { workspace, folder: fresh.folder };
+    reserved = host.reserve(workspace);
     const to = workspace.rootPath;
     // The folder's real place is known only now.
     await assertSeparateDestination(to, host.workspaceRoots());
@@ -244,8 +255,23 @@ export async function copyWorkspace(
       if (failed.length > 0) await assertStillThere(created);
       for (const { name, files } of failed) {
         report.collectionsLeft.push({ name, reason: "failed" });
-        for (const path of files.keys())
-          if (!used.has(path) && came.delete(path)) await rm(join(to, path));
+        for (const [path, text] of files) {
+          if (used.has(path) || !came.delete(path)) continue;
+          const now = await readFile(join(to, path), "utf8").catch(
+            (error: NodeJS.ErrnoException) => {
+              if (error.code === "ENOENT") return null;
+              throw error;
+            },
+          );
+          if (now === null) continue;
+          if (now !== text) {
+            edited = true;
+            throw new WorkspaceCopyStoppedError(
+              `${path} changed in the new folder while dohc was copying.`,
+            );
+          }
+          await rm(join(to, path));
+        }
       }
       report.collections = started.map(({ collection: { name, unsent }, savedAtMs }) => ({
         name,
@@ -286,15 +312,21 @@ export async function copyWorkspace(
     await assertSeparateDestination(to, host.workspaceRoots());
     await assertStillThere(created);
     signal?.throwIfAborted();
-    host.register(workspace);
+    reserved.register();
     return report;
   } catch (error) {
     if (created === null) throw error;
     const { rootPath: to } = created.workspace;
+    const unlisted =
+      reserved !== null &&
+      (await reserved.release().then(
+        () => true,
+        () => false,
+      ));
     throw new WorkspaceCopyStoppedError(
-      (await stillThere(created))
+      unlisted && !edited && (await stillThere(created))
         ? `${errorMessage(error)} The unfinished copy is in ${to}. dohc doesn't list it, and you can delete it.`
-        : `${errorMessage(error)} The unfinished copy was in ${to}, but that folder may hold something else now. Check it before you delete anything.`,
+        : `${errorMessage(error)} dohc was copying into ${to}, and that folder may hold someone's own work now. Check it before you delete anything.`,
       { cause: error },
     );
   } finally {

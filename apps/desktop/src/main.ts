@@ -11342,9 +11342,15 @@ function registerIpcHandlers(): AgentDoors {
       }),
     folderIdentity: joinFolderIdentity,
     engineSessions: () => desktopEngine.sessions,
-    register: (workspace) => {
-      registerPhysicalWorkspace(workspace);
-      refreshNativeWorkspaceSurfaces();
+    reserve: (workspace) => {
+      const reservation = workspaceAuthorities.reserveBinding(workspace);
+      return {
+        register: () => {
+          registerReservedPhysicalWorkspace(reservation, workspace);
+          refreshNativeWorkspaceSurfaces();
+        },
+        release: () => workspaceAuthorities.releaseReservation(reservation, () => undefined),
+      };
     },
   });
 
