@@ -11,6 +11,7 @@ window.addEventListener("message", (event) => {
   if (event.source !== window.parent || event.data?.kind !== "dohc-app-channel" || event.ports.length !== 1) return;
   const port = event.ports[0];
   port.onmessage = ({ data }) => {
+    if (data.kind === "dataset.changed") return;
     const out = document.createElement("p");
     out.id = "stock";
     out.textContent = data.ok ? data.value.result.rows.map((row) => Object.values(row.values ?? row).join(" ")).join(", ") : "refused " + data.status;
