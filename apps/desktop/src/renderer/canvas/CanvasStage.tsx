@@ -45,7 +45,7 @@ import {
   type Guide,
 } from "./stageGeometry";
 import { useCardMotion } from "./cardMotion";
-import type { Bounds, Camera, Placement, Point } from "./types";
+import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
@@ -90,14 +90,14 @@ interface Props {
   onFocus(id: string): void;
   // Without these, the stage only shows the arrangement: nothing moves,
   // resizes, leaves or lands on it.
-  // A move that takes time to save settles its promise either way, and the
-  // widget stays where it was dropped until then.
-  onMove?(id: string, bounds: Bounds): void | Promise<void>;
+  // Moves that take time to save settle their promise either way, and the
+  // widgets stay where they were dropped until then.
+  onMove?(moves: readonly Move[], input: MoveInput): void | Promise<void>;
   // Which widgets onMove takes. Without it, onMove takes every one.
   canMove?(id: string): boolean;
   onReuse?(id: string, canvas: string): void;
   onExpand(id: string): void;
-  onRemove?(id: string): void;
+  onRemove?(ids: readonly string[]): void;
   onDropFiles?(files: File[], at: Point): void;
   onNewNote?(at: Point): void;
   onPaste?(text: string, files: File[]): void;
@@ -441,16 +441,22 @@ function CanvasStageInner(props: Props) {
       window.dispatchEvent(new Event(CANVAS_MOVED));
     },
   });
-  function move(id: string, bounds: Bounds) {
-    cardMotion.place(id, bounds);
-    const saving = props.onMove?.(id, bounds);
-    if (!saving) return;
-    setHeld((all) => new Map(all).set(id, bounds));
-    const release = () =>
-      setHeld((all) =>
-        all.get(id) === bounds ? new Map([...all].filter(([other]) => other !== id)) : all,
-      );
-    void saving.then(release, release);
+  function move(moves: readonly Move[], input: MoveInput) {
+    for (const { id, to } of moves) cardMotion.place(id, to);
+    const saving = props.onMove?.(moves, input);
+    const places = new Map(moves.map(({ id, to }) => [id, to]));
+    const release = (anywhere: boolean) =>
+      setHeld((all) => {
+        const left = [...all].filter(
+          ([id, at]) => !places.has(id) || (!anywhere && places.get(id) !== at),
+        );
+        return left.length === all.size ? all : new Map(left);
+      });
+    // A move saved at once takes over from one still being saved.
+    if (!saving) return release(true);
+    setHeld((all) => new Map([...all, ...places]));
+    const settled = () => release(false);
+    void saving.then(settled, settled);
   }
 
   const step = useCallback(
@@ -737,7 +743,7 @@ function CanvasStageInner(props: Props) {
     if (g.saved && same(g.saved, next.bounds)) return;
     // A click that slips on a sliding widget leaves it where it was heading.
     if (g.saved && travel.current <= CLICK_PX && !same(g.saved, g.placement.bounds)) return;
-    move(g.placement.id, next.bounds);
+    move([{ id: g.placement.id, from: g.saved!, to: next.bounds }], g.edge ? "resize" : "drag");
   }
 
   useLayoutEffect(() => {
@@ -1065,7 +1071,16 @@ function CanvasStageInner(props: Props) {
       if (p) {
         const step = event.shiftKey ? 1 : 8;
         if (movable(p.id))
-          move(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
+          move(
+            [
+              {
+                id: p.id,
+                from: p.bounds,
+                to: adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step),
+              },
+            ],
+            "key",
+          );
       } else {
         const c = shown.current;
         change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
@@ -1225,7 +1240,7 @@ function CanvasStageInner(props: Props) {
               id: "reset",
               label: "Reset size",
               icon: <RotateCcw size={15} />,
-              onSelect: () => void onMove(p.id, { ...b, ...size }),
+              onSelect: () => void onMove([{ id: p.id, from: b, to: { ...b, ...size } }], "resize"),
             });
           if (onRemove && actions.length) actions.push("separator");
           if (onRemove)
@@ -1233,7 +1248,7 @@ function CanvasStageInner(props: Props) {
               id: "remove",
               label: "Remove from canvas",
               icon: <X size={15} />,
-              onSelect: () => onRemove(p.id),
+              onSelect: () => onRemove([p.id]),
             });
           return (
             <article

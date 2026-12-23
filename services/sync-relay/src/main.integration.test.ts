@@ -1,7 +1,9 @@
 import { LINK_EXCHANGE_BUCKET_CAPACITY } from "./linkSecurity";
+import { once } from "node:events";
 import { request as httpRequest } from "node:http";
+import { createServer, type AddressInfo } from "node:net";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 
 import {
   relayProcessFixture,
@@ -21,7 +23,100 @@ const {
   sha256,
 } = relayProcessFixture();
 
+/**
+ * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `drops` cuts off
+ * and the settings each new connection checks, which it answers as a database that stores commits safely.
+ */
+async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
+  const message = (type: string, body: string | Buffer = "") => {
+    const head = Buffer.alloc(5);
+    head.write(type);
+    head.writeInt32BE(body.length + 4, 1);
+    return Buffer.concat([head, Buffer.from(body)]);
+  };
+  const row = (values: Record<string, string>) => {
+    const count = Buffer.alloc(2);
+    count.writeInt16BE(Object.keys(values).length);
+    const fields = Object.keys(values).map((name) => {
+      const type = Buffer.alloc(18);
+      type.writeInt32BE(25, 6);
+      type.writeInt16BE(-1, 10);
+      return Buffer.concat([Buffer.from(`${name}\0`), type]);
+    });
+    const cells = Object.values(values).map((value) => {
+      const size = Buffer.alloc(4);
+      size.writeInt32BE(value.length);
+      return Buffer.concat([size, Buffer.from(value)]);
+    });
+    return Buffer.concat([
+      message("T", Buffer.concat([count, ...fields])),
+      message("D", Buffer.concat([count, ...cells])),
+    ]);
+  };
+  const settings = (sql: string) => {
+    if (sql.includes("set_config")) return row({ mode: "on" });
+    if (sql.includes("'fsync'")) return row({ mode: "on", fsync: "on", standbys: "" });
+    return Buffer.alloc(0);
+  };
+  const ready = message("Z", "I");
+  const server = createServer((socket) => {
+    onTestFinished(() => void socket.destroy());
+    socket.on("error", () => undefined);
+    let pending = Buffer.alloc(0);
+    let started = false;
+    let parsed = "";
+    socket.on("data", (bytes) => {
+      pending = Buffer.concat([pending, bytes]);
+      for (;;) {
+        const offset = started ? 1 : 0;
+        if (pending.length < offset + 4) return;
+        const size = offset + pending.readInt32BE(offset);
+        if (pending.length < size) return;
+        const type = started ? String.fromCharCode(pending[0]!) : "";
+        const text = pending.toString("utf8", offset + 4, size).split("\0");
+        pending = pending.subarray(size);
+        if (type === "P") parsed = text[1]!;
+        if (!started) socket.write(Buffer.concat([message("R", "\0\0\0\0"), ready]));
+        else if (type === "Q" || type === "S") {
+          const sql = type === "Q" ? text[0]! : parsed;
+          if (drops(sql)) return void socket.destroy();
+          socket.write(Buffer.concat([settings(sql), message("C", "SELECT 0\0"), ready]));
+        }
+        started = true;
+      }
+    });
+  });
+  onTestFinished(() => void server.close());
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return `postgres://test:test@127.0.0.1:${(server.address() as AddressInfo).port}/test`;
+}
+
 describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
+  it("fails only the request whose database connection breaks", async () => {
+    let lookups = 0;
+    const postgres = await emptyPostgres((sql) => /from "session"/.test(sql) && ++lookups === 1);
+    const relay = await spawnRunningRelay(
+      join(await tempRoot("lost-database-connection"), "relay.sqlite"),
+      {
+        SYNC_RELAY_TEST_AUTH: undefined,
+        POSTGRES_URL: postgres,
+        BETTER_AUTH_SECRET: "x".repeat(32),
+      },
+    );
+    const read = () =>
+      fetch(`${relay.baseUrl}/sync/${WORKSPACE_ID}/log?since=0`, {
+        headers: { authorization: "Bearer unknown-session" },
+      }).then((response) => response.status);
+
+    expect(await read()).toBe(500);
+    // The next request gets a new connection, whose empty answer means nobody is signed in.
+    expect(await read()).toBe(401);
+    expect(lookups).toBe(2);
+    await relay.settleOutput();
+    expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");
+  });
+
   // The transport must cap request bodies at the stream. A client streaming
   // an oversized body is cut off mid-upload (413 and/or a destroyed socket)
   // instead of being fully buffered, and the server stays healthy afterwards.

@@ -126,6 +126,18 @@ export function fieldText(shown: ShownValue, fieldName: string): string {
   return rowText(shown, fieldName) ?? collectionWords.emptyValue;
 }
 
+/** What the record holds now, for an editor that starts from an unsaved change. Null when the two are the same. */
+export function heldInstead(
+  field: Pick<CollectionField, "name" | "type">,
+  start: RecordValue,
+  current: RecordValue,
+  files: Readonly<Record<string, string>>,
+  relationLabels: Readonly<Record<string, string>>,
+): string | null {
+  if (JSON.stringify(start) === JSON.stringify(current)) return null;
+  return fieldText(shownValue(field, current, files, relationLabels), field.name);
+}
+
 /** The field that names a record in its row and its title: the table's primary field, or its first. */
 export const leadField = (table: CollectionTable) =>
   table.fields.find((field) => field.fieldId === table.primaryFieldId) ?? table.fields[0];

@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
 import type { DatasetMigrationPreparation, DatasetMigrationPreviewPage } from "@dohc/cli/dataset";
 import { datasetColumnFields } from "@dohc/security-contract/dataset";
-import { isKnownCard, isWorkCard, isCanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { hasNewerSettings, isWorkCard, isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import { parseTableViews, tableViewsPath } from "../collectionTableViews";
 import { readCanvasLayout } from "./roomLayout";
 import { readWorkspaceText } from "./workspaceAssets";
@@ -176,9 +176,9 @@ export async function noSavedFieldUses(root: string, field: GuardedField, signal
       if (name === "automations.yaml" || name === "app.publish.json") return false;
       if (!folder && isCanvasFolder(entry.name)) {
         const record = await readCanvasLayout(root, entry.name);
-        if (!record) return false;
+        // What a newer dohc saved may use the field.
+        if (!record || hasNewerSettings(record.layout)) return false;
         for (const card of record.layout.cards) {
-          if (!isKnownCard(card)) return false;
           if (!isWorkCard(card) || !card.view) continue;
           const { kind, field: chosen, filters, sort } = card.view;
           if (

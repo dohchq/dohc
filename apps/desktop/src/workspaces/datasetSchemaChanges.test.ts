@@ -1261,7 +1261,7 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
   const layout = join(canvas, "canvas.dohc.json");
   await writeFile(layout, "{");
   await expect(unused()).rejects.toThrow();
-  const writeCard = (view: unknown) =>
+  const writeCard = (view: unknown, newer: { layout?: object; card?: object } = {}) =>
     writeFile(
       layout,
       JSON.stringify({
@@ -1278,8 +1278,10 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
             z: 0,
             bounds: { x: 0, y: 0, width: 300, height: 300 },
             view,
+            ...newer.card,
           },
         ],
+        ...newer.layout,
       }),
     );
   await writeCard({ kind: "calendar" });
@@ -1296,6 +1298,11 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
   await writeCard({ kind: "board" });
   expect(await dateUnused()).toBe(false);
   await writeCard({ kind: "table", filters: [{ fieldId: id(4), value: null }] });
+  expect(await unused()).toBe(false);
+  // A setting from a newer dohc may use the field in a way this version can't see.
+  await writeCard({ kind: "table" }, { card: { colorBy: id(4) } });
+  expect(await unused()).toBe(false);
+  await writeCard({ kind: "table" }, { layout: { groupBy: id(4) } });
   expect(await unused()).toBe(false);
   await writeCard({ kind: "table" });
   expect(await unused()).toBe(true);

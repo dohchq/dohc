@@ -477,6 +477,7 @@ test("a paired start requires one namespace in every service, on the data disk a
   assert.equal(account("paired"), "");
   assert.match(account("present"), /does not match/);
   assert.match(account("mismatch", 1), /does not match/);
+  assert.match(account("unsafe", 1), /can lose account changes it has confirmed.*fsync/);
   const folder = mkdtempSync(join(tmpdir(), "dohc-pair-"));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const data = join(folder, "data"),

@@ -169,10 +169,11 @@ import {
 } from "./canvasStore";
 import { starterTitle } from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
-import type { Bounds, CanvasContext, Camera, Placement, Point, Source } from "./types";
+import type { Bounds, CanvasContext, Camera, Move, Placement, Point, Source } from "./types";
 import {
   appKey,
   changeView,
+  moveCards,
   nextZ,
   onNewestPage,
   placeCards,
@@ -762,15 +763,18 @@ function Desk({
     await read;
     while (read !== threadRead.current) await (read = threadRead.current);
   }
-  // Settles once the canvas shows the saved place, or the save failed.
-  function moveThread(canvasId: string, linkId: string, bounds: Bounds) {
-    return bridge()
-      .moveCanvasThread({ workspaceId, canvasId, linkId, bounds })
-      .then(readThreads)
-      .catch((cause) => {
-        if (live.current && selected.current === canvasId)
-          report("Could not move the thread.", cause);
-      });
+  // Settles once the canvas shows the saved places, or the saves failed.
+  async function moveThreads(canvasId: string, moves: { linkId: string; bounds: Bounds }[]) {
+    const saves = await Promise.allSettled(
+      moves.map((move) => bridge().moveCanvasThread({ workspaceId, canvasId, ...move })),
+    );
+    try {
+      if (saves.some((save) => save.status === "fulfilled")) await readThreads();
+      for (const save of saves) if (save.status === "rejected") throw save.reason;
+    } catch (cause) {
+      if (live.current && selected.current === canvasId)
+        report("Could not move the thread.", cause);
+    }
   }
   function removeThread(canvasId: string, linkId: string, bounds: Bounds) {
     const scope = { workspaceId, canvasId };
@@ -2503,7 +2507,7 @@ function Desk({
     report,
     viewOf,
     threadsToClear,
-    moveThread,
+    moveThreads,
     removeThread,
     startRunning,
     openApp,
@@ -3467,7 +3471,7 @@ interface LayerDeskBridge {
   report: CanvasContext["report"];
   viewOf: (canvas: string) => { center: Point; size: Pick<Bounds, "width" | "height"> };
   threadsToClear: (canvas: string) => Promise<readonly CanvasThreadLink[]>;
-  moveThread: (canvasId: string, linkId: string, bounds: Bounds) => Promise<void>;
+  moveThreads: (canvasId: string, moves: { linkId: string; bounds: Bounds }[]) => Promise<void>;
   removeThread: (canvasId: string, linkId: string, bounds: Bounds) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
@@ -3757,14 +3761,15 @@ const CanvasLayer = memo(function CanvasLayer({
     [canvas, visible, deskRef],
   );
   const onMove = useCallback(
-    (key: string, bounds: Bounds) => {
+    (moves: readonly Move[]) => {
       const d = deskRef.current;
-      const link = threadsByKey?.get(key);
-      if (link) return d.moveThread(canvas, link.id, bounds);
-      d.edit(canvas, (v) => ({
-        ...v,
-        cards: v.cards.map((p) => (p.id === key ? { ...p, bounds, z: nextZ(v.cards) } : p)),
-      }));
+      const places = new Map(moves.map(({ id, to }) => [id, to]));
+      const threads = moves.flatMap(({ id, to }) => {
+        const link = threadsByKey?.get(id);
+        return link ? [{ linkId: link.id, bounds: to }] : [];
+      });
+      d.edit(canvas, (v) => moveCards(v, places));
+      if (threads.length) return d.moveThreads(canvas, threads);
     },
     [canvas, threadsByKey, deskRef],
   );
@@ -3813,20 +3818,24 @@ const CanvasLayer = memo(function CanvasLayer({
     [deskRef],
   );
   const onRemove = useCallback(
-    (cardId: string) => {
+    (ids: readonly string[]) => {
       const d = deskRef.current;
-      const link = threadsByKey?.get(cardId);
-      if (link) return d.removeThread(canvas, link.id, link.bounds);
-      const card = cards.find((c) => c.id === cardId);
-      if (!card) return;
-      const key = appKey(canvas, cardId);
+      for (const id of ids) {
+        const link = threadsByKey?.get(id);
+        if (link) d.removeThread(canvas, link.id, link.bounds);
+      }
+      const removed = cards.filter((c) => ids.includes(c.id));
+      if (!removed.length) return;
+      const keys = new Set(removed.map((c) => appKey(canvas, c.id)));
       d.setExpanded(null);
       d.setActive(null);
-      const restore = removedCalendar(session, canvas, card);
-      d.edit(canvas, (v) => removeCard(v, cardId));
-      d.setRunning((all) => all.filter((v) => v.key !== key));
+      const restores = removed.map((card) => removedCalendar(session, canvas, card));
+      d.edit(canvas, (v) => removed.reduce((next, { id }) => removeCard(next, id), v));
+      d.setRunning((all) => all.filter((v) => !keys.has(v.key)));
       d.notice("Removed from canvas.", () =>
-        deskRef.current.edit(canvas, (v) => restoreCard(v, restore())),
+        deskRef.current.edit(canvas, (v) =>
+          restores.reduce((next, restore) => restoreCard(next, restore()), v),
+        ),
       );
     },
     [canvas, cards, threadsByKey, deskRef, session],

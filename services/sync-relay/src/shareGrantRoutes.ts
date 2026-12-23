@@ -130,7 +130,7 @@ export function createShareGrantRoutes(
     | "removeShareAccess"
     | "serviceHostEnrollmentsCoveredByShare"
     | "undoShareRemoval"
-    | "canvasShareRecipient"
+    | "namedShareRecipient"
     | "leaveShare"
     | "listActiveShareGrantsForRecipient"
     | "readLinkCreation"
@@ -294,10 +294,10 @@ export function createShareGrantRoutes(
       if (Object.keys(input).some((key) => key !== "undoId"))
         throw badRequest("request body contains an unknown field");
       const undoId = parseString(input.undoId, "undoId", 100);
-      // Undo checks the person's account and email against the canvas's other shares.
+      // Undo checks the person's account and email against other shares of the same thing.
       const recipient =
         storage.getShare(route.shareId)?.granterUserId === actor.userId
-          ? storage.canvasShareRecipient(route.shareId)
+          ? storage.namedShareRecipient(route.shareId)
           : null;
       const lookedUp = recipient && {
         userId:
@@ -1018,7 +1018,7 @@ export function createShareGrantRoutes(
         throw relayError("invalid_chat", "chat is not shareable");
       }
       const createFor = (recipientUserId: string | null) =>
-        storage.createShare(namedShareRows(named, recipientUserId, email));
+        storage.createShare({ ...namedShareRows(named, recipientUserId, email), email });
       // An account being deleted counts as no account: its address gets the
       // pending invite any other address gets, and the reply stays the same.
       // Only a granter who no longer owns the workspace is refused both.

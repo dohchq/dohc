@@ -9726,6 +9726,7 @@ function createShareViewFilesForOperation(operation: DesktopWorkspaceOperation):
           recordRefusals: input.recordRefusals,
           recordCollisions: input.recordCollisions,
           recordChangedPaths: input.recordChangedPaths,
+          shareStands: input.shareStands,
         });
       // A waiting New group hears of chat the pull brought.
       if (pulled.applied > 0) {

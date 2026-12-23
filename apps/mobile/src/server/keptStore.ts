@@ -55,6 +55,7 @@ export const CACHE_FILE = "cache.db";
  * `notice_lists`: each account's last whole Notice list, as JSON. `notice_marks`: its marks the server hasn't taken,
  * in the order they were made, each with the key the phone made for it, so a retried insert finds its row.
  * `sketch_drafts`: each sketch's unsaved changes, as JSON.
+ * `message_drafts`: each composer's unsent text, by the chat and the lane of it that the composer writes to.
  */
 export const KEPT_SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,6 +103,15 @@ CREATE TABLE IF NOT EXISTS sketch_drafts (
   object_id TEXT NOT NULL,
   draft TEXT NOT NULL,
   PRIMARY KEY (origin, account_id, workspace_id, object_id)
+) STRICT;
+CREATE TABLE IF NOT EXISTS message_drafts (
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  chat_id TEXT NOT NULL,
+  lane TEXT NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (origin, account_id, workspace_id, chat_id, lane)
 ) STRICT`;
 
 /**
@@ -145,7 +155,14 @@ function formatOf(sql: string) {
 
 /** Deletes every row kept.db holds for the account, in the caller's transaction. Sign out runs it in one commit. */
 export async function deleteAccountRows(sql: Sql, account: { origin: string; userId: string }) {
-  for (const table of ["outbox", "notice_lists", "notice_marks", "captures", "sketch_drafts"])
+  for (const table of [
+    "outbox",
+    "notice_lists",
+    "notice_marks",
+    "captures",
+    "sketch_drafts",
+    "message_drafts",
+  ])
     await sql.run(`DELETE FROM ${table} WHERE origin = ? AND account_id = ?`, [
       account.origin,
       account.userId,

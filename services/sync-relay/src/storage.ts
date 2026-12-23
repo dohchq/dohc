@@ -184,7 +184,7 @@ import * as agentConnectionStorage from "./storage/agentConnections";
 import * as personalAgentStorage from "./storage/personalAgents";
 import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
-import { canvasShareOf, canvasShareRecipient } from "./storage/canvasShares";
+import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
@@ -522,8 +522,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     if (!layouts.size) return;
     this.tx(() => {
       const insert = this.db
-        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
-        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+        .prepare(`INSERT INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
+        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?
+        ON CONFLICT (workspace_id,original) DO UPDATE SET projected=excluded.projected, byte_length=excluded.byte_length`);
       for (const [original, layout] of layouts)
         insert.run(layout.sha256, layout.byteLength, workspaceId, original);
     });
@@ -1859,7 +1860,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return logStorage.appendLogBatch(this, input);
   }
 
-  createShare(input: { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow }): boolean {
+  createShare(input: Parameters<typeof sharesStorage.createShare>[1]): boolean {
     return sharesStorage.createShare(this, input);
   }
 
@@ -2207,6 +2208,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sharedCollections(shareId: string) {
     return sharedCollections(this, shareId);
+  }
+
+  namedShareRecipient(shareId: string) {
+    return namedShareRecipient(this, shareId);
   }
 
   canvasShareRecipient(shareId: string) {

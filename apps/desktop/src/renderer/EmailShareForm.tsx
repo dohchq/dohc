@@ -236,8 +236,9 @@ export function EmailShareForm(props: {
         }),
       };
       sent = true;
-      const result = await bridge().createRelayShare(payload);
-      props.onSent?.();
+      const result = await bridge()
+        .createRelayShare(payload)
+        .finally(() => props.onSent?.());
       if (current()) {
         if (warned) automations.forget();
         setInvited({ result, share: asked });

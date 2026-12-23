@@ -1,10 +1,11 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { X } from "../icons";
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, ScrollView, StyleSheet, Text } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, Platform, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
@@ -20,16 +21,24 @@ import type {
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
-import { draftOf, editorKind, valueOf, type Draft, type EditorKind } from "./collectionFields";
+import {
+  draftOf,
+  editorKind,
+  heldInstead,
+  valueOf,
+  type Draft,
+  type EditorKind,
+} from "./collectionFields";
 import { recordKey, type WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
 
 // One field of the open record, changed in a sheet: Cancel and Save in its header, as iOS edits a value. Save sends the
-// change and closes the sheet; the record's screen shows it saving, or the Collection's refusal.
+// change and closes the sheet; the record's screen shows it saving, or the Collection's refusal. When the change can't be
+// sent, as when another home opened meanwhile, the sheet stays with what was entered and says so.
 
-/** `value` is the JSON of a value to start from instead of the record's: one a change the server refused held. */
+/** `value` is the JSON of a value to start from instead of the record's: one a change that didn't save held. */
 export function FieldEditorScreen() {
   const { field: fieldId, value } = useLocalSearchParams<{ field?: string; value?: string }>();
   const { collections } = useAccountStores();
@@ -47,11 +56,15 @@ export function FieldEditorScreen() {
       ...(pending && pending.change.fieldId === fieldId ? pending.relationLabels : undefined),
     };
     const fileNames = { ...current?.files, ...pending?.fileNames };
-    return edit && collections ? { store: collections, edit, labels, fileNames } : null;
+    const unsaved = pending !== undefined && pending.state.kind !== "saved";
+    const reread = unsaved && pending.reread === true;
+    return edit && collections
+      ? { store: collections, edit, labels, fileNames, unsaved, reread }
+      : null;
   });
   const kind = opened ? editorKind(opened.edit.field) : null;
   if (!opened || !kind) return <ScreenFailure text={collectionWords.recordMissing} />;
-  const { store, edit, labels, fileNames } = opened;
+  const { store, edit, labels, fileNames, unsaved, reread } = opened;
   const current = edit.from.value;
   return (
     <Editor
@@ -65,6 +78,8 @@ export function FieldEditorScreen() {
       kind={kind}
       start={value === undefined ? current : parsed(value, current)}
       current={current}
+      unsaved={unsaved}
+      reread={reread}
       initialLabels={labels}
       initialFiles={fileNames}
       onSave={(next, nextLabels, nextFiles) => store.change(edit, next, nextLabels, nextFiles)}
@@ -91,13 +106,17 @@ function Editor(props: {
   kind: EditorKind;
   start: RecordValue;
   current: RecordValue;
+  /** The field shows a change that didn't save, so Save sends even the record's own value to settle it. */
+  unsaved: boolean;
+  /** Reload read the record since that change, so Save replaces what it holds now. */
+  reread: boolean;
   initialLabels: Readonly<Record<string, string>>;
   initialFiles: Readonly<Record<string, string>>;
   onSave(
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): void;
+  ): boolean;
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
@@ -112,6 +131,7 @@ function Editor(props: {
   }, []);
   const upload = useAttachmentUpload({ store, tableId, revision, revisionSha256, onUploaded });
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
+  const sent = useRef(false);
   const [startDraft] = useState(() => JSON.stringify(draft));
   const typed = upload.uploadingField !== null || JSON.stringify(draft) !== startDraft;
   usePreventRemove(typed && !leaving, ({ repeat }) => {
@@ -121,18 +141,25 @@ function Editor(props: {
   });
   useEffect(() => leaving?.(), [leaving]);
   const save = (next: Draft = draft) => {
-    if (leaving || upload.uploadingField !== null) return;
+    if (sent.current || leaving || upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
       haptics.refused();
       return;
     }
-    if (JSON.stringify(result.value) !== JSON.stringify(props.current))
-      props.onSave(
+    if (
+      (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) &&
+      !props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
         kind === "attachment" ? files : undefined,
-      );
+      )
+    ) {
+      haptics.refused();
+      Alert.alert(collectionWords.recordMissing);
+      return;
+    }
+    sent.current = true;
     setLeaving(() => () => router.back());
   };
   const loadRelations = useCallback(
@@ -167,10 +194,25 @@ function Editor(props: {
     [field.name, theme, router, uploading, headerActions],
   );
   const header = <Stack.Screen options={options} />;
+  const held = props.reread
+    ? heldInstead(field, props.start, props.current, props.initialFiles, props.initialLabels)
+    : null;
+  const now =
+    held === null ? null : (
+      <Text style={[styles.now, { color: theme.muted }]}>{sharingWords.valueNow(held)}</Text>
+    );
   if (kind === "relation")
     return (
       <>
         {header}
+        {now ? (
+          <ScrollView
+            style={[styles.above, { backgroundColor: theme.bg }]}
+            contentContainerStyle={styles.aboveText}
+          >
+            {now}
+          </ScrollView>
+        ) : null}
         <RelationPicker
           name={field.name}
           many={field.relation?.many === true}
@@ -197,6 +239,7 @@ function Editor(props: {
         keyboardShouldPersistTaps="handled"
       >
         {header}
+        {now}
         <FieldInput
           field={field}
           draft={draft}
@@ -278,6 +321,10 @@ function HeaderButton(props: {
 
 const styles = StyleSheet.create({
   screen: { padding: 16, gap: 8 },
+  now: { fontSize: 17, lineHeight: 22 },
+  // Many linked records scroll here, so the list below keeps its room.
+  above: { flexGrow: 0, maxHeight: 120 },
+  aboveText: { paddingHorizontal: 16, paddingTop: 16 },
   headerButton: {
     minHeight: TOUCH,
     justifyContent: "center",

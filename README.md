@@ -32,7 +32,10 @@ Your files and app source live in a folder on your computer. You can work offlin
 <details>
 <summary>Desktop screenshot</summary>
 
-![The dohc desktop with a Room conversation, a form and its records on one canvas.](social-assets/readme/desktop.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/desktop-dark.png">
+  <img src="social-assets/readme/desktop-light.png" width="100%" alt="A Lisbon trip on a dohc canvas, with a trip planner app, its guest list, the trip plan and a Room conversation in front of a pixel art valley.">
+</picture>
 
 </details>
 

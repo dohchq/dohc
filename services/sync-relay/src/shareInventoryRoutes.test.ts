@@ -27,7 +27,7 @@ function seed(
   storage: SyncRelayStorage,
   id: string,
   workspaceId = WORKSPACE,
-  selector: unknown = { paths: ["Trip"], versionId: null },
+  selector: unknown = { paths: [`Trip/${id}`], versionId: null },
 ) {
   storage.createShare({
     share: {

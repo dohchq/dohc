@@ -16,6 +16,8 @@ export const documentWords = {
   couldntOpen: "dohc could not open this file.",
   /** Phone: under "dohc could not open this file." when the editor files could not be written for lack of space. */
   notEnoughStorage: "Not enough storage on this phone. Free up space, then choose Try again.",
+  /** Phone: under "dohc could not open this file." when the page's editor ended with edits the server hadn't confirmed. */
+  editsMayBeLost: "Your latest edits may not have been saved. Choose Try again to check.",
   noLongerAvailable: "This file is no longer available at this path.",
   couldNotOpenForEditing,
   documentActions: "Document actions",

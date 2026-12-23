@@ -198,14 +198,22 @@ export function restoreCanvasRoom(
 }
 
 /** The person a canvas share is for, by account or by a pending invite's email. */
-export function canvasShareRecipient(
+export function canvasShareRecipient(storage: StorageContext, shareId: string) {
+  return canvasShareOf(storage, shareId)?.part === "canvas"
+    ? namedShareRecipient(storage, shareId)
+    : null;
+}
+
+/** The person a share was made for, by account or by a pending invite's email. */
+export function namedShareRecipient(
   storage: StorageContext,
   shareId: string,
 ): { userId: string | null; email: string | null } | null {
-  if (canvasShareOf(storage, shareId)?.part !== "canvas") return null;
   const row = storage.db
     .prepare(
-      "SELECT principal_user_id, principal_email FROM sync_relay_share_grants WHERE share_id = ? LIMIT 1",
+      `SELECT principal_user_id, principal_email FROM sync_relay_share_grants
+         WHERE share_id = ? AND parent_grant_id IS NULL AND principal_kind IN ('user', 'email')
+         ORDER BY created_at_ms, grant_id LIMIT 1`,
     )
     .get(shareId);
   if (!row) return null;

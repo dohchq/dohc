@@ -460,6 +460,18 @@ it("opens each saved page by placement without any work lookups", async () => {
   close();
 });
 
+it("treats a work card from a newer dohc as work even when it carries a browser field", async () => {
+  const card = { id: "one", reference: ref(1), browser: { url: "not an address" } };
+  const s = setup([card]);
+  s.server.on("POST", path, reply({ [ref(1)]: list }));
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Stock" }));
+  await s.open("one");
+  expect(s.openList).toHaveBeenCalled();
+  expect(s.loadBrowser).not.toHaveBeenCalled();
+  close();
+});
+
 it("keeps private, local and server destinations visible without opening them", async () => {
   const cards = [
     web("private", "https://example.org/", "incognito"),

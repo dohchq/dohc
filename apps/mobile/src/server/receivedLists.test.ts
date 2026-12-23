@@ -74,7 +74,7 @@ describe("lists for a specific phone invitation", () => {
     await expect(load()).rejects.toMatchObject({ problem: "invalid" });
   });
   it("resends only on request with the original revision, key and record version", async () => {
-    const { server, client, signal, onSignedOut } = setup();
+    const { server, client, onSignedOut } = setup();
     const writeRevision = "e".repeat(64);
     const args = {
       revision: description.revision,
@@ -99,31 +99,25 @@ describe("lists for a specific phone invitation", () => {
       ok({ rulesChanged: true }),
       ok({ saved: {} }),
     );
-    const save = () => writeList(client, "share-1", edit, signal);
+    const save = () => writeList(client, "share-1", edit);
     await expect(save()).rejects.toMatchObject({ problem: "not-found" });
     expect(onSignedOut).not.toHaveBeenCalled();
     expect(server.calls).toHaveLength(1);
     expect(await save()).toEqual({ kind: "saved", version: 5, priorValue: "White paper" });
     expect(server.calls.map((c) => c.body)).toEqual([edit, edit]);
     expect(
-      await writeList(
-        client,
-        "share-1",
-        {
-          operation: "collectionCreate",
-          writeRevision,
-          args: { ...args, values: { name: "Ink" } },
-        },
-        signal,
-      ),
+      await writeList(client, "share-1", {
+        operation: "collectionCreate",
+        writeRevision,
+        args: { ...args, values: { name: "Ink" } },
+      }),
     ).toEqual({ kind: "saved", id: "ink" });
     expect(
-      await writeList(
-        client,
-        "share-1",
-        { operation: "collectionDelete", writeRevision, args: target },
-        signal,
-      ),
+      await writeList(client, "share-1", {
+        operation: "collectionDelete",
+        writeRevision,
+        args: target,
+      }),
     ).toMatchObject({ kind: "refused", code: "stale_record" });
     expect(await save()).toEqual({ kind: "rulesChanged" });
     await expect(save()).rejects.toMatchObject({ problem: "invalid" });
