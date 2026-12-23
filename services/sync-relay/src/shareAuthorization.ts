@@ -61,7 +61,7 @@ type ShareAuthorizationStorage = Pick<
   | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "sharedCollections">> & {};
+  Partial<Pick<SyncRelayStorage, "sharedCollections">>;
 
 export interface AuthorizedShareAction<Selector extends AnyShareSelector = AnyShareSelector> {
   ok: true;

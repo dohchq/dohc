@@ -629,8 +629,8 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 `/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
 checks on every call; one that ends within a minute isn't opened again. The
-owner's own current publications and official workspace apps launch directly
-without a duplicate phone review ceremony. So the owner's desktop sends an app
+owner's own current publications launch directly without a duplicate phone
+review ceremony. So the owner's desktop sends an app
 someone else can edit, or could, only once the owner approved that exact source
 there (`phoneAppSender.ts`).
 

@@ -441,10 +441,6 @@ it.each(["comment"] as const)(
   },
 );
 
-// A person in the owner's workspace opens a live document through the
-// workspace share. The relay checks the path with the workspace file reach
-// and admits only Edit.
-
 describe("desktop account session standing", () => {
   const desktopSessionFixture = (routeLimits = limits) =>
     fixture(
