@@ -146,6 +146,8 @@ export interface CloudSyncSnapshot {
   syncFailure: CloudSyncFailure | null;
   // A pass someone asked for with retryNow is running.
   retrying: boolean;
+  // Another of the owner's computers waits for this workspace's changes.
+  anotherListens?: true;
 }
 
 export interface CloudSyncEngine {
@@ -1022,6 +1024,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         sharingDeclined: sharingDeclined.map((declined) => ({ ...declined })),
         syncFailure: syncFailure ? { ...syncFailure } : null,
         retrying,
+        ...(watched ? { anotherListens: true as const } : {}),
       };
     },
 
