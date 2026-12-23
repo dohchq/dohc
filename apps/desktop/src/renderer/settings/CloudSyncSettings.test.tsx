@@ -472,7 +472,7 @@ describe("Turn on dohc Drive", () => {
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
-    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    expect(screen.getByText(/paused or unavailable right now/)).toBeTruthy();
     const report = vi.mocked(settings.onError).mock.calls[0]![0];
     expect(report.message).toBe("Could not connect to dohc Drive.");
     expect(readError(report.cause).cause).toContain("drive-code-http-403");
@@ -674,7 +674,7 @@ describe("Turn on dohc Drive", () => {
     expect(settings.onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
-    expect(screen.queryByText(/keep working locally/i)).toBeNull();
+    expect(screen.queryByText(/paused or unavailable right now/)).toBeNull();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
   });
 

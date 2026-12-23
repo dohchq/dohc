@@ -527,7 +527,11 @@ export function CloudSyncSettings(props: {
       ) : (
         <>
           {/* A home that belongs to Drive syncs nowhere else. */}
-          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : (
+          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : drive.kind === "failed" ? (
+            <SecondaryButton data-testid="settings-cloud-drive" onClick={() => void turnOnDrive()}>
+              Try dohc Drive again
+            </SecondaryButton>
+          ) : (
             <SecondaryButton
               data-testid="settings-cloud-connect"
               disabled={drive.kind === "starting"}
@@ -536,14 +540,24 @@ export function CloudSyncSettings(props: {
               Use your own server
             </SecondaryButton>
           )}
-          <PrimaryButton
-            ref={connectButton}
-            data-testid="settings-cloud-drive"
-            disabled={drive.kind === "starting"}
-            onClick={() => void turnOnDrive()}
-          >
-            {drive.kind === "starting" ? "Starting…" : "Turn on dohc Drive"}
-          </PrimaryButton>
+          {drive.kind === "failed" && workspaceServer !== DRIVE_SERVER_ORIGIN ? (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-connect"
+              onClick={() => props.cloud.onConnect()}
+            >
+              Use your own server
+            </PrimaryButton>
+          ) : (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-drive"
+              disabled={drive.kind === "starting"}
+              onClick={() => void turnOnDrive()}
+            >
+              {drive.kind === "starting" ? "Starting…" : "Turn on dohc Drive"}
+            </PrimaryButton>
+          )}
         </>
       )}
     </SettingRow>

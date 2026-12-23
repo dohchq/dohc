@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudStatusResult } from "../ipc/bridgeContract";
@@ -68,7 +68,13 @@ describe("CloudLogin", () => {
     expect(screen.getByTestId("workspace-shell-error").textContent).toContain(
       "Could not connect to dohc Drive.",
     );
-    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    expect(screen.getByText(/paused or unavailable right now/)).toBeTruthy();
+    // Drive can't help now, so the way that can comes first.
+    const choices = within(screen.getByTestId("cloud-drive")).getAllByRole("button");
+    expect(choices.map((button) => button.textContent)).toEqual([
+      "Use your own server",
+      "Try dohc Drive again",
+    ]);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Details" }));
     await user.click(screen.getByRole("button", { name: "Copy details" }));

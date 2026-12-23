@@ -92,7 +92,8 @@ function ChoiceButton(props: {
 export function DriveConnectionHelp() {
   return (
     <span className="block text-[12px] leading-relaxed text-muted">
-      You can keep working locally and try again later. <DriveInfoLink />
+      dohc Drive is paused or unavailable right now. Your work on this computer is fine, and you can
+      sync with your own server. <DriveInfoLink />
     </span>
   );
 }
@@ -630,24 +631,44 @@ export function CloudLogin(
             </>
           ) : (
             <div data-testid="cloud-drive" className="mt-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <PrimaryButton
-                  ref={driveButton}
-                  data-testid="cloud-drive-connect"
-                  onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
-                  disabled={connecting}
-                >
-                  {connecting ? "Opening your browser…" : "Sign in to dohc Drive"}
-                </PrimaryButton>
-                {driveFailed ? null : <DriveInfoLink />}
-              </div>
-              <ChoiceButton
-                testId="cloud-own-server"
-                disabled={connecting}
-                onClick={() => choose(true)}
-              >
-                Use your own server
-              </ChoiceButton>
+              {driveFailed ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <PrimaryButton
+                    ref={driveButton}
+                    data-testid="cloud-own-server"
+                    onClick={() => choose(true)}
+                  >
+                    Use your own server
+                  </PrimaryButton>
+                  <SecondaryButton
+                    data-testid="cloud-drive-connect"
+                    onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
+                  >
+                    Try dohc Drive again
+                  </SecondaryButton>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PrimaryButton
+                      ref={driveButton}
+                      data-testid="cloud-drive-connect"
+                      onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
+                      disabled={connecting}
+                    >
+                      {connecting ? "Opening your browser…" : "Sign in to dohc Drive"}
+                    </PrimaryButton>
+                    <DriveInfoLink />
+                  </div>
+                  <ChoiceButton
+                    testId="cloud-own-server"
+                    disabled={connecting}
+                    onClick={() => choose(true)}
+                  >
+                    Use your own server
+                  </ChoiceButton>
+                </>
+              )}
             </div>
           )}
         </>
