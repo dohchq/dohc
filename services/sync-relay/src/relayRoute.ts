@@ -41,6 +41,7 @@ import { notFound } from "./errors";
 import { MAX_ORIGIN_ID_CHARS } from "./wireLimits";
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
 import { parseMessageDeleteRoute, type MessageDeleteRoute } from "./messageDeleteRoute";
+import { parseBrowserWorkspacesRoute, type BrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { parseCanvasShareRoute, type CanvasShareRoute } from "./canvasShareRoutes";
 
 export type SyncRelayRoute =
@@ -116,6 +117,7 @@ export type SyncRelayRoute =
   | { route: "presence"; workspaceId: string }
   | { route: "share-presence"; shareId: string }
   | MessageDeleteRoute
+  | BrowserWorkspacesRoute
   | CanvasShareRoute;
 
 export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
@@ -291,6 +293,8 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   // Direct messages were removed. "direct" stays reserved as a workspace id (parseWorkspaceId), so their old paths answer like an unknown route.
   if (parts[1] === "direct") throw notFound();
+  const browserWorkspacesRoute = parseBrowserWorkspacesRoute(parts);
+  if (browserWorkspacesRoute) return browserWorkspacesRoute;
   const messageDeleteRoute = parseMessageDeleteRoute(parts);
   if (messageDeleteRoute) return messageDeleteRoute;
   const canvasShareRoute = parseCanvasShareRoute(parts);

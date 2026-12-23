@@ -191,6 +191,7 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createMessageDeleteRoute } from "./messageDeleteRoute";
+import { createBrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
 import { createPresenceRoutes } from "./presenceRoutes";
@@ -1139,6 +1140,11 @@ export function createSyncRelayHandler({
     return url === null ? {} : { canvasInvitationUrl: url };
   };
   const respondToMessageDelete = createMessageDeleteRoute({ storage, nowMs, shareWebOrigin });
+  const respondToBrowserWorkspaces = createBrowserWorkspacesRoute({
+    storage,
+    shareWebOrigin,
+    hasValidRelayExchangeKey,
+  });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
     nowMs,
@@ -2222,6 +2228,7 @@ export function createSyncRelayHandler({
     "share-presence": (request, route, actor) =>
       respondToSharePresence(request, route.shareId, actor.userId),
     "message-delete": respondToMessageDelete,
+    "browser-workspaces": respondToBrowserWorkspaces,
     "owner-collection-writes": (request, route, actor) =>
       readOwnerCollectionWrites(request, route, actor.userId, storage),
     // The granter's half. Ownership is derived from the workspace, never from

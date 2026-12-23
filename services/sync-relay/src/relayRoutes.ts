@@ -29,6 +29,7 @@ import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
 import { MAX_BLOB_BYTES } from "./wireLimits";
 import { MESSAGE_DELETE_ROUTE_DECLARATIONS } from "./messageDeleteRoute";
+import { BROWSER_WORKSPACES_ROUTE_DECLARATIONS } from "./browserWorkspacesRoute";
 import { CANVAS_SHARE_ROUTE_DECLARATIONS } from "./canvasShareRoutes";
 import { WORKSPACE_SECRET_MAX_BODY_BYTES } from "./workspaceSecretRoutes";
 
@@ -390,6 +391,7 @@ export const RELAY_ROUTES = {
     pattern: "/sync/:workspaceId/proposals/:proposalId/:decision",
   },
   ...MESSAGE_DELETE_ROUTE_DECLARATIONS,
+  ...BROWSER_WORKSPACES_ROUTE_DECLARATIONS,
   ...CANVAS_SHARE_ROUTE_DECLARATIONS,
 } as const satisfies RelayRouteDeclarations<SyncRelayRoute>;
 

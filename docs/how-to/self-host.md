@@ -547,7 +547,7 @@ Send the key in the `x-dohc-publication-feed-key` header. A missing or wrong key
   Each event names the app's publication, version, entry file, whether it is still live, and the SHA-256 and size of each file.
 - `GET http://sync-relay:1788/internal/app-publications/<publication>/files/<sha256>` returns one listed file's bytes.
 
-The feed never includes apps published only for the owner or for workspace members, owner accounts or emails, share links, or workspace files.
+The feed never includes apps published only for the owner or to the workspace, owner accounts or emails, share links, or workspace files.
 To act on what a reviewer finds, [disable the published app](#disable-a-published-app).
 
 ## Run automations on the server
