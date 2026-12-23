@@ -115,13 +115,23 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
 const RECORDS_PER_TABLE = 5;
 const TABLES_AT_ONCE = 8;
 
-/** Asks each table for the records holding `query`, as the table's own Search does. */
+/** The longest search a table's own read takes. */
+export const MOST_RECORD_SEARCH = 200;
+
+/**
+ * Asks each table for the records holding `query`, as the table's own Search
+ * does. It lists the tables each time, since a table refuses a read that
+ * names rules it has since changed.
+ */
 export async function findRecords(
   workspaceId: string,
-  tables: readonly LibraryItem[],
   query: string,
+  hidden: (path: string) => boolean,
   signal: AbortSignal,
 ) {
+  const tables = (await readTables(workspaceId, signal)).filter(
+    ({ source }) => source.kind === "table" && !hidden(source.path),
+  );
   const needle = foldCase(query);
   const items: LibraryItem[] = [];
   let missed = false;

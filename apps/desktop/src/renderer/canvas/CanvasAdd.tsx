@@ -58,6 +58,7 @@ import {
   containingFolder,
   findContent,
   findRecords,
+  MOST_RECORD_SEARCH,
   widgetLocations,
   sourceKey,
   type WidgetLocation,
@@ -511,20 +512,20 @@ export function CanvasAdd({
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
   // Table records live outside the search index, so each table answers for its own.
-  const canFindRecords = !!phrase && phrase.length <= 512 && !!tables.value?.length;
+  const canFindRecords =
+    !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
   const records = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
-    load: (signal) => findRecords(ctx.workspaceId, tables.value ?? [], phrase, signal),
+    load: (signal) =>
+      findRecords(ctx.workspaceId, phrase, (path) => insideFolders(deletedFolders, path), signal),
   });
-  useEffect(() => {
-    if (canFindRecords) void records.retry();
-  }, [canFindRecords, tables.value, phrase, records.retry]);
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
     const searchWork = () => {
       void content.retry();
       if (canRecall) void recall.retry();
+      if (canFindRecords) void records.retry();
     };
     const timer = setTimeout(searchWork, 150);
     // A note can settle after the first search has already finished.
@@ -538,7 +539,15 @@ export function CanvasAdd({
       refresh.cancel();
       stop();
     };
-  }, [phrase, content.retry, ctx.workspaceId, canRecall, recall.retry]);
+  }, [
+    phrase,
+    content.retry,
+    ctx.workspaceId,
+    canRecall,
+    recall.retry,
+    canFindRecords,
+    records.retry,
+  ]);
   const searching =
     (!!phrase && phrase.length <= 1000 && !content.value && !content.error) ||
     (canRecall && !recall.value && !recall.error) ||

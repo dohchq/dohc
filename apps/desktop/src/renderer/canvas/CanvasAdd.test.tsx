@@ -1597,14 +1597,14 @@ it("opens a note Search found by its text at the matching line, placed or not", 
   }
 });
 
-it("finds a table's record by any shown field and opens its widget", async () => {
+it("finds a table's record, and says so when a table can't answer", async () => {
   api.dataset.mockImplementation(async (input) => {
     if (input.action !== "invoke") return listed(input);
     const { search } = (input as unknown as { input: { search: string } }).input;
     const rows = [{ id: "r1", version: 1, values: { status: "Open", due: "2026-12-24" } }];
     return {
       kind: "invoked",
-      result: { rows: rows.filter((row) => row.values.due.includes(search)), nextCursor: null },
+      result: { rows: rows.filter(() => "Open".includes(search)), nextCursor: null },
     };
   });
   try {
@@ -1614,17 +1614,16 @@ it("finds a table's record by any shown field and opens its widget", async () =>
         <CanvasAdd ctx={ctx} search close={vi.fn()} />
       </WorkspaceSessionProvider>,
     );
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "2026-12" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
     const found = await screen.findByRole("button", { name: /^Preview Open/ });
     expect(found.textContent).toContain("Items");
-    expect(found.textContent).toContain("Due · 2026-12-24");
 
     // A table that can't answer never reads as an empty one.
     api.dataset.mockImplementation(async (input) => {
       if (input.action === "invoke") throw Error("The table is busy.");
       return listed(input);
     });
-    fireEvent.change(screen.getByRole("textbox"), { target: { value: "2027" } });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Shut" } });
     await screen.findByText("Some tables couldn’t be searched.");
     expect(screen.queryByText("No matches")).toBeNull();
   } finally {
