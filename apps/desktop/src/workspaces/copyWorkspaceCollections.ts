@@ -1,5 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
 import {
   DATASET_METADATA_MAX_BYTES,
   parseDatasetDefinition,
@@ -117,7 +117,10 @@ async function readNamed(
     // It may be a Collection whose file broke, so it is named and not passed over.
     return unreadable(null);
   }
-  const { datasetId, schemaPath, operationsPath } = (value ?? {}) as Record<string, unknown>;
+  const { formatVersion, datasetId, schemaPath, operationsPath } = (value ?? {}) as Record<
+    string,
+    unknown
+  >;
   if (typeof datasetId !== "string" || !UUID.test(datasetId)) return null;
   try {
     const definition = parseDatasetDefinition(value, { descriptorPath: path });
@@ -147,8 +150,21 @@ async function readNamed(
       },
     };
   } catch {
-    return unreadable(datasetId, [schemaPath, operationsPath]);
+    if (formatVersion !== 2) return unreadable(datasetId, [schemaPath, operationsPath]);
+    // Format 2 names its sources from its own folder, or not at all.
+    const sources = [schemaPath ?? "schema.sql", operationsPath ?? "operations.js"];
+    return unreadable(
+      datasetId,
+      sources.map((source) =>
+        typeof source === "string" ? posix.join(posix.dirname(path), source) : source,
+      ),
+    );
   }
+}
+
+/** Whether this file is a Collection's dataset.json, even a broken one. */
+export async function namesCollection(rootPath: string, path: string): Promise<boolean> {
+  return isDatasetDescriptor(path) && (await readNamed(rootPath, path, new Set())) !== null;
 }
 
 /**

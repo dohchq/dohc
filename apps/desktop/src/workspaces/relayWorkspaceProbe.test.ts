@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  RelayClaimRefusedError,
   RelayUnauthorizedError,
   RelayUnreachableError,
   RelayWorkspaceUnavailableError,
@@ -36,7 +35,7 @@ describe("assertServerKeepsWorkspace", () => {
   it("refuses only when the server answers that it lacks the workspace", async () => {
     await expect(
       ask(async () => Response.json({ ok: false, code: "not_found" }, { status: 404 })),
-    ).rejects.toBeInstanceOf(RelayClaimRefusedError);
+    ).rejects.toBeInstanceOf(RelayWorkspaceUnavailableError);
     // A proxy's own 404 isn't the server's answer.
     for (const body of [null, "<h1>Not found</h1>", "{}"])
       await expect(ask(async () => new Response(body, { status: 404 }))).rejects.toThrow("(404)");

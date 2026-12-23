@@ -360,6 +360,19 @@ describe("relaySyncEngine", () => {
     await sync.stop();
   });
 
+  it("says the same when it has to claim again first, and never claims meanwhile", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    pushMock.mockRejectedValueOnce(new RelayIdentityMissingError());
+    claimMock.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure?.cause).toBe("workspace-unavailable");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
   it("does not blame the server when this computer's own workspace was closed", async () => {
     const sync = engine({ capture: capture() });
     await sync.start();

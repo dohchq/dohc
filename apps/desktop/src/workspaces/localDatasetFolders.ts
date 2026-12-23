@@ -66,6 +66,22 @@ export async function localDatasetFolder(
 }
 
 /**
+ * Whether there is a folder at this place, for a caller that must not make
+ * one. A folder dohc can't trust counts, so that localDatasetFolder says why.
+ */
+export function hasLocalDatasetFolder(
+  rootPath: string,
+  folder: LocalDatasetFolder,
+  child: string,
+): Promise<boolean> {
+  return readOwnedLocalStateFolder(
+    rootPath,
+    `${FOLDERS[folder].path}/${child}`,
+    async (dir) => dir !== null,
+  );
+}
+
+/**
  * Reads the export folder with `read`, given the folder, or null when it is
  * missing or not one only this user can change. Refuses as
  * readOwnedLocalStateFolder does.

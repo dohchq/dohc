@@ -228,6 +228,7 @@ it("makes nothing when asked only for a copy this computer already keeps", async
     NoCollectionCopyError,
   );
   expect(mocks.open).not.toHaveBeenCalled();
+  expect(await readdir(join(f.input.rootPath, ".dohc/local"))).not.toContain("dataset-copies");
   await f.registry.get(f.input);
   await f.registry.get({
     ...f.input,

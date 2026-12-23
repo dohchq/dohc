@@ -237,6 +237,62 @@ describe("copyWorkspace", () => {
     expect(value.register).not.toHaveBeenCalled();
   });
 
+  it("stops when a dataset.json becomes a Collection's after it was sorted as a file", async () => {
+    const orders = collectionFiles("Orders", 1);
+    const stock = collectionFiles("Stock", 2);
+    for (const [path, text] of Object.entries({ ...orders.files, ...stock.files }))
+      await put(from, path, text);
+    await put(from, "Orders/dataset.json", '{"rows": 3}');
+    const { value } = host();
+    value.collections.kept.mockImplementation(async () => {
+      await put(from, "Orders/dataset.json", orders.files["Orders/dataset.json"]!);
+      return null;
+    });
+    await expect(copy(value)).rejects.toThrow("Orders/dataset.json changed");
+    expect(value.open).not.toHaveBeenCalled();
+    expect(value.register).not.toHaveBeenCalled();
+  });
+
+  it("removes nothing from a folder that took the new one's place, and never says to delete it", async () => {
+    const { files, revision } = collectionFiles("Orders", 1);
+    for (const [path, text] of Object.entries(files)) await put(from, path, text);
+    const { value, engine } = host();
+    value.collections.kept.mockImplementation(async () => ({
+      revision,
+      savedAtMs: 5,
+      archived: false,
+      unsent: 0,
+      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
+    }));
+    engine.startCollection.mockImplementation(async () => {
+      value.folderIdentity.mockResolvedValue(null);
+      await put(to, "Orders/dataset.json", "someone's own");
+      throw new Error("Too large.");
+    });
+    const error: Error = await copy(value).then(
+      () => expect.unreachable(),
+      (thrown) => thrown,
+    );
+    expect(error.message).toContain("moved or replaced");
+    expect(error.message).toContain("Check it before you delete anything.");
+    expect(error.message).not.toContain("you can delete it");
+    expect(await readFile(join(to, "Orders/dataset.json"), "utf8")).toBe("someone's own");
+    expect(value.register).not.toHaveBeenCalled();
+  });
+
+  it("copies nothing to a drive where it can't tell one folder from another", async () => {
+    const { value } = host();
+    const make = value.createFolder.getMockImplementation()!;
+    value.createFolder.mockImplementation(async (rootPath) => ({
+      ...(await make(rootPath)),
+      fresh: { folder: null as never },
+    }));
+    value.folderIdentity.mockResolvedValue(null);
+    await expect(copy(value)).rejects.toThrow("Choose a folder on another drive.");
+    expect(value.open).not.toHaveBeenCalled();
+    expect(value.register).not.toHaveBeenCalled();
+  });
+
   it("gives a canvas its own Room name when another canvas has it, and names a folder copied by hand", async () => {
     const twin = CANVAS.replace("0b", "1b");
     const byHand = `canvas-${CANVAS.replace("0b", "2b")}/canvas.dohc.json`;

@@ -16,6 +16,7 @@ import {
   type CopySource,
 } from "./copyWorkspaceFiles";
 import {
+  namesCollection,
   planCollections,
   type CollectionComing,
   type CollectionLeft,
@@ -160,14 +161,26 @@ export async function copyWorkspace(
   await readCopySource(rootPath, { leave, signal });
   signal?.throwIfAborted();
   const release = await host.holdNotes();
-  let created: CreatedWorkspace | null = null;
+  let created: { workspace: CreatedWorkspace; folder: string } | null = null;
+  const stillThere = async ({ workspace, folder }: NonNullable<typeof created>) =>
+    (await host.folderIdentity(workspace).catch(() => null)) === folder;
+  const assertStillThere = async (made: NonNullable<typeof created>) => {
+    if (!(await stillThere(made)))
+      throw new WorkspaceCopyStoppedError(
+        "The new folder was moved or replaced while dohc was copying.",
+      );
+  };
   try {
     const { workspace, fresh } = await host.createFolder(input.destination);
     if (!fresh)
       throw new WorkspaceCopyStoppedError(
         "That folder already has something in it. Choose a new folder.",
       );
-    created = workspace;
+    if (fresh.folder === null)
+      throw new WorkspaceCopyStoppedError(
+        "dohc can't copy to that drive, because it can't tell if a folder there is replaced. Choose a folder on another drive.",
+      );
+    created = { workspace, folder: fresh.folder };
     const to = workspace.rootPath;
     // The folder's real place is known only now.
     await assertSeparateDestination(to, host.workspaceRoots());
@@ -185,6 +198,9 @@ export async function copyWorkspace(
     for (const { files } of plan.coming)
       for (const [path, text] of files)
         if ((await readFile(join(to, path), "utf8")) !== text) throw changedWhileCopying(path);
+    const expected = new Set(plan.coming.flatMap(({ files }) => [...files.keys()]));
+    for (const { path } of source.files)
+      if (!expected.has(path) && (await namesCollection(to, path))) throw changedWhileCopying(path);
     // Read after the old files were hashed, so a later change to one still stops the copy.
     const canvases = await readCanvases(rootPath, source);
     const automations = await readAutomations(rootPath, source);
@@ -223,6 +239,8 @@ export async function copyWorkspace(
       }
       // Without its records, a Collection's files would look like the Collection.
       const used = new Set(started.flatMap(({ collection }) => [...collection.files.keys()]));
+      // A folder that took this one's place can hold someone's own files at the same paths.
+      if (failed.length > 0) await assertStillThere(created);
       for (const { name, files } of failed) {
         report.collectionsLeft.push({ name, reason: "failed" });
         for (const path of files.keys())
@@ -265,17 +283,17 @@ export async function copyWorkspace(
     await copied.assertUnchanged();
     await host.assertCopyable();
     await assertSeparateDestination(to, host.workspaceRoots());
-    if ((await host.folderIdentity(workspace)) !== fresh.folder)
-      throw new WorkspaceCopyStoppedError(
-        "The new folder was moved or replaced while dohc was copying.",
-      );
+    await assertStillThere(created);
     signal?.throwIfAborted();
     host.register(workspace);
     return report;
   } catch (error) {
     if (created === null) throw error;
+    const { rootPath: to } = created.workspace;
     throw new WorkspaceCopyStoppedError(
-      `${errorMessage(error)} The unfinished copy is in ${created.rootPath}. dohc doesn't list it, and you can delete it.`,
+      (await stillThere(created))
+        ? `${errorMessage(error)} The unfinished copy is in ${to}. dohc doesn't list it, and you can delete it.`
+        : `${errorMessage(error)} The unfinished copy was in ${to}, but that folder may hold something else now. Check it before you delete anything.`,
       { cause: error },
     );
   } finally {

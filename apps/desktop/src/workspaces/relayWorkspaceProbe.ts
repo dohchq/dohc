@@ -2,7 +2,6 @@ import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import type { WorkspaceId } from "@dohc/workspace-contracts/engine";
 import {
   decodeRelayWorkspaceBootstrap,
-  RelayClaimRefusedError,
   RelayConflictError,
   RelayKeyEnvelopeMissingError,
   RelayUnreachableError,
@@ -12,7 +11,6 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { relayRequest } from "./relayRequest";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
-import { NOT_ON_SERVER } from "./syncFailureWords";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
 
@@ -51,7 +49,8 @@ export async function probeRelayWorkspace(input: {
  * server doesn't have, which would start an empty copy: this computer sends
  * only the changes made on it, and work from other devices stays missing while
  * sync looks finished. The probe must stop at the signal it gets, because
- * stopping sync waits for it.
+ * stopping sync waits for it. Throws RelayWorkspaceUnavailableError when the
+ * server answers that it doesn't have the workspace.
  */
 export async function assertServerKeepsWorkspace(
   probe: (signal: AbortSignal) => Promise<unknown>,
@@ -62,10 +61,6 @@ export async function assertServerKeepsWorkspace(
     await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    if (error instanceof RelayWorkspaceUnavailableError)
-      throw new RelayClaimRefusedError(
-        `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
-      );
     // A fetch that never reached the server rejects with a TypeError.
     if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();
     throw error;

@@ -106,6 +106,16 @@ it("names each Collection that stays, and leaves only its own files", async () =
   expect((await planCollections(root, paths, source(kept(revision)))).leave).toEqual(
     new Set(["Orders/dataset.json", "Orders/schema.sql", "Orders/operations.js"]),
   );
+  // Format 2 names them from its own folder, or leaves them out.
+  const { datasetId } = revision;
+  for (const named of [{}, { schemaPath: "schema.sql", operationsPath: "operations.js" }]) {
+    await put({
+      "Orders/dataset.json": JSON.stringify({ formatVersion: 2, datasetId, tables: [], ...named }),
+    });
+    expect((await planCollections(root, paths, source(kept(revision)))).leave).toEqual(
+      new Set(["Orders/dataset.json", "Orders/schema.sql", "Orders/operations.js"]),
+    );
+  }
 });
 
 it("leaves one Collection with an empty schema behind and takes the others", async () => {
