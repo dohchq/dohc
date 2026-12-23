@@ -916,7 +916,7 @@ describe("ChatLane", () => {
     expect(container.querySelector(".dohc-settle")).toBeNull();
   });
 
-  it("settles a message once when its thread is open beside it, even if the thread closes at once", async () => {
+  it("settles a message once when its thread is open beside it, even if the thread closes and opens again at once", async () => {
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [message({ id: "reply", body: "Here is a plan", authorKind: "agent" })],
     });
@@ -943,6 +943,8 @@ describe("ChatLane", () => {
     await waitFor(() => expect(settled).toEqual(["Here is a plan"]));
     fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
     await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(1));
+    fireEvent.click(screen.getByTestId("chats-lane-reply-in-thread"));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(2));
     await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
     expect(settled).toHaveLength(1);
   });

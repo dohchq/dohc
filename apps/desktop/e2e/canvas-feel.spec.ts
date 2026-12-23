@@ -260,6 +260,7 @@ test("@canvas-feel a tick and a sent message land once, and never again on a can
     await page.keyboard.press("Escape");
     const boxes = (await fieldCells(table, "Packed")).getByRole("checkbox");
     await expect(boxes).toHaveCount(1);
+    await expect(boxes).toHaveCSS("width", "15px");
     await expect(page.locator(".cv-saving")).toBeEmpty();
     const landings = await page.evaluateHandle(() => {
       const seen: string[] = [];

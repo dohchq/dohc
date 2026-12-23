@@ -170,12 +170,12 @@ export function ThreadedChat(props: {
   const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
   const stream = threads.top;
   const streamShown = !(narrow && openRootId !== null);
-  // Opening or closing a thread ends the motion, so the other copy never plays it again.
-  const settling = useRef({ id: props.settledMessageId, openRootId });
+  // Opening or closing a thread ends the motion for good, so no copy ever plays it again.
+  const settling = useRef({ id: props.settledMessageId, openRootId, ended: false });
   if (settling.current.id !== props.settledMessageId)
-    settling.current = { id: props.settledMessageId, openRootId };
-  const settledMessageId =
-    settling.current.openRootId === openRootId ? props.settledMessageId : null;
+    settling.current = { id: props.settledMessageId, openRootId, ended: false };
+  else if (settling.current.openRootId !== openRootId) settling.current.ended = true;
+  const settledMessageId = settling.current.ended ? null : props.settledMessageId;
 
   const chatIds = props.chatIds?.join("\n") ?? "";
   useEffect(() => {
