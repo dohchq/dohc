@@ -611,6 +611,11 @@ export async function openChatsView(page: Page): Promise<Locator> {
   return directory;
 }
 
+/** Waits for a zoom, fit, reveal or flick to finish. Measure positions after this. */
+export async function cameraStill(page: Page): Promise<void> {
+  await expect(page.locator(".cv-desk[data-cv-moving]")).toHaveCount(0);
+}
+
 export async function createCanvas(page: Page) {
   const current = page.locator("[data-current-canvas]");
   const before = (await current.count()) ? await current.getAttribute("data-current-canvas") : null;

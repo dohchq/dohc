@@ -5,7 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+import { cameraStill, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 const pages: Record<string, string> = {
   "/": `<title>Home</title><p>Hello from home</p><a id="next" href="/next">Next</a>
@@ -81,6 +81,7 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
 
     // A press the page sees as a person's, so Chromium keeps the entry it leaves in history.
     const press = async (url: string, id: string) => {
+      await cameraStill(page);
       const view = await first.getByTestId("browser-view-webview").boundingBox();
       const link = (await inGuest(
         url,
@@ -170,6 +171,7 @@ test("@canvas-browser reusing a browser reveals its cover on a zoomed canvas", a
     await button("New canvas").click();
     for (let i = 0; i < 7; i++) await button("Zoom in").click();
     await expect(page.locator("#cv-reset")).toHaveText("300%");
+    await cameraStill(page);
     // Far enough that the Room and the new browser can't fit together even at 10%.
     await page.locator("[data-current-canvas] .cv-stage").dispatchEvent("wheel", { deltaX: 90000 });
     await button("New canvas").click();
@@ -181,6 +183,7 @@ test("@canvas-browser reusing a browser reveals its cover on a zoomed canvas", a
     const browser = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
     await expect(browser.getByTestId("browser-view-webview")).toBeVisible();
     const other = page.locator(".cv-tabs button:not([aria-current])");
+    await cameraStill(page);
     const grip = (await browser.locator(".cv-grip").boundingBox())!;
     const tab = (await other.boundingBox())!;
     await page.mouse.move(grip.x + 20, grip.y + 12);
@@ -233,6 +236,7 @@ test("@canvas-browser opens sign-in addresses in full but saves them without the
     await expect(cards.first()).not.toContainText("secret");
 
     // Alt with a click opens the link beside the page rather than downloading it.
+    await cameraStill(page);
     const view = await cards.first().getByTestId("browser-view-webview").boundingBox();
     const link = (await app.evaluate(({ webContents }) =>
       webContents
@@ -286,6 +290,7 @@ test("@canvas-browser opens sign-in addresses in full but saves them without the
     const start = longCard.getByTestId("browser-open");
     // A long address scrolls inside its cover and leaves Open in reach.
     await expect(start).toBeVisible();
+    await cameraStill(desktop.page);
     const card = (await longCard.boundingBox())!;
     const box = (await start.boundingBox())!;
     expect(box.y + box.height).toBeLessThanOrEqual(card.y + card.height);

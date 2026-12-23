@@ -4,6 +4,7 @@ import { createServer, type RequestListener } from "node:http";
 import type { AddressInfo } from "node:net";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createCanvas,
   createSiblingWorkspaceDir,
@@ -674,6 +675,7 @@ function automation(app: LaunchedDesktopApp["app"]) {
 
 // A real click into the page, as the person makes it.
 async function press(page: Page, app: LaunchedDesktopApp["app"], url: string, id: string) {
+  await cameraStill(page);
   const view = await page
     .locator('[data-cv-kind="browser"]')
     .first()
