@@ -1,5 +1,6 @@
 import { jsonResponse } from "@dohc/service-http";
 import type { SignedInActor } from "@dohc/workspace-auth/session";
+import { FILE_PARTS_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { decodeWorkReferenceMapping } from "@dohc/workspace-engine-client/daemon";
 import {
   DiscussionActivityCapacityError,
@@ -13,6 +14,7 @@ import { observeRelayWrites } from "./relayWriteChanges";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
 import { stopAndRetireLiveNote } from "./serviceHostEnrollmentRoutes";
 import { ServiceHostRetirementConflict } from "./storage/serviceHostEnrollment";
+import { readsFileParts } from "./workspaceBlobRoutes";
 import {
   accountDisplayName,
   chatMentionBodies,
@@ -112,6 +114,7 @@ export function createWorkspaceReplicationRoutes(
     | "logHasMoreThan"
     | "fetchLogCoordinate"
     | "getWorkspaceIdentity"
+    | "largeFiles"
     | "verifyWorkspaceIdentity"
     | "getEpochLogFloor"
     | "listWorkReferences"
@@ -205,6 +208,11 @@ export function createWorkspaceReplicationRoutes(
     expectedDrainGeneration?: number,
   ): Promise<Response> {
     guard();
+    // Checked beside each read of the log and each change to it, so an older engine
+    // neither learns of a large file nor writes to a home that has one.
+    const refuseOldReader = () => {
+      if (!readsFileParts(request)) storage.largeFiles.refuseOldReader(route.workspaceId);
+    };
     if (route.route === "bootstrap" && request.method === "GET") {
       const bootstrap = storage.getWorkspaceBootstrap(route.workspaceId);
       return jsonResponse({
@@ -224,6 +232,7 @@ export function createWorkspaceReplicationRoutes(
       );
       const streamIdentity = parseWorkspaceIdentityValue(input.streamIdentity, "streamIdentity");
       if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+      refuseOldReader();
       const editors = liveEditors(storage as SyncRelayStorage);
       const releaseRotation = editors.tryBeginWorkspaceRotation(route.workspaceId);
       if (!releaseRotation)
@@ -277,6 +286,7 @@ export function createWorkspaceReplicationRoutes(
           guard();
         }
 
+        refuseOldReader();
         const result = storage.rotateWorkspaceIdentity({
           workspaceId: route.workspaceId,
           ownerUserId: actor.userId,
@@ -375,7 +385,10 @@ export function createWorkspaceReplicationRoutes(
         ops,
         ...(route.serviceHost
           ? {}
-          : { workReferences: { userId: actor.userId, references, datasetAccess } }),
+          : {
+              workReferences: { userId: actor.userId, references, datasetAccess },
+              fileParts: readsFileParts(request),
+            }),
         ...(route.serviceHost
           ? { admit: route.serviceHost.admit, confirm: route.serviceHost.confirm }
           : {}),
@@ -416,6 +429,10 @@ export function createWorkspaceReplicationRoutes(
       });
     }
 
+    const filePartsAnswer: Record<string, string> = storage.largeFiles.accepted
+      ? { [FILE_PARTS_HEADER]: "1" }
+      : {};
+
     if (route.route === "log" && request.method === "GET") {
       const url = new URL(request.url);
       const identity = parseOptionalWorkspaceIdentityQuery(url.searchParams);
@@ -454,6 +471,8 @@ export function createWorkspaceReplicationRoutes(
             ? { holdMs: 0, reauthenticate: async () => {} }
             : { holdMs, reauthenticate }),
           guard,
+          refuseOldReader,
+          headers: filePartsAnswer,
         });
       }
       const limit = parseLimit(url.searchParams.get("limit"));
@@ -464,6 +483,7 @@ export function createWorkspaceReplicationRoutes(
       // can commit between them.
       const buildAnswer = async (): Promise<Response | null> => {
         const mark = storage.deletedMessageCount(route.workspaceId);
+        refuseOldReader();
         const page = storage.fetchLogPage({
           workspaceId: route.workspaceId,
           sinceRelaySeq: since,
@@ -479,7 +499,7 @@ export function createWorkspaceReplicationRoutes(
               });
         guard();
         if (storage.deletedMessageCount(route.workspaceId) !== mark) return null;
-        const response = jsonResponse({
+        const answer = {
           ok: true,
           ...(mappings.references.length || mappings.nextAfter
             ? {
@@ -495,7 +515,8 @@ export function createWorkspaceReplicationRoutes(
           // relaySeq, or the requested cursor when no row was served.
           nextCursor: page.rows.length === 0 ? requestedSince : page.nextCursor,
           hasMore: page.hasMore,
-        });
+        };
+        const response = jsonResponse(answer, 200, filePartsAnswer);
         return response;
       };
       const response = (await buildAnswer()) ?? (await buildAnswer());
@@ -507,6 +528,7 @@ export function createWorkspaceReplicationRoutes(
       const url = new URL(request.url);
       const identity = parseOptionalWorkspaceIdentityQuery(url.searchParams);
       const epochLogFloor = enforceWorkspaceIdentity(storage, route.workspaceId, identity);
+      refuseOldReader();
       const row = storage.fetchLogCoordinate({
         workspaceId: route.workspaceId,
         originId: route.originId,
@@ -532,9 +554,12 @@ export function createWorkspaceReplicationRoutes(
       reportedWatched: boolean;
       listener?: OwnerListener;
       guard: () => void;
+      refuseOldReader: () => void;
+      headers: Record<string, string>;
       reauthenticate: () => Promise<void>;
     },
   ): Promise<Response> {
+    input.refuseOldReader();
     let since = input.since;
     const known = () =>
       input.known === undefined || input.known > MAX_HELD_READ_KNOWN_ROWS
@@ -578,6 +603,7 @@ export function createWorkspaceReplicationRoutes(
       await input.reauthenticate();
       input.guard();
       if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
+      input.refuseOldReader();
       since = Math.max(
         input.requestedSince,
         enforceWorkspaceIdentity(storage, workspaceId, input.identity),
@@ -587,14 +613,15 @@ export function createWorkspaceReplicationRoutes(
     // A computer that gets new rows, or whose read waited, comes back for more.
     // One the relay had no room for stops counting once its time is up.
     if (listener && (parked || more) && !request.signal.aborted) ownerListeners?.refresh(listener);
-    return jsonResponse({
+    const answer = {
       ok: true,
       ops: [],
       nextCursor: input.requestedSince,
       hasMore: more,
       ...(known() === undefined ? {} : { known: known() }),
       ...(watched() ? { watched: true } : {}),
-    });
+    };
+    return jsonResponse(answer, 200, input.headers);
   }
 
   return { respondToWorkspaceRegistration, respondToWorkspaceReplication };

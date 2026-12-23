@@ -172,6 +172,11 @@ if (automationsSetting !== undefined && !["0", "1"].includes(automationsSetting)
   fatal("FATAL: DOHC_RELAY_AUTOMATIONS must be 0 or 1.");
 const automationsOn =
   automationsSetting === undefined ? selfHostedLive : automationsSetting === "1";
+// Files over the ordinary upload limit stay on the computer that has them until
+// this is on. Off keeps serving the large files a home already synced.
+const largeFilesSetting = process.env.DOHC_RELAY_LARGE_FILES;
+if (largeFilesSetting !== undefined && !["0", "1"].includes(largeFilesSetting))
+  fatal("FATAL: DOHC_RELAY_LARGE_FILES must be 0 or 1.");
 const engineApiMin =
   engineApiMinimum() ??
   fatal(
@@ -556,6 +561,7 @@ const storageOptions = {
   accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),
+  largeFiles: largeFilesSetting === "1",
   ...(namedLiveConfig ? { liveTickets: { ...namedLiveConfig.tickets, now: Date.now } } : {}),
   opened: (part: SyncRelayOpenPart) => startTimeline.done(`database ${part}`),
 };

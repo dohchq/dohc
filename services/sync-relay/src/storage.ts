@@ -144,6 +144,8 @@ import type {
 } from "@dohc/live-session-contract/host-control";
 import * as hostControlStorage from "./storage/hostControl";
 import * as workspacesStorage from "./storage/workspaces";
+import * as largeFilesStorage from "./storage/largeFiles";
+import { createLargeFileTables } from "./storage/fileLayouts";
 import * as blobsStorage from "./storage/blobs";
 import * as publicationStorage from "./storage/publications";
 import * as appCollectionStorage from "./storage/appCollections";
@@ -405,7 +407,10 @@ export function openSyncRelayStorage(
     }
     owner = createOwner ? createOwner(db) : new RelayWriteOwner(db);
     if (createOwner) options.opened?.("continuity");
-    owner.write(() => initializeSyncRelaySchema(db));
+    owner.write(() => {
+      initializeSyncRelaySchema(db);
+      if (options.largeFiles) createLargeFileTables(db);
+    });
     const startedAt = performance.now();
     const erased = removeDirectMessages(db, (operation) => owner!.write(operation));
     if (erased)
@@ -422,6 +427,7 @@ export function openSyncRelayStorage(
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
+        largeFiles: options.largeFiles ?? false,
         linkSessionsPerGrantLimit,
         linkDiscussionPrincipalLimit,
         discussionMessageRateLimit,
@@ -558,6 +564,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   }
   readonly newDiscussionId: () => string;
   readonly workspaces: workspacesStorage.Workspaces;
+  readonly largeFiles: largeFilesStorage.LargeFiles;
   readonly incomingWebhooks: incomingWebhookStorage.IncomingWebhooks;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
@@ -578,6 +585,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       },
       (userId) => assertWorkspaceRoom(this, userId),
     );
+    this.largeFiles = largeFilesStorage.createLargeFiles(this, options.largeFiles);
     this.incomingWebhooks = incomingWebhookStorage.createIncomingWebhooks(this);
   }
 
@@ -1845,6 +1853,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./storage/workReferences").DatasetReferenceAccess;
     };
+    fileParts?: boolean;
   }): AppendLogBatchResult {
     return logStorage.appendLogBatch(this, input);
   }

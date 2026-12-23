@@ -615,6 +615,9 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   if (parts.length === 4 && parts[2] === "blobs" && parts[3]) {
     return { route: "blob", workspaceId, sha256: parts[3] };
   }
+  if (parts.length === 3 && parts[2] === "files") return { route: "large-files", workspaceId };
+  if (parts.length === 4 && parts[2] === "files" && parts[3])
+    return { route: "large-file", workspaceId, sha256: parts[3] };
   if (parts.length === 4 && parts[2] === "maintenance" && parts[3] === "gc") {
     return { route: "gc", workspaceId };
   }

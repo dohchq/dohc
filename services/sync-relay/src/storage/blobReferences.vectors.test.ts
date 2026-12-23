@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
-import { referencedBlobShas } from "./blobReferences";
+import { referencedBlobs } from "./blobReferences";
 
 const vectors = JSON.parse(
   readFileSync(
@@ -18,16 +18,23 @@ const vectors = JSON.parse(
     recordedAtMs: number;
     payload: unknown;
     blobs: Record<string, ("text" | "binary" | "ydoc")[]>;
+    files?: string[];
   }[];
 };
 
 it.each(vectors.vectors)(
   "names the same blobs as the engine: $name",
-  ({ opKind, workspaceId, recordedAtMs, payload, blobs }) => {
-    const actual = referencedBlobShas(opKind, JSON.stringify(payload), {
+  ({ opKind, workspaceId, recordedAtMs, payload, blobs, files = [] }) => {
+    const actual = referencedBlobs(opKind, JSON.stringify(payload), {
       workspaceId,
       recordedAtMs,
     });
-    expect([...new Set(actual)].sort()).toEqual(Object.keys(blobs).sort());
+    expect([...new Set(actual.map((blob) => blob.sha256))].sort()).toEqual(
+      Object.keys(blobs).sort(),
+    );
+    const whole = new Set(actual.flatMap((blob) => (blob.file ? [] : [blob.sha256])));
+    expect(
+      [...new Set(actual.map((blob) => blob.sha256))].filter((sha256) => !whole.has(sha256)).sort(),
+    ).toEqual(files.sort());
   },
 );

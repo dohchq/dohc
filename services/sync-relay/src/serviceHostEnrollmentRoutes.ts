@@ -160,14 +160,18 @@ export function serviceHostSharePaths(
     visible: (path) => visibleSharePath(selector, path) === path,
   });
   if (files.tooMany) throw badRequest("This share has too many files for live editing.");
-  // One layout among the paths would refuse the whole share.
-  const wasLayout = (path: string) => {
+  // One layout, or one note that once held a large file, would refuse the whole share.
+  const neverLive = (path: string) => {
     const objectId = storage.objectIdAtPathInVersion({
       workspaceId: input.workspaceId,
       versionId: "main",
       path,
     });
-    return objectId !== undefined && storage.wasLayout(input.workspaceId, objectId);
+    return (
+      objectId !== undefined &&
+      (storage.wasLayout(input.workspaceId, objectId) ||
+        storage.largeFiles.wasLarge(input.workspaceId, objectId))
+    );
   };
   const paths = files.files
     .filter(
@@ -177,7 +181,7 @@ export function serviceHostSharePaths(
         visibleSharePath(selector, file.path) === file.path &&
         (!input.missingOnly ||
           !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
-        !wasLayout(file.path),
+        !neverLive(file.path),
     )
     .map((file) => file.path);
   if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
