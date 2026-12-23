@@ -1,81 +1,109 @@
-<h1 align="center">
+<a href="https://dohc.computer">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="social-assets/dohc-mark-bone.png">
-    <img src="social-assets/dohc-mark-graphite.png" width="40" alt="">
+    <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/valley-dark.png">
+    <img src="social-assets/readme/valley-light.png" width="100%" alt="dohc. A canvas for you and your agents.">
   </picture>
-  dohc
-</h1>
+</a>
 
 <p align="center">
-  <strong>A local-first canvas for you and your agents.</strong>
+  <a href="https://dohc.computer/#demo"><strong>Try the demo</strong></a> &nbsp;·&nbsp;
+  <a href="https://github.com/dohchq/dohc/releases/latest">Download</a> &nbsp;·&nbsp;
+  <a href="docs/README.md">Guides</a>
 </p>
+
+**dohc** is a free, open-source desktop app. Start with a blank canvas. Put a note beside a list, sketch an idea, or ask your own AI agent to build an app you can use right there.
+
+Your work lives in a folder on your computer. You can work offline, without an account or an agent.
+
+## A weekend in Lisbon
+
+<a href="https://dohc.computer/#demo"><img align="right" width="33%" src="apps/site/public/tram.png" alt="Try the Lisbon trip demo"></a>
+
+You’re planning a trip with friends. Priya just sent her deposit.
+
+Open the [Lisbon trip planner](https://dohc.computer/#demo) and tick **Paid** beside Priya’s name. Now open **Guests**. Her deposit is already checked off.
+
+The planner and the table are two ways to edit the same list.
+
+## Make your own planner
+
+[Run dohc from source](#run-it-from-source) to follow along. The [v0.4.0 download](https://github.com/dohchq/dohc/releases/tag/v0.4.0) predates the canvas.
+
+1. Choose **Create folder and canvas**. The folder is home to all your canvases.
+2. Open the Library with **+** at the bottom right. Choose **Note** and jot down a few places to visit.
+3. Open **+ → Room**. Each canvas has its own conversation.
+
+[Set up Claude Code or Codex](docs/how-to/build-with-agents.md) in **Settings → Agents**. Back in your private Room, choose **+** in the message box, then **Ask [agent] in Room**. Try asking for something like this.
+
+> Make a Lisbon trip planner with three sample guests. Let me mark deposits as paid. Put the planner beside a table of guests with a Paid checkbox. Keep everything local.
+
+This time, tick **Paid** in the table and check the planner.
+
+Want to see who still owes a deposit? Another agent with access can add that view using the saved code and guest list. It doesn’t need the original chat.
+
+<details>
+<summary>What can the app access?</summary>
+
+A Room agent can work across your workspace. It can open a new local app with a list it just created. Connecting the app to an existing list needs your approval. Apps can send data over the network, so review the source and check **… → App access** before entering real names.
+
+You can also [use the CLI or MCP](docs/reference/cli-mcp-sdk.md) or bring a T3 Code thread onto the canvas with **+ → Link thread**. T3 Code runs the thread with its project permissions.
+
+</details>
+
+<details>
+<summary>Can I reuse my guest list?</summary>
+
+Yes. Choose **New canvas** with the **+** beside the tabs. Open **+ → Table** and pick your guest list. Change a name, then switch back to the first canvas. Both tables show the edit. Each canvas keeps its own layout and Room.
+
+**… → Remove from canvas** leaves the list in your Library. To put away a whole canvas, right-click its tab and choose **Settle canvas**. You can reopen it later.
+
+</details>
+
+## Apps you can change
 
 <p align="center">
-  <a href="https://dohc.computer">Website</a> ·
-  <a href="#run-it-from-source">Run the canvas</a> ·
-  <a href="https://github.com/dohchq/dohc/releases/latest">Download</a> ·
-  <a href="docs/README.md">Docs</a> ·
-  <a href="examples">Examples</a> ·
-  <a href="docs/how-to/self-host.md">Self-host</a> ·
-  <a href="https://dohc.computer/discord">Discord</a>
+  <a href="examples/lightbox/README.md"><img width="32%" src="apps/site/public/coast.png" alt="Lightbox photo gallery"></a>
+  <a href="examples/tournament/README.md"><img width="32%" src="apps/site/public/court.png" alt="Pickleball tournament"></a>
+  <a href="examples/accounting/README.md"><img width="32%" src="apps/site/public/books.png" alt="Bookkeeping"></a>
 </p>
 
-Put a note beside a list, sketch over both, or ask your agent to build an app that uses the list. Edit a record in the app and you'll see the change in the table. Tomorrow you can pick up with a different agent. Your files, data and app source stay with you.
+Each example includes the source code. Edit it yourself or ask your agent.
 
-dohc is a free, [open-source](#license) desktop app. Start with a blank canvas and work offline without an account or an agent.
+- Let clients pin feedback to the exact spot they want retouched in a [photo gallery](examples/lightbox/README.md).
+- Keep score at a [pickleball tournament](examples/tournament/README.md) while friends follow along in a browser.
+- Attach receipts to [your books](examples/accounting/README.md) and share read-only reports with your accountant.
 
-> **Early alpha.** This README shows the desktop on `main`. The [v0.4.0 download](https://github.com/dohchq/dohc/releases/tag/v0.4.0) predates the canvas. [Run from source](#run-it-from-source) to try it. Start with a new folder or a copy of your work and check the [known issues](https://github.com/dohchq/dohc/issues/2558).
+<details>
+<summary>See the tournament on the desktop</summary>
+
+The scorekeeper can follow the conversation in the Room while scoring a match.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/canvas-dark.png">
   <img src="social-assets/readme/canvas-light.png" alt="A dohc canvas with the Room on the left and live pickleball scores on the right.">
 </picture>
 
-## Try one list on two canvases
-
-You're planning a tournament on a board. On the day, you want a table you can scan between matches. Try using the same list for both.
-
-1. On first launch, choose **Create folder and canvas**. The folder is your private home for all your canvases.
-2. Open the Library with **+** at the bottom right. Choose **Board → New board**, name it **Match prep** and add a card called **Set up Court 1**.
-3. Choose **New canvas** (**+** beside the tabs). Open **+ → Table** and select the existing **Match prep** list.
-4. In the table, select **Set up Court 1**, press **F2**, change the name to **Set up Court 2** and press **Enter**. Switch back to the first tab. The card has the new name.
-
-The two canvases share the list, but each has its own layout and conversation. Open **+ → Room** on the planning canvas and type a draft. Switch to the other canvas and open its Room. Your draft stays with the first canvas.
-
-Choosing **… → Remove from canvas** on the board leaves the list in your Library. To put away the entire canvas, right-click its tab and choose **Settle canvas**. You can reopen it with its layout and Room intact.
-
-## Bring your own agent
-
-[Connect Claude Code, Codex or another agent](docs/how-to/build-with-agents.md) under **Settings → Agents**. You can also use the [CLI or MCP](docs/reference/cli-mcp-sdk.md), or bring a T3 Code thread onto the canvas with **+ → Link thread**.
-
-If dohc can launch your agent, open an unshared Room. Choose **Add to message** (**+** in the message box), then **Ask [agent] in Room**. Try this request.
-
-> Make a check-in app for the tournament. Add a Players list with a name and a checkbox for arrival. Let me check people in by tapping their names. Use two sample players. Put the app and a table of players on this canvas. Keep both local.
-
-Your Room agent can open this new local app without asking for approval because it only uses the list it just created. Connecting it to an existing list needs your approval. Apps can send data over the network, so review the source and check **… → App access** before entering real names.
-
-Tap a name in the app and look for the checkmark in the **Players** table. You can correct an arrival there or ask another agent with access to add a count of players still missing. It can read the list without the original chat.
-
-The [tournament example](examples/tournament/README.md) takes this further. A scorekeeper can undo a point and award it to the right player. Once you [publish the spectator app](docs/how-to/self-host.md#publish-apps), spectators see the corrected score in a browser. Their app can read the scores but can't change them.
+Expand the app to see all four courts. If you award a point to the wrong player, choose **Undo** and correct the score.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/app-dark.png">
   <img src="social-assets/readme/app-light.png" alt="The expanded tournament app shows two live scores, two free courts and the next matches.">
 </picture>
 
-## Choose what to share
+</details>
 
-Adding a widget to a canvas doesn't grant access to its source. With a [self-hosted server](docs/how-to/self-host.md), you can make three separate decisions.
+## Share what you choose
 
-- **Sync** your home to work on another device. Synced [Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to their server to save changes.
-- **Invite someone by name** to view, comment on or edit a canvas. They get its files, the lists you include and the Room's history. T3 Code threads stay out of the invitation. A canvas link shares files only.
-- **[Publish an app](docs/how-to/self-host.md#publish-apps)** so people can use it in a browser without installing dohc. Publishing is off by default on a self-hosted server.
+With a [self-hosted server](docs/how-to/self-host.md), you can sync your work across devices. You decide separately who to invite and which apps to publish.
 
-[dohc Drive](https://dohc.computer/#drive), the managed service, is paused.
+- **Invite someone to a canvas** by name. They get its files, the lists you include and the Room’s history. The invitation leaves out T3 Code threads. A canvas link shares files only.
+- **[Publish an app](docs/how-to/self-host.md#publish-apps)** so people can use it in a browser. With the spectator scoreboard, friends can watch a match but can’t change the score.
+
+Publishing is off by default. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a server connection to save changes. The managed service, [dohc Drive](https://dohc.computer/#drive), is paused.
 
 ## Run it from source
 
-The desktop runs on Windows x64, Apple silicon Macs and Linux x64. Check the [platform requirements](docs/reference/desktop-capabilities.md) for running and publishing apps. The [iOS and Android app](apps/mobile) is in development.
+dohc is in **early alpha**. Start with a new folder or a copy of your work. Check the [known issues](https://github.com/dohchq/dohc/issues/2558) and [requirements for Windows, macOS and Linux](docs/reference/desktop-capabilities.md). The [phone app](apps/mobile) is in development.
 
 Install [Node.js](https://nodejs.org/) 24.16 or newer, pnpm 11.20.0 and the [pinned Rust toolchain](rust-toolchain.toml).
 
@@ -121,9 +149,9 @@ For a production deployment, follow the [self-hosting guide](docs/how-to/self-ho
 
 ## Contributing
 
-Start with [what we're accepting](CONTRIBUTING.md), the [project guidelines](AGENTS.md) and the [setup and verification guide](docs/engineering/verify-agent-work.md). The [product vocabulary](CONTEXT.md) defines the terms used across the desktop, engine and services.
+See [what we’re accepting](CONTRIBUTING.md), read the [project guidelines](AGENTS.md) and follow the [setup and verification guide](docs/engineering/verify-agent-work.md).
 
-[Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
+[Join Discord](https://dohc.computer/discord) · [Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
 
 ## License
 

@@ -19,4 +19,6 @@ render mark-graphite.html dohc-mark-graphite.png 1024 1024
 render mark-bone.html     dohc-mark-bone.png     1024 1024
 render banner.html        dohc-social-banner.png 1280 640
 render 'banner.html#dark' dohc-readme-banner-dark.png 1280 640
+render readme.html        readme/valley-light.png 1920 912
+render 'readme.html#dark' readme/valley-dark.png 1920 912
 echo "done"
