@@ -374,14 +374,17 @@ test("a bundled file search reads files in other threads", async () => {
   const { startFileScan } = await import(pathToFileURL(join(outputDir, "file-scan.mjs")).href);
   for (const query of [{ query: "needle" }, { query: "n(?=eedle)", regex: true }]) {
     const scan = startFileScan(
-      { regex: false, caseSensitive: false, maxFileBytes: 100, ...query },
+      { regex: false, caseSensitive: false, maxFileBytes: 100, names: true, ...query },
       8192,
     );
     try {
       await scan.ready;
-      assert.deepEqual(await Promise.all(scan.scan([{ absolute: page, binary: false }], 10)), [
+      const files = [{ path: "Needle.md", absolute: page, binary: false }];
+      assert.deepEqual(await Promise.all(scan.scan(files, 10)), [
         { named: true, matches: [{ line: 2, column: 5, preview: "two Needle" }] },
       ]);
+      // Its path is the one match asked for, so its text isn't searched.
+      assert.deepEqual(await Promise.all(scan.scan(files, 1)), [{ named: true }]);
     } finally {
       await scan.stop();
     }
