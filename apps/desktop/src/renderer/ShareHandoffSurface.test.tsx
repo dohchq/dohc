@@ -281,8 +281,21 @@ describe("a canvas invitation", () => {
       linkRelayUrl: SERVER,
       invitation,
     });
-    expect(screen.getByRole("alert").textContent).toContain(`This invitation is on ${SERVER}.`);
+    expect(screen.getByRole("alert").textContent).toContain("This invitation is on drive.example.");
     expect(screen.getByTestId("existing-cloud-login").dataset.server).toBe(SERVER);
+  });
+
+  it("asks to sign in for a share link, and names dohc Drive when it is on another server", () => {
+    const h = show({ status: "waiting-for-sign-in", statusId: "s" });
+    expect(screen.getByText("Sign in to open the share from your browser.")).toBeTruthy();
+    h.update({
+      status: "failed-wrong-server",
+      statusId: "s",
+      linkRelayUrl: "https://drive.dohc.computer",
+    });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "This share link belongs to dohc Drive, not the server you are signed in to.",
+    );
   });
 
   it("tells the wrong account, offers another, and looks again when it signs in", async () => {

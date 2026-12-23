@@ -987,6 +987,8 @@ describe("CanvasRuntimeHost", () => {
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await waitFor(() => expect(cloudStatus).toHaveBeenCalled());
     await act(async () => {});
+    // Publish names this server while nobody is signed in.
+    expect(runtime!.accessContext.server).toBe("https://dohc.example.test");
     // Opening the Notice only shows the connection.
     act(() => runtime!.openNoticeTarget({ to: "server-connection" }));
     await screen.findByTestId("settings-workspace-server");

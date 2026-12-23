@@ -68,14 +68,9 @@ function failedPassKey(failure: SyncFailure, limitWords: string | null): string 
 // server that came back without this home.
 const NEEDS_PERSON = new Set<SyncFailure["cause"]>(["limit-reached", "workspace-unavailable"]);
 
-function neededCause(cause: SyncFailure["cause"]): SyncFailure["cause"][] {
-  return NEEDS_PERSON.has(cause) ? [cause] : [];
-}
-
-// What one failure has already shown, per workspace, with the causes it named
-// that need the person. Module state, because
-// the shell remounts on every workspace switch and a dismissed failure must
-// not come back when the person returns.
+// What one failure has already shown, per workspace, with the causes it
+// named. Module state, because the shell remounts on every workspace switch
+// and a dismissed failure must not come back when the person returns.
 const shownFailures = new Map<
   string,
   { sinceMs: number; toasted: boolean; dismissed: boolean; named: Set<SyncFailure["cause"]> }
@@ -158,13 +153,13 @@ export function useSyncFailureNotice(input: {
         if (shown?.sinceMs === next.sinceMs) {
           shown.toasted = true;
           shown.dismissed = false;
-          for (const cause of neededCause(next.cause)) shown.named.add(cause);
+          shown.named.add(next.cause);
         } else {
           shownFailures.set(askedFor, {
             sinceMs: next.sinceMs,
             toasted: true,
             dismissed: false,
-            named: new Set(neededCause(next.cause)),
+            named: new Set([next.cause]),
           });
         }
         file({ ...syncFailureNotice(next, words), detail: next.detail, toast: true }, key);
@@ -224,12 +219,11 @@ export function useSyncFailureNotice(input: {
       shownFailures.set(workspaceId, shown);
     }
     // An outage that ends this way is news, even to someone who dismissed the outage.
-    for (const cause of neededCause(current.cause)) {
-      if (shown.named.has(cause)) continue;
-      shown.named.add(cause);
+    if (NEEDS_PERSON.has(current.cause) && !shown.named.has(current.cause)) {
       shown.toasted = false;
       shown.dismissed = false;
     }
+    shown.named.add(current.cause);
     if (shown.dismissed) return;
     const toast =
       !shown.toasted &&

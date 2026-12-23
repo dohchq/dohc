@@ -16,6 +16,7 @@ import { FieldError, IconButton, PrimaryButton, SecondaryButton } from "./ui/con
 import { inputCount } from "./ui/inputCount";
 import { CHATS_INVITATION_NOTE } from "../notices/noticeTarget";
 import { PendingState } from "./ui/PendingState";
+import { serverName } from "./workbench/accessReason";
 
 const REFUSED_COPY =
   "dohc could not open this share link. It may have expired or already been used. Go back to the share page in your browser and choose Open in dohc again.";
@@ -284,7 +285,7 @@ export function ShareHandoffSurface(
         <p className="m-0 text-xs leading-relaxed text-muted">
           {invitation
             ? "Sign in with the email address the invitation was sent to."
-            : "Connect your server to open the share from your browser."}
+            : "Sign in to open the share from your browser."}
         </p>
         {signIn("sign-in")}
       </HandoffCard>
@@ -325,8 +326,8 @@ export function ShareHandoffSurface(
     return (
       <HandoffCard title="Open a canvas" onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">
-          This invitation is on {invitation.serverUrl}. Disconnect from the server below, then sign
-          in there. The invitation waits here.
+          This invitation is on {serverName(invitation.serverUrl)}. Disconnect from the server
+          below, then sign in there. The invitation waits here.
         </p>
         {signIn("other-server")}
       </HandoffCard>
@@ -337,8 +338,8 @@ export function ShareHandoffSurface(
     return (
       <HandoffCard title="Open a share" onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          This share link belongs to {props.status.linkRelayUrl}, not the server you are signed in
-          to. Sign in to that server, then choose Open in dohc again.
+          This share link belongs to {serverName(props.status.linkRelayUrl)}, not the server you are
+          signed in to. Sign in to that server, then choose Open in dohc again.
         </p>
       </HandoffCard>
     );
