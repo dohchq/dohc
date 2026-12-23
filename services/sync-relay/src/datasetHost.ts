@@ -235,6 +235,33 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)")
       .run(marker, Date.now());
   });
+  // Earlier releases counted each Collection's size ceiling as stored (128 MiB by default), so
+  // fifteen Collections filled a workspace. The ceiling is given back once. An import that hasn't
+  // finished has no journal yet and was never charged one.
+  storage.tx(() => {
+    const marker = "dataset-size-ceilings-v1";
+    if (storage.db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(marker))
+      return;
+    const collection = storage.db.prepare(
+      "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-? WHERE workspace_id=? AND dataset_id=?",
+    );
+    const workspace = storage.db.prepare(
+      "UPDATE sync_relay_workspace_usage SET usage_bytes=max(0,usage_bytes-?) WHERE workspace_id=?",
+    );
+    for (const row of storage.db
+      .prepare(
+        `SELECT u.workspace_id,u.dataset_id,min(u.storage_bytes,j.capacity_bytes) AS bytes
+         FROM sync_relay_dataset_usage u JOIN dohc_dataset_journals j
+         ON j.workspace_id=u.workspace_id AND j.dataset_id=u.dataset_id`,
+      )
+      .all()) {
+      collection.run(row.bytes, row.workspace_id, row.dataset_id);
+      workspace.run(row.bytes, row.workspace_id);
+    }
+    storage.db
+      .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)")
+      .run(marker, Date.now());
+  });
   storage.tx(() =>
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_local_dataset_app_datasets(
       workspace_id TEXT NOT NULL,app_id TEXT NOT NULL,dataset_id TEXT NOT NULL,
@@ -1100,7 +1127,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             storage.db
               .prepare("INSERT OR IGNORE INTO sync_relay_dataset_usage VALUES(?,?,0)")
               .run(allocation.workspaceId, allocation.datasetId);
-            account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+            account(
+              allocation.workspaceId,
+              allocation.datasetId,
+              allocation.bytes - allocation.capacityDeltaBytes,
+            );
           },
           installAttachment(auth, input) {
             owner(auth, input.workspaceId);
@@ -1116,11 +1147,22 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           },
         },
       },
+      // The runtime counts each Collection's size ceiling as used. The server counts the bytes it
+      // keeps, so a new Collection costs only its records and rules.
       accountCreation(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes, true);
+        account(
+          allocation.workspaceId,
+          allocation.datasetId,
+          allocation.bytes - allocation.capacityBytes,
+          true,
+        );
       },
       accountMigration(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+        account(
+          allocation.workspaceId,
+          allocation.datasetId,
+          allocation.bytes - allocation.capacityDeltaBytes,
+        );
       },
       accountCheckpointStage(_auth, allocation) {
         account(allocation.scope.workspaceId, allocation.scope.datasetId, allocation.bytes);

@@ -10,6 +10,7 @@ import {
 } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { compileDatasetOperations } from "../../../../services/sync-relay/src/datasetCompiler";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
+import { workspaceUsageBytes } from "../../../../services/sync-relay/src/storage/workspaces";
 import { createDatasetHandler } from "../ipc/datasetIpc";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -196,7 +197,10 @@ async function collectionOnThisComputer(
     const value = path.includes("/imports/")
       ? await response.json()
       : await readDatasetResponse(response, path.split("/").at(-1)!, controller.signal);
-    if (!response.ok) throw Error(`Relay ${response.status}: ${JSON.stringify(value)}`);
+    if (!response.ok)
+      throw Object.assign(new Error(`Relay ${response.status}: ${JSON.stringify(value)}`), {
+        status: response.status,
+      });
     return value;
   };
   const credentials = (user: string) => ({
@@ -301,7 +305,47 @@ async function collectionOnThisComputer(
     grantId: "team-grant",
     grant: { ...pinned, operationIds: [id(6)], discover: true },
   };
+  /** Another Collection on this computer, with one record. */
+  const addCollection = async (n: number) => {
+    const datasetId = id(n * 100),
+      folder = `items-${n}`,
+      next: DatasetDefinition = {
+        ...definition,
+        datasetId,
+        name: `Items ${n}`,
+        schemaPath: `${folder}/schema.sql`,
+        operationsPath: `${folder}/operations.js`,
+      };
+    const prepared = await local.prepare({
+      descriptorPath: `${folder}/dataset.json`,
+      adapter: sourceCaptureAdapter(
+        new Map([
+          [`${folder}/dataset.json`, JSON.stringify(next)],
+          [next.schemaPath, sources.get(definition.schemaPath)!],
+          [next.operationsPath, sources.get(definition.operationsPath)!],
+        ]),
+      ),
+    });
+    const approved = await local.approve({
+      preparationId: prepared.preparationId,
+      revisionSha256: prepared.revision.revisionSha256,
+    });
+    const at = {
+      datasetId,
+      revision: approved.revision,
+      revisionSha256: approved.revisionSha256,
+    };
+    await local.invoke({
+      ...at,
+      operationId: id(6),
+      idempotencyKey: "add",
+      input: { name: `Item ${n}` },
+    });
+    return at;
+  };
   return {
+    addCollection,
+    relayStorage: relay.storage,
     collection,
     teammate,
     address,
@@ -479,4 +523,54 @@ it("reports a Collection the server already has, and overwrites neither copy", a
   // This computer keeps the Collection's records, ready to send once the person sorts it out.
   expect(transferStatus(id(1))?.state).toBe("ready");
   controller.abort();
+});
+
+it("sends the Collections a full server refused on the next try, and none of them twice", async () => {
+  const f = await collectionOnThisComputer();
+  const added = [await f.addCollection(2), await f.addCollection(3), await f.addCollection(4)];
+  const ids = [id(1), ...added.map((at) => at.datasetId)];
+  /** The bytes the server counts for each Collection it has. */
+  const onServer = () =>
+    new Map(
+      f.relayStorage.db
+        .prepare("SELECT dataset_id,storage_bytes FROM sync_relay_dataset_usage")
+        .all()
+        .map((row) => [String(row.dataset_id), Number(row.storage_bytes)]),
+    );
+  const empty = workspaceUsageBytes(f.relayStorage, "w");
+  const used = () => workspaceUsageBytes(f.relayStorage, "w") - empty;
+  const total = (sizes: Map<string, number>) => [...sizes.values()].reduce((sum, n) => sum + n, 0);
+  const { workspaceQuotaBytes } = f.relayStorage.options;
+  // Room for some of the four.
+  Object.assign(f.relayStorage.options, { workspaceQuotaBytes: empty + 100 * 1024 });
+  const unsent = await f.sendUp();
+  const arrived = onServer();
+  expect(arrived.size).toBeGreaterThan(0);
+  expect(arrived.size).toBeLessThan(ids.length);
+  expect([...arrived.keys(), ...unsent.keys()].sort()).toEqual([...ids].sort());
+  expect(used()).toBe(total(arrived));
+  for (const error of unsent.values()) {
+    expect(String(error)).toContain(
+      "Its records are kept on this computer. relay.test has no room",
+    );
+    expect(String(error)).toContain(`exceed quota ${empty + 100 * 1024}`);
+  }
+
+  Object.assign(f.relayStorage.options, { workspaceQuotaBytes });
+  expect(await f.sendUp()).toEqual(new Map());
+  const all = onServer();
+  expect([...all.keys()].sort()).toEqual([...ids].sort());
+  expect(all).toEqual(new Map([...all, ...arrived]));
+  expect(used()).toBe(total(all));
+  for (const datasetId of ids) expect(f.transferStatus(datasetId)?.state).toBe("imported");
+  for (const [index, at] of added.entries())
+    expect(
+      await f.owner.invoke({
+        ...at,
+        operationId: id(5),
+        idempotencyKey: `list-${index}`,
+        input: {},
+      }),
+    ).toMatchObject({ result: [{ name: `Item ${index + 2}` }] });
+  f.controller.abort();
 });
