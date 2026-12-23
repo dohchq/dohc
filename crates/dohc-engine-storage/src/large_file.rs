@@ -290,7 +290,18 @@ fn put_parts(
         )
         .map_err(StorageError::persist)?
         == 1;
-    let in_parts = added || is_stored_in_parts(tx, sha256)?;
+    // A whole stored copy keeps its form, and then `content` only has to match
+    // the claim. A damaged one can be repaired if it is in parts.
+    let is_whole = !added
+        && match copy_binary_blob(tx, sha256, &mut std::io::sink()) {
+            Ok(stored) => stored == Some(byte_length),
+            Err(StorageError::BlobIntegrity { .. }) => false,
+            Err(error) => return Err(error),
+        };
+    let repairs = !added && !is_whole;
+    if repairs && !is_stored_in_parts(tx, sha256)? {
+        return Err(damaged(sha256));
+    }
     let mut whole = Sha256::new();
     let mut total = 0_u64;
     let mut parts = 0_i64;
@@ -306,7 +317,7 @@ fn put_parts(
         }
         whole.update(&part);
         total += part.len() as u64;
-        if in_parts {
+        if !is_whole {
             put_part(tx, sha256, ordinal, &part)?;
         }
         parts = ordinal + 1;
@@ -318,16 +329,15 @@ fn put_parts(
     if total != byte_length || hex(&whole.finalize()) != sha256 {
         return Err(damaged(sha256));
     }
-    if in_parts && !added {
+    if repairs {
         tx.execute(
             "DELETE FROM file_part_order WHERE file_sha256 = ?1 AND ordinal >= ?2",
             rusqlite::params![sha256, parts],
         )
         .map_err(StorageError::persist)?;
-    }
-    // Content already stored keeps its form, once it is known to be whole.
-    if !added && copy_binary_blob(tx, sha256, &mut std::io::sink())? != Some(byte_length) {
-        return Err(damaged(sha256));
+        if copy_binary_blob(tx, sha256, &mut std::io::sink())? != Some(byte_length) {
+            return Err(damaged(sha256));
+        }
     }
     Ok(())
 }

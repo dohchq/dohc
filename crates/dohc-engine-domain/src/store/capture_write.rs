@@ -1186,14 +1186,17 @@ where
             let result_sha = binary_sha256.clone();
             if is_large {
                 // The file on disk is whole, so it repairs a damaged stored
-                // copy. What it cannot repair stays as it was.
+                // copy. What it cannot repair stays as it was, and is no
+                // reason to refuse this file, unless the transaction ended.
                 match put_file_blob(
                     tx,
                     &binary_sha256,
                     input.bytes.len() as u64,
                     &mut input.bytes.as_slice(),
                 ) {
-                    Ok(()) | Err(StorageError::BlobIntegrity { .. }) => {}
+                    Ok(()) => {}
+                    Err(StorageError::BlobIntegrity { .. } | StorageError::StateCorrupt { .. })
+                        if !tx.is_autocommit() => {}
                     Err(error) => return Err(DomainError::from(error).into()),
                 }
             }

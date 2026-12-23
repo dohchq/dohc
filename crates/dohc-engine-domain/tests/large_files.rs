@@ -263,7 +263,7 @@ fn in_parts(store: &EngineStore, sha256: &str) -> bool {
 }
 
 #[test]
-fn seeing_an_unchanged_file_again_repairs_its_damaged_copy() {
+fn capturing_an_unchanged_file_again_repairs_its_damaged_copy() {
     let (_scratch, mut store) = enabled_store();
     let bytes = content(LARGE, 1);
     let tracked = track(&mut store, &bytes);
@@ -277,6 +277,25 @@ fn seeing_an_unchanged_file_again_repairs_its_damaged_copy() {
     assert!(again.deduped);
     assert_eq!(again.moment_id, tracked.moment_id);
     assert_eq!(head(&mut store, "main", PATH).1, bytes);
+}
+
+#[test]
+fn damage_that_cannot_be_repaired_does_not_refuse_an_unchanged_file() {
+    let (_scratch, mut store) = enabled_store();
+    let bytes = content(LARGE, 1);
+    let tracked = track(&mut store, &bytes);
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE binary_blobs SET byte_length = byte_length + 1 WHERE LENGTH(bytes) = 0",
+                [],
+            )
+            .map_err(StorageError::persist_public)
+        })
+        .unwrap();
+    let again = capture(&mut store, PATH, &bytes, 20).unwrap();
+    assert!(again.deduped);
+    assert_eq!(again.moment_id, tracked.moment_id);
 }
 
 #[test]

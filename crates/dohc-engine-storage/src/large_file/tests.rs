@@ -227,23 +227,32 @@ fn content_is_inline_or_in_parts_whichever_came_first() {
 
 #[test]
 fn a_move_to_inline_that_fails_halfway_leaves_the_parts() {
-    let dir = ScratchDir::new_named("large-file-halfway").unwrap();
-    let mut store = enabled(&dir);
-    let bytes = content(PART + 7);
-    let sha256 = put(&mut store, &bytes);
-    sql(
-        &mut store,
-        "CREATE TRIGGER halfway BEFORE DELETE ON file_part_order \
-         BEGIN SELECT RAISE(ABORT, 'halfway'); END",
-    );
-    store.put_binary_blob(&bytes).unwrap_err();
-    assert_eq!(count(&store, "file_part_order"), 2);
-    assert!(
-        store
-            .read_with(|conn| is_stored_in_parts(conn, &sha256))
-            .unwrap()
-    );
-    assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+    for halfway in [
+        "file_part_order",
+        // The first part is already removed.
+        "file_parts WHEN (SELECT COUNT(*) FROM file_parts) = 1",
+    ] {
+        let dir = ScratchDir::new_named("large-file-halfway").unwrap();
+        let mut store = enabled(&dir);
+        let bytes = content(PART + 7);
+        let sha256 = put(&mut store, &bytes);
+        sql(
+            &mut store,
+            &format!(
+                "CREATE TRIGGER halfway BEFORE DELETE ON {halfway} \
+                 BEGIN SELECT RAISE(ABORT, 'halfway'); END"
+            ),
+        );
+        store.put_binary_blob(&bytes).unwrap_err();
+        assert_eq!(count(&store, "file_part_order"), 2, "{halfway}");
+        assert_eq!(count(&store, "file_parts"), 2, "{halfway}");
+        assert!(
+            store
+                .read_with(|conn| is_stored_in_parts(conn, &sha256))
+                .unwrap()
+        );
+        assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+    }
 }
 
 #[test]
