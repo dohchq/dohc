@@ -29,13 +29,7 @@ import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
-import {
-  createAccount,
-  restoreInFront,
-  type Account,
-  type AccountState,
-  type SignIn,
-} from "../server/account";
+import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
@@ -225,7 +219,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
     const subscription = AppState.addEventListener("change", (next) => {
       if (next !== "active") return void drafts.save();
-      void restoreInFront(account);
+      void account.restoreInFront();
       outbox.wake();
       captureQueue.wake();
     });
@@ -516,10 +510,14 @@ export function AccountGate({ children }: { children: ReactNode }) {
         <StatusBar style="auto" />
         <ProblemLine text={accountWords.savedUnreadable} onRetry={() => void account.restore()} />
         {damaged ? (
-          <DamagedKept outbox={outbox} live={() => true} onDeleted={() => void account.restore()} />
+          <DamagedKept
+            outbox={outbox}
+            live={() => true}
+            onDeleted={() => void account.restoreInFront()}
+          />
         ) : null}
         {state.what === "sign-in" ? (
-          <Button quiet label={accountWords.signInAgain} onPress={account.startOver} />
+          <Button quiet label={accountWords.signInAgain} onPress={() => void account.startOver()} />
         ) : null}
       </View>
     );

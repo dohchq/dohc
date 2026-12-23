@@ -26,12 +26,11 @@ export const nativeAlerts: NativeAlerts = {
   },
 };
 
-// A sign-in the keychain refused to give is read again, so its alerts stay.
+// A sign-in the keychain refused still counts as in: its alerts stay until it is read again or given up.
 const phase = (state: AccountState) =>
-  state.status === "signed-in"
+  state.status === "signed-in" || (state.status === "unreadable" && state.what === "sign-in")
     ? "in"
-    : (state.status === "unreadable" && state.what === "sign-out") ||
-        (state.status === "signed-out" && state.pendingSignOut)
+    : state.status === "unreadable" || (state.status === "signed-out" && state.pendingSignOut)
       ? "pending"
       : "out";
 

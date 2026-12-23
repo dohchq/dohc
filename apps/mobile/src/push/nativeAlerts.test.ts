@@ -53,7 +53,7 @@ describe("clearing alerts", () => {
     expect(cleared).toEqual(["dismiss", "unregister"]);
   });
 
-  it("waits while the saved sign-in can't be read, unless a Sign out may be pending", () => {
+  it("waits while the saved sign-in can't be read, until it is given up or a Sign out may be pending", () => {
     cleared.length = 0;
     const locked = account({ status: "loading" });
     clearAlertsAtSignOut(locked);
@@ -61,6 +61,13 @@ describe("clearing alerts", () => {
     locked.move({ status: "signed-in", signIn: {} as never });
     expect(cleared).toEqual([]);
 
+    const abandoned = account({ status: "loading" });
+    clearAlertsAtSignOut(abandoned);
+    abandoned.move({ status: "unreadable", what: "sign-in" });
+    abandoned.move(out(null));
+    expect(cleared).toEqual(["dismiss", "unregister"]);
+
+    cleared.length = 0;
     const damaged = account({ status: "loading" });
     clearAlertsAtSignOut(damaged);
     damaged.move({ status: "unreadable", what: "sign-out" });

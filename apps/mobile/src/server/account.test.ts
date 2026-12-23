@@ -1,11 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import {
-  createAccount,
-  parseSignIn,
-  restoreInFront,
-  type Account,
-  type StoredSignIn,
-} from "./account";
+import { createAccount, parseSignIn, type Account, type StoredSignIn } from "./account";
 import { listWorkspaces } from "./api";
 import { ServerError } from "./client";
 import { type PendingSignOuts } from "./pushRegistration";
@@ -106,12 +100,12 @@ describe("restoring", () => {
     tokens.failLoads(1);
     await account.restore();
     expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
-    await restoreInFront(account);
+    await account.restoreInFront();
     expect(signedIn(account).userId).toBe(SAVED.userId);
     expect(statuses).toEqual(["unreadable", "signed-in"]);
 
     const { signIn } = account.state() as { signIn: unknown };
-    await restoreInFront(account);
+    await account.restoreInFront();
     expect(signedIn(account)).toBe(signIn);
     expect(tokens.log).toEqual([]);
     expect(server.calls).toEqual([]);
@@ -122,22 +116,69 @@ describe("restoring", () => {
     const release = tokens.holdLoads();
     tokens.failLoads(1);
     void account.restore();
-    const front = restoreInFront(account);
+    const front = account.restoreInFront();
     release();
     await front;
     expect(signedIn(account).userId).toBe(SAVED.userId);
   });
 
-  it("lets a person sign in again when the saved sign-in stays unreadable", async () => {
+  it("ends the unreadable session when a person signs in again, and signs out of nothing before that", async () => {
     const { server, tokens, account } = setup();
-    tokens.failLoads(Infinity);
-    await restoreInFront(account);
+    tokens.failLoads(3);
+    await account.restoreInFront();
     expect(account.state()).toEqual({ status: "unreadable", what: "sign-in" });
-    account.startOver();
+    await account.startOver();
     expect(account.state()).toMatchObject({ status: "signed-out", origin: null, ended: false });
+    tokens.failLoads(0);
     serveSignIn(server);
+    serveSessionEnd(server);
     await expect(account.signIn(server.origin, vi.fn())).resolves.toBe("signed-in");
     expect(tokens.current()?.token).toBe("tok-2");
+    await vi.waitFor(() =>
+      expect(server.calls.at(-1)).toMatchObject({
+        path: "/sync/account/sessions/s-phone/revoke",
+        headers: { authorization: `Bearer ${SAVED.token}` },
+      }),
+    );
+  });
+
+  it("keeps the saved sign-in when it can be read after all", async () => {
+    const { server, tokens, account } = setup();
+    tokens.failLoads(1);
+    await account.restore();
+    const release = tokens.holdLoads();
+    const front = account.restoreInFront();
+    const over = account.startOver();
+    release();
+    await Promise.all([front, over]);
+    expect(signedIn(account).userId).toBe(SAVED.userId);
+    expect(server.calls).toEqual([]);
+  });
+
+  it("keeps a Sign out pending when the sign-in after it can't be saved", async () => {
+    const server = testServer();
+    const tokens = memoryStore(SAVED);
+    const { pending, rows } = memoryPending();
+    await pending.begin(SAVED);
+    const launch = (store = tokens.store) =>
+      createAccount({
+        store,
+        fetch: server.fetch,
+        pendingSignOuts: pending,
+        sleep: async () => {},
+      });
+    const refusing = { ...tokens.store, save: () => Promise.reject(new Error("keychain")) };
+    const account = launch(refusing);
+    tokens.failLoads(2);
+    await account.restore();
+    await account.startOver();
+    serveSignIn(server, { status: 200, body: { user: { id: "u-1", email: SAVED.email } } });
+    serveSessionEnd(server);
+    await expect(account.signIn(SAVED.origin, vi.fn())).rejects.toThrow("keychain");
+    expect(rows.size).toBe(1);
+    const next = launch();
+    await next.restore();
+    expect(next.state()).toMatchObject({ status: "signed-out" });
   });
 });
 

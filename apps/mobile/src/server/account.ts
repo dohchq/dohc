@@ -104,8 +104,10 @@ export interface Account {
   subscribe(listener: () => void): () => void;
   /** Reads the saved sign-in at launch, and again after `unreadable`. */
   restore(): Promise<void>;
-  /** After an unreadable sign-in, gives up on reading it and shows signed out, to sign in again. */
-  startOver(): void;
+  /** As the app comes forward, reads the saved sign-in again if it hasn't been read yet. */
+  restoreInFront(): Promise<void>;
+  /** Reads an unreadable sign-in once more, and if it still can't, shows signed out, to sign in again. */
+  startOver(): Promise<void>;
   /**
    * Signs in to `origin` through the device flow, superseding any sign-in in progress. `onCode` gets the code and the
    * approval page while the sign-in is still current. `approved` runs once the code is spent, before the account is
@@ -129,15 +131,6 @@ export interface Account {
    */
   signOut(): Promise<void>;
   retryForget(): Promise<void>;
-}
-
-/** Reads the saved sign-in again as the app comes forward, when the last read failed or is still running. */
-export async function restoreInFront(account: Pick<Account, "state" | "restore">): Promise<void> {
-  const unread = () => ["loading", "unreadable"].includes(account.state().status);
-  if (!unread()) return;
-  // A read already running may have begun while the phone was locked.
-  await account.restore();
-  if (unread()) await account.restore();
 }
 
 const REVOKE_TIMEOUT_MS = 5000;
@@ -255,9 +248,14 @@ export function createAccount(options: {
     });
   }
 
-  /** Deletes the token, then ends its session on the server, trying again through a short outage. Never rejects. */
+  /** Deletes the token, then ends its session. Never rejects. */
   async function endToken(origin: string, token: string): Promise<void> {
     await forget(origin, token);
+    await endTokenSession(origin, token);
+  }
+
+  /** Ends the token's session on the server, trying again through a short outage. Never rejects. */
+  async function endTokenSession(origin: string, token: string): Promise<void> {
     const runtime = { signal: new AbortController().signal, now, sleep: options.sleep ?? sleep };
     await retryConnection(runtime, Infinity, REVOKE_TIMEOUT_MS, () => revoke(origin, token)).catch(
       () => undefined,
@@ -424,6 +422,12 @@ export function createAccount(options: {
     setState(signedOut(previous?.origin ?? null, previous !== null));
   }
 
+  const unread = () => state.status === "loading" || state.status === "unreadable";
+  function restore(): Promise<void> {
+    restoring ??= readSaved().finally(() => (restoring = null));
+    return restoring;
+  }
+
   return {
     state: () => state,
     subscribe(listener) {
@@ -431,13 +435,21 @@ export function createAccount(options: {
       return () => listeners.delete(listener);
     },
 
-    restore() {
-      restoring ??= readSaved().finally(() => (restoring = null));
-      return restoring;
+    restore,
+
+    async restoreInFront() {
+      // A read already running may have begun while the phone was locked, so its failure doesn't count.
+      if (unread()) await restoring;
+      if (unread()) await restore();
     },
 
-    startOver() {
-      if (state.status !== "unreadable" || state.what !== "sign-in") return;
+    async startOver() {
+      const refused = () => state.status === "unreadable" && state.what === "sign-in";
+      if (!refused()) return;
+      // No read is left running, so none can find the saved token after this gives up on it.
+      do await restore();
+      while (restoring);
+      if (!refused()) return;
       advance();
       setState(signedOut(null, false));
     },
@@ -482,10 +494,17 @@ export function createAccount(options: {
           userId: account.userId,
           email: account.email,
         };
-        await options.pendingSignOuts?.end(stored).catch(() => undefined);
         await write(async () => {
-          if (isCurrent()) await store.save(stored);
+          if (!isCurrent()) return;
+          // A sign-in this phone couldn't read before may still be there, so its session ends too.
+          const replaced = await store.load().catch(() => null);
+          await store.save(stored);
+          if (replaced && "token" in replaced && replaced.token !== stored.token)
+            void endTokenSession(replaced.origin, replaced.token);
         });
+        if (!isCurrent()) throw new ServerError("cancelled");
+        // Only once the token it marks is replaced: a Sign out still pending never signs in with that token again.
+        await options.pendingSignOuts?.end(stored).catch(() => undefined);
         if (!isCurrent()) throw new ServerError("cancelled");
         setState({ status: "signed-in", signIn: signedIn(stored, attempt, account.name) });
         return "signed-in";
