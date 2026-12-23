@@ -14,6 +14,7 @@ import { readAccountUsage } from "./accountPlans";
 import { parseAppExternalDeclaration } from "@dohc/security-contract/app-external";
 import { approvePhoneApp, issuePhoneAppGrant, redeemPhoneAppGrant } from "./phoneApps";
 import { rebuildTables } from "./rebuildTables";
+import { createMembershipTables } from "../testing/fixtures/membershipTables";
 import { createSyncRelayHandler } from "../server";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { hashLinkBearer, hashLinkProfileSecret, LinkEgressRateLimiter } from "../linkSecurity";
@@ -939,7 +940,7 @@ function removeLinkMoveMigration(db: StorageContext["db"]) {
     DELETE FROM sync_relay_migrations WHERE migration_id='app-publication-link-move-v1';`);
 }
 
-it("keeps every publication, Member app and consent when the owner audience migration runs on a populated store", () => {
+it("keeps every publication and drops Member apps and consents when an old populated store gets the owner audience", () => {
   const f = fixture();
   const link = f.storage.publishAppPublication(request());
   removeLinkMoveMigration(f.raw);
@@ -949,6 +950,7 @@ it("keeps every publication, Member app and consent when the owner audience migr
       .get(link.publicationId)!.manifest_sha256,
   );
   const member = "c".repeat(64);
+  createMembershipTables(f.raw);
   f.raw
     .exec(`INSERT INTO sync_relay_app_publications(publication_id,workspace_id,share_id,grant_id,grant_generation,owner_user_id,manifest_sha256,created_at_ms,active,authority_revision,audience)
     VALUES('${member}','w','s',NULL,NULL,'reader','${manifest}',5,1,1,'workspace');
@@ -989,15 +991,15 @@ it("keeps every publication, Member app and consent when the owner audience migr
     "sync_relay_app_publications",
     "sync_relay_app_publication_approvals",
     "sync_relay_app_publication_blobs",
-    "sync_relay_member_apps",
-    "sync_relay_app_viewer_consents",
   ];
   const counts = tables.map(count);
   expect(audienceSql).not.toMatch(/app_root|owner_state|'owner'/);
-  expect(counts).toEqual([2, 1, 3, 1, 1]);
+  expect(counts).toEqual([2, 1, 3]);
+  expect(count("sync_relay_member_apps")).toBe(1);
   f.restart();
   expect(count("sync_relay_canvas_apps")).toBe(0);
   expect(tables.map(count)).toEqual(counts);
+  expect(() => count("sync_relay_member_apps")).toThrow(/no such table/);
   expect(f.storage.readAppPublication(ownRead(link.publicationId))).toMatchObject({
     active: true,
     linkCurrent: true,
@@ -1028,8 +1030,6 @@ it("upgrades pre-rollback relay DBs, backfills last_approved_at_ms, and retains 
         "sync_relay_app_publication_blobs",
         "sync_relay_app_publication_takedowns",
         "sync_relay_app_collection_approvals",
-        "sync_relay_member_apps",
-        "sync_relay_app_viewer_consents",
       ],
       (table, sql) => (table === "sync_relay_app_publications" ? beforeSql : sql),
       ["last_approved_at_ms"],

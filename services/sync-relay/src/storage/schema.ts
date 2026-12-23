@@ -49,7 +49,6 @@ import { initializeCanvasListFolderSchema } from "./canvasListFolders";
 import { initializeCanvasShareSchema } from "./canvasShares";
 import { initializeSharedCollectionSchema } from "./sharedCollections";
 import { initializeCurrentFileKeySchema } from "./currentFiles";
-import { initializeAccountEmails } from "./accountEmails";
 import {
   initializePushDeviceSchema,
   initializePushRevokedSessionSchema,
@@ -75,13 +74,7 @@ import { initializeLiveRoomPauseSchema } from "./liveRoomPauses";
 import { initializePhoneAppSchema } from "./phoneApps";
 import { initializeOwnerAppSendFailureSchema } from "./ownerAppSendFailures";
 import { initializeShareInvitationEmailSchema } from "./shareInvitationEmails";
-import {
-  initializeAccessRuleSchema,
-  initializeGroupRuleSchema,
-  initializeMemberAppSchema,
-  initializeWorkspaceLevelChanges,
-  initializeWorkspaceMemberSchema,
-} from "./retiredMembershipSchema";
+import { dropMembershipTables } from "./membershipRemoval";
 import { initializeAccountNames } from "./accountNames";
 import { initializeDeletedMessageSchema } from "./messageDeletes";
 import { initializeWorkspaceSecretSchema } from "./workspaceSecrets";
@@ -1722,6 +1715,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
         completed_at_ms INTEGER NOT NULL
       ) STRICT;
     `);
+  dropMembershipTables(db);
   retireReadReplicaTriggers(db);
   initializeLinkCredentialSealSchema(db);
   initializeIntakeScopeRevisionAdvanceSchema(db);
@@ -1755,8 +1749,6 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializeAutomationServerScheduleSchema(db);
   initializeAutomationServerUnsentRunSchema(db);
   initializeCurrentFileKeySchema(db);
-  initializeAccessRuleSchema(db);
-  initializeAccountEmails(db);
   initializeWorkReferenceSchema(db);
   initializeLayoutRevisions(db);
   initializeCollectionWriteSchema(db);
@@ -1778,21 +1770,17 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializePersonalAgentSchema(db);
   initializeWorkspaceDisplayName(db);
   initializePersonalAgentActivity(db);
-  initializeWorkspaceMemberSchema(db);
   initializeLiveRoomSchema(db);
   initializeLiveRoomPauseSchema(db);
   initializePhoneAppSchema(db);
   initializeOwnerAppSendFailureSchema(db);
   initializeShareInvitationEmailSchema(db);
   initializeAccountNames(db);
-  initializeWorkspaceLevelChanges(db);
-  initializeMemberAppSchema(db);
   initializeOwnerAppPublications(db);
   initializeOwnerAppRollback(db);
   initializeLinkPublicationMoves(db);
   initializePendingSharedPublications(db);
   initializePublicationFeed(db);
-  initializeGroupRuleSchema(db);
   initializeDeletedMessageSchema(db);
   initializeWorkspaceSecretSchema(db);
   initializeOutboundWebhookSchema(db);

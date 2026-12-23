@@ -213,10 +213,6 @@ export function fenceAccount(
         "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=?,generation=generation+1 WHERE status='active' AND (principal_user_id=? OR lower(principal_email)=?)",
       )
       .run(Date.now(), userId, normalizeEmail(email));
-    // Nothing reads this table now, but it still holds invited addresses until it is dropped.
-    storage.db
-      .prepare("DELETE FROM sync_relay_workspace_members WHERE state = 'invited' AND email = ?")
-      .run(normalizeEmail(email));
     retireUncoveredServiceActivations(storage, covered, Date.now());
     storage.db
       .prepare(`UPDATE sync_relay_share_removals SET voided = 1
@@ -452,17 +448,6 @@ export function purgeAccountRows(
           }
         }
       if (RETAINED_ACCOUNT_HISTORY.has(table)) continue;
-      // A folder or Group rule outlives whoever changed it last.
-      if (table === "sync_relay_folder_rules" || table === "sync_relay_group_rules") {
-        storage.db
-          .prepare(
-            "UPDATE " +
-              identifier(table) +
-              " SET changed_by_user_id=NULL WHERE changed_by_user_id=?",
-          )
-          .run(userId);
-        continue;
-      }
       if (columns.includes("notice_id")) {
         const prefix = noticeIdFrom(userId, "");
         storage.db

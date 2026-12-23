@@ -200,8 +200,6 @@ export function initializeOwnerAppPublications(db: SqliteDb): void {
         "sync_relay_app_publication_blobs",
         TAKEDOWN_TABLE,
         "sync_relay_app_collection_approvals",
-        "sync_relay_member_apps",
-        "sync_relay_app_viewer_consents",
       ],
       (table, sql) => (table === PUBLICATIONS ? OWNER_SQL : sql),
     );
