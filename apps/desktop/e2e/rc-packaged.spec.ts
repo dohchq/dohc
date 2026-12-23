@@ -74,6 +74,8 @@ interface Computer {
   child?: ChildProcess;
   browser?: Browser;
   page: Page;
+  /** When this start's window loaded. */
+  openedAt?: number;
   errors: string[];
   /** The installed app as a person starts it: its default profile, and it handles dohc links. */
   installed?: true;
@@ -143,6 +145,7 @@ async function start(pc: Computer): Promise<Page> {
     .toBe(true);
   pc.page = pages(pc).find((page) => page.url().includes("index.html"))!;
   pc.page.on("pageerror", (error) => pc.errors.push(error.message));
+  pc.openedAt = Date.now();
   say(`${pc.name}: window after ${((Date.now() - began) / 1000).toFixed(1)} s`);
   return pc.page;
 }
@@ -1056,6 +1059,11 @@ async function fault(listId: string, mode?: Fault): Promise<{ mode: string; hits
   return (await response.json()) as { mode: string; hits: number };
 }
 /** Ends the app as a crash or a power cut would: nothing in it runs again. */
+/**
+ * Waits until dohc counts this start as finished, 30 s after its window loaded. After two starts in a row that
+ * ended sooner, the next one checks for an update and starts itself again, which this test can't follow.
+ */
+const started = (pc: Computer) => delay(Math.max(0, pc.openedAt! + 35_000 - Date.now()));
 async function kill(pc: Computer) {
   const child = pc.child!;
   const exited = new Promise((resolve) => child.once("exit", resolve));
@@ -1168,7 +1176,12 @@ const savedTexts = (page: Page, workspaceId: string, name: string): Promise<stri
         };
         for (const row of result.rows)
           for (const value of Object.values(row.values))
-            if (typeof value === "string") texts.push(value);
+            // A record's own id is among its values.
+            if (
+              typeof value === "string" &&
+              !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/u.test(value)
+            )
+              texts.push(value);
         if (!result.nextCursor) return texts;
         after = result.nextCursor;
       }
@@ -1235,6 +1248,7 @@ for (const [group, cases] of [
                 { timeout: 60_000, intervals: [2_000] },
               )
               .toBe(true);
+          await started(pc);
           if (item.server) for (const id of ids) await fault(id, item.server);
           if (item.cut) network(pc, false);
           if (item.cut === "known") {
@@ -1362,6 +1376,7 @@ test("rows survive the app ending while it saves them", async () => {
         { timeout: 60_000, intervals: [2_000] },
       )
       .toBe(true);
+    await started(pc);
     await fault(id, "hang");
     // Rows go in one after another until the app is gone, so it ends at any point of a save.
     const entered: Array<{ text: string; at: number }> = [];
