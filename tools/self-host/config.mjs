@@ -814,9 +814,6 @@ export function relayDeploymentError(envFile, settings, docker, firstStart) {
 const lostAccounts =
   "Without it, people sign up again as new accounts that cannot open their workspaces.";
 
-const unsafeAccounts =
-  "Check that its fsync setting is on and that its role can change synchronous_commit, then try again.";
-
 /** An external database must hold dohc's schema. The bundled accounts volume is inspected before a container mounts it: mounting a missing volume would create an empty one. */
 export function accountsDatabaseError(envFile, settings, config, docker) {
   // Each check prints its result, because Docker exits 1 for some of its own failures too.
@@ -840,7 +837,7 @@ export function accountsDatabaseError(envFile, settings, config, docker) {
     if (stdout?.trim() === "mismatch" || result === "present" || result === "paired")
       return "The account store or release does not match the recovery settings. Keep the services stopped and verify the deployment.";
     if (stdout?.trim() === "unsafe")
-      return `Database ${database} can lose account changes it has confirmed. ${unsafeAccounts}`;
+      return `Database ${database} can lose account changes it has confirmed. Turn its fsync setting on, run sync on its host, then try again.`;
     if (result === "missing")
       return `Database ${database} holds no dohc accounts. Check DOHC_POSTGRES_HOST and POSTGRES_DB, or restore the database from your provider's backup. ${lostAccounts}`;
     return `Could not check database ${database}. Check that Docker is running and that its host, port, user, password and DOHC_POSTGRES_CA_FILE are correct, then try again.`;

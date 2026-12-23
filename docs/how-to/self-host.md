@@ -328,7 +328,9 @@ The setup has no option to turn this check off.
 The database must also store an account change before it confirms it. Otherwise a crash can bring back a session that someone ended.
 
 - **`synchronous_commit`:** If it is `off`, each service uses `local` for its own connections, which waits for the database's disk.
-  The services keep any other value, and `local` does not wait for a standby. To wait for your synchronous standby, set `on` for the database user.
+  The services keep any other value.
+  `local` protects against a crash of that database server. It does not protect against losing the server, or failing over to a standby that is behind. An ended session can then come back.
+  To wait for your synchronous standby too, set `on` for the database user.
 - **`fsync`:** It must be `on`. The migrations and services refuse a database with `fsync` off, except Neon, which waits for its own replicated log instead.
   After you turn it on, run `sync` on the database's host.
 - **Connection pooler:** Use the provider's direct endpoint or a session-mode pooler. In transaction mode, these connection settings can be lost, and the services cannot detect it.

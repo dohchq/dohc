@@ -452,8 +452,8 @@ DOHC_RECOVERY_DRILL=1 DOHC_RECOVERY_STANDBY=1 node --test scripts/self-host/acco
 Require a pass with no skips. The owner signs in on two devices through the desktop device flow, stores a file and ends one session.
 The retained-disk restart and the replacement from a stopped copy must each reject the removed device and return the file to both the remaining device and a new sign-in.
 The relay must refuse to start with its continuity folder or the history inside it missing or empty.
-Another case sets the database to confirm commits early, ends two sessions and kills Postgres right after the answers.
-Both sessions must stay ended after a restart, while the same change on an ordinary connection must be lost. The host keeps running, so this does not test power loss.
+Another case sets the database to confirm commits early. It kills Postgres after the migrations, and again right after each service ends a session.
+Each change must have used `local` and survive the restart, while the same change on an ordinary connection must be lost. The host keeps running, so this does not test power loss.
 The drill never starts a service against the older account copy. It checks that copy separately and finds the ended session still present.
 
 **Identity and freshness need separate evidence.** The experimental pairing check is for this isolated rehearsal.

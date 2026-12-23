@@ -157,3 +157,44 @@ describe("a database that can't store commits on its own disk", () => {
     await expect(requireStoredCommits(client)).rejects.toThrow(/fsync/);
   });
 });
+
+describe("an account pool's connection hook", () => {
+  /** The guard wraps each connection's query, so every call gets a new one. */
+  function connection(server: { fsync: string; bound?: boolean }): pg.ClientBase {
+    const query = async ({ text }: { text: string }) => {
+      if (text.includes("dohc_recovery_binding")) return { rows: server.bound ? [{}] : [] };
+      return { rows: [{ mode: "on", fsync: server.fsync, standbys: "" }] };
+    };
+    return { on: () => undefined, query } as unknown as pg.ClientBase;
+  }
+
+  it("refuses each unsafe connection, says why once, and accepts a repaired database", async () => {
+    const said = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const fatal = vi.fn((text: string): never => {
+      throw new Error(text);
+    });
+    try {
+      const onConnect = accountStoreGuard(undefined, fatal);
+      await expect(onConnect(connection({ fsync: "off" }))).rejects.toThrow(/fsync/);
+      await expect(onConnect(connection({ fsync: "off" }))).rejects.toThrow(/fsync/);
+      expect(said.mock.calls).toEqual([[expect.stringContaining("fsync")]]);
+      await onConnect(connection({ fsync: "on" }));
+      await expect(onConnect(connection({ fsync: "off" }))).rejects.toThrow(/fsync/);
+      expect(said).toHaveBeenCalledTimes(2);
+      expect(fatal).not.toHaveBeenCalled();
+    } finally {
+      said.mockRestore();
+    }
+  });
+
+  it("stops the service for the wrong database, even an unsafe one", async () => {
+    const fatal = vi.fn((text: string): never => {
+      throw new Error(text);
+    });
+    const onConnect = accountStoreGuard(undefined, fatal);
+    await expect(onConnect(connection({ fsync: "off", bound: true }))).rejects.toThrow(
+      /does not match/,
+    );
+    expect(fatal).toHaveBeenCalledOnce();
+  });
+});

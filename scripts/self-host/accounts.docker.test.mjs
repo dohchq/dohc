@@ -415,99 +415,140 @@ test(
       t,
       db,
     );
-    const { admin, query, url, crash } = db;
+    const { admin, query, url } = db;
     const name = "current_accounts";
-    const moved = () => {
+    const crash = async () => {
+      await db.crash();
       env.POSTGRES_URL = url(name);
       paired.POSTGRES_URL = url(name);
     };
-    const show = async () => (await query(name, "show synchronous_commit"))[0].synchronous_commit;
-    // Postgres stores an unconfirmed commit within three of these delays. Lengthen them, so a
+    const show = async (setting, database = "postgres") =>
+      (await query(database, "select current_setting($1) as value", [setting]))[0].value;
+    const configure = async (setting, value) => {
+      await admin("alter system set " + setting + " = '" + value + "'");
+      await admin("select pg_reload_conf()");
+      await until(setting + " to be " + value, async () => (await show(setting)) === value);
+    };
+    // Postgres stores a commit confirmed early within three of these delays. Lengthen them, so a
     // crash right after the answer would lose it.
-    await admin("alter system set wal_writer_delay = '10s'");
-    await admin("alter system set synchronous_commit = off");
-    await admin("select pg_reload_conf()");
+    await configure("wal_writer_delay", "10s");
+    await configure("synchronous_commit", "off");
     await admin("create database " + name);
     await admin("alter database " + name + " set synchronous_commit = off");
-    assert.equal(await show(), "off");
+    assert.equal(await show("synchronous_commit", name), "off");
 
+    // One session can't read another's settings. These triggers record the value inside the very
+    // transactions that migrate the database and end a session.
+    await query(
+      name,
+      `create schema drill;
+      create table drill.used (change text, mode text);
+      create function drill.migrated() returns event_trigger language plpgsql as $$
+        begin insert into drill.used values ('migration', current_setting('synchronous_commit')); end $$;
+      create function drill.ended() returns trigger language plpgsql as $$
+        begin insert into drill.used values (old.id, current_setting('synchronous_commit')); return null; end $$;
+      create event trigger migrated on ddl_command_end execute function drill.migrated()`,
+    );
+    const used = async (change) =>
+      (await query(name, "select distinct mode from drill.used where change = $1", [change])).map(
+        (found) => found.mode,
+      );
     const files = readdirSync("packages/workspace-postgres/src/db/migrations").filter((file) =>
       file.endsWith(".sql"),
     );
     run(env, [migrate]);
     await crash();
-    moved();
-    const applied = await query(name, "select id from dohc_migrations");
-    assert.equal(applied.length, files.length);
+    assert.equal((await query(name, "select id from dohc_migrations")).length, files.length);
+    assert.deepEqual(await used("migration"), ["local"]);
+    t.diagnostic(
+      "Migrations committed with local and all " + files.length + " survived the crash.",
+    );
+    await query(name, "drop event trigger migrated");
+    await query(
+      name,
+      'create trigger ended after delete on "session" for each row execute function drill.ended()',
+    );
     await enroll(name, namespace);
     assert.equal(run(paired, [entry, "check-accounts"]), "paired");
 
     const { owner, removed } = await devices();
     const leaving = await api((host) => signIn(host, credentials));
-    const control = await api((host) => signIn(host, credentials));
     const present = async ({ session }) =>
       (await query(name, 'select 1 from "session" where id = $1', [session])).length;
     const sessions = "/sync/account/sessions";
-    await serve((host) =>
-      api(async (accountHost) => {
-        await admin("checkpoint");
-        await request(host + sessions + "/" + removed.session + "/revoke", owner.headers, {});
-        await request(accountHost + "/api/auth/sign-out", leaving.headers, {});
-        await crash();
-      }),
-    );
-    moved();
+    // One service's stored commit also stores every earlier one, so crash after each answer.
+    await serve(async (host) => {
+      await request(host + sessions + "/" + removed.session + "/revoke", owner.headers, {});
+      await crash();
+    });
     assert.equal(await present(removed), 0);
+    assert.deepEqual(await used(removed.session), ["local"]);
+    t.diagnostic("sync-relay ended a session with local. It stayed ended after the crash.");
+    await api(async (host) => {
+      await request(host + "/api/auth/sign-out", leaving.headers, {});
+      await crash();
+    });
     assert.equal(await present(leaving), 0);
-    assert.equal(await present(control), 1);
+    assert.deepEqual(await used(leaving.session), ["local"]);
+    t.diagnostic("workspace-api signed a device out with local. It stayed out after the crash.");
     await serve(async (host) => {
       for (const ended of [removed, leaving])
         await request(host + sessions, ended.headers, undefined, 401);
       await request(host + sessions, owner.headers);
     });
 
-    // The same crash loses the same change on a connection dohc did not prepare.
-    await admin("checkpoint");
-    await query(name, 'delete from "session" where id = $1', [control.session]);
-    await crash();
-    moved();
-    assert.equal(await present(control), 1, "the control change must be lost");
+    // The same change on a connection dohc did not prepare must be lost. Postgres can still store
+    // it early by chance, so try a few times.
+    let control;
+    for (let attempt = 1; ; attempt++) {
+      control = await api((host) => signIn(host, credentials));
+      // A reload wakes the background writer, which then waits its full delay again.
+      await admin("select pg_reload_conf()");
+      await delay(500);
+      const ended = await query(name, 'delete from "session" where id = $1 returning id', [
+        control.session,
+      ]);
+      assert.equal(ended.length, 1);
+      await crash();
+      if (await present(control)) {
+        t.diagnostic("Control: the same change with off was lost on attempt " + attempt + ".");
+        break;
+      }
+      assert.ok(attempt < 3, "the control change must be lost");
+    }
 
     const pool = new pg.Pool({
       connectionString: url(name),
       max: 1,
+      idleTimeoutMillis: 0,
       query_timeout: 5000,
       onConnect: accountStoreGuard(namespace, (message) => {
         throw new Error(message);
       }),
     });
     pool.on("error", () => undefined);
+    const held = async () =>
+      (
+        await pool.query(
+          "select pg_backend_pid() as pid, current_setting('synchronous_commit') as mode",
+        )
+      ).rows[0];
     try {
       // Raising off must not make an account change wait for a standby that isn't there.
-      await admin("alter system set synchronous_standby_names = 'absent'");
-      await admin("select pg_reload_conf()");
+      await configure("synchronous_standby_names", "absent");
       await pool.query('delete from "session" where id = $1', [control.session]);
-      await admin("alter system reset synchronous_standby_names");
+      await configure("synchronous_standby_names", "");
       await admin("alter database " + name + " reset synchronous_commit");
-      await admin("alter system reset synchronous_commit");
-      await admin("select pg_reload_conf()");
-      await until("the server default to return", async () => (await show()) === "on");
+      await configure("synchronous_commit", "on");
+      (await pool.connect()).release(true);
+
+      const before = await held();
+      assert.equal(before.mode, "on");
+      await configure("synchronous_commit", "off");
+      assert.deepEqual(await held(), before);
 
       (await pool.connect()).release(true);
-      const mode = async () => (await pool.query("show synchronous_commit")).rows[0];
-      assert.deepEqual(await mode(), { synchronous_commit: "on" });
-      await admin("alter system set synchronous_commit = off");
-      await admin("select pg_reload_conf()");
-      await until("the lowered server default", async () => (await show()) === "off");
-      assert.deepEqual(await mode(), { synchronous_commit: "on" });
-
-      await admin("alter system set fsync = off");
-      await admin("select pg_reload_conf()");
-      await until(
-        "fsync to be off",
-        async () => (await query(name, "show fsync"))[0].fsync === "off",
-      );
-      (await pool.connect()).release(true);
+      await configure("fsync", "off");
       await assert.rejects(pool.query('delete from "session"'), /fsync/);
       assert.equal(await present(owner), 1);
     } finally {

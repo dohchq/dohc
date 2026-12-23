@@ -471,7 +471,7 @@ async function checkNoAccounts(options, settings, config, host) {
     throw new Error("The account store is paired with an existing deployment. Keep it stopped.");
   if (result.stdout?.trim() === "unsafe")
     throw new Error(
-      `Database ${database} can lose account changes it has confirmed. Check that its fsync setting is on and that its role can change synchronous_commit, then try again.`,
+      `Database ${database} can lose account changes it has confirmed. Compare its fsync and synchronous_standby_names settings with "Accounts in Neon" in docs/engineering/drive.md.`,
     );
   if (state === "present") {
     throw new Error(

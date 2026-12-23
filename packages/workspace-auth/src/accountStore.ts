@@ -102,15 +102,16 @@ const STORED_COMMITS = ["local", "remote_write", "on", "remote_apply"];
 
 /**
  * Makes this connection's commits wait until they are stored, or refuses the database.
- * A connection sees a server-wide fsync change only when it opens, so stop the services before changing it.
+ * This runs when a connection opens. Postgres can turn fsync off under an open one, so stop the services before changing it.
  */
 export async function requireStoredCommits(client: ClientBase): Promise<void> {
   const query = async (text: string) => {
     const config: QueryConfig & { query_timeout: number } = { text, query_timeout: 5000 };
     return (await client.query(config)).rows[0];
   };
-  const found = await query(`SELECT current_setting('synchronous_commit') AS mode,
-    current_setting('fsync') AS fsync, current_setting('synchronous_standby_names') AS standbys`);
+  const found = await query(`SELECT pg_catalog.current_setting('synchronous_commit') AS mode,
+    pg_catalog.current_setting('fsync') AS fsync,
+    pg_catalog.current_setting('synchronous_standby_names') AS standbys`);
   // Neon runs without fsync: a commit waits for a quorum of its log keepers, as if for a standby.
   // local skips that wait. Another standby's own storage can't be checked from here.
   const neon = found?.fsync === "off" && found.standbys === "walproposer";
@@ -124,7 +125,9 @@ export async function requireStoredCommits(client: ClientBase): Promise<void> {
   // Raise off only as far as this database's own disk. on would also wait for a standby that may be down.
   const wanted = stored.includes(found.mode) ? found.mode : neon ? "on" : "local";
   // Setting even a value that is already safe stops a later configuration reload from lowering it.
-  const held = await query(`SELECT set_config('synchronous_commit', '${wanted}', false) AS mode`);
+  const held = await query(
+    `SELECT pg_catalog.set_config('synchronous_commit', '${wanted}', false) AS mode`,
+  );
   if (held?.mode !== wanted) {
     throw new AccountStoreUnsafe(
       "The account database did not accept a safe synchronous_commit, so it can lose account changes it has confirmed. " +
