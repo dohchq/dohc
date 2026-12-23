@@ -47,6 +47,7 @@ const asLeft = (was: Card, now: Card) =>
   !isWorkCard(was) ||
   !isWorkCard(now) ||
   settings({ kind: "table", field: now.view?.field, ...was.view }) === settings(now.view);
+const unmoved = (a: Bounds | null, b: Bounds | null) => !!a && !!b && sameBounds(a, b);
 
 export function createCanvasUndo(session: WorkspaceSession) {
   // The steps each way, newest last. `saving` is what the next one waits for. `added` and `pressed` are when the
@@ -125,20 +126,20 @@ export function createCanvasUndo(session: WorkspaceSession) {
   }
 
   // Whether a nudge carries on from the last one.
-  function carriesOn(last: Step | undefined, next: Step) {
-    if (!last?.nudge || !next.nudge) return false;
-    const places = (step: Step, side: Side) =>
-      new Map([
-        ...step.cards.map((c) => [c.id, c[side]?.().bounds] as const),
-        ...step.threads.map((t) => [t.linkId, t[side]] as const),
-      ]);
-    const left = places(last, "after");
-    const from = places(next, "before");
+  function carriesOn(last: Step, next: Step) {
+    if (!last.nudge || !next.nudge) return false;
+    if (last.cards.length !== next.cards.length || last.threads.length !== next.threads.length)
+      return false;
     return (
-      left.size === from.size &&
-      [...from].every(([id, bounds]) => {
-        const at = left.get(id);
-        return !!at && !!bounds && sameBounds(at, bounds);
+      last.cards.every(({ id, after }) => {
+        const was = after!();
+        const now = next.cards.find((n) => n.id === id)?.before!();
+        // A search saved between them stays out of both.
+        return now && sameBounds(was.bounds, now.bounds) && shows(was) === shows(now);
+      }) &&
+      last.threads.every(({ linkId, after }) => {
+        const now = next.threads.find((n) => n.linkId === linkId);
+        return !!now && unmoved(after, now.before);
       })
     );
   }
@@ -156,8 +157,17 @@ export function createCanvasUndo(session: WorkspaceSession) {
       if (!saving) return join(c, step, pressed);
       const saved = Promise.resolve(c.saving).then(async () => {
         const { failed } = await saving;
-        // A thread that could not be saved has nothing to undo.
-        step.threads = step.threads.filter((thread) => !failed.includes(thread));
+        // A thread that could not be saved has nothing to undo. The next step may have started from that place.
+        step.threads = step.threads.filter(
+          (thread) => !failed.includes(thread) && !unmoved(thread.before, thread.after),
+        );
+        for (const { linkId, before, after } of failed)
+          for (const later of c.before.slice(c.before.indexOf(step) + 1)) {
+            const next = later.threads.find((n) => n.linkId === linkId);
+            if (!next) continue;
+            if (unmoved(after, next.before)) next.before = before;
+            break;
+          }
         join(c, step, pressed);
       });
       hold(c, saved);
@@ -204,7 +214,7 @@ export function createCanvasUndo(session: WorkspaceSession) {
     // Back where they started, there is nothing left to undo.
     const still =
       last.cards.every((n) => sameBounds(n.before!().bounds, n.after!().bounds)) &&
-      last.threads.every((n) => sameBounds(n.before!, n.after!));
+      last.threads.every((n) => unmoved(n.before, n.after));
     c.before.splice(still ? at - 1 : at, still ? 2 : 1);
   }
 

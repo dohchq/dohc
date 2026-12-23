@@ -368,4 +368,17 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     ctx,
   );
   expect(await start().hasLinks()).toBe(true);
+  // Undo leaves alone a thread someone linked again themselves, and says so by its new id.
+  await handlers.unlinkCanvasThread(target, ctx);
+  const again = await handlers.linkCanvasThread(
+    { ...scope, source: { kind: "existing", threadId: "parent" }, bounds: moved },
+    ctx,
+  );
+  expect(again.id).not.toBe(link.id);
+  expect(
+    await handlers.linkCanvasThread(
+      { ...scope, source: { kind: "undo", linkId: link.id }, bounds },
+      ctx,
+    ),
+  ).toEqual(again);
 });

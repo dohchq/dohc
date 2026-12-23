@@ -819,8 +819,12 @@ function Desk({
           if (!removed) return false;
           change.until = removed.undoUntil;
         } else if (!bounds || Date.now() >= (change.until ?? 0)) return false;
-        else
-          await bridge().linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } });
+        else {
+          const source = { kind: "undo" as const, linkId };
+          const link = await bridge().linkCanvasThread({ ...scope, bounds, source });
+          // Someone linked the thread again themselves.
+          return link.id === linkId;
+        }
         return true;
       }),
     );

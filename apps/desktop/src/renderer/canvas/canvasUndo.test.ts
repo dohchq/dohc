@@ -330,6 +330,45 @@ it("leaves a list that was filtered since, but not one that filled in its own fi
   expect(shown()).toEqual(["C"]);
 });
 
+it("undoes a second press from where the thread was saved, once the first could not be", async () => {
+  const { undo, desk, canvas, back } = setup();
+  const first = { linkId: "t", before: at(0), after: at(8) };
+  // The second press starts where the first one showed the thread.
+  const second = { linkId: "t", before: at(8), after: at(16) };
+  const press = (thread: ThreadChange, saved: SavedThreads) =>
+    undo.record(canvas, { cards: [], threads: [thread], nudge: true }, Promise.resolve(saved));
+  press(first, { done: [], failed: [first] });
+  press(second, { done: [second], failed: [] });
+  back();
+  await settled();
+  const [, threads] = desk.saveThreads.mock.calls[0]!;
+  expect(threads).toEqual([{ linkId: "t", before: at(0), after: at(16) }]);
+  // And a press back to where it was saved leaves nothing to undo.
+  desk.saveThreads.mockClear();
+  const back8 = { linkId: "u", before: at(8), after: at(0) };
+  const lost = { linkId: "u", before: at(0), after: at(8) };
+  press(lost, { done: [], failed: [lost] });
+  press(back8, { done: [back8], failed: [] });
+  back();
+  await settled();
+  expect(desk.saveThreads).not.toHaveBeenCalled();
+});
+
+it("keeps a search saved between two presses of an arrow key", async () => {
+  const { move, back, elsewhere, layout } = setup([]);
+  const list = { ...card("c", 0), reference: "A".repeat(43) } as Card;
+  elsewhere((l) => restoreCard(l, list));
+  const view = { kind: "table", search: "pears" } as const;
+  move("c", 8, { nudge: true });
+  elsewhere((l) => changeView(l, "c", view));
+  move("c", 16, { nudge: true });
+  for (const x of [8, 0]) {
+    back();
+    await settled();
+    expect(layout().cards[0]).toMatchObject({ view, bounds: at(x) });
+  }
+});
+
 it("keeps the newest hundred steps", async () => {
   const { move, back, xs } = setup(["a"]);
   for (let i = 1; i <= 105; i++) move("a", i);
