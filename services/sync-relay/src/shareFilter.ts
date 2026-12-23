@@ -798,7 +798,8 @@ export function parseStoredAnyShareSelectorJson(
 // aliases, so replay must reject the same rows instead of serving a spelling
 // the current endpoint will never contain.
 export function pathVisibleThroughShare(selector: ShareSelector, path: string): boolean {
-  return isCanonicalSharePath(path) && visibleSharePath(selector, path) !== null;
+  const visible = visibleSharePath(selector, path);
+  return visible !== null && visible === path;
 }
 
 // Whether a share that names its paths can never show `path`, by the same
@@ -967,13 +968,12 @@ function collectString(value: unknown): string | null {
   return typeof value === "string" && value.length > 0 ? value : null;
 }
 
+// Each path once. An edit names its file up to four times, and checking a path is
+// most of what a share's log read costs.
 function collectReferencedMomentPaths(record: Record<string, unknown>): string[] {
-  return [
-    collectString(record.path),
-    collectString(record.payloadBeforePath),
-    collectString(record.payloadAfterPath),
-    collectString(record.beforePath),
-  ].filter((path): path is string => path !== null);
+  const { path, payloadBeforePath, payloadAfterPath, beforePath } = record;
+  const paths = [path, payloadBeforePath, payloadAfterPath, beforePath].map(collectString);
+  return [...new Set(paths)].filter((path) => path !== null);
 }
 
 function isSha256(value: unknown): value is string {
