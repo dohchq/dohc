@@ -382,6 +382,9 @@ export function createWorkspaceAuthorityOwner<
     rootPath: string;
   }): PreparedWorkspaceIdentity<Workspace, State> {
     const slot = slotFor(workspace.workspaceId);
+    if (slot.reservation && reservationStates.get(slot.reservation)?.cleanup === null) {
+      throw new Error("dohc is still setting up this workspace. Try again when it finishes.");
+    }
     if (slot.registrationBlocked || slot.current?.retired) {
       throw new Error("This workspace was closed. Open it again.");
     }

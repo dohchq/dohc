@@ -544,7 +544,9 @@ function translateRelayError(method: string, error: unknown): never {
     ) {
       throw new RelayUnreachableError();
     }
-    throw new RelayWorkspaceUnavailableError();
+    throw new RelayWorkspaceUnavailableError(undefined, {
+      answered: error.message === "relay-workspace-unavailable",
+    });
   }
   if (
     (method === "sync.push" || method === "sync.fetchPull" || method === "sync.applyPull") &&

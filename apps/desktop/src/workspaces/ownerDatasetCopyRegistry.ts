@@ -6,7 +6,7 @@ import { atomicWriteFile } from "../atomicReplaceFile";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { pendingOfflineWriteKeysInFolder } from "./offlineCollectionWrites";
 import type { CloudCredentials } from "./cloudCredentialStore";
-import { localDatasetFolder } from "./localDatasetFolders";
+import { hasLocalDatasetFolder, localDatasetFolder } from "./localDatasetFolders";
 import type { SavedCollectionsList } from "./collectionsHome";
 import { ownedSqliteFiles } from "./workspaceLocalState";
 
@@ -32,6 +32,11 @@ async function assertOwnCopyFiles(directory: string, key: string): Promise<void>
       `dohc did not open this Collection's offline copy because it can't trust a file in .dohc/local/dataset-copies/${key}. Remove that folder, then try again.`,
     );
   }
+}
+
+/** This computer has never kept a copy of the Collection. */
+export class NoCollectionCopyError extends Error {
+  override name = "NoCollectionCopyError";
 }
 
 const orMissing = <T>(work: Promise<T>): Promise<T | null> =>
@@ -594,6 +599,8 @@ export function createOwnerDatasetCopyRegistry(options: {
       origin: string;
       ownerKey: string;
       assertOwner(): void;
+      /** Opens only a copy already on this computer, and makes nothing. */
+      existing?: boolean;
       runtime?: Parameters<typeof createOwnerDatasetCopy>[0]["runtime"];
       /** Hears that what the copy shows changed. The request that opens the copy names it. */
       onChanged?: Parameters<typeof createOwnerDatasetCopy>[0]["onChanged"];
@@ -648,6 +655,13 @@ export function createOwnerDatasetCopyRegistry(options: {
         if (entries.get(key) === entry) entries.delete(key);
         entry = entries.get(key);
       }
+      // Asked before there is an entry, so another reader's first open never waits on this answer.
+      if (!entry && input.existing) {
+        if (!(await until(hasLocalDatasetFolder(input.rootPath, "copies", key))))
+          throw new NoCollectionCopyError();
+        current();
+        entry = entries.get(key);
+      }
       if (!entry) {
         const authorize = () => {
           current();
@@ -666,10 +680,7 @@ export function createOwnerDatasetCopyRegistry(options: {
             attachmentId: input.attachmentId,
           };
           // Signed out, only a copy already kept here opens.
-          if (
-            signedOut &&
-            !(await orMissing(lstat(join(await localDatasetFolder(workspace, "copies"), key))))
-          )
+          if (signedOut && !(await hasLocalDatasetFolder(workspace.rootPath, "copies", key)))
             throw Error("Sign in to your server first.");
           // This computer's copy, in `.dohc/local`, which only the engine's open prepares.
           const directory = resolve(

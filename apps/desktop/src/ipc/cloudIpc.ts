@@ -37,6 +37,7 @@ import { firstFreeFolderName } from "./workspaceFolderNameIpc";
 import { isInsideOrUnknownSync } from "../security/pathContainment";
 import { existingAncestor } from "../workspaces/workspaceFiles";
 import {
+  RelayClaimRefusedError,
   RelayUnauthorizedError,
   RelayWorkspaceUnavailableError,
   type RelayWorkspaceBootstrapResult,
@@ -47,6 +48,7 @@ import type { RegistryEntry } from "../workspaces/registryStore";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
 import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient";
+import { NOT_ON_SERVER } from "../workspaces/syncFailureWords";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
 import {
@@ -416,7 +418,12 @@ export function registerCloudIpcHandlers<
                 (signal) =>
                   probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
                 { signal: operation.signal },
-              );
+              ).catch((error: unknown) => {
+                if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
+                throw new RelayClaimRefusedError(
+                  `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
+                );
+              });
             }
             operation.assertCurrent();
             await assertExpectedSession();

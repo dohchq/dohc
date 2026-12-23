@@ -190,6 +190,8 @@
   "desktop:write-set-aside-draft": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "document.aside.write" },
   "desktop:remove-set-aside-draft": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "document.aside.remove" },
   "desktop:move-set-aside-drafts": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "document.aside.move" },
+  "desktop:preview-workspace-copy": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.copy.preview" },
+  "desktop:copy-workspace": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "workspace.copy.create" },
   "desktop:suggest-workspace-folder-name": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.name.suggest" },
   "desktop:get-system-reduced-motion": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.motion.read" },
   "desktop:open-system-privacy-settings": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "device.privacy.open" },

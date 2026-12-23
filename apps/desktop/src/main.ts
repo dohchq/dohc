@@ -137,6 +137,7 @@ import {
   registerUpdatesIpcHandlers,
 } from "./ipc/updatesIpc";
 import { registerSystemMotionIpc } from "./ipc/systemMotionIpc";
+import { registerWorkspaceCopyIpc } from "./ipc/workspaceCopyIpc";
 import { registerWorkspaceFolderNameIpc } from "./ipc/workspaceFolderNameIpc";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { createIslandUpdate, workshopIslandUpdateRefusal } from "./workspaces/workshopIslandUpdate";
@@ -236,6 +237,7 @@ import { openRemoteDatasetRecoveryExport } from "./workspaces/remoteDatasetRecov
 import { accountSwitchWarning } from "./workspaces/accountSwitchWarning";
 import {
   createOwnerDatasetCopyRegistry,
+  NoCollectionCopyError,
   datasetCopyOwnerKey,
 } from "./workspaces/ownerDatasetCopyRegistry";
 import { createUnpersistedOfflineWritesTracker } from "./workspaces/offlineCollectionWrites";
@@ -4169,6 +4171,10 @@ const activity = {
   prepareSyncPause: (workspace: RegistryEntry) =>
     workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
       workspaceActivity.prepareSyncPause(canonicalWorkspaceFor(lease), lease.state.activity),
+    ),
+  holdNotesForCopy: (workspace: RegistryEntry) =>
+    workspaceAuthorities.withAuthority(workspace.workspaceId, (lease) =>
+      workspaceActivity.holdNotesForCopy(canonicalWorkspaceFor(lease), lease.state.activity),
     ),
   recordSyncPauseReopenFailed: (workspaceId: string): void =>
     withWorkspaceActivityState(workspaceId, (lease, workspace) =>
@@ -8173,6 +8179,20 @@ function finalizeOpenWorkSummaries() {
 }
 app.on("browser-window-focus", finalizeOpenWorkSummaries);
 
+const localDatasetRuntimes = () => ({
+  runtime: {
+    launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
+    entryPath: join(datasetRuntimePath(), "child.mjs"),
+  },
+  persistentRuntime: {
+    launch: createDesktopAppRuntimeLauncher(utilityProcess, false),
+    entryPath: join(datasetRuntimePath(), "persistent-child.mjs"),
+  },
+  compile: async (source: string, path: string, signal: AbortSignal) => {
+    installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
+    return (await installedDatasetCompiler)(source, path, signal);
+  },
+});
 const localDatasetHostFor = async (
   workspace: { workspaceId: string; rootPath: string },
   signal: AbortSignal,
@@ -8187,8 +8207,7 @@ const localDatasetHostFor = async (
     const slot = operation.state.datasetHost;
     let pending = slot.pending;
     if (!pending) {
-      const runtimePath = datasetRuntimePath(),
-        attachment = {
+      const attachment = {
           workspaceId: workspace.workspaceId,
           attachmentId: operation.workspace.attachmentId,
         },
@@ -8219,18 +8238,7 @@ const localDatasetHostFor = async (
         },
         trashItem: (path) => shell.trashItem(path),
         external: localAppExternalFor(workspace.workspaceId),
-        runtime: {
-          launch: createDesktopAppRuntimeLauncher(utilityProcess, true),
-          entryPath: join(runtimePath, "child.mjs"),
-        },
-        persistentRuntime: {
-          launch: createDesktopAppRuntimeLauncher(utilityProcess, false),
-          entryPath: join(runtimePath, "persistent-child.mjs"),
-        },
-        compile: async (source, path, signal) => {
-          installedDatasetCompiler ??= createInstalledDatasetCompiler(resourcesBasePath());
-          return (await installedDatasetCompiler)(source, path, signal);
-        },
+        ...localDatasetRuntimes(),
         // Only this attachment's run. A host left from an earlier attachment
         // refuses the invocation rather than write as the owner at depth 0.
         agentRun: () => {
@@ -11432,6 +11440,81 @@ function registerIpcHandlers(): AgentDoors {
     refreshNativeWorkspaceSurfaces,
     desktopMarks,
   });
+  registerWorkspaceCopyIpc(operationBoundary, {
+    findWorkspace,
+    readSyncHistory,
+    hasAgentRun: (workspaceId) => activity.hasAgentRun(workspaceId) === true,
+    activeVersion: async (workspace) =>
+      (
+        await withEngineAdapter(workspace, (adapter) =>
+          adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+        )
+      )?.id ?? null,
+    holdNotes: (workspace) => activity.holdNotesForCopy(workspace),
+    resolveReference: (workspace, reference) =>
+      withEngineAdapter(workspace, (adapter) =>
+        adapter.resolveWorkReference({ workspaceId: workspace.workspaceId, reference }),
+      ),
+    collections: (workspace, signal) => ({
+      notMoved: async () => {
+        if (!(await localDatasetStoreExists(workspace.rootPath))) return new Set();
+        const local = await localDatasetHostFor(workspace, signal);
+        return new Set(
+          local.keptDatasetIds().filter((id) => local.transferStatus(id)?.state !== "imported"),
+        );
+      },
+      kept: async (datasetId) => {
+        await warmCredentialCache();
+        if (!cachedCredentials) return "signed-out";
+        // A workspace removed from dohc's list and opened again has no saved server.
+        const session = await sessionForMoved(workspace).catch(() => null);
+        if (!session) return "signed-out";
+        try {
+          const copy = await openSignedInCopy(workspace, datasetId, session.credentials, signal, {
+            existing: true,
+          });
+          return copy && (await copy.kept(signal));
+        } catch (error) {
+          if (error instanceof NoCollectionCopyError) return null;
+          throw error;
+        }
+      },
+    }),
+    openCollectionStore: (workspace) =>
+      createLocalDatasetHost({
+        workspaceId: workspace.workspaceId,
+        workspaceRoot: workspace.rootPath,
+        attachmentId: workspace.attachmentId,
+        localPersonId: localUserId,
+        holder: collectionsHolderCheck(workspace.workspaceId),
+        ...localDatasetRuntimes(),
+      }),
+    workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
+    defaultRoot: () => defaultWorkspaceRoot(effectiveHome()),
+    roots: workspaceRootApproval,
+    confirmNewWorkspaceFolder,
+    createFolder: (rootPath) =>
+      createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: effectiveHome(),
+        stateDir: stateDir(),
+        computer: thisComputer(),
+        kind: "personal",
+        newFolderOnly: true,
+      }),
+    folderIdentity: joinFolderIdentity,
+    engineSessions: () => desktopEngine.sessions,
+    reserve: (workspace) => {
+      const reservation = workspaceAuthorities.reserveBinding(workspace);
+      return {
+        register: () => {
+          registerReservedPhysicalWorkspace(reservation, workspace);
+          refreshNativeWorkspaceSurfaces();
+        },
+        release: () => workspaceAuthorities.releaseReservation(reservation, () => undefined),
+      };
+    },
+  });
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
@@ -12512,44 +12595,53 @@ function registerIpcHandlers(): AgentDoors {
       },
     );
   });
+  const openSignedInCopy = async (
+    workspace: RegistryEntry,
+    datasetId: string,
+    credentials: Awaited<ReturnType<typeof sessionForMoved>>["credentials"],
+    signal: AbortSignal,
+    options: { existing?: boolean } = {},
+  ) => {
+    if (!credentials.relayUrl) return null;
+    const origin = new URL(credentials.relayUrl).origin;
+    const ownerKey = datasetCopyOwnerKey(credentials);
+    return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
+      ownerDatasetCopies.get({
+        ...copyWorkspace,
+        ...options,
+        datasetId,
+        origin,
+        ownerKey,
+        lifetime,
+        signal,
+        assertOwner: () => {
+          if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
+            throw new Error("Sign in as this Collection's owner.");
+        },
+        runtime: datasetCopyRuntime(),
+        onChanged: (change) =>
+          notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+      }),
+    );
+  };
   const openCopyForOfflineWrites = async (
     workspace: RegistryEntry,
     datasetId: string,
     signal: AbortSignal,
-    allowSignedOut: boolean,
   ) => {
     const remote = collectionsServer(workspace);
     if (!remote) return null;
     await warmCredentialCache();
     if (cachedCredentials) {
       const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
-      if (!session?.credentials.relayUrl) return null;
-      const origin = new URL(session.credentials.relayUrl).origin;
-      const ownerKey = datasetCopyOwnerKey(session.credentials);
-      return withCopyWorkspace(workspace, signal, (copyWorkspace, lifetime) =>
-        ownerDatasetCopies.get({
-          ...copyWorkspace,
-          datasetId,
-          origin,
-          ownerKey,
-          lifetime,
-          signal,
-          assertOwner: () => {
-            if (!cachedCredentials || datasetCopyOwnerKey(cachedCredentials) !== ownerKey)
-              throw new Error("Sign in as this Collection's owner.");
-          },
-          runtime: datasetCopyRuntime(),
-          onChanged: (change) =>
-            notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
-        }),
-      )
-        .then((copy) => ({ copy, signedOut: false }))
+      if (!session) return null;
+      return openSignedInCopy(workspace, datasetId, session.credentials, signal)
+        .then((copy) => copy && { copy, signedOut: false })
         .catch((error: unknown) => {
           if (error instanceof LocalStateUnavailableError) return null;
           throw error;
         });
     }
-    if (!allowSignedOut) return null;
     const ownerKey = datasetCopyOwnerKey({
       serverUrl: remote.serverUrl,
       userId: remote.ownerUserId,
@@ -12608,7 +12700,6 @@ function registerIpcHandlers(): AgentDoors {
         operation.workspace,
         datasetId,
         operation.signal,
-        true,
       );
       operation.assertCurrent();
       if (!opened) return { writes: [], hostEpochMismatch: false, serverOnline: false };
@@ -12644,7 +12735,6 @@ function registerIpcHandlers(): AgentDoors {
           operation.workspace,
           datasetId,
           operation.signal,
-          true,
         );
         operation.assertCurrent();
         if (!opened) {

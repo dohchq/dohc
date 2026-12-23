@@ -1120,6 +1120,12 @@ const LISTED_CAPABILITIES = {
   "document.draft.discard": capability("Discard the recovery copy of a set-aside draft."),
   "document.draft.list": capability("Read saved live drafts for review."),
   "document.save.retry": capability("Try again to save an open document to its file."),
+  "workspace.copy.preview": capability(
+    "Preview what a copy of this workspace into a new, unsynced one holds.",
+  ),
+  "workspace.copy.create": capability(
+    "Copy this workspace's current work into a new, unsynced workspace.",
+  ),
   "workspace.name.suggest": capability(
     "Suggest a new workspace's folder name that is free in a location dohc offered.",
   ),

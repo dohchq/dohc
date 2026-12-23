@@ -679,6 +679,10 @@ export interface WorkspaceEngineCapture {
   // before the capture releases its store.
   settleAndCloseAllLiveSessions(): Promise<void>;
   settleAndCloseLiveSessionsForSyncPause(): Promise<() => void>;
+  // The same, before copying the workspace's files, and also lands writes still
+  // waiting from earlier closes. A note whose edits can't reach its file
+  // refuses, because the copy would hold older text.
+  holdLiveSessionsForCopy(): Promise<() => void>;
   // Version operations. Mutating operations run on the capture
   // chain; reads are served directly by the store (which already orders
   // reads after its own writes). All reject to the caller on failure.
@@ -2701,6 +2705,28 @@ export function createWorkspaceEngineCapture(
       () => undefined,
     );
     return result;
+  }
+
+  // Keeps live notes from opening while `work` closes them, and after it until
+  // the caller calls the answer or capture retires. A failure opens them again.
+  async function withLiveOpensHeld(
+    context: string,
+    work: () => Promise<void>,
+  ): Promise<() => void> {
+    const admission = ydocOpenAbort;
+    admission.abort();
+    const resumeAdmission = () => {
+      if (ydocOpenAbort === admission && !stopped && !captureWaitAbort.signal.aborted) {
+        ydocOpenAbort = new AbortController();
+      }
+    };
+    try {
+      await enqueueResult(context, work);
+    } catch (error) {
+      resumeAdmission();
+      throw error;
+    }
+    return resumeAdmission;
   }
 
   let initialized: Promise<CaptureVersionedTextStore> | null = null;
@@ -7561,24 +7587,41 @@ export function createWorkspaceEngineCapture(
       );
     },
 
-    async settleAndCloseLiveSessionsForSyncPause() {
-      const admission = ydocOpenAbort;
-      admission.abort();
-      const resumeAdmission = () => {
-        if (ydocOpenAbort === admission && !stopped && !captureWaitAbort.signal.aborted) {
-          ydocOpenAbort = new AbortController();
+    settleAndCloseLiveSessionsForSyncPause() {
+      return withLiveOpensHeld("close live sessions for sync pause", () =>
+        liveDocuments.closeSessions("all", "Saved latest edits before stopping sync"),
+      );
+    },
+
+    holdLiveSessionsForCopy() {
+      return withLiveOpensHeld("close live sessions for a copy", async () => {
+        const stuck = (path: string, cause?: unknown) =>
+          new Error(
+            cause === undefined || isTransientEngineCause(cause)
+              ? `dohc could not save the last edits to ${path}. Close any other program that has it open, then try again.`
+              : `dohc could not save the last edits to ${path}. ${errorMessage(cause)}`,
+            { cause },
+          );
+        for (const path of [...liveDocuments.sessions.keys()]) {
+          await liveDocuments
+            .closeSessions([path], "Saved latest edits before copying the workspace")
+            .catch((error: unknown) => {
+              throw stuck(path, error);
+            });
         }
-      };
-      try {
-        await enqueueResult("close live sessions for sync pause", () =>
-          liveDocuments.closeSessions("all", "Saved latest edits before stopping sync"),
-        );
-      } catch (error) {
-        resumeAdmission();
-        throw error;
-      }
-      // Keep admission closed until capture retires or the caller cancels the pause.
-      return resumeAdmission;
+        for (const [path, write] of [...liveDocuments.pendingWrites]) {
+          if (!write.stoodDown)
+            await write.pay().catch((error: unknown) => {
+              throw stuck(path, error);
+            });
+          const after = liveDocuments.pendingWrites.get(path);
+          if (after?.stoodDown)
+            throw new Error(
+              `dohc could not save the last edits to ${path}. They are in the note's history. Open the note to write them again, then try again.`,
+            );
+          if (after) throw stuck(path);
+        }
+      });
     },
 
     async listVersions(listOptions) {

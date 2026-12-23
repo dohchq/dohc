@@ -26,7 +26,10 @@ import { z } from "zod";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
-import { createOfflineCollectionWriteStore } from "./offlineCollectionWrites";
+import {
+  pendingOfflineWriteKeysInFolder,
+  createOfflineCollectionWriteStore,
+} from "./offlineCollectionWrites";
 import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
 
 // A read this soon after this computer's own change brought the copy to the
@@ -772,6 +775,36 @@ export async function createOwnerDatasetCopy(
         revision,
         schemaSql: snap.checkpoint.schemaSql,
         operationSource: snap.checkpoint.source,
+      };
+    },
+    /**
+     * What this computer holds now, and what a copy of it leaves behind. Asks the
+     * server nothing. Null when it holds no records.
+     */
+    async kept(signal: AbortSignal) {
+      authorize(signal);
+      const saved = replica.state();
+      if (!saved) return null;
+      return {
+        revision: parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson)),
+        savedAtMs: saved.savedAtMs,
+        archived: archived !== null,
+        unsent: (await pendingOfflineWriteKeysInFolder(options.directory, binding)).length,
+        /** Refuses once the copy holds records of other rules or was archived. */
+        async records(signal: AbortSignal) {
+          authorize(signal);
+          // Read first, so records that arrive meanwhile never look older than they are.
+          const savedAtMs = replica.state()?.savedAtMs ?? saved.savedAtMs;
+          const snap = await replica.snapshot(signal);
+          authorize(signal);
+          if (
+            !snap ||
+            archived !== null ||
+            snap.checkpoint.definitionJson !== saved.checkpoint.definitionJson
+          )
+            throw Error("This Collection's copy changed. Try again.");
+          return { bytes: snap.bytes, savedAtMs };
+        },
       };
     },
     close: async () => {

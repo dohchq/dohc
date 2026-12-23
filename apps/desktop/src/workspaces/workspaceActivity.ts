@@ -934,6 +934,30 @@ export function createWorkspaceActivity(
     }
   }
 
+  // Saves open notes and keeps them from opening while the workspace's files
+  // are copied. The generation moves when they close and again when they may
+  // open, so an open editor connects again by itself.
+  async function holdNotesForCopy(
+    workspace: ActivityWorkspace,
+    state: WorkspaceActivityState,
+  ): Promise<() => void> {
+    const entry = state.entry;
+    if (!entry?.capture) throw new Error("This workspace is not open. Open it and try again.");
+    const changed = () => {
+      state.liveSessionsGeneration += 1;
+      notify({ workspaceId: workspace.workspaceId });
+    };
+    try {
+      const release = await entry.capture.holdLiveSessionsForCopy();
+      return () => {
+        release();
+        changed();
+      };
+    } finally {
+      changed();
+    }
+  }
+
   // Failed-join rollback: stop and forget one workspace —
   // watcher, engine, and capture — so the join handler can remove its
   // folder/registry state without tearing down every other workspace.
@@ -1335,6 +1359,7 @@ export function createWorkspaceActivity(
     enableCloud,
     isCloudActive: (state: WorkspaceActivityState) =>
       state.entry?.engine !== null && state.entry?.engine !== undefined,
+    holdNotesForCopy,
     prepareSyncPause,
     recordSyncPauseReopenFailed,
     readCollectionsWaiting,

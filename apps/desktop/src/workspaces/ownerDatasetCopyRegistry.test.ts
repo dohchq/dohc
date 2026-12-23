@@ -16,7 +16,11 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { createOwnerDatasetCopyRegistry, datasetCopyOwnerKey } from "./ownerDatasetCopyRegistry";
+import {
+  createOwnerDatasetCopyRegistry,
+  datasetCopyOwnerKey,
+  NoCollectionCopyError,
+} from "./ownerDatasetCopyRegistry";
 const mocks = vi.hoisted(() => ({ open: vi.fn() }));
 vi.mock("./ownerDatasetCopy", () => ({ createOwnerDatasetCopy: mocks.open }));
 const files = vi.hoisted(() => ({
@@ -224,6 +228,24 @@ it("keeps an account's copies through a sign-out, and opens them signed out for 
     }),
   ).rejects.toThrow("Sign in to your server first.");
   expect(await readdir(dirname(directory))).toEqual([basename(directory)]);
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+});
+it("makes nothing when asked only for a copy this computer already keeps", async () => {
+  const f = await fixture();
+  await expect(f.registry.get({ ...f.input, existing: true })).rejects.toBeInstanceOf(
+    NoCollectionCopyError,
+  );
+  expect(mocks.open).not.toHaveBeenCalled();
+  expect(await readdir(join(f.input.rootPath, ".dohc/local"))).not.toContain("dataset-copies");
+  // An ordinary open at the same moment doesn't get that answer.
+  const asked = f.registry.get({ ...f.input, existing: true }).catch(() => undefined);
+  await f.registry.get(f.input);
+  await asked;
+  await f.registry.get({
+    ...f.input,
+    existing: true,
+    lifetime: new AbortController().signal,
+  });
   expect(mocks.open).toHaveBeenCalledTimes(2);
 });
 it("removes the copies when a different account signs in, so no one reads them signed out again", async () => {

@@ -96,9 +96,13 @@ export class RelayClaimRefusedError extends Error {
 }
 
 export class RelayWorkspaceUnavailableError extends Error {
-  constructor(message = "Relay workspace is unavailable.") {
+  /** The server said it doesn't have the workspace, rather than this computer's engine closing it. */
+  readonly answered: boolean;
+
+  constructor(message = "Relay workspace is unavailable.", options?: { answered: boolean }) {
     super(message);
     this.name = "RelayWorkspaceUnavailableError";
+    this.answered = options?.answered ?? true;
   }
 }
 

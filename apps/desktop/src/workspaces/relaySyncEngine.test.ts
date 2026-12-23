@@ -2,6 +2,7 @@ import {
   RelayOriginDivergedError,
   RelayUnauthorizedError,
   RelayIdentityMissingError,
+  RelayWorkspaceUnavailableError,
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
   type RelayMaterializedPath,
@@ -382,6 +383,43 @@ describe("relaySyncEngine", () => {
     expect(held).toEqual([0, 0, 0]);
     expect(sync.snapshot().authExpired).toBe(false);
     expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
+  });
+
+  it("names a server that no longer has the workspace, and keeps trying", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    pushMock.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure?.cause).toBe("workspace-unavailable");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
+  it("says the same when it has to claim again first, and never claims meanwhile", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    pushMock.mockRejectedValueOnce(new RelayIdentityMissingError());
+    claimMock.mockRejectedValueOnce(new RelayWorkspaceUnavailableError());
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure?.cause).toBe("workspace-unavailable");
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(sync.snapshot().syncFailure).toBeNull();
+    await sync.stop();
+  });
+
+  it("does not blame the server when this computer's own workspace was closed", async () => {
+    const sync = engine({ capture: capture() });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    pushMock.mockRejectedValueOnce(
+      new RelayWorkspaceUnavailableError(undefined, { answered: false }),
+    );
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(sync.snapshot().syncFailure?.cause).toBe("unknown");
+    await sync.stop();
   });
 
   describe("draining what it recorded", () => {

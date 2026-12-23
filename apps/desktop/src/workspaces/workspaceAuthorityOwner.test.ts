@@ -249,4 +249,20 @@ describe("workspace authority owner on a Linux folder that ignores capitals", ()
     first.release();
     await owner.close();
   });
+
+  it("lists a folder that is still being set up for nobody else, and lets it go after", async () => {
+    const { owner, registry, add } = linuxOwner();
+    const folder = { workspaceId: "copy", rootPath: "/home/sam/Notes", label: "copy" };
+    const register = () =>
+      owner.registerBinding(folder, {
+        persist: () => add(folder.workspaceId, folder.rootPath),
+        rollback: () => void registry.delete(folder.workspaceId),
+      });
+    const reservation = owner.reserveBinding(folder);
+    expect(register).toThrow("dohc is still setting up this workspace.");
+    expect(registry.size).toBe(0);
+    await owner.releaseReservation(reservation, () => undefined);
+    expect(register()).toMatchObject({ workspaceId: "copy" });
+    await owner.close();
+  });
 });

@@ -2,7 +2,6 @@ import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import type { WorkspaceId } from "@dohc/workspace-contracts/engine";
 import {
   decodeRelayWorkspaceBootstrap,
-  RelayClaimRefusedError,
   RelayConflictError,
   RelayKeyEnvelopeMissingError,
   RelayUnreachableError,
@@ -15,17 +14,29 @@ import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
 
+async function refusalCode(response: Response, signal: AbortSignal): Promise<unknown> {
+  const body = (await readBoundedJson(response, MAX_KEY_ENVELOPE_BYTES, signal).catch(
+    () => null,
+  )) as { code?: unknown } | null;
+  return body?.code;
+}
+
 export async function probeRelayWorkspace(input: {
   workspaceId: WorkspaceId;
   relay: SyncRelayConnection;
   signal?: AbortSignal;
 }): Promise<RelayWorkspaceBootstrapResult> {
+  const signal = input.signal ?? new AbortController().signal;
   const response = await relayRequest({
     relay: input.relay,
     path: `/sync/${encodeURIComponent(input.workspaceId)}/bootstrap`,
     init: { signal: input.signal ?? null },
     errors: {
-      404: () => new RelayWorkspaceUnavailableError(),
+      // A proxy in front of the server can answer 404 too, and knows nothing of the workspace.
+      404: async (response) =>
+        (await refusalCode(response, signal)) === "not_found"
+          ? new RelayWorkspaceUnavailableError()
+          : Object.assign(new Error("Relay request failed (404)"), { status: 404 }),
       409: () => new RelayConflictError(),
     },
     label: "Relay request",
@@ -38,7 +49,8 @@ export async function probeRelayWorkspace(input: {
  * server doesn't have, which would start an empty copy: this computer sends
  * only the changes made on it, and work from other devices stays missing while
  * sync looks finished. The probe must stop at the signal it gets, because
- * stopping sync waits for it.
+ * stopping sync waits for it. Throws RelayWorkspaceUnavailableError when the
+ * server answers that it doesn't have the workspace.
  */
 export async function assertServerKeepsWorkspace(
   probe: (signal: AbortSignal) => Promise<unknown>,
@@ -49,10 +61,6 @@ export async function assertServerKeepsWorkspace(
     await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    if (error instanceof RelayWorkspaceUnavailableError)
-      throw new RelayClaimRefusedError(
-        "Sync stopped. This server doesn't have this workspace for your account. Your work is still on this computer.",
-      );
     // A fetch that never reached the server rejects with a TypeError.
     if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();
     throw error;
@@ -72,14 +80,10 @@ export async function fetchRelayKeyEnvelope(input: {
       path: `/sync/${encodeURIComponent(input.workspaceId)}/keys`,
       init: { signal: input.signal ?? null },
       errors: {
-        404: async (res) => {
-          const body = (await readBoundedJson(res, MAX_KEY_ENVELOPE_BYTES, signal).catch(
-            () => null,
-          )) as { code?: unknown } | null;
-          return body?.code === "key_envelope_not_found"
+        404: async (response) =>
+          (await refusalCode(response, signal)) === "key_envelope_not_found"
             ? new RelayKeyEnvelopeMissingError()
-            : new RelayWorkspaceUnavailableError();
-        },
+            : new RelayWorkspaceUnavailableError(),
       },
       label: "Relay key envelope request",
     });

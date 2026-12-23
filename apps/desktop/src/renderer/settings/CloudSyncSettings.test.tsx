@@ -5,11 +5,14 @@ import type { CloudStatusResult, CloudStopSyncResult } from "../../ipc/bridgeCon
 import { ipcWireError, readError } from "../../ipc/errorWords";
 import { driveConnectionError } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
 
 type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
 const sessionListeners = new Set<(event: SessionEvent) => void>();
 const bridgeMock = {
+  previewWorkspaceCopy: vi.fn(),
+  copyWorkspace: vi.fn(),
   cloudEnableSync: vi.fn(),
   cloudStopSync: vi.fn(),
   cloudLogout: vi.fn(),
@@ -108,6 +111,63 @@ describe("CloudSyncSettings", () => {
 
     expect(screen.getByTestId("settings-row-account")).toBeTruthy();
     expect(screen.queryByRole("switch")).toBeNull();
+  });
+
+  it("offers a copy when turning sync on finds the server doesn't have the workspace", async () => {
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(
+      new Error("This server doesn't have this workspace for your account. Nothing was uploaded."),
+    );
+    const settings = cloud(SIGNED_IN);
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+    expect(screen.queryByTestId("settings-row-copy-workspace")).toBeNull();
+    fireEvent.click(syncSwitch());
+    expect(await screen.findByTestId("settings-row-copy-workspace")).toBeTruthy();
+    expect(settings.onError).not.toHaveBeenCalled();
+  });
+
+  it("offers a copy when a synced workspace's server no longer has it", () => {
+    const { rerender } = render(
+      <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { notOnServer: true })} />,
+    );
+    expect(screen.getByTestId("settings-row-copy-workspace")).toBeTruthy();
+    rerender(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED)} />);
+    expect(screen.queryByTestId("settings-row-copy-workspace")).toBeNull();
+  });
+
+  it("closes a copy that is still running when another workspace opens", async () => {
+    const none = { count: 0, names: [] };
+    bridgeMock.previewWorkspaceCopy.mockResolvedValue({
+      destination: "C:/work/Studio copy",
+      files: 1,
+      canvases: 0,
+      canvasesLeft: none,
+      automations: 0,
+      automationsLeft: none,
+      collections: [],
+      collectionsLeft: [],
+      leftOut: {
+        secrets: none,
+        untracked: none,
+        ignoredFolders: none,
+        links: none,
+        folderRules: none,
+        other: none,
+      },
+    });
+    bridgeMock.copyWorkspace.mockReturnValue(deferred<never>().promise);
+    const settings = (workspaceId: string) => (
+      <WorkspaceSessionProvider workspaceId={workspaceId}>
+        <CloudSyncSettings workspaceId={workspaceId} cloud={cloud(SYNCED, { notOnServer: true })} />
+      </WorkspaceSessionProvider>
+    );
+    const { rerender } = render(settings("ws-1"));
+    fireEvent.click(screen.getByTestId("copy-workspace-open"));
+    await screen.findByTestId("copy-workspace-destination");
+    fireEvent.click(screen.getByTestId("copy-workspace-confirm"));
+    expect(bridgeMock.copyWorkspace).toHaveBeenCalledOnce();
+    rerender(settings("ws-2"));
+    expect(screen.queryByTestId("copy-workspace-dialog")).toBeNull();
+    expect(screen.getByTestId("copy-workspace-open")).toBeTruthy();
   });
 
   it("ignores a stop that answers after another workspace opened", async () => {

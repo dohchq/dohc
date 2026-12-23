@@ -4,6 +4,7 @@ import {
   RelayOriginDivergedError,
   RelayUnauthorizedError,
   RelayUnreachableError,
+  RelayWorkspaceUnavailableError,
   RelayClaimRefusedError,
   type PullWorkspaceFromRelayResult,
   type RelayMaterializedPath,
@@ -102,12 +103,20 @@ export interface CloudSyncEngineOptions {
 // Why the last pass failed, as far as dohc knows. "server-unreachable" means
 // no connection reached the server; "server-busy" means the server answered
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
-// refused setup. Other failures are "unknown"; their detail is the only
+// refused setup; "workspace-unavailable" means the server answered that it
+// doesn't have the workspace for this account, whether it lost its storage or
+// access ended, and sync retries in case it comes back. Other failures are
+// "unknown"; their detail is the only
 // account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
 export interface CloudSyncFailure {
-  cause: "server-unreachable" | "server-busy" | "claim-refused" | "unknown";
+  cause:
+    | "server-unreachable"
+    | "server-busy"
+    | "claim-refused"
+    | "workspace-unavailable"
+    | "unknown";
   detail: string;
   sinceMs: number;
   attempts: number;
@@ -523,7 +532,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           ? "server-unreachable"
           : error instanceof RelayBusyError
             ? "server-busy"
-            : "unknown",
+            : error instanceof RelayWorkspaceUnavailableError && error.answered
+              ? "workspace-unavailable"
+              : "unknown",
       detail: claimRefused
         ? error.message
         : error instanceof Error

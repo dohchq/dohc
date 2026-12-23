@@ -1816,7 +1816,13 @@ const SYNC_STATUS_BASE_FIELDS = {
   syncFailure: z
     .object({
       // A busy server is fixed by a later pass, so it shows as a ring first.
-      cause: z.enum(["server-unreachable", "server-busy", "claim-refused", "unknown"]),
+      cause: z.enum([
+        "server-unreachable",
+        "server-busy",
+        "claim-refused",
+        "workspace-unavailable",
+        "unknown",
+      ]),
       detail: z.string(),
       // When this failure began, and how many passes have failed since.
       sinceMs: z.number(),

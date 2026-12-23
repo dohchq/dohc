@@ -1779,7 +1779,9 @@ fn classify_http_error(status: u16, code: Option<&str>, context: RequestContext)
     match status {
         300..=399 => RelayError::BadRequest,
         403 => RelayError::Forbidden,
-        404 if matches!(context, RequestContext::Claim) => RelayError::HttpStatus(404),
+        // The relay always sends a code, so a 404 without one can be a proxy's. It
+        // never says the relay lacks the workspace.
+        404 if !matches!(context, RequestContext::Share) => RelayError::HttpStatus(404),
         404 => unavailable(context),
         409 => RelayError::Conflict,
         413 => RelayError::PayloadTooLarge,
@@ -2224,6 +2226,25 @@ mod tests {
     struct RelayErrorFixture {
         code: String,
         status: u16,
+    }
+
+    #[test]
+    fn a_404_without_a_relay_code_never_says_the_workspace_is_gone() {
+        for context in [
+            RequestContext::Claim,
+            RequestContext::Workspace,
+            RequestContext::Blob,
+            RequestContext::Key,
+        ] {
+            assert_eq!(
+                classify_http_error(404, None, context),
+                RelayError::HttpStatus(404)
+            );
+            assert_eq!(
+                classify_http_error(404, Some("not_found"), context),
+                RelayError::WorkspaceUnavailable
+            );
+        }
     }
 
     /// The relay reads a proposed change's base pair as a stated fact — both
