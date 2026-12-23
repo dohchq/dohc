@@ -32,7 +32,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { grantLevels } from "./shareViewReach";
 import { shareViewWriteLevel, writeScopeOfLevels } from "./shareWriteGate";
-import type { ShareViewSelector } from "./shareViewInfo";
+import { shareStillStands, type ShareViewSelector } from "./shareViewInfo";
 import {
   type WorkspaceOperationLease,
   withExclusiveWorkspaceOperation,
@@ -2585,6 +2585,7 @@ async function refreshSharedViewOnce(
       recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
       recordCollisions?: (paths: readonly string[]) => Promise<void>;
       recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
+      shareStands?: () => Promise<boolean>;
     }) => Promise<PullShareViewResult>;
     store: CaptureVersionedTextStore;
     // The scope this refresh enforces, exactly as the share record holds it.
@@ -2652,6 +2653,7 @@ async function refreshSharedViewOnce(
                 await recordCollisionPaths(records, input.shareId, newlyColliding);
               }
             },
+      shareStands: () => shareStillStands(input),
     });
   } catch (error) {
     if (error instanceof ShareUnavailableError) {
