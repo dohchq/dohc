@@ -115,7 +115,8 @@ async function createRoom(engine: UnlistedWorkspaceEngine, layout: Layout, folde
     return { channelName, roomId: await engine.createRoom({ name: channelName, folderPath }) };
   } catch (error) {
     if (!(error instanceof Error) || error.message !== "channel-exists") throw error;
-    const name = `${layout.title.slice(0, 40).trim()} ${layout.id}`;
+    // The engine keeps some names for itself, so this one never comes from the title.
+    const name = `Canvas ${layout.id}`;
     return { channelName: name, roomId: await engine.createRoom({ name, folderPath }) };
   }
 }

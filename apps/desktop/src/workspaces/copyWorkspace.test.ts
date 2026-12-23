@@ -310,7 +310,7 @@ describe("copyWorkspace", () => {
       return `room of ${name}`;
     });
     expect(await copy(value)).toMatchObject({ canvases: 2, canvasesLeft: [byHand] });
-    expect(names).toEqual(new Set([layout.channelName, `Plan ${twin}`]));
+    expect(names).toEqual(new Set([layout.channelName, `Canvas ${twin}`]));
     for (const path of [layoutPath, twinPath]) {
       const { roomId, channelName } = Layout.parse(
         JSON.parse(await readFile(join(to, path), "utf8")),

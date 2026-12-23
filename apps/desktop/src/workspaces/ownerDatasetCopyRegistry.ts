@@ -592,6 +592,13 @@ export function createOwnerDatasetCopyRegistry(options: {
         if (entries.get(key) === entry) entries.delete(key);
         entry = entries.get(key);
       }
+      // Asked before there is an entry, so another reader's first open never waits on this answer.
+      if (!entry && input.existing) {
+        if (!(await until(hasLocalDatasetFolder(input.rootPath, "copies", key))))
+          throw new NoCollectionCopyError();
+        current();
+        entry = entries.get(key);
+      }
       if (!entry) {
         const authorize = () => {
           current();
@@ -610,11 +617,8 @@ export function createOwnerDatasetCopyRegistry(options: {
             attachmentId: input.attachmentId,
           };
           // Signed out, only a copy already kept here opens.
-          if (
-            (signedOut || input.existing) &&
-            !(await hasLocalDatasetFolder(workspace.rootPath, "copies", key))
-          )
-            throw signedOut ? Error("Sign in to your server first.") : new NoCollectionCopyError();
+          if (signedOut && !(await hasLocalDatasetFolder(workspace.rootPath, "copies", key)))
+            throw Error("Sign in to your server first.");
           // This computer's copy, in `.dohc/local`, which only the engine's open prepares.
           const directory = resolve(
             await realpath(await localDatasetFolder(workspace, "copies", key)),

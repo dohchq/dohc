@@ -229,7 +229,10 @@ it("makes nothing when asked only for a copy this computer already keeps", async
   );
   expect(mocks.open).not.toHaveBeenCalled();
   expect(await readdir(join(f.input.rootPath, ".dohc/local"))).not.toContain("dataset-copies");
+  // An ordinary open at the same moment doesn't get that answer.
+  const asked = f.registry.get({ ...f.input, existing: true }).catch(() => undefined);
   await f.registry.get(f.input);
+  await asked;
   await f.registry.get({
     ...f.input,
     existing: true,
