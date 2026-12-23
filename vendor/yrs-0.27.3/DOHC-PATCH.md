@@ -118,3 +118,7 @@ such an item. Tests: `crates/yrs-interop/tests/stored_items.rs`.
 `IdRange::subset_of`. Stop's release checks that each client's deleted ranges
 are covered without looking the client up again. The collab owner-outbox
 unsorted-delete and incomplete-checkpoint-delete tests cover it.
+
+`src/block.rs` and `src/update.rs` carry upstream commit `b748c19888`, first
+released in `yrs` 0.28.2, with its tests. Drop it when this copy moves to
+0.28.2 or later.
