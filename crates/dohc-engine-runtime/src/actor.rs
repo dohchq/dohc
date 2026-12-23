@@ -34,6 +34,7 @@ pub use recovery_import::{
 mod chats;
 mod checked_deletes;
 mod collections;
+mod folder_names;
 mod history_operations;
 mod link_documents;
 mod link_rewrites;
@@ -45,6 +46,7 @@ mod journal;
 mod live_application;
 mod live_changes;
 mod markdown_recovery;
+pub use folder_names::FolderNames;
 pub use held_change::{HeldChangeAction, HeldChangeResult};
 mod materialization;
 mod outside_change;
@@ -1035,15 +1037,11 @@ impl ActorHandle {
     /// Run `work` between the actor's commands. The actor makes each of dohc's
     /// file writes within one command, so none is under way meanwhile. `work`
     /// must be short and must not wait for the actor.
-    pub async fn between_writes(
+    pub async fn between_writes<T: Send + 'static>(
         &self,
-        work: impl FnOnce() + Send + 'static,
-    ) -> Result<(), RuntimeError> {
-        self.run(move |_, _| {
-            work();
-            Ok(())
-        })
-        .await
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, RuntimeError> {
+        self.run(move |_, _| Ok(work())).await
     }
 
     async fn run_with_registrations<R: Send + 'static>(

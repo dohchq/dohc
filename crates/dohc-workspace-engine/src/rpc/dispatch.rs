@@ -1,8 +1,11 @@
 use crate::EngineService;
 use crate::capture_driver;
+use crate::capture_folders::DiskNames;
 use crate::lock;
 use crate::rpc::error::initial_capture_updating;
+use crate::rpc::files::MAX_RESOLVE_TARGETS;
 use crate::rpc::workspace::WorkspaceOpenMode;
+use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::RequestContext;
@@ -69,6 +72,52 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
                 | "history.undo"
                 | "history.rewriteLinks"
         )
+}
+
+/// Where a request names a workspace file by path, as JSON pointers. An agent,
+/// and the app's file list, read that path from the disk.
+fn file_paths_in(request: &Request) -> Vec<String> {
+    let method = request.method.as_str();
+    let fields: &[&str] = match method {
+        // Asks about every name of the folder itself.
+        "versionedText.checkMove" => &[],
+        "files.resolve" => {
+            let targets = request.params["targets"].as_array().map_or(0, Vec::len);
+            return (0..targets.min(MAX_RESOLVE_TARGETS))
+                .map(|target| format!("/targets/{target}/path"))
+                .collect();
+        }
+        "links.in" => &["/subject/path"],
+        "links.resolve" => &["/source"],
+        "ydoc.open"
+        | "ydoc.heldChange"
+        | "ydoc.takeOutsideChange"
+        | "documents.heldChange"
+        | "capture.duplicateFile" => &["/path", "/fromPath", "/toPath"],
+        _ if ["versionedText.", "versionedBinary.", "secrets."]
+            .iter()
+            .any(|family| method.starts_with(family)) =>
+        {
+            &["/path", "/fromPath", "/toPath"]
+        }
+        _ => &[],
+    };
+    fields.iter().map(|&field| field.to_owned()).collect()
+}
+
+/// `to` with the names `found` has for the folders that `from` and `to` spell
+/// alike. A rename that changes only capitals means the names it changes, and
+/// leaves every other as History has it.
+fn keep_unchanged_folders(from: &str, to: &str, found: &str) -> String {
+    let folders = to.matches('/').count();
+    let mut names: Vec<&str> = to.split('/').collect();
+    let renamed = from.split('/').zip(found.split('/')).take(folders);
+    for (name, (from, found)) in names.iter_mut().zip(renamed) {
+        if *name == from {
+            *name = found;
+        }
+    }
+    names.join("/")
 }
 
 pub(super) fn initial_capture_phase_requires_fence(phase: capture_driver::CapturePhase) -> bool {
@@ -212,6 +261,62 @@ impl EngineService {
         }
     }
 
+    /// A folder can be stored as `docs` while History calls it `Docs`, as
+    /// between a synced rename and the disk following it. The request then
+    /// reaches the file History has, never a second one beside it.
+    async fn use_historys_folder_name(&self, request: &mut Request) {
+        // A path the handler refuses, or a failed read, is the handler's to
+        // answer.
+        let (mut fields, mut asked): (Vec<String>, Vec<String>) = file_paths_in(request)
+            .into_iter()
+            .filter_map(|field| {
+                let path = request.params.pointer(&field)?.as_str()?.to_owned();
+                dohc_engine_domain::validate_addressable_plaintext_path(&path).ok()?;
+                Some((field, path))
+            })
+            .unzip();
+        if asked.is_empty() {
+            return;
+        }
+        let Ok(open) = self.open(request.workspace.as_ref()) else {
+            return;
+        };
+        let version_id = request.params["versionId"].as_str().map(str::to_owned);
+        let named = |field: &str| request.params[field].as_str().map(str::to_owned);
+        let only_case = named("fromPath")
+            .zip(named("toPath"))
+            .filter(|(from, to)| path_collision_key(from) == path_collision_key(to));
+        if let Some((from, to)) = only_case.clone() {
+            let root = open.root.clone();
+            let names =
+                tokio::task::spawn_blocking(move || DiskNames::renamed(&root, &from, &to)).await;
+            if let (Ok(names), Some(driver)) = (names, lock(&open.capture).as_ref()) {
+                driver.status().renamed_folders(names);
+            }
+            if let Some(to) = fields.iter().position(|field| field == "/toPath") {
+                fields.remove(to);
+                asked.remove(to);
+            }
+        }
+        let (workspace_id, root) = (open.workspace_id.clone(), open.root.clone());
+        let found = open
+            .actor
+            .history_paths(workspace_id, version_id, root, asked);
+        for (field, found) in fields.iter().zip(found.await.unwrap_or_default()) {
+            let Some(path) = found.into_iter().next() else {
+                continue;
+            };
+            if let Some((from, to)) = &only_case
+                && field == "/fromPath"
+            {
+                request.params["toPath"] = keep_unchanged_folders(from, to, &path).into();
+            }
+            if let Some(named) = request.params.pointer_mut(field) {
+                *named = Value::String(path);
+            }
+        }
+    }
+
     pub(crate) async fn dispatch(
         &self,
         ctx: RequestContext,
@@ -225,6 +330,7 @@ impl EngineService {
         self.ensure_configured_host_method(&ctx, &request)?;
         self.ensure_handle_allows_method(request.workspace.as_ref(), &request.method)?;
         self.require_initial_capture_ready(request.workspace.as_ref(), &request.method)?;
+        self.use_historys_folder_name(&mut request).await;
         if request.method == "replica.cut" {
             return Ok(ServiceResponse::response(Response {
                 id,

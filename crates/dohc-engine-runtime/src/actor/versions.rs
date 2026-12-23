@@ -1854,9 +1854,9 @@ pub(super) fn materialize_relay_page_on_store(
 /// Threads that look at a page's files at once. Each holds one file at a time.
 const PAGE_DISK_READERS: usize = 8;
 
-/// Each of `paths` that the disk holds under exactly that spelling, with the
-/// hash of its bytes. A look is a few opens and a read, so a large page looks
-/// on several threads.
+/// Each of `paths` that the disk stores a file at, with the hash of its bytes.
+/// See [`dohc_engine_files::folder_names::stored_at`]. A look is a few opens
+/// and a read, so a large page looks on several threads.
 fn heads_on_disk<'a>(
     root_dir: &std::path::Path,
     paths: &[&'a String],
@@ -1867,7 +1867,8 @@ fn heads_on_disk<'a>(
     let look = || {
         let mut seen = Vec::new();
         while let Some(&path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if spellings.matches(root_dir, path)
+            if (spellings.matches(root_dir, path)
+                || dohc_engine_files::folder_names::stored_at(root_dir, path))
                 && let Ok(Some(sha)) =
                     dohc_engine_files::materialize::write_precondition_sha256(root_dir, path)
             {
@@ -1893,7 +1894,7 @@ fn heads_on_disk<'a>(
 }
 
 /// Record each file the page wrote for the version on disk when the disk now
-/// holds its head under exactly its path, so capture tracks it from the next
+/// stores its head at its path, so capture tracks it from the next
 /// start. This looks at the disk, never at job status: a held or stale
 /// projection completes unwritten.
 fn record_page_on_disk(

@@ -1813,16 +1813,15 @@ fn versioned_text_rename_on_store(
 }
 
 /// A text rename moves no bytes itself: the caller moved the file first, or
-/// will. When the file already sits at `path`, under exactly that spelling,
-/// holding the head, record that so capture tracks it from the next start.
+/// will. When the disk already stores the file at `path`, holding the head,
+/// record that so capture tracks it from the next start.
 fn record_moved_text_on_disk(
     tx: &rusqlite::Transaction<'_>,
     root_dir: &std::path::Path,
     input: &RenameTextFile,
     path: &str,
 ) -> Result<(), DomainError> {
-    let stored = dohc_engine_files::disk_spelling(root_dir, path);
-    if !matches!(stored, Ok(Some(stored)) if stored == path) {
+    if !dohc_engine_files::folder_names::stored_at(root_dir, path) {
         return Ok(());
     }
     let Ok(Some(sha)) = dohc_engine_files::materialize::write_precondition_sha256(root_dir, path)

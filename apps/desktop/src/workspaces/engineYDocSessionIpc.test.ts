@@ -446,6 +446,23 @@ describe("engine Y.Doc IPC adapter", () => {
     ]);
   });
 
+  it("changes no live editing while an editor has the file by the disk's name for its folder", async () => {
+    const sender = new FakeSender(7);
+    const h = harness(providerSession(), {
+      resolveDocumentPath: async (_workspace, path) => path.replace(/^Notes\//, "notes/"),
+    });
+    await h.ipc.open(sender, openPayload);
+    const change = vi.fn(async () => true);
+    const { workspace } = workspaceAuthority("workspace-1");
+    const changed = () => h.ipc.withLiveEditingChange(workspace, "Notes/a.md", change);
+
+    await expect(changed()).rejects.toThrow("notes/a.md is open in an editor");
+    expect(change).not.toHaveBeenCalled();
+
+    await h.ipc.close(sender, { sessionId: openPayload.sessionId });
+    await expect(changed()).resolves.toBe(true);
+  });
+
   it("refuses an open outside the renderer session's workspace", async () => {
     const sender = new FakeSender(7);
     const h = harness(providerSession(), {

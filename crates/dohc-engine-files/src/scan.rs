@@ -16,6 +16,7 @@ use crate::bounds::{OverCapPolicy, ScanBounds};
 use crate::diff::ScanManifest;
 use crate::error::FilesError;
 use crate::floor;
+use crate::folder_names::{FolderNamer, NamedFolder, OtherNames, RespelledFolder};
 use crate::hash::{
     HashInput, HashOutcome, HashPool, HashRun, PostHashExpectation, PostHashProbe, mtime_ms,
 };
@@ -113,6 +114,10 @@ pub struct ScanListing {
     pub files: Vec<FileEntry>,
     pub skipped: Vec<SkippedPath>,
     pub failed: Vec<FailedPath>,
+    /// The folders whose name on disk is not History's only name for them,
+    /// outer folders before those inside. A scoped scan lists none: it takes
+    /// only files the disk stores exactly as History names them.
+    pub respelled_folders: Vec<RespelledFolder>,
 }
 
 impl ScanListing {
@@ -245,12 +250,13 @@ impl Scanner {
         token: &CancellationToken,
     ) -> Result<(ScanOutcome, bool), FilesError> {
         let root = canonical_dir(root)?;
-        let (candidates, has_hard_linked_files) = match self.enumerate(&root, token)? {
+        let (candidates, has_hard_linked_files) = match self.enumerate(&root, prior, token)? {
             EnumOutcome::Cancelled => return Ok((ScanOutcome::Cancelled, false)),
             EnumOutcome::Completed {
                 mut files,
                 skipped,
                 failed,
+                respelled_folders,
                 has_hard_linked_files,
             } => {
                 // Deterministic order: sort by path before hashing so result
@@ -298,6 +304,7 @@ impl Scanner {
                         files,
                         skipped,
                         failed,
+                        respelled_folders,
                     },
                     has_hard_linked_files,
                 )
@@ -363,6 +370,7 @@ impl Scanner {
             files: candidate_files,
             mut skipped,
             mut failed,
+            respelled_folders,
         } = candidates;
         let mut files = Vec::with_capacity(candidate_files.len());
         let mut outcomes = outcomes.into_iter();
@@ -466,6 +474,7 @@ impl Scanner {
                 files,
                 skipped,
                 failed,
+                respelled_folders,
             }),
             has_hard_linked_files,
         ))
@@ -509,11 +518,19 @@ impl Scanner {
     }
 
     /// Enumerate every tracked candidate under `root`, bounded and cancellable.
-    fn enumerate(&self, root: &Path, token: &CancellationToken) -> Result<EnumOutcome, FilesError> {
+    /// Each is opened where the disk stores it and listed under History's name
+    /// for its folder.
+    fn enumerate(
+        &self,
+        root: &Path,
+        prior: &ScanManifest,
+        token: &CancellationToken,
+    ) -> Result<EnumOutcome, FilesError> {
         if let Some(paths) = &self.paths {
             return self.enumerate_paths(root, paths, token);
         }
-        let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
+        let mut namer = FolderNamer::new(root, prior);
+        let mut stack: Vec<(PathBuf, Option<OtherNames>)> = vec![(root.to_path_buf(), None)];
         let mut files: Vec<Candidate> = Vec::new();
         let mut skipped: Vec<SkippedPath> = Vec::new();
         let mut failed: Vec<FailedPath> = Vec::new();
@@ -526,7 +543,7 @@ impl Scanner {
         // directory-heavy tree cannot grow the stack unbounded.
         let mut entries: usize = 0;
 
-        while let Some(dir) = stack.pop() {
+        while let Some((dir, names)) = stack.pop() {
             if token.is_cancelled() {
                 return Ok(EnumOutcome::Cancelled);
             }
@@ -535,14 +552,15 @@ impl Scanner {
             let dir_rel =
                 normalized_path(&dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy())
                     .into_owned();
-            let injected_read_dir = self.injected(&dir_rel, ScanIoOperation::ReadDir);
+            let folder = NamedFolder::new(dir_rel, names);
+            let injected_read_dir = self.injected(&folder.history, ScanIoOperation::ReadDir);
             let read_dir = match injected_read_dir {
                 Some(err) if dir == root => {
                     return Err(FilesError::scan_io(&dir, display(&dir), &err));
                 }
                 Some(err) => {
                     failed.push(FailedPath {
-                        path: dir_rel,
+                        path: folder.history,
                         kind: err.kind(),
                     });
                     self.check_file_bound(files.len(), skipped.len(), failed.len())?;
@@ -556,7 +574,7 @@ impl Scanner {
                     }
                     Err(err) => {
                         failed.push(FailedPath {
-                            path: dir_rel,
+                            path: folder.history,
                             kind: err.kind(),
                         });
                         self.check_file_bound(files.len(), skipped.len(), failed.len())?;
@@ -582,7 +600,7 @@ impl Scanner {
                     Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(err) => {
                         failed.push(FailedPath {
-                            path: dir_rel.clone(),
+                            path: folder.history.clone(),
                             kind: err.kind(),
                         });
                         self.check_file_bound(files.len(), skipped.len(), failed.len())?;
@@ -593,12 +611,7 @@ impl Scanner {
                 let path = dir.join(&name);
                 let name = name.to_string_lossy();
                 let normalized_name = normalized_path(&name);
-                let mut rel = String::with_capacity(dir_rel.len() + 1 + normalized_name.len());
-                if !dir_rel.is_empty() {
-                    rel.push_str(&dir_rel);
-                    rel.push('/');
-                }
-                rel.push_str(&normalized_name);
+                let rel = namer.file(&folder, &normalized_name);
                 let file_type = match self.injected(&rel, ScanIoOperation::FileType) {
                     Some(err) => {
                         failed.push(FailedPath {
@@ -623,7 +636,8 @@ impl Scanner {
                 };
                 if file_type.is_dir() {
                     if !floor::segment_is_ignored(&floor::normalize_segment(&name)) {
-                        stack.push(path);
+                        let names = namer.below(&folder, &normalized_name);
+                        stack.push((path, names));
                     }
                     continue;
                 }
@@ -712,6 +726,7 @@ impl Scanner {
             files,
             skipped,
             failed,
+            respelled_folders: namer.respelled,
             has_hard_linked_files,
         })
     }
@@ -801,6 +816,7 @@ impl Scanner {
             files,
             skipped,
             failed,
+            respelled_folders: Vec::new(),
             has_hard_linked_files: false,
         })
     }
@@ -889,6 +905,7 @@ struct Enumerated {
     files: Vec<Candidate>,
     skipped: Vec<SkippedPath>,
     failed: Vec<FailedPath>,
+    respelled_folders: Vec<RespelledFolder>,
 }
 
 /// Outcome of a scoped single-link regular-file capture scan.
@@ -904,6 +921,7 @@ enum EnumOutcome {
         files: Vec<Candidate>,
         skipped: Vec<SkippedPath>,
         failed: Vec<FailedPath>,
+        respelled_folders: Vec<RespelledFolder>,
         has_hard_linked_files: bool,
     },
     Cancelled,
@@ -1016,6 +1034,7 @@ mod scoped {
             files,
             skipped: Vec::new(),
             failed: Vec::new(),
+            respelled_folders: Vec::new(),
         }))
     }
 
@@ -1353,6 +1372,7 @@ mod scoped {
             files,
             skipped: Vec::new(),
             failed: Vec::new(),
+            respelled_folders: Vec::new(),
         }))
     }
 
