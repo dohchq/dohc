@@ -442,6 +442,18 @@ describe("a form submitted before the page script loads", () => {
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(handler).not.toHaveBeenCalled();
   });
+
+  it("leaves no body behind to stall the next request on the connection", async () => {
+    const post = (length: number) =>
+      get("/account/sign-in", { method: "POST", body: "a".repeat(length) });
+    const typed = post(200);
+    const response = await router()(typed);
+    expect(typed.bodyUsed).toBe(true);
+    expect(response.headers.get("connection")).toBeNull();
+    const oversized = await router()(post(AUTH_BODY_MAX_BYTES + 1));
+    expect(oversized.status).toBe(303);
+    expect(oversized.headers.get("connection")).toBe("close");
+  });
 });
 
 describe("device verification page", () => {
