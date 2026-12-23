@@ -484,6 +484,34 @@ impl AtomicReplacer for RaceBefore {
     }
 }
 
+/// A program that opens the file to write it would save into the moved copy.
+#[cfg(windows)]
+#[test]
+fn a_version_switch_lets_no_writer_in_as_it_moves_a_file() {
+    let sc = Scratch::new("switch-no-writer");
+    let mut store = EngineStore::open(&sc.db(), 1).expect("open");
+    std::fs::write(sc.target("a.md"), PREIMAGE).expect("preimage on disk");
+    store.put_binary_blob(PREIMAGE).expect("preimage blob");
+    let job = spec(
+        "version-switch-mat_1",
+        "a.md",
+        &hex_sha256(OURS),
+        Preimage::Present(hex_sha256(PREIMAGE)),
+        1,
+        10,
+    );
+    stage_job(&mut store, OURS, &job);
+    let target = sc.target("a.md");
+    let opens = RaceBefore::new(RenameStep::Displace, move || {
+        let writer = std::fs::OpenOptions::new().write(true).open(&target);
+        let refused = writer.expect_err("the switch holds the file");
+        assert_eq!(refused.raw_os_error(), Some(32));
+    });
+    let outcomes = drain(&store, &sc, &opens, &NoFaults);
+    assert_eq!(outcomes, vec![JobOutcome::Completed]);
+    assert_eq!(read(&sc, "a.md").as_deref(), Some(OURS));
+}
+
 #[test]
 fn a_notes_text_staged_before_a_crash_stays_kept_whether_or_not_its_file_is_there() {
     for deleted in [false, true] {

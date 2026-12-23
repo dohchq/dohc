@@ -628,24 +628,44 @@ mod held_open {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn asking_again_finishes_a_write_another_program_stopped() {
-        let home = Fixture::new();
-        let held = Arc::new(std::sync::Mutex::new(None));
-        let opens = AsItWrites {
-            path: "both.md",
-            then: {
-                let (both, held) = (home.file("both.md"), Arc::clone(&held));
-                move || *held.lock().unwrap() = Some(hold(&both, false, READ))
-            },
-        };
-        let named = unwritten("both.md", LeftHolding::OldText);
-        assert_eq!(left(home.switch_with(Arc::new(opens)).await), named);
-        assert_eq!(home.active().await, "target");
-        assert_eq!(left(home.switch().await), named, "still open");
+    async fn asking_again_finishes_what_another_program_stopped() {
+        for (writes, share) in [
+            (false, READ),
+            // As Node opens a file to write it.
+            (true, READ | WRITE | DELETE),
+        ] {
+            let home = Fixture::new();
+            let held = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let opens = AsItWrites {
+                path: "both.md",
+                then: {
+                    let files = [home.file("both.md"), home.file("gone.md")];
+                    let held = Arc::clone(&held);
+                    move || {
+                        *held.lock().unwrap() = files
+                            .each_ref()
+                            .map(|file| hold(file, writes, share))
+                            .into();
+                    }
+                },
+            };
+            let named = ["both.md", "gone.md"].map(|path| UnwrittenFile {
+                path: path.into(),
+                holds: LeftHolding::OldText,
+            });
+            assert_eq!(left(home.switch_with(Arc::new(opens)).await), named);
+            assert_eq!(home.active().await, "target");
+            assert_eq!(left(home.switch().await), named, "still open");
+            let copies = std::fs::read_dir(home.scratch.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .filter(|name| name.contains(".conflict"));
+            assert_eq!(copies.collect::<Vec<_>>(), Vec::<String>::new());
 
-        held.lock().unwrap().take();
-        home.assert_switches().await;
-        home.close();
+            held.lock().unwrap().clear();
+            home.assert_switches().await;
+            home.close();
+        }
     }
 
     /// dohc leaves a file History cannot keep where it is. Only the write to that

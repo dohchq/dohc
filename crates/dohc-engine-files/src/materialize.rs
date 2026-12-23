@@ -55,7 +55,8 @@
 //!   switch can probe from disk. An empty file needs no blob but is known only
 //!   against an empty preimage: a writer that truncated the file is still
 //!   writing. On Windows a file another handle still has open for writing is
-//!   never known.
+//!   never known. A version switch does not move such a file: its job waits
+//!   until the file closes.
 //! - A known POSIX file gets an ordinary retained row before the job ends.
 //!   Recovery rebuilds lost rows from staged names. Windows deletes it while
 //!   inspection denies write sharing. Any
@@ -2643,6 +2644,21 @@ fn stage_target(
             if !metadata.is_file() || metadata_is_reparse_point(&metadata) {
                 return Ok(Attempt::Done(Some(false)));
             }
+            // Kept open until the file has moved, so nothing opens it to
+            // write in between.
+            #[cfg(windows)]
+            let _no_writer = if job.job_id.starts_with("version-switch-mat_") {
+                match open_displaced(target) {
+                    Ok(file) => Some(file),
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        return Ok(Attempt::Done(None));
+                    }
+                    Err(err) if is_transient_lock(&err) => return Ok(Attempt::Locked(err)),
+                    Err(err) => return Err(MaterializeError::io(target, &err)),
+                }
+            } else {
+                None
+            };
             if write {
                 match reads.check(target, &preimage)? {
                     TargetHolds::Expected => {}
