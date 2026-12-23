@@ -77,6 +77,7 @@ export function captureFeedback(
   event: CaptureEvent,
   currentWorkspaceId: string | null,
   list: WorkspaceList,
+  open?: (path: string) => void,
 ): { toast?: ToastMessage; notice?: PhoneNotice } {
   const { workspaceId, kind, seq } = event;
   const here = workspaceId === currentWorkspaceId;
@@ -89,7 +90,20 @@ export function captureFeedback(
         workspaceId,
         tone: "success",
         ...(kind === "saved"
-          ? { title: workspaceWords.captureSaved }
+          ? {
+              title: event.title ?? workspaceWords.captureSaved,
+              titleLines: 2,
+              ...(event.title ? { body: workspaceWords.captureSaved } : {}),
+              landed: true,
+              ...(event.path && open
+                ? {
+                    action: {
+                      label: workspaceWords.captureOpen,
+                      onPress: () => open(event.path!),
+                    },
+                  }
+                : {}),
+            }
           : { title: workspaceWords.captureQueued, body: workspaceWords.captureQueuedBody }),
       },
     };

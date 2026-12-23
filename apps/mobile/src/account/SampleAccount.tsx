@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { sampleCanvasOps } from "../canvas/sample";
@@ -15,6 +15,8 @@ import { createSampleNoticeStore } from "../notices/sample";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
+import { createCaptureQueue } from "../server/captureQueue";
+import { createKeptDatabase } from "../server/keptDatabase";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
 import type { SketchDrafts } from "../sketches/sketchDrafts";
@@ -80,7 +82,8 @@ const sampleStores = (): AccountStores => ({
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
   outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
-  captureQueue: inert("capture queue"),
+  // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
+  captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
   data,
   notices: createSampleNoticeStore(demoMode),
   wakes: createSampleWakes(demoMode),
@@ -104,6 +107,11 @@ const sampleStores = (): AccountStores => ({
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(sampleStores);
+  const { captureQueue } = stores;
+  useEffect(
+    () => captureQueue.follow({ state: () => status.state, subscribe: () => nothing }),
+    [captureQueue],
+  );
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

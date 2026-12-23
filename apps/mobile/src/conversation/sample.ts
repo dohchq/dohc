@@ -1,4 +1,5 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   arrangeSampleCanvas,
@@ -582,6 +583,16 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         states.delete(key);
         for (const notify of listeners) notify();
         return { ok: true, ...saved };
+      }
+      if (name === "captureInboxItem") {
+        const id = String(args.requestId);
+        const path = `${INBOX_COLLECTION_PATH}/${id}.md`;
+        const markdown = [args.title && `# ${args.title}`, args.url, args.body]
+          .filter(Boolean)
+          .join("\n\n");
+        reads.set(views.page(path).id, { kind: "page", markdown });
+        states.delete(views.page(path).id);
+        return { ok: true, path, objectId: id, recordId: id };
       }
       if (name !== "createCanvas") return chatOps(name, args);
       const canvas = newSampleCanvas(args);

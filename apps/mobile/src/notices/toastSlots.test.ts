@@ -58,3 +58,23 @@ it("keeps an unread refusal in Notices even when the owner has switched homes", 
     expect(captureFeedback({ ...event, kind }, "shop", list).toast?.tone).toBe("success");
   }
 });
+
+it("shows what a capture saved, and opens it where the server put it", () => {
+  const list = { status: "loading" } as const;
+  const opened: string[] = [];
+  const saved = {
+    workspaceId: "shop",
+    seq: 2,
+    kind: "saved",
+    title: "Paper bags",
+    path: "Incoming/bags.md",
+  } as const;
+  const { toast } = captureFeedback(saved, "shop", list, (path) => opened.push(path));
+  expect(toast).toMatchObject({ title: "Paper bags", body: "Saved to Incoming", landed: true });
+  toast?.action?.onPress?.();
+  expect(opened).toEqual(["Incoming/bags.md"]);
+  // A capture still on this phone hasn't landed anywhere.
+  const queued = captureFeedback({ ...saved, kind: "queued" }, "shop", list).toast;
+  expect(queued?.landed).toBeUndefined();
+  expect(queued?.action).toBeUndefined();
+});

@@ -50,7 +50,7 @@ import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
-import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
+import { defaultInboxCaptureTitle, INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
 import type { QueuedCapture } from "../server/captureQueue";
@@ -67,6 +67,7 @@ import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStat
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
+import { LandsOnCapture } from "./LandsOnCapture";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { useStartUpload } from "./UploadProvider";
 import {
@@ -710,7 +711,7 @@ function Files({
           );
         case "collection": {
           const { datasetId, path } = item;
-          return (
+          const row = (
             <RowPressable
               onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
               onPress={() => {
@@ -727,6 +728,11 @@ function Files({
                 {item.name}
               </Text>
             </RowPressable>
+          );
+          return path === INBOX_COLLECTION_PATH ? (
+            <LandsOnCapture workspaceId={workspaceId}>{row}</LandsOnCapture>
+          ) : (
+            row
           );
         }
       }

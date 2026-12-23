@@ -1,7 +1,7 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
-import { StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, useColorScheme, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
@@ -11,6 +11,8 @@ import Animated, {
   useReducedMotion,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { widgetBackground } from "../canvas/Widget";
+import { LANDED } from "../Landed";
 import { useLineClamp } from "../textScale";
 import { useTheme } from "../theme";
 import type { SenderKind } from "./phoneNotice";
@@ -37,6 +39,8 @@ export interface ToastMessage {
   readonly sender?: SenderKind;
   /** Its action is the only Undo for a change: it stays until closed, on Notices too. */
   readonly holdsUndo?: boolean;
+  /** Work that just reached the workspace: it settles in as a note does on the canvas. */
+  readonly landed?: boolean;
   /** A workspace switch clears this message even when it is waiting behind Undo. */
   readonly workspaceId?: string;
   /** A screen revealing work behind this toast can reserve its measured height. */
@@ -66,6 +70,7 @@ const FADING_TOAST_MS = 6000;
 // Copy and × on the title line, worded actions on a row under the text. Closing it keeps its row in Notices.
 export function Toast({ message, onClose }: { message: ToastMessage; onClose(): void }) {
   const theme = useTheme();
+  const dark = useColorScheme() === "dark";
   const insets = useSafeAreaInsets();
   const dock = useContext(ToastDockValue);
   const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
@@ -87,7 +92,7 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
   return (
     <Animated.View
       onLayout={onHeight ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}
-      entering={reduced ? FADE_IN : RISE_IN}
+      entering={reduced ? FADE_IN : message.landed ? LANDED : RISE_IN}
       exiting={FADE_OUT}
       style={[
         styles.toast,
@@ -98,7 +103,7 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
             dockOpenedOffset: dock.openedOffset,
             keyboardHeight,
           }),
-          backgroundColor: theme.raised,
+          backgroundColor: message.landed ? widgetBackground(true, dark, theme) : theme.raised,
           borderColor: theme.raisedLine,
         },
       ]}

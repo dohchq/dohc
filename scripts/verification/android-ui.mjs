@@ -1,6 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page. When a page's
+// It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the link the app icon's
+// shortcut opens, and taps a wikilink in a page. When a page's
 // words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,7 @@ const screens = [
   ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
+  ["capture", "dohc://capture", 'content-desc="Note"'],
 ];
 
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
@@ -465,6 +467,20 @@ async function jumpToLatest(shot) {
   return "Jump to latest stayed after a press";
 }
 
+// Capture opens ready to type. Add closes it and shows the capture's receipt. Returns what went wrong, or "".
+async function saveCapture(shot) {
+  if (!shell(`dumpsys shortcut ${app}`).includes("dohc://capture"))
+    return "the app icon has no capture shortcut";
+  if (screenNow().includes('text="Title"')) return "Title was not folded away";
+  shell("input text Paper%sbags");
+  const typed = await waitFor("Paper bags", 10_000);
+  if (typed) return typed;
+  tap('text="Add"');
+  const saved = await waitFor("Saved to Incoming", 10_000);
+  shot();
+  return saved || (screenNow().includes('content-desc="Note"') ? "capture stayed open" : "");
+}
+
 const [apk, out] = process.argv.slice(2);
 if (!apk || !out) throw new Error("usage: android-ui.mjs <apk> <out dir>");
 mkdirSync(out, { recursive: true });
@@ -503,6 +519,10 @@ for (const mode of ["light", "dark"]) {
       name === "chat" && !missing
         ? await jumpToLatest(() => shot("-scrolled-up")).catch((error) => String(error))
         : "";
+    const captured =
+      name === "capture" && !missing
+        ? await saveCapture(() => shot("-saved")).catch((error) => String(error))
+        : "";
     // The next screen reads from this read's start, so a crash between screens counts.
     const read = now();
     const logged = problems(since, uid);
@@ -516,6 +536,7 @@ for (const mode of ["light", "dark"]) {
       missing,
       back,
       jumped,
+      captured,
       missing || running ? "" : "the app stopped",
       ...logged,
       recorded,

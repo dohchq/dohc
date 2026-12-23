@@ -50,6 +50,7 @@ import { AlertTaps } from "../src/push/AlertTaps";
 import { ChoiceSheetHost } from "../src/ChoiceSheet";
 import { PageEditors } from "../src/pages/PageEditors";
 import { useTheme } from "../src/theme";
+import { fileRoute } from "../src/workspace/fileRoute";
 
 // A sample build signs in to no server: its account serves the sample's data from memory (src/account/SampleAccount.tsx).
 // src/routes.test.ts reads the next statement as text, on one line.
@@ -73,9 +74,10 @@ const sampleToast: ToastMessage | null =
       }
     : null;
 
-function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
+function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
   const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
   const show = useShowToast();
+  const router = useRouter();
   const notices = useOptionalNoticesActions();
   const prevWorkspace = useRef(currentWorkspaceId);
   useEffect(() => {
@@ -90,10 +92,12 @@ function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
     const ev = captureState.lastEvent;
     if (!ev || ev.seq <= seenSeq.current) return;
     seenSeq.current = ev.seq;
-    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces);
+    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces, (path) =>
+      router.push(fileRoute("page", ev.workspaceId, path)),
+    );
     if (toast) show(toast);
     if (notice) notices?.add(notice);
-  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show]);
+  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show, router]);
   return null;
 }
 
@@ -104,7 +108,7 @@ function ShownToast({ message, onClose }: { message: ToastMessage | null; onClos
   return <Toast key={message.id ?? message.title} message={message} onClose={onClose} />;
 }
 
-function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+function ToastHost({ children }: { children: ReactNode }) {
   const [slots, setSlots] = useState<ToastSlots>(
     demoMode === "toast" || demoMode === "toast-copied"
       ? { shown: sampleToast, waiting: null }
@@ -142,7 +146,7 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
           <ToastDockValue value={dock}>
             <NoticesProvider>
               <View style={{ flex: 1 }}>
-                {signedIn ? <SignedInToastEffects clearWorkspace={clearWorkspace} /> : null}
+                <WorkspaceToasts clearWorkspace={clearWorkspace} />
                 {children}
                 <ShownToast message={slots.shown} onClose={close} />
               </View>
@@ -265,6 +269,8 @@ export default function RootLayout() {
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
           <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
+          {/* What the app icon's shortcut opens, in a sheet with Cancel and Add in its own bar. */}
+          <Stack.Screen name="capture" options={{ presentation: "modal", headerShown: false }} />
           {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
           <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
           <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
@@ -291,7 +297,7 @@ export default function RootLayout() {
     <KeyboardProvider>
       {SampleAccount ? (
         <SampleAccount>
-          <ToastHost signedIn={false}>
+          <ToastHost>
             <WorkspacesProvider>
               <CanvasSession>
                 <PortalProvider>{app}</PortalProvider>
@@ -302,7 +308,7 @@ export default function RootLayout() {
       ) : (
         <AccountProvider>
           <AccountGate>
-            <ToastHost signedIn>
+            <ToastHost>
               <WorkspacesProvider>
                 <UploadProvider>
                   <CanvasSession>

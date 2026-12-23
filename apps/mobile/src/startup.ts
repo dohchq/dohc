@@ -11,7 +11,7 @@ export function msSinceStartup(): number | null {
   return typeof start === "number" ? performance.now() - start : null;
 }
 
-export type LaunchStep = "keychain" | "databases" | "chosen" | "canvas";
+export type LaunchStep = "keychain" | "databases" | "chosen" | "canvas" | "capture";
 
 export function createLaunchTimings(since: () => number | null = msSinceStartup) {
   const marks = new Map<LaunchStep, { readonly ms: number; readonly from?: string }>();

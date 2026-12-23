@@ -31,6 +31,8 @@ export interface CaptureEvent {
   readonly kind: "saved" | "queued" | "refused";
   readonly title?: string;
   readonly reason?: string;
+  /** Where the server saved it. */
+  readonly path?: string;
 }
 
 export interface CaptureQueueState {
@@ -42,7 +44,13 @@ export interface CaptureQueueState {
 export interface CaptureQueue {
   state(): CaptureQueueState;
   subscribe(listener: () => void): () => void;
-  enqueue(input: CaptureDraft & { readonly requestId?: string }): Promise<QueuedCapture>;
+  /**
+   * Resolves once the capture is kept and may send. The drafts it `replaces`, withheld or refused here, go in the
+   * commit that lets it send, so no crash leaves two that can.
+   */
+  enqueue(
+    input: CaptureDraft & { readonly requestId?: string; readonly replaces?: readonly string[] },
+  ): Promise<QueuedCapture>;
   discard(requestId: string): Promise<void>;
   signOutCount(): number | null;
   holdForSignOut(): Promise<void>;
@@ -55,7 +63,9 @@ export interface CaptureQueue {
   }): () => void;
 }
 
-type CaptureReply = { readonly ok: true } | { readonly ok: false; readonly reason: string };
+type CaptureReply =
+  | { readonly ok: true; readonly path: string }
+  | { readonly ok: false; readonly reason: string };
 
 const isTerminal = (error: unknown) =>
   error instanceof ServerError && (error.status === 400 || error.status === 413);
@@ -86,7 +96,7 @@ function readReply(body: unknown): CaptureReply | null {
   if (!res || typeof res.ok !== "boolean") return null;
   if (res.ok)
     return text(res.path, 1024) && text(res.objectId, 256) && text(res.recordId, 64)
-      ? { ok: true }
+      ? { ok: true, path: res.path }
       : null;
   return text(res.refusal, 64) && text(res.reason, 512) ? { ok: false, reason: res.reason } : null;
 }
@@ -335,7 +345,12 @@ export function createCaptureQueue(options: {
         items.delete(requestId);
         notified.delete(requestId);
         onSaved?.(cur.workspaceId);
-        emit({ workspaceId, kind: "saved" });
+        emit({
+          workspaceId,
+          kind: "saved",
+          title: defaultInboxCaptureTitle(cur),
+          path: reply.path,
+        });
         return;
       }
     } finally {
@@ -379,7 +394,20 @@ export function createCaptureQueue(options: {
           const loaded = await readPersisted(at);
           if (!loaded) throw new Error("Capture queue is unavailable.");
         }
-        let seq = items.get(requestId)?.sequence ?? -1;
+        const earlier = items.get(requestId);
+        let seq = earlier?.sequence ?? -1;
+        // Only a draft withheld for this same account and workspace is replaced. An uncertain commit can leave one
+        // queued on disk that this run withholds, and so never sent.
+        const unsent = earlier?.stage === "withheld" ? 1 : 0;
+        const replaced = (input.replaces ?? []).filter((id) => {
+          const item = items.get(id);
+          return (
+            id !== requestId &&
+            (item?.stage === "withheld" || item?.stage === "refused") &&
+            item.origin === signIn.origin &&
+            item.accountId === signIn.userId
+          );
+        });
         const placeholder = (sequence: number): QueuedCapture => ({
           sequence,
           origin: signIn.origin,
@@ -394,14 +422,23 @@ export function createCaptureQueue(options: {
           seq = await store.transaction(async (sql) => {
             if (epoch !== at || isHeld()) throw new Error("Capture queue is unavailable.");
             await sql.run(
-              "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'withheld', NULL) ON CONFLICT(request_id) DO UPDATE SET payload = excluded.payload, stage = 'withheld', reason = NULL",
-              [signIn.origin, signIn.userId, input.workspaceId, requestId, payload],
+              "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'withheld', NULL) ON CONFLICT(request_id) DO UPDATE SET payload = excluded.payload, stage = 'withheld', reason = NULL WHERE (captures.stage = 'withheld' OR ?) AND captures.origin = excluded.origin AND captures.account_id = excluded.account_id AND captures.workspace_id = excluded.workspace_id",
+              [signIn.origin, signIn.userId, input.workspaceId, requestId, payload, unsent],
             );
-            const rows = await sql.all("SELECT sequence FROM captures WHERE request_id = ?", [
-              requestId,
-            ]);
-            if (typeof rows[0]?.sequence !== "number") throw new Error("Could not store capture.");
-            return rows[0].sequence;
+            // Any other row keeps what it holds.
+            const [row] = await sql.all(
+              "SELECT sequence FROM captures WHERE request_id = ? AND stage = 'withheld' AND origin = ? AND account_id = ? AND workspace_id = ? AND payload = ?",
+              [requestId, signIn.origin, signIn.userId, input.workspaceId, payload],
+            );
+            if (typeof row?.sequence !== "number")
+              throw new Error("Another capture has this request ID.");
+            // One this run withholds can still be queued on disk, where a relaunch would send it beside this one.
+            for (const id of replaced)
+              await sql.run(
+                "UPDATE captures SET stage = 'withheld' WHERE request_id = ? AND stage = 'queued'",
+                [id],
+              );
+            return row.sequence;
           });
         } catch (error) {
           if (isUncertain(error) && epoch === at && !isHeld()) {
@@ -414,6 +451,8 @@ export function createCaptureQueue(options: {
           await store.transaction(async (sql) => {
             if (epoch !== at || isHeld()) throw new Error("Capture queue is unavailable.");
             await sql.run("UPDATE captures SET stage = 'queued' WHERE request_id = ?", [requestId]);
+            for (const id of replaced)
+              await sql.run("DELETE FROM captures WHERE request_id = ?", [id]);
           });
         } catch (error) {
           const persisted = isUncertain(error)
@@ -434,6 +473,10 @@ export function createCaptureQueue(options: {
         if (epoch === at && !isHeld()) {
           parked.delete(scope(signIn.origin, signIn.userId, input.workspaceId));
           items.set(requestId, item);
+          for (const id of replaced) {
+            items.delete(id);
+            notified.delete(id);
+          }
           changed();
           pump();
         }
