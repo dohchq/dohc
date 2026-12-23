@@ -1060,72 +1060,85 @@ fn other_device_base(
 }
 
 /// Both devices edit the same page before either sees the other's edit. This
-/// device's edit is still unsent when the other's arrives with the page open.
+/// device's edit is still unsent when the other's arrives with the page open,
+/// so the other's waits for the page to close.
+fn queue_another_devices_edit_behind_an_unsent_one(
+    engine: &mut EngineStore,
+) -> (ReplicationEnvelope, String) {
+    VersionedTextStore::new(engine)
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .unwrap();
+    seed_identity(engine);
+    let local = seed_base_repair_candidate(engine, "page", "local", 1);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE ydoc_docs SET base_origin_id='local',base_origin_seq=1",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .unwrap();
+    let (other, other_sha, bytes) = other_device_base(&local, 0);
+    let mut relay = PagedRelay::new([(
+        0,
+        PullResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: vec![other],
+            next_cursor: 10,
+            has_more: false,
+        },
+    )]);
+    relay.blobs.insert(other_sha.clone(), bytes);
+    let client = RelaySyncClient::new(relay);
+    client
+        .pull_chat_workspace(
+            engine,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            "ws",
+            &NoFaults,
+            &AlwaysLive,
+            1_200,
+        )
+        .expect("the open page queues the other device's edit");
+    (local, other_sha)
+}
+
+fn send_base(engine: &mut EngineStore, local: &ReplicationEnvelope, origin: &str, relay_seq: i64) {
+    let key = dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap();
+    engine
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_collab::record_base_coordinate_in_tx(
+                tx,
+                dohc_engine_collab::BaseCoordinateRecord {
+                    key: &key,
+                    lineage_claim_id: local.payload["lineageClaimId"].as_str().unwrap(),
+                    origin_id: origin,
+                    origin_seq: 1,
+                    relay_seq: Some(relay_seq),
+                    now_ms: 1_300,
+                },
+            )
+            .map_err(SyncError::corrupt)
+        })
+        .unwrap();
+}
+
 /// The page opens again at once, sent or not, and keeps both sides.
 #[test]
 fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() {
     for sent_before_reopening in [false, true] {
         let (_scratch, path, mut engine) = open_store();
-        VersionedTextStore::new(&mut engine)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
-        seed_identity(&mut engine);
-        let local = seed_base_repair_candidate(&mut engine, "page", "local", 1);
-        engine
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_docs SET base_origin_id='local',base_origin_seq=1",
-                    [],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<_, SyncError>(())
-            })
-            .unwrap();
-        let (other, other_sha, bytes) = other_device_base(&local, 0);
-        let mut relay = PagedRelay::new([(
-            0,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![other],
-                next_cursor: 10,
-                has_more: false,
-            },
-        )]);
-        relay.blobs.insert(other_sha.clone(), bytes);
-        let client = RelaySyncClient::new(relay);
-        client
-            .pull_chat_workspace(
-                &mut engine,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                "ws",
-                &NoFaults,
-                &AlwaysLive,
-                1_200,
-            )
-            .expect("the open page queues the other device's edit");
+        let (local, other_sha) = queue_another_devices_edit_behind_an_unsent_one(&mut engine);
         drop(engine);
 
         let mut engine = EngineStore::open(&path, 1_300).unwrap();
         let key = dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap();
         if sent_before_reopening {
-            engine
-                .write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::record_base_coordinate_in_tx(
-                        tx,
-                        dohc_engine_collab::BaseCoordinateRecord {
-                            key: &key,
-                            lineage_claim_id: local.payload["lineageClaimId"].as_str().unwrap(),
-                            origin_id: "local",
-                            origin_seq: 1,
-                            relay_seq: Some(11),
-                            now_ms: 1_300,
-                        },
-                    )
-                    .map_err(SyncError::corrupt)
-                })
-                .unwrap();
+            send_base(&mut engine, &local, "local", 11);
         }
         // Opening a page drains what waited for it, and fails if the drain does.
         let drained = drain_deferred_ydoc_for_key(
@@ -1159,6 +1172,57 @@ fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() 
         assert_eq!(unsent, 1, "this device's edit still waits to be sent");
         assert_eq!(read_pushed_seq(&engine, "ws", "local").unwrap(), -1);
     }
+}
+
+/// A restored relay lost history this device had, so the device takes a new
+/// origin and learns the relay's order again. An order proved before that says
+/// nothing about it. The page waits for its own edit to be sent, and the
+/// relay's new order decides.
+#[test]
+fn an_order_proved_before_this_device_recovered_its_origin_is_not_used() {
+    let (_scratch, _path, mut engine) = open_store();
+    let (local, _) = queue_another_devices_edit_behind_an_unsent_one(&mut engine);
+    RelaySyncClient::new(PagedRelay::new([(
+        0,
+        PullResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: Vec::new(),
+            next_cursor: 0,
+            has_more: false,
+        },
+    )]))
+    .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
+    .expect("recover this device's origin");
+    let key = dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap();
+    let drain = |engine: &mut EngineStore| {
+        drain_deferred_ydoc_for_key(
+            engine,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            &key,
+            &NoFaults,
+        )
+    };
+    let waiting = drain(&mut engine).expect_err("the old order must not decide");
+    assert!(
+        waiting
+            .to_string()
+            .contains("waiting for its authenticated relay position"),
+        "{waiting}"
+    );
+
+    // The restored relay admits this device's edit before the other's.
+    send_base(&mut engine, &local, "recovered", 5);
+    assert_eq!(drain(&mut engine).expect("the page opens").drained, 1);
+    let lineage: String = engine
+        .read_with(|conn| {
+            conn.query_row("SELECT lineage_claim_id FROM ydoc_docs", [], |row| {
+                row.get(0)
+            })
+        })
+        .unwrap();
+    assert_eq!(lineage, local.payload["lineageClaimId"].as_str().unwrap());
 }
 
 /// One page of changes touches more documents with unsent bases than one
