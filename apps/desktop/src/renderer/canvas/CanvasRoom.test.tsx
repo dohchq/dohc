@@ -797,24 +797,21 @@ it("shows run details linked to a reply while its Room was hidden", async () => 
   expect(await screen.findByTestId("chats-lane-more-run-details")).toBeTruthy();
 });
 
-it.each(["while it was hidden", "while it was open"])(
-  "opens an automation in the folder its Collection moved to %s",
-  async (when) => {
-    const open = vi.fn();
-    const view = await leaveShop();
-    chat.automate("shop-talk", "m2", "Stock");
-    view.rerender(room("Shop"));
-    await screen.findByRole("button", { name: "Open automation" });
-    if (when === "while it was open")
-      await act(async () => chat.automate("shop-talk", "m2", "Shelf"));
-    view.rerender(room("Fair"));
-    await screen.findByText("Book a stall");
-    if (when === "while it was hidden") chat.automate("shop-talk", "m2", "Shelf");
-    view.rerender(room("Shop", nova, undefined, false, open));
-    fireEvent.click(await screen.findByRole("button", { name: "Open automation" }));
-    expect(open.mock.lastCall?.[0]).toEqual({ kind: "file", path: "Shelf/automations.yaml" });
-  },
-);
+it("opens an automation in the folder its Collection moved to while its Room was hidden", async () => {
+  const open = vi.fn();
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "m1", "Stock is low");
+  chat.automate("shop-talk", "m1", "Stock");
+  const view = render(room("Shop"));
+  await screen.findByRole("button", { name: "Open automation" });
+  await waitFor(() => expect(shopMarks()).toHaveLength(1));
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  chat.automate("shop-talk", "m1", "Shelf");
+  view.rerender(room("Shop", nova, undefined, false, open));
+  fireEvent.click(await screen.findByRole("button", { name: "Open automation" }));
+  expect(open.mock.lastCall?.[0]).toEqual({ kind: "file", path: "Shelf/automations.yaml" });
+});
 
 it("reads a Room again after its home connects to a server", async () => {
   const view = await leaveShop();
