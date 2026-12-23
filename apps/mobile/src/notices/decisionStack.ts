@@ -38,10 +38,11 @@ export const questionId = (question: {
 export function answersStand(
   answers: readonly OutboxRecord[],
 ): "saved" | "unsent" | "sending" | null {
-  if (answers.some((record) => record.stage === "saved")) return "saved";
+  // One that wasn't sent still needs the person, though a later one was saved.
   if (answers.some((record) => record.stage === "refused" || record.withheld || record.held))
     return "unsent";
-  return answers.length > 0 ? "sending" : null;
+  if (answers.some((record) => record.stage !== "saved")) return "sending";
+  return answers.length > 0 ? "saved" : null;
 }
 
 /**
@@ -186,6 +187,17 @@ export function createDecisionStack(options: {
     }
     return true;
   };
+  const isSaved = (question: MessageTarget) =>
+    answers(question).some((record) => record.stage === "saved");
+  /** Drops the draft its answer took with it. Text written since, while the answer went, stays. */
+  const sent = (question: StackQuestion) => {
+    const draft = drafts.get(question.id);
+    const body = answers(question)
+      .flatMap(({ write }) => (write.operation === "reply" ? [write.args.body] : []))
+      .at(-1);
+    if (draft && (draft.selection?.kind === "option" || draft.otherText.trim() === body?.trim()))
+      drafts.clear(question.id);
+  };
   const written = (id: string) => (drafts.get(id)?.otherText.trim() ?? "") !== "";
   const meet = (target: MessageTarget, askedAtMs: number | null) => {
     const id = questionId(target);
@@ -259,7 +271,8 @@ export function createDecisionStack(options: {
       timer: setTimeout(() => {
         landing = null;
         // The outbox has it. Its field clears itself too, but its card can leave before a slow one answers.
-        drafts.clear(id);
+        const question = met.get(id);
+        if (question) sent(question);
         update();
       }, LANDS_MS),
     };
@@ -283,9 +296,7 @@ export function createDecisionStack(options: {
     const next = waiting[waiting.findIndex(({ id }) => id === question?.id) + 1] ?? waiting[0];
     const under = next && next.id !== question?.id ? next : undefined;
     // A saved answer's thread is read once more, so the outbox can hand it off.
-    const saved = [...met.values()].filter(
-      (each) => answersStand(answers(each)) === "saved" && shows(each.workspaceId),
-    );
+    const saved = [...met.values()].filter((each) => isSaved(each) && shows(each.workspaceId));
     for (const each of saved) check(each, -1);
     targets.want(
       [question, under, ...saved].filter(
@@ -395,7 +406,8 @@ export function createDecisionStack(options: {
         running = false;
         if (landing) {
           clearTimeout(landing.timer);
-          drafts.clear(landing.id);
+          const question = met.get(landing.id);
+          if (question) sent(question);
         }
         landing = null;
         for (const stop of stops) stop();

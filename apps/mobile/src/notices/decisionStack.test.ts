@@ -468,6 +468,57 @@ it("isn't clear while a listed question's workspace isn't one the phone shows", 
   expect(h.top()).toBe("q1 open");
 });
 
+it("isn't clear over an answer that wasn't sent, though a later one was saved", async () => {
+  const before = harness([1]);
+  await before.lists([1]);
+  await before.answer("Far too long");
+  await before.answer("Short").catch(() => undefined);
+  const [first] = before.records();
+  const h = harness([]);
+  // Refused here, then answered again in the chat, whose thread the phone hasn't read since.
+  await h.setRecords([
+    {
+      ...first!,
+      stage: "refused",
+      result: {
+        kind: "refused",
+        reason: "Couldn't send",
+        threadId: null,
+        winnerMessageId: null,
+      },
+    },
+    {
+      ...first!,
+      operationId: "op-later",
+      sequence: 2,
+      messageId: "m-later",
+      stage: "saved",
+      result: { kind: "saved", threadId: null, messageId: "m-later" },
+    },
+  ]);
+  await h.lists([]);
+  expect(h.top()).toBe("q1 unsent");
+  expect(h.clear()).toBe(false);
+  await h.setRecords([]);
+  await h.lists([]);
+  expect(h.clear()).toBe(true);
+});
+
+it("keeps what's written while an answer goes, and drops only what it sent", async () => {
+  for (const [later, left] of [
+    ["Yes ", undefined],
+    ["Yes, only on Tuesday", "Yes, only on Tuesday"],
+  ] as const) {
+    const h = harness([1]);
+    await h.lists([1]);
+    h.drafts.set(id(1), { selection: null, otherText: "Yes" });
+    await h.answer("Yes");
+    h.drafts.set(id(1), { selection: null, otherText: later });
+    await h.lands();
+    expect(h.drafts.get(id(1))?.otherText).toBe(left);
+  }
+});
+
 it("keeps a skip when the list lands before the workspaces do", async () => {
   const h = harness([1]);
   await h.lists([1]);
