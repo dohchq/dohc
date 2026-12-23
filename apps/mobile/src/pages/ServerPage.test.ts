@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+import { documentWords } from "@dohc/interface-words/documents";
+import { act, createElement as h, useLayoutEffect, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { editorPool } from "./editorPool";
+import { outgoing, type FromPage, type LiveFacts } from "./liveBridge";
+import { facts, liveServer, ready } from "./liveFixtures";
+import { createScopedEnds } from "./pageLive";
+import { ServerPage } from "./ServerPage";
+
+// The signed-in page screen over a server that opens pages. The web view is a stand-in that says what the real one does.
+
+class Page {
+  private readonly live = outgoing<FromPage>(1, (message) => this.say(message));
+  constructor(readonly id: number) {}
+  say(message: object) {
+    editorPool.message(this.id, JSON.stringify(message));
+  }
+  injectJavaScript(script: string) {
+    if (script.startsWith("window.__dohcPage = ")) this.say({ kind: "painted" });
+  }
+  report(next: LiveFacts) {
+    this.live({ type: "state", facts: next });
+  }
+}
+
+const world = vi.hoisted(() => ({
+  stores: null as unknown,
+  signIn: null as unknown,
+  pages: [] as unknown[],
+  retry: null as (() => void) | null,
+}));
+
+vi.mock("react-native", () => ({
+  Alert: {},
+  PixelRatio: { getFontScale: () => 1 },
+  Platform: { OS: "ios" },
+  Pressable: () => null,
+  StyleSheet: { create: (styles: unknown) => styles },
+  Text: ({ children }: { children?: ReactNode }) => h("p", null, children),
+  View: ({ children }: { children?: ReactNode }) => h("div", null, children),
+}));
+vi.mock("react-native-keyboard-controller", () => ({
+  KeyboardController: {},
+  useKeyboardState: (read: (keyboard: object) => unknown) => read({ isVisible: false, height: 0 }),
+}));
+// Stands in for the web view the pool mounts and shows here (PageEditors.tsx).
+vi.mock("react-native-teleport", () => ({
+  PortalHost: ({ name }: { name: string }) => {
+    useLayoutEffect(() => {
+      const page = new Page(Number(name.split("-").at(-1)));
+      world.pages.push(page);
+      return editorPool.attach(page.id, (script) => page.injectJavaScript(script));
+    }, [name]);
+    return null;
+  },
+}));
+vi.mock("expo-file-system", () => ({ File: class {} }));
+vi.mock("expo-router", () => {
+  const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
+  const Nothing = () => null;
+  const Menu = Object.assign(Nothing, { MenuAction: Nothing });
+  const Toolbar = Object.assign(Pass, { Button: Nothing, Menu, MenuAction: Nothing });
+  return {
+    Stack: { Screen: Nothing, Toolbar },
+    useIsFocused: () => true,
+    useLocalSearchParams: () => ({ path: "Notes/Plan.md", workspace: "ws-1" }),
+    usePreventRemove: () => {},
+    useRouter: () => ({}),
+  };
+});
+vi.mock("../../modules/page-scroll-top", () => ({
+  PageScrollTop: ({ children }: { children?: ReactNode }) => h("div", null, children),
+}));
+vi.mock("../account/AccountProvider", () => ({
+  useAccountStores: () => world.stores,
+  useSignIn: () => world.signIn,
+}));
+vi.mock("../AndroidHeader", () => ({}));
+vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
+vi.mock("../chats/Workspaces", () => ({ useShownWorkspaces: () => ({ current: null }) }));
+vi.mock("../collections/DocumentCollectionScreens", () => ({ PropertyEditorSheet: () => null }));
+vi.mock("../confirm", () => ({}));
+vi.mock("../copy", () => ({ useCopiedMark: () => [false, () => {}] }));
+vi.mock("../home/FileNameSheet", () => ({ useFileLifecycle: () => ({ sheet: null }) }));
+vi.mock("../icons", () => ({}));
+vi.mock("../notices/Toast", () => ({ useShowToast: () => () => {} }));
+vi.mock("../openWebLink", () => ({}));
+vi.mock("../server/phoneShareLinks", () => ({}));
+vi.mock("../server/pictureFiles", () => ({ createPictureCache: () => ({ close() {} }) }));
+vi.mock("../theme", () => ({ useTheme: () => ({}) }));
+vi.mock("../workspace/ListStates", () => ({
+  NoWorkspace: () => null,
+  ScreenFailure: (props: { text: string; cause?: string; onRetry?: () => void }) => {
+    world.retry = props.onRetry ?? null;
+    return h("div", null, h("p", null, props.text), h("p", null, props.cause));
+  },
+  useWorkspaceGap: () => null,
+}));
+vi.mock("../workspace/useView", async () => {
+  const { views } = await import("../server/workspaceData");
+  const read = (value: unknown) => ({
+    retry() {},
+    state: { value, loading: false, stale: false, problem: null, fromCache: false },
+  });
+  const collections = read([]);
+  const page = read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+  return {
+    useFeed: () => ({ state: { reach: "answering" } }),
+    useKeptContentProblem: () => null,
+    useProblemText: () => () => "",
+    useView: (view: unknown) => (view === views.documentCollections ? collections : page),
+  };
+});
+vi.mock("./documentActions", () => ({}));
+vi.mock("./editorFile", () => ({
+  cachedEditorHtmlUri: () => "file://editor",
+  editorHtmlUri: async () => "file://editor",
+  isOutOfSpace: () => false,
+}));
+vi.mock("./FileCommentsSheet", () => ({ FileCommentsSheet: () => null }));
+vi.mock("./pageParts", () => ({
+  explanationOf: () => "",
+  labelOf: () => "",
+  Mark: () => null,
+  PageLoading: () => null,
+  pageStyles: {},
+  Strip: ({ text }: { text: string }) => h("p", null, text),
+}));
+
+let server: ReturnType<typeof liveServer>;
+let screen: HTMLElement;
+let unmount: () => Promise<void>;
+
+const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
+
+beforeEach(async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  server = liveServer(ready(), ready());
+  world.pages = [];
+  world.signIn = {
+    client: server.client,
+    isCurrent: () => true,
+    origin: "https://example.test",
+    userId: "someone",
+  };
+  world.stores = {
+    data: { workspaceId: "ws-1", instance: 1, isOpen: () => true },
+    livePages: createScopedEnds(),
+  };
+  screen = document.createElement("div");
+  const root = createRoot(screen);
+  unmount = () => act(async () => root.unmount());
+  await act(async () => root.render(h(ServerPage)));
+});
+afterEach(async () => {
+  await unmount();
+  vi.unstubAllGlobals();
+});
+
+/** The page's web view, drawn, with its live session open. */
+async function editing() {
+  await settle();
+  const page = world.pages.at(-1) as Page;
+  await act(async () => page.say({ kind: "started" }));
+  await settle();
+  await act(async () => server.latest().open());
+  await act(async () => page.report(facts("live")));
+  return page;
+}
+/** The system ends the web view's process. */
+const end = async (page: Page) => {
+  await act(async () => editorPool.lost(page.id));
+  await settle();
+};
+
+it("says the latest edits may be lost when the system ends an editor that still held some", async () => {
+  const page = await editing();
+  await act(async () => page.report(facts("live", 1)));
+  await end(page);
+  expect(screen.textContent).toBe(documentWords.couldntOpen + documentWords.editsMayBeLost);
+
+  // Try again opens a new editor, which held nothing.
+  await act(async () => world.retry?.());
+  const next = await editing();
+  expect(next.id).not.toBe(page.id);
+  await end(next);
+  expect(screen.textContent).toBe(documentWords.couldntOpen);
+});
+
+it("says nothing of edits when the server had them all", async () => {
+  const page = await editing();
+  await act(async () => page.report(facts("live", 1)));
+  await act(async () => page.report(facts("live")));
+  await end(page);
+  expect(screen.textContent).toBe(documentWords.couldntOpen);
+});
