@@ -342,8 +342,6 @@ async function syncFromPrevious(
   return home;
 }
 
-// First, because on macOS the release that makes the app's keychain entry decides who may read it: a real update
-// goes from the previous release to this one.
 test("a home synced by the previous release still syncs after the update", async () => {
   test.skip(!appPrevious, "The previous release is not on this machine.");
   test.setTimeout(10 * 60_000);

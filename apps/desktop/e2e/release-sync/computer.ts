@@ -2,7 +2,6 @@
 // person starts it and driven over Chromium's debugging port. Adapted from Drive's release-candidate checks.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
@@ -25,9 +24,16 @@ export function computer(name: string, app: string, folder: string): Computer {
   mkdirSync(join(home, "AppData", "Roaming"), { recursive: true });
   mkdirSync(join(home, "AppData", "Local"), { recursive: true });
   if (process.platform === "darwin") {
-    // The app keeps its sign-in under a key in the person's keychain.
+    // The app keeps its sign-in under a key in the person's keychain. setup.sh made this one.
+    const keychains = join(home, "Library", "Keychains");
     mkdirSync(join(home, "Library"));
-    symlinkSync(join(homedir(), "Library", "Keychains"), join(home, "Library", "Keychains"));
+    symlinkSync(join(folder, "keychains"), keychains);
+    execFileSync("security", [
+      "unlock-keychain",
+      "-p",
+      "release-sync",
+      join(keychains, "login.keychain-db"),
+    ]);
   }
   if (process.platform === "linux")
     cpSync(join(folder, "nssdb"), join(home, ".pki", "nssdb"), { recursive: true });

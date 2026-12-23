@@ -11,8 +11,7 @@ concurrency:
   group: packaged-sync-trial-${{ github.sha }}
   cancel-in-progress: true
 jobs:
-  # The same gate several times over, to see how often it fails. Two of three use few lists, which leaves out
-  # the burst of requests that many lists cause, to see whether any other step fails.
+  # The same gate three times over on each system.
   copies:
     runs-on: ubuntu-24.04
     strategy:
@@ -38,7 +37,7 @@ jobs:
           - { runner: ubuntu-24.04, os: linux }
           - { runner: macos-15, os: mac }
     uses: ./.github/workflows/packaged-sync.yml
-    with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}", lists: "${{ matrix.copy == 1 && 22 || 4 }}" }
+    with: { runner: "${{ matrix.machine.runner }}", artifact: "${{ matrix.machine.os }}-${{ matrix.copy }}", lists: 4 }
   carry:
     if: contains(github.event.head_commit.message, 'full trial')
     runs-on: ubuntu-24.04

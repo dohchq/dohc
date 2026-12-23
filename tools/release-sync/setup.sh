@@ -42,12 +42,12 @@ case "$RUNNER_OS" in
       if [[ -n "$team" && "$team" != "not set" ]]; then signers+=",teamid:$team"
       else signers+=",cdhash:$(sed -n 's/^CDHash=//p' <<< "$signature")"; fi
     done
-    keychain="$work/release-sync.keychain-db"
+    # Each test computer has its own home, so the apps look for this file in it and never use this machine's own keychain.
+    mkdir -p "$work/keychains"
+    keychain="$work/keychains/login.keychain-db"
     security create-keychain -p release-sync "$keychain"
     security set-keychain-settings "$keychain"
     security unlock-keychain -p release-sync "$keychain"
-    security list-keychains -d user -s "$keychain" ~/Library/Keychains/login.keychain-db
-    security default-keychain -d user -s "$keychain"
     security add-generic-password -A -s "dohc Safe Storage" -a dohc -w "$(openssl rand -base64 16)" "$keychain"
     security set-generic-password-partition-list -s "dohc Safe Storage" -a dohc -S "$signers" -k release-sync "$keychain" > /dev/null
     brew install --quiet postgresql@17 > /dev/null
