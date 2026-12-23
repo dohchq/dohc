@@ -1,5 +1,5 @@
 // tools/self-host/sync-check.mjs against the real relay handler, with stand-ins for the account service and the monitor.
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -8,6 +8,7 @@ import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { afterEach, beforeEach, expect, it, onTestFinished } from "vitest";
 import { defaultTimes, runCheck, signIn, signOut } from "../../../tools/self-host/sync-check.mjs";
 import { relayApiVersionRefusal, relayApiVersionsFor } from "./apiVersion";
+import type { SyncRelayHandler } from "./server";
 import {
   closeTestStorages,
   countRows,
@@ -48,6 +49,7 @@ async function serve(handler: (request: Request) => Promise<Response>) {
 
 let file: string,
   server: string,
+  relay: SyncRelayHandler,
   dbPath: string,
   /** What the server answers in place of its own answer. */
   refuse: Refusal,
@@ -75,7 +77,7 @@ beforeEach(async () => {
   dbPath = storagePath(storage);
   const tokenOf = (request: Request) =>
     request.headers.get("authorization")?.replace("Bearer ", "") ?? "";
-  const relay = testHandler(storage, {
+  relay = testHandler(storage, {
     nowMs: Date.now,
     resolveActor: (request, workspaceId) => {
       const userId = signedIn.get(tokenOf(request));
@@ -102,7 +104,7 @@ beforeEach(async () => {
     if (url.pathname.startsWith("/sync/"))
       // A self-hosted relay serves version 2 and later. A request that names none is version 1.
       return relayApiVersionRefusal(request.headers, relayApiVersionsFor(request, 2))
-        ? Response.json({ code: "api_version_too_old" }, { status: 426 })
+        ? Response.json({ code: "api_version_too_old" }, { status: 400 })
         : relay(request);
     switch (url.pathname) {
       case "/api/auth/device/code":
@@ -180,17 +182,43 @@ it.each<[string, Refusal, RegExp]>([
     "a full disk",
     (request) =>
       request.method === "POST"
-        ? Response.json({ code: "storage_full" }, { status: 503 })
+        ? Response.json({ ok: false, error: "service unavailable" }, { status: 503 })
         : undefined,
-    /could not save an edit \(status 503, storage_full\).*\n.*\nCheck first: the sync-relay service and its log, then free disk/u,
+    /could not save an edit \(status 503\).*\n.*\nCheck first: the sync-relay service and its log, then free disk/u,
   ],
   [
-    "waiting devices that are never told",
+    "a server that Cloudflare cannot reach",
+    down(/./u, 522),
+    /Cloudflare could not reach .*\n.*\nCheck first: that the server is on/u,
+  ],
+  [
+    "a version the server no longer serves",
+    (_request, url) =>
+      url.pathname.startsWith("/sync/")
+        ? Response.json({ ok: false, code: "api_version_too_old" }, { status: 400 })
+        : undefined,
+    /Check first: for a newer sync-check\.mjs/u,
+  ],
+  [
+    "a slow save",
+    (request) => (request.method === "POST" ? sleep(600).then(() => relay(request)) : undefined),
+    /took 1 seconds to save an edit/u,
+  ],
+  [
+    "a waiting device that is told late",
     (_request, url) =>
       url.searchParams.has("hold")
         ? sleep(800).then(() => Response.json({ ok: true, ops: [], nextCursor: 0, hasMore: true }))
         : undefined,
-    /told a waiting device only after \d+ seconds/u,
+    /took 1 seconds to reach a waiting device/u,
+  ],
+  [
+    "a server that will not keep a device waiting",
+    (_request, url) =>
+      url.searchParams.has("hold")
+        ? Response.json({ ok: true, ops: [], nextCursor: 0, hasMore: false })
+        : undefined,
+    /did not tell a waiting device/u,
   ],
   [
     "an edit that a second device cannot read",
@@ -210,6 +238,20 @@ it.each([0, 1])("names an ended sign-in of device %i", async (index) => {
   signedIn.delete(`token-${index + 1}`);
   expect(await run()).toBe(false);
   expect(said.at(-1)).toMatch(/sign-in has ended.*\n.*\nCheck first: whether someone ended/u);
+});
+
+it("keeps its place when a long catch-up is cut short", async () => {
+  for (let runs = 0; runs < 3; runs++) await run();
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), since: 0 }));
+  let pages = 0;
+  refuse = (request, url) => {
+    if (!url.searchParams.has("limit")) return undefined;
+    if (++pages > 1) return new Response(null, { status: 503 });
+    url.searchParams.set("limit", "1");
+    return relay(new Request(url, request));
+  };
+  expect(await run()).toBe(false);
+  expect(JSON.parse(readFileSync(file, "utf8")).since).toBeGreaterThan(0);
 });
 
 it("keeps its sign-ins and the monitor's address out of everything it prints", async () => {
@@ -249,6 +291,12 @@ it("refuses an account that isn't confirmed, differs between devices, or has its
     },
     body: JSON.stringify({ workspaceId: (signedIn.set("own", "owner"), "my-work") }),
   });
-  await expect(signIn(other, server, host([ping, email]))).rejects.toThrow(/has its own work/u);
+  await expect(signIn(other, server, host([ping, email]))).rejects.toThrow(/has work of its own/u);
+  approvedAs = ["friend", "friend"];
+  refuse = (_request, url) =>
+    url.pathname === "/sync/shares"
+      ? Response.json({ ok: true, received: [{}], removed: [] })
+      : undefined;
+  await expect(signIn(other, server, host([ping, email]))).rejects.toThrow(/shared with it/u);
   expect([[...signedIn.keys()], existsSync(other)]).toEqual([["own"], false]);
 });

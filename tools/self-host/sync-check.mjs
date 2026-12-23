@@ -91,6 +91,12 @@ async function send(server, token, path, options = {}) {
         : (error.cause?.code ?? "connection failed");
     throw new Trouble(`${silent[0]} did not answer (${reason}).`, silent[1]);
   }
+  // Cloudflare's own answers when it cannot reach the server behind it.
+  if (response.status >= 520 && response.status <= 530)
+    throw new Trouble(
+      `Cloudflare could not reach ${server} (status ${response.status}).`,
+      "address",
+    );
   let answer = null;
   try {
     answer = JSON.parse(text);
@@ -136,47 +142,37 @@ async function checkOnce(state, times) {
   // The sync service checks sign-ins itself, so only this request notices a stopped account service.
   await session(state.server, writer, options);
 
-  const readOn = async (since) => {
-    const ops = [];
-    for (;;) {
+  // Reads to the end and says whether an edit from `device` was there. Progress survives a read that is cut short.
+  const readOn = async (device) => {
+    for (let found = false; ;) {
       const page = await sync(
         state,
         reader,
-        `${log}?since=${since}&limit=1000&includeReferences=false`,
+        `${log}?since=${state.since}&limit=500&includeReferences=false`,
         "read edits",
         options,
       );
-      ops.push(...page.ops);
-      since = page.nextCursor;
-      if (!page.hasMore) return { ops, since };
+      found ||= page.ops.some((op) => op.originId === device && op.opKind === editKind);
+      state.since = page.nextCursor;
+      if (!page.hasMore) return found;
     }
-  };
-  const hear = async (since) => {
-    const started = performance.now();
-    while (performance.now() - started < times.hold) {
-      const asked = performance.now();
-      const answer = await sync(
-        state,
-        reader,
-        `${log}?since=${since}&hold=${times.hold}`,
-        "tell a waiting device about an edit",
-        options,
-      );
-      if (answer.hasMore) return true;
-      // A server with too many waiting devices answers at once. Ask again, as a device does.
-      if (performance.now() - asked < times.park) await sleep(times.park);
-    }
-    return false;
   };
 
   try {
     // Edits that an earlier failed run left behind.
-    state.since = (await readOn(state.since)).since;
-    const heard = hear(state.since);
+    await readOn();
+    const heard = sync(
+      state,
+      reader,
+      `${log}?since=${state.since}&hold=${times.hold}`,
+      "tell a waiting device about an edit",
+      options,
+    ).then(({ hasMore }) => ({ told: hasMore, at: performance.now() }));
     heard.catch(() => {});
     await sleep(times.park);
     // A new device name each time: an edit whose answer was lost can never clash with the next run's.
-    const device = randomBytes(6).toString("hex");
+    const device = randomBytes(6).toString("hex"),
+      sent = performance.now();
     await sync(state, writer, log, "save an edit", {
       ...options,
       method: "POST",
@@ -185,22 +181,22 @@ async function checkOnce(state, times) {
         ops: [{ originSeq: 0, opKind: editKind, payload: {}, recordedAtMs: Date.now() }],
       },
     });
-    const saved = performance.now(),
-      told = await heard,
-      waited = performance.now() - saved;
-    const { ops, since } = await readOn(state.since);
-    if (!ops.some((op) => op.originId === device && op.opKind === editKind)) {
+    const saving = performance.now() - sent,
+      { told, at } = await heard,
+      seconds = (ms) => `${Math.round(ms / 1000)} seconds`;
+    if (!(await readOn(device))) {
       // A server restored from a backup numbers its edits from an earlier point. Read from the start next time.
       state.since = 0;
       throw new Trouble("The server saved an edit, but a second device cannot read it.", "sync");
     }
-    state.since = since;
-    if (!told || waited > times.late)
-      throw new Trouble(
-        `The server saved an edit, but told a waiting device only after ${Math.round(waited / 1000)} seconds.`,
-        "sync",
-      );
-    return Math.max(0, Math.round(waited));
+    if (saving > times.late)
+      throw new Trouble(`The server took ${seconds(saving)} to save an edit.`, "sync");
+    // The relay also answers early, with nothing, when it cannot keep a device waiting.
+    if (!told)
+      throw new Trouble("The server saved an edit, but did not tell a waiting device.", "sync");
+    if (at - sent > times.late)
+      throw new Trouble(`An edit took ${seconds(at - sent)} to reach a waiting device.`, "sync");
+    return Math.max(0, Math.round(at - sent));
   } finally {
     stop.abort();
   }
@@ -230,6 +226,7 @@ async function ping(address, failed, text, times) {
   const url = new URL(address);
   if (failed) url.pathname = `${url.pathname.replace(/\/$/, "")}/fail`;
   for (let tries = 1; tries <= 3; tries++) {
+    if (tries > 1) await sleep(times.park);
     try {
       const { ok } = await fetch(url, {
         method: "POST",
@@ -250,7 +247,7 @@ export async function runCheck(file, { times = defaultTimes, say = console.log }
   let text, trouble;
   try {
     const waited = await checkOnce(state, times);
-    text = `Edits arrive on ${state.server}. The second device heard of this one ${waited} ms after it was saved.`;
+    text = `Edits arrive on ${state.server}. The second device heard of this one ${waited} ms after it was sent.`;
     state.failures = 0;
     state.failingSince = null;
   } catch (error) {
@@ -350,9 +347,18 @@ export async function signIn(file, address, host) {
       "/sync/account/workspaces",
       "list homes",
     );
-    if (workspaces.some(({ workspaceId }) => !workspaceId.startsWith(homePrefix)))
+    const { received } = await sync(
+      { server },
+      tokens[0],
+      "/sync/shares?received=true",
+      "list received shares",
+    );
+    if (
+      received.length ||
+      workspaces.some(({ workspaceId }) => !workspaceId.startsWith(homePrefix))
+    )
       throw new Error(
-        `${first.user.email} has its own work. Use an account made only for this check.`,
+        `${first.user.email} has work of its own or shared with it. Use an account made only for this check.`,
       );
     const home = workspaces[0]?.workspaceId ?? `${homePrefix}${randomBytes(5).toString("hex")}`;
     await sync({ server }, tokens[0], "/sync/workspaces", "create the test home", {
@@ -368,6 +374,7 @@ export async function signIn(file, address, host) {
       failures: 0,
       failingSince: null,
     });
+    host.say(`The test account's user ID is ${first.user.id}.`);
   } catch (error) {
     for (const token of tokens)
       await signOutOnce(server, token).catch((problem) => host.say(problem.message));

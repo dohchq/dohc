@@ -807,16 +807,28 @@ You can run it on the server itself. A server that is down still alerts you, bec
 **Set it up.**
 
 1. Create an account only for this check, with an email address you own. If you [chose who can create an account](#choose-who-can-create-an-account), add that address first.
-   Never open this account in dohc. Devices refuse the check's edits, and the check refuses an account that holds other work.
-2. If your server has no [account limits](#account-limits), [give this account a plan](#set-one-accounts-plan) with 1 workspace, 10 MB and 0 publications. The sign-ins can't reach anyone else's work, but whoever holds them can use the account.
-3. Create a check in the monitor with a period of 5 minutes and a grace time of 20 minutes. Copy its ping address.
-4. On the computer that will run the check, sign in as the user who will run it. The command asks for the ping address, then shows two links to approve as the test account:
+   Never open this account in dohc, because devices refuse the check's edits. Never share anything with it, because its sign-ins could then open that work. `sign-in` refuses an account that already has other work.
+2. Create a check in the monitor with a period of 5 minutes and a grace time of 20 minutes. Copy its ping address.
+3. On the computer that will run the check, sign in as the user who will run it. The command asks for the ping address, then shows two links to approve as the test account. At the end it prints the account's user ID:
 
    ```sh
    node sync-check.mjs sign-in --server https://dohc.your-domain.com --state "$HOME/sync-check.json"
    ```
 
-   The state file holds both sign-ins and the ping address. Only that user can read it. Keep it out of backups and never share it.
+   The state file holds both sign-ins and the ping address. On Linux and macOS only that user can read it. On Windows, keep it in that user's own folder. Keep it out of backups and never share it.
+
+4. If your server has no [account limits](#account-limits), limit this account, because whoever holds its sign-ins can store data on your server.
+   Set `DOHC_RELAY_ACCOUNT_PLAN_KEY` as in [Set one account's plan](#set-one-accounts-plan) and start the server again. Then run this on the server with the user ID from step 3. It allows 1 workspace, 10 MB and no publications, and prints `200`:
+
+   ```sh
+   docker exec -e USER_ID=<user-id> $(docker ps --quiet --filter label=com.docker.compose.service=sync-relay) node -e '
+     fetch(`http://127.0.0.1:1788/internal/account-plans/${process.env.USER_ID}`, {
+       method: "PUT",
+       headers: { "content-type": "application/json", "x-dohc-account-plan-key": process.env.DOHC_RELAY_ACCOUNT_PLAN_KEY },
+       body: JSON.stringify({ planName: "Sync check", storageQuotaBytes: 1e7, maxWorkspaces: 1, maxPublications: 0, updatedAtMs: Date.now() }),
+     }).then((answer) => console.log(answer.status))'
+   ```
+
 5. Try it. It prints what it found and pings the monitor:
 
    ```sh
@@ -833,12 +845,12 @@ You can run it on the server itself. A server that is down still alerts you, bec
 If the monitor has no `/fail` address, or the computer has no internet, the missing pings alert you after about 25 minutes. The first check that passes clears the alert.
 The sign-ins renew themselves. They end after 7 days without a check, or when the account's password is reset. Then run `sign-out` and `sign-in` again.
 
-**Before planned work.** A normal upgrade restarts services within seconds and needs nothing. For work that takes longer than 10 minutes, stop the schedule first, then pause the check in the monitor. A ping can start a paused check again.
+**Before planned work.** A normal upgrade restarts services within seconds and needs nothing. For work that takes longer than 10 minutes, stop the schedule first, wait 3 minutes for a running check to finish, then pause the check in the monitor. A ping can start a paused check again.
 Afterwards, turn the schedule back on.
 
 **Turn it off.**
 
-1. Stop the schedule, then pause or delete the check in the monitor.
+1. Stop the schedule and wait 3 minutes for a running check to finish. Then pause or delete the check in the monitor.
 2. End both sign-ins and delete the state file:
 
    ```sh
