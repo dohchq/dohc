@@ -6,7 +6,7 @@ use super::materialization::{
 };
 use super::switch_files::{
     SkippedFile, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
-    switch_blocks, unwritten_files,
+    switch_blocks, target_kind, unwritten_files,
 };
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
@@ -627,7 +627,7 @@ fn keep_folder_writes_the_switch_clears(
             left_out.push(SkippedFile {
                 path: path.to_owned(),
                 operation: MaterializationOperation::Write,
-                secret,
+                kind: target_kind(secret),
                 unreadable: false,
             });
         }
@@ -1002,6 +1002,7 @@ fn plan_plaintext_switch(
     workspace_id: &str,
     target_version_id: &str,
     previous_version_id: &str,
+    disk_version_id: &str,
     additional_previous_paths: &[(&str, i64)],
     root_dir: &std::path::Path,
     probe: Option<&ProjectionProbe>,
@@ -1053,6 +1054,22 @@ fn plan_plaintext_switch(
         previous_paths.iter().map(|(path, _)| path.as_str()),
         &target_paths,
     );
+    // This replaces what it reads, so only a file that the version on disk
+    // tracks may read past the capture cap.
+    let large_files = store.read_with(|conn| {
+        dohc_engine_storage::large_file_paths(conn, workspace_id, disk_version_id)
+    })?;
+    let large_files: HashSet<&str> = large_files.iter().map(String::as_str).collect();
+    let mut large_case_files = None;
+    let mut kind = |path: &str| {
+        if !large_files.is_empty()
+            && projection_target_contains(root_dir, path, &large_files, &mut large_case_files)
+        {
+            ProjectionTargetKind::LargeFile
+        } else {
+            ProjectionTargetKind::Plaintext
+        }
+    };
     let mut previous_inner = PreviousPaths::new(workspace_id, previous_version_id);
     let mut projections = Vec::new();
     if !policy.is_degraded() {
@@ -1076,7 +1093,7 @@ fn plan_plaintext_switch(
             let state = if held.is_some() {
                 ProjectionTargetState::UntrackedContent
             } else {
-                probe_target(probe, &snapshot.path, ProjectionTargetKind::Plaintext)
+                probe_target(probe, &snapshot.path, kind(&snapshot.path))
             };
             let preimage = match held
                 .map(|(_, hold)| hold.preimage.clone())
@@ -1098,7 +1115,7 @@ fn plan_plaintext_switch(
                         skipped.push(SkippedFile {
                             path: snapshot.path.clone(),
                             operation: MaterializationOperation::Write,
-                            secret: false,
+                            kind: kind(&snapshot.path),
                             unreadable: state == ProjectionTargetState::Unreadable,
                         });
                     }
@@ -1155,7 +1172,7 @@ fn plan_plaintext_switch(
             let state = if held.is_some() {
                 ProjectionTargetState::UntrackedContent
             } else {
-                probe_target(probe, &path, ProjectionTargetKind::Plaintext)
+                probe_target(probe, &path, kind(&path))
             };
             let Some(preimage) = held
                 .map(|(_, hold)| hold.preimage.clone())
@@ -1163,9 +1180,9 @@ fn plan_plaintext_switch(
             else {
                 if state == ProjectionTargetState::Unreadable {
                     skipped.push(SkippedFile {
+                        kind: kind(&path),
                         path,
                         operation: MaterializationOperation::Delete,
-                        secret: false,
                         unreadable: true,
                     });
                 }
@@ -1301,7 +1318,7 @@ fn plan_secret_switch(
                     skipped.push(SkippedFile {
                         path: stat.path.clone(),
                         operation: MaterializationOperation::Write,
-                        secret: true,
+                        kind: ProjectionTargetKind::Secret,
                         unreadable: state == ProjectionTargetState::Unreadable,
                     });
                 }
@@ -1374,7 +1391,7 @@ fn plan_secret_switch(
                 skipped.push(SkippedFile {
                     path: stat.path,
                     operation: MaterializationOperation::Delete,
-                    secret: true,
+                    kind: ProjectionTargetKind::Secret,
                     unreadable: true,
                 });
             }
@@ -1421,6 +1438,7 @@ pub(super) fn reconcile_active_plaintext_projection_on_store(
         workspace_id,
         active_version_id,
         inactive_version_id,
+        active_version_id,
         rollback_paths,
         root_dir,
         probe.as_ref(),
@@ -1539,6 +1557,7 @@ pub(super) fn switch_active_version_on_store(
             store,
             workspace_id,
             version_id,
+            &previous.version_id,
             &previous.version_id,
             &[],
             root_dir,

@@ -38,6 +38,8 @@ mod differential_merge;
 mod history_restore;
 #[path = "identifier_bounds.rs"]
 mod identifier_bounds;
+#[path = "large_files.rs"]
+mod large_files;
 #[path = "merge_bases.rs"]
 mod merge_bases;
 #[path = "merge_conflicts.rs"]

@@ -1361,6 +1361,7 @@ fn take_in_named_disk(
         now_ms,
         request_id: None,
         claim_foreign_head: true,
+        track_large: false,
     };
     match super::capture::take_in_for_publish(store, root, input, text, faults, token) {
         Err(error @ (RuntimeError::Cancelled | RuntimeError::OperationCrashed)) => Err(error),
@@ -1476,7 +1477,16 @@ fn disk_not_taken_in(
         PublicationTarget::Absent => return Ok(DiskNotTakenIn::Missing),
         _ if path_held(tx, job)? => return Ok(DiskNotTakenIn::Held),
         PublicationTarget::Untracked => return Ok(DiskNotTakenIn::TooBig),
-        PublicationTarget::Bytes(bytes) if too_big(bytes.len()) => {
+        PublicationTarget::Bytes(bytes)
+            if too_big(bytes.len())
+                && !dohc_engine_domain::captures_large_file(
+                    tx,
+                    &job.workspace_id,
+                    &dohc_engine_domain::store::get_active_version_in(tx, &job.workspace_id)?
+                        .version_id,
+                    &job.target_path,
+                )? =>
+        {
             return Ok(DiskNotTakenIn::TooBig);
         }
         PublicationTarget::Bytes(_) => {}

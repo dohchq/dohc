@@ -235,6 +235,7 @@ fn capture_current_bytes_in_tx(
                 now_ms,
                 request_id: None,
                 claim_foreign_head: true,
+                track_large: false,
             },
         )?
         .moment_id

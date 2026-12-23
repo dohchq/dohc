@@ -53,7 +53,8 @@ pub fn duplicate_file_in_tx(
         return Err(DomainError::TargetPathExists);
     }
     let source = alias_object_id(tx, ws, version, from)?.ok_or(DomainError::FileNotFound)?;
-    get_snapshot_meta(tx, ws, version, &source)?.ok_or(DomainError::FileNotFound)?;
+    let head = get_snapshot_meta(tx, ws, version, &source)?.ok_or(DomainError::FileNotFound)?;
+    refuse_large_content_at_text_path(tx, head.binary_sha256.as_deref(), to)?;
     let object = format!(
         "duplicate_{}",
         hash_fields(&[ws.as_bytes(), operation.as_bytes()])
@@ -74,6 +75,9 @@ pub fn duplicate_file_in_tx(
         params![ws, version, to, object],
     )
     .map_err(DomainError::sql_persist)?;
+    if dohc_engine_storage::is_large_file(tx, ws, &source)? {
+        dohc_engine_storage::track_large_file(tx, ws, &object)?;
+    }
     tx.execute("INSERT INTO snapshots(workspace_id,version_id,object_id,path,blob_sha256,binary_sha256,content_kind,updated_at_ms,latest_moment_id,metadata_origin,metadata_summary,metadata_correlation_id)
         SELECT workspace_id,version_id,?4,?5,blob_sha256,binary_sha256,content_kind,?6,?7,'api',?8,?9 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         params![ws,version,source,object,to,now,moment,summary,operation]).map_err(DomainError::sql_persist)?;

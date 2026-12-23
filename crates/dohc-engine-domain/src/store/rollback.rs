@@ -778,8 +778,8 @@ fn select_moment_by_order(
              metadata_correlation_id, author_json, sync_record_only, \
              COALESCE(after_content_kind, 'text'), after_binary.sha256, \
              COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, LENGTH(after_binary.bytes)), \
-             COALESCE(before_text_blob.byte_length, LENGTH(before_binary.bytes)), \
+             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
+             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
              m.payload_before_path \
              FROM moments m \
              LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \

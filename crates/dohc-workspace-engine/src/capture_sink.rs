@@ -815,6 +815,16 @@ impl StoreCaptureSink {
             path,
             media_type,
             moved,
+            || {
+                let tracked_as = moved.map_or(path, |pair| pair.from.as_str());
+                self.actor
+                    .captures_large_file_blocking(
+                        self.workspace_id.clone(),
+                        self.version_id.clone(),
+                        tracked_as.to_owned(),
+                    )
+                    .map_err(|_| READ_FAILED)
+            },
         )?;
         captured_root
             .still_names(&self.shadow_root)
@@ -922,6 +932,7 @@ impl StoreCaptureSink {
             now_ms: self.now_ms,
             request_id: None,
             claim_foreign_head,
+            track_large: false,
         });
         let result = self.batch_retry.run_single(|| {
             self.actor.capture_ingest_binary_blocking(
@@ -2194,6 +2205,8 @@ fn read_current_with_canonical_root(
                 path,
                 media_type,
                 None,
+                // The ordinary path decides about a file past the cap.
+                || Ok(false),
             )?;
             captured_root
                 .still_names(root)
@@ -2214,6 +2227,7 @@ fn read_contained_current(
     path: &str,
     media_type: &str,
     moved: Option<&MovePair>,
+    is_large_file: impl Fn() -> Result<bool, CaptureError>,
 ) -> Result<CurrentContent, CaptureError> {
     let absolute = root.join(path);
     // Advisory lstat mirror of the TS refusal (symlink leaf and non-file
@@ -2250,20 +2264,34 @@ fn read_contained_current(
     // last-known-good rather than false-deleting live user data behind an
     // operational scan bound.
     let text_media = is_text_media_type(media_type, path);
+    let tracked_large =
+        !text_media && metadata.len() > MAX_CAPTURE_BINARY_BYTES && is_large_file()?;
     let content_cap = if text_media {
         MAX_CAPTURE_TEXT_BYTES
+    } else if tracked_large {
+        dohc_engine_storage::MAX_BLOB_BYTES as u64
     } else {
         MAX_CAPTURE_BINARY_BYTES
     };
+    // A tracked file that grew after the scan listed it keeps its last version
+    // until the next look.
     if metadata.len() > content_cap {
-        return Ok(CurrentContent::NonOwnable);
+        return if tracked_large {
+            Err(READ_FAILED)
+        } else {
+            Ok(CurrentContent::NonOwnable)
+        };
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(content_cap.saturating_add(1))
         .read_to_end(&mut bytes)
         .map_err(|_| READ_FAILED)?;
     if bytes.len() as u64 > content_cap {
-        return Ok(CurrentContent::NonOwnable);
+        return if tracked_large || !text_media && is_large_file()? {
+            Err(READ_FAILED)
+        } else {
+            Ok(CurrentContent::NonOwnable)
+        };
     }
     if !text_media {
         return Ok(CurrentContent::Binary(bytes));

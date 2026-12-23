@@ -234,7 +234,7 @@ impl ActorHandle {
                 now_ms,
                 None,
             )?;
-            waiting_write_blocks(store, &root_dir, &replay.failed_jobs)
+            waiting_write_blocks(store, &workspace_id, &root_dir, &replay.failed_jobs)
         })
         .await
     }

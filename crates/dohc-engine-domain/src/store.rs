@@ -58,14 +58,16 @@ pub use capture_write::{
     capture_ingest_in_batch_with_admission_in_tx, capture_ingest_in_tx,
     capture_ingest_with_admission_in_tx, capture_manifest_seed,
     capture_manifest_seed_with_last_look, capture_retire_absent_in_tx, capture_retire_in_tx,
-    capture_retire_respelled_in_tx, derive_capture_moment_id, derive_capture_object_id,
-    derive_capture_retire_moment_id, ensure_capture_object_in_tx, head_on_disk_at,
-    record_head_observed_in_tx, switch_projection_job_id, validate_write_input,
+    capture_retire_respelled_in_tx, captures_large_file, derive_capture_moment_id,
+    derive_capture_object_id, derive_capture_retire_moment_id, ensure_capture_object_in_tx,
+    head_on_disk_at, record_head_observed_in_tx, switch_projection_job_id, validate_write_input,
     write_history_text_in_tx, write_projected_text_in_tx, write_published_history_text_in_tx,
     write_published_text_in_tx, write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 
-pub(crate) use capture_write::write_revived_text_in_tx;
+pub(crate) use capture_write::{
+    is_large_content, refuse_large_content_at_text_path, write_revived_text_in_tx,
+};
 
 pub use delete_rename::{
     delete_text_in_tx, delete_text_in_tx_checked, finish_checked_delete_in_tx,
@@ -390,7 +392,11 @@ impl<'a> VersionedTextStore<'a> {
             // re-verify) up to a 64 MiB blob just to discard the bytes.
             let lengths: Option<(i64, i64)> = conn
                 .query_row(
-                    "SELECT byte_length, LENGTH(bytes) FROM binary_blobs WHERE sha256 = ?1",
+                    concat!(
+                        "SELECT byte_length, ",
+                        dohc_engine_storage::stored_binary_length_sql!("binary_blobs"),
+                        " FROM binary_blobs WHERE sha256 = ?1"
+                    ),
                     params![sha256],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
@@ -534,7 +540,11 @@ impl<'a> VersionedTextStore<'a> {
                 })?;
                 let lengths: Option<(i64, i64)> = conn
                     .query_row(
-                        "SELECT byte_length, LENGTH(bytes) FROM binary_blobs WHERE sha256 = ?1",
+                        concat!(
+                            "SELECT byte_length, ",
+                            dohc_engine_storage::stored_binary_length_sql!("binary_blobs"),
+                            " FROM binary_blobs WHERE sha256 = ?1"
+                        ),
                         [&sha],
                         |row| Ok((row.get(0)?, row.get(1)?)),
                     )
@@ -639,9 +649,12 @@ impl<'a> VersionedTextStore<'a> {
             // memory before the integrity check rejects it.
             let row: Option<(i64, i64, Option<Vec<u8>>)> = conn
                 .query_row(
-                    "SELECT byte_length, LENGTH(bytes), \
-                     CASE WHEN byte_length <= ?2 AND LENGTH(bytes) <= ?2 THEN bytes END \
-                     FROM binary_blobs WHERE sha256 = ?1",
+                    concat!(
+                        "SELECT byte_length, ",
+                        dohc_engine_storage::stored_binary_length_sql!("binary_blobs"),
+                        ", CASE WHEN byte_length <= ?2 AND LENGTH(bytes) <= ?2 THEN bytes END \
+                         FROM binary_blobs WHERE sha256 = ?1"
+                    ),
                     rusqlite::params![sha256, cap as i64],
                     |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
@@ -741,20 +754,20 @@ impl<'a> VersionedTextStore<'a> {
 
             // Probe limit+1 to detect a following page.
             let probe = query.limit.saturating_add(1);
-            let mut sql = String::from("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
+            let mut sql = String::from(concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
                  operation, after_blob_sha256, before_present, before_blob_sha256, \
                  before_latest_moment_id, metadata_origin, metadata_summary, \
                  metadata_correlation_id, author_json, sync_record_only, \
                  COALESCE(after_content_kind, 'text'), after_binary.sha256, \
                  COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, LENGTH(after_binary.bytes)), \
-             COALESCE(before_text_blob.byte_length, LENGTH(before_binary.bytes)), \
+             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
+             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
              m.payload_before_path \
                  FROM moments m \
                  LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
                  LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
                  WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
-                 WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)");
+                 WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)"));
             let mut binds: Vec<Box<dyn rusqlite::ToSql>> =
                 vec![Box::new(query.workspace_id.clone())];
             if let Some(version_id) = &query.version_id {
@@ -2128,19 +2141,19 @@ pub(crate) fn get_moment(
 
     let row = conn
         .query_row(
-            "SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
+            concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
              operation, after_blob_sha256, before_present, before_blob_sha256, \
              before_latest_moment_id, metadata_origin, metadata_summary, \
              metadata_correlation_id, author_json, sync_record_only, \
              COALESCE(after_content_kind, 'text'), after_binary.sha256, \
              COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, LENGTH(after_binary.bytes)), \
-             COALESCE(before_text_blob.byte_length, LENGTH(before_binary.bytes)), \
+             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
+             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
              m.payload_before_path \
              FROM moments m \
              LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
              LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-             WHERE workspace_id = ?1 AND moment_id = ?2",
+             WHERE workspace_id = ?1 AND moment_id = ?2"),
             params![workspace_id, moment_id],
             map_moment_row,
         )

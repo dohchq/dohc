@@ -8,7 +8,10 @@ use super::{
 use crate::conflicts::{WriteBinaryFile, write_binary_file_with_reuse_in_tx};
 use crate::error::DomainError;
 use crate::records::{BinaryWriteResult, MomentOp, WriteBinary};
-use dohc_engine_storage::{FaultInjector, Preimage, put_binary_blob};
+use dohc_engine_storage::{
+    FaultInjector, Preimage, is_large_file, is_stored_in_parts, put_binary_blob, put_file_blob,
+    track_large_file,
+};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
 impl<'a> VersionedTextStore<'a> {
@@ -140,7 +143,25 @@ pub fn write_published_binary_in_tx(
         }
         None => None,
     };
-    put_binary_blob(tx, &input.bytes).map_err(DomainError::from)?;
+    // Anything from a tracked file's History stays tracked where it is put
+    // back. The writer below tracks large content by itself.
+    let from_tracked = match &history_source {
+        Some(source) => {
+            is_large_file(tx, &input.workspace_id, &source.object_id).map_err(DomainError::from)?
+        }
+        None => false,
+    };
+    if is_stored_in_parts(tx, &sha256).map_err(DomainError::from)? {
+        put_file_blob(
+            tx,
+            &sha256,
+            input.bytes.len() as u64,
+            &mut input.bytes.as_slice(),
+        )
+        .map_err(DomainError::from)?;
+    } else {
+        put_binary_blob(tx, &input.bytes).map_err(DomainError::from)?;
+    }
     let existing_object = alias_object_id(tx, &input.workspace_id, &input.version_id, &path)?;
     let before = existing_object
         .as_deref()
@@ -241,6 +262,9 @@ pub fn write_published_binary_in_tx(
         },
         revived,
     )?;
+    if from_tracked {
+        track_large_file(tx, &input.workspace_id, &object_id).map_err(DomainError::from)?;
+    }
     if let Some(source) = &history_source {
         super::clear_capture_recovery_in(tx, &input.workspace_id, &source.moment_id)?;
     }

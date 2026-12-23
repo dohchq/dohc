@@ -273,6 +273,7 @@ impl Fixture {
                             now_ms: 10,
                             request_id: None,
                             claim_foreign_head: false,
+                            track_large: false,
                         },
                         LeaseRegistry::new(),
                         Arc::new(NoFaults),

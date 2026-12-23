@@ -142,6 +142,7 @@ fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {
         now_ms,
         request_id: None,
         claim_foreign_head: true,
+        track_large: false,
     }
 }
 

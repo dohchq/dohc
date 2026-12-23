@@ -1154,6 +1154,19 @@ impl EngineStore {
         materialize::holds_content(&self.conn, sha256)
     }
 
+    /// [`Self::holds_content`], and content in parts reads back whole. For a
+    /// caller about to remove what may be the only other copy.
+    pub fn holds_whole_content(&self, sha256: &str) -> Result<bool, StorageError> {
+        if !crate::is_stored_in_parts(&self.conn, sha256)? {
+            return self.holds_content(sha256);
+        }
+        match crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink()) {
+            Ok(length) => Ok(length.is_some()),
+            Err(StorageError::BlobIntegrity { .. }) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The highest complete `target_generation` for `path` in `workspace_id`
     /// (staleness gate for the materialization pipeline), or `None` if nothing
     /// is materialized there.

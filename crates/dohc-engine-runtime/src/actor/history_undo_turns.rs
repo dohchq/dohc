@@ -163,7 +163,11 @@ type DiskProof = (
     dohc_engine_files::ProjectionProbe,
     Option<dohc_engine_files::ProjectionTargetStamp>,
 );
-fn disk_check(root: &Path, member: &Member) -> Result<DiskProof, RuntimeError> {
+fn disk_check(
+    root: &Path,
+    member: &Member,
+    kind: dohc_engine_files::ProjectionTargetKind,
+) -> Result<DiskProof, RuntimeError> {
     let probe =
         dohc_engine_files::ProjectionProbe::new(root).map_err(StorageError::persist_public)?;
     let m = &member.effect;
@@ -181,7 +185,7 @@ fn disk_check(root: &Path, member: &Member) -> Result<DiskProof, RuntimeError> {
     if let Some(sha) = &member.sha {
         let stamp = probe.stamp(&m.path);
         if !matches!(stamp, dohc_engine_files::ProjectionTargetStamp::File { .. })
-            || !matches!(probe_undo_source(&probe,&m.path),dohc_engine_files::ProjectionTargetState::Text {sha256} | dohc_engine_files::ProjectionTargetState::Binary {sha256} if &sha256 == sha)
+            || !matches!(probe.probe(&m.path,kind),dohc_engine_files::ProjectionTargetState::Text {sha256} | dohc_engine_files::ProjectionTargetState::Binary {sha256} if &sha256 == sha)
             || probe.stamp(&m.path) != stamp
         {
             return Err(refuse(&m.path, "source changed on disk").into());
@@ -259,6 +263,7 @@ fn pending_publication(
         .map_err(StorageError::corrupt_public)?;
     let probe =
         dohc_engine_files::ProjectionProbe::new(root).map_err(StorageError::persist_public)?;
+    let source_kind = compared_file_kind(conn)?;
     let mut paths = std::collections::HashMap::new();
     let mut unpublished = std::collections::HashMap::new();
     // Ordinary jobs carry their moment_order as target_generation.
@@ -268,7 +273,7 @@ fn pending_publication(
             return Err(RuntimeError::Cancelled);
         }
         if let std::collections::hash_map::Entry::Vacant(entry) = paths.entry(path.clone()) {
-            let unchanged = match probe_undo_source(&probe, path) {
+            let unchanged = match probe.probe(path, source_kind) {
                 dohc_engine_files::ProjectionTargetState::Text { sha256 }
                 | dohc_engine_files::ProjectionTargetState::Binary { sha256 } => {
                     *present && sha.as_deref() == Some(&sha256)
@@ -684,10 +689,11 @@ impl ActorHandle {
                         value if member.settle_error.is_some() => value,
                         Err(error) => return Err(error),
                     };
+                    let kind = reader.read_with(compared_file_kind)?;
                     Ok((
                         Prepared {
                             inverse,
-                            disk: Ok(disk_check(&disk_root, &member)?),
+                            disk: Ok(disk_check(&disk_root, &member, kind)?),
                         },
                         reader,
                     ))
@@ -846,7 +852,9 @@ impl ActorHandle {
                                         member,
                                     )
                                 }),
-                                disk: disk_check(&disk_root, member),
+                                disk: inverse_store
+                                    .read_with(compared_file_kind)
+                                    .and_then(|kind| disk_check(&disk_root, member, kind)),
                             }
                         })
                     })
