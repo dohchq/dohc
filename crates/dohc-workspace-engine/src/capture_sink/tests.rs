@@ -259,3 +259,39 @@ fn a_file_reached_only_by_a_link_or_another_spelling_is_neither_stored_nor_gone(
     kept.sort_unstable();
     assert_eq!(left, kept);
 }
+
+/// Writes a new layer finds in place are over, with every write before them. A
+/// later one landed after the look, so capture must still know it as dohc's own.
+#[test]
+fn only_writes_found_in_place_lose_their_identity() {
+    let writes = SelfWriteSuppression::default();
+    let recorded = [
+        ("earlier.md", &["old", "now"][..]),
+        ("later.md", &["old", "now", "next"][..]),
+        ("only-later.md", &["next"][..]),
+        ("not-seen.md", &["old"][..]),
+        ("twice.md", &["now", "next", "now"][..]),
+    ];
+    for workspace in ["ws", "other"] {
+        for (path, shas) in recorded {
+            for sha in shas {
+                writes.record(workspace, path, sha);
+            }
+        }
+    }
+    let seen = ["earlier.md", "later.md", "only-later.md", "twice.md"].map(|path| StatHintEntry {
+        path: path.to_owned(),
+        size: 1,
+        mtime_ms: 0,
+        sha256: "now".to_owned(),
+        file_identity: None,
+    });
+    writes.found_in_place("ws", &seen);
+
+    assert!(!writes.consume("ws", "earlier.md", "old"));
+    assert!(writes.consume("ws", "later.md", "next"));
+    assert!(writes.consume("ws", "only-later.md", "next"));
+    assert!(writes.consume("ws", "not-seen.md", "old"));
+    assert!(!writes.consume("ws", "twice.md", "next"));
+    assert!(writes.consume("other", "earlier.md", "old"));
+}

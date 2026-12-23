@@ -1184,3 +1184,52 @@ async fn a_save_straight_after_dohc_moves_or_writes_a_file_reaches_history() {
     assert!(missed.is_empty(), "not in History: {missed:?}");
     home.close().await;
 }
+
+/// A version change notes the text it writes to each file, so capture does not
+/// take dohc's own write for an edit. Once capture has looked, that text put
+/// in the file by someone else is an edit like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_versions_text_put_in_a_file_after_a_switch_reaches_history() {
+    let home = Home::new().await;
+    save_through_dohc(&home, "main", "Main").await;
+    write_file(home.root(), "typed.md", b"Main typed\n");
+    home.look().await;
+    let draft = home.create_version("Draft").await;
+    save_through_dohc(&home, &draft, "Draft").await;
+    write_file(home.root(), "typed.md", b"Draft typed\n");
+    home.look().await;
+    for version in ["main", &draft, "main"] {
+        home.switch(version).await.expect("switch");
+        home.look().await;
+    }
+    assert_eq!(home.disk("typed.md").as_deref(), Some(&b"Main typed\n"[..]));
+
+    let edits = [
+        ("plan.md", &b"Draft plan\n"[..]),
+        ("typed.md", &b"Draft typed\n"[..]),
+    ];
+    for (path, text) in edits {
+        write_file(home.root(), path, text);
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let missed = loop {
+        let missed: Vec<_> = edits
+            .iter()
+            .filter(|(path, text)| home.head("main", path) != captured(text))
+            .map(|(path, _)| *path)
+            .collect();
+        if missed.is_empty() || tokio::time::Instant::now() > deadline {
+            break missed;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    home.switch(&draft).await.expect("switch away");
+    home.switch("main").await.expect("switch back");
+    let replaced: Vec<_> = edits
+        .iter()
+        .filter(|(path, text)| home.disk(path).as_deref() != Some(*text))
+        .map(|(path, _)| *path)
+        .collect();
+    assert_eq!((missed, replaced), (vec![], vec![]));
+    home.close().await;
+}

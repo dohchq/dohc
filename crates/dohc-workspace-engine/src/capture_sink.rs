@@ -8,7 +8,7 @@ use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_no
 use dohc_engine_files::{
     BatchIngestResult, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
     MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, MoveOutcome, MovePair, RespelledRetire,
-    Respelling, RetireOutcome, move_apart, stored_under_other_spelling,
+    Respelling, RetireOutcome, StatHintEntry, move_apart, stored_under_other_spelling,
 };
 use dohc_engine_runtime::actor::CapturePlacementPath;
 use dohc_engine_runtime::search::{
@@ -225,6 +225,37 @@ impl SelfWriteSuppression {
             entries.remove(&key);
         }
         suppressed
+    }
+
+    /// Whether any write of dohc's in this workspace still has an identity.
+    pub(crate) fn any_pending(&self, workspace_id: &str) -> bool {
+        let scoped = self.scoped_workspace(workspace_id);
+        self.entries
+            .lock()
+            .is_ok_and(|entries| entries.keys().any(|(workspace, _)| *workspace == scoped))
+    }
+
+    /// Forget the writes a new layer's first look found in place. Only a file
+    /// that differs from the seed consumes an identity, and one left over would
+    /// later drop the same text as dohc's own when someone puts it back. `seen`
+    /// is the text the look has for each file, in path order: a path's last
+    /// identity with that hash goes, and every earlier one. A later one stays,
+    /// since the look may predate that write. Call this between writes
+    /// ([`ActorHandle::between_writes`]): one still under way must keep its
+    /// identity and those of the writes before it.
+    pub(crate) fn found_in_place(&self, workspace_id: &str, seen: &[StatHintEntry]) {
+        let scoped = self.scoped_workspace(workspace_id);
+        if let Ok(mut entries) = self.entries.lock() {
+            entries.retain(|(workspace, path), pending| {
+                if *workspace == scoped
+                    && let Ok(at) = seen.binary_search_by(|entry| entry.path.cmp(path))
+                    && let Some(index) = pending.iter().rposition(|sha| *sha == seen[at].sha256)
+                {
+                    pending.drain(..=index);
+                }
+                !pending.is_empty()
+            });
+        }
     }
 
     /// Clear every pending identity for a path — a `Changed` observation

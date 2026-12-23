@@ -1026,6 +1026,20 @@ impl ActorHandle {
         reply_rx.await.map_err(|_| RuntimeError::ActorUnavailable)?
     }
 
+    /// Run `work` between the actor's commands. The actor makes each of dohc's
+    /// file writes within one command, so none is under way meanwhile. `work`
+    /// must be short and must not wait for the actor.
+    pub async fn between_writes(
+        &self,
+        work: impl FnOnce() + Send + 'static,
+    ) -> Result<(), RuntimeError> {
+        self.run(move |_, _| {
+            work();
+            Ok(())
+        })
+        .await
+    }
+
     async fn run_with_registrations<R: Send + 'static>(
         &self,
         work: impl FnOnce(
