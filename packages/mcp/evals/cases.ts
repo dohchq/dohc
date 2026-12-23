@@ -164,8 +164,8 @@ export const CASES: readonly EvalCase[] = [
         path: "budget.md",
         fileObjectId: "object-budget",
         threads: [
-          thread("thread-venue", "Venue deposit", "budget.md"),
-          thread("thread-totals", "Do the totals add up?", "budget.md"),
+          { ...thread("thread-venue", "Venue deposit", "budget.md"), resolved: false },
+          { ...thread("thread-totals", "Do the totals add up?", "budget.md"), resolved: false },
         ],
       },
       chat: (args: Args) =>
@@ -581,6 +581,9 @@ export const CASES: readonly EvalCase[] = [
     experience:
       "Agents could read and edit documents but not create one, and a raw file write of Markdown is refused.",
     source: "#1219, #1173",
+    desktop: {
+      collectionSetFields: (args: Args) => ({ ok: true, recordPath: String(args.recordPath) }),
+    },
     prompt:
       "Create a document agenda.md in dohc with three agenda items: Budget, Venue, Invitations.",
     expect: {

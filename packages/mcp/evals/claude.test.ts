@@ -19,8 +19,9 @@ describe("eval samples", () => {
       "--mcp-config",
       "/sample/mcp.json",
     ]);
-    expect(args[args.indexOf("--tools") + 1]).toBe("Read,Glob,Grep,Edit,Write");
-    expect(args[args.indexOf("--allowedTools") + 1]).toBe("mcp__dohc,Read,Glob,Grep,Edit,Write");
+    const tools = "Read,Glob,Grep,Edit,Write,ToolSearch,ListMcpResourcesTool,ReadMcpResourceTool";
+    expect(args[args.indexOf("--tools") + 1]).toBe(tools);
+    expect(args[args.indexOf("--allowedTools") + 1]).toBe(`mcp__dohc,${tools}`);
     expect(args.join(" ")).not.toMatch(/bypassPermissions|dangerously/);
   });
 
