@@ -1,0 +1,117 @@
+name: Packaged Sync
+# Runs a finished desktop package against a sync server built from the same commit, on one throwaway
+# runner. Only a release calls it (docs/engineering/desktop-release.md, "Check that the packages sync").
+# It has no environment, no secrets and no right to publish. The altered engine, the test key and the
+# test CA stay on the runner: the only uploads are the tested files' SHA-256 and, after a failure,
+# screenshots with sign-in codes covered.
+on:
+  workflow_call:
+    inputs:
+      runner:
+        required: true
+        type: string
+      artifact:
+        description: The artifact in this run that holds the package
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    name: Sync
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+
+      - name: Download the package
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ runner.temp }}/packaged
+
+      # Publish compares its files with these, so it can only upload what this job started from.
+      - name: Record the package's SHA-256
+        run: |
+          mkdir "$RUNNER_TEMP/tested"
+          cd "$RUNNER_TEMP/packaged"
+          shopt -s nullglob
+          files=(dohc-*-win-x64.exe dohc-*-linux-x86_64.AppImage dohc-*-mac-arm64.zip)
+          (( ${#files[@]} == 1 )) || { echo "::error::Expected one package, found ${#files[@]}."; exit 1; }
+          if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
+          "${sum[@]}" < "${files[0]}" | cut -d' ' -f1 | sed "s/\$/  ${files[0]}/" | tee "$RUNNER_TEMP/tested/${files[0]}.sha256"
+
+      # The newest stable release, which most people update from.
+      - name: Download the previous release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          case "$RUNNER_OS" in
+            Windows) name='dohc-*-win-x64.exe' ;;
+            macOS) name='dohc-*-mac-arm64.zip' ;;
+            Linux) name='dohc-*-linux-x86_64.AppImage' ;;
+          esac
+          gh release download --pattern "$name" --dir "$RUNNER_TEMP/previous"
+
+      - name: Install the server and the test driver
+        run: >-
+          pnpm install --frozen-lockfile
+          --filter "@dohc/desktop..." --filter "@dohc/workspace-api..."
+          --filter "@dohc/sync-relay..." --filter "@dohc/share-web..."
+
+      - name: Build the server
+        run: |
+          pnpm --filter @dohc/app-backend-runtime build
+          pnpm --filter @dohc/workspace-api build
+          pnpm --filter @dohc/sync-relay build
+          pnpm --filter @dohc/share-web build
+
+      - name: Install a keyring and a display
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends libnss3-tools gnome-keyring xvfb dbus-x11 > /dev/null
+
+      - name: Prepare this machine
+        run: >-
+          bash tools/release-sync/setup.sh
+          "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/release-sync" release-sync.test "$RUNNER_TEMP/previous"
+
+      - name: Sync the packaged app
+        run: bash tools/release-sync/run.sh
+
+      - name: Upload what was tested
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: tested-${{ inputs.artifact }}
+          path: ${{ runner.temp }}/tested/*.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload screenshots of a failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: sync-failure-${{ inputs.artifact }}
+          path: ${{ runner.temp }}/release-sync/evidence/*.png
+          if-no-files-found: ignore
+          retention-days: 7

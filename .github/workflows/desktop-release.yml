@@ -468,12 +468,43 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  # Nothing publishes until the packages have synced with a server built from
+  # this commit. Both jobs run without the release environment, secrets, or
+  # write access, on runners that no other job uses.
+  packaged-sync:
+    name: Packaged sync ${{ matrix.label }}
+    needs:
+      - preflight
+      - build
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.matrix) }}
+    uses: ./.github/workflows/packaged-sync.yml
+    with:
+      runner: ${{ matrix.runner }}
+      artifact: desktop-${{ matrix.os }}-${{ matrix.arch }}
+
+  # The published macOS files are built later on the release owner's Mac, so
+  # this builds its own unsigned package from the same commit.
+  packaged-sync-mac:
+    name: Packaged sync macOS
+    needs:
+      - preflight
+      - unused-version
+    uses: ./.github/workflows/packaged-sync-mac.yml
+    with:
+      version: ${{ needs.preflight.outputs.version }}
+      channel: ${{ needs.preflight.outputs.release_channel }}
+
   publish:
     name: Publish
     environment: desktop-release
     needs:
       - preflight
       - build
+      - packaged-sync
+      - packaged-sync-mac
     if: ${{ needs.preflight.outputs.dry_run != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -513,7 +544,15 @@ jobs:
       - name: Download packaged artifacts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
+          pattern: desktop-*
           path: release-artifacts
+
+      - name: Download what the sync check tested
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: tested-desktop-*
+          path: tested
+          merge-multiple: true
 
       - name: Prepare release upload
         shell: bash
@@ -575,6 +614,12 @@ jobs:
             printf '  %s\n' "${unexpected_manifests[@]}"
             exit 1
           fi
+
+      # The sync check changes a copy of the engine to trust its test server.
+      # The files to publish must still be the ones it started from.
+      - name: Compare with what the sync check tested
+        shell: bash
+        run: node scripts/check-synced-packages.mjs --upload release-upload --tested tested
 
       # Updaters never see a draft. The release stays a draft until every file
       # is uploaded, so a run that stops early leaves nothing an app can fetch.

@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { load } from "js-yaml";
+import { checkSyncedPackages } from "../../scripts/check-synced-packages.mjs";
+
+const source = (name) =>
+  readFile(new URL(`../../.github/workflows/${name}`, import.meta.url), "utf8");
+const release = load(await source("desktop-release.yml"));
+const gates = {
+  "packaged-sync": "packaged-sync.yml",
+  "packaged-sync-mac": "packaged-sync-mac.yml",
+};
+
+test("nothing publishes unless every packaged sync check passed", () => {
+  const { publish } = release.jobs;
+  for (const [job, file] of Object.entries(gates)) {
+    assert.ok(publish.needs.includes(job), `publish waits for ${job}`);
+    assert.equal(release.jobs[job].uses, `./.github/workflows/${file}`);
+    // A skipped or tolerated failure would let a release through.
+    assert.equal(release.jobs[job].if, undefined);
+    assert.equal(release.jobs[job]["continue-on-error"], undefined);
+  }
+  // always() or !cancelled() would run it after a failed check.
+  assert.equal(publish.if, "${{ needs.preflight.outputs.dry_run != 'true' }}");
+  assert.equal(
+    release.jobs["packaged-sync"].strategy.matrix.include,
+    release.jobs.build.strategy.matrix.include,
+    "every package that is built is checked",
+  );
+});
+
+test("the packaged sync checks hold no secret, release environment or write access, and tolerate no failure", async () => {
+  for (const job of Object.keys(gates)) assert.equal(release.jobs[job].secrets, undefined);
+  for (const file of Object.values(gates)) {
+    const text = await source(file);
+    const workflow = load(text);
+    assert.deepEqual(Object.keys(workflow.on), ["workflow_call"]);
+    assert.deepEqual(workflow.permissions, { contents: "read" });
+    assert.doesNotMatch(text, /secrets\.|^\s*environment:|continue-on-error|: write/mu);
+    for (const job of Object.values(workflow.jobs)) {
+      assert.equal(job.permissions, undefined);
+      for (const step of job.steps ?? [])
+        if (step.uses?.startsWith("actions/checkout@"))
+          assert.equal(step.with["persist-credentials"], false);
+        else if (step.run?.includes("electron-builder")) assert.match(step.run, /--publish never/);
+    }
+  }
+});
+
+test("the check uploads only hashes and screenshots, and publish reads only release packages", async () => {
+  const uploads = load(await source("packaged-sync.yml")).jobs.sync.steps.filter((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.deepEqual(
+    uploads.map((step) => step.with.path),
+    ["${{ runner.temp }}/tested/*.sha256", "${{ runner.temp }}/release-sync/evidence/*.png"],
+  );
+  const patterns = release.jobs.publish.steps
+    .filter((step) => step.uses?.startsWith("actions/download-artifact@"))
+    .map((step) => step.with.pattern);
+  assert.deepEqual(patterns, ["desktop-*", "tested-desktop-*"]);
+});
+
+test("publish refuses a package that the sync check did not test, or that changed since", async () => {
+  const folder = await mkdtemp(join(tmpdir(), "dohc-synced-"));
+  const upload = join(folder, "upload");
+  const tested = join(folder, "tested");
+  const name = "dohc-1.0.0-win-x64.exe";
+  const record = (text) =>
+    writeFile(
+      join(tested, `${name}.sha256`),
+      `${createHash("sha256").update(text).digest("hex")}  ${name}\n`,
+    );
+  try {
+    await mkdir(upload);
+    await mkdir(tested);
+    await assert.rejects(checkSyncedPackages({ upload, tested }), /holds no package/);
+    await writeFile(join(upload, name), "package");
+    await writeFile(join(upload, "latest.yml"), "not checked");
+    await assert.rejects(checkSyncedPackages({ upload, tested }), /did not test/);
+    await record("another package");
+    await assert.rejects(checkSyncedPackages({ upload, tested }), /is not the file/);
+    await record("package");
+    assert.deepEqual(await checkSyncedPackages({ upload, tested }), [name]);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+});

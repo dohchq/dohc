@@ -157,6 +157,8 @@ jobs:
               # Workflow tests validate packaging, cache-warming, and Android UI workflows.
               - '.github/workflows/android-ui.yml'
               - '.github/workflows/desktop-release.yml'
+              - '.github/workflows/packaged-sync.yml'
+              - '.github/workflows/packaged-sync-mac.yml'
               - '.github/workflows/warm-ci-caches.yml'
               # packages/mcp's reference test compares cli-mcp-sdk.md; apps/site renders docs/ into hosted pages.
               - 'docs/README.md'

@@ -711,6 +711,64 @@ To repeat an engine upgrade failure locally, set `DOHC_UPGRADE_PREVIOUS_ENGINE` 
 The fuse smoke uses `apps/desktop/release/linux-unpacked` on Linux and `apps/desktop/release/mac-arm64/dohc.app` on a Mac.
 For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` to that directory or app bundle.
 
+### Check that the packages sync
+
+After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
+`Publish` needs every one of them to pass. They also run in dry runs.
+The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
+The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
+
+On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
+
+1. A home with notes, files, a canvas, and 22 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
+2. The server becomes unreachable. Both computers keep working. After it returns, both have all the work, and the file they changed differently shows a conflict.
+3. The home opens in Chrome, and an edit made there reaches both computers.
+4. The second computer disconnects. The server refuses the credentials it held, and nothing travels to or from it.
+5. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in.
+
+The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
+Nothing is reachable from outside the runner.
+On Windows and macOS, the sync service runs in its test mode, because it limits its document reader's memory with a Linux feature and won't start in production without it.
+Test sign-in stays off, and the Linux job runs it in production mode.
+
+**How the packaged app trusts the test server.** The packaged engine trusts only the public roots compiled into it, and no build has a switch that changes them.
+Each job makes a certificate authority that lives for a day.
+It gives it the name of one public root, ISRG Root X2, and writes its key over that root's key in a throwaway copy of the engine.
+The job fails unless all of these are true:
+
+- The unmodified packaged engine refuses the test server's certificate.
+- The engine holds the root's key exactly once.
+- Putting the root's key back gives the packaged engine's SHA-256.
+- The changed copy reaches the test server.
+
+A new Rust or `webpki-roots` version that changes how the key is stored fails the job. It never skips the check.
+Fix [`test-ca.mjs`](../../tools/release-sync/test-ca.mjs) then.
+
+These are all the places where the test changes trust. The app needs no change for any of them:
+
+| Part | How it trusts the test server |
+| --- | --- |
+| Engine, in the app and beside the server | The changed copy. The app starts the engine file it finds in its resources folder and does not check it. |
+| The app's main process | `NODE_USE_SYSTEM_CA=1`, a setting of Node's own, and the runner's certificate store. Linux also sets `SSL_CERT_FILE`. |
+| The app's windows and Chrome | The runner's certificate store |
+| The server's services | `NODE_EXTRA_CA_CERTS` |
+
+On macOS, the changed engine gets an ad hoc signature, because Apple silicon runs no program whose signature doesn't match its bytes.
+The changed engine, the test key, and the certificate authority never leave the runner.
+The jobs have no release environment, secrets, or write access.
+Each job records the SHA-256 of the package it started from, and `Publish` refuses an installer or AppImage with any other.
+
+**What it does not show:**
+
+- It shows that the package syncs with an engine that differs from the shipped one in one public key. It does not show the shipped engine accepting a real public certificate. The first real sync after each release shows that.
+- The macOS job builds its own unsigned package from the release's commit. The signed files that `pnpm release:macos` uploads later are not run against a server.
+- The `.deb` and `.rpm` are not run. They are packed from the same app folder as the AppImage.
+- The update in step 5 replaces the app's files and keeps its profile. It does not use the in-app updater.
+- No phone build is run.
+
+Output passes through a filter that removes codes, links, addresses, and tokens.
+After a failure, the job uploads screenshots with sign-in codes covered.
+
 The workflow's checks do not prove code signing, installation, protocol
 registration, OS installer registration, update installation, or an upgrade
 that preserves a user's profile. Release owners must run those checks on a
