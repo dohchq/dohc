@@ -1,7 +1,8 @@
 import { once } from "node:events";
 import type { Server } from "node:http";
 import { connect, type AddressInfo, type Socket } from "node:net";
-import { afterEach, describe, expect, it } from "vitest";
+import { setTimeout as delay } from "node:timers/promises";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { createWorkspaceServer, REQUEST_TIMEOUTS } from "./server";
 
 // Short limits, checked often, so a stalled connection closes within the test.
@@ -86,6 +87,51 @@ describe("workspace server", () => {
     const started = Date.now();
     client.write("GET / HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
     await once(socket, "close");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+
+  /** Answers a POST without reading its body, as the router does when it refuses one. */
+  const refuse = async (request: Request) =>
+    new Response(null, { status: request.method === "POST" ? 404 : 200 });
+
+  /** Sends a form's headers, waits for the refusal, and returns everything the server says from then on. */
+  async function refused(port: number, bytes: number) {
+    const { client, socket } = await open(port);
+    const said = { text: "" };
+    client.on("data", (chunk) => (said.text += chunk.toString("latin1")));
+    client.write(
+      `POST /account/unknown HTTP/1.1\r\nHost: api.example.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: ${bytes}\r\n\r\n`,
+    );
+    await vi.waitFor(() => expect(said.text).toMatch(/^HTTP\/1\.1 404 /));
+    return { client, socket, said };
+  }
+
+  it.each([300, 48_000, 1_000_000])(
+    "answers the next request on a connection whose %i-byte upload it refused unread",
+    async (bytes) => {
+      const { client, said } = await refused(await listen(REQUEST_TIMEOUTS, refuse), bytes);
+      // The upload arrives in pieces, as a browser sends it.
+      for (let left = bytes; left > 0; left -= 16_384) {
+        client.write(Buffer.alloc(Math.min(left, 16_384), "a"));
+        await delay(5);
+      }
+      client.write("GET /health HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
+      await vi.waitFor(() => expect(said.text).toContain("HTTP/1.1 200 "), 3_000);
+    },
+  );
+
+  it("closes a connection that keeps sending an upload it refused, at the request limit", async () => {
+    // The idle limit never applies here, because the upload keeps moving.
+    const port = await listen(SHORT, refuse);
+    const { client, socket } = await refused(port, 1_000_000_000);
+    const closed = new Promise((resolve) => socket.once("close", resolve));
+    const started = Date.now();
+    const sending = setInterval(() => client.write(Buffer.alloc(16_384, "a")), 10);
+    try {
+      await closed;
+    } finally {
+      clearInterval(sending);
+    }
     expect(Date.now() - started).toBeLessThan(5_000);
   });
 });
