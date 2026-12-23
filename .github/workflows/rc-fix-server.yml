@@ -1,6 +1,6 @@
-# Release-candidate builds from the list storage fix (#6223). This file lives only on the
+# Release-candidate builds from the saved list changes fix. This file lives only on the
 # drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
-name: List fix server build
+name: Row fix server build
 on:
   push:
     branches: [drive/release-candidate]
@@ -8,14 +8,14 @@ on:
 permissions:
   contents: read
 env:
-  RC: 5fffad9027815ebec4b55b0f24f5bc0edaacab88
+  RC: 44b10cb8e450941e2e0aa1bac79f75d774b25edf
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:5fffad9027815ebec4b55b0f24f5bc0edaacab88
+      IMAGE: dohc-self-host:44b10cb8e450941e2e0aa1bac79f75d774b25edf
       ORIGIN: https://self-host-smoke.localhost
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4

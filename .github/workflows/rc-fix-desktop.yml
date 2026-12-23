@@ -1,7 +1,7 @@
-# Packages Windows from the list storage fix (#6223) with the release workflow's own packaging steps,
+# Packages Windows from the saved list changes fix with the release workflow's own packaging steps,
 # unsigned. This file lives only on the drive/release-candidate branch and never merges. It publishes nothing
 # and holds no secrets.
-name: List fix desktop build
+name: Row fix desktop build
 on:
   push:
     branches: [drive/release-candidate]
@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RC: 5fffad9027815ebec4b55b0f24f5bc0edaacab88
+  RC: 44b10cb8e450941e2e0aa1bac79f75d774b25edf
   VERSION: 0.4.1-nightly.20261223.209.1
 jobs:
   build:
