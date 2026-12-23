@@ -2,6 +2,12 @@
 
 Start with what you see on screen. If work looks missing, check which folder and canvas are open before creating anything new.
 
+## I can't install or open dohc
+
+- **Windows** — if you see **Windows protected your PC** and you downloaded the installer from [dohc's releases on GitHub](https://github.com/dohchq/dohc/releases), choose **More info**, then **Run anyway**. A work computer may hide that option. Smart App Control can also block the installer.
+- **Linux** — use the `.deb` on Ubuntu and Debian or the `.rpm` on Fedora. The AppImage needs `libfuse2` and won't start on Ubuntu 24.04 or later.
+- **Mac** — check that you have an Apple silicon Mac with macOS 13.5 or later.
+
 ## I can't see a widget
 
 1. Press **Esc** to leave Focus mode. If a widget fills the window, choose **Back to canvas**.
@@ -25,6 +31,20 @@ If an edit doesn't appear in both places, check that you [added the existing lis
 - **A note or file** — open **History → All changes**. Check the file and the change before you choose **Restore earlier state**. Choose **Undo restore** to reverse it.
 - **A row in a list** — open **… → More → History** on the list. Expand the edit and use **Undo edit** if available.
 - **A list's fields or rules** — [compare revisions before restoring](/docs/app-backend#reverse-a-saved-change). Restoring a file alone doesn't activate old rules.
+
+## An app won't open
+
+Check what the widget says the app can use. An app can send what it reads over the internet. Choose **Allow and open**, or **Open app** if it doesn't use any lists.
+
+If you see **Choose what this app can use before it opens.**, choose **App access**, review the list and choose **Approve and open**.
+
+If an agent built the app, send it the exact error. If the error says your computer can't run apps, check the [desktop requirements](/docs/desktop-capabilities). Once you've fixed the problem, choose **Try again**.
+
+## My agent won't connect
+
+- **Claude Code, Codex or OpenCode** — open **Settings → Agents → Add agent**. Check your tool under **Runs with**. If it says **Not found**, install the tool. For **Sign in first**, sign in through the tool itself. For **Update first**, update it. Choose **Check again** and look for **Ready**.
+- **T3 Code** — open T3 Code on the same computer and try again. If dohc asks, choose **Allow dohc in T3 Code**.
+- **Another app connected through MCP** — keep dohc open in your workspace. Save the MCP settings and restart the other app. If the settings stopped working, open your agent in **Settings → Agents** and choose **Copy MCP config** again.
 
 ## My agent can't see the list
 
