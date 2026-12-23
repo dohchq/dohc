@@ -6,106 +6,42 @@
 </a>
 
 <p align="center">
-  <a href="https://dohc.computer/#demo"><strong>Try the demo</strong></a> &nbsp;·&nbsp;
-  <a href="https://github.com/dohchq/dohc/releases/latest">Download</a> &nbsp;·&nbsp;
-  <a href="docs/README.md">Guides</a>
+  <a href="https://dohc.computer"><strong>Website</strong></a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="https://dohc.computer/examples">Examples</a> ·
+  <a href="https://dohc.computer/discord">Discord</a>
 </p>
 
-**dohc** is a free, open-source desktop app. Start with a blank canvas. Put a note beside a list, sketch an idea, or ask your own AI agent to build an app you can use right there.
+**dohc** is an open-source, local-first workspace for people and AI agents. Bring Markdown notes, files, lists and web apps together on a canvas. Edit them directly or ask an agent to work on the same files and records.
 
-Your work lives in a folder on your computer. You can work offline, without an account or an agent.
+Your files and app source live in a folder on your computer. You can work offline without an account, a server or an agent.
 
-## A weekend in Lisbon
+> [!NOTE]
+> dohc is in **early alpha**. The [v0.4.0 download](https://github.com/dohchq/dohc/releases/tag/v0.4.0) predates the canvas. [Build from source](#build-from-source) to try the current desktop. Start with a new folder or a copy of your work.
 
-<a href="https://dohc.computer/#demo"><img align="right" width="33%" src="apps/site/public/tram.png" alt="Try the Lisbon trip demo"></a>
+## Features
 
-You’re planning a trip with friends. Priya just sent her deposit.
-
-Open the [Lisbon trip planner](https://dohc.computer/#demo) and tick **Paid** beside Priya’s name. Now open **Guests**. Her deposit is already checked off.
-
-The planner and the table are two ways to edit the same list.
-
-## Make your own planner
-
-[Run dohc from source](#run-it-from-source) to follow along. The [v0.4.0 download](https://github.com/dohchq/dohc/releases/tag/v0.4.0) predates the canvas.
-
-1. Choose **Create folder and canvas**. The folder is home to all your canvases.
-2. Open the Library with **+** at the bottom right. Choose **Note** and jot down a few places to visit.
-3. Open **+ → Room**. Each canvas has its own conversation.
-
-[Set up Claude Code or Codex](docs/how-to/build-with-agents.md) in **Settings → Agents**. Back in your private Room, choose **+** in the message box, then **Ask [agent] in Room**. Try asking for something like this.
-
-> Make a Lisbon trip planner with three sample guests. Let me mark deposits as paid. Put the planner beside a table of guests with a Paid checkbox. Keep everything local.
-
-This time, tick **Paid** in the table and check the planner.
-
-Want to see who still owes a deposit? Another agent with access can add that view using the saved code and guest list. It doesn’t need the original chat.
+- **Canvases** — Reuse files, lists and apps across canvases. Each canvas has its own layout, drawings and chat.
+- **Lists** — Switch between table, board and calendar views of the same records.
+- **History** — See who changed a file, compare versions and restore earlier work.
+- **Agents** — [Connect Claude Code or Codex](docs/how-to/build-with-agents.md), or use the [CLI and MCP server](docs/reference/cli-mcp-sdk.md) with other tools.
+- **Apps** — Run [editable web apps](docs/how-to/app-backend.md) locally. Control which records each app can read and which actions it can perform.
+- **Collaboration** — [Self-host sync and sharing](docs/how-to/self-host.md) to edit together, share a canvas or [publish an app](docs/how-to/self-host.md#publish-apps).
 
 <details>
-<summary>What can the app access?</summary>
+<summary>Desktop screenshot</summary>
 
-A Room agent can work across your workspace. It can open a new local app with a list it just created. Connecting the app to an existing list needs your approval. Apps can send data over the network, so review the source and check **… → App access** before entering real names.
-
-You can also [use the CLI or MCP](docs/reference/cli-mcp-sdk.md) or bring a T3 Code thread onto the canvas with **+ → Link thread**. T3 Code runs the thread with its project permissions.
+![The dohc desktop with a Room conversation, a form and its records on one canvas.](social-assets/readme/desktop.png)
 
 </details>
 
-<details>
-<summary>Can I reuse my guest list?</summary>
+## Installation
 
-Yes. Choose **New canvas** with the **+** beside the tabs. Open **+ → Table** and pick your guest list. Change a name, then switch back to the first canvas. Both tables show the edit. Each canvas keeps its own layout and Room.
+[Download the latest release](https://github.com/dohchq/dohc/releases/latest) for Windows x64, macOS on Apple silicon or Linux x64. See [platform requirements](docs/reference/desktop-capabilities.md) and [known issues](https://github.com/dohchq/dohc/issues/2558). The [iOS and Android app](apps/mobile) is in development.
 
-**… → Remove from canvas** leaves the list in your Library. To put away a whole canvas, right-click its tab and choose **Settle canvas**. You can reopen it later.
+### Build from source
 
-</details>
-
-## Apps you can change
-
-<p align="center">
-  <a href="examples/lightbox/README.md"><img width="32%" src="apps/site/public/coast.png" alt="Lightbox photo gallery"></a>
-  <a href="examples/tournament/README.md"><img width="32%" src="apps/site/public/court.png" alt="Pickleball tournament"></a>
-  <a href="examples/accounting/README.md"><img width="32%" src="apps/site/public/books.png" alt="Bookkeeping"></a>
-</p>
-
-Each example includes the source code. Edit it yourself or ask your agent.
-
-- Let clients pin feedback to the exact spot they want retouched in a [photo gallery](examples/lightbox/README.md).
-- Keep score at a [pickleball tournament](examples/tournament/README.md) while friends follow along in a browser.
-- Attach receipts to [your books](examples/accounting/README.md) and share read-only reports with your accountant.
-
-<details>
-<summary>See the tournament on the desktop</summary>
-
-The scorekeeper can follow the conversation in the Room while scoring a match.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/canvas-dark.png">
-  <img src="social-assets/readme/canvas-light.png" alt="A dohc canvas with the Room on the left and live pickleball scores on the right.">
-</picture>
-
-Expand the app to see all four courts. If you award a point to the wrong player, choose **Undo** and correct the score.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/app-dark.png">
-  <img src="social-assets/readme/app-light.png" alt="The expanded tournament app shows two live scores, two free courts and the next matches.">
-</picture>
-
-</details>
-
-## Share what you choose
-
-With a [self-hosted server](docs/how-to/self-host.md), you can sync your work across devices. You decide separately who to invite and which apps to publish.
-
-- **Invite someone to a canvas** by name. They get its files, the lists you include and the Room’s history. The invitation leaves out T3 Code threads. A canvas link shares files only.
-- **[Publish an app](docs/how-to/self-host.md#publish-apps)** so people can use it in a browser. With the spectator scoreboard, friends can watch a match but can’t change the score.
-
-Publishing is off by default. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a server connection to save changes. The managed service, [dohc Drive](https://dohc.computer/#drive), is paused.
-
-## Run it from source
-
-dohc is in **early alpha**. Start with a new folder or a copy of your work. Check the [known issues](https://github.com/dohchq/dohc/issues/2558) and [requirements for Windows, macOS and Linux](docs/reference/desktop-capabilities.md). The [phone app](apps/mobile) is in development.
-
-Install [Node.js](https://nodejs.org/) 24.16 or newer, pnpm 11.20.0 and the [pinned Rust toolchain](rust-toolchain.toml).
+Install [Node.js](https://nodejs.org/) 24.16 or newer, [pnpm](https://pnpm.io/installation) 11.20.0 and the [pinned Rust toolchain](rust-toolchain.toml).
 
 ```sh
 git clone https://github.com/dohchq/dohc.git
@@ -114,7 +50,18 @@ pnpm install
 pnpm dev
 ```
 
-The first launch builds the Rust engine before opening the Electron desktop. Local use needs no server or environment file.
+`pnpm dev` builds the Rust engine and starts the Electron desktop. Local development needs no server or environment file.
+
+## Development
+
+| Directory | Contents |
+| --- | --- |
+| [apps/desktop](apps/desktop) | Electron desktop app |
+| [apps/mobile](apps/mobile) | React Native and Expo phone app |
+| [apps/site](apps/site) | Website and interactive demo |
+| [crates](crates) | Rust workspace engine |
+| [packages](packages) | Shared libraries, UI components, CLI and MCP server |
+| [services](services) | Authentication, sync relay and browser sharing |
 
 <details>
 <summary>Develop the optional collaboration services</summary>
@@ -149,9 +96,9 @@ For a production deployment, follow the [self-hosting guide](docs/how-to/self-ho
 
 ## Contributing
 
-See [what we’re accepting](CONTRIBUTING.md), read the [project guidelines](AGENTS.md) and follow the [setup and verification guide](docs/engineering/verify-agent-work.md).
+We welcome documentation corrections, small bug fixes and small reliability or performance improvements backed by measurements. Read the [contributing guide](CONTRIBUTING.md) and [verification instructions](docs/engineering/verify-agent-work.md) before opening a pull request.
 
-[Join Discord](https://dohc.computer/discord) · [Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
+[Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
 
 ## License
 
