@@ -134,7 +134,7 @@ export async function writeTypingCheckpoint(
     }
   });
 }
-/** A record of this workspace that dohc cannot use. Its file stays where it is. */
+/** A record dohc cannot use, of this workspace or of none it still names. Its file stays where it is. */
 export type DamagedTypingCheckpoint = {
   file: string;
   content: string;
@@ -161,16 +161,18 @@ function brokenRecord(content: string): Record<string, unknown> {
       return undefined;
     }
   };
+  const version = /"version"\s*:\s*(\d+)\b/.exec(content)?.[1];
   return {
-    version: /"version"\s*:\s*2\b/.test(content) ? 2 : undefined,
+    version: version === undefined ? undefined : Number(version),
     workspaceId: field("workspaceId"),
     path: field("path"),
     text: field("text"),
   };
 }
-function parseRecord(content: string): unknown {
+function parseRecord(content: string): Record<string, unknown> {
   try {
-    return JSON.parse(content);
+    const value: unknown = JSON.parse(content);
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   } catch {
     return brokenRecord(content);
   }
@@ -206,15 +208,10 @@ export async function readTypingCheckpoints(
       continue;
     }
     const raw = parseRecord(content);
-    if (
-      typeof raw !== "object" ||
-      raw === null ||
-      !("version" in raw) ||
-      raw.version !== 2 ||
-      !("workspaceId" in raw) ||
-      raw.workspaceId !== workspaceId
-    )
-      continue;
+    // Set-aside drafts share this folder, as version 1. A record that no longer
+    // says its version or workspace may be this one's, so it is not passed over.
+    if (raw.version !== undefined && raw.version !== 2) continue;
+    if (raw.workspaceId !== undefined && raw.workspaceId !== workspaceId) continue;
     const parsed = checkpointSchema.safeParse(raw);
     if (
       parsed.success &&
@@ -228,8 +225,8 @@ export async function readTypingCheckpoints(
       file,
       content,
       checkpointId: name.slice(0, 64),
-      path: "path" in raw && typeof raw.path === "string" ? raw.path : name,
-      text: "text" in raw && typeof raw.text === "string" ? raw.text : null,
+      path: typeof raw.path === "string" ? raw.path : name,
+      text: typeof raw.text === "string" ? raw.text : null,
     });
   }
   return rows;
