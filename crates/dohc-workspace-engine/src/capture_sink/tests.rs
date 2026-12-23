@@ -214,3 +214,48 @@ mod policy;
 mod provenance;
 mod root_binding;
 mod secrets;
+
+#[test]
+fn a_file_reached_only_by_a_link_or_another_spelling_is_neither_stored_nor_gone() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let outside = ScratchDir::new().expect("folder outside the root");
+    let root = scratch.path();
+    for path in ["docs/here.md", "file", "Leaf.md", "Folder/a.md"] {
+        write_file(root, path, b"text");
+    }
+    write_file(outside.path(), "a.md", b"text");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.path(), root.join("linked")).expect("link the folder");
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(root.join("linked"))
+            .arg(outside.path())
+            .output()
+            .expect("run mklink");
+        assert!(made.status.success(), "{made:?}");
+    }
+    let mut kept = vec!["docs/here.md", "docs/gone.md", "gone/a.md", "file/a.md"];
+    let entries = kept
+        .iter()
+        .copied()
+        .chain(["leaf.md", "folder/a.md", "linked/a.md", "linked/gone.md"])
+        .map(|path| CaptureManifestSeedEntry {
+            path: path.to_owned(),
+            size: 4,
+            sha256: "sha".to_owned(),
+        })
+        .collect();
+    if !root.join("leaf.md").exists() {
+        // This disk keeps spellings apart, so both files are gone.
+        kept.extend(["leaf.md", "folder/a.md"]);
+    }
+    let mut left: Vec<String> = stored_or_gone(root, entries)
+        .into_iter()
+        .map(|entry| entry.path)
+        .collect();
+    left.sort();
+    kept.sort_unstable();
+    assert_eq!(left, kept);
+}

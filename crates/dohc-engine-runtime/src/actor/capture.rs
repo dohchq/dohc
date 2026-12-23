@@ -1269,7 +1269,8 @@ impl ActorHandle {
     /// [`Self::capture_manifest_seed`], and the heads off it that dohc's own
     /// last look at the disk may vouch for (see
     /// [`dohc_engine_domain::capture_manifest_seed_with_last_look`]). Only the
-    /// capture layer's startup uses them, and only beside its stat hints.
+    /// capture layer's startup and the scan before a version change use them,
+    /// and only beside what capture last saw.
     pub async fn capture_manifest_seed_with_last_look(
         &self,
         workspace_id: String,

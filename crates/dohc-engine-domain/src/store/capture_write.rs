@@ -1452,8 +1452,8 @@ pub fn capture_manifest_seed(
 
 /// [`capture_manifest_seed`], and in the same read the heads dohc's own last
 /// look at the disk may vouch for ([`last_look_candidates_in`]). Only the
-/// capture layer's own startup list uses the second list, and only beside
-/// its stat hints.
+/// capture driver uses the second list, at startup and before a version
+/// change, and only beside what it last saw.
 pub fn capture_manifest_seed_with_last_look(
     store: &EngineStore,
     workspace_id: &str,
@@ -1811,9 +1811,10 @@ enum YdocHeads {
 /// [`placed_head_sql`]). Capture's startup list and the disk-driven retire
 /// both start from this rule, so an edit or delete made while dohc was closed
 /// reaches History when its head is here. The startup list also skips a Y.Doc
-/// head whose producer write is pending. At startup the capture driver also
-/// lists the heads [`last_look_candidates_in`] finds when its own last look
-/// at the disk saw their bytes; this rule does not count those.
+/// head whose producer write is pending. At startup and before a version
+/// change the capture driver also lists the heads [`last_look_candidates_in`]
+/// finds when its own last look at the disk saw their bytes; this rule does
+/// not count those.
 fn head_on_disk_sql(ydoc: YdocHeads) -> String {
     let ydoc = match ydoc {
         YdocHeads::Any => format!("s.metadata_origin = '{YDOC_ORIGIN}'"),
