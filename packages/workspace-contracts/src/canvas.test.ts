@@ -67,7 +67,8 @@ it("still rejects malformed Room and work cards", () => {
   const { bounds: _, ...unplaced } = work;
   for (const cards of [
     [{ ...work, view: { kind: "gallery" } }],
-    [{ ...work, color: "red" }],
+    [{ ...work, bounds: { ...bounds, depth: 1 } }],
+    [{ ...work, view: { kind: "board", color: "red" } }],
     [{ ...room, sticky: false }],
     [unplaced],
     [{ ...newer, bounds: undefined }],
@@ -80,6 +81,40 @@ it("still rejects malformed Room and work cards", () => {
     [room, { ...room, id: crypto.randomUUID() }],
   ])
     expect(Layout.safeParse(layout(cards)).success, JSON.stringify(cards)).toBe(false);
+});
+
+it("keeps settings from a newer dohc on the layout and its cards", () => {
+  const saved = {
+    ...layout([
+      { ...room, tint: "blue" },
+      { ...work, tint: { hue: 4 } },
+      { ...browser, pinned: 1 },
+    ]),
+    grid: { size: 8, on: [true, null] },
+  };
+  const parsed = Layout.parse(saved);
+  expect(parsed).toEqual(saved);
+  expect(parsed.cards.map(isWorkCard)).toEqual([true, true, false]);
+  expect(JSON.parse(print(parsed))).toEqual(saved);
+});
+
+it("moves a widget with a newer setting from the phone and keeps the setting", () => {
+  const tinted = { ...work, tint: "blue" };
+  const saved = Layout.parse({ ...layout([room, tinted]), grid: 8 });
+  const edit = (before: unknown) =>
+    ArrangeCanvas.parse({
+      requestId: crypto.randomUUID(),
+      id: saved.id,
+      roomId: saved.roomId,
+      channelName: saved.channelName,
+      objectId: "file",
+      changes: [{ before, to: { x: 200, y: 300 } }],
+    });
+  const moved = { ...tinted, bounds: { ...bounds, x: 200, y: 300 } };
+  expect(arrangeCanvas(saved, edit(tinted))).toEqual({ ...saved, cards: [room, moved] });
+  // What the phone sends says what it saw. It never adds a setting.
+  for (const before of [work, { ...tinted, tint: "red" }, { ...tinted, extra: 1 }])
+    expect(() => arrangeCanvas(saved, edit(before))).toThrow(LayoutConflict);
 });
 
 it("writes cards with their fields in the same order as before", () => {
@@ -103,7 +138,6 @@ it("rejects a browser card it can't open safely instead of keeping it as a newer
     { ...browser, browser: { ...browser.browser, cookies: "a=b" } },
     { ...browser, browser: { ...browser.browser, profile: "work" } },
     { ...browser, browser: { ...browser.browser, title: " " } },
-    { ...browser, view: { kind: "table" } },
   ])
     expect(Layout.safeParse(layout([card])).success, JSON.stringify(card)).toBe(false);
   const twin = { ...browser, id: crypto.randomUUID() };
@@ -238,4 +272,44 @@ it("combines two layouts into the same text from either side, and leaves a share
     const generated = print({ ...base, title: "Porto", autoTitle: "generated" });
     expect(JSON.parse(combineLayouts(untitled, named, generated)).title).toBe(title);
   }
+});
+
+it("combines newer settings one by one, and leaves one that both changed to the person", () => {
+  const base = { ...layout([room, work]), grid: 8, tint: "blue", old: true };
+  const { old: _, ...rest } = base;
+  const text = (value: object) => JSON.stringify(value);
+  const combine = (one: object, other: object) => {
+    const combined = combineLayouts(text(base), text(one), text(other));
+    expect(combineLayouts(text(base), text(other), text(one))).toBe(combined);
+    return JSON.parse(combined);
+  };
+  expect(
+    combine({ ...rest, grid: 16 }, { ...base, title: "Winter", tint: "red", snap: 1 }),
+  ).toEqual({ ...rest, title: "Winter", grid: 16, tint: "red", snap: 1 });
+  expect(() => combine({ ...base, grid: 16 }, { ...base, grid: 32 })).toThrow(LayoutConflict);
+
+  // The three ways a title settles all keep them.
+  const untitled = { ...base, title: "Canvas", autoTitle: "available" };
+  const { autoTitle: __, ...named } = { ...untitled, title: "Porto", grid: 16 };
+  const generated = { ...untitled, title: "Lisbon", autoTitle: "generated", tint: "red" };
+  const settled = { title: "Porto", grid: 16, tint: "red" };
+  for (const [one, other] of [
+    [named, generated],
+    [generated, named],
+  ])
+    expect(JSON.parse(combineLayouts(text(untitled), text(one!), text(other!)))).toMatchObject(
+      settled,
+    );
+});
+
+it("drops a widget placed twice only when a newer dohc saved nothing more on it", () => {
+  const base = layout([room]);
+  const place = (card: object) =>
+    JSON.stringify({ ...base, cards: [room, { ...work, id: crypto.randomUUID(), ...card }] });
+  const count = (one: object, other: object) =>
+    JSON.parse(combineLayouts(JSON.stringify(base), place(one), place(other))).cards.length;
+  expect(count({}, { view: { kind: "table" } })).toBe(2);
+  expect(count({ tint: "red" }, { tint: "red" })).toBe(2);
+  expect(count({}, { tint: "red" })).toBe(3);
+  expect(count({ tint: "blue" }, { tint: "red" })).toBe(3);
 });

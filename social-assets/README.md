@@ -6,12 +6,13 @@ To regenerate the artwork, install Google Chrome, run `pnpm install` at the repo
 
 Upload the avatars for the organization profile and `dohc-social-banner.png` for the repository social preview through GitHub's settings pages.
 
-## Desktop screenshot
+## Desktop screenshots
 
-The [Room test](../apps/desktop/e2e/canvas-room-agent.spec.ts) captures a conversation, a form and its records in a disposable workspace. Run it from the repository root.
+The [README capture](../apps/desktop/e2e/readme-shots.spec.ts) opens the website demo's Lisbon trip in a disposable workspace, uses the Lakeside canvas style and captures it in light and dark. Run `pnpm qa:prepare`, then run the capture from the repository root in Bash.
 
 ```sh
-pnpm qa:e2e -- --grep "@canvas-room-agent two scripted agents"
+README_SHOT_DIR="$PWD/.agent-artifacts/readme" pnpm qa:e2e -- --grep "@readme-shots" &&
+  cp .agent-artifacts/readme/desktop-{light,dark}.png social-assets/readme/
 ```
 
-Find `room-titles.png` under the run's `.agent-artifacts/verification/<run>/desktop/` directory. Check the capture for private information, copy it to [readme/desktop.png](readme/desktop.png) and check the alt text in the root README.
+Look at both images in [readme/](readme/) for private information and check the alt text in the root README.

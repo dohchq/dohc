@@ -90,7 +90,7 @@ export interface AccountStores {
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
   readonly cacheRows: CacheRows;
-  /** The composers' drafts, in memory; Sign out clears them. */
+  /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
@@ -158,7 +158,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cacheRows] = useState(() => createCacheRows(cacheFile));
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
-  const [drafts] = useState(createDraftStore);
+  const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
@@ -207,6 +207,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => cache.follow(account), [account, cache]);
   useEffect(() => clearBinaryCacheOnSignInChange(account), [account]);
+  // One that can't be read yet is tried again by the store.
+  useEffect(() => void (signIn && drafts.load(signIn).catch(() => undefined)), [signIn, drafts]);
   useEffect(() => pageTimings?.follow(account), [account]);
 
   useEffect(() => outbox.follow(account), [account, outbox]);
@@ -215,12 +217,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next !== "active") return;
+      if (next !== "active") return void drafts.save();
       outbox.wake();
       captureQueue.wake();
     });
     return () => subscription.remove();
-  }, [outbox, captureQueue]);
+  }, [outbox, captureQueue, drafts]);
 
   // The saved list shows until the server's answers, so a relaunch opens the last workspace from the cache.
   const list = useMemo<WorkspaceListStore | null>(

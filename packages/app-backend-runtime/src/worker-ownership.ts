@@ -121,6 +121,13 @@ function durableJson(path: string, value: unknown): void {
   }
   renameSync(temporary, path);
 }
+/** Whether this is the unfinished record a full disk or a stopped process left: it names no owner and holds nothing. */
+function emptyPending(path: string, record: string): boolean {
+  if (!basename(path).startsWith(`${record}.`) || !path.endsWith(".tmp")) return false;
+  const info = lstatSync(path);
+  owned(info, path);
+  return info.size === 0;
+}
 function lock(path: string, create: boolean): WorkerLease {
   for (const candidate of [path, `${path}-journal`, `${path}-wal`, `${path}-shm`])
     regular(candidate, true);
@@ -218,17 +225,20 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
   async function removeDirectory(path: string): Promise<void> {
     standing();
     const dir = child(root, path);
-    manifest(root, dir);
-    try {
-      lock(join(dir, LOCK), false).close();
-    } catch (error) {
-      // A creation that stopped before the lock leaves only the manifest. No
-      // child can lease a folder without its lock, so nothing uses this one.
-      if (
-        (error as NodeJS.ErrnoException).code !== "ENOENT" ||
-        (await readdir(dir)).some((name) => name !== MANIFEST)
-      )
-        throw error;
+    // A creation that stopped before its manifest leaves a folder nothing has used.
+    if (!(await readdir(dir)).every((name) => emptyPending(join(dir, name), MANIFEST))) {
+      manifest(root, dir);
+      try {
+        lock(join(dir, LOCK), false).close();
+      } catch (error) {
+        // A creation that stopped before the lock leaves only the manifest. No
+        // child can lease a folder without its lock, so nothing uses this one.
+        if (
+          (error as NodeJS.ErrnoException).code !== "ENOENT" ||
+          (await readdir(dir)).some((name) => name !== MANIFEST)
+        )
+          throw error;
+      }
     }
     // Only old-session children can race startup cleanup; their session check now fails.
     await rm(dir, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
@@ -240,17 +250,19 @@ export async function acquireSupervisorOwnership(directory: string): Promise<Sup
     for (const name of names) {
       if (name.startsWith("worker-")) await removeDirectory(join(root, name));
       else if (name.startsWith(`${SESSION}.`) && name.endsWith(".tmp")) {
-        const path = join(root, name),
-          pending = readJson(path);
-        if (
-          pending.format !== format ||
-          pending.root !== root ||
-          typeof pending.session !== "string" ||
-          !/^[a-f0-9-]{36}$/.test(pending.session)
-        )
-          throw new Error(
-            `dohc does not recognize this Collection owner file. Check it before you remove anything: ${path}`,
-          );
+        const path = join(root, name);
+        if (!emptyPending(path, SESSION)) {
+          const pending = readJson(path);
+          if (
+            pending.format !== format ||
+            pending.root !== root ||
+            typeof pending.session !== "string" ||
+            !/^[a-f0-9-]{36}$/.test(pending.session)
+          )
+            throw new Error(
+              `dohc does not recognize this Collection owner file. Check it before you remove anything: ${path}`,
+            );
+        }
         await rm(path);
       }
     }

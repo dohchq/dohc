@@ -51,7 +51,11 @@ async function fixture(principalKind: "user" | "email", mixed: boolean) {
       principalEmail: null,
     });
   storage.createShare({
-    share: { ...share, shareId: "unrelated-share" },
+    share: {
+      ...share,
+      shareId: "unrelated-share",
+      selectorJson: JSON.stringify({ paths: ["other"], versionId: null }),
+    },
     grant: {
       ...grant,
       grantId: "unrelated-grant",
