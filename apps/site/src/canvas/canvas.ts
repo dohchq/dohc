@@ -657,12 +657,11 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     if (!shell.contains(event.target as Node)) closePop();
   });
 
-  // The first call reports the size fitCanvas has already used.
+  // The first call fits again, in case the page loaded at another size, such as in a background tab.
   let width = 0;
   new ResizeObserver(() => {
-    const before = width;
+    if (width === shell.clientWidth) return;
     width = shell.clientWidth;
-    if (!before || before === width) return;
     closePop();
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
