@@ -700,6 +700,107 @@ test("a home with eight empty lists turns on sync", async () => {
   say(`sync says: ${await syncWords(desk)}`);
 });
 
+const LISTS = 22;
+const listsOf = (page: Page, workspaceId: string) =>
+  page.evaluate(async (id) => {
+    const names: string[] = [];
+    let after: string | undefined;
+    for (;;) {
+      const answer = await (window as unknown as Api).dohcDesktop.dataset({ action: "list", workspaceId: id, limit: 50, ...(after ? { after } : {}) });
+      if (answer.kind !== "list") throw new Error(`Collections answered ${answer.kind}.`);
+      names.push(...answer.datasets.map((entry) => entry.name));
+      if (!answer.nextCursor) return names.sort();
+      after = answer.nextCursor;
+    }
+  }, workspaceId);
+/** A home with 22 empty lists and no account signs in, which starts sending everything. */
+async function manyLists(pc: Computer, who: ReturnType<typeof person>, web: Page) {
+  const desk = await launch(pc);
+  await desk.getByRole("button", { name: "Create folder and canvas" }).click({ timeout: 60_000 });
+  await ready(desk);
+  const home = await homeOf(pc);
+  writeFileSync(join(home.rootPath, "Plan.md"), "# Plan\n\nBefore sync.\n");
+  await createCanvas(desk);
+  for (let index = 1; index <= LISTS; index += 1) await createCanvasList(desk, `List ${index}`);
+  const names = await listsOf(desk, home.workspaceId);
+  expect(names).toHaveLength(LISTS);
+  say(`made ${LISTS} empty lists with no account`);
+  await openCanvasSyncSettings(desk);
+  await desk.getByTestId("settings-cloud-connect").click();
+  await connect(pc, who, web, true);
+  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, { timeout: 60_000 });
+  return { desk, home, names };
+}
+const syncSwitch = (page: Page) => page.getByRole("switch", { name: "Sync this workspace" });
+const storageWords = async (page: Page) => {
+  const answer = await page.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  return answer.status === "available"
+    ? `storage used: ${answer.usage.storageBytes.toLocaleString("en")} of ${answer.usage.storageLimitBytes?.toLocaleString("en")} bytes`
+    : `storage answered ${answer.status}`;
+};
+/** Sync is on, and a second computer gets every list exactly once. */
+async function allListsArrive(pc: Computer, who: ReturnType<typeof person>, web: Page, workspaceId: string, names: string[]) {
+  await expect(pc.page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
+  say(await storageWords(pc.page));
+  await shoot(pc.page, `${pc.name}-sync-on`);
+  await closeCanvasSyncSettings(pc.page);
+  expect(await listsOf(pc.page, workspaceId)).toEqual(names);
+  const two = computer(`${pc.name}-two`, APP_B);
+  const joined = await secondComputer(two, who, web);
+  expect(joined.workspaceId).toBe(workspaceId);
+  await within(`all ${LISTS} lists, each once, on the second computer`, 180, async () =>
+    JSON.stringify(await listsOf(two.page, workspaceId).catch(() => [])) === JSON.stringify(names));
+  await expect(two.page.getByRole("article", { name: `List ${LISTS}`, exact: true })).toBeVisible({ timeout: 60_000 });
+  await shoot(two.page, `${pc.name}-two-canvas`);
+  await delay(5_000);
+  say(await storageWords(two.page));
+  expect([...pc.errors, ...two.errors]).toEqual([]);
+}
+
+test("22 lists refused partway all arrive once after a retry", async () => {
+  const who = person("Lia");
+  const pc = computer("lia");
+  const web = await (await browserFor()).newPage();
+  const { desk, home, names } = await manyLists(pc, who, web);
+  // The server has room for some of them, and gives more room two minutes after its first refusal.
+  await expect(syncSwitch(desk)).toHaveAttribute("aria-busy", "false", { timeout: 90_000 }).catch(() => undefined);
+  await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
+  await delay(5_000);
+  await shoot(desk, "lists-refused");
+  say(`refused: ${await storageWords(desk)}`);
+  const words = await desk.getByRole("alert").allInnerTexts();
+  for (const alert of words) say(`the app says: ${alert.replaceAll("\n", " | ")}`);
+  expect(await listsOf(desk, home.workspaceId)).toEqual(names);
+  let tries = 0;
+  await expect
+    .poll(
+      async () => {
+        const control = syncSwitch(desk);
+        if ((await control.getAttribute("aria-checked")) === "true" && (await desk.getByTestId("cloud-sync-code").count())) return true;
+        if ((await control.getAttribute("aria-checked")) === "false" && (await control.isEnabled())) {
+          tries += 1;
+          await control.click();
+        }
+        return false;
+      },
+      { timeout: 7 * 60_000, intervals: [15_000] },
+    )
+    .toBe(true);
+  say(`sync turned on after ${tries} more tries`);
+  expect(tries).toBeGreaterThan(0);
+  await allListsArrive(pc, who, web, home.workspaceId, names);
+  expect(words.join(" ")).toContain("storage limit");
+});
+
+test("22 lists start syncing with room to spare", async () => {
+  const who = person("Cleo");
+  const pc = computer("cleo");
+  const web = await (await browserFor()).newPage();
+  const { desk, home, names } = await manyLists(pc, who, web);
+  await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "true", { timeout: 60_000 });
+  await allListsArrive(pc, who, web, home.workspaceId, names);
+});
+
 test("an emailed invitation opens dohc from a real browser", async () => {
   test.skip(process.env.RC_LINK !== "1", "Only a throwaway machine may change which app opens dohc links.");
   const ana = person("Cleo");

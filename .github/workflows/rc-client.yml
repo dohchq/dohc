@@ -77,6 +77,14 @@ jobs:
         if: contains(matrix.parts, 'lists')
         continue-on-error: true
         run: bash rc/client-test.sh lists "eight empty lists"
+      - name: Lists refused partway, then a retry
+        if: contains(matrix.parts, 'refused')
+        continue-on-error: true
+        run: bash rc/client-test.sh refused "22 lists refused partway"
+      - name: 22 lists with room
+        if: contains(matrix.parts, 'many')
+        continue-on-error: true
+        run: bash rc/client-test.sh many "22 lists start syncing"
       - name: A full account
         if: contains(matrix.parts, 'full')
         continue-on-error: true

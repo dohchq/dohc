@@ -21,12 +21,14 @@ jobs:
     outputs:
       clients: ${{ steps.plan.outputs.clients }}
       names: ${{ steps.plan.outputs.names }}
+      server: ${{ steps.plan.outputs.server }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with: { persist-credentials: false }
       - id: plan
         run: |
           echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
+          echo "server=$(jq -r '.serverRun // 51381570766' rc/run.json)" >> "$GITHUB_OUTPUT"
           echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
   server:
     needs: plan
@@ -40,11 +42,15 @@ jobs:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: rc-server-bundle
-          run-id: 51381570766
+          run-id: ${{ needs.plan.outputs.server }}
           github-token: ${{ github.token }}
           path: ${{ runner.temp }}/bundle
       - name: Start the server behind a temporary address
-        run: QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
+        run: |
+          commit="$(jq -r '.commit // empty' rc/run.json)"
+          RC="${commit:-$RC}" QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
+          raise="$(jq -r '.raiseTo // empty' rc/run.json)"
+          if [[ -n "$raise" ]]; then nohup bash rc/server-raise.sh "$raise" > "$RUNNER_TEMP/rc/raise.log" 2>&1 & fi
       - name: Seal the address for each test machine
         run: node rc/share-note.mjs seal "$RUNNER_TEMP/sealed" ${{ needs.plan.outputs.names }}
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
