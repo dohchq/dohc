@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Installs 0.4.0 ("old") or the unmodified release candidate ("new") on a throwaway runner, and prints its hash.
 set -euo pipefail
-sum() { if command -v sha256sum > /dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+sum() { if command -v sha256sum > /dev/null; then sha256sum < "$1" | cut -d" " -f1; else shasum -a 256 < "$1" | cut -d" " -f1; fi; } # From stdin: a path with backslashes changes the output
 win=""; [[ "$RUNNER_OS" == Windows ]] && win=1
 if [[ "$1" == old ]]; then
   mkdir -p "$RUNNER_TEMP/old"
