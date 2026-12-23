@@ -14,6 +14,7 @@ export interface TextMatch {
 }
 
 export interface ScanFile {
+  readonly path: string;
   readonly absolute: string;
   // Its name says it holds no text, so only its status is read.
   readonly binary: boolean;
@@ -28,6 +29,8 @@ export interface ScannedFile {
 
 interface ScanSettings extends TextQuery {
   readonly maxFileBytes: number;
+  // Whether a file's path counts as a match too.
+  readonly names: boolean;
 }
 
 export const BINARY_SKIP = "binary or unsupported text encoding";
@@ -35,8 +38,8 @@ export const BINARY_SKIP = "binary or unsupported text encoding";
 export const FILES_PER_BATCH = 128;
 const MAX_WORKERS = 8;
 
-// Finds a query in one file's text, up to `limit` matches. Workers run this
-// function from its source, so it may use nothing outside itself.
+// Finds a query in a file's path, and in its text up to `limit` matches.
+// Workers run this function from its source, so it may use nothing outside itself.
 export function textSearch({ query, regex, caseSensitive }: TextQuery) {
   const previewChars = 200;
   const pattern = regex ? new RegExp(query, `g${caseSensitive ? "" : "i"}`) : null;
@@ -50,7 +53,13 @@ export function textSearch({ query, regex, caseSensitive }: TextQuery) {
     return `${start > 0 ? "..." : ""}${line.slice(start, end)}${end < line.length ? "..." : ""}`;
   }
 
-  return (bytes: Buffer, limit: number): TextMatch[] => {
+  function inPath(path: string): boolean {
+    if (!pattern) return fold(path).includes(needle);
+    pattern.lastIndex = 0;
+    return pattern.test(path);
+  }
+
+  function inText(bytes: Buffer, limit: number): TextMatch[] {
     const matches: TextMatch[] = [];
     const text = bytes.toString("utf8");
     // Most files don't hold the query. Only one that does is split into lines.
@@ -80,7 +89,9 @@ export function textSearch({ query, regex, caseSensitive }: TextQuery) {
       }
     }
     return matches;
-  };
+  }
+
+  return { inPath, inText };
 }
 
 // A worker's whole program, run from its source like `textSearch`. It opens
@@ -96,6 +107,8 @@ function scanWorker(
     binarySkip: string;
   };
   const find = search(settings);
+  // How many more matches the search may still need.
+  let room = 0;
 
   function read(absolute: string, size: number): Buffer | null {
     const file = openSync(absolute, "r");
@@ -119,7 +132,7 @@ function scanWorker(
     }
   }
 
-  function scan({ absolute, binary }: ScanFile, limit: number): ScannedFile {
+  function scan({ path, absolute, binary }: ScanFile): ScannedFile {
     let info;
     try {
       info = lstatSync(absolute);
@@ -128,6 +141,8 @@ function scanWorker(
     }
     if (info.isSymbolicLink()) return { named: false };
     if (!info.isFile()) return { named: false, skip: "not a file or directory" };
+    if (settings.names && find.inPath(path)) room -= 1;
+    if (room === 0) return { named: true };
     if (info.size > settings.maxFileBytes)
       return { named: true, skip: `file exceeds maxFileBytes (${info.size})` };
     if (binary) return { named: true, skip: binarySkip };
@@ -138,19 +153,20 @@ function scanWorker(
       return { named: true, skip: error instanceof Error ? error.message : "read failed" };
     }
     if (!bytes) return { named: true, skip: binarySkip };
-    return { named: true, matches: find(bytes, limit) };
+    const matches = find.inText(bytes, room);
+    room -= matches.length;
+    return { named: true, matches };
   }
 
   parentPort?.on("message", ({ files, limit }: { files: ScanFile[]; limit: number }) => {
-    let room = limit;
+    room = limit;
     let scanned: ScannedFile[] = [];
     for (const file of files) {
       // The search is full by here, so it never looks at the rest.
-      const result = room > 0 ? scan(file, room) : { named: false };
-      scanned.push(result);
-      if (!result.matches?.length) continue;
+      const before = room;
+      scanned.push(room > 0 ? scan(file) : { named: false });
+      if (room === before) continue;
       // This may be all the search still needs, so it never waits for the next file.
-      room -= result.matches.length;
       parentPort.postMessage(scanned);
       scanned = [];
     }
@@ -219,6 +235,7 @@ export function startFileScan(settings: ScanSettings, probeBytes: number): FileS
   } catch {
     // The system has no more threads to give, so the search goes on alone.
     ready = new Promise(() => {});
+    for (const worker of workers) void worker.stop();
   }
   return {
     ready,

@@ -1030,19 +1030,6 @@ async function readSearchText(absolute: string, size: number): Promise<Buffer | 
   }
 }
 
-function pathMatchesQuery(
-  path: string,
-  query: string,
-  caseSensitive: boolean,
-  regex: RegExp | null,
-): boolean {
-  if (regex) {
-    regex.lastIndex = 0;
-    return regex.test(path);
-  }
-  return caseSensitive ? path.includes(query) : path.toLowerCase().includes(query.toLowerCase());
-}
-
 // What a search found at one path, before it looks for the query.
 interface SearchEntry {
   readonly path: string;
@@ -1091,19 +1078,19 @@ export async function searchWorkspaceFiles(
   if (!root.ok) return root;
   const { scope } = root;
 
-  let regex: RegExp | null = null;
-  if (args.regex) {
-    try {
-      regex = new RegExp(args.query, `g${args.caseSensitive ? "" : "i"}`);
-    } catch (error) {
-      return { ok: false as const, reason: failureReason(error, "invalid regex") };
-    }
-  }
-
   const mode = args.mode ?? "both";
-  const caseSensitive = args.caseSensitive ?? false;
-  const textQuery = { query: args.query, regex: regex !== null, caseSensitive };
-  const findInText = textSearch(textQuery);
+  const names = mode !== "content";
+  const textQuery = {
+    query: args.query,
+    regex: args.regex ?? false,
+    caseSensitive: args.caseSensitive ?? false,
+  };
+  let find: ReturnType<typeof textSearch>;
+  try {
+    find = textSearch(textQuery);
+  } catch (error) {
+    return { ok: false as const, reason: failureReason(error, "invalid regex") };
+  }
   const maxResults = Math.min(
     HARD_SEARCH_MAX_RESULTS,
     Math.max(1, Math.floor(args.maxResults ?? DEFAULT_SEARCH_MAX_RESULTS)),
@@ -1172,7 +1159,7 @@ export async function searchWorkspaceFiles(
   ): Promise<SearchEntry | UnreadFile>[] {
     const files = entries.filter((entry) => "absolute" in entry);
     const scanned = scan.scan(
-      files.map(({ absolute, path }) => ({ absolute, binary: isBinaryType(path) })),
+      files.map(({ path, absolute }) => ({ path, absolute, binary: isBinaryType(path) })),
       maxResults - matches.length,
     );
     let next = 0;
@@ -1231,8 +1218,8 @@ export async function searchWorkspaceFiles(
     const mediaType = mediaTypeForPath(path) ?? "application/octet-stream";
     if (
       named &&
-      mode !== "content" &&
-      pathMatchesQuery(path, args.query, caseSensitive, regex) &&
+      names &&
+      find.inPath(path) &&
       !pushMatch({ type: "path", path, mediaType, preview: path })
     ) {
       return false;
@@ -1241,7 +1228,7 @@ export async function searchWorkspaceFiles(
       skippedCount += 1;
       if (skipped.length < SEARCH_MAX_SKIPPED) skipped.push({ path, reason: skip });
     }
-    const inText = scanned ?? (bytes ? findInText(bytes, maxResults - matches.length) : []);
+    const inText = scanned ?? (bytes ? find.inText(bytes, maxResults - matches.length) : []);
     return inText.every((match) => pushMatch({ type: "content", path, mediaType, ...match }));
   }
 
@@ -1257,6 +1244,8 @@ export async function searchWorkspaceFiles(
     for (;;) {
       const room = scan ? scan.filesAhead - FILES_PER_BATCH : SEARCH_READ_AHEAD - 1;
       while (walking && ahead.length <= room) {
+        // A result that is ready may be the last one needed, so it goes first.
+        if (scan && (await Promise.race([ahead[0], Promise.resolve(null)]))) break;
         const batch: (SearchEntry | UnreadFile)[] = [];
         while (walking && batch.length < (scan ? FILES_PER_BATCH : 1)) {
           const next = await entries.next();
@@ -1270,7 +1259,7 @@ export async function searchWorkspaceFiles(
         ahead.push(...batch.map(readEntry));
         readAlone += batch.filter((entry) => "absolute" in entry).length;
         if (readAlone >= SEARCH_READ_ALONE && !starting) {
-          const threads = startFileScan({ ...textQuery, maxFileBytes }, SEARCH_PROBE_BYTES);
+          const threads = startFileScan({ ...textQuery, maxFileBytes, names }, SEARCH_PROBE_BYTES);
           starting = threads;
           void threads.ready.then(() => (scan = threads));
         }

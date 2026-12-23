@@ -15,7 +15,7 @@ const calls = vi.hoisted(() => ({
 const bytesRead = vi.hoisted(() => new Map<string, number>());
 // Set to run before a file opens, after the search has its size.
 const before = vi.hoisted(() => ({
-  open: null as null | ((path: string) => Promise<void> | null),
+  open: null as null | ((path: string) => Promise<unknown> | null),
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
@@ -51,6 +51,7 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 // The threads a search starts, and how many the system lets it have.
 const threads = vi.hoisted(() => ({
   started: [] as Worker[],
+  online: [] as Promise<unknown>[],
   most: Infinity,
   // Whether each stops as soon as it is sent files.
   fail: false,
@@ -65,6 +66,7 @@ vi.mock("node:worker_threads", async (importOriginal) => {
         if (threads.started.length >= threads.most) throw new Error("no more threads");
         super(...args);
         threads.started.push(this);
+        threads.online.push(new Promise((resolve) => this.once("online", resolve)));
       }
       override postMessage(message: unknown) {
         threads.sent += 1;
@@ -351,7 +353,7 @@ describe("dohc_search_files", () => {
     const perFolder = 200;
     const write = (name: string, text: string) => writeFile(join(ctx.root, name), text);
     beforeEach(async () => {
-      Object.assign(threads, { started: [], most: Infinity, fail: false, sent: 0 });
+      Object.assign(threads, { started: [], online: [], most: Infinity, fail: false, sent: 0 });
       for (const folder of folders) {
         await mkdir(join(ctx.root, folder));
         await Promise.all(
@@ -360,14 +362,14 @@ describe("dohc_search_files", () => {
           ),
         );
       }
-      // Once other threads may start, slow this one until they get files.
+      // Once other threads start, this one waits until they all run.
       before.open = () =>
-        calls.open.length > 256 && threads.sent === 0 && threads.most === Infinity
-          ? new Promise((resolve) => setTimeout(resolve, 200))
-          : null;
+        calls.open.length > 256 && threads.most === Infinity ? Promise.all(threads.online) : null;
     });
     // A thread that has ended has no ID.
-    afterEach(() => expect(threads.started.filter((thread) => thread.threadId !== -1)).toEqual([]));
+    const expectNoneLeft = () =>
+      expect(threads.started.filter((thread) => thread.threadId !== -1)).toEqual([]);
+    afterEach(expectNoneLeft);
 
     it("finds the same matches and skips as a search of each folder", async () => {
       const odd = {
@@ -400,30 +402,38 @@ describe("dohc_search_files", () => {
         expect(threads.sent).toBeGreaterThan(0);
         // The other threads read most of the files.
         expect(calls.open.length).toBeLessThan((folders.length * perFolder) / 2);
-        Object.assign(threads, { started: [], sent: 0 });
+        expectNoneLeft();
+        Object.assign(threads, { started: [], online: [], sent: 0 });
         expect(all.matches).toEqual(each.flatMap((one) => one.matches).slice(0, 1000));
         if (!all.limitHit) expect(all.skipped).toEqual(each.flatMap((one) => one.skipped));
         expect(all.skipped.length).toBeGreaterThan(0);
       }
     }, 60_000);
 
-    it("stops at maxResults without waiting for a file it won't return", async () => {
-      // Every page holds one match, so the one before this fills the results.
-      const names = await found({ query: "page-", mode: "path", maxResults: 1000 });
-      // This pattern never finishes on this file.
-      await write(names.matches[600]!.path, `${"a".repeat(60)}!`);
+    // This pattern never finishes on the text written below.
+    it.each<[string, (path: string) => Parameters<typeof found>[0]]>([
+      [
+        "the file after a text match",
+        () => ({ query: "Needle|^(a+)+$", mode: "content", maxResults: 600 }),
+      ],
+      ["the file after a path match", () => ({ query: "page-|^(a+)+$", maxResults: 600 })],
+      ["a file whose path matches", (path) => ({ query: `^${path}$|^(a+)+$`, maxResults: 1 })],
+    ])(
+      "stops at maxResults without searching the text of %s",
+      async (_, query) => {
+        const names = await found({ query: "page-", mode: "path", maxResults: 1000 });
+        const slow = names.matches[600]!.path;
+        await write(slow, `${"a".repeat(60)}!`);
 
-      const result = await found({
-        query: "Needle|^(a+)+$",
-        regex: true,
-        mode: "content",
-        maxResults: 600,
-      });
+        const args = query(slow);
+        const result = await found({ ...args, regex: true });
 
-      expect(threads.sent).toBeGreaterThan(0);
-      expect(result.limitHit).toBe(true);
-      expect(result.matchCount).toBe(600);
-    }, 60_000);
+        expect(threads.sent).toBeGreaterThan(0);
+        expect(result.limitHit).toBe(true);
+        expect(result.matchCount).toBe(args.maxResults);
+      },
+      60_000,
+    );
 
     it.each([
       ["stop", { fail: true }],
