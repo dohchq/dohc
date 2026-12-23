@@ -10,7 +10,7 @@ import {
   useSyncExternalStore,
   type ComponentProps,
 } from "react";
-import { ScrollView, StyleSheet, Text, TextInput } from "react-native";
+import { Keyboard, ScrollView, StyleSheet, Text, TextInput } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
@@ -60,7 +60,12 @@ export function useQuickCaptureSheet(props: CaptureProps) {
 export function CaptureScreen() {
   const router = useRouter();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
-  const leave = () => (router.canGoBack() ? router.back() : router.replace("/"));
+  const leave = () => {
+    // Android leaves the keyboard up over the screen that comes back.
+    Keyboard.dismiss();
+    if (router.canGoBack()) router.back();
+    else router.replace("/");
+  };
   const form = useCaptureForm({ open: true, onClose: () => setLeaving(() => leave) })!;
   usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
     if (form.saving) return;

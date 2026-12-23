@@ -499,9 +499,12 @@ async function saveCapture(shot) {
   const kept = await waitFor("Paper bags", 10_000);
   if (kept) return `after the shortcut again, ${kept}`;
   tap('text="Add"');
-  const saved = await waitFor("Saved to Incoming", 10_000);
+  const saved = (await waitFor("Saved to Incoming", 10_000)) || (await waitGone(noteField));
   shot();
-  return saved || waitGone(noteField);
+  if (saved) return saved;
+  return shell("dumpsys input_method").includes("mInputShown=true")
+    ? "the keyboard stayed up over the canvas"
+    : "";
 }
 
 const [apk, out] = process.argv.slice(2);
