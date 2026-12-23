@@ -303,6 +303,20 @@ describe("a file dohc can't read", () => {
     expect(await main.offlineWritesInFolder(dir, "owner")).toMatchObject({ unreadable: true });
   });
 
+  it("is kept beside the older file when both are damaged", async () => {
+    const now = vi.spyOn(Date, "now").mockReturnValue(1_800_000_000_000);
+    try {
+      await writeFile(join(dir, NEW), "damaged new");
+      await writeFile(join(dir, OLD), "damaged old");
+      await open().save("t", put(write(1)));
+      const kept = (await readdir(dir)).filter((name) => name !== NEW);
+      const texts = await Promise.all(kept.map((name) => readFile(join(dir, name), "utf8")));
+      expect(texts.sort()).toEqual(["damaged new", "damaged old"]);
+    } finally {
+      now.mockRestore();
+    }
+  });
+
   it("stays where it is when a newer dohc wrote it", async () => {
     const content = '{"version":3,"binding":"owner","tables":{}}';
     await writeFile(join(dir, NEW), content);

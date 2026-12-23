@@ -1,4 +1,5 @@
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
+import { randomUUID } from "node:crypto";
 import { open, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
@@ -223,7 +224,7 @@ export function createOfflineCollectionWriteStore(options: {
 
   /** Moves a file dohc can't read out of the way, so nothing overwrites what it holds. */
   async function setAside(path: string): Promise<void> {
-    const target = join(options.directory, `${SET_ASIDE}${Date.now()}.json`);
+    const target = join(options.directory, `${SET_ASIDE}${Date.now()}-${randomUUID()}.json`);
     await renameWithRetry(path, target);
     options.onSetAside?.(target);
   }
