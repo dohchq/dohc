@@ -10,7 +10,18 @@ import { withReceivedCanvas } from "./helpers/receivedCanvas";
 test("@canvas-cutover-shares an automation notifies someone who has a list only through operations until they can't read it", async () => {
   test.setTimeout(300_000);
   await withReceivedCanvas(
-    async ({ ownerRoot, owner, recipient, page, title, stock, dataset, cli, grantId }) => {
+    async ({
+      ownerRoot,
+      owner,
+      recipient,
+      page,
+      title,
+      stock,
+      dataset,
+      cli,
+      grantId,
+      serverWatchesStock,
+    }) => {
       const described = await dataset<{ dataset: { tables: Array<{ name: string }> } }>({
         action: "describe",
         datasetPath: stock.datasetPath,
@@ -66,7 +77,14 @@ automations:
         .poll(
           async () => {
             for (const window of windows.pages())
-              if ((await window.locator(".cv-shell").count()) > 0) home = window;
+              // The window that opened the folder can close while it's counted.
+              if (
+                (await window
+                  .locator(".cv-shell")
+                  .count()
+                  .catch(() => 0)) > 0
+              )
+                home = window;
             return home !== undefined;
           },
           { timeout: 60_000 },
@@ -74,6 +92,7 @@ automations:
         .toBe(true);
       const mine = home!;
 
+      await expect.poll(serverWatchesStock, { timeout: 90_000 }).toBe(true);
       await add("Paper lanterns");
       await expect
         .poll(newestRun, { timeout: 90_000 })
