@@ -311,8 +311,9 @@ export function createPictureFiles(
           await write(fresh.id, fresh.name, value);
         } catch (error) {
           check();
-          // The disk may be full of kept pictures. The replaced one goes even while a screen shows it.
-          if (!remove((each) => each === kept || unheld(each))) throw error;
+          // The disk may be full of kept pictures. The one this replaces goes even while a screen shows it.
+          const replaced = (each: Kept) => here(each) && latest.get(key) === own;
+          if (!remove((each) => replaced(each) || unheld(each))) throw error;
           await write(fresh.id, fresh.name, value);
         }
         try {

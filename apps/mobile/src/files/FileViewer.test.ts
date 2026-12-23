@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement as h, type ReactNode } from "react";
+import { act, createElement as h, useReducer, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServerError } from "../server/client";
@@ -9,8 +9,10 @@ const world = vi.hoisted(() => ({
   open: vi.fn(),
   isOpen: true,
   signIn: { isCurrent: () => true },
+  retry: undefined as (() => void) | undefined,
+  stopped: () => {},
 }));
-const data = vi.hoisted(() => ({ workspaceId: "home", instance: 1 }));
+const data = vi.hoisted(() => ({ workspaceId: "home", instance: 1, retry: vi.fn() }));
 
 vi.mock("react-native", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
@@ -49,8 +51,17 @@ vi.mock("../server/pictureFiles", () => ({ pictureFiles: { open: world.open } })
 vi.mock("../server/phoneShareLinks", () => ({}));
 vi.mock("../server/phoneWrites", () => ({ writesIn: () => false }));
 vi.mock("../server/workspaceData", () => ({ views: {} }));
-vi.mock("../workspace/ListStates", () => ({ ScreenFailure: () => h("p", null, "failed") }));
+vi.mock("../workspace/ListStates", () => ({
+  ScreenFailure: ({ onRetry }: { onRetry?: () => void }) => {
+    world.retry = onRetry;
+    return h("p", null, "failed");
+  },
+}));
 vi.mock("../workspace/useView", () => ({
+  useFeed: () => {
+    const [, again] = useReducer((n: number) => n + 1, 0);
+    world.stopped = again;
+  },
   useProblemText: () => () => "",
   useView: () => ({ state: { value: null, loading: false, problem: null, failures: 0 } }),
 }));
@@ -76,19 +87,27 @@ async function openViewer() {
   return screen;
 }
 
-it("downloads a picture again when a server restore deleted it on its way", async () => {
+const press = () => act(async () => world.retry?.());
+
+it("offers Try again for a picture that a server restore deleted on its way", async () => {
   world.open
     .mockRejectedValueOnce(new ServerError("cancelled"))
     .mockResolvedValue({ uri: "photo.jpg", size: 1, release() {} });
-  expect((await openViewer()).textContent).toBe("photo.jpg");
-  expect(world.open).toHaveBeenCalledTimes(2);
+  const screen = await openViewer();
+  expect(screen.textContent).toBe("failed");
+  expect(world.open).toHaveBeenCalledOnce();
+  await press();
+  expect(screen.textContent).toBe("photo.jpg");
 });
 
-it("asks for nothing more once its workspace has closed", async () => {
-  world.open.mockImplementation(async () => {
-    world.isOpen = false;
-    throw new ServerError("cancelled");
-  });
-  await openViewer();
+it("shows nothing of a workspace that stopped, and opens it again at Try again", async () => {
+  world.open.mockResolvedValue({ uri: "photo.jpg", size: 1, release() {} });
+  const screen = await openViewer();
+  expect(screen.textContent).toBe("photo.jpg");
+  world.isOpen = false;
+  await act(async () => world.stopped());
+  expect(screen.textContent).toBe("failed");
+  await press();
+  expect(data.retry).toHaveBeenCalledOnce();
   expect(world.open).toHaveBeenCalledOnce();
 });

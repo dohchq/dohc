@@ -755,11 +755,14 @@ describe("a disk that fills, or a run that ends early", () => {
 
     // Another screen shows the version that goes, so deleting it can't make room.
     const shown = await files.open(signIn, workspace(), PHOTO, { maxBytes: 1000 });
-    now = picture(3);
+    now = picture(3, 50);
     disk.beforeWrite = () => {
       throw new Error("ENOSPC");
     };
-    await expect(show(files, signIn)).rejects.toThrow("ENOSPC");
+    // This screen's own limit is too low for the version that goes.
+    await expect(files.open(signIn, workspace(), PHOTO, { maxBytes: 60 })).rejects.toThrow(
+      "ENOSPC",
+    );
     expect(readFileSync(shown.uri)[0]).toBe(2);
     shown.release();
     expect(onDisk()).toEqual([]);

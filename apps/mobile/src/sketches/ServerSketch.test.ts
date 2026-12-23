@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   act,
   createElement as h,
@@ -180,6 +181,8 @@ vi.mock("./sketchFile", () => ({
   sketchHtmlUri: async () => "file://sketch",
 }));
 
+const SKETCH_READ_FAILED = workspaceWords.sketchReadFailed;
+
 let disk: KeptDisk;
 let server: {
   objectId: string;
@@ -281,11 +284,11 @@ async function mount() {
 }
 
 /** A widget opens the sketch the server just found at the path, over what the phone saved for it in an earlier run. */
-async function openFound() {
+async function openFound(objectId = "sketch") {
   await unmount?.();
   await show(false);
   await show(true);
-  world.objectId = "sketch";
+  world.objectId = objectId;
   openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
   await mount();
 }
@@ -496,10 +499,43 @@ it.each(["missing", "too-large", "invalid"] as const)(
 it("says a sketch couldn't be read when only an earlier refusal is saved", async () => {
   server.refusal = "missing";
   await launch();
-  const refused = screen.textContent;
   server.down = true;
   await openFound();
   await settle();
-  expect(screen.textContent).not.toBe("");
-  expect(screen.textContent).not.toBe(refused);
+  expect(screen.textContent).toBe(SKETCH_READ_FAILED);
+});
+
+it("says a sketch couldn't be read when only the one it replaced is saved", async () => {
+  await launch();
+  server.objectId = "replacement";
+  server.down = true;
+  await openFound("replacement");
+  await settle();
+  expect(screen.textContent).toBe(SKETCH_READ_FAILED);
+});
+
+it("keeps saying that an open sketch with changes is gone, while it is read again and when that fails", async () => {
+  world.objectId = "sketch";
+  const open = await launch();
+  await draw(open, "stroke");
+  expect(screen.textContent).toBe("");
+  const reread = async () => {
+    await act(async () =>
+      openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw")),
+    );
+    await settle();
+  };
+  server.refusal = "missing";
+  await reread();
+  const gone = screen.textContent;
+  expect(gone).not.toBe("");
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  server.down = true;
+  await reread();
+  expect(screen.textContent).toBe(gone);
+  answer();
+  await settle();
+  expect(screen.textContent).toBe(gone);
+  expect(open.ids()).toEqual(["stroke"]);
 });
