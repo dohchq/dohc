@@ -1,7 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
-import { routeParam } from "../../collections/documentCollectionRoute";
+import { routeParam } from "../../workspace/fileRoute";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,
@@ -17,8 +17,13 @@ import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { requestGenerations } from "../../server/client";
 import { appName } from "../../server/phoneApps";
+import type { SketchReadResult } from "../../server/phoneSketches";
 import { views, type WorkspaceData } from "../../server/workspaceData";
-import { readWorkReferences, type WorkDestination } from "../../server/workspaceReads";
+import {
+  readWorkReferences,
+  type PageRead,
+  type WorkDestination,
+} from "../../server/workspaceReads";
 import { sketchTitle } from "../../sketches/sketchList";
 
 type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
@@ -37,7 +42,10 @@ type Route =
   | "/app-run";
 type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
-  data: Pick<WorkspaceData, "isOpen" | "instance" | "workspaceId" | "joined" | "invalidate">;
+  data: Pick<
+    WorkspaceData,
+    "isOpen" | "instance" | "workspaceId" | "joined" | "state" | "invalidate"
+  >;
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
   lists: boolean;
   push(route: Route): void;
@@ -222,8 +230,13 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       (source.kind === "page" || source.kind === "file" || source.kind === "sketch")
     ) {
       const { path, objectId } = to;
-      if (source.kind === "page") data.invalidate(views.page(path), true);
-      if (source.kind === "sketch") data.invalidate(views.sketch(path), true);
+      if (source.kind === "page" || source.kind === "sketch") {
+        // A copy of this same page or sketch shows while it reads again. The path may have held another before.
+        const view = source.kind === "page" ? views.page(path) : views.sketch(path);
+        const held = data.state<PageRead | SketchReadResult>(view).value;
+        const same = held?.kind === source.kind && "objectId" in held && held.objectId === objectId;
+        data.invalidate(view, held !== null && !same);
+      }
       const params = { ...scope, path: routeParam(path), objectId: routeParam(objectId) };
       return host.push({ pathname: `/${source.kind}`, params });
     }

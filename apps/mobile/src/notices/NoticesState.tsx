@@ -21,6 +21,7 @@ import { isStorageProblem, type NoticeFailure, type NoticeListState } from "../s
 import { serverName } from "../server/origin";
 import { readChats, readThread } from "../server/workspaceReads";
 import { failureStep, type Cover, type Reported } from "../workspace/failureReports";
+import { fileRoute } from "../workspace/fileRoute";
 import { useCover } from "../workspace/serverUnreachable";
 import type { WakeView } from "../conversation/chatWakeState";
 import {
@@ -203,21 +204,8 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
       if (target.kind === "agents") return router.push("/settings-agents");
       chooseWorkspace(target.workspaceId);
-      if (target.kind === "page")
-        return router.push({
-          pathname: "/page",
-          params: { path: target.path, workspace: target.workspaceId, t0: String(Date.now()) },
-        });
-      if (target.kind === "sketch")
-        return router.push({
-          pathname: "/sketch",
-          params: { path: target.path, workspace: target.workspaceId },
-        });
-      if (target.kind === "file")
-        return router.push({
-          pathname: "/file",
-          params: { path: target.path, workspace: target.workspaceId },
-        });
+      if (target.kind === "page" || target.kind === "sketch" || target.kind === "file")
+        return router.push(fileRoute(target.kind, target.workspaceId, target.path));
       router.push({
         pathname: "/chat/[id]",
         params: {

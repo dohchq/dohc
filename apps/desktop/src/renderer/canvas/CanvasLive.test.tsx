@@ -71,10 +71,9 @@ it("makes opening a standalone page explicit in Library and keeps manifest apps 
   });
   render(
     <WorkspaceSessionProvider workspaceId="home">
-      <CanvasAdd ctx={ctx} close={vi.fn()} />
+      <CanvasAdd ctx={ctx} close={vi.fn()} initialSection="Apps" />
     </WorkspaceSessionProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Apps" }));
   const garden = await screen.findByRole("button", { name: /^Open garden, app, garden/ });
   expect(garden.textContent).toContain("Can use the internet");
   expect(open).not.toHaveBeenCalled();
@@ -152,10 +151,9 @@ it("keeps list storage recovery on the placed app that needs it, out of Apps dis
   });
   const { rerender } = render(
     <WorkspaceSessionProvider workspaceId="home">
-      <CanvasAdd ctx={ctx} close={vi.fn()} />
+      <CanvasAdd ctx={ctx} close={vi.fn()} initialSection="Apps" />
     </WorkspaceSessionProvider>,
   );
-  fireEvent.click(screen.getByRole("button", { name: "Apps" }));
   await screen.findByText(/No apps|No matches|No results/i);
   expect(screen.queryByRole("button", { name: "Use this computer" })).toBeNull();
   const placement: Placement = {
@@ -299,6 +297,105 @@ it("retries access and build failures without approving anything", async () => {
     "checkLocal",
     "prepareLocal",
   ]);
+});
+
+it("lists everything an app can do before one Allow, and sends what it can't list to App access", async () => {
+  const candidateDigest = "c".repeat(64);
+  const operation = (name: string, readOnly: boolean, display: object) => ({
+    operationId: name,
+    name,
+    access: "owner",
+    readOnly,
+    display,
+  });
+  const list = (datasetId: string, name: string, alias: string, operations: object[]) => ({
+    kind: "dataset",
+    datasetId,
+    name,
+    alias,
+    operations,
+  });
+  const lists = [
+    list("one", "Stock", "stock", [
+      operation("list", true, {
+        kind: "read",
+        label: "List",
+        fields: ["Item", "Price"],
+        table: "Lanterns",
+      }),
+      operation("edit", false, { kind: "edit", label: "Edit", fields: ["Price"] }),
+      operation("remove", false, { kind: "delete", label: "Delete", fields: [] }),
+      operation("sell", false, { kind: "action", label: "Sell one", fields: [] }),
+      operation("count", true, { kind: "action", label: "Count", fields: [] }),
+    ]),
+    list("two", "Orders", "orders", [
+      operation("add", false, { kind: "create", label: "Add", fields: ["Name"] }),
+    ]),
+    // Another list with the same name stays its own line.
+    list("three", "Orders", "old", [
+      operation("add", false, { kind: "create", label: "Add", fields: ["Name"] }),
+    ]),
+  ];
+  let capabilities: object[] = lists;
+  const publishOwnerApp = vi.fn(
+    async ({ action, opening }: { action: string; opening?: unknown }) =>
+      action === "checkLocal"
+        ? { kind: "localChecked", ended: [] }
+        : action === "prepareLocal"
+          ? opening === "inspect"
+            ? { kind: "openingAccess", capabilities, candidateDigest }
+            : { kind: "prepared", local: true, approvalId: "approval" }
+          : { kind: "published", local: true },
+  );
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    getSitePackage: async () => ({ root: "shop", title: "Fair shop" }),
+    onLocalAppsChanged: () => () => {},
+    onAppViewEvent: () => () => {},
+    publishOwnerApp,
+  });
+  const ctx = { workspaceId: "home", report: vi.fn() } as unknown as CanvasContext;
+  const placement: Placement = {
+    id: "slot",
+    source: { kind: "app", path: "shop" },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  };
+  const widget = (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>
+  );
+  render(widget);
+  const allow = await screen.findByRole("button", { name: "Allow and open" });
+  await screen.findByRole("heading", { name: "Fair shop" });
+  expect(screen.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+    "Edit records in StockPrice",
+    "Delete records from Stock",
+    'Run "Sell one" in StockChanges data',
+    "Add records to Orders (orders)Name",
+    "Add records to Orders (old)Name",
+    "Read records from Stock · LanternsItem, Price",
+    'Run "Count" in StockReads only',
+    "It can send what it receives to other websites.",
+  ]);
+  expect(screen.getAllByRole("button")).toEqual([allow]);
+  expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
+  fireEvent.click(allow);
+  await vi.waitFor(() =>
+    expect(publishOwnerApp).toHaveBeenCalledWith({
+      action: "approve",
+      workspaceId: "home",
+      approvalId: "approval",
+      candidateDigest,
+    }),
+  );
+  cleanup();
+
+  capabilities = [...lists, { kind: "collection-create" }];
+  render(widget);
+  await screen.findByText("Choose what this app can use before it opens.");
+  expect(screen.getAllByRole("button").map((button) => button.textContent)).toEqual(["App access"]);
 });
 
 it("adds a doctype to the inspected file, checks again and undoes only that edit", async () => {
@@ -493,7 +590,7 @@ it("keeps an unapproved app stopped, then runs its own view without editor actio
   expect(screen.getByTestId("app-view-webview")).toBe(guest);
   edited = true;
   act(() => activity?.());
-  const update = await screen.findByRole("button", { name: "Update app" }, { timeout: 4000 });
+  const update = await screen.findByRole("button", { name: "Review update" }, { timeout: 4000 });
   expect(screen.getByTestId("app-view-webview")).toBe(guest);
   fireEvent.click(update);
   expect(await screen.findByRole("dialog", { name: "Order form" })).toBeTruthy();
@@ -816,12 +913,13 @@ it("re-renders a table widget for its source, view, width and History action", (
     next: Partial<Placement>,
     more: {
       ctx?: CanvasContext;
+      expanded?: boolean;
       focused?: boolean;
       offerHistory?: ComponentProps<typeof CanvasLive>["offerHistory"];
     } = {},
   ) => (
     <CanvasLive
-      expanded={false}
+      expanded={more.expanded ?? false}
       ctx={more.ctx ?? ctx}
       placement={{ ...placement, ...next } as Placement}
       offerHistory={more.offerHistory}
@@ -847,6 +945,9 @@ it("re-renders a table widget for its source, view, width and History action", (
   expect(probe.views.at(-1)).toMatchObject({ offerHistory });
   view.rerender(live({}));
   expect(probe.views.at(-1)).toMatchObject({ offerHistory: undefined });
+  // A narrow list has room for its table when it expands.
+  view.rerender(live({}, { expanded: true }));
+  expect(probe.views.at(-1)).toMatchObject({ compact: false });
 });
 
 it("routes schedule settings from a table widget to Automations instead of Agents", () => {

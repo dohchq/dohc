@@ -81,7 +81,7 @@ import {
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
   type InputFields,
-  cliRequestSchema,
+  cliRequestSchemas,
 } from "./protocol";
 import { CHAT_WORK_STATUSES, isChatWorkStatus } from "@dohc/workspace-contracts/chat-work";
 import { DohcCliError } from "./errors";
@@ -744,8 +744,11 @@ function recordFields(input: VerbInput): Record<string, unknown> {
 
 function socketCommand(verb: CollectionVerb, given: Record<string, unknown>): CliCommandBody {
   const args = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
-  const option = cliRequestSchema.options.find((candidate) => candidate.shape.verb.value === verb)!;
-  const parsed = option.shape.args.safeParse({ cwd: ".", actor: "agent", ...args });
+  const parsed = cliRequestSchemas[verb].shape.args.safeParse({
+    cwd: ".",
+    actor: "agent",
+    ...args,
+  });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     fail(`invalid ${issue?.path.join(".") || "input"}: ${issue?.message ?? "unrecognized shape"}`);
@@ -2129,13 +2132,23 @@ function describeJsonSyntaxLocation(error: unknown): string | undefined {
   return undefined;
 }
 
+/** A JSON request with one option per action. */
+interface ActionRequest {
+  readonly options: readonly {
+    readonly shape: Readonly<Record<string, z.ZodType>> & { readonly action: z.ZodLiteral<string> };
+  }[];
+}
+
+const actionsOf = <Action extends string>(help: Record<Action, unknown>) =>
+  Object.keys(help) as Action[];
+
 function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
   capabilityId: CapabilityId,
   command: string,
   name: string,
   action: string,
   verb: Verb,
-  fields: Readonly<Record<string, z.ZodType>>,
+  request: () => ActionRequest,
   help: JsonVerbHelp,
   build: (value: object) => Extract<JsonRequestCommand, { verb: Verb }>,
 ): CliVerbSpec {
@@ -2170,7 +2183,10 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
     capabilityId,
     ...help,
     operands: "'<JSON>'",
-    fields,
+    // Help reads these. Every command makes this table, so it must not build them.
+    get fields() {
+      return request().options.find(({ shape }) => shape.action.value === action)?.shape;
+    },
     parse: ({ operands }) => {
       const [json, ...extra] = operands;
       if (!json) fail(`${label} requires one JSON object; run dohc ${label} --help`);
@@ -2620,34 +2636,27 @@ const APP_RESPONSE_VERBS: Record<
   },
 };
 
-const datasetHelpOrder = Object.keys(DATASET_HELP);
 const DATASET_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
-  DatasetRequest.options
-    .map((option) => {
-      const action = option.shape.action.value;
-      return [
-        action,
-        jsonVerb(
-          DATASET_CAPABILITIES[action],
-          "dataset",
-          action,
-          action,
-          "dataset",
-          option.shape,
-          DATASET_HELP[action],
-          (value) => ({
-            verb: "dataset",
-            request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
-          }),
-        ),
-      ] as const;
-    })
-    .sort(([left], [right]) => datasetHelpOrder.indexOf(left) - datasetHelpOrder.indexOf(right)),
+  actionsOf(DATASET_HELP).map((action) => [
+    action,
+    jsonVerb(
+      DATASET_CAPABILITIES[action],
+      "dataset",
+      action,
+      action,
+      "dataset",
+      () => DatasetRequest,
+      DATASET_HELP[action],
+      (value) => ({
+        verb: "dataset",
+        request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
+      }),
+    ),
+  ]),
 );
 
 const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
-  ...OwnerAppPublicationRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  ...actionsOf(APP_HELP).map((action) => {
     return [
       action,
       jsonVerb(
@@ -2656,7 +2665,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
         action,
         action,
         "appPublication",
-        option.shape,
+        () => OwnerAppPublicationRequest,
         APP_HELP[action],
         (value) => ({
           verb: "appPublication",
@@ -2665,8 +2674,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
       ),
     ] as const;
   }),
-  ...OwnerAppResponsesRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  ...actionsOf(APP_RESPONSE_VERBS).map((action) => {
     const { name, ...help } = APP_RESPONSE_VERBS[action];
     return [
       name,
@@ -2676,7 +2684,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
         name,
         action,
         "ownerAppResponses",
-        option.shape,
+        () => OwnerAppResponsesRequest,
         help,
         (value) => ({
           verb: "ownerAppResponses",
@@ -2713,8 +2721,7 @@ const BROWSER_HELP: Record<BrowserRequest["action"], JsonVerbHelp> = {
   close: { summary: "Pause a page on its canvas. Its card stays.", required: ["placementId"] },
 };
 const BROWSER_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
-  BrowserRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  actionsOf(BROWSER_HELP).map((action) => {
     return [
       action,
       jsonVerb(
@@ -2723,7 +2730,7 @@ const BROWSER_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
         action,
         action,
         "browser",
-        option.shape,
+        () => BrowserRequest,
         BROWSER_HELP[action],
         (value) => ({ verb: "browser", request: BrowserRequest.parse(value) }),
       ),

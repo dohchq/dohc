@@ -160,6 +160,10 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
+// While another computer listens, the first edit uploads at once and steady
+// edits follow at this pace. Each upload makes that computer pull.
+const WATCHED_UPLOAD_INTERVAL_MS = 1_000;
+
 export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyncEngine {
   const operations = options.operations;
   const debounceMs = options.debounceMs ?? 1500;
@@ -352,7 +356,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       !canUploadWatched()
     )
       return;
-    const delay = Math.max(0, lastWatchedStart + 250 - Date.now());
+    const delay = Math.max(0, lastWatchedStart + WATCHED_UPLOAD_INTERVAL_MS - Date.now());
     if (delay === 0) runWatchedUpload();
     else
       watchedTimer = setTimeout(() => {
@@ -645,11 +649,25 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // retry pull-only.
     bootstrapPullPending = false;
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
+    // Before anything reads the open conflicts, so nobody is asked about two
+    // changes to different widgets. The next pass uploads the result. A page
+    // fetched again doesn't count the conflicts its first try opened.
+    if (pullResult.conflictsOpened > 0 || pullResult.refetched || conflictCount > 0) {
+      try {
+        if ((await options.capture.combineCanvasLayouts()) > 0) {
+          pushHasMore = true;
+          if (pushed) pushed.hasMore = true;
+        }
+      } catch (error) {
+        console.error(`[desktop] combining canvas layouts failed for ${options.rootDir}:`, error);
+      }
+    }
+    const applied = pullResult.applied > 0 || pullResult.refetched;
     if (options.afterSuccessfulPull) {
       try {
         await options.afterSuccessfulPull({
           recovered,
-          applied: pullResult.applied > 0,
+          applied,
           fastForwardedPaths: pullResult.fastForwardedPaths,
         });
       } catch (error) {
@@ -701,9 +719,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         guard ? debounceMs : 0,
       );
     }
-    return (
-      pullResult.applied > 0 || pullResult.fetched > pullResult.skipped || sharedChannelsApplied
-    );
+    return applied || pullResult.fetched > pullResult.skipped || sharedChannelsApplied;
   }
 
   // What the snapshot shows a person. `syncing` and `lastSyncedAtMs` move on

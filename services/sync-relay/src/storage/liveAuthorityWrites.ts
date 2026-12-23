@@ -36,6 +36,8 @@ export const LIVE_AUTHORITY_TABLES = [
   "sync_relay_folder_rule_bindings",
   // A new list folder leaves its files out of a share of the canvas.
   "sync_relay_canvas_list_folders",
+  // A canvas layout is never a live page.
+  "sync_relay_layout_revisions",
 ] as const;
 
 const WRITES = "sync_relay_live_authority_writes";

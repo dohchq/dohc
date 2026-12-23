@@ -5,7 +5,12 @@ import { basename, join, resolve, relative } from "node:path";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
-import { createCanvas, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
+import {
+  cameraStill,
+  createCanvas,
+  cleanupDesktopWorkspace,
+  createTempWorkspace,
+} from "./helpers/workspace";
 
 const first =
   "Build an editable Requests form headed “Ask the garden team” and a private Requests list. Use required Name and Request text fields, without defaults or uniqueness. Keep the list read owner-only. Use createForm and bind the form only to records.create, a link-eligible create operation for those two fields. Verify the frontend and put both on this canvas. Open it here without publishing.";
@@ -129,6 +134,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
         return {x:r.left+r.width/2,y:r.top+r.height/2,w:innerWidth,h:innerHeight};
       })()`)) as { x: number; y: number; w: number; h: number } | null;
       if (!target) throw Error("Missing app control " + selector);
+      await cameraStill(page);
       const box = (await guestElement.boundingBox())!;
       expect(target.x).toBeGreaterThan(0);
       expect(target.x).toBeLessThan(target.w);

@@ -5114,7 +5114,7 @@ fn find_migration_index(migrations: &[Migration], id: &str) -> Option<usize> {
     }
 }
 
-fn expected_migration_checksum(
+pub(crate) fn expected_migration_checksum(
     migrations: &[Migration],
     index: usize,
 ) -> std::borrow::Cow<'static, str> {
@@ -5127,13 +5127,13 @@ fn expected_migration_checksum(
 
 #[cfg(feature = "fault-injection")]
 #[inline]
-fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
+pub(crate) fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
     faults.poll(point) == crate::faults::FaultAction::Crash
 }
 
 #[cfg(not(feature = "fault-injection"))]
 #[inline(always)]
-fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
+pub(crate) fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
     false
 }
 
@@ -5172,7 +5172,7 @@ fn quick_check_ok(conn: &Connection) -> Result<bool, StorageError> {
 /// unique ids. The runner trusts slice order to be ordinal order, so a list
 /// appended out of order would otherwise apply DDL out of order with no other
 /// trip. Fail closed instead.
-fn validate_migration_order(migrations: &[Migration]) -> Result<(), StorageError> {
+pub(crate) fn validate_migration_order(migrations: &[Migration]) -> Result<(), StorageError> {
     if is_baseline_prefix(migrations) {
         let valid = *BASELINE_ORDER_VALID
             .get_or_init(|| validate_migration_order_uncached(BASELINE_MIGRATIONS).is_ok());
@@ -5516,14 +5516,43 @@ fn apply_transactional(
     let tx = conn
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(StorageError::migration)?;
+    apply_migration(&tx, migration, checksum, ctx)?;
 
+    // `migrate.before-ledger-commit`: body + ledger staged, not yet durable. A
+    // crash rolls the whole transaction back; restart re-runs from scratch.
+    if should_crash(faults, FaultPoint::MigrateBeforeLedgerCommit) {
+        drop(tx); // explicit rollback
+        return Ok(MigrationOutcome::Crashed);
+    }
+
+    tx.commit().map_err(StorageError::migration)?;
+    Ok(MigrationOutcome::Applied { newly_applied: 1 })
+}
+
+/// Apply one migration and record it, inside the caller's transaction.
+pub(crate) fn apply_migration(
+    tx: &Connection,
+    migration: &Migration,
+    checksum: &str,
+    ctx: &MigrationContext,
+) -> Result<(), StorageError> {
     if migration.id == "v2-live-admitted-metadata-receipts" {
-        refuse_declared_v1_evidence(&tx)?;
+        refuse_declared_v1_evidence(tx)?;
     }
 
     tx.execute_batch(migration.sql)
         .map_err(StorageError::migration)?;
 
+    record_migration(tx, migration, checksum, ctx)
+}
+
+/// Record that `tx` holds what `migration` makes.
+pub(crate) fn record_migration(
+    tx: &Connection,
+    migration: &Migration,
+    checksum: &str,
+    ctx: &MigrationContext,
+) -> Result<(), StorageError> {
     if let Some(version) = migration.sets_user_version {
         // Participates in the transaction; rolls back with a crashed apply.
         tx.pragma_update(None, "user_version", version)
@@ -5552,7 +5581,7 @@ fn apply_transactional(
 
     let integrity_ok = if ctx.pages_checked_after_open {
         None
-    } else if quick_check_ok(&tx)? {
+    } else if quick_check_ok(tx)? {
         Some(1)
     } else {
         return Err(StorageError::MigrationFailed { source: None });
@@ -5577,16 +5606,7 @@ fn apply_transactional(
         ],
     )
     .map_err(StorageError::migration)?;
-
-    // `migrate.before-ledger-commit`: body + ledger staged, not yet durable. A
-    // crash rolls the whole transaction back; restart re-runs from scratch.
-    if should_crash(faults, FaultPoint::MigrateBeforeLedgerCommit) {
-        drop(tx); // explicit rollback
-        return Ok(MigrationOutcome::Crashed);
-    }
-
-    tx.commit().map_err(StorageError::migration)?;
-    Ok(MigrationOutcome::Applied { newly_applied: 1 })
+    Ok(())
 }
 
 #[cfg(test)]

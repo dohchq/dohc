@@ -2,7 +2,15 @@ import type { Actor } from "@dohc/workspace-contracts";
 import type { Pool } from "pg";
 import type { WorkspaceAuth } from "./betterAuth";
 
-export type ResolveActor = (request: Request, workspaceId: string) => Actor | Promise<Actor>;
+/** An actor, and the sign-in its request was validated under when the resolver knows it. */
+export type SignedInActor = Actor & {
+  signIn?: { sessionId: string; clientKind: SessionKind };
+};
+
+export type ResolveActor = (
+  request: Request,
+  workspaceId: string,
+) => SignedInActor | Promise<SignedInActor>;
 
 // The caller supplies a validated session. Identity comes from its user,
 // and the downstream authorization check enforces workspace membership.
@@ -42,8 +50,13 @@ export function sessionKindOf(session: { session: { clientKind?: unknown } }): S
 export function createSessionActorResolver(auth: WorkspaceAuth): ResolveActor {
   return async (request, workspaceId) => {
     const session = await auth.api.getSession({ headers: request.headers });
-    if (!session || sessionKindOf(session) === "phone") throw new UnauthorizedError();
-    return actorFromSession(session, workspaceId);
+    if (!session) throw new UnauthorizedError();
+    const clientKind = sessionKindOf(session);
+    if (clientKind === "phone") throw new UnauthorizedError();
+    return {
+      ...actorFromSession(session, workspaceId),
+      signIn: { sessionId: session.session.id, clientKind },
+    };
   };
 }
 

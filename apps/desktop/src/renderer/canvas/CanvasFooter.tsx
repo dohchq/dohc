@@ -232,7 +232,7 @@ export function CanvasFooter({
     { label: "Board", icon: SquareKanban, run: () => add("Board") },
     { label: "Calendar", icon: CalendarDays, run: () => add("Calendar") },
     { label: "Browser", icon: Globe, run: () => add("Browser") },
-    { label: "From device", icon: FileUp, run: () => void importCanvasFiles(ctx) },
+    { label: "Import files", icon: FileUp, run: () => void importCanvasFiles(ctx) },
   ];
   function revealCurrent(focus: Node | null) {
     if (!focusMode || !strip.current) return;
@@ -285,7 +285,10 @@ export function CanvasFooter({
                 ref={tab.id === id ? current : undefined}
                 aria-current={tab.id === id ? "page" : undefined}
                 className="cv-btn"
-                title={movable ? tab.title + " · Drag or use Alt+←/→ to move" : tab.title}
+                title={tab.title}
+                aria-description={
+                  movable ? "Drag or press Alt plus Left or Right Arrow to move." : undefined
+                }
                 draggable={movable}
                 data-drop={
                   canDrop && over === tab.id ? (source < index ? "after" : "before") : undefined

@@ -82,6 +82,7 @@ export {
 } from "./chats/chatsWireContract";
 
 export { VersionedLiveAdapter } from "./versioned/versionedLiveAdapter";
+export { VersionFilesError, type VersionFilesOutcome } from "./versioned/versionFilesError";
 export {
   VERSIONED_METHOD,
   type AgentAuthor,

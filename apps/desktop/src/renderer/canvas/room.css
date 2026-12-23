@@ -5,14 +5,6 @@
   }
 }
 
-.cv-room-intro {
-  max-width: 30ch;
-  text-wrap: balance;
-  color: var(--cv-muted);
-  font-size: 14px;
-  line-height: 1.5;
-}
-
 .cv-room {
   display: flex;
   flex-direction: column;
@@ -229,4 +221,4 @@
   text-align: center;
 }
 
-.cv-room-audience {font-size:12px;color:var(--cv-muted);padding:5px 14px 9px;line-height:1.4;border-bottom:1px solid var(--cv-line)}
+.cv-room-audience {margin:0;font-size:12px;color:var(--cv-muted);padding:5px 14px 9px;line-height:1.4;border-bottom:1px solid var(--cv-line)}

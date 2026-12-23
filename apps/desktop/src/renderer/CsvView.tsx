@@ -16,7 +16,8 @@ import type { ImportToDatabaseResult } from "../ipc/bridgeContract";
 import { hasPrimaryModifier } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
-import { ViewActions } from "./fileInspectorUi";
+import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
+import { ViewActions, ViewModes } from "./fileInspectorUi";
 import { EMPTY_ART } from "./workbench/EmptyArt";
 import { extensionOf } from "./path";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
@@ -32,7 +33,7 @@ import {
   DataGridRow,
   STICKY_HEADER,
 } from "./ui/DataGrid";
-import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
+import type { SegmentedOption } from "./ui/SegmentedControl";
 import { StateMark } from "./ui/StateMark";
 import { isComposingKey } from "./ui/keys";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
@@ -181,10 +182,10 @@ export type CsvMode = "table" | "raw";
 
 const CSV_MODES: ReadonlyArray<SegmentedOption<CsvMode>> = [
   { value: "table", label: "Table", icon: Table },
-  { value: "raw", label: "Raw", icon: Code },
+  { value: "raw", label: "CSV text", icon: Code },
 ];
 
-// A CSV's controls, right of Share: Table or Raw, and Import to SQLite where
+// A CSV's controls, right of Share: Table or CSV text, and Import to SQLite where
 // the view can open the database it makes. A CSV still opening, or one that
 // could not be read, draws them disabled in the same places. A running import
 // keeps its button, and the focus on it, marks it busy, and says so.
@@ -197,44 +198,72 @@ export function CsvControls(props: {
   disabled?: boolean;
   importDisabled?: boolean;
 }) {
+  const inWidget = useInWidget();
+  const importDisabled = props.disabled || props.importDisabled;
+  const modes = (
+    <ViewModes
+      testId="csv-raw-toggle"
+      label="Show as"
+      value={props.mode}
+      options={CSV_MODES}
+      onChange={props.onModeChange ?? noop}
+      disabled={props.disabled}
+    />
+  );
+  const importing = props.importing ? (
+    <LoaderCircle
+      data-testid="csv-import-sqlite-pending"
+      size={14}
+      aria-hidden
+      className="animate-spin"
+    />
+  ) : null;
+  const importWords = (
+    <span role="status" aria-live="polite" className="sr-only">
+      {props.importing ? "Importing to SQLite…" : ""}
+    </span>
+  );
+  if (inWidget)
+    return (
+      <>
+        {modes}
+        {props.importable && !importDisabled ? (
+          <WidgetMenuItems
+            order={1}
+            entries={[
+              {
+                id: "import-sqlite",
+                label: "Import to SQLite",
+                icon: <Database size={15} />,
+                testId: "csv-import-sqlite",
+                disabled: props.importing,
+                onSelect: () => props.onImport?.(),
+              },
+            ]}
+          />
+        ) : null}
+        {importing}
+        {importWords}
+      </>
+    );
   return (
     <div className="flex shrink-0 items-center gap-1">
-      <SegmentedControl
-        testId="csv-raw-toggle"
-        label="Show as"
-        value={props.mode}
-        options={CSV_MODES}
-        onChange={props.onModeChange ?? noop}
-        disabled={props.disabled}
-      />
+      {modes}
       {props.importable ? (
         <IconButton
           data-testid="csv-import-sqlite"
           aria-label="Import to SQLite"
           aria-busy={props.importing || undefined}
           title="Import to SQLite"
-          disabled={props.disabled || props.importDisabled}
+          disabled={importDisabled}
           onClick={props.onImport}
         >
-          {props.importing ? (
-            <LoaderCircle
-              data-testid="csv-import-sqlite-pending"
-              size={14}
-              aria-hidden
-              className="animate-spin"
-            />
-          ) : (
-            <Database size={14} aria-hidden />
-          )}
+          {importing ?? <Database size={14} aria-hidden />}
         </IconButton>
       ) : null}
       {/* As the chat composer says a slow send: the button keeps its name,
           and a polite status says the import started. */}
-      {props.importable ? (
-        <span role="status" aria-live="polite" className="sr-only">
-          {props.importing ? "Importing to SQLite…" : ""}
-        </span>
-      ) : null}
+      {props.importable ? importWords : null}
     </div>
   );
 }

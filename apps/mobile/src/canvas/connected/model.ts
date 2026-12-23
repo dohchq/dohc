@@ -211,5 +211,16 @@ export function connectedCanvases(
         .map(({ view }) => data.refresh(view)),
     );
   }
-  return { snapshot, subscribe, refresh };
+  /**
+   * On a return to the canvas. The feed already reads again every file, layout and chat it reports as changed. It
+   * can't report a change to who shares a Room's folder, which unlocks or locks a canvas, so the Groups read again.
+   */
+  async function recheck() {
+    if (!data || !current()) return;
+    const { problem, loading } = data.state(views.chats);
+    data.retryFailed();
+    // One already on its way may have been answered before the folder's sharing changed, so this replaces it.
+    if (!problem || loading) await data.refresh(views.chats);
+  }
+  return { snapshot, subscribe, refresh, recheck };
 }

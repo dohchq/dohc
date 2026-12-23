@@ -203,6 +203,37 @@ describe("BoardView", () => {
     expect(within(shipped).getByText("0")).toBeDefined();
   });
 
+  it("hides the empty column of records with no value only when asked, and shows it while a card is dragged", async () => {
+    const board = (hide: boolean, records = [] as ReturnType<typeof makeRecord>[]) => (
+      <BoardView
+        schema={makeSchema()}
+        groups={[...makeGroups(), makeGroup(null, records)]}
+        groupBy="status"
+        hideEmptyNoValue={hide}
+        onCellChange={vi.fn()}
+      />
+    );
+    const names = () =>
+      screen.getAllByRole("list").map((column) => column.getAttribute("aria-label"));
+    const { rerender } = render(board(false));
+    const all = names();
+    expect(all).toHaveLength(4);
+    const last = [...all.slice(1), all[0]];
+    rerender(board(true));
+    expect(names()).toEqual(["todo", "doing", "shipped"]);
+    layOutBoard();
+    const card = screen.getByRole("listitem", { name: "Write the spec" });
+    card.focus();
+    fireEvent.keyDown(card, { key: "Enter", code: "Enter" });
+    await waitForLift(card, true);
+    expect(names()).toEqual(last);
+    fireEvent.keyDown(card.ownerDocument, { key: "Escape", code: "Escape" });
+    await waitForLift(card, false);
+    expect(names()).toHaveLength(3);
+    rerender(board(true, [makeRecord("rec-z", [indexedValue("title", "No status yet")])]));
+    expect(names()).toEqual(last);
+  });
+
   it("emits the grouped-field change when a keyboard drag lands on another column", async () => {
     const onCellChange = vi.fn();
     render(

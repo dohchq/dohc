@@ -115,14 +115,24 @@ pub async fn call(
     method: &str,
     params: Value,
 ) -> Value {
-    call_with_busy_retry(
+    let result = call_with_busy_retry(
         transport,
         RequestContext::unbounded(),
         request(id, method, Some(handle.clone()), params),
     )
     .await
     .unwrap_or_else(|error| panic!("{method} request {id} failed: {error:?}"))
-    .result
+    .result;
+    assert!(
+        !names_files(&result),
+        "{method} request {id} left files: {result}"
+    );
+    result
+}
+
+/// Whether a version change answered with files it could not write.
+pub fn names_files(result: &Value) -> bool {
+    result.get("blocked").is_some() || result.get("unwritten").is_some()
 }
 
 pub async fn call_keyed<S: dohc_engine_protocol::transport::EngineService>(

@@ -113,7 +113,7 @@ pub fn privacy_denied(err: &std::io::Error, path: &std::path::Path) -> bool {
 
 /// Whether the user immutable flag (Finder's Locked) or the system one is set.
 #[cfg(target_os = "macos")]
-fn locked(path: &std::path::Path) -> bool {
+pub(crate) fn locked(path: &std::path::Path) -> bool {
     use std::os::macos::fs::MetadataExt;
     const UF_IMMUTABLE: u32 = 0x0000_0002;
     const SF_IMMUTABLE: u32 = 0x0002_0000;

@@ -52,7 +52,8 @@ import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDa
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import {
   approveLocalDatasetMigration,
-  createLocalDatasetMigrations,
+  prepareLocalDatasetMigration,
+  prepareLocalDatasetRestore,
   type LocalDatasetMigrationPreparation,
 } from "../workspaces/localDatasetMigration";
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
@@ -1269,7 +1270,6 @@ export function createDatasetHandler<
                 "Too many Collection changes await approval. Finish or discard a review.",
               );
             preparingMigrations++;
-            const review = createLocalDatasetMigrations(migrationAuthority);
             try {
               if (!capturesFirst) {
                 await flushSourceCapture();
@@ -1277,14 +1277,14 @@ export function createDatasetHandler<
               }
               const prepared =
                 "undo" in selection
-                  ? await review.prepareRestore({
+                  ? await prepareLocalDatasetRestore(migrationAuthority, {
                       saved: selection.undo,
                       restoreRemovedField: !!selection.recovery,
                       signal: operation.signal,
                     })
                   : await withSourceAdapter(async (adapter) => {
                       await onMain(adapter);
-                      return review.prepareMigration({
+                      return prepareLocalDatasetMigration(migrationAuthority, {
                         ...selection,
                         adapter,
                         signal: operation.signal,
@@ -1317,9 +1317,18 @@ export function createDatasetHandler<
               operation.signal.addEventListener("abort", expire, { once: true });
               return prepared;
             } finally {
-              review.clear();
               preparingMigrations--;
             }
+          };
+          /** Ends a review this request prepared but does not hand back, here and on the host. */
+          const releaseReview = async (prepared: LocalDatasetMigrationPreparation) => {
+            migrations.get(prepared.preparationId)?.clear();
+            await migrationAuthority.discardMigrationCandidate({
+              workspaceId: authorityWorkspaceId,
+              datasetId: prepared.revision.datasetId,
+              candidateId: prepared.candidate.candidateId,
+              signal: operation.signal,
+            });
           };
           if (input.action === "deletePreview") {
             if (!data.deletePreview)
@@ -1481,13 +1490,7 @@ export function createDatasetHandler<
                     !sameCursor(receipt.cursor, prepared.expected) ||
                     prepared.candidate.restore?.revision !== receipt.cursor.revision - 1
                   ) {
-                    pending?.clear();
-                    await migrationAuthority.discardMigrationCandidate({
-                      workspaceId: authorityWorkspaceId,
-                      datasetId: input.datasetId,
-                      candidateId: prepared.candidate.candidateId,
-                      signal: operation.signal,
-                    });
+                    await releaseReview(prepared);
                     throw unavailable();
                   }
                   pending.unused = receipt.field;
@@ -1557,13 +1560,7 @@ export function createDatasetHandler<
               prepared.revision.revisionSha256 !== expected.revisionSha256 ||
               prepared.migrationSql !== generated.migrationSql
             ) {
-              migrations.get(prepared.preparationId)?.clear();
-              await migrationAuthority.discardMigrationCandidate({
-                workspaceId: authorityWorkspaceId,
-                datasetId: input.datasetId,
-                candidateId: prepared.candidate.candidateId,
-                signal: operation.signal,
-              });
+              await releaseReview(prepared);
               throw new Error(
                 "The Collection changed while preparing this restore. Refresh History and review it again.",
               );
@@ -1910,13 +1907,7 @@ export function createDatasetHandler<
               prepared.revision.revisionSha256 !== expected.revisionSha256 ||
               prepared.migrationSql !== generated.migrationSql
             ) {
-              migrations.get(prepared.preparationId)?.clear();
-              await migrationAuthority.discardMigrationCandidate({
-                workspaceId: authorityWorkspaceId,
-                datasetId: input.datasetId,
-                candidateId: prepared.candidate.candidateId,
-                signal: operation.signal,
-              });
+              await releaseReview(prepared);
               await restore?.();
               throw new Error(
                 "The Collection change differs from this review. Refresh the Collection and prepare it again.",
@@ -2010,13 +2001,7 @@ export function createDatasetHandler<
                 note: input.note ?? null,
               });
             } finally {
-              migrations.get(prepared.preparationId)?.clear();
-              await migrationAuthority.discardMigrationCandidate({
-                workspaceId: authorityWorkspaceId,
-                datasetId: input.datasetId,
-                candidateId: prepared.candidate.candidateId,
-                signal: operation.signal,
-              });
+              await releaseReview(prepared);
             }
             current();
             const folder = request.datasetPath.includes("/")

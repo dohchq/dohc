@@ -49,7 +49,12 @@ import type { createReceivedShareEngineAccess } from "../workspaces/receivedShar
 import type { EngineRelayWorkspaceClient } from "../workspaces/engineRelayClient";
 import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
-import type { fetchRelayKeyEnvelope, probeRelayWorkspace } from "../workspaces/relayWorkspaceProbe";
+import {
+  assertServerKeepsWorkspace,
+  type fetchRelayKeyEnvelope,
+  type probeRelayWorkspace,
+} from "../workspaces/relayWorkspaceProbe";
+import type { readSyncHistory } from "../workspaces/syncHistory";
 import type {
   readWorkspaceSecretState,
   readWorkspaceDataKeyForEnrollment,
@@ -139,6 +144,7 @@ export function registerCloudIpcHandlers<
     workspaceId: string,
     remote: NonNullable<RegistryEntry["remote"]>,
   ): Promise<void>;
+  readSyncHistory: typeof readSyncHistory;
   /** Sends the Collections this computer keeps to the workspace's server, or rejects with why one couldn't go. */
   sendCollectionsUp(workspace: RegistryEntry, credentials: CloudCredentials): Promise<void>;
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
@@ -194,6 +200,7 @@ export function registerCloudIpcHandlers<
     enrollWorkspaceKeyEnvelope,
     installWorkspaceDataKey,
     setWorkspaceRemote,
+    readSyncHistory,
     sendCollectionsUp,
     sendCollectionsUpLater,
     usableRoot,
@@ -395,6 +402,22 @@ export function registerCloudIpcHandlers<
             activity.isCloudActive?.(workspace.workspaceId) === true;
           if (!keyOnlyUpdate) {
             await dependencies.assertCanStartSync(workspace, operation.signal);
+            operation.assertCurrent();
+            await assertExpectedSession();
+            operation.assertCurrent();
+            // A folder removed from the list and added again has no saved
+            // server, but its own history still says it synced.
+            if (
+              workspace.remote ||
+              workspace.pausedRemote ||
+              ["synced", "unknown"].includes(await readSyncHistory(workspace.rootPath))
+            ) {
+              await assertServerKeepsWorkspace(
+                (signal) =>
+                  probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
+                { signal: operation.signal },
+              );
+            }
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();

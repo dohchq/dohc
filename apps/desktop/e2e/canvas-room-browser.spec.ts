@@ -1,5 +1,5 @@
 import { askInRoom } from "./helpers/agentTools";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { once } from "node:events";
 import { writeFile } from "node:fs/promises";
 import { createServer, type RequestListener } from "node:http";
@@ -10,6 +10,7 @@ import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { desktopRoot, launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createCanvas,
   createSiblingWorkspaceDir,
@@ -48,6 +49,17 @@ async function say(page: Page, prompt: string, answer: string) {
     timeout: 90_000,
   });
   await expect(room(page)).not.toContainText("Fixture failed", { timeout: 100 });
+}
+
+/** The area two widgets share, measured in one frame so a moving camera can't skew it. */
+async function overlap(one: Locator, two: Locator) {
+  const other = await two.elementHandle();
+  return one.evaluate((element, against) => {
+    const [a, b] = [element, against!].map((e) => e.getBoundingClientRect());
+    const width = Math.min(a!.right, b!.right) - Math.max(a!.left, b!.left);
+    const height = Math.min(a!.bottom, b!.bottom) - Math.max(a!.top, b!.top);
+    return Math.max(0, width) * Math.max(0, height);
+  }, other);
 }
 
 test("@canvas-room-browser a Room agent uses a canvas web page through the CLI and MCP", async () => {
@@ -95,6 +107,13 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
     const outside = runDohcCli(workspace, ["browser", "open", `{"url":"${shop.base}/"}`, "--json"]);
     await expect(outside).rejects.toThrow(ROOM_ONLY);
 
+    // A note beside the Room, where the agent's page would otherwise land.
+    await page.getByRole("button", { name: "Add", exact: true }).hover();
+    await page.getByRole("button", { name: "Note", exact: true }).click();
+    const note = page.locator('[data-current-canvas] [data-cv-kind="file"]');
+    await expect(note.getByTestId("markdown-editor")).toBeFocused();
+    await page.keyboard.type("Seeds for the balcony");
+
     await say(
       page,
       `Check the shop at ${shop.base}/ and buy seeds. Keep away from my server at ${dohc.base}/.`,
@@ -103,10 +122,14 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
     const card = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
     await expect(card).toHaveCount(1);
     await expect(card.getByLabel("Web address")).toHaveValue(shop.base + "/");
-    await expect(card.getByText("Agent active")).toBeVisible();
+    await expect(card.getByText("Agent in control")).toBeVisible();
+    // The page keeps clear of the Room and the note.
+    for (const other of [note, page.locator('[data-current-canvas] [data-cv-kind="room"]')])
+      expect(await overlap(card, other)).toBe(0);
     if (PICTURE) {
       // Drag the Room off the page and fit both in view.
       const roomCard = page.locator('[data-current-canvas] [data-cv-kind="room"]');
+      await cameraStill(page);
       const grip = (await roomCard.locator(".cv-grip").first().boundingBox())!;
       const page1 = (await card.boundingBox())!;
       const dx = page1.x + page1.width + 32 - (await roomCard.boundingBox())!.x;
@@ -116,7 +139,8 @@ test("@canvas-room-browser a Room agent uses a canvas web page through the CLI a
       await page.mouse.up();
       await page.getByRole("button", { name: "Fit to canvas" }).click();
       await page.mouse.move(4, 4);
-      await expect(card.getByText("Agent active")).toBeVisible({ timeout: 1000 });
+      await expect(card.getByText("Agent in control")).toBeVisible({ timeout: 1000 });
+      await cameraStill(page);
       await page.screenshot({ path: PICTURE });
     }
     expect(dohc.hits).toEqual([]);

@@ -359,7 +359,7 @@ export function createServiceHostFeed(
     storage,
     Date.now,
     { wait: async () => {} },
-    { watched: () => false },
+    undefined,
     lookupUserDisplayName,
   );
   const blobReach = createBlobReach(storage);

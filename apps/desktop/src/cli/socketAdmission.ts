@@ -637,11 +637,14 @@ const OWNER_ONLY_REFUSAL =
   "A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run.";
 const UNPROVEN_REFUSAL =
   "While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.";
+const PRIVATE_QUESTION_REFUSAL =
+  "While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends.";
 
 // Owner-only commands are for you and agents you run. A Room's agent and an
 // automation work for others too, so neither runs one, in any home. While
-// either works on this computer, dohc can't tell a person from them, so only a
-// run that proves it is neither, or an agent you run, gets through.
+// either works on this computer, or your agent answers a private question,
+// dohc can't tell a person from them, so only a run that proves it is neither,
+// or an agent you run, gets through.
 interface OwnerOnlyCaller {
   // An agent you run, proven by its secret.
   connected: boolean;
@@ -658,8 +661,10 @@ function refuseRoomAndAutomation(caller: OwnerOnlyCaller, options: CliServerOpti
   if (caller.ended)
     throw new CliCommandError("This agent run ended. Start a new run to try again.");
   if (isRoomOrAutomationRun(caller.callerRun)) throw new CliCommandError(OWNER_ONLY_REFUSAL);
-  if (!caller.proven && !caller.connected && (caller.busyHere || options.anyRoomOrAutomationRun()))
+  if (caller.proven || caller.connected) return;
+  if (caller.busyHere || options.anyRoomOrAutomationRun())
     throw new CliCommandError(UNPROVEN_REFUSAL);
+  if (options.anyPrivateQuestion()) throw new CliCommandError(PRIVATE_QUESTION_REFUSAL);
 }
 
 // `slot` holds the home the caller works in.

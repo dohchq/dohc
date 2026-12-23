@@ -387,7 +387,9 @@ async fn inactive_publication_refuses_before_recording_and_can_retry_after_activ
             CancellationToken::new(),
         )
         .await
-        .unwrap();
+        .unwrap()
+        .complete()
+        .expect("every file switched");
     assert_eq!(
         publish(&actor, scratch.path(), input, create(), Arc::new(NoFaults))
             .await

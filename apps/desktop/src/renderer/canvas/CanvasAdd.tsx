@@ -4,7 +4,6 @@ import {
   AppWindow,
   LayoutGrid,
   MessageCircle,
-  FileText,
   ArrowLeft,
   CalendarDays,
   ChevronRight,
@@ -67,14 +66,12 @@ import {
   type LibraryItem,
 } from "./canvasLibrary";
 import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
-import { listDefaults } from "../collections/datasetDefinitionFromDrafts";
 import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
 const sections = [
   { name: "Files", icon: Files },
-  { name: "Apps", icon: AppWindow },
   { name: "Table", icon: Table2 },
   { name: "Board", icon: SquareKanban },
   { name: "Calendar", icon: CalendarDays },
@@ -89,11 +86,6 @@ export function insideFolders(folders: ReadonlySet<string> | undefined, path: st
   return false;
 }
 
-const profiles = [
-  ["default", "Default", "Signed in, saved on this device"],
-  ["incognito", "Incognito", "Clears when closed"],
-] as const;
-
 function NewBrowser({
   ctx,
   close,
@@ -104,7 +96,7 @@ function NewBrowser({
   initial?: string;
 }) {
   const [address, setAddress] = useState(initial);
-  const [profile, setProfile] = useState<(typeof profiles)[number][0]>("default");
+  const [incognito, setIncognito] = useState(false);
   const [error, setError] = useState("");
   return (
     <form
@@ -113,7 +105,11 @@ function NewBrowser({
         event.preventDefault();
         const result = normalizeBrowserUrl(address);
         if (!result.ok) return setError(result.error);
-        ctx.open({ kind: "browser", url: result.url, profile });
+        ctx.open({
+          kind: "browser",
+          url: result.url,
+          profile: incognito ? "incognito" : "default",
+        });
         close();
       }}
     >
@@ -121,7 +117,7 @@ function NewBrowser({
         Web address
         <input
           autoFocus
-          placeholder="https://example.com or localhost:3000"
+          placeholder="example.com"
           value={address}
           onChange={(event) => {
             setAddress(event.target.value);
@@ -130,23 +126,15 @@ function NewBrowser({
         />
       </label>
       {error && <p role="alert">{error}</p>}
-      <fieldset className="cv-browser-profiles">
-        <legend>Profile</legend>
-        {profiles.map(([value, label, detail]) => (
-          <label key={value}>
-            <input
-              type="radio"
-              name="browser-profile"
-              checked={profile === value}
-              onChange={() => setProfile(value)}
-            />
-            {label}
-            <small>{detail}</small>
-          </label>
-        ))}
-      </fieldset>
       <footer>
-        <small>Opens on {ctx.title}</small>
+        <label className="cv-browser-incognito">
+          <input
+            type="checkbox"
+            checked={incognito}
+            onChange={(event) => setIncognito(event.target.checked)}
+          />
+          Incognito
+        </label>
         <button type="submit" disabled={!address.trim()}>
           Open
         </button>
@@ -155,7 +143,8 @@ function NewBrowser({
   );
 }
 
-type Section = (typeof sections)[number]["name"] | "Library";
+// Quick add opens Apps on its own. The Library already lists every app, so it has no category.
+type Section = (typeof sections)[number]["name"] | "Library" | "Apps";
 type Conversation = { thread: string; message?: string; room?: string };
 type ConversationItem = { conversation: Conversation; title: string; detail: string };
 type PickerProps = {
@@ -261,8 +250,6 @@ function NewFolder({
   );
 }
 
-const fieldLabels = { table: "", board: "Group by", calendar: "Date field" };
-
 function NewList({
   ctx,
   kind,
@@ -284,7 +271,7 @@ function NewList({
   const [draft, setDraft] = useState(() => {
     let free = "Tasks";
     for (let n = 2; !name && taken(free); n++) free = `Tasks ${n}`;
-    return { ...listDefaults[kind], name: name || free };
+    return name || free;
   });
   const [error, setError] = useState<unknown>(null);
   const [retry, setRetry] = useState<ListPlan>();
@@ -318,24 +305,6 @@ function NewList({
       setBusy(false);
     }
   }
-  const field = (key: keyof typeof draft, label: string, placeholder?: string) => (
-    <label>
-      {label}
-      <input
-        value={draft[key]}
-        placeholder={placeholder}
-        required={key !== "options" || kind === "board"}
-        disabled={busy}
-        autoFocus={key === "name"}
-        onFocus={key === "name" ? (event) => event.currentTarget.select() : undefined}
-        onChange={(event) => {
-          setDraft({ ...draft, [key]: event.target.value });
-          setRetry(undefined);
-          setError(null);
-        }}
-      />
-    </label>
-  );
   return (
     <form
       className="cv-list-form"
@@ -346,10 +315,21 @@ function NewList({
         void create();
       }}
     >
-      {field("name", "Name", "Tasks")}
-      {field("first", "First field")}
-      {kind !== "table" && field("field", fieldLabels[kind])}
-      {kind === "board" && field("options", "Columns", "To do, Doing, Done")}
+      <label>
+        Name
+        <input
+          autoFocus
+          required
+          value={draft}
+          disabled={busy}
+          onFocus={(event) => event.currentTarget.select()}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setRetry(undefined);
+            setError(null);
+          }}
+        />
+      </label>
       {error !== null && (
         <p role="alert">
           {typeof error === "string"
@@ -369,7 +349,6 @@ function NewList({
         </p>
       )}
       <footer>
-        <small>Saved in your Library for any canvas</small>
         <button type="submit" disabled={busy || held}>
           <Plus size={15} />
           {busy ? "Creating…" : retry && error ? "Try again" : "Create"}
@@ -381,7 +360,7 @@ function NewList({
 
 const markdown: LibraryItem = {
   title: "Note",
-  detail: "New file",
+  detail: "",
   source: { kind: "file", path: "Untitled.md" },
 };
 
@@ -818,6 +797,25 @@ export function CanvasAdd({
     folder,
   ]);
 
+  // Names that need a second line to tell their entries apart.
+  const repeated = useMemo(() => {
+    const seen = new Set<string>();
+    const twice = new Set<string>();
+    for (const { title } of list) {
+      const name = foldCase(title);
+      (seen.has(name) ? twice : seen).add(name);
+    }
+    return twice;
+  }, [list]);
+  // Where an item is kept, with a canvas folder shown by its canvas's name.
+  function place(item: LibraryItem) {
+    const path = containingFolder(item);
+    const root = path.split("/", 1)[0]!;
+    const canvas =
+      ctx.canvasTitles?.get(root) ?? (root && root === ctx.folder ? ctx.title : undefined);
+    return canvas ? canvas + path.slice(root.length) : path;
+  }
+
   function navigate(next: Section, path = "") {
     choose(undefined);
     setSection(next);
@@ -887,7 +885,6 @@ export function CanvasAdd({
         <Plus size={30} />
       </span>
       <span>New {freshKind}</span>
-      <small>{suggestion?.name || "Blank list"}</small>
     </button>
   );
   // Search puts existing matches before new ones, so Enter reuses what is there.
@@ -903,20 +900,12 @@ export function CanvasAdd({
         >
           <CanvasArtwork workspaceId={ctx.workspaceId} item={markdown} />
           <span>{markdown.title}</span>
-          <small>
-            <FileText size={13} />
-            {noteName || markdown.detail}
-          </small>
         </button>
       )}
       {showRoom && (
         <button className="cv-add-entry" onClick={() => add({ kind: "room" })}>
           <span className="cv-art" data-art="room" aria-hidden />
           <span>Room</span>
-          <small>
-            <MessageCircle size={13} />
-            Canvas chat
-          </small>
         </button>
       )}
       {showThreads &&
@@ -926,7 +915,6 @@ export function CanvasAdd({
               {mode === "new-thread" ? <Plus size={26} /> : <Link2 size={26} />}
             </span>
             <span>{mode === "new-thread" ? "New thread" : "Link thread"}</span>
-            <small>Private · T3 Code</small>
           </button>
         ))}
       {fresh}
@@ -936,7 +924,6 @@ export function CanvasAdd({
             <Globe size={30} />
           </span>
           <span>Browser</span>
-          <small>{address || "Open a web page"}</small>
         </button>
       )}
       {showImport && (
@@ -951,7 +938,6 @@ export function CanvasAdd({
             <HardDrive size={30} />
           </span>
           <span>Import files</span>
-          <small>From device</small>
         </button>
       )}
     </>
@@ -990,7 +976,7 @@ export function CanvasAdd({
     >
       {(!spotlight || selected) && (
         <div className="cv-add-head">
-          {(drafted || choosing || selected || (browsing && folder)) && (
+          {(drafted || choosing || selected || section === "Apps" || (browsing && folder)) && (
             <button
               aria-label="Back"
               disabled={savingList}
@@ -1144,22 +1130,7 @@ export function CanvasAdd({
             </div>
             {browsing && (
               <>
-                <div className="cv-add-device">
-                  <button
-                    onClick={() => {
-                      close();
-                      void importCanvasFiles(ctx);
-                    }}
-                  >
-                    <HardDrive size={16} />
-                    From device
-                  </button>
-                  <span title={ctx.folder}>Copy to {ctx.title}</span>
-                </div>
                 <div className="cv-add-folders">
-                  <span title={folder}>
-                    {ctx.canvasTitles?.get(folder) ?? (folder || "All files")}
-                  </span>
                   {!folder && onBrowseFiles && (
                     <button onClick={onBrowseFiles}>
                       <Files size={15} />
@@ -1254,7 +1225,11 @@ export function CanvasAdd({
                   item.sourceFiles?.includes(source.path + "/index.html") &&
                   !item.sourceFiles.includes(source.path + "/app.publish.json");
                 const action = location || direct ? "Open" : spotlight ? "Preview" : "Add";
-                const appDetail = direct ? "Open · Can use the internet" : "App";
+                const second = spotlight
+                  ? label
+                  : [direct && "Can use the internet", repeated.has(foldCase(title)) && place(item)]
+                      .filter(Boolean)
+                      .join(" · ");
                 return (
                   <div
                     key={
@@ -1325,21 +1300,7 @@ export function CanvasAdd({
                         {title}
                         {excerpt && <span className="cv-find-excerpt">{excerpt}</span>}
                       </span>
-                      <small>
-                        {spotlight || choosingFor
-                          ? label
-                          : source.kind === "app"
-                            ? appDetail
-                            : source.kind === "table"
-                              ? (source.view?.kind === "calendar"
-                                  ? "Calendar"
-                                  : source.view?.kind === "board"
-                                    ? "Board"
-                                    : "Table") +
-                                " · " +
-                                detail
-                              : detail}
-                      </small>
+                      {second && <small>{second}</small>}
                     </button>
                     {location && canvasFolder(location.canvas) !== ctx.folder && (
                       <button
@@ -1459,10 +1420,10 @@ export function CanvasAdd({
                     {needle
                       ? "No matches"
                       : browsing
-                        ? "This folder is empty."
+                        ? "Empty folder"
                         : library
-                          ? "Add a file from your device to get started."
-                          : "No apps in this folder yet."}
+                          ? "Import files from your device."
+                          : "No apps here yet."}
                   </p>
                 )}
             </div>

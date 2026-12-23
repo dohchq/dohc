@@ -29,7 +29,7 @@ export interface OpenWorkspace {
 }
 
 export function createOpenWorkspace(options: {
-  readonly signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">;
+  readonly signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId" | "resumeHome">;
   readonly list: WorkspaceListStore;
   readonly cache: ReadCache;
   /** A read of a workspace showed these messages, for the outbox's handoff. */
@@ -45,6 +45,7 @@ export function createOpenWorkspace(options: {
   const listeners = new Set<() => void>();
   const saved = cache.savedList(signIn);
   let chosen: string | null = null;
+  let resumeHome = signIn.resumeHome;
   let active = false;
   let stopped = false;
   let state: OpenWorkspaceState = {
@@ -104,6 +105,14 @@ export function createOpenWorkspace(options: {
   function update() {
     if (stopped || state.choosing) return;
     const listed = list.state();
+    if (resumeHome && listed.status === "ready" && signIn.isCurrent()) {
+      const home = listed.workspaces.find((entry) => entry.workspaceId === resumeHome);
+      resumeHome = undefined;
+      if (home?.role === "owner" && home.canOpen && home.showOnPhone) {
+        chosen = home.workspaceId;
+        saved?.chose(chosen);
+      }
+    }
     const selected =
       listed.status === "ready" ? selectOpenWorkspace(listed.workspaces, chosen) : null;
     const current = selected?.workspaceId ?? null;
@@ -131,6 +140,7 @@ export function createOpenWorkspace(options: {
       return () => void listeners.delete(listener);
     },
     choose(workspaceId) {
+      resumeHome = undefined;
       chosen = workspaceId;
       if (!stopped && signIn.isCurrent()) saved?.chose(workspaceId);
       endChoosing();

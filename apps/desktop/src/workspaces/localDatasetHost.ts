@@ -90,10 +90,6 @@ import {
   type StagedDatasetFiles,
   type StagingLimits,
 } from "@dohc/app-backend-runtime/dataset-blobs";
-import {
-  createLocalDatasetMigrations,
-  type PrepareLocalDatasetMigration,
-} from "./localDatasetMigration";
 import { createLocalDatasetRecovery } from "./localDatasetRecovery";
 import { createLocalDatasetTransfers, type DatasetTransferTarget } from "./localDatasetTransfer";
 import {
@@ -140,6 +136,12 @@ import {
   type IntakeFieldValue,
   type IntakeRecord,
 } from "./localIntakes";
+
+/**
+ * How many of a home's Collections keep a running worker. Using more than this in turn restarts workers, so it covers
+ * a canvas of twelve lists. With small lists each worker holds about 48 MiB until it has been idle for 30 seconds.
+ */
+const COLLECTION_WORKERS = 12;
 
 type SourceAdapter = Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
 type OwnerContext = { readonly owner: true };
@@ -206,7 +208,6 @@ export interface LocalDatasetHostOptions {
   persistentRuntime?: DatasetSupervisorOptions["runtime"];
   /** Electron supplies its installed, supervised compiler. Node tests may use the direct compiler. */
   compile?(source: string, path: string, signal: AbortSignal): Promise<string>;
-  maxWorkers?: number;
   /**
    * Bytes this computer keeps for the workspace's Collections: records, history,
    * files and app artifacts. Each Collection's own size limit (`capacityBytes`)
@@ -801,7 +802,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       directory: () =>
         supervisor ? folderOnce("workers") : localDatasetFolder(localState, "workers"),
       runtime: options.persistentRuntime,
-      maxWorkers: options.maxWorkers,
+      maxWorkers: COLLECTION_WORKERS,
       reopenWaitCapMs: 60_000,
       onMaintenanceError(scope) {
         console.warn("dataset_materialization_deferred", scope);
@@ -1225,16 +1226,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           release();
         });
     };
-    const migrations = createLocalDatasetMigrations({
-      workspaceId,
-      sourceWorkspaceId: workspaceId,
-      assertCurrent,
-      approvedArtifacts: (datasetId) => host.approvedArtifacts(owner, { workspaceId, datasetId }),
-      prepareMigrationCandidate: (input) => host.prepareMigration(owner, input),
-      approveMigrationCandidate: (input) =>
-        trackDatasetOperation(input.datasetId, () => host.approveMigration(owner, input)),
-      discardMigrationCandidate: (input) => host.discardMigration(owner, input),
-    });
     const transfers = createLocalDatasetTransfers({
       db,
       journal,
@@ -1509,17 +1500,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         });
       },
       prepare,
-      prepareMigration(input: PrepareLocalDatasetMigration) {
-        return tracked(() =>
-          migrations.prepareMigration({ ...input, signal: signal(input.signal) }),
-        );
-      },
-      approveMigration(input: Parameters<typeof migrations.approveMigration>[0]) {
-        return tracked(() =>
-          migrations.approveMigration({ ...input, signal: signal(input.signal) }),
-        ).then(changed);
-      },
-      discardMigration: migrations.discardMigration,
 
       discard(preparationId: string) {
         assertCurrent();
@@ -2289,7 +2269,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }
           changeListeners.clear();
           pending.clear();
-          migrations.clear();
           lifetime.abort();
           // Admitted Collection responses settle within their own deadline and still record their outcomes.
           await localApps.close();

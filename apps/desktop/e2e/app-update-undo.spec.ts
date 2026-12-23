@@ -9,7 +9,6 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
-  manageList,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasTable,
@@ -111,7 +110,7 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
 
     // Undo from the desktop: the list's History, then the earlier app version.
     const expenses = await placeCanvasTable(page, "Expenses");
-    await manageList(expenses, "History");
+    await widgetMenu(expenses, "History");
     const history = page.getByTestId("collection-history-panel");
     const change = history
       .locator("details")

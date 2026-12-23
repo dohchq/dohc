@@ -99,6 +99,7 @@ import {
   isYdocRemoteUpdatesPendingRefusal,
   isYdocUnsettledCloseRefusal,
   isWorkspaceUpdatingRefusal,
+  VersionFilesError,
   YdocReleasedWithSettleFailureError,
   YdocOwnerDraftPendingError,
   type EngineStoreRefusal,
@@ -151,6 +152,7 @@ import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { createFile } from "./workspaceFiles";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 import { type ActiveAgentRun } from "../agents/activeAgentRun";
+import { combineLayouts } from "@dohc/workspace-contracts/canvas";
 import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
@@ -688,6 +690,9 @@ export interface WorkspaceEngineCapture {
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
   switchVersion(versionId: string): Promise<WorkspaceVersionSwitchResult>;
+  // Writes the files the last switch to the active version could not. Null
+  // when versionId is not active.
+  finishVersionSwitch(versionId: string): Promise<WorkspaceVersionSwitchResult | null>;
   // One page of changed files between a version and a target (default Main),
   // with text sides hydrated for diffing. The first page (no afterPath)
   // captures the latest disk edits first so the answer is never stale; later
@@ -712,6 +717,9 @@ export interface WorkspaceEngineCapture {
     pair?: { sourceVersionId: string; targetVersionId: string },
   ): Promise<WorkspaceVersionConflictPage>;
   countOpenConflicts(): Promise<number>;
+  // Combines canvas layouts that two computers or people changed apart, and
+  // answers how many. A widget both changed stays open for the person.
+  combineCanvasLayouts(): Promise<number>;
   // Open conflicts a merge left, per version they came from, read from at most
   // `pageLimit` pages without any conflict's text. `more` says the list ran on.
   countOpenMergeConflicts(
@@ -2724,6 +2732,16 @@ export function createWorkspaceEngineCapture(
     return active?.id ?? ENGINE_MAIN_VERSION_ID;
   }
 
+  // The engine writes what the last switch to the active version could not,
+  // and names each file that still does not show it.
+  async function finishSwitchTo(
+    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    versionId: string,
+  ): Promise<WorkspaceVersionSwitchResult> {
+    await engine.setActiveVersion({ workspaceId, versionId });
+    return { activeVersionId: versionId, changedFileCount: 0 };
+  }
+
   async function listTextFileMetadata(
     engine: CaptureVersionedTextStore,
     versionId: string,
@@ -3145,6 +3163,22 @@ export function createWorkspaceEngineCapture(
       return { kind: "write-binary", path: snapshot.path, bytes };
     }
     return { kind: "write", path: snapshot.path, text: snapshot.text };
+  }
+
+  // A version change closes the open notes before the engine checks the
+  // files, so a note's own file can stop it first. Name that file too.
+  function blockedByNoteFile(path: string, error: unknown): unknown {
+    if (!(error instanceof DaemonRefusalError)) return error;
+    const reason = isFileLockedRefusal(error)
+      ? "open"
+      : error.message === "file-write-incomplete"
+        ? "unwritten"
+        : null;
+    if (reason === null) return error;
+    return new VersionFilesError(
+      { kind: "blocked", files: [{ reason, count: 1, files: [{ path }] }] },
+      error,
+    );
   }
 
   function versionRefusalError(error: unknown, fallbackName?: string): Error | null {
@@ -7563,7 +7597,9 @@ export function createWorkspaceEngineCapture(
           // so a session still live on the old version would settle a stale
           // projection into a version it no longer owns. Vacate live sessions
           // first, exactly as switchVersion does.
-          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version");
+          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version", {
+            failure: blockedByNoteFile,
+          });
           await prepareVersionCopy(engine, fromVersionId);
           const version = await engine.createNamedVersion({
             workspaceId,
@@ -7580,9 +7616,23 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          await engine.setActiveVersion({ workspaceId, versionId: version.id });
+          try {
+            await engine.setActiveVersion({ workspaceId, versionId: version.id });
+          } catch (error) {
+            if (error instanceof VersionFilesError) error.versionMade = true;
+            throw error;
+          }
           return versionsSnapshot(engine, true);
         });
+      });
+    },
+
+    finishVersionSwitch(versionId) {
+      return enqueueResult("finish version switch", async () => {
+        const engine = await engineStore();
+        return versionId === (await activeVersionIdOf(engine))
+          ? await finishSwitchTo(engine, versionId)
+          : null;
       });
     },
 
@@ -7590,9 +7640,7 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("switch version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
-        if (versionId === fromVersionId) {
-          return { activeVersionId: fromVersionId, changedFileCount: 0 };
-        }
+        if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
         // Fail closed before any mutation: an unknown target throws here.
         await listTextFileMetadata(engine, versionId);
         const target = (await engine.listVersions({ workspaceId, includeArchived: true })).find(
@@ -7610,7 +7658,9 @@ export function createWorkspaceEngineCapture(
           // now-active version (two-canonical / two-lineage corruption). Flush +
           // release every live session first so the switch starts from a quiesced,
           // single-canonical folder. A teardown failure fails the switch.
-          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions");
+          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions", {
+            failure: blockedByNoteFile,
+          });
           // The daemon watcher owns the source version. Force it to settle
           // before comparing heads, otherwise both the changed-file count and
           // the version being left can be based on pre-save state.
@@ -7633,14 +7683,20 @@ export function createWorkspaceEngineCapture(
           for (const path of changedPaths) {
             if (beforeByPath.get(path) !== afterByPath.get(path)) changedFileCount += 1;
           }
+          const adoptRecords = () => {
+            // A cursor from the previous version can skip this version's first notes.
+            backgroundAdoption = null;
+            scheduleCollectionAdoptions(engine);
+          };
           try {
             await engine.setActiveVersion({ workspaceId, versionId });
           } catch (error) {
+            // This one changed the version, and only some files stayed behind.
+            if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
+              adoptRecords();
             throw versionRefusalError(error, target?.name) ?? error;
           }
-          // A cursor from the previous version can skip this version's first notes.
-          backgroundAdoption = null;
-          scheduleCollectionAdoptions(engine);
+          adoptRecords();
           return { activeVersionId: versionId, changedFileCount };
         });
       });
@@ -7925,6 +7981,81 @@ export function createWorkspaceEngineCapture(
 
     async deleteRetainedCopies(copies) {
       return await (await engineStore()).deleteRetainedCopies(copies);
+    },
+
+    combineCanvasLayouts() {
+      return enqueueResult("combine canvas layouts", async () => {
+        const engine = await engineStore();
+        const isLayout = ({ path, metadata, base }: VersionedTextConflictRecord) =>
+          metadata.origin === "sync" &&
+          isCanvasLayoutPath(path) &&
+          // The engine opens this kind when another computer's resolution differs from this one's
+          // file. Its base is that computer's copy, so a change missing here would look undone here.
+          // A save the server made is "sync" too, but says what it did.
+          !(base.metadata?.origin === "sync" && !base.metadata.summary);
+        const open: VersionedTextConflictRecord[] = [];
+        let afterConflictId: string | undefined;
+        do {
+          const input = {
+            workspaceId,
+            status: "open" as const,
+            ...(afterConflictId !== undefined ? { afterConflictId } : {}),
+          };
+          let page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
+          // A page with bodies can end sooner, so continue from the page that was read.
+          if (page.conflicts.some(isLayout)) page = await engine.listTextConflicts(input);
+          open.push(...page.conflicts.filter(({ path }) => isCanvasLayoutPath(path)));
+          afterConflictId = page.nextAfterConflictId ?? undefined;
+        } while (afterConflictId !== undefined);
+        const combinable = open
+          .filter(isLayout)
+          .flatMap(({ id, path, targetVersionId, base, current, incoming }) => {
+            // Settling one of several leaves the others out of date, so the person chooses.
+            const alone = !open.some(
+              (other) =>
+                other.id !== id && other.path === path && other.targetVersionId === targetVersionId,
+            );
+            if (
+              !alone ||
+              base.text === undefined ||
+              current.text === undefined ||
+              incoming.text === undefined ||
+              incoming.path !== current.path
+            )
+              return [];
+            try {
+              return [{ id, path, text: combineLayouts(base.text, current.text, incoming.text) }];
+            } catch {
+              // Both changed one widget, so the person chooses.
+              return [];
+            }
+          });
+        if (combinable.length === 0) return 0;
+        await engine.flushCapture?.();
+        let combined = 0;
+        for (const { id, path, text } of combinable) {
+          try {
+            const result = await engine.resolveTextConflict({
+              workspaceId,
+              conflictId: id,
+              resolution: { kind: "apply-merged", text },
+              metadata: {
+                origin: "api",
+                summary: "Combined canvas changes made apart",
+                correlationId: `conflict-${id}`,
+              },
+            });
+            combined += 1;
+            if (!result.placed) throw new Error("The combined layout is not in the folder.");
+          } catch (error) {
+            // The canvas changed again after the conflict opened, so the person chooses.
+            if (isConflictStaleTargetCause(error)) continue;
+            onError(`combine canvas layout ${path}`, error);
+          }
+        }
+        if (combined > 0) await engine.reconcileCapture?.();
+        return combined;
+      });
     },
 
     resolveConflict(conflictId, resolution, pair) {

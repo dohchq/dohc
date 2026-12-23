@@ -71,11 +71,12 @@ async function openEngineDoc(
     await openHomeFile(page, path);
   }
   // Engine mode has no read/source Edit gate — the WYSIWYG editor is the whole
-  // surface. Wait for it to take over (the local-editor Edit toggle disappears
-  // once the engine session is live) so a keystroke can never land on the brief
-  // pre-open local editor.
+  // surface. Wait for it to take over so a keystroke can never land on the brief
+  // pre-open local editor. A widget shows no Edit toggle while a note opens, so
+  // the opening state going away is what says so there.
+  await expect(page.getByTestId("markdown-editor")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId("markdown-open-state")).toHaveCount(0, { timeout: 15_000 });
   await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
-  await expect(page.getByTestId("markdown-editor")).toBeVisible();
 }
 
 function recoveryToast(page: import("@playwright/test").Page) {

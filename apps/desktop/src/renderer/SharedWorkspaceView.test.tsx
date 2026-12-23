@@ -1211,6 +1211,68 @@ it("opens only the selected shared build, and closes it when the grant disappear
   expect(called("publishOwnerApp")).toEqual([]);
 });
 
+it("says a shared app stopped working in place of its blank frame, and opens it again", async () => {
+  const id = crypto.randomUUID();
+  const reference = "A".repeat(43);
+  const publicationId = "b".repeat(64);
+  files = [`canvas-${id}/canvas.dohc.json`];
+  fake("readWorkspaceText").mockResolvedValue({
+    text: JSON.stringify({
+      version: 1,
+      id,
+      title: "Print fair",
+      roomId: "room-1",
+      channelName: "Print fair room",
+      cards: [
+        {
+          id: crypto.randomUUID(),
+          reference,
+          z: 1,
+          bounds: { x: 0, y: 0, width: 400, height: 300 },
+        },
+      ],
+    }),
+    truncated: false,
+    contentHash: "h1",
+  });
+  fake("describeWorkReferences").mockResolvedValue({
+    links: [{ reference, open: null, kind: null }],
+  });
+  fake("appView").mockImplementation(
+    async ({ action, viewId }: { action: string; viewId: string }) => {
+      if (action === "inspectReceived") return { kind: "received", publicationId };
+      if (action === "close") return { kind: "closed", viewId };
+      return {
+        kind: "opened",
+        viewId,
+        publicationId,
+        partition: "isolated",
+        url: "http://127.0.0.1:4000/bootstrap",
+      };
+    },
+  );
+  const message = "This app stopped working. Tell the person who shared it with you.";
+  const opens = () => called("appView").filter(([input]) => input.action === "openReceived");
+  const crash = (viewId: string) =>
+    act(() => {
+      for (const [listener] of called("onAppViewEvent"))
+        listener({ kind: "app-crashed", viewId, message });
+    });
+  render(show(withShare({ access: "view" })));
+  const card = await screen.findByRole("article", { name: "Shared app" });
+  fireEvent.click(within(card).getByRole("button", { name: "Open app" }));
+  await waitFor(() => expect(card.querySelector("webview")).not.toBeNull());
+  crash("another-view");
+  expect(card.querySelector("webview")).not.toBeNull();
+  crash(opens()[0]![0].viewId);
+  await within(card).findByText(message);
+  expect(card.querySelector("webview")).toBeNull();
+  fireEvent.click(within(card).getByRole("button", { name: "Open app" }));
+  await waitFor(() => expect(card.querySelector("webview")).not.toBeNull());
+  expect(within(card).queryByText(message)).toBeNull();
+  expect(opens()).toHaveLength(2);
+});
+
 // A received canvas with a Room card, and this device's copy of its Room.
 function receivedRoomCanvas(access: "view" | "comment") {
   const canvasId = crypto.randomUUID();

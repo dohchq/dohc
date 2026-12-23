@@ -255,7 +255,7 @@ it("keeps a taken name and a refused store from creating anything", async () => 
   fireEvent.click(await screen.findByRole("button", { name: "New board" }));
   fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Orders" } });
   fireEvent.click(screen.getByRole("button", { name: "Create" }));
-  expect(screen.getByRole("alert").textContent).toBe("Orders already exists. Choose another name.");
+  expect(screen.getByRole("alert").textContent).toBe("Orders already exists.");
   cleanup();
   api.dataset.mockRejectedValueOnce(
     collectionsRefusalError({ kind: "unclaimed", words: "Choose a computer." }),
@@ -360,6 +360,44 @@ it("offers the live apps and addressed tables, hiding shared apps, sites that bu
   expect(close).toHaveBeenCalledOnce();
 });
 
+it("shows a second line only for a shared name or an app that can use the internet", async () => {
+  const ctx = context();
+  ctx.directOpen = true;
+  ctx.canvasTitles = new Map([[folder, "Print fair"]]);
+  api.listSites.mockResolvedValueOnce({
+    sites: ["garden", `${folder}/orders`, "orders"].map((root) => ({
+      root,
+      authority: { kind: "workspace" },
+      title: root === "garden" ? "Garden" : "Orders",
+      sourceFiles: [`${root}/${root === "garden" ? "index.html" : "app.publish.json"}`],
+    })),
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={ctx} close={vi.fn()} onThread={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Garden");
+  await screen.findByText("Items");
+  expect(screen.getByText("Link thread")).toBeTruthy();
+  expect([...document.querySelectorAll(".cv-add-entry > small")].map((e) => e.textContent)).toEqual(
+    ["Can use the internet", "Print fair/orders", "orders"],
+  );
+});
+
+it("shows only apps from Quick add, with a way back to the Library", async () => {
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={context()} close={vi.fn()} initialSection="Apps" />
+    </WorkspaceSessionProvider>,
+  );
+  await screen.findByText("Place order");
+  expect(screen.queryByText("Note")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(screen.getByRole("heading").textContent).toBe("Add to canvas");
+  expect(screen.getByText("Note")).toBeTruthy();
+});
+
 it("opens a named board draft from Add and keeps the query on Back", async () => {
   const { ctx } = emptyHome();
   const input = screen.getByLabelText("Search library");
@@ -369,7 +407,8 @@ it("opens a named board draft from Add and keeps the query on Back", async () =>
   expect(screen.queryByLabelText("Name")).toBeNull();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "Name" }).value).toBe("Spring Fair");
-  expect(screen.getByLabelText("Columns")).toBeTruthy();
+  // The name is all it asks for.
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("new board Spring Fair");
   expect(ctx.open).not.toHaveBeenCalled();
@@ -427,12 +466,17 @@ it("offers familiar names and takes a web address only as far as the editable fo
     ["kanban", "New board"],
     ["calendars", "New calendar"],
     ["Groceries board", "New board"],
-    ["files", "From device"],
     ["plan.md", "No matches"],
   ] as const) {
     fireEvent.change(input, { target: { value } });
     expect(screen.getByText(label)).toBeTruthy();
   }
+  fireEvent.change(input, { target: { value: "files" } });
+  expect(
+    screen
+      .getAllByRole("button", { name: "Import files" })
+      .some((button) => button.classList.contains("cv-add-entry")),
+  ).toBe(true);
   const address = "https://example.org/March";
   fireEvent.change(input, { target: { value: address } });
   fireEvent.keyDown(input, { key: "Enter" });
@@ -569,7 +613,7 @@ it("waits for a delayed match before Enter and keeps Room after it", async () =>
     ],
   });
   await screen.findByRole("button", { name: /^Add Room bookings/ });
-  expect(screen.getByText("Canvas chat")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Room" })).toBeTruthy();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(ctx.open).toHaveBeenCalledExactlyOnceWith({ kind: "app", path: "rooms" });
 });
@@ -1215,9 +1259,8 @@ it("copies from the device to the original canvas even after the sheet closes", 
   api.importWorkspaceFiles.mockReturnValueOnce(work.promise);
   const { ctx, close } = picker();
   await screen.findByText("Place order");
-  fireEvent.click(screen.getByText("Files"));
-  fireEvent.click(screen.getByText("From device"));
-  expect(close).toHaveBeenCalledOnce();
+  fireEvent.click(screen.getByRole("button", { name: "Import files" }));
+  expect(close).not.toHaveBeenCalled();
   expect(api.importWorkspaceFiles).toHaveBeenCalledWith({
     workspaceId: "home",
     targetDir: folder,
@@ -1405,14 +1448,18 @@ it("lets someone check a pasted address before opening it", async () => {
   expect(screen.getByLabelText<HTMLInputElement>("Web address").value).toBe(address);
   expect(ctx.open).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
-  expect(ctx.open).toHaveBeenCalledWith(expect.objectContaining({ kind: "browser", url: address }));
+  expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
+    kind: "browser",
+    url: address,
+    profile: "default",
+  });
 });
 
 it("opens a web page on this canvas from the Browser section, refusing what it can't open", async () => {
   const { ctx, close } = picker();
   fireEvent.click(screen.getByRole("button", { name: "Browser" }));
   const address = screen.getByLabelText("Web address");
-  expect(address.getAttribute("placeholder")).toBe("https://example.com or localhost:3000");
+  expect(address.getAttribute("placeholder")).toBe("example.com");
   expect(screen.getByRole("button", { name: "Open" })).toHaveProperty("disabled", true);
   fireEvent.change(address, { target: { value: "file:///C:/secret.txt" } });
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
@@ -1422,7 +1469,7 @@ it("opens a web page on this canvas from the Browser section, refusing what it c
   expect(ctx.open).not.toHaveBeenCalled();
   fireEvent.change(address, { target: { value: "localhost:3000/shop" } });
   expect(screen.queryByRole("alert")).toBeNull();
-  fireEvent.click(screen.getByRole("radio", { name: /^Incognito/ }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Incognito" }));
   fireEvent.click(screen.getByRole("button", { name: "Open" }));
   expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
     kind: "browser",

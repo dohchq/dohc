@@ -340,8 +340,19 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
   // A person naming an automatic tab wins even if they kept its original text.
   if (base.autoTitle && !local.autoTitle && disk.autoTitle)
     return { ...disk, title: local.title, autoTitle: undefined, cards };
+  if (base.autoTitle && !disk.autoTitle && local.autoTitle) return { ...disk, cards };
   const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
   return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
+}
+
+/**
+ * Combines two saved layouts that changed apart. Two computers holding the same pair get the same
+ * text, whichever copy each calls its own. Throws when both changed one card, or a copy is unreadable.
+ */
+export function combineLayouts(base: string, one: string, other: string): string {
+  const [first, second] = one < other ? [one, other] : [other, one];
+  const read = (text: string) => Layout.parse(JSON.parse(text));
+  return print(mergeLayout(read(base), read(first), read(second)));
 }
 
 type Shown = Pick<WorkCard, "reference" | "view">;

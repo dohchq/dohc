@@ -49,7 +49,14 @@ import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
-import { editorKind, recordName, rowText, shownValue, supportsSearch } from "./collectionFields";
+import {
+  editorKind,
+  fieldEditorRoute,
+  recordName,
+  rowText,
+  shownValue,
+  supportsSearch,
+} from "./collectionFields";
 import { CollectionSearchBar } from "./CollectionSearchBar";
 import {
   canUndo,
@@ -645,10 +652,7 @@ export function RecordScreen() {
   const lead = leadField(table);
   const title = recordName(lead, record.values, files, relations);
   const edit = (fieldId: string, value?: RecordValue) =>
-    router.push({
-      pathname: "/collection-field",
-      params: { field: fieldId, ...(value === undefined ? {} : { value: JSON.stringify(value) }) },
-    });
+    router.push(fieldEditorRoute(fieldId, value));
   // Reads the record again, then opens the editor with what the person entered, if the same record is still open and
   // on top, so no editor opened meanwhile sits under it, and its field still takes a change.
   const reload = async ({ change }: RecordChange) => {

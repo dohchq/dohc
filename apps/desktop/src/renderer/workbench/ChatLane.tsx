@@ -124,7 +124,6 @@ export function ChatLane(props: {
     canvasTitles?: ReadonlyMap<string, string>;
     picker: ReactNode;
     picture: ReactNode;
-    emptyAction?: ReactNode;
     emptyLabel?: string;
     replyDraft: (messageId: string) => TextDraft;
   };
@@ -800,8 +799,7 @@ export function ChatLane(props: {
         {...(props.onUndoRun ? { onUndoRun: props.onUndoRun } : {})}
         loading={loading}
         emptyPicture={room.picture}
-        emptyAction={room.emptyAction}
-        emptyLabel={room.emptyLabel ?? "Send a message to the Room"}
+        emptyLabel={room.emptyLabel}
         failed={
           failed ? (
             <RetryRow testId="chats-lane-retry" onRetry={readAgain}>

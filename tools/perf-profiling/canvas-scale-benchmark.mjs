@@ -2079,6 +2079,8 @@ async function main() {
         await page.mouse.down();
         await page.mouse.move(point.x - 300, point.y - 120, { steps: 40 });
         await page.mouse.move(point.x, point.y, { steps: 40 });
+        // Letting go while moving would flick the canvas.
+        await sleep(120);
         await page.mouse.up();
       });
       const zoom = await frames(instance, async () => {
@@ -2109,7 +2111,34 @@ async function main() {
           await page.mouse.up();
         });
       }
-      return { pan, zoom, drag };
+      // Last, because these move the camera away from the points measured above.
+      const press = async (name, times) => {
+        for (let i = 0; i < times; i++) {
+          await page.getByRole("button", { name, exact: true }).click();
+          await sleep(220);
+        }
+      };
+      const zoomButton = await frames(instance, async () => {
+        await press("Zoom out", 3);
+        await press("Zoom in", 3);
+      });
+      // Fitting from a fitted view would move nothing.
+      await press("Zoom out", 2);
+      const fit = await frames(instance, () => press("Fit to canvas", 1));
+      const from = await page.evaluate(emptyStagePoint);
+      let flick = null;
+      if (from)
+        flick = await frames(instance, async () => {
+          await page.mouse.move(from.x, from.y);
+          await page.mouse.down();
+          for (let i = 1; i <= 10; i++) {
+            await page.mouse.move(from.x - i * 16, from.y - i * 6);
+            await sleep(8);
+          }
+          await page.mouse.up();
+          await sleep(1000);
+        });
+      return { pan, zoom, drag, zoomButton, fit, flick };
     }
 
     // One trusted Pen stroke in Draw mode on a canvas with a large sketch, then Undo drawing. strokeMs
@@ -3020,6 +3049,18 @@ async function main() {
         p95Ms: pick(matureOk, (r) => r.interaction.drag?.p95Ms),
         maxHitchMs: pick(matureOk, (r) => r.interaction.drag?.maxHitchMs),
       },
+      zoomButton: {
+        p95Ms: pick(matureOk, (r) => r.interaction.zoomButton?.p95Ms),
+        maxHitchMs: pick(matureOk, (r) => r.interaction.zoomButton?.maxHitchMs),
+      },
+      fit: {
+        p95Ms: pick(matureOk, (r) => r.interaction.fit?.p95Ms),
+        maxHitchMs: pick(matureOk, (r) => r.interaction.fit?.maxHitchMs),
+      },
+      flick: {
+        p95Ms: pick(matureOk, (r) => r.interaction.flick?.p95Ms),
+        maxHitchMs: pick(matureOk, (r) => r.interaction.flick?.maxHitchMs),
+      },
       library: {
         openMs: pick(matureOk, (r) => r.interaction.library?.openMs),
         searchMs: pick(matureOk, (r) => r.interaction.library?.searchMs),
@@ -3171,7 +3212,7 @@ export function headlineMetrics(report) {
   put("mature.typing.agentLoad.p50Ms", metric(p50(i.typingUnderAgentLoad?.p50Ms), "ms"));
   put("mature.typing.agentLoad.p95Ms", metric(p50(i.typingUnderAgentLoad?.p95Ms), "ms"));
   put("mature.typing.agentLoad.maxMs", metric(p50(i.typingUnderAgentLoad?.maxMs), "ms"));
-  for (const gesture of ["pan", "zoom", "drag"]) {
+  for (const gesture of ["pan", "zoom", "drag", "zoomButton", "fit", "flick"]) {
     put(`mature.${gesture}.frameP95Ms`, metric(p50(i[gesture]?.p95Ms), "ms"));
     put(`mature.${gesture}.maxHitchMs`, metric(p50(i[gesture]?.maxHitchMs), "ms"));
   }
