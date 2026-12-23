@@ -331,6 +331,21 @@ it.each(["saves", "fails"])(
   },
 );
 
+it("lets go of a widget still being saved once a newer move of it is saved at once", () => {
+  const onMove = vi.fn<(moves: readonly Move[]) => void | Promise<void>>();
+  onMove.mockReturnValueOnce(new Promise(() => {}));
+  const { show, grip, at, frame } = setup([card("a", 0)], { onMove });
+  fireEvent.keyDown(grip("a"), { key: "ArrowRight" });
+  fireEvent.keyDown(grip("a"), { key: "ArrowRight" });
+  show({ placements: [card("a", 16)] });
+  frame(12);
+  expect(at("a")).toBe("translate(16px, 0px)");
+  expect(onMove.mock.calls.map(([[move]]) => [move!.from.x, move!.to.x])).toEqual([
+    [0, 8],
+    [8, 16],
+  ]);
+});
+
 it("grows a widget from its card and shrinks it back, turning around midway", () => {
   // The expanded widget fills 900 by 800, 50 from the left and 100 from the top.
   const box = { offsetLeft: 50, offsetTop: 100, offsetWidth: 900, offsetHeight: 800 };

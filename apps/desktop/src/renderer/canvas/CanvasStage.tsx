@@ -444,12 +444,19 @@ function CanvasStageInner(props: Props) {
   function move(moves: readonly Move[], input: MoveInput) {
     for (const { id, to } of moves) cardMotion.place(id, to);
     const saving = props.onMove?.(moves, input);
-    if (!saving) return;
     const places = new Map(moves.map(({ id, to }) => [id, to]));
+    const release = (anywhere: boolean) =>
+      setHeld((all) => {
+        const left = [...all].filter(
+          ([id, at]) => !places.has(id) || (!anywhere && places.get(id) !== at),
+        );
+        return left.length === all.size ? all : new Map(left);
+      });
+    // A move saved at once takes over from one still being saved.
+    if (!saving) return release(true);
     setHeld((all) => new Map([...all, ...places]));
-    const release = () =>
-      setHeld((all) => new Map([...all].filter(([id, bounds]) => places.get(id) !== bounds)));
-    void saving.then(release, release);
+    const settled = () => release(false);
+    void saving.then(settled, settled);
   }
 
   const step = useCallback(
