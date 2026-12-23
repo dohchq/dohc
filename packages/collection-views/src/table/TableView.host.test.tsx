@@ -412,4 +412,57 @@ describe("what the host allows and has not confirmed", () => {
     press("Enter");
     expect(editor()).toBeNull();
   });
+
+  it("lands a box once when the save of a tick made here is confirmed, and at no other time", () => {
+    const { store, set } = statusStore({ "rec-b:done": { state: "pending", value: true } });
+    const { grid, cell, press } = setup({ cellStatuses: store });
+    const box = (row: number) => within(cell(row, 2)).getByRole("checkbox");
+    const landed = () => grid.querySelectorAll(".dohc-landed").length;
+    const pending = (value: boolean): TableCellStatus => ({ state: "pending", value });
+    // A save nobody made here, such as one still out when the table opened.
+    set({});
+    expect(landed()).toBe(0);
+
+    fireEvent.click(box(0));
+    set({ "rec-a:done": pending(true) });
+    expect(landed()).toBe(0);
+    set({});
+    expect(box(0).classList.contains("dohc-landed")).toBe(true);
+    expect(landed()).toBe(1);
+    fireEvent.animationEnd(box(0));
+    expect(landed()).toBe(0);
+
+    // The same cell saving again, for an edit that was not a tick.
+    set({ "rec-a:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+
+    fireEvent.click(cell(1, 2));
+    press(" ");
+    set({ "rec-b:done": pending(true) });
+    set({});
+    expect(box(1).classList.contains("dohc-landed")).toBe(true);
+    fireEvent.animationEnd(box(1));
+
+    // A tick that failed, even once a retry saves it, and a tick taken back.
+    fireEvent.click(box(0));
+    set({ "rec-a:done": pending(true) });
+    set({
+      "rec-a:done": { state: "unconfirmed", value: true, reason: "Save failed", retry: vi.fn() },
+    });
+    set({ "rec-a:done": pending(true) });
+    set({});
+    expect(landed()).toBe(0);
+  });
+
+  it("does not land a box for each row a bulk edit saves", () => {
+    const { store, set } = statusStore();
+    const { grid } = setup({ cellStatuses: store });
+    set({
+      "rec-a:done": { state: "pending", value: true },
+      "rec-b:done": { state: "pending", value: true },
+    });
+    set({});
+    expect(grid.querySelectorAll(".dohc-landed")).toHaveLength(0);
+  });
 });

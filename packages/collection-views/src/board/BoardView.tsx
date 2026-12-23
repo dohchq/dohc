@@ -17,7 +17,7 @@ import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
-import type { CollectionCellChange, TableCellStatuses } from "../table/TableView";
+import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
 import {
   FieldTypeIcon,
@@ -27,6 +27,7 @@ import {
   optionTone,
   shortDate,
 } from "../values";
+import { noteTick, useTickLanding } from "../useTickLanding";
 
 export interface BoardViewProps {
   schema: CollectionSchema;
@@ -175,15 +176,19 @@ function CardProperty({
   field,
   label,
   indexed,
+  status,
   personLabel,
   onToggle,
 }: {
   field: FieldDefinition;
   label: string;
   indexed: CollectionIndexedValue | undefined;
+  status: TableCellStatus | undefined;
   personLabel?: PersonLabel;
   onToggle?: (next: boolean) => void;
 }) {
+  const ticks = useRef(new Set<string>());
+  const box = useTickLanding<SVGSVGElement>(ticks, field.name, status);
   const value = indexed?.value ?? null;
   if (field.type === "checkbox") {
     const checked = value === true;
@@ -198,10 +203,11 @@ function CardProperty({
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
+            noteTick(ticks, field.name, !checked);
             onToggle(!checked);
           }}
         >
-          <Icon size={13} strokeWidth={1.9} aria-hidden />
+          <Icon ref={box} size={13} strokeWidth={1.9} aria-hidden />
           {label}
         </button>
       );
@@ -385,6 +391,7 @@ function BoardCardBody({
               field={field}
               label={fieldLabel?.(field.name) ?? field.name}
               indexed={indexed}
+              status={statuses.get(record.id, field.name)}
               personLabel={personLabel}
               onToggle={
                 interactive && onCellChange && field.type === "checkbox"

@@ -70,6 +70,7 @@ const changeFileOf = (message: ChatMessageRecord) =>
 const NO_IDS: readonly string[] = [];
 const NO_MESSAGES: ChatMessageRecord[] = [];
 const NO_DECISIONS: ChatDecisionRecord[] = [];
+const SETTLE_MS = 250;
 const NO_RUNS: Readonly<Record<string, ChatRunRecord>> = {};
 
 // A Room's conversation. The lane shows every chat-lane thread of the Room's
@@ -164,6 +165,8 @@ export function ChatLane(props: {
   // Every response is guarded by the mount token so a slow answer for a group
   // the user left never repaints the one they opened.
   const token = useRef(0);
+  // Only a run seen at work here settles, so opening a Room never replays one.
+  const seenRuns = useRef(new Set<string>());
   const listRef = useRef<ChatMessageListHandle | null>(null);
   const composerHandle = useRef<MentionComposerHandle>(null);
   const focusComposer = room.focusComposer;
@@ -208,6 +211,7 @@ export function ChatLane(props: {
     setSending(false);
     return () => {
       token.current += 1;
+      seenRuns.current.clear();
     };
   }, [channelId, workspaceId]);
 
@@ -247,6 +251,24 @@ export function ChatLane(props: {
     return () => cancelAnimationFrame(frame);
   }, [flashMessageId]);
 
+  // The message settling into place: one this person sent, or the last of an agent's run.
+  const [settledMessageId, setSettledMessageId] = useState<string | null>(null);
+  useEffect(() => {
+    if (settledMessageId === null) return;
+    const timer = window.setTimeout(() => setSettledMessageId(null), SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [settledMessageId]);
+  const liveRunId = dispatch?.liveRunId ?? null;
+  useEffect(() => {
+    if (liveRunId !== null) seenRuns.current.add(liveRunId);
+    if (seenRuns.current.size === 0) return;
+    for (const message of messages.toReversed()) {
+      const run = runs[message.id];
+      if (run?.endedAtMs === undefined || !seenRuns.current.delete(run.runId)) continue;
+      if (run.exitCode === 0) setSettledMessageId(message.id);
+    }
+  }, [liveRunId, messages, runs]);
+
   const pending = usePendingSends();
   const conversation = `group:${channelId}`;
   const onLocalPost = room.onLocalPost;
@@ -283,6 +305,7 @@ export function ChatLane(props: {
       ...(saved.thread ? { thread: saved.thread } : {}),
       ...(message ? { message } : {}),
     });
+    setSettledMessageId(saved.id);
     void refresh(saved.threadId);
   });
 
@@ -456,7 +479,6 @@ export function ChatLane(props: {
     [answer, postThreadIds],
   );
 
-  const liveRunId = dispatch?.liveRunId ?? null;
   const resumeDispatch = useCallback(
     (targetThreadId?: string) => void resume(targetThreadId),
     [resume],
@@ -918,6 +940,7 @@ export function ChatLane(props: {
         listRef={listRef}
         firstUnreadMessageId={firstUnreadMessageId}
         flashMessageId={flashMessageId}
+        settledMessageId={settledMessageId}
       />
       <DispatchAnnouncement
         testId="chats-lane-dispatch-announcement"

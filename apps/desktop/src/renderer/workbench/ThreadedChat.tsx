@@ -115,6 +115,7 @@ export function ThreadedChat(props: {
   listRef: RefObject<ChatMessageListHandle | null>;
   firstUnreadMessageId?: string | null;
   flashMessageId?: string | null;
+  settledMessageId?: string | null;
   asking?: boolean;
   onAskAgent?: (message: ChatMessageRecord, revealRoom: () => void) => void;
   canAskAgent?: (message: ChatMessageRecord) => boolean;
@@ -509,6 +510,7 @@ export function ThreadedChat(props: {
             mentionCandidates={mentionCandidates}
             onOpenPath={props.onOpenPath}
             flashMessageId={props.flashMessageId}
+            settledMessageId={props.settledMessageId}
             reactionControls={props.reactionControls}
             renderMessageFooter={renderStreamFooter}
             rowActions={streamActions}
@@ -570,6 +572,7 @@ export function ThreadedChat(props: {
           rowActions={threadActions}
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
+          settledMessageId={props.settledMessageId}
           working={working && workingRootId === openRootId ? working : null}
           banner={
             streamShown ? undefined : (

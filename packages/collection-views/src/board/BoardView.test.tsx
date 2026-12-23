@@ -356,4 +356,40 @@ describe("BoardView", () => {
     });
     expect(screen.getByText("Save failed")).toBeTruthy();
   });
+
+  it("lands a card's box when its own tick is saved, and not when the save fails", () => {
+    const { store, set } = statusStore();
+    const groups = [
+      makeGroup("todo", [
+        makeRecord("rec-a", [
+          indexedValue("title", "Write the spec"),
+          indexedValue("status", "todo"),
+          indexedValue("done", false),
+        ]),
+      ]),
+    ];
+    const { container } = render(
+      <BoardView
+        schema={makeSchema()}
+        groups={groups}
+        groupBy="status"
+        visibleFields={["title", "done"]}
+        onCellChange={vi.fn()}
+        cellStatuses={store}
+      />,
+    );
+    const landed = () => container.querySelectorAll(".dohc-landed").length;
+    const toggle = () => fireEvent.click(screen.getByRole("checkbox", { name: "done" }));
+    toggle();
+    set({ "rec-a:done": { state: "pending", value: true } });
+    set({
+      "rec-a:done": { state: "unconfirmed", value: true, reason: "Save failed", retry: vi.fn() },
+    });
+    set({});
+    expect(landed()).toBe(0);
+    toggle();
+    set({ "rec-a:done": { state: "pending", value: true } });
+    set({});
+    expect(landed()).toBe(1);
+  });
 });

@@ -259,4 +259,21 @@ describe("a record's properties", () => {
     });
     expect(view.changes).toEqual([]);
   });
+
+  it("lands a ticked box when its save is confirmed, and not for another record", () => {
+    const { store, set } = statusStore();
+    const view = renderProperties({ cellStatuses: store });
+    const box = () => within(row("done")).getByRole("checkbox");
+    fireEvent.click(box());
+    set({ "rec-a:done": { state: "pending", value: true } });
+    expect(box().classList.contains("dohc-landed")).toBe(false);
+    set({});
+    expect(box().classList.contains("dohc-landed")).toBe(true);
+    fireEvent.animationEnd(box());
+
+    fireEvent.click(box());
+    set({ "rec-a:done": { state: "pending", value: true } });
+    view.rerender({ cellStatuses: store, record: record("rec-b", "Task b") });
+    expect(box().classList.contains("dohc-landed")).toBe(false);
+  });
 });

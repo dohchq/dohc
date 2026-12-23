@@ -11,6 +11,7 @@ import type { CollectionRecord, FieldDefinition } from "@dohc/workspace-contract
 import { deriveColumns } from "../columns";
 import { Tooltip, useTooltip } from "../tooltip";
 import { useCarriedSelections, type CarriedSelection } from "../useAcknowledgedSelection";
+import { noteTick, tickKey, useTickLanding } from "../useTickLanding";
 import { FieldTypeIcon } from "../values";
 import { CellEditor, FieldCell } from "../table/cells";
 import { composing, pickerWidth, type CellMove } from "../table/pickers";
@@ -223,6 +224,9 @@ function PropertyRow(props: RowProps) {
     onCellChange !== undefined && !editingDisabled && (props.canEditCell?.(record, field) ?? true);
   const editable = edits && opensEditor(field, relationExecutor, host);
   const cell = { recordId: record.id, recordPath: record.path, field: field.name };
+  const ticks = useRef(new Set<string>());
+  const tick = tickKey(record.id, field.name);
+  const box = useTickLanding<HTMLInputElement>(ticks, tick, status);
   // A picker or a host's editor is a popover on the value. Other editors fill it.
   const popover = host ? HOST_EDITOR_WIDTH : pickerWidth(field, people !== undefined);
 
@@ -245,7 +249,15 @@ function PropertyRow(props: RowProps) {
         label={label}
         indexed={indexed}
         personLabel={props.personLabel}
-        onChange={edits ? (value) => onCellChange({ ...cell, value }) : undefined}
+        onChange={
+          edits
+            ? (value) => {
+                noteTick(ticks, tick, value === true);
+                onCellChange({ ...cell, value });
+              }
+            : undefined
+        }
+        boxRef={box}
         editable={editable}
         onOpenLink={props.onOpenLink}
         onOpenRelation={

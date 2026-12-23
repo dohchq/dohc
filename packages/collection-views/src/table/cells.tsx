@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
 import { CircleAlert, Link2, Pencil } from "lucide-react";
 import type {
   CollectionIndexedValue,
@@ -55,6 +55,7 @@ export interface FieldCellProps {
    * never writes. Absent means the checkbox is disabled.
    */
   onChange?: (value: CollectionValue) => void;
+  boxRef?: Ref<HTMLInputElement>;
   /**
    * Draws the value as a button, so assistive technology hears that the
    * cell opens. Clicking an already selected cell opens its editor.
@@ -514,6 +515,7 @@ export function FieldCell({
   indexed,
   personLabel,
   onChange,
+  boxRef,
   editable = false,
   onOpenLink,
   onOpenRelation,
@@ -543,6 +545,7 @@ export function FieldCell({
     return wrapFlagged(
       reason,
       <input
+        ref={boxRef}
         type="checkbox"
         aria-label={label}
         tabIndex={stop}

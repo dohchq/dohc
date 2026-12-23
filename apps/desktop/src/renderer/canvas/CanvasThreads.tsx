@@ -10,6 +10,7 @@ import {
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
+import { animate } from "../reducedMotion";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -199,6 +200,23 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
   }, [view?.messages]);
+  // Only a run seen at work here settles, so opening a thread or coming back to it never replays one.
+  const seenRunning = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    if (!view) return;
+    const ran = seenRunning.current === draftKey;
+    seenRunning.current = view.status === "running" ? draftKey : undefined;
+    if (!ran || view.waiting || (view.status !== "idle" && view.status !== "completed")) return;
+    const last = log.current?.querySelector(":scope > [data-author=agent]:last-child");
+    if (last) animate(last, [{ transform: "translateY(6px)" }, { transform: "none" }], "move");
+  }, [view, draftKey]);
+  useEffect(() => {
+    const hide = () => {
+      if (document.hidden) seenRunning.current = undefined;
+    };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, []);
   useEffect(() => {
     if (pending || failed) return;
     const timer = window.setInterval(
