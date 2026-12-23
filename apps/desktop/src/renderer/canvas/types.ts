@@ -11,7 +11,7 @@ import type { ShellError } from "../shell/useShellError";
 import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
-// A widget's finished move or resize, from where it was saved.
+// A widget’s finished move or resize, from where it last lay.
 export type Move = { id: string; from: Bounds; to: Bounds };
 export type MoveInput = "drag" | "resize" | "key";
 export type Camera = Point & { zoom: number };

@@ -3764,9 +3764,9 @@ const CanvasLayer = memo(function CanvasLayer({
     (moves: readonly Move[]) => {
       const d = deskRef.current;
       const places = new Map(moves.map(({ id, to }) => [id, to]));
-      const threads = [...(threadsByKey ?? [])].flatMap(([key, { id: linkId }]) => {
-        const bounds = places.get(key);
-        return bounds ? [{ linkId, bounds }] : [];
+      const threads = moves.flatMap(({ id, to }) => {
+        const link = threadsByKey?.get(id);
+        return link ? [{ linkId: link.id, bounds: to }] : [];
       });
       d.edit(canvas, (v) => moveCards(v, places));
       if (threads.length) return d.moveThreads(canvas, threads);

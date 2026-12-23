@@ -258,6 +258,39 @@ it("sends widgets moved together in one request, and puts them all back when one
   expect(h.onFailed).not.toHaveBeenCalled();
 });
 
+it("puts back all of a newer move together when an earlier move of one widget is refused", async () => {
+  const h = setup();
+  const first = deferred<boolean>();
+  h.send.mockImplementationOnce(() => first.promise);
+  h.move("note", at(40));
+  h.moveAll([
+    { id: "note", to: at(80) },
+    { id: "list", to: at(540) },
+  ]);
+  h.server.set("note", at(900));
+  await act(async () => first.resolve(false));
+  await waitFor(() => expect(h.held("note")).toBeUndefined());
+  expect(h.held("list")).toBeUndefined();
+  expect(h.send).toHaveBeenCalledTimes(1);
+  expect(h.server.get("list")).toEqual(at(500));
+  expect(h.onChanged).toHaveBeenCalledTimes(1);
+});
+
+it("says moving widgets together failed when only one of them is there", async () => {
+  const h = setup();
+  h.send.mockImplementationOnce(async () => {
+    // The request never arrived, and the owner put one widget in the same place.
+    h.server.set("note", at(40));
+    throw new Error("offline");
+  });
+  h.moveAll([
+    { id: "note", to: at(40) },
+    { id: "list", to: at(540) },
+  ]);
+  await waitFor(() => expect(h.onFailed).toHaveBeenCalledTimes(1));
+  expect(h.held("list")).toBeUndefined();
+});
+
 it("sends a held arrow key as a few moves", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
   try {

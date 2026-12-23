@@ -121,14 +121,23 @@ export function useSharedMoves(input: Input) {
             () => false,
           );
           if (!current()) return;
-          const made = moves.some(({ id, to }) => unmoved(latest.current.savedBounds(id), to));
+          const made = moves.every(({ id, to }) => unmoved(latest.current.savedBounds(id), to));
           if (failure && read && made) {
             release(moves.flatMap(({ id }) => (s.wanted.has(id) ? [] : [id])));
             continue;
           }
-          for (const { id, from } of moves) {
+          // A newer move of one of these started from a place it never got to, so all of that move goes back.
+          const newer = new Set(moves.map(({ id }) => s.wanted.get(id)?.batch));
+          const along = [...s.wanted.values()].filter(({ batch }) => newer.has(batch));
+          for (const { id, from } of new Map([...along, ...moves].map((m) => [m.id, m])).values()) {
             s.wanted.delete(id);
             const now = latest.current.savedBounds(id);
+            if (s.accepted.has(id) || (s.late.has(id) && unmoved(s.late.get(id), now))) {
+              // The server has this one at `from`, until a read takes over.
+              s.shown.set(id, from);
+              setHeld(new Map(s.shown));
+              continue;
+            }
             if (failure && !read && ahead.has(id) && unmoved(now, copies.get(id))) {
               s.shown.set(id, from);
               s.late.set(id, now);
