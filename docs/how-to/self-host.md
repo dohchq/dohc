@@ -698,7 +698,7 @@ Keep those files and their parent directories unwritable by the service user and
 ## Workspace storage limit
 
 Each workspace stores up to 2 GiB on the server, whatever its account's limit is.
-To change that for every workspace, set `SYNC_RELAY_WORKSPACE_QUOTA_BYTES` in `.env` to a number of bytes, such as `10737418240` for 10 GiB, then run `node tools/self-host/bootstrap.mjs start`.
+To change that for every workspace, set `SYNC_RELAY_WORKSPACE_QUOTA_BYTES` in `.env.self-host` to a number of bytes, such as `10737418240` for 10 GiB, then run `node tools/self-host/bootstrap.mjs start`.
 Leave it empty for 2 GiB. The relay refuses to start when the value is not a whole number above 0, and names the setting.
 
 Before you raise it, check the server's free disk space. A workspace can also use about its own size again for [server automations](#run-automations-on-the-server), and snapshots grow with the database.
@@ -706,7 +706,7 @@ Lowering it deletes nothing. A workspace already past the new limit keeps everyt
 
 ## Account limits
 
-Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env`:
+Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env.self-host`:
 
 | Setting | Limit |
 | --- | --- |
