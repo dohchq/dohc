@@ -123,6 +123,7 @@ const SHUTDOWN_GRACE_PERIOD_MS = parseGracePeriodMs(
     : undefined,
   10_000,
 );
+const UNCONFIRMED_WRITE_EXIT_MS = 3_000;
 const requestedPort =
   process.env.SYNC_RELAY_PORT === undefined ? 1788 : Number(process.env.SYNC_RELAY_PORT);
 const secret = process.env.BETTER_AUTH_SECRET ?? "";
@@ -559,6 +560,22 @@ const deployment = deploymentConfig
   ? openRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
   : undefined;
 const storage = deployment?.storage ?? openSyncRelayStorage(dbPath, storageOptions);
+let shuttingDown = false;
+// Storage refuses all work once it can't tell whether a write was saved. Only opening the deployment
+// again settles that, so this process ends and its supervisor starts a new one. Closing storage on
+// shutdown raises the same signal.
+storage.unavailable.addEventListener(
+  "abort",
+  () => {
+    if (shuttingDown) return;
+    console.error(
+      "[sync-relay] A write could not be confirmed, which a full disk can cause. Stopping so a restart can check the stored data.",
+    );
+    // The requests in progress, the failed write among them, are refused before the process ends.
+    setTimeout(() => process.exit(1), UNCONFIRMED_WRITE_EXIT_MS);
+  },
+  { once: true },
+);
 if (secretKeyring && secretKeys?.trim()) {
   const counts = resealWorkspaceSecrets(storage, secretKeyring);
   console.log(
@@ -1170,7 +1187,6 @@ console.log(`SYNC_RELAY_LISTENING host=${host} port=${actualPort}`);
 if (testAuthSeam) console.log("[sync-relay] SYNC_RELAY_TEST_AUTH seam ENABLED (dev/test only)");
 
 // The first SIGINT or SIGTERM stops new work, closes the relay, then what it ran on, then exits.
-let shuttingDown = false;
 const shutdown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;

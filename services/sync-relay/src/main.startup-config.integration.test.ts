@@ -6,7 +6,8 @@ import { initializeRelayDeployment } from "./relayDeployment";
 import { RELAY_API_VERSIONS } from "./apiVersion";
 import { relayProcessFixture, projectionEngine, productionEnv } from "./mainProcessTestSupport";
 
-const { tempRoot, spawnRunningRelay, spawnRelayExpectExit } = relayProcessFixture();
+const { tempRoot, spawnRunningRelay, spawnRelayExpectExit, postJson, waitForExit } =
+  relayProcessFixture();
 
 describe("sync relay startup guards", () => {
   it("starts an empty self-host deployment with supported live defaults and reports readiness", async () => {
@@ -155,5 +156,35 @@ describe("sync relay startup guards", () => {
     expect(code).toBe(1);
     expect(stderr).toContain("FATAL: Invalid device control configuration.");
     expect(stderr).not.toContain("private-plan");
+  });
+
+  it("stops after a write it could not confirm, so a restart recovers", async () => {
+    const root = await tempRoot("unconfirmed-write");
+    const configPath = join(root, "deployment.json"),
+      relayPath = join(root, "relay", "relay.sqlite"),
+      continuityDirectory = join(root, "continuity");
+    initializeRelayDeployment({ configPath, relayPath, continuityDirectory });
+    const start = () =>
+      spawnRunningRelay(relayPath, {
+        SYNC_RELAY_DB_PATH: undefined,
+        DOHC_RELAY_DEPLOYMENT_CONFIG: configPath,
+      });
+    const claim = async (relay: { baseUrl: string }, workspaceId: string) =>
+      (await postJson(relay.baseUrl, "/sync/workspaces", { workspaceId })).status;
+
+    const relay = await start();
+    expect(await claim(relay, "before")).toBe(200);
+    // Another writer on the continuity record fails the confirmation that follows a commit.
+    const blocker = new DatabaseSync(join(continuityDirectory, "continuity.sqlite"));
+    try {
+      blocker.exec("BEGIN IMMEDIATE");
+      expect(await claim(relay, "unconfirmed")).toBe(503);
+      expect(await waitForExit(relay.child)).toEqual({ code: 1, signal: null });
+    } finally {
+      blocker.close();
+    }
+    expect(relay.stderr()).toContain("[sync-relay] A write could not be confirmed");
+
+    expect(await claim(await start(), "after")).toBe(200);
   });
 });
