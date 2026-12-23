@@ -547,6 +547,15 @@ mod collection_adoption_update_tests {
         cache: &mut WriterDocCache,
         root: &std::path::Path,
     ) -> Result<CollectionReconciliation, RuntimeError> {
+        reconcile_observed(store, cache, root, None)
+    }
+
+    fn reconcile_observed(
+        store: &mut EngineStore,
+        cache: &mut WriterDocCache,
+        root: &std::path::Path,
+        committed: Option<&(dyn Fn(&CollectionReconciliation) + Send + Sync)>,
+    ) -> Result<CollectionReconciliation, RuntimeError> {
         reconcile_collections_on_store(
             store,
             cache,
@@ -559,7 +568,7 @@ mod collection_adoption_update_tests {
             10,
             &dohc_engine_storage::NoFaults,
             &CancellationToken::new(),
-            None,
+            committed,
             &super::super::markdown_recovery::MarkdownRecoverySignal::default(),
         )
     }
@@ -807,6 +816,37 @@ mod collection_adoption_update_tests {
                 .unwrap()
                 .changed_paths
                 .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_record_whose_adoption_is_declined_is_never_reported_as_changed() {
+        let (scratch, mut store, mut cache) = fixture();
+        let path = "tasks/own-id.md";
+        let text = "---\ntitle: A\nid: 42\n---\nBody\n";
+        seed(&mut store, &mut cache, path, text);
+        std::fs::write(scratch.path().join(path), text).unwrap();
+        for pass in 0..2 {
+            let steps = std::sync::Mutex::new((Vec::new(), Vec::new()));
+            let result = reconcile_observed(
+                &mut store,
+                &mut cache,
+                scratch.path(),
+                Some(&|step| {
+                    let mut steps = steps.lock().unwrap();
+                    steps.0.extend(step.changed_paths.iter().cloned());
+                    steps.1.extend(step.declined_paths.iter().cloned());
+                }),
+            )
+            .unwrap();
+            assert!(result.changed_paths.is_empty(), "pass {pass}");
+            let (added, declined) = steps.into_inner().unwrap();
+            assert_eq!(added, [path], "pass {pass} adds the record again");
+            assert_eq!(declined, [path], "pass {pass} takes it back");
+        }
+        assert_eq!(
+            std::fs::read_to_string(scratch.path().join(path)).unwrap(),
+            text
         );
     }
 
@@ -1599,6 +1639,10 @@ pub struct CollectionReconciliation {
     /// that adds a record need not be the one that saw its file, so the caller
     /// announces these itself.
     pub changed_paths: Vec<String>,
+    /// Added records whose adoption the same reconciliation then declined,
+    /// in a committed step only. Every later pass adds and declines them
+    /// again, so announcing them would repeat without end.
+    pub declined_paths: Vec<String>,
     /// Automation claims for the records it added or removed on this
     /// computer, committed with the bindings. The caller announces them.
     pub automation_claims: Vec<dohc_engine_domain::AutomationClaim>,
@@ -1668,6 +1712,7 @@ fn reconcile_collections_on_store(
             ..Default::default()
         });
     }
+    let mut declined_paths = HashSet::new();
     let mut pending_seed_objects = HashSet::new();
     let mut lease_held = false;
     let mut held_documents = Vec::new();
@@ -1767,6 +1812,8 @@ fn reconcile_collections_on_store(
                     version_id,
                     faults,
                 )?;
+                report_declined(committed, &candidate);
+                declined_paths.insert(candidate.file_path);
             }
             Ok(Some(CollectionAdoptionExecution::DeclinedOversized)) => {
                 decline_oversized_collection_adoption(
@@ -1776,6 +1823,8 @@ fn reconcile_collections_on_store(
                     version_id,
                     faults,
                 )?;
+                report_declined(committed, &candidate);
+                declined_paths.insert(candidate.file_path);
             }
             Ok(Some(CollectionAdoptionExecution::NeedsRichdocSeed)) => {
                 pending_seed_objects.insert(candidate.object_id.clone());
@@ -1865,12 +1914,26 @@ fn reconcile_collections_on_store(
             Err(error) => return Err(error),
         }
     }
+    changed_paths.retain(|path| !declined_paths.contains(path));
     Ok(CollectionReconciliation {
         held_documents,
         markdown_obligation_candidates,
         lease_held,
         changed_paths,
+        declined_paths: Vec::new(),
         automation_claims,
         waits_for_pull: false,
     })
+}
+
+fn report_declined(
+    committed: Option<&(dyn Fn(&CollectionReconciliation) + Send + Sync)>,
+    candidate: &CollectionAdoptionCandidate,
+) {
+    if let Some(committed) = committed {
+        committed(&CollectionReconciliation {
+            declined_paths: vec![candidate.file_path.clone()],
+            ..Default::default()
+        });
+    }
 }

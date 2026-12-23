@@ -188,6 +188,8 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
         .expect("first collection record");
     std::fs::write(collection_dir.join("beta.md"), b"Beta task\n")
         .expect("second collection record");
+    let own_id = "---\ntitle: A\nid: 42\n---\nOwn id\n";
+    std::fs::write(collection_dir.join("own-id.md"), own_id).expect("record dohc cannot adopt");
 
     let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine database path");
     let supervisor = WorkspaceSupervisor::new();
@@ -195,7 +197,12 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     seed_collection_capture(
         &actor,
         scratch.path(),
-        &["tasks/collection.yaml", "tasks/alpha.md", "tasks/beta.md"],
+        &[
+            "tasks/collection.yaml",
+            "tasks/alpha.md",
+            "tasks/beta.md",
+            "tasks/own-id.md",
+        ],
     );
 
     let object_id = rusqlite::Connection::open(&db)
@@ -210,6 +217,7 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
         .expect("first captured record object id");
     seed_plain_richdoc_lineage(&actor, "tasks/alpha.md", "Alpha task\n").await;
     seed_plain_richdoc_lineage(&actor, "tasks/beta.md", "Beta task\n").await;
+    seed_plain_richdoc_lineage(&actor, "tasks/own-id.md", own_id).await;
     let leases = LeaseRegistry::new();
     let key = DocKey::new(WORKSPACE_ID, "main", &object_id).expect("first record key");
     let lease = leases.acquire(&key).expect("hold first record lease");
@@ -310,6 +318,13 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
                 .as_array()
                 .is_some_and(|paths| paths.iter().any(|path| path == "tasks/beta.md"))
     });
+    assert!(
+        !emitted.iter().any(|notice| {
+            notice.name == CAPTURE_MOMENT_RECORDED_EVENT
+                && notice.payload.to_string().contains("own-id.md")
+        }),
+        "a declined record is not announced, or it would be on every pass: {emitted:?}"
+    );
     let claim_emitted = emitted.iter().any(|notice| {
         notice.name == crate::events::AUTOMATION_CLAIMED_EVENT
             && notice.payload["recordId"] == beta_record_id
