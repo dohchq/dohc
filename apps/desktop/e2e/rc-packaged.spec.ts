@@ -5,11 +5,27 @@
 // debugging port. No DOHC_ test setting reaches it. Every address, code and link stays out of the output.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
+import {
+  chromium,
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "./helpers/keys";
 import { editCell, fieldCells } from "./helpers/dataCollection";
@@ -43,7 +59,9 @@ const APP_B = process.env.RC_APP_B ?? APP;
 const mac = process.platform === "darwin";
 const person = (name: string) => ({ name, email: `${name.toLowerCase()}.${where}@rc.test` });
 const say = (text: string) => {
-  const clean = text.replaceAll(note.origin, "[server]").replaceAll(new URL(note.origin).host, "[server]");
+  const clean = text
+    .replaceAll(note.origin, "[server]")
+    .replaceAll(new URL(note.origin).host, "[server]");
   console.log(`  ${new Date().toISOString().slice(11, 19)} ${clean}`);
 };
 
@@ -77,7 +95,9 @@ async function start(pc: Computer): Promise<Page> {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(
       ([key]) =>
-        !/^(DOHC_|RC_|ELECTRON_|NODE_|GITHUB_|ACTIONS_|RUNNER_|GH_|PLAYWRIGHT|CLAUDE|CODEX|XDG_|HOMEDRIVE|HOMEPATH|CI$)/iu.test(key),
+        !/^(DOHC_|RC_|ELECTRON_|NODE_|GITHUB_|ACTIONS_|RUNNER_|GH_|PLAYWRIGHT|CLAUDE|CODEX|XDG_|HOMEDRIVE|HOMEPATH|CI$)/iu.test(
+          key,
+        ),
     ),
   ) as Record<string, string>;
   if (!pc.installed)
@@ -98,15 +118,19 @@ async function start(pc: Computer): Promise<Page> {
     { env, stdio: ["ignore", "pipe", "pipe"], cwd: pc.home },
   );
   let log = "";
-  for (const stream of [child.stdout, child.stderr]) stream!.on("data", (chunk) => (log += String(chunk)));
-  child.once("exit", (code) => writeFileSync(join(out, `${pc.name}-${began}.log`), `exit ${code}\n${log}`));
+  for (const stream of [child.stdout, child.stderr])
+    stream!.on("data", (chunk) => (log += String(chunk)));
+  child.once("exit", (code) =>
+    writeFileSync(join(out, `${pc.name}-${began}.log`), `exit ${code}\n${log}`),
+  );
   pc.child = child;
   const portFile = join(pc.profile, "DevToolsActivePort");
   let port = 0;
   await expect
     .poll(
       () => {
-        if (child.exitCode !== null) throw new Error(`${pc.name}: the app exited with ${child.exitCode}.`);
+        if (child.exitCode !== null)
+          throw new Error(`${pc.name}: the app exited with ${child.exitCode}.`);
         if (!existsSync(portFile) || statSync(portFile).mtimeMs < began - 1000) return 0;
         return (port = Number(readFileSync(portFile, "utf8").split("\n")[0]) || 0);
       },
@@ -146,7 +170,10 @@ async function stop(pc: Computer): Promise<void> {
 let shots = 0;
 async function shoot(page: Page, name: string): Promise<void> {
   await page
-    .screenshot({ path: join(out, `${String(++shots).padStart(2, "0")}-${name}.png`), timeout: 15_000 })
+    .screenshot({
+      path: join(out, `${String(++shots).padStart(2, "0")}-${name}.png`),
+      timeout: 15_000,
+    })
     .catch(() => say(`no screenshot of ${name}`));
 }
 
@@ -216,7 +243,9 @@ async function signUp(page: Page, who: ReturnType<typeof person>) {
 async function approveIn(page: Page, who: ReturnType<typeof person>) {
   const password = page.getByLabel(/^password$/i);
   const approve = page.getByRole("button", { name: /^approve|allow/i });
-  await expect(password.or(approve).or(page.locator("details.password > summary")).first()).toBeVisible();
+  await expect(
+    password.or(approve).or(page.locator("details.password > summary")).first(),
+  ).toBeVisible();
   await foldedPassword(page);
   if (await password.isVisible()) {
     await page.getByLabel("Email", { exact: true }).fill(who.email);
@@ -237,20 +266,28 @@ async function connect(pc: Computer, who: ReturnType<typeof person>, page: Page,
   await pc.page.getByTestId("cloud-connect-start").click();
   const code = pc.page.getByTestId("cloud-user-code");
   await expect(code).toBeVisible({ timeout: 60_000 });
-  await page.goto(`${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`);
+  await page.goto(
+    `${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`,
+  );
   if (isNew) await signUp(page, who);
   await approveIn(page, who);
 }
 
 // --- What the app and the disk say -------------------------------------------
 const registry = (page: Page) =>
-  page.evaluate(async () => (await (window as unknown as Api).dohcDesktop.getWorkspaceRegistry()).workspaces);
+  page.evaluate(
+    async () => (await (window as unknown as Api).dohcDesktop.getWorkspaceRegistry()).workspaces,
+  );
 async function homeOf(pc: Computer) {
-  await expect.poll(async () => (await registry(pc.page)).length, { timeout: 60_000 }).toBeGreaterThan(0);
+  await expect
+    .poll(async () => (await registry(pc.page)).length, { timeout: 60_000 })
+    .toBeGreaterThan(0);
   return (await registry(pc.page)).find((workspace) => !workspace.shareView)!;
 }
 const ready = (page: Page) =>
-  expect(page.getByTestId("workspace-shell")).toHaveAttribute("data-ready", "true", { timeout: 120_000 });
+  expect(page.getByTestId("workspace-shell")).toHaveAttribute("data-ready", "true", {
+    timeout: 120_000,
+  });
 const read = (root: string, path: string) => {
   try {
     return readFileSync(join(root, path), "utf8");
@@ -259,7 +296,9 @@ const read = (root: string, path: string) => {
   }
 };
 async function storageUsed(page: Page): Promise<number> {
-  const answer = await page.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  const answer = await page.evaluate(() =>
+    (window as unknown as Api).dohcDesktop.readServerAccountUsage({}),
+  );
   if (answer.status !== "available") throw new Error(`Storage answered ${answer.status}.`);
   return answer.usage.storageBytes;
 }
@@ -282,13 +321,18 @@ async function within(name: string, seconds: number, check: () => Promise<boolea
 const syncWords = async (page: Page) => {
   const status = page.getByTestId("sync-status");
   if (!(await status.count())) return "no sync status shown";
-  const label = await status.getByRole("button").first().getAttribute("aria-label").catch(() => null);
+  const label = await status
+    .getByRole("button")
+    .first()
+    .getAttribute("aria-label")
+    .catch(() => null);
   return `${await status.first().getAttribute("data-state")} / ${label ?? (await status.first().innerText())}`;
 };
 
 // --- Taking a computer off the network ---------------------------------------
 function network(pc: Computer, on: boolean) {
-  if (process.env.RC_CAN_CUT_NETWORK !== "1") throw new Error("This machine's network is not the test's to cut.");
+  if (process.env.RC_CAN_CUT_NETWORK !== "1")
+    throw new Error("This machine's network is not the test's to cut.");
   if (process.platform === "win32") {
     const root = join(pc.app, "..");
     const engine = readdirSync(join(root, "resources"), { recursive: true })
@@ -298,14 +342,26 @@ function network(pc: Computer, on: boolean) {
     const script = on
       ? "Remove-NetFirewallRule -DisplayName 'rc-cut-*'"
       : [pc.app, join(root, "resources", engine)]
-          .map((path, index) => `New-NetFirewallRule -DisplayName 'rc-cut-${index}' -Direction Outbound -Program '${path}' -Action Block | Out-Null`)
+          .map(
+            (path, index) =>
+              `New-NetFirewallRule -DisplayName 'rc-cut-${index}' -Direction Outbound -Program '${path}' -Action Block | Out-Null`,
+          )
           .join("; ");
     execFileSync("powershell", ["-NoProfile", "-Command", script], { stdio: "pipe" });
   } else {
-    const rule = on ? "pass all\n" : "block drop out quick proto { tcp udp } to any port 443\npass all\n";
-    execFileSync("sudo", ["pfctl", "-q", "-f", "-"], { input: rule, stdio: ["pipe", "pipe", "pipe"] });
+    const rule = on
+      ? "pass all\n"
+      : "block drop out quick proto { tcp udp } to any port 443\npass all\n";
+    execFileSync("sudo", ["pfctl", "-q", "-f", "-"], {
+      input: rule,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
     if (!on) {
-      try { execFileSync("sudo", ["pfctl", "-q", "-e"], { stdio: "pipe" }); } catch { /* already on */ }
+      try {
+        execFileSync("sudo", ["pfctl", "-q", "-e"], { stdio: "pipe" });
+      } catch {
+        /* already on */
+      }
       execFileSync("sudo", ["pfctl", "-q", "-F", "states"], { stdio: "pipe" });
     }
   }
@@ -325,9 +381,11 @@ test.beforeAll(async () => {
 });
 test.afterEach(async ({}, info) => {
   if (info.status !== info.expectedStatus)
-    for (const pc of running) if (pc.page && pc.child?.exitCode === null) await shoot(pc.page, `failed-${pc.name}`);
+    for (const pc of running)
+      if (pc.page && pc.child?.exitCode === null) await shoot(pc.page, `failed-${pc.name}`);
   for (const pc of running.splice(0)) {
-    if (pc.errors.length) say(`${pc.name}: ${pc.errors.length} page errors, first: ${pc.errors[0]!.slice(0, 160)}`);
+    if (pc.errors.length)
+      say(`${pc.name}: ${pc.errors.length} page errors, first: ${pc.errors[0]!.slice(0, 160)}`);
     await stop(pc).catch((error) => say(`${pc.name}: ${String(error).slice(0, 160)}`));
   }
   for (const context of contexts.splice(0)) await context.close().catch(() => undefined);
@@ -337,18 +395,40 @@ test.afterAll(async () => chrome?.close());
 /** Why a new canvas's welcome buttons can't be clicked: which ancestor hides them, and whether the window paints. */
 function welcomeState() {
   const chain = [];
-  for (let el = document.querySelector("[data-current-canvas] .cv-welcome button"); el; el = el.parentElement) {
+  for (
+    let el = document.querySelector("[data-current-canvas] .cv-welcome button");
+    el;
+    el = el.parentElement
+  ) {
     const style = getComputedStyle(el);
     const box = el.getBoundingClientRect();
-    chain.push([el.tagName, el.className.toString().slice(0, 40), style.display, style.visibility, style.opacity, Math.round(box.width), Math.round(box.height)]);
+    chain.push([
+      el.tagName,
+      el.className.toString().slice(0, 40),
+      style.display,
+      style.visibility,
+      style.opacity,
+      Math.round(box.width),
+      Math.round(box.height),
+    ]);
   }
-  const marks = document.querySelector("[data-current-canvas] .cv-ink-surface")?.getAttribute("data-marks");
-  return { page: document.visibilityState, focus: document.hasFocus(), size: [innerWidth, innerHeight], marks, chain };
+  const marks = document
+    .querySelector("[data-current-canvas] .cv-ink-surface")
+    ?.getAttribute("data-marks");
+  return {
+    page: document.visibilityState,
+    focus: document.hasFocus(),
+    size: [innerWidth, innerHeight],
+    marks,
+    chain,
+  };
 }
 /** A new person makes their home, canvas, page and list, then turns on sync. */
 async function firstComputer(pc: Computer, who: ReturnType<typeof person>, web: Page) {
   const desk = await launch(pc);
-  await expect(desk.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
+  await expect(desk.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({
+    timeout: 60_000,
+  });
   await shoot(desk, `${pc.name}-welcome`);
   await desk.getByRole("button", { name: "Create folder and canvas" }).click();
   await ready(desk);
@@ -360,8 +440,13 @@ async function firstComputer(pc: Computer, who: ReturnType<typeof person>, web: 
   await openCanvasSyncSettings(desk);
   await desk.getByTestId("settings-cloud-connect").click();
   await connect(pc, who, web, true);
-  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, { timeout: 60_000 });
-  await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute("aria-checked", "true");
+  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, {
+    timeout: 60_000,
+  });
+  await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
   await expect(desk.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
   await shoot(desk, `${pc.name}-sync-on`);
   await closeCanvasSyncSettings(desk);
@@ -394,8 +479,10 @@ const historyKeys = (page: Page, workspaceId: string) =>
       });
       if (result.status !== "ready") throw new Error(`History answered ${result.status}.`);
       for (const entry of result.entries)
-        if (entry.kind === "file") keys.push(`file ${JSON.stringify(entry.moment.id)} ${entry.moment.path}`);
-        else if (entry.kind === "collection") keys.push(`list ${entry.name} ${JSON.stringify(entry.change)}`);
+        if (entry.kind === "file")
+          keys.push(`file ${JSON.stringify(entry.moment.id)} ${entry.moment.path}`);
+        else if (entry.kind === "collection")
+          keys.push(`list ${entry.name} ${JSON.stringify(entry.change)}`);
       if (!result.nextCursor) break;
       cursor = result.nextCursor;
     }
@@ -407,13 +494,15 @@ function filesIn(root: string): Record<string, string> {
     if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name);
     const name = path.slice(root.length + 1).replaceAll("\\", "/");
-    if (!name.startsWith(".dohc/")) found[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
+    if (!name.startsWith(".dohc/"))
+      found[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
   }
   return found;
 }
 function installNew() {
   const from = need("RC_NEW");
-  if (process.platform === "win32") execFileSync(from, ["/S"], { stdio: "ignore", timeout: 180_000 });
+  if (process.platform === "win32")
+    execFileSync(from, ["/S"], { stdio: "ignore", timeout: 180_000 });
   else {
     execFileSync("rm", ["-rf", "/Applications/dohc.app"]);
     execFileSync("ditto", [from, "/Applications/dohc.app"]);
@@ -424,12 +513,18 @@ test("a home made with 0.4.0 updates to this version", async () => {
   test.skip(process.env.RC_OLD !== "1", "0.4.0 is not installed here.");
   const pc = computer("upgrade");
   const old = await launch(pc);
-  await expect(old.getByRole("heading", { name: "Create a workspace" })).toBeVisible({ timeout: 60_000 });
+  await expect(old.getByRole("heading", { name: "Create a workspace" })).toBeVisible({
+    timeout: 60_000,
+  });
   await old.getByLabel("Workspace name").fill("Old home");
   const make = old.getByRole("button", { name: /^Create (workspace|and play)$/u });
   await expect(make).toBeEnabled();
   if ((await make.innerText()).includes("play"))
-    await old.getByTestId("workshop-island").locator('[role="switch"],[role="checkbox"],input').first().click();
+    await old
+      .getByTestId("workshop-island")
+      .locator('[role="switch"],[role="checkbox"],input')
+      .first()
+      .click();
   await old.getByRole("button", { name: "Create workspace", exact: true }).click();
   await ready(old);
   const home = await homeOf(pc);
@@ -440,17 +535,48 @@ test("a home made with 0.4.0 updates to this version", async () => {
   }
   mkdirSync(join(home.rootPath, "Drawings"), { recursive: true });
   const shape = {
-    id: "one", type: "rectangle", x: 80, y: 80, width: 240, height: 120, angle: 0, strokeColor: "#1e1e1e",
-    backgroundColor: "#ffc9c9", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100,
-    groupIds: [], frameId: null, roundness: null, seed: 1, version: 1, versionNonce: 1, isDeleted: false,
-    boundElements: null, updated: 1, link: null, locked: false,
+    id: "one",
+    type: "rectangle",
+    x: 80,
+    y: 80,
+    width: 240,
+    height: 120,
+    angle: 0,
+    strokeColor: "#1e1e1e",
+    backgroundColor: "#ffc9c9",
+    fillStyle: "solid",
+    strokeWidth: 2,
+    strokeStyle: "solid",
+    roughness: 1,
+    opacity: 100,
+    groupIds: [],
+    frameId: null,
+    roundness: null,
+    seed: 1,
+    version: 1,
+    versionNonce: 1,
+    isDeleted: false,
+    boundElements: null,
+    updated: 1,
+    link: null,
+    locked: false,
   };
   writeFileSync(
     join(home.rootPath, "Drawings", "Map.excalidraw"),
-    JSON.stringify({ type: "excalidraw", version: 2, source: "rc", elements: [shape], appState: {}, files: {} }),
+    JSON.stringify({
+      type: "excalidraw",
+      version: 2,
+      source: "rc",
+      elements: [shape],
+      appState: {},
+      files: {},
+    }),
   );
   await old.keyboard.press("ControlOrMeta+k");
-  await old.getByTestId("command-palette").getByRole("option", { name: "New Collection", exact: true }).click();
+  await old
+    .getByTestId("command-palette")
+    .getByRole("option", { name: "New Collection", exact: true })
+    .click();
   const dialog = old.getByTestId("new-collection-dialog");
   await dialog.getByLabel("Collection name").fill("Volunteers");
   await dialog.getByTestId("new-collection-create").click();
@@ -469,7 +595,9 @@ test("a home made with 0.4.0 updates to this version", async () => {
   await shoot(old, "old-list");
   const before = await historyKeys(old, home.workspaceId);
   say(`0.4.0 recorded ${before.length} history entries`);
-  expect(before.filter((key) => key.startsWith("file") && key.endsWith(" Trip.md")).length).toBeGreaterThanOrEqual(3);
+  expect(
+    before.filter((key) => key.startsWith("file") && key.endsWith(" Trip.md")).length,
+  ).toBeGreaterThanOrEqual(3);
   await stop(pc);
   const files = filesIn(home.rootPath);
   say(`files: ${Object.keys(files).join(", ")}`);
@@ -481,7 +609,13 @@ test("a home made with 0.4.0 updates to this version", async () => {
   expect((await homeOf(pc)).workspaceId).toBe(home.workspaceId);
   const now = filesIn(home.rootPath);
   for (const [name, hash] of Object.entries(files)) expect(now[name], name).toBe(hash);
-  say(`files added by the update: ${Object.keys(now).filter((name) => !files[name]).join(", ") || "none"}`);
+  say(
+    `files added by the update: ${
+      Object.keys(now)
+        .filter((name) => !files[name])
+        .join(", ") || "none"
+    }`,
+  );
   const after = await historyKeys(page, home.workspaceId);
   const part = (key: string) => (key.startsWith("file") ? key : key.slice(0, 40));
   const kept = new Set(after.map(part));
@@ -492,10 +626,14 @@ test("a home made with 0.4.0 updates to this version", async () => {
   await placeCanvasFile(page, "Trip.md");
   await expect(page.getByText("Third plan.").first()).toBeVisible();
   await typeInto(pc, "Trip.md", " Typed after the update.");
-  await within("an edit after the update is on disk", 60, () => read(home.rootPath, "Trip.md").includes("Typed after the update."));
+  await within("an edit after the update is on disk", 60, () =>
+    read(home.rootPath, "Trip.md").includes("Typed after the update."),
+  );
   await closeHomeFile(page);
   await openHomeFile(page, "Drawings/Map.excalidraw");
-  await expect(page.getByTestId("canvas-file-modal").locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByTestId("canvas-file-modal").locator("canvas").first()).toBeVisible({
+    timeout: 60_000,
+  });
   await shoot(page, "updated-drawing");
   await closeHomeFile(page);
   await page.getByRole("button", { name: "Add", exact: true }).click();
@@ -514,7 +652,10 @@ test("a home made with 0.4.0 updates to this version", async () => {
   await stop(pc);
   await launch(pc);
   await ready(pc.page);
-  await expect(pc.page.getByRole("article", { name: "Volunteers", exact: true })).toContainText("Linh", { timeout: 60_000 });
+  await expect(pc.page.getByRole("article", { name: "Volunteers", exact: true })).toContainText(
+    "Linh",
+    { timeout: 60_000 },
+  );
   expect(read(home.rootPath, "Trip.md")).toContain("Typed after the update.");
   expect(pc.errors).toEqual([]);
 });
@@ -531,7 +672,9 @@ test("two computers and a browser", async () => {
       () =>
         one.page.evaluate(
           async (id) =>
-            (await (window as unknown as Api).dohcDesktop.listWorkspaceFiles({ workspaceId: id })).files.map((file) => file.path),
+            (
+              await (window as unknown as Api).dohcDesktop.listWorkspaceFiles({ workspaceId: id })
+            ).files.map((file) => file.path),
           home.workspaceId,
         ),
       { timeout: 60_000 },
@@ -541,23 +684,32 @@ test("two computers and a browser", async () => {
   const before = await storageUsed(one.page);
   await createCanvasList(one.page, "Packing");
   await delay(3_000);
-  say(`one empty list added ${((await storageUsed(one.page)) - before).toLocaleString("en")} bytes to the account's storage`);
+  say(
+    `one empty list added ${((await storageUsed(one.page)) - before).toLocaleString("en")} bytes to the account's storage`,
+  );
   await shoot(one.page, "one-canvas");
 
   const other = await test.step("the second computer signs in and gets everything", async () => {
     const joined = await secondComputer(two, ana, web);
     expect(joined.workspaceId).toBe(home.workspaceId);
-    await within("the page reached the second computer", 120, () => read(joined.rootPath, "Lisbon plan.md").includes("Land at 10:40."));
+    await within("the page reached the second computer", 120, () =>
+      read(joined.rootPath, "Lisbon plan.md").includes("Land at 10:40."),
+    );
     await expect(
-      two.page.getByRole("navigation", { name: "Open canvases" }).getByRole("button", { name: title, exact: true }),
+      two.page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name: title, exact: true }),
     ).toBeVisible({ timeout: 120_000 });
-    await expect(two.page.getByRole("article", { name: "Packing", exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(two.page.getByRole("article", { name: "Packing", exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
     await shoot(two.page, "two-canvas");
     return joined;
   });
 
   const both = (text: string) => () =>
-    count(read(home.rootPath, "Lisbon plan.md"), text) === 1 && count(read(other.rootPath, "Lisbon plan.md"), text) === 1;
+    count(read(home.rootPath, "Lisbon plan.md"), text) === 1 &&
+    count(read(other.rootPath, "Lisbon plan.md"), text) === 1;
   await test.step("an edit on each reaches the other", async () => {
     await typeInto(one, "Lisbon plan.md", " From the first computer.");
     await within("first computer's edit on both disks", 120, both("From the first computer."));
@@ -584,8 +736,14 @@ test("two computers and a browser", async () => {
       } finally {
         network(two, true);
       }
-      await within("offline work reached the first computer", 180, () => read(home.rootPath, "Offline note.md").includes("no network"));
-      await within("both offline edits on both disks", 180, () => both("Written offline.")() && both("Written meanwhile.")());
+      await within("offline work reached the first computer", 180, () =>
+        read(home.rootPath, "Offline note.md").includes("no network"),
+      );
+      await within(
+        "both offline edits on both disks",
+        180,
+        () => both("Written offline.")() && both("Written meanwhile.")(),
+      );
       say(`back online, the second computer says: ${await syncWords(two.page)}`);
     });
 
@@ -596,12 +754,16 @@ test("two computers and a browser", async () => {
       await launch(pc);
       await ready(pc.page);
     }
-    await expect(two.page.getByRole("article", { name: "Packing", exact: true })).toBeVisible({ timeout: 60_000 });
+    await expect(two.page.getByRole("article", { name: "Packing", exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
     await typeInto(two, "Lisbon plan.md", " After reopening.");
     await within("an edit after reopening on both disks", 180, both("After reopening."));
     await closeHomeFile(two.page);
     for (const pc of [one, two]) {
-      const status = await pc.page.evaluate(() => (window as unknown as Api).dohcDesktop.cloudStatus({}));
+      const status = await pc.page.evaluate(() =>
+        (window as unknown as Api).dohcDesktop.cloudStatus({}),
+      );
       expect(status.connected).toBe(true);
     }
   });
@@ -614,7 +776,9 @@ test("two computers and a browser", async () => {
     await page.getByLabel("Password", { exact: true }).fill(note.password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
-    await expect(page.locator(".cv-card").getByText("Land at 10:40.")).toBeVisible({ timeout: 60_000 });
+    await expect(page.locator(".cv-card").getByText("Land at 10:40.")).toBeVisible({
+      timeout: 60_000,
+    });
     await shoot(page, "browser-canvas");
     await page.getByRole("button", { name: "Edit Lisbon plan", exact: true }).click();
     const editor = page.locator('.cv-card [contenteditable="true"]');
@@ -625,7 +789,12 @@ test("two computers and a browser", async () => {
     await within("the browser's edit on both disks", 120, both("From the browser."));
     await shoot(page, "browser-edited");
   });
-  for (const text of ["From the first computer.", "From the second computer.", "After reopening.", "From the browser."])
+  for (const text of [
+    "From the first computer.",
+    "From the second computer.",
+    "After reopening.",
+    "From the browser.",
+  ])
     expect(both(text)(), text).toBe(true);
   expect([...one.errors, ...two.errors]).toEqual([]);
 });
@@ -643,7 +812,9 @@ test("a computer and the phone trade edits", async () => {
   await shoot(pc.page, "phone-desk-ready");
   const missing: string[] = [];
   for (const text of ["From the phone.", "Phone offline.", "Phone reopened."])
-    await within(`"${text}" reached this computer`, 40 * 60, () => count(page(), text) === 1).catch(() => missing.push(text));
+    await within(`"${text}" reached this computer`, 40 * 60, () => count(page(), text) === 1).catch(
+      () => missing.push(text),
+    );
   say(`the page ends as: ${JSON.stringify(page())}`);
   await shoot(pc.page, "phone-desk-done");
   expect(missing).toEqual([]);
@@ -657,18 +828,29 @@ test("a full account still receives, and marks what it could not send", async ()
   const { home } = await firstComputer(one, full, web);
   writeFileSync(join(home.rootPath, "shared.md"), "# Shared\n\nStarting together.\n");
   const other = await secondComputer(two, full, web);
-  await within("the page reached the second computer", 120, () => read(other.rootPath, "shared.md").includes("Starting together."));
+  await within("the page reached the second computer", 120, () =>
+    read(other.rootPath, "shared.md").includes("Starting together."),
+  );
 
   // Fill to just under the limit, then one file with no room.
-  const usage = await one.page.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
-  if (usage.status !== "available" || !usage.usage.storageLimitBytes) throw new Error("The server gave no storage figures.");
+  const usage = await one.page.evaluate(() =>
+    (window as unknown as Api).dohcDesktop.readServerAccountUsage({}),
+  );
+  if (usage.status !== "available" || !usage.usage.storageLimitBytes)
+    throw new Error("The server gave no storage figures.");
   const room = usage.usage.storageLimitBytes - usage.usage.storageBytes;
-  say(`room before filling: ${(room / 1e6).toFixed(1)} MB of ${(usage.usage.storageLimitBytes / 1e6).toFixed(1)} MB`);
+  say(
+    `room before filling: ${(room / 1e6).toFixed(1)} MB of ${(usage.usage.storageLimitBytes / 1e6).toFixed(1)} MB`,
+  );
   const chunk = 4_000_000;
   const files = Math.floor((room - 1_500_000) / chunk);
-  for (let index = 0; index < files; index += 1) writeFileSync(join(home.rootPath, `filler-${index}.bin`), randomBytes(chunk));
+  for (let index = 0; index < files; index += 1)
+    writeFileSync(join(home.rootPath, `filler-${index}.bin`), randomBytes(chunk));
   await within("the filler files reached the second computer", 420, () =>
-    Array.from({ length: files }, (_, index) => existsSync(join(other.rootPath, `filler-${index}.bin`))).every(Boolean));
+    Array.from({ length: files }, (_, index) =>
+      existsSync(join(other.rootPath, `filler-${index}.bin`)),
+    ).every(Boolean),
+  );
   writeFileSync(join(home.rootPath, "no-room.bin"), randomBytes(6_000_000));
   const button = one.page.getByTestId("sync-status").getByRole("button").first();
   await expect(button).toHaveAccessibleName(/limit reached|full/iu, { timeout: 180_000 });
@@ -678,7 +860,9 @@ test("a full account still receives, and marks what it could not send", async ()
   await one.page.keyboard.press("Escape");
 
   writeFileSync(join(other.rootPath, "small.md"), "A small change with room.\n");
-  await within("the other computer's change still arrived", 180, () => read(home.rootPath, "small.md").includes("with room"));
+  await within("the other computer's change still arrived", 180, () =>
+    read(home.rootPath, "small.md").includes("with room"),
+  );
   expect(existsSync(join(other.rootPath, "no-room.bin"))).toBe(false);
   expect(statSync(join(home.rootPath, "no-room.bin")).size).toBe(6_000_000);
   await expect(button).toHaveAccessibleName(/limit reached|full/iu);
@@ -687,7 +871,9 @@ test("a full account still receives, and marks what it could not send", async ()
     await stop(one);
     await launch(one);
     await ready(one.page);
-    await expect(one.page.getByTestId("sync-status").getByRole("button").first()).toHaveAccessibleName(/limit reached|full/iu, { timeout: 180_000 });
+    await expect(
+      one.page.getByTestId("sync-status").getByRole("button").first(),
+    ).toHaveAccessibleName(/limit reached|full/iu, { timeout: 180_000 });
     await shoot(one.page, "full-after-reopen");
   });
   expect([...one.errors, ...two.errors]).toEqual([]);
@@ -708,14 +894,23 @@ test("a home with eight empty lists turns on sync", async () => {
   await openCanvasSyncSettings(desk);
   await desk.getByTestId("settings-cloud-connect").click();
   await connect(pc, who, web, true);
-  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, { timeout: 60_000 });
+  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, {
+    timeout: 60_000,
+  });
   await delay(90_000);
   await shoot(desk, "eight-lists-sync");
-  const usage = await desk.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  const usage = await desk.evaluate(() =>
+    (window as unknown as Api).dohcDesktop.readServerAccountUsage({}),
+  );
   if (usage.status === "available")
-    say(`storage used: ${usage.usage.storageBytes.toLocaleString("en")} of ${usage.usage.storageLimitBytes?.toLocaleString("en")} bytes`);
+    say(
+      `storage used: ${usage.usage.storageBytes.toLocaleString("en")} of ${usage.usage.storageLimitBytes?.toLocaleString("en")} bytes`,
+    );
   for (const alert of await desk.getByRole("alert").allInnerTexts()) say(`the app says: ${alert}`);
-  await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute("aria-checked", "true");
+  await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
   await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
   await closeCanvasSyncSettings(desk);
   say(`sync says: ${await syncWords(desk)}`);
@@ -727,7 +922,12 @@ const listsOf = (page: Page, workspaceId: string) =>
     const names: string[] = [];
     let after: string | undefined;
     for (;;) {
-      const answer = await (window as unknown as Api).dohcDesktop.dataset({ action: "list", workspaceId: id, limit: 50, ...(after ? { after } : {}) });
+      const answer = await (window as unknown as Api).dohcDesktop.dataset({
+        action: "list",
+        workspaceId: id,
+        limit: 50,
+        ...(after ? { after } : {}),
+      });
       if (answer.kind !== "list") throw new Error(`Collections answered ${answer.kind}.`);
       names.push(...answer.datasets.map((entry) => entry.name));
       if (!answer.nextCursor) return names.sort();
@@ -749,18 +949,28 @@ async function manyLists(pc: Computer, who: ReturnType<typeof person>, web: Page
   await openCanvasSyncSettings(desk);
   await desk.getByTestId("settings-cloud-connect").click();
   await connect(pc, who, web, true);
-  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, { timeout: 60_000 });
+  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, {
+    timeout: 60_000,
+  });
   return { desk, home, names };
 }
 const syncSwitch = (page: Page) => page.getByRole("switch", { name: "Sync this workspace" });
 const storageWords = async (page: Page) => {
-  const answer = await page.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  const answer = await page.evaluate(() =>
+    (window as unknown as Api).dohcDesktop.readServerAccountUsage({}),
+  );
   return answer.status === "available"
     ? `storage used: ${answer.usage.storageBytes.toLocaleString("en")} of ${answer.usage.storageLimitBytes?.toLocaleString("en")} bytes`
     : `storage answered ${answer.status}`;
 };
 /** Sync is on, and a second computer gets every list exactly once. */
-async function allListsArrive(pc: Computer, who: ReturnType<typeof person>, web: Page, workspaceId: string, names: string[]) {
+async function allListsArrive(
+  pc: Computer,
+  who: ReturnType<typeof person>,
+  web: Page,
+  workspaceId: string,
+  names: string[],
+) {
   await expect(pc.page.getByTestId("cloud-sync-code")).toBeVisible({ timeout: 60_000 });
   say(await storageWords(pc.page));
   await shoot(pc.page, `${pc.name}-sync-on`);
@@ -769,9 +979,16 @@ async function allListsArrive(pc: Computer, who: ReturnType<typeof person>, web:
   const two = computer(`${pc.name}-two`, APP_B);
   const joined = await secondComputer(two, who, web);
   expect(joined.workspaceId).toBe(workspaceId);
-  await within(`all ${LISTS} lists, each once, on the second computer`, 180, async () =>
-    JSON.stringify(await listsOf(two.page, workspaceId).catch(() => [])) === JSON.stringify(names));
-  await expect(two.page.getByRole("article", { name: `List ${LISTS}`, exact: true })).toBeVisible({ timeout: 60_000 });
+  await within(
+    `all ${LISTS} lists, each once, on the second computer`,
+    180,
+    async () =>
+      JSON.stringify(await listsOf(two.page, workspaceId).catch(() => [])) ===
+      JSON.stringify(names),
+  );
+  await expect(two.page.getByRole("article", { name: `List ${LISTS}`, exact: true })).toBeVisible({
+    timeout: 60_000,
+  });
   await shoot(two.page, `${pc.name}-two-canvas`);
   await delay(5_000);
   say(await storageWords(two.page));
@@ -784,7 +1001,9 @@ test("22 lists refused partway all arrive once after a retry", async () => {
   const web = await (await browserFor()).newPage();
   const { desk, home, names } = await manyLists(pc, who, web);
   // The server has room for some of them, and gives more room two minutes after its first refusal.
-  await expect(syncSwitch(desk)).toHaveAttribute("aria-busy", "false", { timeout: 90_000 }).catch(() => undefined);
+  await expect(syncSwitch(desk))
+    .toHaveAttribute("aria-busy", "false", { timeout: 90_000 })
+    .catch(() => undefined);
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "false", { timeout: 60_000 });
   await delay(5_000);
   await shoot(desk, "lists-refused");
@@ -797,8 +1016,15 @@ test("22 lists refused partway all arrive once after a retry", async () => {
     .poll(
       async () => {
         const control = syncSwitch(desk);
-        if ((await control.getAttribute("aria-checked")) === "true" && (await desk.getByTestId("cloud-sync-code").count())) return true;
-        if ((await control.getAttribute("aria-checked")) === "false" && (await control.isEnabled())) {
+        if (
+          (await control.getAttribute("aria-checked")) === "true" &&
+          (await desk.getByTestId("cloud-sync-code").count())
+        )
+          return true;
+        if (
+          (await control.getAttribute("aria-checked")) === "false" &&
+          (await control.isEnabled())
+        ) {
           tries += 1;
           await control.click();
         }
@@ -833,9 +1059,14 @@ async function fault(listId: string, mode?: Fault): Promise<{ mode: string; hits
 async function kill(pc: Computer) {
   const child = pc.child!;
   const exited = new Promise((resolve) => child.once("exit", resolve));
-  if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  if (process.platform === "win32")
+    execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
   else {
-    try { execFileSync("pkill", ["-9", "-P", String(child.pid)]); } catch { /* no children left */ }
+    try {
+      execFileSync("pkill", ["-9", "-P", String(child.pid)]);
+    } catch {
+      /* no children left */
+    }
     child.kill("SIGKILL");
   }
   await Promise.race([exited, delay(15_000)]);
@@ -847,7 +1078,7 @@ function waitsOnDisk(root: string, text: string): boolean {
   // A Collection's copy lives in its workspace, not in the app's profile.
   return readdirSync(join(root, ".dohc", "local"), { recursive: true })
     .map(String)
-    .filter((path) => path.endsWith("offline-writes.json"))
+    .filter((path) => path.endsWith("offline-writes.json") || path.endsWith("list-changes.json"))
     .some((path) => readFileSync(join(root, ".dohc", "local", path), "utf8").includes(text));
 }
 const listId = (page: Page, workspaceId: string, name: string) =>
@@ -855,7 +1086,12 @@ const listId = (page: Page, workspaceId: string, name: string) =>
     async ([id, wanted]) => {
       let after: string | undefined;
       for (;;) {
-        const answer = await (window as unknown as Api).dohcDesktop.dataset({ action: "list", workspaceId: id!, limit: 50, ...(after ? { after } : {}) });
+        const answer = await (window as unknown as Api).dohcDesktop.dataset({
+          action: "list",
+          workspaceId: id!,
+          limit: 50,
+          ...(after ? { after } : {}),
+        });
         if (answer.kind !== "list") throw new Error(`Collections answered ${answer.kind}.`);
         const found = answer.datasets.find((entry) => entry.name === wanted);
         if (found) return found.datasetId;
@@ -874,6 +1110,76 @@ async function addRow(list: ReturnType<typeof canvasWidget>, text: string, shown
   else await delay(500);
   await list.page().keyboard.press("Escape");
 }
+/** Presses each Try again a list offers until none is left, as a person would. Says how many it pressed. */
+async function tryAgain(list: ReturnType<typeof canvasWidget>): Promise<number> {
+  const again = list.getByRole("button", { name: "Try again", exact: true });
+  let pressed = 0;
+  for (let round = 0; round < 120 && (await again.count()) > 0; round++) {
+    await again
+      .first()
+      .click({ timeout: 5_000 })
+      .then(
+        () => pressed++,
+        () => undefined,
+      );
+    await delay(600);
+  }
+  return pressed;
+}
+/** Every text the list's saved records hold, read from the list and not from the rows a window draws. */
+const savedTexts = (page: Page, workspaceId: string, name: string): Promise<string[]> =>
+  page.evaluate(
+    async ([id, wanted]) => {
+      const ask = (request: object) =>
+        (window as unknown as Api).dohcDesktop.dataset({
+          workspaceId: id!,
+          ...request,
+        } as never) as Promise<unknown>;
+      let path: string | undefined;
+      for (let after: string | undefined; !path;) {
+        const answer = (await ask({ action: "list", limit: 50, ...(after ? { after } : {}) })) as {
+          datasets: Array<{ name: string; datasetPath: string }>;
+          nextCursor?: string | null;
+        };
+        path = answer.datasets.find((entry) => entry.name === wanted)?.datasetPath;
+        if (!path && !answer.nextCursor) throw new Error("The list is missing.");
+        after = answer.nextCursor ?? undefined;
+      }
+      const { dataset } = (await ask({ action: "describe", datasetPath: path })) as {
+        dataset: {
+          revision: number;
+          revisionSha256: string;
+          operations: Array<{ kind: string; operationId: string }>;
+        };
+      };
+      const texts: string[] = [];
+      for (let after: unknown; ;) {
+        const { result } = (await ask({
+          action: "invoke",
+          datasetPath: path,
+          revision: dataset.revision,
+          revisionSha256: dataset.revisionSha256,
+          operationId: dataset.operations.find((operation) => operation.kind === "read")!
+            .operationId,
+          input: { limit: 50, ...(after ? { after } : {}) },
+          idempotencyKey: crypto.randomUUID(),
+        })) as {
+          result: { rows: Array<{ values: Record<string, unknown> }>; nextCursor?: unknown };
+        };
+        for (const row of result.rows)
+          for (const value of Object.values(row.values))
+            if (typeof value === "string") texts.push(value);
+        if (!result.nextCursor) return texts;
+        after = result.nextCursor;
+      }
+    },
+    [workspaceId, name],
+  );
+/** Files of unsent rows dohc could not read and set aside. */
+const setAside = (root: string) =>
+  readdirSync(join(root, ".dohc", "local"), { recursive: true })
+    .map(String)
+    .filter((path) => path.includes("list-changes.unreadable"));
 const oneLine = (text: string) => text.replaceAll(/\s*\n\s*/gu, " | ").slice(0, 400);
 
 const ROW_CASES: Array<{ name: string; server?: Fault; cut?: "now" | "known"; wait: number }> = [
@@ -889,87 +1195,254 @@ for (const [group, cases] of [
   ["a server that fails", ROW_CASES.filter((item) => item.server)],
   ["a lost connection", ROW_CASES.filter((item) => item.cut)],
 ] as const)
-test(`rows survive the app dying after ${group}`, async () => {
-  test.setTimeout(30 * 60_000);
-  const who = person("Ana");
-  const pc = computer("rows");
-  const web = await (await browserFor()).newPage();
-  const { home } = await firstComputer(pc, who, web);
-  const results: Array<Record<string, unknown>> = [];
-  for (const [index, item] of cases.entries())
-    await test.step(item.name, async () => {
-      const slug = item.name.replaceAll(/\W+/gu, "-");
-      const result: Record<string, unknown> = { case: item.name };
-      const names = [`New ${index + 1}`, `Edit ${index + 1}`];
-      const before = `Before ${index + 1}`, fresh = `Fresh row ${index + 1}`, edited = `After ${index + 1}`;
-      try {
-        const canvasTitle = await createCanvas(pc.page);
-        for (const name of names) await createCanvasList(pc.page, name);
-        const [adds, edits] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
-        // Both lists have to clear the toolbar at the bottom of the window.
-        for (let step = 0; step < 3; step++) await pc.page.getByRole("button", { name: "Zoom out", exact: true }).click();
-        await delay(1_000);
-        await addRow(edits, before);
-        await delay(6_000);
-        const ids: string[] = [];
-        for (const name of names)
-          await expect.poll(() => listId(pc.page, home.workspaceId, name).then((id) => (ids.push(id), true), () => false), { timeout: 60_000, intervals: [2_000] }).toBe(true);
-        if (item.server) for (const id of ids) await fault(id, item.server);
-        if (item.cut) network(pc, false);
-        if (item.cut === "known") {
-          await expect.poll(() => syncWords(pc.page), { timeout: 120_000, intervals: [2_000] }).toMatch(/offline|reach/iu);
-          await delay(10_000);
+  test(`rows survive the app dying after ${group}`, async () => {
+    test.setTimeout(30 * 60_000);
+    const who = person("Ana");
+    const pc = computer("rows");
+    const web = await (await browserFor()).newPage();
+    const { home } = await firstComputer(pc, who, web);
+    const results: Array<Record<string, unknown>> = [];
+    for (const [index, item] of cases.entries())
+      await test.step(item.name, async () => {
+        const slug = item.name.replaceAll(/\W+/gu, "-");
+        const result: Record<string, unknown> = { case: item.name };
+        const names = [`New ${index + 1}`, `Edit ${index + 1}`];
+        const before = `Before ${index + 1}`,
+          fresh = `Fresh row ${index + 1}`,
+          edited = `After ${index + 1}`;
+        try {
+          const canvasTitle = await createCanvas(pc.page);
+          for (const name of names) await createCanvasList(pc.page, name);
+          const [adds, edits] = names.map((name) => canvasWidget(pc.page, name)) as [
+            ReturnType<typeof canvasWidget>,
+            ReturnType<typeof canvasWidget>,
+          ];
+          // Both lists have to clear the toolbar at the bottom of the window.
+          for (let step = 0; step < 3; step++)
+            await pc.page.getByRole("button", { name: "Zoom out", exact: true }).click();
+          await delay(1_000);
+          await addRow(edits, before);
+          await delay(6_000);
+          const ids: string[] = [];
+          for (const name of names)
+            await expect
+              .poll(
+                () =>
+                  listId(pc.page, home.workspaceId, name).then(
+                    (id) => (ids.push(id), true),
+                    () => false,
+                  ),
+                { timeout: 60_000, intervals: [2_000] },
+              )
+              .toBe(true);
+          if (item.server) for (const id of ids) await fault(id, item.server);
+          if (item.cut) network(pc, false);
+          if (item.cut === "known") {
+            const cutAt = Date.now();
+            await expect
+              .poll(() => syncWords(pc.page), { timeout: 120_000, intervals: [2_000] })
+              .toMatch(/offline|reach/iu)
+              .then(
+                () => (result.saidOfflineAfterMs = Date.now() - cutAt),
+                async () => (result.stillSaid = await syncWords(pc.page)),
+              );
+            await delay(10_000);
+          }
+          const began = Date.now();
+          await addRow(adds, fresh, false);
+          const cell = await fieldCells(edits, "Name");
+          await editCell(edits, cell.first(), edited);
+          result.typedInMs = Date.now() - began;
+          await delay(item.wait * 1000);
+          await shoot(pc.page, `${slug}-before-end`);
+          result.sync = await syncWords(pc.page);
+          result.alerts = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
+          result.status = (await pc.page.getByRole("status").allInnerTexts())
+            .map(oneLine)
+            .filter(Boolean);
+          result.newList = oneLine(await adds.innerText());
+          result.editList = oneLine(await edits.innerText());
+          if (item.server)
+            result.hits = await Promise.all(ids.map(async (id) => (await fault(id)).hits));
+          result.newOnDisk = waitsOnDisk(home.rootPath, fresh);
+          result.editOnDisk = waitsOnDisk(home.rootPath, edited);
+          await kill(pc);
+          if (item.server) for (const id of ids) await fault(id, "none");
+          if (item.cut) network(pc, true);
+          await launch(pc);
+          await ready(pc.page);
+          // Ended this way, the app can open on the canvas used before.
+          result.reopenedOn = await pc.page
+            .locator("[data-current-canvas]")
+            .getAttribute("aria-label");
+          if (result.reopenedOn !== canvasTitle)
+            await pc.page
+              .getByRole("navigation", { name: "Open canvases" })
+              .getByRole("button", { name: canvasTitle, exact: true })
+              .click();
+          result.canvas = canvasTitle;
+          const [addsNow, editsNow] = names.map((name) => canvasWidget(pc.page, name)) as [
+            ReturnType<typeof canvasWidget>,
+            ReturnType<typeof canvasWidget>,
+          ];
+          await expect(editsNow).toContainText(/Before|After/u, { timeout: 90_000 });
+          const shows = (list: ReturnType<typeof canvasWidget>, text: string) =>
+            expect(list)
+              .toContainText(text, { timeout: 60_000 })
+              .then(
+                () => true,
+                () => false,
+              );
+          [result.newKept, result.editKept] = await Promise.all([
+            shows(addsNow, fresh),
+            shows(editsNow, edited),
+          ]);
+          result.newCopies = count(await addsNow.innerText(), fresh);
+          result.alertsAfter = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
+          await shoot(pc.page, `${slug}-reopened`);
+          // Try again sends each one once more. The list then holds each exactly once, and this computer keeps neither.
+          result.triedAgain = [await tryAgain(addsNow), await tryAgain(editsNow)];
+          await delay(8_000);
+          [result.newSaved, result.editSaved] = await Promise.all(
+            names.map((name) => savedTexts(pc.page, home.workspaceId, name)),
+          );
+          result.leftOnDisk =
+            waitsOnDisk(home.rootPath, fresh) || waitsOnDisk(home.rootPath, edited);
+          result.setAside = setAside(home.rootPath);
+          await shoot(pc.page, `${slug}-tried-again`);
+        } catch (error) {
+          result.harness = String(error).slice(0, 3_000);
+          await shoot(pc.page, `${slug}-stopped`);
+          if (item.cut)
+            try {
+              network(pc, true);
+            } catch {
+              /* already back */
+            }
+          if (pc.child?.exitCode !== null || pc.child?.signalCode) {
+            await launch(pc);
+            await ready(pc.page);
+          }
         }
-        const began = Date.now();
-        await addRow(adds, fresh, false);
-        const cell = await fieldCells(edits, "Name");
-        await editCell(edits, cell.first(), edited);
-        result.typedInMs = Date.now() - began;
-        await delay(item.wait * 1000);
-        await shoot(pc.page, `${slug}-before-end`);
-        result.sync = await syncWords(pc.page);
-        result.alerts = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
-        result.status = (await pc.page.getByRole("status").allInnerTexts()).map(oneLine).filter(Boolean);
-        result.newList = oneLine(await adds.innerText());
-        result.editList = oneLine(await edits.innerText());
-        if (item.server) result.hits = await Promise.all(ids.map(async (id) => (await fault(id)).hits));
-        result.newOnDisk = waitsOnDisk(home.rootPath, fresh);
-        result.editOnDisk = waitsOnDisk(home.rootPath, edited);
-        await kill(pc);
-        if (item.server) for (const id of ids) await fault(id, "none");
-        if (item.cut) network(pc, true);
-        await launch(pc);
-        await ready(pc.page);
-        // Ended this way, the app can open on the canvas used before.
-        result.reopenedOn = await pc.page.locator("[data-current-canvas]").getAttribute("aria-label");
-        if (result.reopenedOn !== canvasTitle)
-          await pc.page.getByRole("navigation", { name: "Open canvases" }).getByRole("button", { name: canvasTitle, exact: true }).click();
-        result.canvas = canvasTitle;
-        const [addsNow, editsNow] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
-        await expect(editsNow).toContainText(/Before|After/u, { timeout: 90_000 });
-        const shows = (list: ReturnType<typeof canvasWidget>, text: string) =>
-          expect(list).toContainText(text, { timeout: 60_000 }).then(() => true, () => false);
-        [result.newKept, result.editKept] = await Promise.all([shows(addsNow, fresh), shows(editsNow, edited)]);
-        result.newCopies = count(await addsNow.innerText(), fresh);
-        result.alertsAfter = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
-        await shoot(pc.page, `${slug}-reopened`);
-      } catch (error) {
-        result.harness = String(error).slice(0, 3_000);
-        await shoot(pc.page, `${slug}-stopped`);
-        if (item.cut) try { network(pc, true); } catch { /* already back */ }
-        if (pc.child?.exitCode !== null || pc.child?.signalCode) { await launch(pc); await ready(pc.page); }
+        results.push(result);
+        say(JSON.stringify(result));
+        writeFileSync(join(out, "rows.json"), JSON.stringify(results, null, 2));
+        expect.soft(result.harness, `${item.name}: the test itself`).toBeUndefined();
+        expect
+          .soft(result.newKept, `${item.name}: the new row is there after reopening`)
+          .toBe(true);
+        expect.soft(result.editKept, `${item.name}: the edit is there after reopening`).toBe(true);
+        expect.soft(result.newSaved, `${item.name}: the new row is saved once`).toEqual([fresh]);
+        expect.soft(result.editSaved, `${item.name}: the edit is saved once`).toEqual([edited]);
+        expect.soft(result.leftOnDisk, `${item.name}: nothing is left to send`).toBe(false);
+        expect.soft(result.setAside, `${item.name}: the file stays readable`).toEqual([]);
+      });
+  });
+
+test("rows survive the app ending while it saves them", async () => {
+  test.setTimeout(30 * 60_000);
+  const pc = computer("saving");
+  const web = await (await browserFor()).newPage();
+  const { home } = await firstComputer(pc, person("Ana"), web);
+  const results: Array<Record<string, unknown>> = [];
+  for (let round = 1; round <= 6; round++) {
+    const canvasTitle = await createCanvas(pc.page);
+    const name = `Saving ${round}`;
+    await createCanvasList(pc.page, name);
+    const list = canvasWidget(pc.page, name);
+    await delay(6_000);
+    let id = "";
+    await expect
+      .poll(
+        () =>
+          listId(pc.page, home.workspaceId, name).then(
+            (found) => ((id = found), true),
+            () => false,
+          ),
+        { timeout: 60_000, intervals: [2_000] },
+      )
+      .toBe(true);
+    await fault(id, "hang");
+    // Rows go in one after another until the app is gone, so it ends at any point of a save.
+    const entered: Array<{ text: string; at: number }> = [];
+    let ended = false;
+    const typing = (async () => {
+      await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+      for (let at = 1; !ended; at++) {
+        const text = `Round ${round} row ${at}`;
+        const input = list.locator("[data-cell-editor] input");
+        await input.fill(text, { timeout: 5_000 });
+        await input.press("Enter", { timeout: 5_000 });
+        entered.push({ text, at: Date.now() });
       }
-      results.push(result);
-      say(JSON.stringify(result));
-      writeFileSync(join(out, "rows.json"), JSON.stringify(results, null, 2));
-      expect.soft(result.harness, `${item.name}: the test itself`).toBeUndefined();
-      expect.soft(result.newKept, `${item.name}: the new row is there after reopening`).toBe(true);
-      expect.soft(result.editKept, `${item.name}: the edit is there after reopening`).toBe(true);
-    });
+    })().catch((error: unknown) =>
+      ended ? undefined : say(`typing stopped: ${String(error).slice(0, 300)}`),
+    );
+    await delay(1_200 + Math.random() * 800);
+    const endedAt = Date.now();
+    await kill(pc);
+    ended = true;
+    await typing;
+    // A row entered half a second before the end had time to reach the disk. A later one may have, or may not.
+    const old = entered.filter(({ at }) => at < endedAt - 500).map(({ text }) => text);
+    const onDisk = entered
+      .filter(({ text }) => waitsOnDisk(home.rootPath, `"${text}"`))
+      .map(({ text }) => text);
+    await fault(id, "none");
+    await launch(pc);
+    await ready(pc.page);
+    if ((await pc.page.locator("[data-current-canvas]").getAttribute("aria-label")) !== canvasTitle)
+      await pc.page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name: canvasTitle, exact: true })
+        .click();
+    const now = canvasWidget(pc.page, name);
+    await expect(now.getByRole("grid")).toBeVisible({ timeout: 90_000 });
+    await delay(5_000);
+    await shoot(pc.page, `saving-${round}-reopened`);
+    const pressed = await tryAgain(now);
+    await delay(4_000);
+    const saved = await savedTexts(pc.page, home.workspaceId, name);
+    const records = Object.fromEntries(
+      entered.map(({ text }) => [text, saved.filter((found) => found === text).length]),
+    );
+    const result = {
+      round,
+      entered: entered.length,
+      old: old.length,
+      onDisk: onDisk.length,
+      pressed,
+      records,
+      setAside: setAside(home.rootPath),
+    };
+    results.push(result);
+    say(JSON.stringify(result));
+    writeFileSync(join(out, "saving.json"), JSON.stringify(results, null, 2));
+    await shoot(pc.page, `saving-${round}-tried-again`);
+    expect.soft(old.length, `round ${round}: rows were entered`).toBeGreaterThan(0);
+    expect
+      .soft(
+        old.filter((text) => !onDisk.includes(text)),
+        `round ${round}: rows that never reached the disk`,
+      )
+      .toEqual([]);
+    expect
+      .soft(
+        Object.entries(records).filter(
+          ([text, found]) => found !== (onDisk.includes(text) ? 1 : 0),
+        ),
+        `round ${round}: rows lost or saved twice`,
+      )
+      .toEqual([]);
+    expect.soft(result.setAside, `round ${round}: the file stays readable`).toEqual([]);
+  }
 });
 
 test("an emailed invitation opens dohc from a real browser", async () => {
-  test.skip(process.env.RC_LINK !== "1", "Only a throwaway machine may change which app opens dohc links.");
+  test.skip(
+    process.env.RC_LINK !== "1",
+    "Only a throwaway machine may change which app opens dohc links.",
+  );
   const ana = person("Cleo");
   const ben = person("Ben");
   const owner = computer("cleo-owner");
@@ -999,7 +1472,9 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     ? join(homedir(), "Library", "Application Support", "@dohc", "desktop")
     : join(process.env.APPDATA!, "@dohc", "desktop");
   await launch(guest);
-  await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
+  await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({
+    timeout: 60_000,
+  });
   await stop(guest);
 
   const visitor = await (await browserFor({ viewport: null })).newPage();
@@ -1022,17 +1497,23 @@ test("an emailed invitation opens dohc from a real browser", async () => {
 
   await test.step("with dohc open, the link brings the invitation, and signing in opens the canvas", async () => {
     await launch(guest);
-    await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
+    await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({
+      timeout: 60_000,
+    });
     await visitor.bringToFront();
     await open.click();
     const card = guest.page.getByTestId("share-handoff-surface");
-    await expect(card).toContainText("Sign in with the email address the invitation was sent to.", { timeout: 60_000 });
+    await expect(card).toContainText("Sign in with the email address the invitation was sent to.", {
+      timeout: 60_000,
+    });
     await shoot(guest.page, "guest-invitation");
     await guest.page.getByTestId("cloud-connect-start").click();
     const code = guest.page.getByTestId("cloud-user-code");
     await expect(code).toBeVisible({ timeout: 60_000 });
     const account = await (await browserFor()).newPage();
-    await account.goto(`${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`);
+    await account.goto(
+      `${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`,
+    );
     await signUp(account, ben);
     await approveIn(account, ben);
     const invitation = guest.page.getByTestId("canvas-invitation");
@@ -1040,7 +1521,11 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     await expect(invitation).toContainText(title);
     await shoot(guest.page, "guest-card");
     await guest.page.getByTestId("canvas-invitation-open").click();
-    await expect(guest.page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", { timeout: 120_000 });
+    await expect(guest.page.getByTestId("shared-workspace-view")).toHaveAttribute(
+      "data-ready",
+      "true",
+      { timeout: 120_000 },
+    );
     await shoot(guest.page, "guest-canvas");
     await expect.soft(guest.page.getByText("Opening Room…")).toHaveCount(0, { timeout: 45_000 });
     await shoot(guest.page, "guest-canvas-settled");
@@ -1050,11 +1535,17 @@ test("an emailed invitation opens dohc from a real browser", async () => {
 
 function runningApps(): number {
   if (process.platform === "win32") {
-    const list = execFileSync("tasklist", ["/FI", "IMAGENAME eq dohc.exe", "/FO", "CSV", "/NH"], { encoding: "utf8" });
+    const list = execFileSync("tasklist", ["/FI", "IMAGENAME eq dohc.exe", "/FO", "CSV", "/NH"], {
+      encoding: "utf8",
+    });
     return count(list, '"dohc.exe"');
   }
   try {
-    return execFileSync("pgrep", ["-f", "/Applications/dohc.app/Contents/MacOS/dohc"], { encoding: "utf8" }).trim().split("\n").length;
+    return execFileSync("pgrep", ["-f", "/Applications/dohc.app/Contents/MacOS/dohc"], {
+      encoding: "utf8",
+    })
+      .trim()
+      .split("\n").length;
   } catch {
     return 0;
   }
@@ -1073,3 +1564,127 @@ function screenshotDesktop(name: string) {
     say(`no desktop screenshot: ${String(error).slice(0, 120)}`);
   }
 }
+
+test("entering rows quickly", async () => {
+  test.setTimeout(25 * 60_000);
+  const pc = computer("speed");
+  const web = await (await browserFor()).newPage();
+  const { home } = await firstComputer(pc, person("Ben"), web);
+  const results: Array<Record<string, unknown>> = [];
+  const at = (sorted: number[], share: number) =>
+    Math.round(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]!);
+  for (const phase of [
+    { name: "Answering 1", rows: 100, server: "none" as Fault },
+    { name: "Silent 1", rows: 200, server: "hang" as Fault },
+    { name: "Answering 2", rows: 100, server: "none" as Fault },
+    { name: "Silent 2", rows: 200, server: "hang" as Fault },
+  ]) {
+    await createCanvas(pc.page);
+    await createCanvasList(pc.page, phase.name);
+    const list = canvasWidget(pc.page, phase.name);
+    await delay(8_000);
+    let id = "";
+    await expect
+      .poll(
+        () =>
+          listId(pc.page, home.workspaceId, phase.name).then(
+            (found) => ((id = found), true),
+            () => false,
+          ),
+        { timeout: 60_000, intervals: [2_000] },
+      )
+      .toBe(true);
+    await fault(id, phase.server);
+    await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+    await expect(list.locator("[data-cell-editor] input")).toBeVisible();
+    // Typed inside the window, so the numbers hold the app's own work and not the test driver's.
+    const measured = await pc.page.evaluate(
+      async ({ rows, prefix }) => {
+        const frame = () => new Promise<number>((done) => requestAnimationFrame(done));
+        const gaps: number[] = [],
+          waits: number[] = [];
+        let running = true,
+          last = performance.now();
+        const watch = () => {
+          const now = performance.now();
+          gaps.push(now - last);
+          last = now;
+          if (running) requestAnimationFrame(watch);
+        };
+        requestAnimationFrame(watch);
+        const editor = () => document.querySelector<HTMLInputElement>("[data-cell-editor] input");
+        const write = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+        const began = performance.now();
+        for (let row = 1; row <= rows; row++) {
+          const start = performance.now();
+          const input = editor();
+          if (!input) return { error: `The editor was gone before row ${row}.` };
+          input.focus();
+          write.call(input, `${prefix} ${row}`);
+          input.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+          await Promise.resolve();
+          input.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              key: "Enter",
+              code: "Enter",
+              bubbles: true,
+              cancelable: true,
+            }),
+          );
+          // Ready for the next row: the editor is there again and empty.
+          for (let tries = 0; tries < 600 && (editor()?.value ?? "x") !== ""; tries++)
+            await frame();
+          waits.push(performance.now() - start);
+        }
+        const total = performance.now() - began;
+        running = false;
+        return { total, waits, gaps };
+      },
+      { rows: phase.rows, prefix: phase.name },
+    );
+    if ("error" in measured) throw new Error(measured.error);
+    const typedAt = Date.now();
+    const result: Record<string, unknown> = {
+      phase: phase.name,
+      rows: phase.rows,
+      totalMs: Math.round(measured.total!),
+    };
+    for (const [name, values] of [
+      ["row", measured.waits!],
+      ["frame", measured.gaps!],
+    ] as const) {
+      const sorted = [...values].sort((a, b) => a - b);
+      result[name] = { median: at(sorted, 0.5), p95: at(sorted, 0.95), longest: at(sorted, 1) };
+    }
+    if (phase.server === "hang") {
+      result.onDisk = await expect
+        .poll(() => waitsOnDisk(home.rootPath, `"${phase.name} ${phase.rows}"`), {
+          timeout: 15_000,
+          intervals: [50],
+        })
+        .toBe(true)
+        .then(
+          () => Date.now() - typedAt,
+          () => "no",
+        );
+    } else {
+      await expect
+        .poll(async () => (await savedTexts(pc.page, home.workspaceId, phase.name)).length, {
+          timeout: 180_000,
+          intervals: [500],
+        })
+        .toBe(phase.rows)
+        .then(
+          () => (result.savedAfterMs = Date.now() - typedAt),
+          () => (result.savedAfterMs = "not in 3 minutes"),
+        );
+      const saved = await savedTexts(pc.page, home.workspaceId, phase.name);
+      result.saved = saved.length;
+      result.different = new Set(saved).size;
+    }
+    results.push(result);
+    say(JSON.stringify(result));
+    writeFileSync(join(out, "speed.json"), JSON.stringify(results, null, 2));
+    await shoot(pc.page, phase.name.replaceAll(" ", "-"));
+  }
+});

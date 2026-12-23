@@ -93,6 +93,14 @@ jobs:
         if: contains(matrix.parts, 'rows-cut')
         continue-on-error: true
         run: bash rc/client-test.sh rows "a lost connection"
+      - name: End the app while it saves rows
+        if: contains(matrix.parts, 'rows-saving')
+        continue-on-error: true
+        run: bash rc/client-test.sh saving "ending while it saves"
+      - name: Enter rows quickly
+        if: contains(matrix.parts, 'rows-speed')
+        continue-on-error: true
+        run: bash rc/client-test.sh speed "entering rows quickly"
       - name: Trade edits with the phone
         if: contains(matrix.parts, 'phone')
         continue-on-error: true
