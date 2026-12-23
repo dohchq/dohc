@@ -53,10 +53,10 @@ import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
-import { defaultInboxCaptureTitle, INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
+import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
-import type { QueuedCapture } from "../server/captureQueue";
+import { captureTitle, type QueuedCapture } from "../server/captureQueue";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
@@ -601,7 +601,7 @@ function Files({
               style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
             >
               <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
-                {workspaceWords.captureFailed(defaultInboxCaptureTitle(capture))}{" "}
+                {workspaceWords.captureFailed(captureTitle(capture))}{" "}
                 {capture.stage === "withheld"
                   ? workspaceWords.captureCouldntKeep
                   : (capture.reason ?? "")}

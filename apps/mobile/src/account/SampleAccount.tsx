@@ -79,6 +79,7 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
+        photoCaptureAvailable: true,
       },
     ],
     problem: null,
@@ -153,6 +154,7 @@ export function SampleAccount({ children }: { children: ReactNode }) {
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };
     const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    captureQueue.workspaces([sampleScope.workspaceId], [sampleScope.workspaceId]);
     return () => stops.forEach((stop) => stop());
   }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();

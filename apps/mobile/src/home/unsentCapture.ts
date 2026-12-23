@@ -11,6 +11,7 @@ export interface UnsentCapture {
   readonly note: string;
   readonly title: string;
   readonly link: string;
+  readonly photo: string | null;
   readonly home: CaptureHome | null;
   readonly request: string | null;
 }

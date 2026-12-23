@@ -588,7 +588,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         for (const notify of listeners) notify();
         return { ok: true, ...saved };
       }
-      if (name === "captureInboxItem") {
+      if (name === "captureInboxItem" || name === "captureInboxPhoto") {
         const id = String(args.requestId);
         const path = `${INBOX_COLLECTION_PATH}/${id}.md`;
         const markdown = [args.title && `# ${args.title}`, args.url, args.body]

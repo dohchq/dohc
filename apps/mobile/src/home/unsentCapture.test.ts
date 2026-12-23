@@ -13,6 +13,7 @@ const typed: UnsentCapture = {
   note: "Paper bags",
   title: "",
   link: "",
+  photo: null,
   home: { id: "shop", name: "Print shop" },
   request: "r-1",
 };
@@ -21,7 +22,16 @@ function queueOf(...withheld: string[]) {
   const ids = new Set(withheld);
   const items = () =>
     [...ids].map((requestId) => ({ requestId, stage: "withheld" }) as QueuedCapture);
-  return { ids, state: () => ({ status: "ready", items: items(), lastEvent: null }) as const };
+  return {
+    ids,
+    state: () =>
+      ({
+        status: "ready",
+        items: items(),
+        lastEvent: null,
+        photoHomes: new Set<string>(),
+      }) as const,
+  };
 }
 
 it("gives a form back once, to the same account, with its home and a try the queue withholds", () => {

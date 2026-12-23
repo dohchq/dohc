@@ -1,3 +1,4 @@
+import { CryptoDigestAlgorithm, digestStringAsync } from "expo-crypto";
 import { accountWords } from "@dohc/interface-words/account";
 import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
@@ -193,6 +194,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [captureQueue] = useState(() =>
     createCaptureQueue({
       store: kept,
+      digest: (text) => digestStringAsync(CryptoDigestAlgorithm.SHA256, text),
       held: outbox.holding,
       onSaved: (workspaceId) => {
         const active = openRef.current?.state().data;
@@ -275,6 +277,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     if (workspaces.status !== "ready") return;
     captureQueue.workspaces(
       workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
+      workspaces.workspaces.filter((w) => w.photoCaptureAvailable).map((w) => w.workspaceId),
     );
   }, [captureQueue, workspaces]);
   useEffect(() => list?.reload(), [list]);
