@@ -57,6 +57,7 @@ import { importCanvasFiles } from "./canvasImport";
 import {
   containingFolder,
   findContent,
+  findRecords,
   widgetLocations,
   sourceKey,
   type WidgetLocation,
@@ -509,6 +510,16 @@ export function CanvasAdd({
     manual: true,
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
+  // Table records live outside the search index, so each table answers for its own.
+  const canFindRecords = !!phrase && phrase.length <= 512 && !!tables.value?.length;
+  const records = useWorkspaceQuery(session, {
+    key: phrase,
+    manual: true,
+    load: (signal) => findRecords(ctx.workspaceId, tables.value ?? [], phrase, signal),
+  });
+  useEffect(() => {
+    if (canFindRecords) void records.retry();
+  }, [canFindRecords, tables.value, phrase, records.retry]);
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
     const searchWork = () => {
@@ -530,7 +541,8 @@ export function CanvasAdd({
   }, [phrase, content.retry, ctx.workspaceId, canRecall, recall.retry]);
   const searching =
     (!!phrase && phrase.length <= 1000 && !content.value && !content.error) ||
-    (canRecall && !recall.value && !recall.error);
+    (canRecall && !recall.value && !recall.error) ||
+    (canFindRecords && !records.value && !records.error);
   useLayoutEffect(() => {
     if (results.current) results.current.scrollTop = 0;
   }, [needle]);
@@ -757,6 +769,7 @@ export function CanvasAdd({
         );
       items.unshift(...literalNotes);
     }
+    if (canFindRecords && records.value) ranked.push(...records.value.items);
     items.push(...ranked, ...excerpts);
     if (expandedSources) items.push(...grouped);
     const list: typeof items = [];
@@ -771,6 +784,8 @@ export function CanvasAdd({
     content.value,
     recall.value,
     canRecall,
+    records.value,
+    canFindRecords,
     expandedSources,
     locations,
     findCanvases,
@@ -1212,11 +1227,16 @@ export function CanvasAdd({
                   );
                 const { source, title, detail, location, excerpt } = item;
                 const kind = location?.view?.kind ?? source.kind;
-                const label = location
-                  ? [kind === "file" ? "" : kind[0]!.toUpperCase() + kind.slice(1), location.title]
-                      .filter(Boolean)
-                      .join(" · ")
-                  : detail;
+                const label = item.recordId
+                  ? [detail, location?.title].filter(Boolean).join(" · ")
+                  : location
+                    ? [
+                        kind === "file" ? "" : kind[0]!.toUpperCase() + kind.slice(1),
+                        location.title,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : detail;
                 const direct =
                   ctx.directOpen &&
                   !spotlight &&
@@ -1234,8 +1254,8 @@ export function CanvasAdd({
                   <div
                     key={
                       location
-                        ? JSON.stringify([location.canvas, location.card])
-                        : JSON.stringify(source)
+                        ? JSON.stringify([location.canvas, location.card, item.recordId])
+                        : JSON.stringify([source, item.recordId])
                     }
                     className="cv-add-row"
                   >
@@ -1304,7 +1324,7 @@ export function CanvasAdd({
                     </button>
                     {location && canvasFolder(location.canvas) !== ctx.folder && (
                       <button
-                        aria-label={`Add ${title} from ${location.title} to this canvas`}
+                        aria-label={`Add ${item.recordId ? detail : title} from ${location.title} to this canvas`}
                         title="Add to this canvas"
                         onClick={() =>
                           add(source.kind === "table" ? { ...source, view: location.view } : source)
@@ -1356,6 +1376,12 @@ export function CanvasAdd({
                 <p role="alert">
                   Couldn’t search conversations and records.{" "}
                   <button onClick={() => void recall.retry()}>Try again</button>
+                </p>
+              )}
+              {canFindRecords && (records.error !== null || records.value?.missed) && (
+                <p role="status">
+                  Some tables couldn’t be searched.{" "}
+                  <button onClick={() => void records.retry()}>Try again</button>
                 </p>
               )}
               {recall.value && !recall.value.complete && (
@@ -1410,6 +1436,8 @@ export function CanvasAdd({
                 !showImport &&
                 !searching &&
                 !recall.error &&
+                !records.error &&
+                !(canFindRecords && records.value?.missed) &&
                 recall.value?.complete !== false &&
                 !content.value?.notice &&
                 !content.error &&

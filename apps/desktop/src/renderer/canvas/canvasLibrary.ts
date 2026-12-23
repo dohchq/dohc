@@ -6,10 +6,13 @@ import { collectionsRefusalError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { dirnameOf } from "../path";
 import {
+  display,
   isGeneratedRecordIdField,
+  parsePage,
   tableRead,
   type TransactionalField,
 } from "../transactionalCollectionModel";
+import { foldCase } from "../workbench/quick-open-rank";
 import type { CanvasView, Source } from "./types";
 import { isWorkCard, type Layout } from "../../canvasLayout";
 
@@ -23,6 +26,10 @@ export type LibraryItem = {
   excerpt?: string;
   // The line of the file's text that Search matched.
   line?: number;
+  // How to read a table's records.
+  read?: { operationId: string; revision: number; revisionSha256: string; fieldIds: string[] };
+  // The table record that Search matched.
+  recordId?: string;
 };
 
 export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
@@ -85,6 +92,12 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
             ),
           ],
           source: { kind: "table", path, datasetId, tableId: table.tableId, name: table.name },
+          read: {
+            operationId: read.operationId,
+            revision: dataset.revision,
+            revisionSha256: dataset.revisionSha256,
+            fieldIds: read.fieldIds,
+          },
           fields: datasetColumnFields(table).filter(
             (field) =>
               read.fieldIds.includes(field.fieldId) &&
@@ -97,6 +110,59 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
     after = result.nextCursor;
   } while (after);
   return items;
+}
+
+const RECORDS_PER_TABLE = 5;
+const TABLES_AT_ONCE = 8;
+
+/** Asks each table for the records holding `query`, as the table's own Search does. */
+export async function findRecords(
+  workspaceId: string,
+  tables: readonly LibraryItem[],
+  query: string,
+  signal: AbortSignal,
+) {
+  const needle = foldCase(query);
+  const items: LibraryItem[] = [];
+  let missed = false;
+  const search = async (table: LibraryItem): Promise<LibraryItem[]> => {
+    const { source, read } = table;
+    if (source.kind !== "table" || !read) return [];
+    const reply = await bridge().dataset({
+      action: "invoke",
+      workspaceId,
+      datasetPath: source.path,
+      expectedDatasetId: source.datasetId,
+      revision: read.revision,
+      revisionSha256: read.revisionSha256,
+      operationId: read.operationId,
+      input: { limit: RECORDS_PER_TABLE, search: query },
+      idempotencyKey: crypto.randomUUID(),
+    });
+    if (reply.kind !== "invoked") throw Error("Could not search this table.");
+    return parsePage(reply.result, read.fieldIds, RECORDS_PER_TABLE).rows.map((row) => {
+      const shown = (table.fields ?? [])
+        .map((field) => ({ name: field.name, value: display(row.values[field.fieldId]) }))
+        .filter((field) => field.value);
+      const [first] = shown;
+      const match = shown.find((field) => foldCase(field.value).includes(needle));
+      return {
+        title: first?.value ?? table.title,
+        detail: table.title,
+        ...(match && match !== first ? { excerpt: match.name + " · " + match.value } : {}),
+        source,
+        recordId: String(row.id),
+      };
+    });
+  };
+  for (let at = 0; at < tables.length && !signal.aborted; at += TABLES_AT_ONCE) {
+    const found = await Promise.allSettled(tables.slice(at, at + TABLES_AT_ONCE).map(search));
+    for (const result of found) {
+      if (result.status === "fulfilled") items.push(...result.value);
+      else missed = true;
+    }
+  }
+  return { items, missed };
 }
 
 export { isCanvasFolder } from "../../canvasFolder";

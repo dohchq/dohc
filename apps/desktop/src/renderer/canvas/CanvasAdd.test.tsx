@@ -57,50 +57,58 @@ const api = vi.hoisted(() => ({
     ],
   })),
   dataset: vi.fn<(input: { after?: string; action?: string }) => Promise<unknown>>(
-    async ({ after }) => ({
-      kind: "list",
-      nextCursor: after ? null : "second",
-      datasets: after
-        ? [
-            {
-              datasetId: "stock",
-              datasetPath: "orders/dataset.json",
-              name: "Stock",
-              operations: [
-                { kind: "read", readOnly: true, tableId: "item", fieldIds: ["status", "due"] },
-              ],
-              tables: [
-                {
-                  tableId: "item",
-                  name: "Items",
-                  fields: [
-                    {
-                      fieldId: "status",
-                      name: "Status",
-                      type: "select",
-                      options: ["Open", "Done"],
-                    },
-                    { fieldId: "due", name: "Due", type: "date" },
-                    { fieldId: "internal", name: "Internal", type: "date" },
-                  ],
-                },
-              ],
-            },
-          ]
-        : [
-            {
-              datasetId: "old",
-              datasetPath: "archive/dataset.json",
-              archived: true,
-              tables: [{ tableId: "old", name: "Archived" }],
-            },
-            {
-              datasetId: "wrong",
-              datasetPath: null,
-              tables: [{ tableId: "bad", name: "Ambiguous" }],
-            },
-          ],
-    }),
+    async ({ after, action }) =>
+      action === "invoke"
+        ? { kind: "invoked", result: { rows: [], nextCursor: null } }
+        : {
+            kind: "list",
+            nextCursor: after ? null : "second",
+            datasets: after
+              ? [
+                  {
+                    datasetId: "stock",
+                    datasetPath: "orders/dataset.json",
+                    name: "Stock",
+                    operations: [
+                      {
+                        kind: "read",
+                        readOnly: true,
+                        tableId: "item",
+                        fieldIds: ["status", "due"],
+                      },
+                    ],
+                    tables: [
+                      {
+                        tableId: "item",
+                        name: "Items",
+                        fields: [
+                          {
+                            fieldId: "status",
+                            name: "Status",
+                            type: "select",
+                            options: ["Open", "Done"],
+                          },
+                          { fieldId: "due", name: "Due", type: "date" },
+                          { fieldId: "internal", name: "Internal", type: "date" },
+                        ],
+                      },
+                    ],
+                  },
+                ]
+              : [
+                  {
+                    datasetId: "old",
+                    datasetPath: "archive/dataset.json",
+                    archived: true,
+                    tables: [{ tableId: "old", name: "Archived" }],
+                  },
+                  {
+                    datasetId: "wrong",
+                    datasetPath: null,
+                    tables: [{ tableId: "bad", name: "Ambiguous" }],
+                  },
+                ],
+          },
   ),
   importWorkspaceFiles: vi.fn<() => Promise<ImportWorkspaceFilesResult>>(),
   writeWorkspaceAsset: vi.fn(async () => {}),
@@ -1586,5 +1594,40 @@ it("opens a note Search found by its text at the matching line, placed or not", 
       });
       return { status: "accepted" };
     });
+  }
+});
+
+it("finds a table's record by any shown field and opens its widget", async () => {
+  api.dataset.mockImplementation(async (input) => {
+    if (input.action !== "invoke") return listed(input);
+    const { search } = (input as unknown as { input: { search: string } }).input;
+    const rows = [{ id: "r1", version: 1, values: { status: "Open", due: "2026-12-24" } }];
+    return {
+      kind: "invoked",
+      result: { rows: rows.filter((row) => row.values.due.includes(search)), nextCursor: null },
+    };
+  });
+  try {
+    const ctx = context();
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={ctx} search close={vi.fn()} />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "2026-12" } });
+    const found = await screen.findByRole("button", { name: /^Preview Open/ });
+    expect(found.textContent).toContain("Items");
+    expect(found.textContent).toContain("Due · 2026-12-24");
+
+    // A table that can't answer never reads as an empty one.
+    api.dataset.mockImplementation(async (input) => {
+      if (input.action === "invoke") throw Error("The table is busy.");
+      return listed(input);
+    });
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "2027" } });
+    await screen.findByText("Some tables couldn’t be searched.");
+    expect(screen.queryByText("No matches")).toBeNull();
+  } finally {
+    api.dataset.mockImplementation(listed);
   }
 });

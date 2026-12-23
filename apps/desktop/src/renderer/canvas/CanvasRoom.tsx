@@ -371,7 +371,7 @@ const Room = memo(function Room({
   useLayoutEffect(() => {
     if (!selected) setChoice("");
   }, [selected]);
-  const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(local)), [local, shared]);
+  const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(agents)), [agents, shared]);
   const files = useMemo(
     () =>
       ctx.files
