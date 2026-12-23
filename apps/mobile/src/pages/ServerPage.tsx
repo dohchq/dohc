@@ -324,7 +324,7 @@ function PageScreen(props: {
 
   // The web view's page, prepared synchronously when already on disk; Try again after a lost page prepares it again.
   const [uri, setUri] = useState<string | null>(() => cachedEditorHtmlUri());
-  const [lostPage, setLostPage] = useState<false | "failed" | "noSpace">(false);
+  const [lostPage, setLostPage] = useState<false | "failed" | "noSpace" | "unsaved">(false);
   const [needsNewer, setNeedsNewer] = useState(false);
   const [unwritten, setUnwritten] = useState<{ mount: number; text: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -904,7 +904,13 @@ function PageScreen(props: {
   ) : lostPage ? (
     <ScreenFailure
       text={documentWords.couldntOpen}
-      cause={lostPage === "noSpace" ? documentWords.notEnoughStorage : undefined}
+      cause={
+        lostPage === "noSpace"
+          ? documentWords.notEnoughStorage
+          : lostPage === "unsaved"
+            ? documentWords.editsMayBeLost
+            : undefined
+      }
       onRetry={reopen}
     />
   ) : null;
@@ -917,7 +923,7 @@ function PageScreen(props: {
       // The spare can die while the app is in the background, and say so only once a page has it: the page takes a new
       // one instead, once.
       if (web.current?.spare && !host.state().painted) void host.gone();
-      else setLostPage("failed");
+      else setLostPage(holdsUnsent(host.state().live?.state() ?? NO_STATE) ? "unsaved" : "failed");
     },
   });
   // Each mount takes its own web view and gives it up when it ends: a loaded spare can have the page at once.
