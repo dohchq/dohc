@@ -155,6 +155,16 @@ export const SOCKET_SAMPLES: {
     },
     {
       request: {
+        action: "call",
+        workspaceId: WORKSPACE,
+        datasetPath: "equipment/dataset.json",
+        operation: "addItem",
+        input: { values: { Name: "Tent" } },
+        idempotencyKey: "tent-1",
+      },
+    },
+    {
+      request: {
         action: "invokeMany",
         workspaceId: WORKSPACE,
         datasetPath: "equipment/dataset.json",

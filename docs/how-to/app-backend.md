@@ -126,14 +126,16 @@ Read-only access cannot move records. A refused move leaves the saved record unc
 Generated read actions support these layouts. Custom actions must support the requested grouping or date range.
 If a custom action refuses a view, update its source and review the change before reopening that view.
 
-Use the Collection controls for permitted reads and edits, or invoke an approved operation:
+Use the Collection controls for permitted reads and edits, or call an approved operation by its name:
 
 ```sh
-dohc dataset invoke '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","revision":1,"revisionSha256":"REVISION_SHA256","operationId":"OPERATION_ID","idempotencyKey":"REQUEST_ID","input":{}}'
+dohc dataset call '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","operation":"OPERATION_NAME","idempotencyKey":"REQUEST_ID","input":{}}'
 dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","limit":50}'
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
+A wrong operation, field or value changes nothing and answers with what the Collection takes.
+Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.
 History shows saved record operations and field or rule revisions to the owner.

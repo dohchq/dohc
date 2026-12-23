@@ -31,7 +31,7 @@ import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { MAX_UPLOAD_LINE, messageLines } from "./stdioLines";
-import { DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
+import { DatasetCallRequest, DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
 import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
   chatWorkReportSchema,
@@ -378,7 +378,7 @@ function chatInstruction(
 function buildInstructions(exposes: (name: McpToolName) => boolean): string {
   const chat = chatInstruction(exposes);
   const inWorkspace = (
-    ["dohc_dataset", "dohc_collection_access", "dohc_publish_app"] as const
+    ["dohc_dataset", "dohc_call", "dohc_collection_access", "dohc_publish_app"] as const
   ).filter(exposes);
   const lines = [
     [
@@ -404,7 +404,8 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
       "Add one with dohc_create_record.",
       "Change one with dohc_set_record_fields.",
       "A Data Collection keeps its records in a dataset, defined by dataset.json, with SQLite tables and approved operations.",
-      "Use dohc_dataset for it.",
+      "Use dohc_dataset to create one or change its rules.",
+      "Use dohc_call to read and change its records by name.",
       "Use dohc_collection_access for it.",
       "dohc_query_database reads a standalone .sqlite file, never a Collection.",
     ],
@@ -417,7 +418,9 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
       "Outside a Room, use dohc_publish_app actions prepareLocal, approve, then launchLocal.",
     ],
     inWorkspace.length > 0
-      ? [`- You can leave out workspaceId for this workspace in ${inWorkspace.join(" and ")}.`]
+      ? [
+          `- You can leave out workspaceId for this workspace in ${new Intl.ListFormat("en").format(inWorkspace)}.`,
+        ]
       : [],
     [
       '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a Document Collection\'s icon in collection.yaml, a Data Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json. A folder with only index.html takes no dohc.json, or it stops being an app.',
@@ -465,6 +468,9 @@ function forServedWorkspace<
     error: union._zod.def.error as z.core.$ZodErrorMap,
   }) as never;
 }
+
+const { action: _, workspaceId, ...callFields } = DatasetCallRequest.shape;
+const CALL_INPUT = { workspaceId: workspaceId.optional(), ...callFields };
 
 async function inServedWorkspace<Result>(
   ctx: ToolContext,
@@ -661,7 +667,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_dataset",
     {
       description:
-        "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
+        "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. To read or change records by name, without describe, use dohc_call. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
       ...(ctx.privateAsk && {
         description:
           "Describe a listed Collection by datasetPath or invoke an approved operation using its revision, revisionSha256, operationId, input and a stable idempotencyKey.",
@@ -671,6 +677,22 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     },
     async ({ request }, extra) =>
       text(await inServedWorkspace(ctx, request, (filled) => dataset(ctx, filled, extra.signal))),
+  );
+
+  register(
+    "dohc_call",
+    {
+      description:
+        "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation, field, or value changes nothing and answers with what the Collection takes. Edits and deletes need the record's id, and its version as expectedVersion, from a read. A change needs an idempotencyKey you choose. For many records at once, use dohc_dataset action invokeMany.",
+      inputSchema: CALL_INPUT,
+      annotations: CHANGE_SERVER,
+    },
+    async (args) =>
+      text(
+        await inServedWorkspace(ctx, { ...args, action: "call" }, (filled) =>
+          dataset(ctx, filled, undefined, DatasetCallRequest),
+        ),
+      ),
   );
 
   register(
@@ -1322,7 +1344,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_database",
     {
       description:
-        "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access on a canvas shared with you).",
+        "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_call (dohc_collection_access on a canvas shared with you).",
       inputSchema: {
         databasePath: z.string().min(1).max(4096),
         sql: z
@@ -1610,7 +1632,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_collection",
     {
       description:
-        "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
+        "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_call (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         filter: z
@@ -1659,7 +1681,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_set_record_fields",
     {
       description:
-        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
+        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_call, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
       inputSchema: {
         recordPath: z.string().min(1).max(4096),
         fields: z.record(z.string().min(1).max(200), z.unknown()),

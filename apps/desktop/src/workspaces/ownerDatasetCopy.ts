@@ -1011,6 +1011,14 @@ export async function createOwnerDatasetCopy(
             throw error;
           }
         },
+        async approvedRevision(datasetId) {
+          selected(datasetId);
+          await current(signal);
+          const saved = replica.state();
+          return saved
+            ? parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson))
+            : remote.approvedRevision(datasetId);
+        },
         async invoke(input) {
           const admitted = await admit(input);
           if (admitted.read)

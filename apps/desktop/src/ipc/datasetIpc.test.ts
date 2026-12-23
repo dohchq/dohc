@@ -4,15 +4,18 @@ import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-aut
 import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isDatasetOwnerOnly, readError } from "./errorWords";
 import { createDatasetHandler } from "./datasetIpc";
-import { type LocalDatasetHost } from "../workspaces/localDatasetHost";
+import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspaces/localDatasetHost";
+import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
+import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
@@ -354,6 +357,176 @@ it("saves many records through one owner request, and takes no authority or more
   f.workspace.shareView = { shareId: "shared" };
   await expect(f.handler("window", request)).rejects.toThrow(/original workspace/);
   expect(invokeMany).toHaveBeenCalledOnce();
+});
+
+describe("a call by name", () => {
+  const { definition: generatedDefinition, files } = generateDatasetSources({
+    formatVersion: 1,
+    datasetId,
+    name: "Tasks",
+    schemaPath: "data/schema.sql",
+    operationsPath: "data/operations.js",
+    tables: [
+      {
+        tableId: "00000000-0000-4000-8000-000000000002",
+        name: "Tasks",
+        sqlName: "tasks",
+        primaryKey: "id",
+        fields: [
+          { name: "Record ID", sqlColumn: "id", required: true, unique: true },
+          { name: "Title", sqlColumn: "title", required: true, unique: false },
+          { name: "constructor", sqlColumn: "maker", required: false, unique: false },
+        ].map((field, index) => ({
+          ...field,
+          fieldId: `00000000-0000-4000-8000-00000000001${index}`,
+          type: "text" as const,
+        })),
+      },
+    ],
+    operations: [
+      { name: "createTask", kind: "create" as const },
+      { name: "listTasks", kind: "read" as const },
+      { name: "editTask", kind: "edit" as const },
+    ].map((operation, index) => ({
+      ...operation,
+      operationId: `00000000-0000-4000-8000-00000000002${index}`,
+      label: operation.name,
+      tableId: "00000000-0000-4000-8000-000000000002",
+      access: "owner" as const,
+      readOnly: operation.kind === "read",
+      fieldIds: [1, 2].map((n) => `00000000-0000-4000-8000-00000000001${n}`),
+    })),
+  });
+  const approved = describeDatasetRevision({
+    definition: generatedDefinition,
+    revision: 3,
+    schemaSql: files["data/schema.sql"]!,
+    operationSource: files["data/operations.js"]!,
+  });
+  const title = "00000000-0000-4000-8000-000000000011";
+  const maker = "00000000-0000-4000-8000-000000000012";
+  const request = {
+    action: "call",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operation: "createTask",
+    input: { values: { Title: "Ship" } },
+    idempotencyKey: "ship-1",
+  };
+  const answer = { result: { id: "a", version: 1 }, revision: 7, replayed: false };
+  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>) {
+    const remote = {
+      approvedRevision: vi.fn(async () => approved),
+      invoke: vi.fn(invoke),
+    };
+    return { remote, f: fixture(remote as unknown as OwnerDatasetData) };
+  }
+
+  it("runs the approved operation with ids and answers with names", async () => {
+    const { remote, f } = calls(async () => ({
+      ...answer,
+      result: { id: "a", version: 2, priorValues: { [title]: "Draft" } },
+    }));
+    expect(
+      await f.handler(
+        "agent",
+        {
+          ...request,
+          operation: "editTask",
+          input: { id: "a", expectedVersion: 1, values: { Title: "Ship" } },
+        },
+        { depth: 1 },
+      ),
+    ).toEqual({
+      kind: "invoked",
+      revision: 7,
+      replayed: false,
+      result: { id: "a", version: 2, priorValues: { Title: "Draft" } },
+    });
+    expect(remote.invoke.mock.calls[0]![0]).toMatchObject({
+      datasetId,
+      operationId: "00000000-0000-4000-8000-000000000022",
+      revision: 3,
+      revisionSha256: approved.revisionSha256,
+      input: { id: "a", expectedVersion: 1, values: { [title]: "Ship" } },
+      idempotencyKey: "ship-1",
+      agent: { depth: 1 },
+    });
+    // The owner's data answers, never this computer's own store.
+    expect(f.host.invoke).not.toHaveBeenCalled();
+  });
+
+  it("asks for a key before a change and makes one for a read", async () => {
+    const { remote, f } = calls(async () => ({ ...answer, result: { rows: [] } }));
+    const { idempotencyKey: _, ...keyless } = request;
+    expect(await f.handler("agent", keyless)).toEqual({
+      kind: "refused",
+      code: "idempotency_key_required",
+      message: expect.stringContaining("createTask changes records"),
+    });
+    expect(remote.invoke).not.toHaveBeenCalled();
+    expect(
+      await f.handler("agent", { ...keyless, operation: "listTasks", input: undefined }),
+    ).toMatchObject({ kind: "invoked" });
+    expect(remote.invoke.mock.calls[0]![0].idempotencyKey).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it("answers a wrong name or value with what the Collection takes", async () => {
+    const { remote, f } = calls(async () => {
+      throw new AppBackendRuntimeError({
+        code: "invalid_input",
+        message: "Check the fields and try again.",
+      });
+    });
+    expect(await f.handler("agent", { ...request, operation: "addTask" })).toMatchObject({
+      kind: "refused",
+      code: "unknown_operation",
+      message: expect.stringContaining("createTask (create)"),
+    });
+    expect(remote.invoke).not.toHaveBeenCalled();
+    expect(await f.handler("agent", request)).toMatchObject({
+      kind: "refused",
+      code: "invalid_input",
+      message: expect.stringContaining("Title (text, required)"),
+    });
+  });
+
+  it("never reports a saved change as failed when its answer cannot carry the names", async () => {
+    const result = { id: "a", version: 2, priorValues: { [maker]: "Ana" } };
+    const { f } = calls(async () => ({ ...answer, result }));
+    expect(await f.handler("agent", { ...request, operation: "editTask" })).toMatchObject({
+      kind: "invoked",
+      result,
+    });
+  });
+
+  it("says how to send a change again when its answer is lost or its key was used", async () => {
+    const { f, remote } = calls(async () => {
+      throw new Error("dohc could not reach example.com.");
+    });
+    await expect(f.handler("agent", request)).rejects.toThrow(
+      /^dohc could not reach example\.com\. Send the same call again with idempotencyKey "ship-1"\./,
+    );
+    remote.invoke.mockRejectedValueOnce(
+      new JournalError("conflict", "This retry key was already used. Start a new response."),
+    );
+    const reused = await f.handler("agent", request).catch((error: Error) => error.message);
+    expect(reused).toContain("may already be saved");
+    expect(reused).not.toContain("Start a new response");
+  });
+
+  it("takes no authority, and runs nothing in a received share", async () => {
+    const { f, remote } = calls(async () => answer);
+    for (const refused of [
+      { ...request, caller: { kind: "owner" } },
+      { ...request, revision: 1 },
+      { ...request, agent: { depth: 0 } },
+    ])
+      await expect(f.handler("agent", refused)).rejects.toThrow();
+    f.workspace.shareView = { shareId: "shared" };
+    await expect(f.handler("agent", request)).rejects.toThrow(/original workspace/);
+    expect(remote.invoke).not.toHaveBeenCalled();
+  });
 });
 
 it("keeps recovery owner-only and rejects mismatched approval scope", async () => {

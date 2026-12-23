@@ -7,7 +7,7 @@ description: Work in a local-first dohc workspace through MCP or the CLI. Use fo
 
 Keep the desktop app open for writes, Collections, apps, chat and Versions.
 
-Desktop MCP supplies `workspaceId` for `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
+Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
 ## Work with existing files
 
@@ -24,7 +24,7 @@ In a received canvas, use the desktop’s MCP file tools while you have access. 
 Read [Collections and datasets](references/collections-and-datasets.md) before writing schemas, operations or migrations.
 
 - For Markdown records with typed fields use a Document Collection (`collection.yaml`). Query before creating. Update existing records with `dohc_set_record_fields` or `dohc document set-fields`.
-- For relations, rules, forms and dynamic apps use Data Collections (`dataset.json`, SQLite and approved operations). Apps use those records through bindings.
+- For relations, rules, forms and dynamic apps use Data Collections (`dataset.json`, SQLite and approved operations). Apps use those records through bindings. Read and change their records with `dohc_call` or `dohc dataset call`, by operation and field names. It needs no `describe` first.
 - For one-off CSV/JSON analysis use `dohc_import_data` and read-only `dohc_query_database` on standalone SQLite.
 
 With `dohc_dataset` or `dohc dataset <verb> '<JSON>'`, use `descriptorPath` for `prepare`, `datasetPath` for Collection actions and neither for workspace or approval actions. Paths end in `dataset.json`. Approve with `preparationId` and `revisionSha256` from `revision.revisionSha256`. For `approveMigration` include `approvalDigest`. Check migration previews’ `boundApps` for incompatible apps and forms or ones needing refresh.

@@ -38,10 +38,13 @@ import {
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { writeDatasetTypes } from "../workspaces/datasetTypes";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
+import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { datasetOwnerOnlyError, FieldReviewRequiredError } from "./errorWords";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
@@ -647,6 +650,7 @@ export function createDatasetHandler<
             "trace",
             "createForm",
             "invoke",
+            "call",
             "invokeMany",
             "upload",
             "file",
@@ -1879,6 +1883,60 @@ export function createDatasetHandler<
               if (isAppBackendRuntimeError(error))
                 return { kind: "refused" as const, ...error.refusal };
               throw error;
+            }
+          }
+          if (input.action === "call") {
+            const revision = await data.approvedRevision(input.datasetId);
+            current();
+            const call = resolveNamedDatasetCall(revision.definition, input, {
+              generated: hasGeneratedDatasetRevision(revision),
+            });
+            if ("refused" in call) return { kind: "refused" as const, ...call.refused };
+            // Only the caller can hold on to a key when an answer is lost, so a change brings its own.
+            if (!call.readOnly && input.idempotencyKey === undefined)
+              return {
+                kind: "refused" as const,
+                code: "idempotency_key_required",
+                message: `${input.operation} changes records, so send an idempotencyKey you choose for this one change, such as "add-task-1". If no answer comes, send the same call with the same key and it saves once.`,
+              };
+            const idempotencyKey = input.idempotencyKey ?? randomUUID();
+            try {
+              const { place, ...answer } = await data.invoke({
+                datasetId: input.datasetId,
+                operationId: call.operationId,
+                revision: revision.revision,
+                revisionSha256: revision.revisionSha256,
+                input: call.input,
+                idempotencyKey,
+                signal: operation.signal,
+                ...(agent === null ? {} : { agent }),
+              });
+              current();
+              const invoked = DatasetInvocationResult.parse(answer);
+              // The change is saved by now, so an answer that can't carry the names keeps the ids.
+              const named = DatasetInvocationResult.safeParse({
+                ...invoked,
+                result: call.result(invoked.result),
+              });
+              return {
+                kind: "invoked" as const,
+                ...(named.success ? named.data : invoked),
+                ...(place ? { place } : {}),
+              };
+            } catch (error) {
+              current();
+              if (isAppBackendRuntimeError(error))
+                return { kind: "refused" as const, ...call.refusal(error.refusal) };
+              if (call.readOnly) throw error;
+              if (error instanceof JournalError && error.code === "conflict")
+                throw new Error(
+                  `idempotencyKey "${idempotencyKey}" was already used, with other values or under earlier rules, so this change may already be saved. Read the records before you send it with a new key.`,
+                  { cause: error },
+                );
+              throw new Error(
+                `${error instanceof Error ? error.message : "This change did not finish."} Send the same call again with idempotencyKey "${idempotencyKey}". It saves once, even if an earlier try was saved. If that fails too, read the records before you use a new key.`,
+                { cause: error },
+              );
             }
           }
           if (input.action === "invokeMany") {

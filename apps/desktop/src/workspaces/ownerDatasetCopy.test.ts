@@ -246,6 +246,8 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     const offlineDescription = await copy.data(remote, source, signal).inspect!(id(1));
     expect(parseDatasetDescription(offlineDescription.dataset)).toEqual(inspect.dataset);
     expect(offlineDescription.copy).toMatchObject({ offline: true, host: "relay" });
+    // A call by name finds its operation in the copy too, so it reads offline.
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
     const read = { ...pinned, operationId: id(6), input: {}, idempotencyKey: "read" };
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: [{ id: 1, name: "Mom" }],
