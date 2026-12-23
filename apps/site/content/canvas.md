@@ -13,7 +13,7 @@ Drag a widget by its title to move it. Drag a corner to resize it. Double-click 
 ## Make a packing list
 
 1. Choose **+ → Board → New board**.
-2. Name the list **Packing**. Keep **Name** as the first field and **Status** under **Group by**. Choose **Create**.
+2. Name the list **Packing** and choose **Create**.
 3. Point to **To do**, click its **+**, type **Passport** and press **Enter**. Drag the card to **Done** when you've packed it.
 
 ## Switch between a table, board and calendar
@@ -22,7 +22,7 @@ On the list widget, open **…** and choose a layout under **View as**.
 
 - **Table** shows one row per item.
 - **Board** groups cards by a field such as **Status**. Use **Group by** to change it.
-- **Calendar** puts items on their dates. If prompted, choose a date field. Use **Show by** to change it.
+- **Calendar** puts items on their dates. If prompted, choose a date field. Use **Date field** to change it.
 
 If you need another field, choose **… → Fields and names**. Add a date field for a calendar or a field with choices for a board.
 
@@ -68,7 +68,7 @@ Choose **Focus mode** to hide most controls. Move the pointer to the top or bott
 ## Undo a change or restore a file
 
 - Removed a widget? Choose **Undo** right away or add it again from **+**.
-- Changed a list? Open **Manage list → History** inside the list. Expand the edit and choose **Undo edit** if it's available.
+- Changed a list? On the list widget, choose **… → More → History**. Expand the edit and choose **Undo edit** if it's available.
 - Changed a file? Open **History → All changes**. Select the change and check the file. **Restore earlier state** takes the file back to just before that change. **Undo restore** reverses the restore.
 
 ## Settle a canvas and reopen it
