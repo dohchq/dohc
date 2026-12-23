@@ -20,7 +20,7 @@ See who's coming, plan each day and split the cost of a group trip.
 
    1. Download https://dohc.computer/downloads/trip.zip and unzip it into my dohc folder. Don't replace files that are already there.
    2. Read trip/canvas.json. For each path in "lists", call dohc_dataset with prepare, then approve.
-   3. For each item in "widgets", call dohc_link with its "link". Then call dohc_place_widget with the reference it returns and the item's "place".
+   3. For each item in "widgets", call dohc_link with its "link". Then call dohc_place_widget on that canvas with the reference it returns and the item's "place".
 
    Tell me which apps need my approval.
    ```

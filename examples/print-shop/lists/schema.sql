@@ -35,7 +35,7 @@ CREATE INDEX "idx_693d6f3ff7205a94bc7298cbd745c9b5" ON "orders" ("status","id");
 
 CREATE INDEX "idx_146753c5a7305fc2bb9bc3f6230f063b" ON "orders" ("ordered","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "stock" ("id", "print", "price", "left", "reorder_at") VALUES
   ('print-01', 'Night swim', 25, 8, 3),

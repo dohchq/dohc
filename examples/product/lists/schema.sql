@@ -12,7 +12,7 @@ CREATE INDEX "idx_3997e750984d5963b5399ecc7868fcd0" ON "feedback" ("from","id");
 
 CREATE INDEX "idx_aed7b74bca1c551892d93775936b503a" ON "feedback" ("status","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "feedback" ("id", "feedback", "from", "status") VALUES
   ('note-01', 'Can I undo an import?', 'Rosa', 'Planned'),

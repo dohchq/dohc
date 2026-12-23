@@ -26,13 +26,20 @@ const PAGE_BY_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.route, page]))
 const PAGE_BY_MD = new Map(GENERATED_PAGES.map((page) => [`/${page.markdownPath}`, page]));
 
 function exampleZip(folders: readonly string[]) {
-  // Ship only the committed files, never local ones dropped into a folder.
+  // Ship only the committed files, never local ones dropped into a folder. Git on
+  // Windows would change their line endings, and apps check lists byte for byte.
   return execFileSync(
     "git",
-    ["archive", "--format=zip", "--add-file=LICENSE", "HEAD:examples", ...folders],
-    {
-      cwd: REPO_ROOT,
-    },
+    [
+      "-c",
+      "core.autocrlf=false",
+      "archive",
+      "--format=zip",
+      "--add-file=LICENSE",
+      "HEAD:examples",
+      ...folders,
+    ],
+    { cwd: REPO_ROOT },
   );
 }
 

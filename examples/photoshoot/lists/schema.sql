@@ -12,7 +12,7 @@ CREATE INDEX "idx_2628c2fa48eb51b0afeddc574f670cde" ON "shot_list" ("place","id"
 
 CREATE INDEX "idx_4a9edcf0c31d5f70bad65289d35403a8" ON "shot_list" ("status","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "shot_list" ("id", "shot", "place", "status") VALUES
   ('shot-01', 'Arriving by boat', 'Harbor', 'Edited'),
