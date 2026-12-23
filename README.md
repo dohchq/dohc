@@ -48,15 +48,15 @@ Choosing **… → Remove from canvas** on the board leaves the list in your Lib
 
 [Connect Claude Code, Codex or another agent](docs/how-to/build-with-agents.md) under **Settings → Agents**. You can also use the [CLI or MCP](docs/reference/cli-mcp-sdk.md), or bring a T3 Code thread onto the canvas with **+ → Link thread**.
 
-In an unshared Room, choose **Add to message** and select your agent for this message. Try asking for a tool you can use at the courts.
+If dohc can launch your agent, open an unshared Room. Choose **Add to message** (**+** in the message box), then **Ask [agent] in Room**. Try this request.
 
-> Make a check-in app for the tournament. Add a Players list with a name and a checkbox for arrival. Let me check people in by tapping their names. Use two sample players. Put the app and the list on this canvas and keep them local.
+> Make a check-in app for the tournament. Add a Players list with a name and a checkbox for arrival. Let me check people in by tapping their names. Use two sample players. Put the app and a table of players on this canvas. Keep both local.
 
-Review the source and the actions the app requests before approving it. Check where it sends data, since apps can make network requests.
+Your Room agent can open this new local app without asking for approval because it only uses the list it just created. Connecting it to an existing list needs your approval. Apps can send data over the network, so review the source and check **… → App access** before entering real names.
 
-Tap a name in the app, then open **Players** as a table to check the result. You can correct an arrival there or ask another agent with access to add a count of players still missing. It can read the list without the original chat.
+Tap a name in the app and look for the checkmark in the **Players** table. You can correct an arrival there or ask another agent with access to add a count of players still missing. It can read the list without the original chat.
 
-The [tournament example](examples/tournament/README.md) takes this further. A scorekeeper can undo a point and award it to the right player. Spectators see the corrected score in a browser. Their app can read the scores but can't change them.
+The [tournament example](examples/tournament/README.md) takes this further. A scorekeeper can undo a point and award it to the right player. Once you [publish the spectator app](docs/how-to/self-host.md#publish-apps), spectators see the corrected score in a browser. Their app can read the scores but can't change them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/app-dark.png">
@@ -121,7 +121,7 @@ For a production deployment, follow the [self-hosting guide](docs/how-to/self-ho
 
 ## Contributing
 
-Start with [what we're accepting](CONTRIBUTING.md), the [project guidelines](AGENTS.md) and the [setup and verification guide](docs/engineering/verify-agent-work.md). The [product vocabulary](CONTEXT.md) explains how the desktop, engine and services fit together.
+Start with [what we're accepting](CONTRIBUTING.md), the [project guidelines](AGENTS.md) and the [setup and verification guide](docs/engineering/verify-agent-work.md). The [product vocabulary](CONTEXT.md) defines the terms used across the desktop, engine and services.
 
 [Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
 
