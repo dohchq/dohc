@@ -246,6 +246,21 @@
   border-radius: 0 0 100%;
 }
 
+.cv-guide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  transform-origin: 0 0;
+  pointer-events: none;
+  background: var(--cv-accent);
+
+  &[hidden] {
+    display: none;
+  }
+}
+
 .cv-drop {
   position: absolute;
   pointer-events: none;
@@ -294,6 +309,9 @@
   }
   .cv-card[data-cv-active] {
     outline: 2px solid Highlight;
+  }
+  .cv-guide {
+    background: Highlight;
   }
 }
 

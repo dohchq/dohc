@@ -446,6 +446,112 @@ it("previews pan and drag imperatively without re-rendering CanvasStage or rewri
   });
   expect(app.style.transform).toBe(saved);
 });
+
+// At half zoom, 8 screen px reach 16. The Room's left edge is at 300 and its top at 180.
+const nearRoom = { ...press, clientX: press.clientX + 185, clientY: press.clientY + 40 };
+
+it("lines a dragged widget up with its neighbor, saves what it shows and clears the guides", () => {
+  const { stage, app, grip, move, stageCommits } = setup();
+  const guide = (axis: string) => stage.querySelector<HTMLElement>(`[data-cv-guide=${axis}]`)!;
+  fireEvent.pointerDown(grip, press);
+  stageCommits.mockClear();
+  fireEvent.pointerMove(stage, nearRoom);
+  expect(app.style.transform).toBe("translate(300px, 260px)");
+  expect(guide("x").hidden).toBe(false);
+  expect(guide("x").style.transform).toBe("translate(230px, 30px) scaleY(190)");
+  expect(guide("y").hidden).toBe(true);
+  expect(stageCommits).not.toHaveBeenCalled();
+  fireEvent.pointerUp(stage, nearRoom);
+  expect(guide("x").hidden).toBe(true);
+  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 300, y: 260 });
+});
+
+it("turns snapping off and on with the modifier while the pointer stays still", () => {
+  const { stage, app, grip, move } = setup();
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, nearRoom);
+  fireEvent.keyDown(grip, { key: "Control", ctrlKey: true });
+  expect(app.style.transform).toBe("translate(290px, 260px)");
+  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
+  fireEvent.keyUp(grip, { key: "Control" });
+  expect(app.style.transform).toBe("translate(300px, 260px)");
+  fireEvent.keyDown(grip, { key: "Control", ctrlKey: true });
+  fireEvent.pointerUp(stage, { ...nearRoom, ctrlKey: true });
+  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 290, y: 260 });
+});
+
+it("uses Command for exact placement on macOS", () => {
+  vi.stubGlobal("dohcDesktop", { platform: "darwin" });
+  const { stage, app, grip } = setup();
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, { ...nearRoom, ctrlKey: true });
+  expect(app.style.transform).toBe("translate(300px, 260px)");
+  fireEvent.keyDown(grip, { key: "Meta", metaKey: true });
+  expect(app.style.transform).toBe("translate(290px, 260px)");
+});
+
+it("never moves a widget to a neighbor on a click or an arrow key", () => {
+  // The Room is 380 to the right and level, so a level widget is already in reach of its top edge.
+  const { stage, app, grip, move } = setup();
+  const nudge = { ...press, clientX: press.clientX + 2, clientY: press.clientY + 3 };
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, nudge);
+  expect(app.style.transform).toBe("translate(-76px, 186px)");
+  fireEvent.pointerMove(stage, press);
+  fireEvent.pointerUp(stage, press);
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.keyDown(grip, { key: "ArrowDown" });
+  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, y: 188 });
+});
+
+it("snaps a resized edge without moving the opposite one", () => {
+  const { stage, app, move } = setup();
+  const to = { ...press, clientX: press.clientX - 65, clientY: press.clientY };
+  fireEvent.pointerDown(app.querySelector("[data-cv-edge=e]")!, press);
+  fireEvent.pointerMove(stage, to);
+  // One gap before the Room is 280, so the widget is 360 wide.
+  expect(app.style.width).toBe("360px");
+  fireEvent.pointerUp(stage, to);
+  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, width: 360 });
+});
+
+it("lifts a widget only for a real move and settles it from the scale on screen", () => {
+  const { stage, app, grip } = setup();
+  const motions: { frames: Keyframe[]; cancel: ReturnType<typeof vi.fn> }[] = [];
+  app.animate = vi.fn((frames) => {
+    const cancel = vi.fn();
+    motions.push({ frames: frames as Keyframe[], cancel });
+    return { cancel, effect: { getComputedTiming: () => ({ progress: 0.5 }) } } as never;
+  });
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, { ...press, clientX: press.clientX + 3 });
+  fireEvent.pointerUp(stage, press);
+  fireEvent.pointerDown(app.querySelector("[data-cv-edge=se]")!, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerUp(stage, next);
+  expect(motions).toHaveLength(0);
+
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, next);
+  fireEvent.pointerMove(stage, nearRoom);
+  expect(motions.map((m) => m.frames)).toEqual([
+    [{ transform: "scale(1)" }, { transform: "scale(1.015)" }],
+  ]);
+  fireEvent.keyDown(grip, { key: "Escape" });
+  expect(motions[0]!.cancel).toHaveBeenCalledOnce();
+  expect(motions[1]!.frames).toEqual([{ transform: "scale(1.0075)" }, { transform: "scale(1)" }]);
+
+  document.documentElement.dataset.systemReducedMotion = "true";
+  try {
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, nearRoom);
+    expect(app.style.transform).toBe("translate(300px, 260px)");
+    expect(motions).toHaveLength(2);
+  } finally {
+    delete document.documentElement.dataset.systemReducedMotion;
+  }
+});
+
 it("keeps a dragged card at its committed drop position even when the parent re-renders mid-drag", () => {
   function ControlledSurface() {
     const [items, setItems] = useState(placements);
@@ -493,6 +599,69 @@ it("keeps a dragged card at its committed drop position even when the parent re-
   // Drop at the exact same point: DOM must stay at the committed drop bounds.
   fireEvent.pointerUp(stage, next);
   expect(app.style.transform).toBe("translate(20px, 108px)");
+});
+
+it("follows a neighbor that moves mid-drag, so the release lands where the widget shows", () => {
+  const onMove = vi.fn();
+  const ui = (x: number) => (
+    <CanvasStage
+      placements={[placements[0]!, { ...placements[1]!, bounds: { ...stock, x } }]}
+      camera={initial}
+      activeId="stock"
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={onMove}
+      onExpand={vi.fn()}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />
+  );
+  const { rerender } = render(ui(300));
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const app = screen.getByRole("article", { name: "stock" });
+  fireEvent.pointerDown(screen.getByRole("group", { name: "stock" }), press);
+  fireEvent.pointerMove(stage, nearRoom);
+  expect(app.style.transform).toBe("translate(300px, 260px)");
+  rerender(ui(400));
+  expect(app.style.transform).toBe("translate(290px, 260px)");
+  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
+  fireEvent.pointerUp(stage, nearRoom);
+  expect(onMove).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 290, y: 260 });
+});
+
+it("saves nothing when a widget snaps back to where it started at a fractional zoom", () => {
+  const onMove = vi.fn();
+  const at = { x: 0, y: 0, width: 400, height: 300 };
+  render(
+    <CanvasStage
+      placements={[
+        { ...placements[0]!, bounds: at },
+        { ...placements[1]!, bounds: { ...at, x: 420, y: 40 } },
+      ]}
+      camera={{ x: 0, y: 0, zoom: 0.73 }}
+      activeId="stock"
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onMove={onMove}
+      onExpand={vi.fn()}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />,
+  );
+  const stage = screen.getByRole("region", { name: "Canvas" });
+  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
+  const grip = screen.getByRole("group", { name: "stock" });
+  for (const by of [5, 6, 7, -5, -6, -7]) {
+    const to = { ...press, clientX: press.clientX + by };
+    fireEvent.pointerDown(grip, press);
+    fireEvent.pointerMove(stage, to);
+    expect(stage.querySelector<HTMLElement>("[data-cv-guide=x]")!.hidden).toBe(false);
+    fireEvent.pointerUp(stage, to);
+  }
+  expect(onMove).not.toHaveBeenCalled();
 });
 
 it("moves only the ink layer with the plane, without restyling the whole stage", () => {
