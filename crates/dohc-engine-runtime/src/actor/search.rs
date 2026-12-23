@@ -1,10 +1,11 @@
 use super::ActorHandle;
 use crate::error::RuntimeError;
 use crate::search::{
-    GranularChatMessageSearchBatch, SearchOptions, SearchPageBatch, SearchResultKey,
-    ensure_search_index_for_version, query_chat_messages_granular_bounded, search_workspace_page,
+    GranularChatMessageSearchBatch, SearchError, SearchIndexStep, SearchOptions, SearchPageBatch,
+    SearchResultKey, page_needs_index, query_chat_messages_granular_bounded, search_workspace_page,
+    step_search_index,
 };
-use dohc_engine_storage::{FaultInjector, StorageError};
+use dohc_engine_storage::{FaultInjector, NoFaults, StorageError, TxnOutcome};
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -24,29 +25,111 @@ impl ActorHandle {
         options: SearchOptions,
         token: CancellationToken,
     ) -> Result<SearchPageBatch, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                store
-                    .mutate_with_connection(|conn| {
-                        search_workspace_page(
-                            conn,
-                            &root_dir,
-                            &workspace_id,
-                            &version_id,
-                            &query,
-                            limit,
-                            now_ms,
-                            expected_generation,
-                            after,
-                            &options,
-                        )
-                    })
-                    .map_err(RuntimeError::from)
+        loop {
+            let (root, workspace, version) =
+                (root_dir.clone(), workspace_id.clone(), version_id.clone());
+            let (query, options, token) = (query.clone(), options.clone(), token.clone());
+            let page = self
+                .run(move |store, _| {
+                    if token.is_cancelled() {
+                        return Err(RuntimeError::Cancelled);
+                    }
+                    store
+                        .read_with(|conn| {
+                            if page_needs_index(conn, &root, &workspace, &version, &query, limit)? {
+                                return Ok(None);
+                            }
+                            search_workspace_page(
+                                conn,
+                                &root,
+                                &workspace,
+                                &version,
+                                &query,
+                                limit,
+                                now_ms,
+                                expected_generation,
+                                after,
+                                &options,
+                            )
+                            .map(Some)
+                        })
+                        .map_err(RuntimeError::from)
+                })
+                .await?;
+            if let Some(page) = page {
+                return Ok(page);
             }
-        })
-        .await
+            self.build_search_index(
+                root_dir.clone(),
+                workspace_id.clone(),
+                version_id.clone(),
+                Arc::new(NoFaults),
+            )
+            .await?;
+        }
+    }
+
+    /// Build a version's search index in short steps, one actor turn each, so
+    /// that a save waits for at most one of them. A second caller waits for the
+    /// first build and then finds the index certified. The build waits for a
+    /// checkpoint once the WAL is half full, so saves keep their room in it.
+    pub(crate) async fn build_search_index(
+        &self,
+        root_dir: PathBuf,
+        workspace_id: String,
+        version_id: String,
+        faults: Arc<dyn FaultInjector>,
+    ) -> Result<(), RuntimeError> {
+        let _only_build = self.search_build.lock().await;
+        let target = Arc::new((root_dir, workspace_id, version_id));
+        let mut build = None;
+        let mut refused_since = None;
+        loop {
+            let (target, faults) = (Arc::clone(&target), Arc::clone(&faults));
+            let from = build.clone();
+            let step = self
+                .run(move |store, _| {
+                    let (root_dir, workspace_id, version_id) = &*target;
+                    let step = store.write_background_with(&NoFaults, |conn| {
+                        step_search_index(
+                            conn,
+                            root_dir,
+                            workspace_id,
+                            version_id,
+                            from,
+                            faults.as_ref(),
+                        )
+                    })?;
+                    match step {
+                        TxnOutcome::Committed(step) => Ok((step, store.measure_wal_pressure()?)),
+                        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+                    }
+                })
+                .await;
+            match step {
+                Ok((SearchIndexStep::Done, _)) => return Ok(()),
+                Ok((SearchIndexStep::More(next), pressed)) => {
+                    build = Some(next);
+                    refused_since = None;
+                    if pressed {
+                        let cycle = self.checkpoint_cycle();
+                        tokio::task::spawn_blocking(move || cycle())
+                            .await
+                            .map_err(|_| RuntimeError::ActorUnavailable)?;
+                    }
+                }
+                Err(RuntimeError::Search(SearchError::Store(StorageError::FileLocked))) => {
+                    let cycle = self.checkpoint_cycle();
+                    Self::wait_undo_checkpoint(
+                        &CancellationToken::new(),
+                        &mut refused_since,
+                        Arc::new(move || cycle()),
+                    )
+                    .await?;
+                }
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     pub async fn search_query_chat_messages_granular(
@@ -77,29 +160,15 @@ impl ActorHandle {
         root_dir: PathBuf,
         workspace_id: String,
         version_id: String,
-        now_ms: i64,
+        _now_ms: i64,
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<(), RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                store
-                    .mutate_with_connection(|conn| {
-                        ensure_search_index_for_version(
-                            conn,
-                            &root_dir,
-                            &workspace_id,
-                            &version_id,
-                            now_ms,
-                            faults.as_ref(),
-                        )
-                    })
-                    .map_err(RuntimeError::from)
-            }
-        })
-        .await
+        if token.is_cancelled() {
+            return Err(RuntimeError::Cancelled);
+        }
+        self.build_search_index(root_dir, workspace_id, version_id, faults)
+            .await
     }
 }
 

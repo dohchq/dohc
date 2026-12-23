@@ -12,7 +12,7 @@
 //! Layers:
 //! - [`policy`] — the path floor, the `.dohc/*.toml` rule parser, the
 //!   effective-policy resolver, and the **fail-closed** policy reader.
-//! - [`index`] — per-write FTS upserts and the durable per-version rebuild.
+//! - [`index`] — per-write FTS upserts and the durable per-version build.
 //! - [`query`] — the policy-filtered, `rowid`-ordered candidate query.
 //!
 //! ## Fail-closed, scoped to files
@@ -27,6 +27,7 @@ pub mod index;
 pub mod policy;
 pub mod query;
 
+pub(crate) use index::{SearchIndexStep, step_search_index};
 pub use index::{
     delete_file_search_index, ensure_search_index_for_version, upsert_file_search_index,
 };
@@ -469,6 +470,28 @@ fn preview_line_matches_after(
         }
     }
     out
+}
+
+/// Whether the version's index must be built before [`search_workspace_page`]
+/// can answer. A page that matches nothing by definition needs no index.
+pub(crate) fn page_needs_index(
+    conn: &Connection,
+    root_dir: &Path,
+    workspace_id: &str,
+    version_id: &str,
+    query: &str,
+    limit: Option<i64>,
+) -> Result<bool, SearchError> {
+    if normalize_query(query).is_empty() || limit.is_some_and(|limit| limit <= 0) {
+        return Ok(false);
+    }
+    let policy = policy::read_engine_search_policy(root_dir);
+    Ok(!index::is_search_index_certified(
+        conn,
+        &policy,
+        workspace_id,
+        version_id,
+    )?)
 }
 
 /// Ensure the index, bind the read to a search-data generation, and

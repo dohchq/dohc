@@ -1,28 +1,33 @@
-//! FTS index maintenance: per-write upserts and the durable per-version
-//! rebuild. Chat writes maintain individual rows in the domain crate.
+//! FTS index maintenance: per-write upserts and the durable per-version build.
+//! Chat writes maintain individual rows in the domain crate.
 //!
 //! Every function here runs against the connection/transaction the caller hands
 //! it, so a search-index change commits in the same transaction as the mutation
-//! it accompanies (read-your-writes; no index/content divergence on crash). The
-//! per-version rebuild is idempotent by an `engine_search_index_state` row — a
-//! crash mid-rebuild leaves that row unwritten, so reopen repairs.
+//! it accompanies (read-your-writes; no index/content divergence on crash).
+//!
+//! A version's index is built in short steps so that writes can run between
+//! them. The build checks each row against its source and repairs what differs.
+//! Only its last step certifies the version in `engine_search_index_state`, so a
+//! crash before that leaves the version uncertified and the next search repairs.
 
 use crate::search::policy::{
     SearchPolicySnapshot, path_is_search_indexed, read_engine_search_policy,
 };
 use crate::search::{SearchError, THREAD_HEADER_MESSAGE_ID};
 use dohc_engine_domain::chats::{
-    chat_message_search_text, chat_thread_display_title, prepare_chat_search_insert,
+    chat_message_search_text, chat_thread_display_title, delete_chat_search_index_row,
+    prepare_chat_search_insert,
 };
 use dohc_engine_files::search_text::extract_search_text;
 use dohc_engine_storage::text;
 use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
 use rusqlite::{Connection, params};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 /// Consult the mid-rebuild crash point. Unlike the storage crate's per-op write
-/// lane (cfg-gated to be provably zero-cost), this is polled once per index
-/// rebuild — an infrequent, heavy operation — so a single `NoFaults` poll (a
+/// lane (cfg-gated to be provably zero-cost), this is polled once per
+/// build step — an infrequent, heavy operation — so a single `NoFaults` poll (a
 /// trivial match returning `Continue`) is negligible and left ungated. Ungated
 /// also keeps the crash regression testable via a `ScriptedFaults` injector
 /// without depending on the runtime crate's `fault-injection` feature being
@@ -32,16 +37,22 @@ fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
     faults.poll(point) == FaultAction::Crash
 }
 
-/// Hard ceiling on rows processed in one rebuild pass — a DoS bound the TS
-/// engine lacks (approved-delta style). Far above any realistic per-version
-/// file count / per-workspace message count; exceeding it fails the rebuild
-/// closed rather than building an unbounded in-flight statement stream.
-const MAX_REBUILD_ROWS: usize = 5_000_000;
-
 /// Reserved `indexed_at_ms` value certifying the current file and chat index
 /// generation. The previous `-1` generation indexed raw Excalidraw JSON, so it
 /// must rebuild once. A future index-format change can bump this sentinel again.
 const SEARCH_INDEX_CERTIFICATION: i64 = -2;
+
+/// Reserved `indexed_at_ms` value for a version whose index is being built. A
+/// write under a broken FILE policy marks this row just as it marks a certified
+/// one, so the build learns of a write that left no rows.
+const SEARCH_INDEX_BUILDING: i64 = -3;
+
+/// How long one build step may hold the writer. A step ends with the row that
+/// passes it.
+const SEARCH_INDEX_STEP: Duration = Duration::from_millis(5);
+
+/// Keys a sweep reads before it deletes from the table it walks.
+const SWEEP_KEYS: usize = 64;
 
 fn delete_file_index_row(
     conn: &Connection,
@@ -241,192 +252,569 @@ pub fn delete_file_search_index(
     delete_file_index_row(conn, workspace_id, version_id, object_id)
 }
 
-fn rebuild_file_index_for_version(
-    conn: &Connection,
-    policy: &SearchPolicySnapshot,
-    workspace_id: &str,
-    version_id: &str,
-) -> Result<(), SearchError> {
-    // Snapshots (text) union the fork-base fallback for objects not re-owned in
-    // this version, joined to the text blob, ORDER BY path — the exact TS
-    // candidate set and order. `snapshots`/`fork_base_snapshots`
-    // carry a `content_kind` column and can hold binary heads (text `blob_sha256`
-    // NULL, `binary_sha256` set); those must not enter the file FTS index — the TS
-    // oracle deletes a path's file-search row on a binary write. The exclusion is
-    // made explicit via `content_kind IS NOT 'binary'` in each candidate branch so
-    // a future refactor of the text-blob JOIN (e.g. Inner -> left) cannot leak a
-    // binary path into the file index; the inner `JOIN blobs` below also drops
-    // NULL-blob binary rows, but that is a backstop, not
-    // the sole guarantee. `IS NOT 'binary'` (not `= 'text'`) preserves today's
-    // behavior for a defensively-NULL content_kind row that still carries a text
-    // blob — those are treated as text everywhere else via COALESCE and must stay
-    // indexed; only an explicit binary head is excluded.
-    let mut stmt = conn.prepare(
-        "SELECT candidate.object_id, candidate.path, b.sha256 \
-         FROM ( \
-           SELECT s.object_id, s.path, s.blob_sha256 \
-           FROM snapshots s \
-           WHERE s.workspace_id = ?1 AND s.version_id = ?2 \
-             AND s.content_kind IS NOT 'binary' \
-           UNION ALL \
-           SELECT fb.object_id, fb.path, fb.blob_sha256 \
-           FROM fork_base_snapshots fb \
-           WHERE fb.workspace_id = ?1 AND fb.version_id = ?2 \
-             AND fb.content_kind IS NOT 'binary' \
-             AND NOT EXISTS ( \
-               SELECT 1 FROM snapshots s \
-               WHERE s.workspace_id = fb.workspace_id \
-                 AND s.version_id = fb.version_id \
-                 AND s.object_id = fb.object_id \
-             ) \
-         ) candidate \
-         JOIN blobs b ON b.sha256 = candidate.blob_sha256 \
-         ORDER BY candidate.path",
-    )?;
-    let mut rows = stmt.query(params![workspace_id, version_id])?;
-    let mut processed = 0usize;
-    while let Some(row) = rows.next()? {
-        processed = processed.saturating_add(1);
-        if processed > MAX_REBUILD_ROWS {
-            return Err(SearchError::Bounds("file rebuild exceeded row ceiling"));
-        }
-        let object_id: String = row.get(0)?;
-        let path: String = row.get(1)?;
-        if !path_is_search_indexed(policy, &path) {
-            continue;
-        }
-        let text = text::from_row(conn, row, 2)?;
-        let search_text = extract_search_text(&path, &text);
-        insert_file_index_row(
-            conn,
-            workspace_id,
-            version_id,
-            &object_id,
-            &path,
-            &search_text,
-        )?;
-    }
-    Ok(())
+/// A build between two steps: the policy it started under and where it is.
+#[derive(Clone, Debug)]
+pub(crate) struct SearchIndexBuild {
+    policy: SearchPolicySnapshot,
+    phase: BuildPhase,
 }
 
-fn rebuild_chat_index_for_workspace(
-    conn: &Connection,
-    workspace_id: &str,
-) -> Result<(), SearchError> {
-    // The caller cleared this workspace in the same savepoint. Each source
-    // key occurs once, so both passes can reuse a single insert statement.
-    let mut insert = prepare_chat_search_insert(conn)?;
-    // Header rows: one per thread, ORDER BY created_at_ms, thread_id. A thread
-    // whose ownership is malformed (both/neither owner) or whose channel owner
-    // is gone (an orphan left by a channel delete — `chat_threads.channel_id`
-    // has no FK/cascade, and a replicated store can be transiently inconsistent)
-    // is skipped, never a hard error: one bad thread must at most omit its own
-    // header row, not disable search workspace-wide. (Diverges from the TS
-    // `validatedThreadSearchRow` throw; recorded as a robustness delta — the
-    // skip is strictly fail-safe: a skipped thread simply is not searchable by
-    // title until repaired, and its messages still index in the loop below,
-    // matching the TS message loop which never validates ownership.)
-    {
-        let mut stmt = conn.prepare(
-            "SELECT t.thread_id, t.title, t.linked_object_id, t.channel_id, \
+/// Each phase walks one table in key order from its last finished key. A write
+/// maintains its own rows, so the walk never has to go back.
+#[derive(Clone, Debug)]
+enum BuildPhase {
+    Heads {
+        path: String,
+        object_id: String,
+    },
+    ForkBase {
+        object_id: String,
+    },
+    StaleFiles {
+        object_id: String,
+    },
+    Headers {
+        created_at_ms: i64,
+        thread_id: String,
+    },
+    Messages {
+        thread_id: String,
+        order: i64,
+    },
+    StaleChat {
+        thread_id: String,
+        message_id: String,
+    },
+    Certify,
+}
+
+#[derive(Debug)]
+pub(crate) enum SearchIndexStep {
+    Done,
+    More(SearchIndexBuild),
+}
+
+/// The version whose index is being built.
+struct Builder<'a> {
+    conn: &'a Connection,
+    root_dir: &'a Path,
+    workspace_id: &'a str,
+    version_id: &'a str,
+    /// When this step has held the writer for long enough.
+    deadline: Option<Instant>,
+}
+
+impl Builder<'_> {
+    fn spent(&self) -> bool {
+        self.deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+    }
+
+    /// Start a build, or `None` when the index is already certified.
+    fn begin(&self) -> Result<Option<SearchIndexBuild>, SearchError> {
+        let policy = read_engine_search_policy(self.root_dir);
+        if is_search_index_certified(self.conn, &policy, self.workspace_id, self.version_id)? {
+            return Ok(None);
+        }
+        self.conn.execute(
+            "INSERT INTO engine_search_index_state \
+             (workspace_id, version_id, indexed_at_ms, file_policy_degraded) \
+             VALUES (?1, ?2, ?3, ?4) \
+             ON CONFLICT(workspace_id, version_id) DO UPDATE SET \
+               indexed_at_ms = excluded.indexed_at_ms, \
+               file_policy_degraded = excluded.file_policy_degraded",
+            params![
+                self.workspace_id,
+                self.version_id,
+                SEARCH_INDEX_BUILDING,
+                i64::from(policy.is_degraded())
+            ],
+        )?;
+        let phase = if policy.is_degraded() {
+            // Freeze the file rows: nothing is dropped.
+            FIRST_CHAT_PHASE
+        } else {
+            BuildPhase::Heads {
+                path: String::new(),
+                object_id: String::new(),
+            }
+        };
+        Ok(Some(SearchIndexBuild { policy, phase }))
+    }
+
+    /// Continue `build`, or start one, until it is done or the step is spent.
+    fn advance(&self, build: Option<SearchIndexBuild>) -> Result<SearchIndexStep, SearchError> {
+        let Some(mut build) = build.map_or_else(|| self.begin(), |build| Ok(Some(build)))? else {
+            return Ok(SearchIndexStep::Done);
+        };
+        loop {
+            let finished = match &mut build.phase {
+                BuildPhase::Heads { path, object_id } => {
+                    self.check_heads(&build.policy, path, object_id)?
+                }
+                BuildPhase::ForkBase { object_id } => {
+                    self.check_fork_base(&build.policy, object_id)?
+                }
+                BuildPhase::StaleFiles { object_id } => self.sweep_files(object_id)?,
+                BuildPhase::Headers {
+                    created_at_ms,
+                    thread_id,
+                } => self.check_headers(created_at_ms, thread_id)?,
+                BuildPhase::Messages { thread_id, order } => {
+                    self.check_messages(thread_id, order)?
+                }
+                BuildPhase::StaleChat {
+                    thread_id,
+                    message_id,
+                } => self.sweep_chat(thread_id, message_id)?,
+                BuildPhase::Certify => self.certify(&build.policy)?,
+            };
+            if finished {
+                build.phase = match build.phase {
+                    BuildPhase::Heads { .. } => BuildPhase::ForkBase {
+                        object_id: String::new(),
+                    },
+                    BuildPhase::ForkBase { .. } => BuildPhase::StaleFiles {
+                        object_id: String::new(),
+                    },
+                    BuildPhase::StaleFiles { .. } => FIRST_CHAT_PHASE,
+                    BuildPhase::Headers { .. } => BuildPhase::Messages {
+                        thread_id: String::new(),
+                        order: i64::MIN,
+                    },
+                    BuildPhase::Messages { .. } => BuildPhase::StaleChat {
+                        thread_id: String::new(),
+                        message_id: String::new(),
+                    },
+                    BuildPhase::StaleChat { .. } => BuildPhase::Certify,
+                    BuildPhase::Certify => return Ok(SearchIndexStep::Done),
+                };
+            } else if matches!(build.phase, BuildPhase::Certify) {
+                // The policy changed, or a write left no rows: start over.
+                match self.begin()? {
+                    Some(again) => build = again,
+                    None => return Ok(SearchIndexStep::Done),
+                }
+            }
+            if self.spent() {
+                return Ok(SearchIndexStep::More(build));
+            }
+        }
+    }
+
+    /// Certify the build unless something it relied on changed since it began.
+    fn certify(&self, policy: &SearchPolicySnapshot) -> Result<bool, SearchError> {
+        if read_engine_search_policy(self.root_dir) != *policy {
+            return Ok(false);
+        }
+        let certified = self.conn.execute(
+            "UPDATE engine_search_index_state SET indexed_at_ms = ?3 \
+             WHERE workspace_id = ?1 AND version_id = ?2 \
+               AND indexed_at_ms = ?4 AND file_policy_degraded = ?5",
+            params![
+                self.workspace_id,
+                self.version_id,
+                SEARCH_INDEX_CERTIFICATION,
+                SEARCH_INDEX_BUILDING,
+                i64::from(policy.is_degraded())
+            ],
+        )?;
+        Ok(certified == 1)
+    }
+
+    /// Check this version's own heads, in path order.
+    ///
+    /// A binary head must never enter the file index. `IS 'binary'` says so
+    /// explicitly rather than relying on the missing text blob, and treats a
+    /// defensively-NULL kind as text, as COALESCE does everywhere else.
+    fn check_heads(
+        &self,
+        policy: &SearchPolicySnapshot,
+        path: &mut String,
+        object_id: &mut String,
+    ) -> Result<bool, SearchError> {
+        let mut heads = self.conn.prepare_cached(
+            "SELECT s.object_id, s.path, \
+                    CASE WHEN s.content_kind IS 'binary' THEN NULL ELSE b.sha256 END \
+             FROM snapshots s LEFT JOIN blobs b ON b.sha256 = s.blob_sha256 \
+             WHERE s.workspace_id = ?1 AND s.version_id = ?2 \
+               AND (s.path, s.object_id) > (?3, ?4) \
+             ORDER BY s.path, s.object_id",
+        )?;
+        let mut rows = heads.query([self.workspace_id, self.version_id, path, object_id])?;
+        while let Some(row) = rows.next()? {
+            self.check_file(policy, row)?;
+            (*object_id, *path) = (row.get(0)?, row.get(1)?);
+            if self.spent() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Check the fork-base fallback of each object this version has no head for.
+    fn check_fork_base(
+        &self,
+        policy: &SearchPolicySnapshot,
+        object_id: &mut String,
+    ) -> Result<bool, SearchError> {
+        let mut bases = self.conn.prepare_cached(
+            "SELECT fb.object_id, fb.path, \
+                    CASE WHEN fb.content_kind IS 'binary' THEN NULL ELSE b.sha256 END, \
+                    EXISTS(SELECT 1 FROM snapshots s \
+                      WHERE s.workspace_id = fb.workspace_id AND s.version_id = fb.version_id \
+                        AND s.object_id = fb.object_id) \
+             FROM fork_base_snapshots fb LEFT JOIN blobs b ON b.sha256 = fb.blob_sha256 \
+             WHERE fb.workspace_id = ?1 AND fb.version_id = ?2 AND fb.object_id > ?3 \
+             ORDER BY fb.object_id",
+        )?;
+        let mut rows = bases.query([self.workspace_id, self.version_id, object_id])?;
+        while let Some(row) = rows.next()? {
+            let has_head: bool = row.get(3)?;
+            if !has_head {
+                self.check_file(policy, row)?;
+            }
+            *object_id = row.get(0)?;
+            if self.spent() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Leave exactly the row that `(object_id, path, text digest)` calls for,
+    /// writing only if the index differs. No digest or a path the policy leaves
+    /// out calls for none.
+    fn check_file(
+        &self,
+        policy: &SearchPolicySnapshot,
+        source: &rusqlite::Row<'_>,
+    ) -> Result<(), SearchError> {
+        let object_id: String = source.get(0)?;
+        let path: String = source.get(1)?;
+        let text = if path_is_search_indexed(policy, &path) {
+            text::optional_from_row(self.conn, source, 2)?
+        } else {
+            None
+        };
+        let wanted = text.as_deref().map(|text| extract_search_text(&path, text));
+        let key = [self.workspace_id, self.version_id, &object_id];
+        let stored = {
+            let mut stored = self.conn.prepare_cached(
+                "SELECT c3, c4 FROM engine_search_files_fts_content \
+                 WHERE c0 = ?1 AND c1 = ?2 AND c2 = ?3",
+            )?;
+            let mut rows = stored.query(key)?;
+            compare_stored(&mut rows, wanted.as_deref(), |row, text| {
+                Ok(row.get_ref(0)?.as_str_or_null()? == Some(path.as_str())
+                    && row.get_ref(1)?.as_str_or_null()? == Some(text))
+            })?
+        };
+        match stored {
+            Stored::Wanted => return Ok(()),
+            Stored::Other => {
+                delete_file_index_row(self.conn, self.workspace_id, self.version_id, &object_id)?;
+            }
+            Stored::Nothing => {}
+        }
+        if let Some(text) = wanted {
+            insert_file_index_row(
+                self.conn,
+                self.workspace_id,
+                self.version_id,
+                &object_id,
+                &path,
+                &text,
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Delete the rows of objects with neither a head nor a fork base.
+    fn sweep_files(&self, object_id: &mut String) -> Result<bool, SearchError> {
+        let keys = self
+            .conn
+            .prepare_cached(
+                "SELECT k.c2, \
+                    EXISTS(SELECT 1 FROM snapshots \
+                      WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
+                    OR EXISTS(SELECT 1 FROM fork_base_snapshots \
+                      WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
+                 FROM (SELECT DISTINCT c2 FROM engine_search_files_fts_content \
+                         WHERE c0 = ?1 AND c1 = ?2 AND c2 > ?3 ORDER BY c2 LIMIT ?4) k \
+                 ORDER BY k.c2",
+            )?
+            .query_map(
+                params![
+                    self.workspace_id,
+                    self.version_id,
+                    *object_id,
+                    SWEEP_KEYS as i64
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
+        let last = keys.len() < SWEEP_KEYS;
+        for (object, live) in keys {
+            if !live {
+                delete_file_index_row(self.conn, self.workspace_id, self.version_id, &object)?;
+            }
+            *object_id = object;
+            if self.spent() {
+                return Ok(false);
+            }
+        }
+        Ok(last)
+    }
+
+    /// Check each thread's header row, oldest thread first.
+    ///
+    /// A thread whose ownership is malformed (both/neither owner) or whose
+    /// channel owner is gone (an orphan left by a channel delete —
+    /// `chat_threads.channel_id` has no FK/cascade, and a replicated store can be
+    /// transiently inconsistent) gets no header, never a hard error: one bad
+    /// thread must not disable search workspace-wide. Its messages still index.
+    fn check_headers(
+        &self,
+        created_at_ms: &mut i64,
+        thread_id: &mut String,
+    ) -> Result<bool, SearchError> {
+        let mut threads = self.conn.prepare_cached(
+            "SELECT t.created_at_ms, t.thread_id, t.title, \
                     (SELECT m.body FROM chat_messages m \
                      WHERE m.workspace_id = t.workspace_id AND m.thread_id = t.thread_id \
-                     ORDER BY m.created_at_ms, m.message_id LIMIT 1) AS first_body, \
-                    EXISTS(SELECT 1 FROM chat_channels c \
-                     WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id) \
-                      AS channel_owner_exists \
+                     ORDER BY m.created_at_ms, m.message_id LIMIT 1), \
+                    (t.linked_object_id IS NULL) != (t.channel_id IS NULL) \
+                      AND (t.channel_id IS NULL OR EXISTS(SELECT 1 FROM chat_channels c \
+                        WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id)) \
              FROM chat_threads t \
-             WHERE t.workspace_id = ?1 \
+             WHERE t.workspace_id = ?1 AND (t.created_at_ms, t.thread_id) > (?2, ?3) \
              ORDER BY t.created_at_ms, t.thread_id",
         )?;
-        let mut rows = stmt.query(params![workspace_id])?;
-        let mut processed = 0usize;
+        let mut rows = threads.query(params![self.workspace_id, *created_at_ms, *thread_id])?;
         while let Some(row) = rows.next()? {
-            processed = processed.saturating_add(1);
-            if processed > MAX_REBUILD_ROWS {
-                return Err(SearchError::Bounds(
-                    "chat header rebuild exceeded row ceiling",
-                ));
+            let thread: String = row.get(1)?;
+            let title: String = row.get(2)?;
+            let first_body: Option<String> = row.get(3)?;
+            let has_owner: bool = row.get(4)?;
+            // A thread with no id cannot key a row at all.
+            if !thread.is_empty() {
+                let header =
+                    has_owner.then(|| chat_thread_display_title(&title, first_body.as_deref()));
+                self.check_chat(&thread, THREAD_HEADER_MESSAGE_ID, header.as_deref())?;
             }
-            let thread_id: String = row.get(0)?;
-            let title: String = row.get(1)?;
-            let linked_object_id: Option<String> = row.get(2)?;
-            let channel_id: Option<String> = row.get(3)?;
-            let first_body: Option<String> = row.get(4)?;
-            let channel_owner_exists: i64 = row.get(5)?;
-            if thread_id.is_empty() {
-                // A row with no id cannot key an FTS row at all — skip it.
-                continue;
+            (*created_at_ms, *thread_id) = (row.get(0)?, thread);
+            if self.spent() {
+                return Ok(false);
             }
-            // Exactly one owner (the XOR). A malformed thread is skipped, not a
-            // hard error.
-            if linked_object_id.is_some() == channel_id.is_some() {
-                continue;
-            }
-            // A channel thread whose channel row is gone is an orphan: skip its
-            // header (its messages still index below), never break all search.
-            if channel_id.is_some() && channel_owner_exists != 1 {
-                continue;
-            }
-            let display = chat_thread_display_title(&title, first_body.as_deref());
-            insert.execute(params![
-                workspace_id,
-                thread_id,
-                THREAD_HEADER_MESSAGE_ID,
-                display
-            ])?;
         }
+        Ok(true)
     }
-    {
-        let mut stmt = conn.prepare(
-            // Exclude tombstones and keep the header key reserved even in a malformed store.
-            "SELECT thread_id, message_id, author_kind, author_display_name, body \
-             FROM chat_messages WHERE workspace_id = ?1 AND deleted_at_ms IS NULL \
-             AND message_id != ?2 \
+
+    fn check_messages(&self, thread_id: &mut String, order: &mut i64) -> Result<bool, SearchError> {
+        let mut messages = self.conn.prepare_cached(
+            "SELECT thread_id, message_order, message_id, author_kind, author_display_name, \
+                    body, deleted_at_ms IS NOT NULL \
+             FROM chat_messages \
+             WHERE workspace_id = ?1 AND (thread_id, message_order) > (?2, ?3) \
              ORDER BY thread_id, message_order",
         )?;
-        let mut rows = stmt.query(params![workspace_id, THREAD_HEADER_MESSAGE_ID])?;
-        let mut processed = 0usize;
+        let mut rows = messages.query(params![self.workspace_id, *thread_id, *order])?;
         while let Some(row) = rows.next()? {
-            processed = processed.saturating_add(1);
-            if processed > MAX_REBUILD_ROWS {
-                return Err(SearchError::Bounds(
-                    "chat message rebuild exceeded row ceiling",
-                ));
+            let thread: String = row.get(0)?;
+            let message_id: String = row.get(2)?;
+            // Keep the header key reserved even in a malformed store.
+            if message_id != THREAD_HEADER_MESSAGE_ID {
+                let author_kind: String = row.get(3)?;
+                let display_name: String = row.get(4)?;
+                let body: String = row.get(5)?;
+                let deleted: bool = row.get(6)?;
+                let text = (!deleted)
+                    .then(|| chat_message_search_text(&display_name, &author_kind, &body));
+                self.check_chat(&thread, &message_id, text.as_deref())?;
             }
-            let thread_id: String = row.get(0)?;
-            let message_id: String = row.get(1)?;
-            let author_kind: String = row.get(2)?;
-            let display_name: String = row.get(3)?;
-            let body: String = row.get(4)?;
-            let text = chat_message_search_text(&display_name, &author_kind, &body);
-            insert.execute(params![workspace_id, thread_id, message_id, text])?;
+            (*thread_id, *order) = (thread, row.get(1)?);
+            if self.spent() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// Leave exactly the wanted row for one chat key, writing only if it differs.
+    fn check_chat(
+        &self,
+        thread_id: &str,
+        message_id: &str,
+        wanted: Option<&str>,
+    ) -> Result<(), SearchError> {
+        let stored = {
+            let mut stored = self.conn.prepare_cached(
+                "SELECT c3 FROM engine_search_chat_messages_fts_content \
+                 WHERE c0 = ?1 AND c1 = ?2 AND c2 = ?3",
+            )?;
+            let mut rows = stored.query([self.workspace_id, thread_id, message_id])?;
+            compare_stored(&mut rows, wanted, |row, text| {
+                Ok(row.get_ref(0)?.as_str_or_null()? == Some(text))
+            })?
+        };
+        match stored {
+            Stored::Wanted => return Ok(()),
+            Stored::Other => {
+                delete_chat_search_index_row(self.conn, self.workspace_id, thread_id, message_id)?;
+            }
+            Stored::Nothing => {}
+        }
+        if let Some(text) = wanted {
+            prepare_chat_search_insert(self.conn)?.execute([
+                self.workspace_id,
+                thread_id,
+                message_id,
+                text,
+            ])?;
+        }
+        Ok(())
+    }
+
+    /// Delete the rows of threads and messages that no longer exist.
+    fn sweep_chat(
+        &self,
+        thread_id: &mut String,
+        message_id: &mut String,
+    ) -> Result<bool, SearchError> {
+        let keys = self
+            .conn
+            .prepare_cached(
+                "SELECT k.c1, k.c2, CASE k.c2 \
+                    WHEN ?5 THEN EXISTS(SELECT 1 FROM chat_threads \
+                      WHERE workspace_id = ?1 AND thread_id = k.c1) \
+                    ELSE EXISTS(SELECT 1 FROM chat_messages \
+                      WHERE workspace_id = ?1 AND thread_id = k.c1 AND message_id = k.c2) END \
+                 FROM (SELECT DISTINCT c1, c2 FROM engine_search_chat_messages_fts_content \
+                         WHERE c0 = ?1 AND (c1, c2) > (?2, ?3) ORDER BY c1, c2 LIMIT ?4) k \
+                 ORDER BY k.c1, k.c2",
+            )?
+            .query_map(
+                params![
+                    self.workspace_id,
+                    *thread_id,
+                    *message_id,
+                    SWEEP_KEYS as i64,
+                    THREAD_HEADER_MESSAGE_ID
+                ],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<(String, String, bool)>>>()?;
+        let last = keys.len() < SWEEP_KEYS;
+        for (thread, message, live) in keys {
+            if !live {
+                delete_chat_search_index_row(self.conn, self.workspace_id, &thread, &message)?;
+            }
+            (*thread_id, *message_id) = (thread, message);
+            if self.spent() {
+                return Ok(false);
+            }
+        }
+        Ok(last)
+    }
+
+    /// Run one step in its own savepoint, so that it commits whole on any
+    /// connection. The query path can run on an autocommit borrow as well as
+    /// inside a transaction.
+    fn step(
+        &self,
+        build: Option<SearchIndexBuild>,
+        faults: &dyn FaultInjector,
+    ) -> Result<SearchIndexStep, SearchError> {
+        const SAVEPOINT: &str = "dohc_search_ensure";
+        let undo = format!("ROLLBACK TO {SAVEPOINT}; RELEASE {SAVEPOINT}");
+        self.conn.execute_batch(&format!("SAVEPOINT {SAVEPOINT}"))?;
+        match self.advance(build) {
+            Ok(_) if should_crash(faults, FaultPoint::SearchIndexMidRebuild) => {
+                // The process "died" before this step was committed.
+                self.conn.execute_batch(&undo)?;
+                Ok(SearchIndexStep::Done)
+            }
+            Ok(step) => {
+                self.conn.execute_batch(&format!("RELEASE {SAVEPOINT}"))?;
+                Ok(step)
+            }
+            Err(err) => {
+                let _ = self.conn.execute_batch(&undo);
+                Err(err)
+            }
         }
     }
-    Ok(())
 }
 
-/// Ensure the FTS index for `version_id` is built, repairing durably.
+const FIRST_CHAT_PHASE: BuildPhase = BuildPhase::Headers {
+    created_at_ms: i64::MIN,
+    thread_id: String::new(),
+};
+
+/// What the index holds for one key, against what it should hold.
+enum Stored {
+    /// Insert without a delete: FTS5 writes out its pending rows for each
+    /// delete, even one that finds nothing, which makes a build several times
+    /// slower.
+    Nothing,
+    Wanted,
+    Other,
+}
+
+fn compare_stored(
+    rows: &mut rusqlite::Rows<'_>,
+    wanted: Option<&str>,
+    is_wanted: impl Fn(&rusqlite::Row<'_>, &str) -> rusqlite::Result<bool>,
+) -> Result<Stored, SearchError> {
+    let Some(row) = rows.next()? else {
+        return Ok(Stored::Nothing);
+    };
+    let matches = match wanted {
+        Some(wanted) => is_wanted(row, wanted)?,
+        None => false,
+    };
+    Ok(if matches && rows.next()?.is_none() {
+        Stored::Wanted
+    } else {
+        Stored::Other
+    })
+}
+
+/// Run one short step of a version's index build. Pass `None` to start, then
+/// whatever the last step returned. A build given up between steps keeps the
+/// rows it repaired, and the next one checks from the first key again.
+pub(crate) fn step_search_index(
+    conn: &Connection,
+    root_dir: &Path,
+    workspace_id: &str,
+    version_id: &str,
+    build: Option<SearchIndexBuild>,
+    faults: &dyn FaultInjector,
+) -> Result<SearchIndexStep, SearchError> {
+    Builder {
+        conn,
+        root_dir,
+        workspace_id,
+        version_id,
+        deadline: Some(Instant::now() + SEARCH_INDEX_STEP),
+    }
+    .step(build, faults)
+}
+
+/// Whether the index holds every row that searching this version needs.
 ///
-/// **Atomic on any connection.** The whole rebuild (FTS wipes + inserts + the
-/// state row) runs inside its own `SAVEPOINT`, because the query path can run
-/// on an autocommit borrow (`read_with`) as well as inside a transaction
-/// (`write_with`). A crash mid-rebuild rolls the savepoint back: no reader
-/// observes a partial generation, and no state row is certified.
-///
-/// **Durable generation markers.**
 /// `engine_search_index_state.file_policy_degraded` records whether a generation
 /// was built under a broken FILE policy, while `indexed_at_ms` carries the
 /// reserved [`SEARCH_INDEX_CERTIFICATION`] sentinel for the current index
-/// generation. Older rows force one rebuild after an index-format change.
-/// Work happens only when there is no current
-/// certification OR the degraded status changed since the last build:
-/// - healthy build: wipe+rebuild the version's files, rebuild chat, mark `0`.
+/// generation. Older rows force one build after an index-format change.
+/// A build is needed only when there is no current certification OR the degraded
+/// status changed since the last one:
+/// - healthy build: check the version's files and the chat, mark `0`.
 /// - degraded build: freeze the file FTS (leave every row — nothing dropped),
-///   rebuild chat (chat is independent of the FILE policy), mark `1`.
-/// - a degraded→healthy transition rebuilds files (picking up degraded-window
-///   writes); a stable degraded window is a cheap early-return, so chat is not
-///   re-wiped+rebuilt on every query.
+///   check the chat (it is independent of the FILE policy), mark `1`.
+/// - a degraded→healthy transition checks the files, picking up degraded-window
+///   writes; a stable degraded window is a cheap early-return.
 ///
 /// Query-time `path_is_search_indexed` still fails FILE search closed while
 /// degraded regardless of what the frozen file index holds.
@@ -457,6 +845,8 @@ pub(crate) fn is_search_index_certified(
     Ok(stored_state == Some((current_degraded, true)))
 }
 
+/// Build the whole index at once, for a caller that owns the connection. The
+/// actor builds in steps instead so that writes don't wait.
 pub fn ensure_search_index_for_version(
     conn: &Connection,
     root_dir: &Path,
@@ -465,93 +855,15 @@ pub fn ensure_search_index_for_version(
     _now_ms: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), SearchError> {
-    let policy = read_engine_search_policy(root_dir);
-    let current_degraded = policy.is_degraded();
-
-    if is_search_index_certified(conn, &policy, workspace_id, version_id)? {
-        // Up to date: healthy-stable or degraded-stable. No rebuild, no per-query
-        // chat wipe.
-        return Ok(());
-    }
-
-    // Atomic rebuild in its own savepoint so a crash rolls the whole thing back
-    // even on an autocommit connection.
-    const SAVEPOINT: &str = "dohc_search_ensure";
-    conn.execute_batch(&format!("SAVEPOINT {SAVEPOINT}"))?;
-    match rebuild_within_savepoint(
+    Builder {
         conn,
-        &policy,
+        root_dir,
         workspace_id,
         version_id,
-        current_degraded,
-        faults,
-    ) {
-        Ok(true) => {
-            conn.execute_batch(&format!("RELEASE {SAVEPOINT}"))?;
-            Ok(())
-        }
-        Ok(false) => {
-            // Crash-injection fired mid-rebuild: undo everything, leave no torn
-            // generation and no state row.
-            conn.execute_batch(&format!("ROLLBACK TO {SAVEPOINT}; RELEASE {SAVEPOINT}"))?;
-            Ok(())
-        }
-        Err(err) => {
-            let _ = conn.execute_batch(&format!("ROLLBACK TO {SAVEPOINT}; RELEASE {SAVEPOINT}"));
-            Err(err)
-        }
+        deadline: None,
     }
-}
-
-/// The rebuild body, run inside the caller's savepoint. Returns `Ok(true)` on a
-/// complete rebuild, `Ok(false)` when the mid-rebuild crash fault fired (the
-/// caller rolls back).
-fn rebuild_within_savepoint(
-    conn: &Connection,
-    policy: &SearchPolicySnapshot,
-    workspace_id: &str,
-    version_id: &str,
-    current_degraded: bool,
-    faults: &dyn FaultInjector,
-) -> Result<bool, SearchError> {
-    if !current_degraded {
-        // Healthy: the file index is authoritative — wipe and rebuild it.
-        conn.execute(
-            "DELETE FROM engine_search_files_fts WHERE workspace_id = ?1 AND version_id = ?2",
-            params![workspace_id, version_id],
-        )?;
-        rebuild_file_index_for_version(conn, policy, workspace_id, version_id)?;
-    }
-    // Degraded: freeze the file FTS (no wipe, no rebuild) — nothing is dropped.
-
-    // Chat is independent of the FILE policy and is rebuilt on every (re)index.
-    conn.execute(
-        "DELETE FROM engine_search_chat_messages_fts WHERE workspace_id = ?1",
-        params![workspace_id],
-    )?;
-    // Crash-injection point: chat FTS is wiped but not yet rebuilt. Without the
-    // savepoint an autocommit connection would leave this DELETE durable (a torn
-    // empty chat index); the rollback proves it does not.
-    if should_crash(faults, FaultPoint::SearchIndexMidRebuild) {
-        return Ok(false);
-    }
-    rebuild_chat_index_for_workspace(conn, workspace_id)?;
-
-    conn.execute(
-        "INSERT INTO engine_search_index_state \
-         (workspace_id, version_id, indexed_at_ms, file_policy_degraded) \
-         VALUES (?1, ?2, ?3, ?4) \
-         ON CONFLICT(workspace_id, version_id) DO UPDATE SET \
-           indexed_at_ms = excluded.indexed_at_ms, \
-           file_policy_degraded = excluded.file_policy_degraded",
-        params![
-            workspace_id,
-            version_id,
-            SEARCH_INDEX_CERTIFICATION,
-            i64::from(current_degraded)
-        ],
-    )?;
-    Ok(true)
+    .step(None, faults)
+    .map(|_| ())
 }
 
 /// The display title for an untitled-or-titled thread, derived exactly as the
@@ -607,6 +919,344 @@ mod tests {
                 ("m".into(), "Alice\nAlice (agent)\nHello".into()),
             ]
         );
+    }
+
+    type Rows = Vec<(String, String, String)>;
+
+    const VALID_POLICY: &str = "[[rule]]\npath = \"private/**\"\ntracked = false\n";
+
+    /// One home whose sources and index the tests write row by row.
+    struct Home {
+        scratch: dohc_engine_testkit::ScratchDir,
+        conn: Connection,
+    }
+
+    impl Home {
+        fn new() -> Self {
+            let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
+            let path = scratch.path().join("engine.db");
+            drop(dohc_engine_storage::EngineStore::open(&path, 1).unwrap());
+            let conn = Connection::open(path).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            Self { scratch, conn }
+        }
+
+        fn policy(&self, text: &str) {
+            let dir = self.scratch.path().join(".dohc");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("files.toml"), text).unwrap();
+            assert_eq!(
+                read_engine_search_policy(self.scratch.path()).is_degraded(),
+                text != VALID_POLICY
+            );
+        }
+
+        /// Put a head or a fork base in place without its index row.
+        fn put(&self, table: &str, object: &str, path: &str, text: Option<&str>) {
+            if let Some(text) = text {
+                text::insert(&self.conn, text, text.len() as i64, text, true).unwrap();
+            }
+            self.conn
+                .execute(
+                    &format!(
+                        "INSERT OR REPLACE INTO {table} (workspace_id, version_id, object_id, path, \
+                         blob_sha256, binary_sha256, content_kind, updated_at_ms, \
+                         latest_moment_id, metadata_origin) \
+                         VALUES ('w', 'main', ?1, ?2, ?3, iif(?3 IS NULL, 'b', NULL), \
+                         iif(?3 IS NULL, 'binary', 'text'), 1, 'm', 'test')"
+                    ),
+                    params![object, path, text],
+                )
+                .unwrap();
+        }
+
+        /// Write a file as the engine does: the head and its row together.
+        fn save(&self, object: &str, path: &str, text: &str) {
+            self.put("snapshots", object, path, Some(text));
+            upsert_file_search_index(
+                &self.conn,
+                self.scratch.path(),
+                "w",
+                "main",
+                object,
+                path,
+                text,
+            )
+            .unwrap();
+        }
+
+        fn delete(&self, object: &str) {
+            self.conn
+                .execute("DELETE FROM snapshots WHERE object_id = ?1", [object])
+                .unwrap();
+            delete_file_search_index(&self.conn, "w", "main", object).unwrap();
+        }
+
+        fn message(&self, thread: &str, order: i64, message: &str, body: &str) {
+            self.conn
+                .execute(
+                    "INSERT INTO chat_messages (workspace_id, thread_id, message_order, message_id, \
+                     author_kind, author_display_name, body, created_at_ms) \
+                     VALUES ('w', ?1, ?2, ?3, 'human', 'Sam', ?4, ?2)",
+                    params![thread, order, message, body],
+                )
+                .unwrap();
+        }
+
+        fn index(&self, sql: &str, row: [&str; 5]) {
+            self.conn.execute(sql, row).unwrap();
+        }
+
+        /// One step that ends after a single row.
+        fn step(&self, build: Option<SearchIndexBuild>) -> SearchIndexStep {
+            Builder {
+                conn: &self.conn,
+                root_dir: self.scratch.path(),
+                workspace_id: "w",
+                version_id: "main",
+                deadline: Some(Instant::now()),
+            }
+            .step(build, &dohc_engine_storage::NoFaults)
+            .unwrap()
+        }
+
+        /// Build a row at a time, calling `between` before each further step.
+        fn build(&self, mut between: impl FnMut(usize)) -> usize {
+            let (mut build, mut steps) = (None, 0);
+            while let SearchIndexStep::More(next) = self.step(build) {
+                assert!(!self.certified(), "certified before the build was done");
+                steps += 1;
+                between(steps);
+                build = Some(next);
+            }
+            assert!(self.certified());
+            steps
+        }
+
+        fn certified(&self) -> bool {
+            let policy = read_engine_search_policy(self.scratch.path());
+            is_search_index_certified(&self.conn, &policy, "w", "main").unwrap()
+        }
+
+        fn rows(&self, sql: &str) -> Rows {
+            self.conn
+                .prepare(sql)
+                .unwrap()
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap()
+        }
+
+        fn files(&self) -> Rows {
+            self.rows("SELECT object_id, path, text FROM engine_search_files_fts ORDER BY 1, 2, 3")
+        }
+
+        fn chat(&self) -> Rows {
+            self.rows(
+                "SELECT thread_id, message_id, text FROM engine_search_chat_messages_fts \
+                 ORDER BY 1, 2, 3",
+            )
+        }
+    }
+
+    fn row(a: &str, b: &str, c: &str) -> (String, String, String) {
+        (a.to_owned(), b.to_owned(), c.to_owned())
+    }
+
+    const FILE_ROW: &str = "INSERT INTO engine_search_files_fts VALUES (?1, ?2, ?3, ?4, ?5)";
+
+    #[test]
+    fn a_build_repairs_rows_that_differ_and_keeps_those_that_do_not() {
+        let home = Home::new();
+        home.policy(VALID_POLICY);
+        home.put("snapshots", "same", "a.md", Some("same text"));
+        home.put("snapshots", "missing", "b.md", Some("missing text"));
+        home.put("snapshots", "stale", "c.md", Some("new text"));
+        home.put("snapshots", "moved", "d.md", Some("moved text"));
+        home.put("snapshots", "twice", "e.md", Some("twice text"));
+        home.put("snapshots", "secret", ".env", Some("secret text"));
+        home.put("snapshots", "binary", "f.png", None);
+        home.put("fork_base_snapshots", "base", "g.md", Some("base text"));
+        home.put("fork_base_snapshots", "stale", "old.md", Some("old text"));
+        for (object, path, text) in [
+            ("same", "a.md", "same text"),
+            ("stale", "c.md", "old text"),
+            ("moved", "old.md", "moved text"),
+            ("twice", "e.md", "twice text"),
+            ("twice", "e.md", "twice text"),
+            ("secret", ".env", "secret text"),
+            ("binary", "f.png", "was text"),
+            ("gone", "gone.md", "gone text"),
+        ] {
+            home.index(FILE_ROW, ["w", "main", object, path, text]);
+        }
+        home.index(FILE_ROW, ["w", "other", "gone", "gone.md", "kept"]);
+        let kept: i64 = home
+            .conn
+            .query_row(
+                "SELECT rowid FROM engine_search_files_fts WHERE object_id = 'same'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+
+        home.build(|_| {});
+
+        assert_eq!(
+            home.files(),
+            [
+                row("base", "g.md", "base text"),
+                row("gone", "gone.md", "kept"),
+                row("missing", "b.md", "missing text"),
+                row("moved", "d.md", "moved text"),
+                row("same", "a.md", "same text"),
+                row("stale", "c.md", "new text"),
+                row("twice", "e.md", "twice text"),
+            ]
+        );
+        let after: i64 = home
+            .conn
+            .query_row(
+                "SELECT rowid FROM engine_search_files_fts WHERE object_id = 'same'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(after, kept, "a matching row must not be rewritten");
+    }
+
+    #[test]
+    fn writes_between_any_two_steps_end_up_indexed_once() {
+        // Make the same writes before each step in turn, so that every one lands
+        // ahead of, at and behind the walk.
+        let seed = |home: &Home| {
+            home.policy(VALID_POLICY);
+            for name in ["a", "c", "e", "g"] {
+                home.put("snapshots", name, &format!("{name}.md"), Some(name));
+            }
+            home.put("fork_base_snapshots", "base", "h.md", Some("base"));
+            home.conn
+                .execute(
+                    "INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, \
+                     updated_at_ms, linked_object_id) VALUES ('w', 't', 'Title', 1, 1, 'a')",
+                    [],
+                )
+                .unwrap();
+            home.message("t", 1, "one", "first");
+            home.message("t", 2, "two", "second");
+        };
+        let writes = |home: &Home| {
+            home.save("a", "z.md", "a moved last");
+            home.save("g", "0.md", "g moved first");
+            home.save("c", "c.md", "c edited");
+            home.delete("e");
+            home.save("d", "d.md", "d created");
+            home.save("base", "h.md", "base edited");
+            home.message("t", 3, "three", "third");
+            dohc_engine_domain::chats::upsert_chat_search_index_row(
+                &home.conn,
+                "w",
+                "t",
+                "three",
+                "Sam\nthird",
+            )
+            .unwrap();
+        };
+        let quiet = Home::new();
+        seed(&quiet);
+        let steps = quiet.build(|_| {});
+        assert!(steps > 10, "a build this size takes many steps: {steps}");
+
+        for at in 1..=steps {
+            let home = Home::new();
+            seed(&home);
+            home.build(|step| {
+                if step == at {
+                    writes(&home);
+                }
+            });
+            assert_eq!(
+                home.files(),
+                [
+                    row("a", "z.md", "a moved last"),
+                    row("base", "h.md", "base edited"),
+                    row("c", "c.md", "c edited"),
+                    row("d", "d.md", "d created"),
+                    row("g", "0.md", "g moved first"),
+                ],
+                "writes before step {at}"
+            );
+            assert_eq!(
+                home.chat(),
+                [
+                    row("t", THREAD_HEADER_MESSAGE_ID, "Title"),
+                    row("t", "one", "Sam\nfirst"),
+                    row("t", "three", "Sam\nthird"),
+                    row("t", "two", "Sam\nsecond"),
+                ],
+                "writes before step {at}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_policy_that_breaks_or_changes_during_a_build_starts_it_over() {
+        let seed = || {
+            let home = Home::new();
+            home.policy(VALID_POLICY);
+            for name in ["a", "b", "c"] {
+                home.put("snapshots", name, &format!("{name}.md"), Some(name));
+            }
+            home
+        };
+        let steps = seed().build(|_| {});
+        for at in 1..steps {
+            // Broken for one write, which leaves no row, then valid again.
+            let home = seed();
+            home.build(|step| {
+                if step == at {
+                    home.policy("not a policy [");
+                    home.save("a", "a.md", "written while broken");
+                    home.policy(VALID_POLICY);
+                }
+            });
+            assert_eq!(
+                home.files()[0],
+                row("a", "a.md", "written while broken"),
+                "broken before step {at}"
+            );
+
+            // Still broken at the end: certified as such, and repaired later.
+            let home = seed();
+            home.build(|step| {
+                if step == at {
+                    home.policy("not a policy [");
+                    home.save("b", "b.md", "written while broken");
+                }
+            });
+            home.policy(VALID_POLICY);
+            assert!(!home.certified());
+            home.build(|_| {});
+            assert_eq!(home.files()[1], row("b", "b.md", "written while broken"));
+        }
+    }
+
+    #[test]
+    fn a_build_given_up_between_steps_is_never_certified() {
+        let home = Home::new();
+        home.policy(VALID_POLICY);
+        for name in ["a", "b", "c"] {
+            home.put("snapshots", name, &format!("{name}.md"), Some(name));
+        }
+        let SearchIndexStep::More(given_up) = home.step(None) else {
+            panic!("one step cannot index three files");
+        };
+        drop(given_up);
+        assert!(!home.certified());
+        home.build(|_| {});
+        assert_eq!(home.files().len(), 3);
+        assert!(matches!(home.step(None), SearchIndexStep::Done));
     }
 
     #[test]

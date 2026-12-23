@@ -253,6 +253,8 @@ pub struct WorkspaceActor {
     held_proofs: HeldProofs,
     pulls: relay::PullPermit,
     pub(crate) link_resolvers: Arc<std::sync::Mutex<crate::links::cache::Cache>>,
+    /// Held by the one search index build that may run at a time.
+    search_build: Arc<tokio::sync::Mutex<()>>,
     checkpoint_cycle: CheckpointCycle,
 }
 
@@ -529,6 +531,7 @@ impl WorkspaceActor {
                     held_proofs: HeldProofs::new(held_limit),
                     pulls: relay::PullPermit::default(),
                     link_resolvers: Arc::default(),
+                    search_build: Arc::default(),
                     checkpoint_cycle,
                 };
                 #[cfg(unix)]
@@ -572,6 +575,7 @@ impl WorkspaceActor {
             held_proofs: self.held_proofs.clone(),
             pulls: self.pulls.clone(),
             link_resolvers: Arc::clone(&self.link_resolvers),
+            search_build: Arc::clone(&self.search_build),
             checkpoint_cycle: Arc::clone(&self.checkpoint_cycle),
         }
     }
@@ -710,6 +714,8 @@ pub struct ActorHandle {
     held_proofs: HeldProofs,
     pulls: relay::PullPermit,
     pub(crate) link_resolvers: Arc<std::sync::Mutex<crate::links::cache::Cache>>,
+    /// Held by the one search index build that may run at a time.
+    search_build: Arc<tokio::sync::Mutex<()>>,
     checkpoint_cycle: CheckpointCycle,
 }
 
@@ -1895,6 +1901,7 @@ pub(crate) mod test_support {
             held_proofs: HeldProofs::new(HeldProofLimit::default()),
             pulls: relay::PullPermit::default(),
             link_resolvers: Arc::default(),
+            search_build: Arc::default(),
             link_rewrites: Arc::default(),
             checkpoint_cycle: Arc::new(|| CheckpointWait::Finished),
         };

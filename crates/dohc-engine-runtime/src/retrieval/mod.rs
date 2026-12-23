@@ -14,9 +14,7 @@ use crate::error::RuntimeError;
 use crate::links::cache;
 use crate::links::resolver::Resolver;
 use crate::search::SearchError;
-use crate::search::index::{
-    display_title_for, ensure_search_index_for_version, is_search_index_certified,
-};
+use crate::search::index::{display_title_for, is_search_index_certified};
 use crate::search::policy::{
     SearchPolicySnapshot, path_is_search_indexed, read_engine_search_policy,
 };
@@ -29,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 
 use self::graph::expand_graph_neighborhood;
@@ -659,16 +658,24 @@ impl CandidatePool {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+enum Preparation {
+    /// The active version's index must be built first.
+    NeedsIndex(String),
+    Ready {
+        version_id: String,
+        index_building: bool,
+        resolver: Option<cache::Prepared>,
+    },
+}
+
 fn prepare_retrieval_on_actor(
     store: &mut dohc_engine_storage::EngineStore,
     root_for_actor: &Path,
     ws: &str,
     link_cache: &std::sync::Arc<std::sync::Mutex<cache::Cache>>,
-    now_ms: i64,
     allow_index_build: bool,
     actor_token: &CancellationToken,
-) -> Result<(String, bool, Option<cache::Prepared>), RuntimeError> {
+) -> Result<Preparation, RuntimeError> {
     if actor_token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
@@ -689,31 +696,22 @@ fn prepare_retrieval_on_actor(
     let certified =
         store.read_with(|conn| is_search_index_certified(conn, &policy, ws, &version_id))?;
 
-    let mut index_building = false;
-    if !certified {
-        if allow_index_build && !is_passive && !is_read_only {
-            store.mutate_with_connection(|conn| {
-                ensure_search_index_for_version(
-                    conn,
-                    root_for_actor,
-                    ws,
-                    &version_id,
-                    now_ms,
-                    &NoFaults,
-                )
-            })?;
-        } else {
-            index_building = true;
-        }
+    let index_building = !certified;
+    if index_building && allow_index_build && !is_passive && !is_read_only {
+        return Ok(Preparation::NeedsIndex(version_id));
     }
 
-    let prepared = if !policy.is_degraded() {
+    let resolver = if !policy.is_degraded() {
         Some(store.read_with(|conn| cache::prepare(conn, link_cache, ws, &version_id))?)
     } else {
         None
     };
 
-    Ok((version_id, index_building, prepared))
+    Ok(Preparation::Ready {
+        version_id,
+        index_building,
+        resolver,
+    })
 }
 
 impl ActorHandle {
@@ -722,7 +720,7 @@ impl ActorHandle {
         root_dir: PathBuf,
         workspace_id: String,
         request: RetrievalRequest,
-        now_ms: i64,
+        _now_ms: i64,
         allow_index_build: bool,
         token: CancellationToken,
     ) -> Result<RetrievalResponse, RuntimeError> {
@@ -737,25 +735,41 @@ impl ActorHandle {
         normalize_filter_prefix(request.collection_path.as_deref())
             .map_err(|reason| StorageError::InvalidInput { reason })?;
 
-        let ws = workspace_id.clone();
-        let root_for_actor = root_dir.clone();
-        let link_cache = self.link_resolvers.clone();
-        let actor_token = token.clone();
-
-        let (version_id, search_index_building, prepared_resolver) = self
-            .run(move |store, _| -> Result<_, RuntimeError> {
-                prepare_retrieval_on_actor(
-                    store,
-                    &root_for_actor,
-                    &ws,
-                    &link_cache,
-                    now_ms,
-                    allow_index_build,
-                    &actor_token,
-                )
-                .map_err(|err| map_runtime_or_cancelled(err, &actor_token))
-            })
-            .await?;
+        let (version_id, search_index_building, prepared_resolver) = loop {
+            let ws = workspace_id.clone();
+            let root_for_actor = root_dir.clone();
+            let link_cache = self.link_resolvers.clone();
+            let actor_token = token.clone();
+            let preparation = self
+                .run(move |store, _| -> Result<_, RuntimeError> {
+                    prepare_retrieval_on_actor(
+                        store,
+                        &root_for_actor,
+                        &ws,
+                        &link_cache,
+                        allow_index_build,
+                        &actor_token,
+                    )
+                    .map_err(|err| map_runtime_or_cancelled(err, &actor_token))
+                })
+                .await?;
+            match preparation {
+                Preparation::Ready {
+                    version_id,
+                    index_building,
+                    resolver,
+                } => break (version_id, index_building, resolver),
+                Preparation::NeedsIndex(version_id) => {
+                    self.build_search_index(
+                        root_dir.clone(),
+                        workspace_id.clone(),
+                        version_id,
+                        Arc::new(NoFaults),
+                    )
+                    .await?;
+                }
+            }
+        };
 
         let held = self.location();
         tokio::task::spawn_blocking(move || {
@@ -771,6 +785,14 @@ impl ActorHandle {
                     let snapshot = conn
                         .unchecked_transaction()
                         .map_err(StorageError::corrupt_public)?;
+                    // A new build may have started since the actor looked.
+                    let search_index_building = search_index_building
+                        || !is_search_index_certified(
+                            conn,
+                            &read_engine_search_policy(&root_dir),
+                            &workspace_id,
+                            &version_id,
+                        )?;
                     let response = retrieve_workspace_on_conn(
                         conn,
                         &root_dir,

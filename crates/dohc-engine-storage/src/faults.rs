@@ -103,12 +103,10 @@ pub enum FaultPoint {
     /// `capture.after-op-apply-before-ack`.
     CaptureAfterOpApplyBeforeAck,
 
-    // ---- search index rebuild ---------------------------------------
-    /// Inside `ensure_search_index_for_version`'s savepoint, after the chat FTS
-    /// wipe and before the rebuild inserts complete. A crash here must roll the
-    /// whole rebuild back (no torn/partial FTS generation, no state row), even
-    /// when the caller ran the ensure on an autocommit (read-only-borrow)
-    /// connection — the savepoint is what makes that hold. `search.mid-rebuild`.
+    // ---- search index build -----------------------------------------
+    /// Inside a search index build step's savepoint, before it commits. A crash
+    /// here must undo the whole step and leave the version uncertified, even
+    /// when the caller runs it on an autocommit connection. `search.mid-rebuild`.
     SearchIndexMidRebuild,
 
     // ---- replication --------------------

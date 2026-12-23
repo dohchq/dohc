@@ -1957,7 +1957,8 @@ const DELETE_CHAT_SEARCH_ROW: &str = "DELETE FROM engine_search_chat_messages_ft
     WHERE rowid IN (SELECT id FROM engine_search_chat_messages_fts_content \
         WHERE c0 = ?1 AND c1 = ?2 AND c2 = ?3)";
 
-fn delete_chat_search_index_row(
+/// Delete a message or thread header inside the caller's transaction.
+pub fn delete_chat_search_index_row(
     conn: &Connection,
     workspace_id: &str,
     thread_id: &str,
@@ -1968,7 +1969,7 @@ fn delete_chat_search_index_row(
     Ok(())
 }
 
-/// Insert (workspace, thread, message, text) after clearing the key or workspace.
+/// Insert (workspace, thread, message, text) once the key holds no row.
 pub fn prepare_chat_search_insert(
     conn: &Connection,
 ) -> rusqlite::Result<rusqlite::CachedStatement<'_>> {

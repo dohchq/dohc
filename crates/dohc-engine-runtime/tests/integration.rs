@@ -56,6 +56,8 @@ mod recovery_import;
 mod relay_materialization;
 #[path = "search.rs"]
 mod search;
+#[path = "search_index_build.rs"]
+mod search_index_build;
 #[path = "search_performance.rs"]
 mod search_performance;
 #[path = "secret_queued_jobs.rs"]
