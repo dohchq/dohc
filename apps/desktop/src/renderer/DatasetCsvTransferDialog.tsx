@@ -11,6 +11,7 @@ import {
   parseCsvImportReport,
   parseDatasetCsv,
   previewDatasetCsv,
+  RETRYABLE,
   runCsvImport,
   suggestCsvMapping,
   type CsvImportPlan,
@@ -26,6 +27,7 @@ import {
 const OUTCOMES: Record<CsvOutcome, [row: string, count: string]> = {
   accepted: ["Saved", "saved"],
   refused: ["Refused", "refused"],
+  failed: ["Not saved", "not saved"],
   uncertain: ["Unconfirmed", "unconfirmed"],
   pending: ["Not sent", "not sent"],
   invalid: ["Not sent", "with input errors"],
@@ -126,7 +128,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
   const rows = plan?.rows ?? preview.value?.rows ?? [];
   const problem = (row: CsvPreviewRow | CsvImportRow) =>
     row.errors.length > 0 ||
-    ("outcome" in row && (row.outcome === "refused" || row.outcome === "uncertain"));
+    ("outcome" in row && ["refused", "failed", "uncertain"].includes(row.outcome));
   const shown: Array<CsvPreviewRow | CsvImportRow> = [...rows]
     .sort((a, b) => Number(problem(b)) - Number(problem(a)))
     .slice(0, 100);
@@ -258,9 +260,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     signal.throwIfAborted();
     if (alive.current) setSavedPath((current) => (current === path ? null : current));
   }
-  const pending = plan?.rows.some(
-    (row) => row.outcome === "pending" || row.outcome === "uncertain",
-  );
+  const pending = plan?.rows.some((row) => RETRYABLE.has(row.outcome));
   return (
     <Overlay
       onClose={busy ? undefined : props.onClose}

@@ -508,6 +508,34 @@ it("answers a batch whose reply was lost from its receipts", async () => {
   expect(await f.items()).toEqual(rows);
 });
 
+it("asks for a row again when its key was saved after it ran", async () => {
+  let other = true;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts) {
+        if (other) {
+          other = false;
+          journal.commitDrafts(drafts.slice(0, 1));
+        }
+        return journal.commitDrafts(drafts);
+      },
+    }),
+  });
+  const rows = [
+    { id: "a", value: "1" },
+    { id: "b", value: "2" },
+  ];
+  const first = await f.invokeMany(rows);
+  expect(first.rows).toEqual([{ kind: "not_run" }, { kind: "not_run" }]);
+  expect(first).not.toHaveProperty("error");
+  expect((await f.invokeMany(rows)).rows).toMatchObject([
+    { kind: "saved", replayed: true },
+    { kind: "saved", replayed: false },
+  ]);
+  expect(await f.items()).toEqual(rows);
+});
+
 it.each(["prepare", "finalize"])(
   "keeps the rows before a worker that dies in %s, and leaves the rest to send again",
   async (kind) => {

@@ -111,6 +111,8 @@ export class JournalError extends Error {
   }
 }
 type Authorize = () => unknown;
+/** Rolls back a batch at a row whose retry key was saved after the row ran. */
+const ALREADY_SAVED = new JournalError("conflict", "This change is already saved.");
 /** A read that wrote would skip the host's write checks, so it fails and its read transaction rolls back. */
 export function readOnly(db: JournalDb, readTransaction: <T>(run: () => T) => T) {
   const changes = () => preparedStatement(db, "SELECT total_changes() AS n").get()!.n;
@@ -1871,15 +1873,14 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
           tx(() => {
             for (let index = 0; index < count; index++) {
               failed = index;
-              if (saveDraft(drafts[index]!))
-                throw new JournalError("conflict", "This retry key was used while dohc saved it.");
+              if (saveDraft(drafts[index]!)) throw ALREADY_SAVED;
             }
             failed = undefined;
           });
           return error === undefined ? { saved: count } : { saved: count, error };
         } catch (cause) {
           if (failed === undefined) throw cause;
-          error = cause;
+          error = cause === ALREADY_SAVED ? undefined : cause;
           count = failed;
         }
       }

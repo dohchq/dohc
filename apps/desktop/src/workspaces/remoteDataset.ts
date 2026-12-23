@@ -726,6 +726,8 @@ export function createRemoteDatasetData(input: {
     },
     invoke,
     async invokeMany(batch) {
+      if (input.shareId !== undefined)
+        throw new Error("Open the original workspace to save many records at once.");
       const signal = batch.signal ? AbortSignal.any([input.signal, batch.signal]) : input.signal;
       try {
         return {

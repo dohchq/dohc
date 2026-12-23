@@ -81,7 +81,7 @@ const invocation = {
   input: {},
   idempotencyKey: "retry",
 };
-function fixture() {
+function fixture(shareId?: string) {
   const credentials = {
     serverUrl: "https://account.example",
     relayUrl: "https://relay.example",
@@ -102,6 +102,7 @@ function fixture() {
   );
   const data = createRemoteDatasetData({
     workspaceId: "workspace",
+    ...(shareId === undefined ? {} : { shareId }),
     credentials,
     credentialGeneration: generation,
     signal: controller.signal,
@@ -171,6 +172,11 @@ describe("remote Collection authority", () => {
     f.relay.mockRejectedValueOnce(new TypeError("fetch failed"));
     await expect(f.data.invokeMany!(batch)).rejects.toThrow("fetch failed");
     expect(f.relay).toHaveBeenCalledTimes(2);
+  });
+  it("saves many records only in a workspace you own", async () => {
+    const f = fixture("share");
+    await expect(f.data.invokeMany!(batch)).rejects.toThrow("Open the original workspace");
+    expect(f.relay).not.toHaveBeenCalled();
   });
   it("saves records one at a time, with the same keys, on a server from before it took many", async () => {
     const f = fixture();

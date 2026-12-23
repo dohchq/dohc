@@ -988,7 +988,7 @@ export const DatasetInvocationResult = z
     }
   });
 export type DatasetInvocationResult = z.infer<typeof DatasetInvocationResult>;
-/** What became of one `invokeMany` row. Only `saved` surely changed a record, and only `uncertain` may have. */
+/** What became of one `invokeMany` row. Only `saved` surely changed a record. `uncertain` may have, and `not_run` was not reached by this call. */
 export const DatasetRowOutcome = z.discriminatedUnion("kind", [
   z
     .object({

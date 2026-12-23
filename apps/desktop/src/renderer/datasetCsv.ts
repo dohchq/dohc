@@ -37,7 +37,9 @@ export interface CsvPreview {
   fields: TransactionalField[];
   rows: CsvPreviewRow[];
 }
-export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "uncertain";
+export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "failed" | "uncertain";
+/** Rows an import sends again. */
+export const RETRYABLE: ReadonlySet<CsvOutcome> = new Set(["pending", "failed", "uncertain"]);
 export interface CsvImportRow extends CsvPreviewRow {
   idempotencyKey: string;
   outcome: CsvOutcome;
@@ -382,9 +384,13 @@ export async function runCsvImport(
   checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  let queue = next.rows.flatMap(({ outcome }, index) =>
-    outcome === "pending" || outcome === "uncertain" ? [index] : [],
-  );
+  const having = (match: (outcome: CsvOutcome) => boolean) =>
+    next.rows.flatMap(({ outcome }, index) => (match(outcome) ? [index] : []));
+  // Rows that went wrong before go last, so ones that always fail cannot hold back the rest.
+  let queue = [
+    ...having((outcome) => outcome === "pending"),
+    ...having((outcome) => outcome !== "pending" && RETRYABLE.has(outcome)),
+  ];
   let failures = 0;
   while (queue.length && failures < 2 && !signal.aborted) {
     const rows: Parameters<CsvInvokeMany>[0]["rows"] = [];
@@ -423,7 +429,7 @@ export async function runCsvImport(
       if (outcome.kind === "uncertain") lost = true;
       next.rows[index] = {
         ...row,
-        outcome: outcome.kind === "refused" ? "refused" : "uncertain",
+        outcome: outcome.kind,
         message: outcome.message,
       };
     }
@@ -565,7 +571,9 @@ export function parseCsvImportReport(
       !/^[0-9a-f-]{36}$/.test(item.idempotencyKey) ||
       keys.has(item.idempotencyKey) ||
       typeof item.outcome !== "string" ||
-      !["pending", "invalid", "accepted", "refused", "uncertain"].includes(item.outcome) ||
+      !["pending", "invalid", "accepted", "refused", "failed", "uncertain"].includes(
+        item.outcome,
+      ) ||
       !object(item.values) ||
       Object.keys(item.values).some((id) => !allowed.has(id)) ||
       !Array.isArray(item.errors) ||
@@ -578,9 +586,7 @@ export function parseCsvImportReport(
     const values = parseAppBackendJson(item.values) as Record<string, AppBackendJson>,
       errors = item.errors as string[],
       // A report from before this check can hold a row no save would take.
-      tooLarge =
-        (item.outcome === "pending" || item.outcome === "uncertain") &&
-        !fitsOneSave(values, operation);
+      tooLarge = RETRYABLE.has(item.outcome as CsvOutcome) && !fitsOneSave(values, operation);
     return {
       row: item.row,
       idempotencyKey: item.idempotencyKey,

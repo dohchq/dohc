@@ -2449,6 +2449,30 @@ it("starts an automation for every record of a batch over the claims one change 
   ).toEqual([{ state: "pending", n: 210 }]);
 });
 
+it("fails only the record whose files the host refuses, unless that is every record", async () => {
+  const f = await linkReadFixture({
+    operationResources(_context, { input }) {
+      if (JSON.stringify(input).includes("Many files"))
+        throw new Error("An action can attach at most 32 files.");
+      return {};
+    },
+  });
+  const send = (names: string[]) =>
+    f.host.invokeMany("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: f.revision.revisionSha256,
+      operationId: id(6),
+      rows: names.map((name) => ({ idempotencyKey: name, input: { values: { [id(4)]: name } } })),
+    });
+  expect((await send(["One", "Many files", "Two"])).rows).toMatchObject([
+    { kind: "saved" },
+    { kind: "failed", message: "An action can attach at most 32 files." },
+    { kind: "saved" },
+  ]);
+  await expect(send(["Many files"])).rejects.toThrow("at most 32 files");
+});
+
 it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
   const f = await fixture();
   await f.activate();

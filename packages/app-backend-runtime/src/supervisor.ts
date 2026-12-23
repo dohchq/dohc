@@ -118,7 +118,10 @@ export interface DatasetInvocation extends DatasetAccess {
 export type DatasetInvocationRow = Pick<
   DatasetInvocation,
   "input" | "idempotencyKey" | "payloadSha256" | "files" | "accountAndAttach"
->;
+> & {
+  /** Why the host could not prepare this row. It fails alone, unless it is already saved. */
+  failure?: unknown;
+};
 /** The same write for many rows. Each row keeps its own event, receipt and automation claims. */
 export interface DatasetInvocationBatch extends Omit<
   DatasetInvocation,
@@ -138,7 +141,7 @@ export interface DatasetBatchResult {
   revision: number;
   metrics: OperationMetrics;
   changesetBytes: number;
-  /** What the first `failed` row threw, for the owner's trace. */
+  /** What stopped the save, or else the first `failed` row, threw. For the owner's trace. */
   error?: unknown;
 }
 /** A committed change, with each approved table's columns in the order a changeset records them. */
@@ -1350,10 +1353,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (!captured.active) throw inactive();
     const outcomes: DatasetRowOutcome[] = input.rows.map(() => ({ kind: "not_run" })),
       finished: { index: number; draft: OperationDraft; result: JsonValue }[] = [];
-    const metrics = { statementCount: 0, rowsRead: 0 },
-      failures: unknown[] = [];
+    const metrics = { statementCount: 0, rowsRead: 0 };
+    let failure: unknown;
     const fail = (index: number, error: unknown) => {
-      failures.push(error);
+      failure ??= error;
       outcomes[index] = { kind: "failed", message: errorMessage(error) };
     };
     let worker: Worker | undefined,
@@ -1414,6 +1417,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           // Only a key reused for other values is this row's own failure.
           if (!(error instanceof JournalError) || error.code !== "conflict") throw error;
           fail(index, error);
+          continue;
+        }
+        if (row.failure !== undefined) {
+          fail(index, row.failure);
           continue;
         }
         try {
@@ -1501,7 +1508,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             const outcome = outcomes[index]!;
             if (outcome.kind !== "saved") outcomes[index] = { kind: "not_run" };
           }
-          fail(from, error);
+          // Without an error, this row's key was saved meanwhile. Sending it again answers with that save.
+          failure = error;
+          if (error !== undefined) fail(from, error);
           changesetBytes = finished
             .slice(0, saved)
             .reduce((bytes, { draft }) => bytes + draft.event.changeset.byteLength, 0);
@@ -1514,7 +1523,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         revision,
         metrics,
         changesetBytes,
-        ...(failures.length ? { error: failures[0] } : {}),
+        ...(failure === undefined ? {} : { error: failure }),
       };
     } finally {
       input.signal?.removeEventListener("abort", abort);

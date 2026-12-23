@@ -2718,7 +2718,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           throw new DatasetHostError("invalid", "Invalid operation input.");
         }
         const payload = JSON.stringify([raw.revisionSha256, operationId, input]);
-        refuseSize((bytes += Buffer.byteLength(payload)));
+        refuseSize((bytes += Buffer.byteLength(JSON.stringify({ input, idempotencyKey }))));
         return { input, idempotencyKey, payloadSha256: hash(payload) };
       });
       const { source } = pinnedOperationRules(key, permitted, resolvedRevision, operation);
@@ -2732,19 +2732,26 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           denied();
       };
       authorize();
-      const rows = parsed.map((row) => ({
-        ...row,
-        ...(options.operationResources
-          ? synchronous(() =>
-              options.operationResources!(context, {
-                ...key,
-                authority,
-                operation,
-                input: row.input,
-              }),
-            )
-          : {}),
-      }));
+      const rows = parsed.map((row) => {
+        if (!options.operationResources) return row;
+        try {
+          const resources = synchronous(() =>
+            options.operationResources!(context, {
+              ...key,
+              authority,
+              operation,
+              input: row.input,
+            }),
+          );
+          return { ...row, ...resources };
+        } catch (failure) {
+          // Such as too many files in one record. The other rows still run.
+          return { ...row, failure };
+        }
+      });
+      // When no row could run, the request itself is at fault.
+      const [first] = rows;
+      if (first && "failure" in first && rows.every((row) => "failure" in row)) throw first.failure;
       const committedBy = actor(authority),
         started = performance.now(),
         recordTrace = traces.start(key);
