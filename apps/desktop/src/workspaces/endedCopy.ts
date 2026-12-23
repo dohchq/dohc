@@ -55,6 +55,8 @@ const failed = (what: string) =>
   `dohc couldn't move ${what} to the trash, so nothing changed. Close programs using this folder, then try again.`;
 const left = (what: string) =>
   `dohc couldn't move ${what} to the trash. The files are where they were, and this copy no longer belongs to the share. Close programs using this folder, then try again.`;
+const paused = (what: string) =>
+  `dohc couldn't move ${what} to the trash. The files are where they were, but if the share opens again, this copy won't update until you restart dohc. Close programs using this folder, then try again.`;
 
 interface Observed {
   name: string;
@@ -257,7 +259,8 @@ export function createEndedCopies(dependencies: {
         if (step === "moving") {
           const detached = dependencies.findWorkspace(workspaceId)?.shareView?.detached;
           const what = action === "trash" ? "this copy" : "this copy's History";
-          return refuse("failed", detached === "keep" ? left(what) : failed(what));
+          const reason = detached === "keep" ? left : detached === "trash" ? paused : failed;
+          return refuse("failed", reason(what));
         }
         if (step === "closing")
           return refuse("failed", "dohc couldn't close this copy, so nothing changed. Try again.");

@@ -343,7 +343,20 @@ it("says whether the copy left its share when saving its mark fails after the wr
     reason: expect.stringContaining("no longer belongs to the share"),
   });
   expect(h.world.rows[0]!.shareView).toMatchObject({ detached: "keep" });
-  expect(h.trashItem).not.toHaveBeenCalled();
+
+  const other = harness();
+  const saved = other.setShareView.getMockImplementation()!;
+  other.setShareView.mockImplementationOnce(async (id, next) => {
+    await saved(id, next);
+    other.setShareView.mockRejectedValueOnce(new Error("disk is full"));
+    throw new Error("could not sync the folder");
+  });
+  expect(await other.copies.trash(await other.token())).toMatchObject({
+    code: "failed",
+    reason: expect.stringContaining("until you restart dohc"),
+  });
+  expect(other.world.rows[0]!.shareView).toMatchObject({ detached: "trash" });
+  expect([...h.trashItem.mock.calls, ...other.trashItem.mock.calls]).toEqual([]);
 });
 
 it("never gives kept files their record back, even when the trash refuses them later", async () => {
