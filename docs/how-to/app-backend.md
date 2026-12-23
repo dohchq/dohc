@@ -282,7 +282,9 @@ The caller chooses the zone, so never use the date for access. It is always a da
 A zone that isn't a time zone name is refused as `invalid_input`, unless the operation catches the error.
 Automations don't have `ctx.localDate`. They use `ctx.today()`.
 `ctx.sha256(text)` returns the SHA-256 of the text's UTF-8 bytes as 64 lowercase hex characters. Use it for keys that find duplicates, not for passwords.
+A lone surrogate, half of a broken emoji, counts as its own three bytes, where `TextEncoder` would replace it.
 One text may use as many bytes as one statement's parameters. An app that uses it needs [app level](../reference/workspace-file-versions.md#app-level) 5. Automations don't have it.
+A self-hosted server doesn't check the app level, so update the server before you publish an app that uses it. On an older server, those operations fail.
 `ctx.search.fts(table, query, options)` finds records by the words in their text columns and returns `[{ id, score }]`, best match first. `id` is the record's primary key.
 It works in operations that only read, on tables with a one-column primary key, and searches the table's text columns other than the primary key, or only those `options.columns` names.
 Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `options.prefix: true` also matches words that start with each word, and `options.limit` returns 1 to 100 records, 20 by default.

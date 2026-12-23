@@ -89,6 +89,21 @@ describe("ctx.sha256", () => {
       expect(performance.now() - started).toBeLessThan(1000);
     });
   });
+
+  it("stops copying large texts once time is up, even when the operation catches the error", async () => {
+    await withDatabase(async (db) => {
+      const started = performance.now();
+      await evaluate(
+        db,
+        request(
+          `const text = "\\ud800".repeat(800000); for (let i = 0; i < 100; i++) try { ctx.sha256(text); } catch {} return 1;`,
+          { limits: { ...DEFAULT_LIMITS, evaluationMs: 50 } },
+        ),
+      ).catch(() => undefined);
+      // Copying the text 100 times takes many seconds.
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+  });
 });
 
 describe("reusable guest evaluator", () => {

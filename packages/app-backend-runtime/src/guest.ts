@@ -310,8 +310,11 @@ function utf8(text: string): Buffer {
   for (let index = 0, at = 0; index < text.length; index++) {
     const code = text.codePointAt(index)!;
     if (code > 0xffff) index++;
-    else if (code >= 0xd800 && code <= 0xdfff)
-      bytes.set([0xed, 0x80 | ((code >> 6) & 63), 0x80 | (code & 63)], at);
+    else if (code >= 0xd800 && code <= 0xdfff) {
+      bytes[at] = 0xed;
+      bytes[at + 1] = 0x80 | ((code >> 6) & 63);
+      bytes[at + 2] = 0x80 | (code & 63);
+    }
     at += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
   }
   return bytes;
@@ -337,7 +340,7 @@ const BOOTSTRAP = `(() => {
   const deepFreeze = value => { if (value && typeof value === 'object') { const names = keys(value); for (let i = 0; i < names.length; i++) deepFreeze(value[names[i]]); freeze(value); } return value; };
   const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
   const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
-  const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone), sha256 = text => hash(typeof text === 'string' ? stringify(text) : undefined);
+  const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone), sha256 = text => { hash(); return hash(typeof text === 'string' ? stringify(text) : null); };
   const search = freeze({ fts: (table, query, options) => parse(s(stringify(['fts', table, query, options]))), vector: (table, column, vector, options) => parse(s(stringify(['vector', table, column, vector, options]))), hybrid: (table, options) => parse(s(stringify(['hybrid', table, options]))) });
   let currentCtx, currentInput;
   // Captured before any app code runs. A thrown value is read only as a string or through a genuine Error's own
@@ -991,19 +994,22 @@ function run(
     const sha256: CallDispatch["sha256"] = (textJson) => {
       try {
         beforeDeadline();
+        // The guest asks with no text first, so a loop that catches the timeout stops copying large texts.
+        if (textJson === undefined) return vm.undefined;
         if (vm.typeof(textJson) !== "string")
           throw new AppBackendRuntimeError({
             code: "invalid_input",
             message: "ctx.sha256 takes text.",
           });
         // JSON keeps a NUL and a lone surrogate, which QuickJS's string copy would cut or change.
-        const bytes = utf8(JSON.parse(vm.getString(textJson)) as string);
+        const text = JSON.parse(vm.getString(textJson)) as string;
+        const bytes = Buffer.byteLength(text);
         const maxBytes = Math.max(request.limits.inputBytes, request.limits.queryBytes);
-        if (bytes.byteLength > maxBytes)
+        if (bytes > maxBytes)
           throw new AppBackendLimitError(
-            appBackendLimit("ctx.sha256 text", maxBytes, bytes.byteLength, "bytes"),
+            appBackendLimit("ctx.sha256 text", maxBytes, bytes, "bytes"),
           );
-        return reply(createHash("sha256").update(bytes).digest("hex"));
+        return reply(createHash("sha256").update(utf8(text)).digest("hex"));
       } catch (error) {
         return failed(error);
       }
