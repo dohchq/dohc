@@ -2525,9 +2525,7 @@ describe("CLI socket server", () => {
           const { message } = await ownerAsks();
           await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           callerRunSecret = undefined;
-          await expect(remove(cliMessageId(message.id), unnamed())).rejects.toThrow(
-            unnamedRefusal,
-          );
+          await expect(remove(cliMessageId(message.id), unnamed())).rejects.toThrow(unnamedRefusal);
           await expect(remove("msg-missing", unnamed())).rejects.toThrow(
             "no such thread or message",
           );
@@ -4792,7 +4790,7 @@ describe("CLI socket server", () => {
         throw new Error("work-target-not-found");
       if (
         target.kind === "file" &&
-        ["missing.md", "Workouts", "Workout log", "Two"].includes(path!)
+        ["missing.md", "film.mp4", "Workouts", "Workout log", "Two"].includes(path!)
       )
         throw new Error("work-target-not-found");
       if (path === "stopped.md") throw new Error("The workspace engine is not running.");
@@ -4854,6 +4852,10 @@ describe("CLI socket server", () => {
     await expect(link({ kind: "message", message: "no-such-message" })).rejects.toThrow();
     await expect(link({ kind: "path", path: "missing.md" })).rejects.toThrow(
       "dohc could not find missing.md",
+    );
+    await writeFile(join(workspaceRoot, "film.mp4"), Buffer.alloc(11 * 1024 * 1024));
+    await expect(link({ kind: "path", path: "film.mp4" })).rejects.toThrow(
+      "film.mp4 is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.",
     );
     await expect(link({ kind: "path", path: "stopped.md" })).rejects.toThrow(
       "The workspace engine is not running.",

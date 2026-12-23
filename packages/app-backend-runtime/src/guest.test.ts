@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it, vi } from "vitest";
 import { evaluate, restoreIdleQuickJS } from "./guest.ts";
@@ -36,6 +37,74 @@ async function withDatabase(run: (db: DatabaseSync) => Promise<void>): Promise<v
     db.close();
   }
 }
+
+describe("ctx.sha256", () => {
+  const hex = (bytes: string | Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+  const bytes = (...parts: (string | number[])[]) =>
+    Buffer.concat(
+      parts.map((part) => (typeof part === "string" ? Buffer.from(part) : Buffer.from(part))),
+    );
+
+  it("hashes the exact text, with a lone surrogate as its own bytes", async () => {
+    await withDatabase(async (db) => {
+      const cases: [string, string][] = [
+        ["", hex("")],
+        ["abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"],
+        ["a\0b", hex("a\0b")],
+        ['Café 收据 🧾\n"\\', hex('Café 收据 🧾\n"\\')],
+        ["é\ud800🧾\udfffz", hex(bytes("é", [0xed, 0xa0, 0x80], "🧾", [0xed, 0xbf, 0xbf], "z"))],
+        ["\ud83e", hex(bytes([0xed, 0xa0, 0xbe]))],
+        ["x".repeat(DEFAULT_LIMITS.queryBytes), hex("x".repeat(DEFAULT_LIMITS.queryBytes))],
+      ];
+      for (const [text, expected] of cases) {
+        // The text is built in the guest, because the input's own copy has other limits.
+        const long = text.length > 1000;
+        const source = long ? `"x".repeat(${text.length})` : JSON.stringify(text);
+        const { resultJson } = await evaluate(db, request(`return ctx.sha256(${source});`));
+        expect(JSON.parse(resultJson), source).toBe(expected);
+      }
+    });
+  });
+
+  it("refuses other values and larger text, and stops a loop of large hashes on time", async () => {
+    await withDatabase(async (db) => {
+      for (const value of ["undefined", "null", "7", "['a']", "new String('a')"])
+        await expect(
+          evaluate(db, request(`return ctx.sha256(${value});`)),
+          value,
+        ).rejects.toMatchObject({ code: "operation_refused", refusal: { code: "invalid_input" } });
+      const limit = DEFAULT_LIMITS.queryBytes;
+      await expect(
+        evaluate(db, request(`return ctx.sha256("é".repeat(${limit / 2 + 1}));`)),
+      ).rejects.toThrow("ctx.sha256 text");
+      const started = performance.now();
+      await expect(
+        evaluate(
+          db,
+          request(`const text = "x".repeat(${limit}); for (;;) ctx.sha256(text);`, {
+            limits: { ...DEFAULT_LIMITS, evaluationMs: 100 },
+          }),
+        ),
+      ).rejects.toThrow("App operation took longer than its 0.1-second time limit, so it stopped.");
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
+
+  it("stops copying large texts once time is up, even when the operation catches the error", async () => {
+    await withDatabase(async (db) => {
+      const started = performance.now();
+      await evaluate(
+        db,
+        request(
+          `const text = "\\ud800".repeat(800000); for (let i = 0; i < 100; i++) try { ctx.sha256(text); } catch {} return 1;`,
+          { limits: { ...DEFAULT_LIMITS, evaluationMs: 50 } },
+        ),
+      ).catch(() => undefined);
+      // Copying the text 100 times takes many seconds.
+      expect(performance.now() - started).toBeLessThan(2000);
+    });
+  });
+});
 
 describe("reusable guest evaluator", () => {
   it("keeps distinct comparisons when the same page SQL is reused with unequal values", async () => {

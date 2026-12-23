@@ -141,6 +141,7 @@ export const OPERATION_TABLE_CHANNELS = {
   listWorkspaceVersions: "desktop:list-workspace-versions",
   makeMessageLink: "desktop:make-message-link",
   makeWorkReference: "desktop:make-work-reference",
+  listLargeFiles: "desktop:list-large-files",
   markChatThreadRead: "desktop:mark-chat-thread-read",
   markCrashReportRead: "desktop:mark-crash-report-read",
   markNotices: "desktop:mark-notices",

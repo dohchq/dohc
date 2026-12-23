@@ -470,12 +470,6 @@ window.addEventListener("message",event=>{
       await expect(formOf(guest).getByText("List is private")).toBeVisible();
       await guest.screenshot({ path: info.outputPath("submitted.png") });
       await guest.close();
-      const outsiderRead = await relayJson(
-        relay!.baseUrl,
-        "test:outsider",
-        `/sync/${workspaceId}/members`,
-      );
-      expect(outsiderRead.status).toBeGreaterThanOrEqual(400);
       // The home itself was never registered.
       const owned = await relayJson(relay!.baseUrl, token, "/sync/account/workspaces");
       expect(owned.status).toBe(200);

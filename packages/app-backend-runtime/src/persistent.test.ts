@@ -853,7 +853,7 @@ it("clears query_only after a refused or failing read-only action and still enfo
   });
 });
 
-it("checks only tables with deferred foreign keys after a write and still refuses a deferred violation", async () => {
+it("checks every foreign key after a write, including deferred ones", async () => {
   await fixture(async ({ open }) => {
     // A step that reports a CPU budget is a dataset check, such as a foreign-key scan.
     const budgeted: string[] = [];
@@ -901,7 +901,7 @@ it("checks only tables with deferred foreign keys after a write and still refuse
       ),
       tables: ["parents", "items"],
     });
-    expect(budgeted).toEqual([]);
+    expect(budgeted).toContain("checking the action's foreign keys");
 
     const accountingSql = await readFile(
       new URL("../../../examples/accounting/schema.sql", import.meta.url),
@@ -918,8 +918,8 @@ it("checks only tables with deferred foreign keys after a write and still refuse
         ),
         tables,
       }),
-    ).rejects.toMatchObject({ code: "invalid_changeset" });
-    expect(budgeted).toEqual(["checking the action's foreign keys"]);
+    ).rejects.toMatchObject({ refusal: { code: "relation_conflict" } });
+    expect(budgeted).toContain("checking the action's foreign keys");
 
     // SQLite ends a -- comment only at a line feed, so this DEFERRABLE is code, not a block comment.
     const hidden = await open(
@@ -937,7 +937,7 @@ it("checks only tables with deferred foreign keys after a write and still refuse
     ])
       await expect(
         hidden.prepare({ ...write(sql), tables: ["parents", "items"] }),
-      ).rejects.toMatchObject({ code: "invalid_changeset" });
+      ).rejects.toMatchObject({ refusal: { code: "relation_conflict" } });
   });
 });
 
@@ -1025,8 +1025,11 @@ it("reads only changed rows to check foreign keys after a small change, and stil
         await expect(
           write(cursor, "ctx.db.execute('DELETE FROM parents WHERE id=3')"),
         ).rejects.toMatchObject({
-          code: "invalid_changeset",
-          message: "This change breaks a foreign key between records.",
+          refusal: {
+            code: "relation_conflict",
+            message:
+              "This change would leave a record linked to one that doesn't exist. Nothing was saved.",
+          },
         });
       await expect(single.apply(broken)).rejects.toMatchObject({
         code: "invalid_changeset",
@@ -1038,7 +1041,7 @@ it("reads only changed rows to check foreign keys after a small change, and stil
       });
       expect(scans).toEqual([]);
 
-      // A write leaves immediate keys to SQLite, so the next change applied here checks every row once.
+      // A worker that also writes keeps every key checked, so applying the next change reads no more.
       const { proposalId: _, ...own } = events[0]!;
       const mixed = await open(input, launch);
       const first = event(
@@ -1053,8 +1056,7 @@ it("reads only changed rows to check foreign keys after a small change, and stil
       await mixed.finalize(first);
       scans.length = 0;
       await mixed.apply(events[1]!);
-      expect(scans.length).toBeGreaterThan(0);
-      scans.length = 0;
+      expect(scans).toEqual([]);
     }
   });
 });
@@ -1315,4 +1317,397 @@ it("batches trigger DDL across applyBatch, restores triggers after chunkMs prefi
     await Promise.allSettled(opened.map((worker) => worker.close()));
     await rm(directory, { recursive: true, force: true });
   }
+});
+
+// Runs each SQL list as one saved action on a host, and applies it to a copy and with SQLite alone. The action returns the message of any error SQLite throws.
+async function hostAndCopy(
+  run: (context: {
+    save: (...sql: string[]) => Promise<unknown>;
+    refused: (...sql: string[]) => Promise<unknown>;
+    rows: () => Promise<unknown>;
+    reopen: () => Promise<PersistentAppBackend>;
+  }) => Promise<void>,
+  schemaSql: string,
+  tables: string[],
+  order = "1",
+) {
+  await fixture(async ({ root, open }) => {
+    const host = await open({ schemaSql, tables });
+    const copy = await open({ schemaSql, tables });
+    using plain = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+    plain.exec(schemaSql);
+    let cursor = initial;
+    const prepare = (sql: string[]) => ({
+      ...operation(cursor, sql),
+      tables,
+      source: `globalThis.operations={run(ctx,input){return input.map(sql=>{
+        try{return ctx.db.execute(sql).changes}catch(error){return error.message}})},
+        read(ctx,table){return ctx.db.query('SELECT * FROM '+table+' ORDER BY ${order}')}}`,
+    });
+    const read = async (worker: PersistentAppBackend) => {
+      const found: Record<string, unknown> = {};
+      for (const table of tables)
+        found[table] = (
+          await worker.prepare({ ...prepare([]), operation: "read", input: table, readOnly: true })
+        ).result;
+      return found;
+    };
+    let copies = 0;
+    await run({
+      async save(...sql) {
+        const prepared = await host.prepare(prepare(sql));
+        const saved = event(prepared, cursor);
+        await host.finalize(saved);
+        await copy.apply(saved);
+        if (saved.changeset.length) expect(plain.applyChangeset(saved.changeset)).toBe(true);
+        cursor = { revision: saved.revision, digest: saved.digest };
+        return prepared.result;
+      },
+      refused: (...sql) =>
+        host.prepare(prepare(sql)).then(
+          () => "saved",
+          (error) => error.refusal ?? error,
+        ),
+      async rows() {
+        const rows = await read(host);
+        expect(await read(copy)).toEqual(rows);
+        return rows;
+      },
+      async reopen() {
+        const checkpointPath = join(root, `copy-${++copies}.sqlite`);
+        await host.snapshot(checkpointPath);
+        return open({ schemaSql, tables, checkpointPath, cursor });
+      },
+    });
+  });
+}
+
+it.each(["", ", WITHOUT ROWID"])(
+  "applies a primary key's change to an equal one on every copy (STRICT%s)",
+  async (option) => {
+    await hostAndCopy(
+      async ({ save, rows, reopen }) => {
+        await save("INSERT INTO items VALUES('a','x'),('b','y')");
+        expect(await save("UPDATE items SET id='A' WHERE id='a'")).toEqual([1]);
+        await save(
+          "UPDATE items SET id='a' WHERE id='a'",
+          "UPDATE items SET id='A',value='z' WHERE id='a'",
+        );
+        await save("DELETE FROM items WHERE id='B'", "INSERT INTO items VALUES('B','new')");
+        expect(await rows()).toEqual({
+          items: [
+            { id: "A", value: "z" },
+            { id: "B", value: "new" },
+          ],
+        });
+        await reopen();
+      },
+      `CREATE TABLE items(id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, value TEXT) STRICT${option};`,
+      ["items"],
+    );
+  },
+);
+
+it("applies several changes to one row with a number key on every copy", async () => {
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save("INSERT INTO items VALUES(1,'x')", "UPDATE items SET value='y' WHERE id=1");
+      await save("INSERT INTO items VALUES(2,'x')", "INSERT INTO items VALUES(3,'x')");
+      await save("DELETE FROM items WHERE id=2", "INSERT INTO items VALUES(2,'again')");
+      await save("INSERT OR REPLACE INTO items VALUES(3,'replaced')");
+      expect(await rows()).toEqual({
+        items: [
+          { id: 1, value: "y" },
+          { id: 2, value: "again" },
+          { id: 3, value: "replaced" },
+        ],
+      });
+      await reopen();
+    },
+    "CREATE TABLE items(id REAL PRIMARY KEY NOT NULL, value TEXT) STRICT;",
+    ["items"],
+  );
+});
+
+it.each(["apply", "applyBatch"] as const)(
+  "still reads a number key's changes as SQLite recorded them (%s)",
+  async (method) => {
+    const schemaSql = "CREATE TABLE items(id REAL PRIMARY KEY NOT NULL, value TEXT) STRICT;";
+    const db = new DatabaseSync(":memory:");
+    db.exec(schemaSql);
+    const recorded = [
+      "INSERT INTO items VALUES(1,'x'); UPDATE items SET value='y' WHERE id=1;",
+      "DELETE FROM items WHERE id=1; INSERT INTO items VALUES(1,'again');",
+    ].map((sql) => {
+      const session = db.createSession();
+      db.exec(sql);
+      const changeset = session.changeset();
+      session.close();
+      return changeset;
+    });
+    db.close();
+    await fixture(async ({ open }) => {
+      const copy = await open({ schemaSql, tables: ["items"] });
+      let cursor = initial;
+      const events = recorded.map((changeset) => {
+        const change = event(
+          { proposalId: "saved", changeset, changesetSha256: hash(changeset) } as PreparedOperation,
+          cursor,
+        );
+        cursor = { revision: change.revision, digest: change.digest };
+        return change;
+      });
+      if (method === "applyBatch") await copy.applyBatch(events);
+      else for (const change of events) await copy.apply(change);
+      const read = await copy.prepare({ ...operation(cursor), tables: ["items"], readOnly: true });
+      expect(read.result).toEqual([{ id: 1, value: "again" }]);
+    });
+  },
+);
+
+const recorded = (schemaSql: string, before: string, change: string) => {
+  using db = new DatabaseSync(":memory:");
+  db.exec(schemaSql + before);
+  const session = db.createSession();
+  db.exec(change);
+  return session.changeset();
+};
+
+it.each([
+  [
+    "an edit of a missing record",
+    "TEXT COLLATE NOCASE",
+    "'a'",
+    "'b'",
+    "UPDATE items SET value='new'",
+  ],
+  ["an added record that is there", "REAL", "2", "1", "INSERT INTO items VALUES(1,'new')"],
+  [
+    "a new key for a record that is different",
+    "TEXT COLLATE NOCASE",
+    "'a'",
+    "'a'",
+    "UPDATE items SET id='A',value='new'",
+  ],
+  ["a new key alone", "TEXT COLLATE NOCASE", "'a'", "'a'", "UPDATE items SET id='A'"],
+  [
+    "an edit of an equal key",
+    "TEXT COLLATE NOCASE",
+    "'a'",
+    "'A'",
+    "UPDATE items SET value='other'",
+  ],
+  ["a removal of an equal key", "TEXT COLLATE NOCASE", "'a'", "'A'", "DELETE FROM items"],
+  [
+    "a new key for an equal key",
+    "TEXT COLLATE NOCASE",
+    "'aa'",
+    "'aA'",
+    "UPDATE items SET id='AA',value='other'",
+  ],
+  [
+    "an added record with an equal key",
+    "TEXT COLLATE NOCASE",
+    "'b'",
+    "'a'",
+    "INSERT INTO items VALUES('A','other')",
+  ],
+  ["a record put back", "REAL", "1", "1", "DELETE FROM items; INSERT INTO items VALUES(1,'new')"],
+])(
+  "refuses a saved change that conflicts with the copy's records: %s",
+  async (_, type, there, copied, change) => {
+    const schemaSql = `CREATE TABLE items(id ${type} PRIMARY KEY NOT NULL, value TEXT) STRICT;`;
+    const saved = (changeset: Uint8Array, previous = initial) =>
+      event(
+        { proposalId: "saved", changeset, changesetSha256: hash(changeset) } as PreparedOperation,
+        previous,
+      );
+    await fixture(async ({ open }) => {
+      for (const method of ["apply", "applyBatch"] as const) {
+        const copy = await open({ schemaSql, tables: ["items"] });
+        const first = saved(recorded(schemaSql, "", `INSERT INTO items VALUES(${copied},'other')`));
+        await copy.apply(first);
+        const next = saved(
+          recorded(schemaSql, `INSERT INTO items VALUES(${there},'first');`, change),
+          { revision: first.revision, digest: first.digest },
+        );
+        await expect(
+          method === "apply" ? copy.apply(next) : copy.applyBatch([next]),
+        ).rejects.toMatchObject({ code: "invalid_changeset" });
+      }
+    });
+  },
+);
+
+it("applies later changes to a key that went from 0 to -0.0 on every copy", async () => {
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save("INSERT INTO items VALUES(0.0,'a','x')");
+      await save("UPDATE items SET id=-0.0,value='y'");
+      await save("UPDATE items SET value='z'");
+      await save("UPDATE items SET part='A'");
+      expect(await rows()).toMatchObject({ items: [{ part: "A", value: "z" }] });
+      await reopen();
+    },
+    `CREATE TABLE items(id ANY NOT NULL, part TEXT COLLATE NOCASE NOT NULL, value TEXT,
+       PRIMARY KEY(id,part)) STRICT;`,
+    ["items"],
+  );
+});
+
+it("applies a new key whose text is not UTF-8 on every copy", async () => {
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save("INSERT INTO items VALUES(CAST(x'61ff' AS TEXT),'x')");
+      await save("UPDATE items SET id=CAST(x'41ff' AS TEXT),value='y'");
+      expect(await rows()).toMatchObject({ items: [{ value: "y" }] });
+      await save("DELETE FROM items WHERE hex(id)='41FF'");
+      expect(await rows()).toEqual({ items: [] });
+      await reopen();
+    },
+    "CREATE TABLE items(id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL, value TEXT) STRICT;",
+    ["items"],
+  );
+});
+
+it("saves changes to a table with very many columns", async () => {
+  const names = (count: number) => Array.from({ length: count }, (_, index) => `c${index}`);
+  const keys = names(256);
+  await hostAndCopy(
+    async ({ save, refused, rows }) => {
+      await save(`INSERT INTO keys VALUES(${keys.map(() => 1)},'x')`);
+      await save("UPDATE keys SET value='y'");
+      expect(await rows()).toMatchObject({ keys: [{ value: "y" }] });
+      expect(await refused("INSERT INTO wide(id) VALUES('a')", "UPDATE wide SET id='A'")).toBe(
+        "saved",
+      );
+    },
+    `CREATE TABLE keys(${keys.map((key, index) => `${key} ${index ? "INTEGER" : "REAL"} NOT NULL`)},
+       value TEXT, PRIMARY KEY(${keys})) STRICT;
+     CREATE TABLE wide(id TEXT COLLATE NOCASE PRIMARY KEY NOT NULL,
+       ${names(1000).map((name) => `${name} TEXT`)}) STRICT;`,
+    ["keys", "wide"],
+  );
+});
+
+it("applies several changes to one row on every copy when a record holds text that is not UTF-8", async () => {
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save(
+        "INSERT INTO notes VALUES('note',CAST(x'61ff' AS TEXT))",
+        "INSERT INTO items VALUES(1,CAST(x'61ff' AS TEXT))",
+        "UPDATE items SET value='y' WHERE id=1",
+      );
+      expect(await rows()).toMatchObject({ items: [{ id: 1, value: "y" }] });
+      await reopen();
+    },
+    `CREATE TABLE notes(id TEXT PRIMARY KEY NOT NULL, value TEXT) STRICT;
+     CREATE TABLE items(id REAL PRIMARY KEY NOT NULL, value TEXT) STRICT;`,
+    ["notes", "items"],
+  );
+});
+
+it("keeps records whose keys differ only for the primary key's own comparison", async () => {
+  await hostAndCopy(
+    async ({ save, rows, reopen }) => {
+      await save("INSERT INTO items VALUES('a',1)");
+      await save("INSERT INTO items VALUES('A',2)");
+      expect(await rows()).toEqual({
+        items: [
+          { id: "A", value: 2 },
+          { id: "a", value: 1 },
+        ],
+      });
+      await reopen();
+    },
+    `CREATE TABLE items(id ANY COLLATE NOCASE NOT NULL, value ANY,
+       PRIMARY KEY(id COLLATE BINARY)) STRICT, WITHOUT ROWID;`,
+    ["items"],
+    "id COLLATE BINARY",
+  );
+});
+
+it("refuses a broken link that SQLite accepts", async () => {
+  await hostAndCopy(
+    async ({ save, refused, rows, reopen }) => {
+      await save(
+        "INSERT INTO parents VALUES('5'),('6')",
+        "INSERT INTO items VALUES(1,5)",
+        "INSERT INTO nodes VALUES(1,1,1)",
+      );
+      const before = await rows();
+      const refusal = {
+        code: "relation_conflict",
+        message:
+          "This change would leave a record linked to one that doesn't exist. Nothing was saved.",
+      };
+      expect(await refused("UPDATE parents SET id='05' WHERE id='5'")).toEqual(refusal);
+      expect(await refused("INSERT OR REPLACE INTO nodes VALUES(2,2,9)")).toEqual(refusal);
+      expect(await rows()).toEqual(before);
+      // A key that no row links to can still change.
+      await save("UPDATE parents SET id='06' WHERE id='6'");
+      await rows();
+      await reopen();
+    },
+    `CREATE TABLE parents(id TEXT PRIMARY KEY NOT NULL) STRICT;
+     CREATE TABLE items(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parents(id)) STRICT;
+     CREATE TABLE nodes(id INTEGER PRIMARY KEY, key INTEGER UNIQUE,
+       parent INTEGER REFERENCES nodes(key) ON UPDATE SET NULL ON DELETE SET NULL) STRICT;`,
+    ["parents", "items", "nodes"],
+  );
+});
+
+it("refuses an action that catches a type error which damaged an index", async () => {
+  await hostAndCopy(
+    async ({ save, refused, rows, reopen }) => {
+      await save("INSERT INTO items VALUES(1,1)");
+      expect(await refused("INSERT OR REPLACE INTO items VALUES(1,'text')")).toEqual({
+        code: "invalid_input",
+        message: "This action tried to save a value of the wrong type. Nothing was saved.",
+      });
+      // The refused action left the index whole, so it still finds a duplicate.
+      expect(await save("INSERT INTO items VALUES(2,1)")).toEqual([
+        "UNIQUE constraint failed: items.value",
+      ]);
+      // A type error that damages nothing can still be caught.
+      expect(
+        await save("INSERT INTO items VALUES(3,'text')", "INSERT INTO items VALUES(4,4)"),
+      ).toEqual(["cannot store TEXT value in INTEGER column items.value", 1]);
+      expect(await rows()).toEqual({
+        items: [
+          { id: 1, value: 1 },
+          { id: 4, value: 4 },
+        ],
+      });
+      await reopen();
+    },
+    "CREATE TABLE items(id INTEGER PRIMARY KEY, value INTEGER UNIQUE) STRICT;",
+    ["items"],
+  );
+});
+
+it("saves an action that catches a type error while an accepted record no longer meets a CHECK", async () => {
+  const table = (check: string) =>
+    `CREATE TABLE items(id INTEGER PRIMARY KEY, value INTEGER${check}) STRICT;`;
+  using accepted = new DatabaseSync(":memory:");
+  accepted.exec(table(""));
+  const session = accepted.createSession();
+  accepted.exec("INSERT INTO items VALUES(1,11)");
+  const changeset = session.changeset();
+  await fixture(async ({ open }) => {
+    const worker = await open({ schemaSql: table(" CHECK(value < 10)") });
+    const earlier = event({
+      proposalId: "accepted",
+      changeset,
+      changesetSha256: hash(changeset),
+    } as PreparedOperation);
+    await worker.apply(earlier);
+    const prepared = await worker.prepare({
+      ...operation({ revision: earlier.revision, digest: earlier.digest }),
+      source: `globalThis.operations={run(ctx){
+        try{ctx.db.execute("INSERT INTO items VALUES(2,'text')")}catch{}
+        return ctx.db.execute('INSERT INTO items VALUES(3,3)').changes}}`,
+    });
+    expect(prepared.result).toBe(1);
+  });
 });

@@ -97,7 +97,7 @@ The sign-in follows the steps above, with its own metadata at `/.well-known/oaut
 If the browser is signed out, `/oauth/authorize` first asks for the account's email and password, then returns to the same request.
 The consent page shows the signed-in account with **Not you?**, which signs the browser out.
 The person names a new agent, or chooses one of their agents to sign in again.
-They choose View, Comment, Edit, or None for each workspace the account owns. The address's workspace starts at the highest level it offers (Edit in an owned workspace, Comment in a joined workspace) and the rest at None. Signing in again starts from the agent's current reach.
+They choose View, Comment, Edit, or None for each workspace the account owns. The address's workspace starts at Edit and the rest at None. Signing in again starts from the agent's current reach.
 **Allow** asks for no password. If the account's password changed after this browser signed in, the page asks the browser to sign in again first.
 The page runs no script, so choosing who the agent is posts the form and draws the page again.
 The relay keeps the agent, its reach, and its tokens, as it does for a link. Restarting share-web does not sign it out.

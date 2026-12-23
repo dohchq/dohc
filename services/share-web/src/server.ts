@@ -1349,9 +1349,7 @@ export function createShareWebApplication({
     const session = ACCOUNT_SESSION.exec(token);
     if (!accountAuth || !relayExchangeKey || !session || !fromThisSite(request)) return null;
     const cookie = namedAccountCookie(request.headers.get("cookie"), accountAuth.publicOrigin);
-    return cookie
-      ? { account: "owner", id: session[1]!, cookie }
-      : null;
+    return cookie ? { account: "owner", id: session[1]!, cookie } : null;
   }
 
   function readSession(request: Request) {
@@ -2938,8 +2936,7 @@ export function createShareWebApplication({
       )
         mark(pathname);
       else if (pathname.startsWith("/api/view/blob/")) mark("/api/view/blob/:sha256");
-      const authenticated =
-        agentCallers.get(request) ?? readOwner(request) ?? readSession(request);
+      const authenticated = agentCallers.get(request) ?? readOwner(request) ?? readSession(request);
       if (!authenticated || request.method !== "GET") return refused();
       if (pathname === "/api/view/meta") {
         // The share's answer says whether the link has a channel, so a lost one is retryable.

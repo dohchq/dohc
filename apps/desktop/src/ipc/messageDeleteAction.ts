@@ -22,7 +22,10 @@ function assertOwnedWorkspace(workspace: DeleteWorkspace): void {
  * with; the relay decides. `beforeSend` runs just before the delete goes to
  * the relay, and refuses it by throwing.
  */
-export function createMessageDeleteAction<Workspace extends DeleteWorkspace, Credentials>(dependencies: {
+export function createMessageDeleteAction<
+  Workspace extends DeleteWorkspace,
+  Credentials,
+>(dependencies: {
   remoteForWorkspace(
     workspace: Workspace,
     options?: { allowPaused: boolean },
@@ -73,8 +76,7 @@ export function createMessageDeleteAction<Workspace extends DeleteWorkspace, Cre
         session.assertCurrent();
         // The relay answers not-found to every refusal.
         if (response.status === 404) throw new Error(MESSAGE_DELETE_REFUSED);
-        if (response.status === 429)
-          throw new Error("The server is busy. Try again in a minute.");
+        if (response.status === 429) throw new Error("The server is busy. Try again in a minute.");
         if (response.status !== 200)
           throw new Error(`The server answered ${response.status}. Try again.`);
         return { deleted: true as const };

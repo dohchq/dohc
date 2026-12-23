@@ -2005,6 +2005,16 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
   }
 
+  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  async largeFiles() {
+    return await this.workspaceRequest(WORKSPACE_METHOD.filesLarge, {});
+  }
+
+  /** Keep a file too large to sync, and its History, on this computer. */
+  async trackLargeFile(input: { path: string; upgrade: boolean }) {
+    return await this.workspaceRequest(WORKSPACE_METHOD.filesTrackLarge, input);
+  }
+
   async close(): Promise<void> {
     await this.workspaceRequest(WORKSPACE_METHOD.close, {});
   }

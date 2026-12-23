@@ -358,6 +358,39 @@ process.on("exit", () => console.error("schemas built: " + built));`,
   }
 });
 
+// File search runs functions from their source in other threads. If bundling broke
+// that, a search would still answer, only slowly.
+test("a bundled file search reads files in other threads", async () => {
+  const outputDir = join(scratch, "file-scan");
+  await launchers.bundle({
+    repoDir: resolve(import.meta.dirname, "../../.."),
+    outputDir,
+    entry: "packages/mcp/src/fileScan.ts",
+    name: "file-scan.mjs",
+    emptyOutDir: true,
+  });
+  const page = join(outputDir, "page.md");
+  writeFileSync(page, "one\r\ntwo Needle");
+  const { startFileScan } = await import(pathToFileURL(join(outputDir, "file-scan.mjs")).href);
+  for (const query of [{ query: "needle" }, { query: "n(?=eedle)", regex: true }]) {
+    const scan = startFileScan(
+      { regex: false, caseSensitive: false, maxFileBytes: 100, names: true, ...query },
+      8192,
+    );
+    try {
+      await scan.ready;
+      const files = [{ path: "Needle.md", absolute: page, binary: false }];
+      assert.deepEqual(await Promise.all(scan.scan(files, 10)), [
+        { named: true, matches: [{ line: 2, column: 5, preview: "two Needle" }] },
+      ]);
+      // Its path is the one match asked for, so its text isn't searched.
+      assert.deepEqual(await Promise.all(scan.scan(files, 1)), [{ named: true }]);
+    } finally {
+      await scan.stop();
+    }
+  }
+});
+
 test("a lazy schema is found where a scope hides its name in only one part", async () => {
   const { code } = lazySchemas().renderChunk.call(
     { parse: parseAst },

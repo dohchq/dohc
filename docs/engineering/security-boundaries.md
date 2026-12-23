@@ -661,6 +661,33 @@ including a layout renamed without changes. The phone keeps these results
 only on the visible screen, rechecks the open canvas every 30 seconds and
 clears results on failure or when leaving the screen.
 
+Each file has an opaque ID for its position in the canvas and a revision for
+the saved bytes. Neither authorizes a read. The phone requests
+`/sync/account/received-canvases/:shareId/files/:revision`. The relay resolves
+the revision only within the visible index. It checks the same session, grant
+generation, path, workspace epoch and saved content before each chunk. A grant
+change also stops registered downloads. The phone previews plain text up to
+512 KiB and JPEG or PNG photos up to 5 MiB and 16 megapixels in memory.
+It does not open web content, resolve links, or write to the owner's files.
+An authorized recipient can see the preview limit and the saved file's byte
+count or a lower bound on visible files. Neither reports the owner's quota.
+
+The phone reads the Room at
+`/sync/account/received-canvases/:shareId/room`. The relay resolves the linked
+chat grant and checks both grants for the same named recipient, owner and
+workspace. The channel must be the ordinary chat in this canvas folder. View
+allows reading. This route takes no posts. The phone clears history on
+backgrounding.
+
+The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
+The relay supplies the workspace and grant from the invitation. Only this
+person's data grants for this canvas apply, even when another invitation allows more.
+The list catalog omits hidden and archived lists and lists with no remaining
+operations. Its cursor names a visible list. Descriptions and record pages use
+the same Collection operations as other phones, including the checks on
+relation labels. The phone displays the current page in memory and clears it
+when it leaves the foreground or a refresh fails.
+
 ## A phone lists only the workspaces its account owns
 
 The phone lists the workspaces its account owns (`GET /sync/account/workspaces`).
@@ -923,6 +950,25 @@ one share link has the same `caller.grantId`. One app sign-in covers the apps
 on one share link.
 See the [generated operation tests](../../apps/desktop/src/workspaces/datasetGenerator.test.ts)
 and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
+
+## A shared app reads a whole list in long pages
+
+When an app follows a list page after page, the page dohc runs around it sends
+`x-dohc-app-page-rows` with the read. For a generated read, the relay then
+answers up to 900 rows, 256 KiB in all, instead of the 100 an app can ask for.
+It runs its own copy of the approved read, which differs only in how many rows
+a page holds, with the same access, revision, and row checks. It runs that copy
+too when the rows an app asked for hold over 256 KiB, to answer fewer. Stored
+and approved rules stay as they are, and hand-written reads ignore the header. A
+long page counts as one call against every limit, as a hand-written read of the
+same size does.
+
+The relay tells a link that it called too fast (`429`) only for an operation or
+upload it may make now. The answer for a file is the same whether or not the
+file exists. Anything else a link asks for while over a limit answers `404`, as
+if it did not exist. See the
+[Collection host tests](../../packages/app-backend-runtime/src/dataset-host.test.ts)
+and the [admission test](../../services/sync-relay/src/datasetLinkRefusal.test.ts).
 
 ## A link visitor signs in to its apps on dohc's own page
 

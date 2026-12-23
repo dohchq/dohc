@@ -592,10 +592,7 @@ export function createPersonalAppPublication<
     input: Parameters<typeof verifyLocalAppFrontend>[0],
     operation: Operation,
   ) => {
-    if (
-      input.publicationId !== undefined || input.versionId !== "main"
-    )
-      return byAppRoot();
+    if (input.publicationId !== undefined || input.versionId !== "main") return byAppRoot();
     const { signal } = operation;
     const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
     const artifacts = (datasetPath: string, revision: number) =>

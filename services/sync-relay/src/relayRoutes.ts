@@ -157,6 +157,19 @@ export const RELAY_ROUTES = {
   "account-usage": { tier: "handler", pattern: "/sync/account/usage" },
   "phone-canvases": { tier: "handler", pattern: "/sync/account/received-canvases" },
   "phone-canvas": { tier: "handler", pattern: "/sync/account/received-canvases/:shareId" },
+  "phone-canvas-lists": {
+    tier: "handler",
+    pattern: "/sync/account/received-canvases/:shareId/lists",
+    streams: onPost,
+  },
+  "phone-canvas-room": {
+    tier: "handler",
+    pattern: "/sync/account/received-canvases/:shareId/room",
+  },
+  "phone-canvas-file": {
+    tier: "handler",
+    pattern: "/sync/account/received-canvases/:shareId/files/:revision",
+  },
   "account-session-revoke": {
     tier: "handler",
     pattern: "/sync/account/sessions/:sessionId/revoke",

@@ -241,7 +241,7 @@ export function createPictureFiles(
         );
       const here = (kept: Kept) => kept.scope === scope && kept.path === path;
       const key = JSON.stringify([scope, path]);
-      const own = ++opens;
+      let own = ++opens;
       const answered = () => {
         check();
         latest.set(key, Math.max(own, latest.get(key) ?? 0));
@@ -264,7 +264,8 @@ export function createPictureFiles(
           answered();
           if (answer.notModified) {
             if (kept && intact(kept)) return show(kept);
-            // The system deleted it meanwhile.
+            // The system deleted it meanwhile. This asks later than any open that has answered since.
+            own = ++opens;
             answer = await read(null);
             answered();
             if (answer.notModified) throw new ServerError("invalid", 304);
@@ -304,12 +305,15 @@ export function createPictureFiles(
           name: safeCachedFileName(path),
           bytes: value.byteLength,
         };
+        // The server has replaced it, so it may go to make room.
+        waiting?.release();
         try {
           await write(fresh.id, fresh.name, value);
         } catch (error) {
           check();
-          // The disk may be full of kept pictures.
-          if (!remove(unheld)) throw error;
+          // The disk may be full of kept pictures. The one this replaces goes even while a screen shows it.
+          const replaced = (each: Kept) => here(each) && latest.get(key) === own;
+          if (!remove((each) => replaced(each) || unheld(each))) throw error;
           await write(fresh.id, fresh.name, value);
         }
         try {

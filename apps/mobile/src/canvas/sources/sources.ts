@@ -139,6 +139,9 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const taps = requestGenerations();
   let closed = true;
   let opening: string | null = null;
+  /** Counts lookups as they start, for refreshes and taps together, and which one last answered each reference. */
+  let lookups = 0;
+  const latest = new Map<string, number>();
   const shown = new Map<string, Source>();
   const targets = new Map<string, WorkDestination>();
   const read = (refs: string[], signal: AbortSignal) =>
@@ -147,11 +150,17 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   /** What each reference was last called. It shows until the server answers, and never decides what opens. */
   const names = () => data.state(views.widgetNames).value;
 
-  /** Shows what the server answered, and keeps its name for the next showing. */
-  function answered(found: Readonly<Record<string, WorkDestination>>, refs: readonly string[]) {
+  /** Shows what the server answered, and keeps its name for the next showing. A lookup started later has the last word. */
+  function answered(
+    found: Readonly<Record<string, WorkDestination>>,
+    refs: readonly string[],
+    lookup: number,
+  ) {
     const saved = names();
     const next = { ...saved };
     for (const ref of refs) {
+      if ((latest.get(ref) ?? 0) > lookup) continue;
+      latest.set(ref, lookup);
       const to = found[ref] ?? null;
       const source = sourceOf(to, host);
       targets.set(ref, to);
@@ -173,16 +182,15 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   async function refresh() {
     if (!live()) return;
     const { id, signal } = reads.nextAbortable();
-    const before = new Map(shown);
     for (let i = 0; i < references.length; i += PHONE_WORK_REFERENCE_BATCH) {
       const batch = references.slice(i, i + PHONE_WORK_REFERENCE_BATCH);
+      const lookup = ++lookups;
       const found = await read(batch, signal);
       if (!live() || !reads.isLatest(id)) return;
-      const untouched = batch.filter((ref) => shown.get(ref) === before.get(ref));
-      if (found) answered(found, untouched);
+      if (found) answered(found, batch, lookup);
       // The server didn't answer. A widget it named before keeps its name.
       else
-        for (const ref of untouched)
+        for (const ref of batch)
           if (!shown.has(ref) && !names()?.[ref]) shown.set(ref, { kind: "unavailable" });
       changed();
     }
@@ -226,6 +234,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       return;
     }
     const view = "view" in card ? card.view : undefined;
+    const lookup = ++lookups;
     const found = await read([reference], signal);
     if (!here()) return;
     const named = shown.get(reference) ?? names()?.[reference];
@@ -235,7 +244,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       host.closeLibrary();
       return host.openFailed(named.name, () => void open(cardId));
     }
-    const to = found?.[reference] ?? null;
+    if (found) answered(found, [reference], lookup);
+    const to = (found && targets.get(reference)) ?? null;
     const source = sourceOf(to, host);
     if (to?.kind === "app" && source.kind === "app" && apps) {
       const opened = await apps
@@ -245,7 +255,6 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       if (opened) return host.push("/app-run");
     }
     opening = null;
-    if (found) answered(found, [reference]);
     if (!found || source.kind === "app") shown.set(reference, { kind: "unavailable" });
     changed();
     if (to?.kind === "collection" && source.kind === "list") {

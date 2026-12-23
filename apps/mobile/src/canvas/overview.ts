@@ -1,7 +1,8 @@
 import { marker } from "@dohc/workspace-contracts/canvas";
-import type { ViewState } from "../server/workspaceData";
+import type { ReadProblem, ViewState } from "../server/workspaceData";
 import type { ChatGroup, WorkspaceFile } from "../server/workspaceReads";
 import type { CanvasCard, ConnectedCanvas } from "./connected";
+import type { Marker } from "./connected/marker";
 import type { Inventory } from "./connected/model";
 import { roomGroup, type RoomBinding } from "./room/room";
 
@@ -47,35 +48,48 @@ export function selectedCanvas<T extends Pick<ConnectedCanvas, "id" | "status">>
   );
 }
 
+/** The server didn't answer, which says nothing about what it would. */
+const silent = (problem: ReadProblem | null) => problem === "offline" || problem === "server-busy";
+const refused = ({ problem }: ViewState<unknown>) => problem !== null && !silent(problem);
+
 export type RoomPin = RoomBinding & { readonly channelName: string };
 
 export function roomBinding(
   pin: RoomPin,
-  home: Pick<Inventory, "workspaceId" | "instance" | "status" | "canvases">,
+  home: Pick<Inventory, "workspaceId" | "instance" | "status" | "canvases" | "problem">,
   mounted?: {
     files: ViewState<readonly WorkspaceFile[]>;
     chats: ViewState<readonly ChatGroup[]>;
+    canvas: ViewState<Marker>;
   },
 ): (RoomPin & { revalidating?: boolean }) | null {
   const { workspaceId, instance } = home;
   if (workspaceId !== pin.workspaceId || instance !== pin.instance) return null;
   const current = home.canvases.find((entry) => entry.id === pin.canvasId);
-  if (
-    mounted &&
-    (home.status === "loading" || (home.status === "ready" && current?.status === "loading"))
-  ) {
+  const loading =
+    home.status === "loading" || (home.status === "ready" && current?.status === "loading");
+  // An open Room outlasts an outage, as its Group does in Chats: what someone is writing stays, and waits to send.
+  const outage =
+    home.status === "error"
+      ? silent(home.problem)
+      : home.status === "ready" && current?.status === "error" && silent(current.problem);
+  if (mounted && (loading || outage)) {
     // An upload invalidates the file list but retains its last value. A feed reset clears it.
-    const { files, chats } = mounted;
+    const { files, chats, canvas } = mounted;
+    const layout = canvas.value?.status === "ready" ? canvas.value.layout : null;
     const path = marker(pin.canvasId);
     const group = roomGroup(pin, chats.value);
     if (
       files.fromCache ||
-      files.problem ||
+      refused(files) ||
       !files.value?.some((file) => file.path === path) ||
       (home.status === "loading" && !files.stale) ||
       chats.stale ||
       chats.fromCache ||
-      chats.problem ||
+      refused(chats) ||
+      // While a listing fails, only the canvas's own read says that the canvas is gone or has another Room.
+      refused(canvas) ||
+      (canvas.value && (!layout || layout.deleted || layout.roomId !== pin.roomId)) ||
       !group ||
       group.archived ||
       chats.value?.some(
@@ -84,7 +98,7 @@ export function roomBinding(
       )
     )
       return null;
-    return { ...pin, revalidating: true };
+    return loading ? { ...pin, revalidating: true } : pin;
   }
   if (
     home.status !== "ready" ||

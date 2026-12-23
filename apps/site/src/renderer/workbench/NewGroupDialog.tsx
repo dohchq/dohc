@@ -1,8 +1,9 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { GroupRuleLevel, MemberLevel } from "@dohc/security-contract/workspace-members";
 import { Overlay } from "../../../../desktop/src/renderer/Overlay";
-import { GroupAccessPicker } from "./GroupSettingsDialog";
+import { GroupAccessPicker, type GroupRuleLevel } from "./GroupSettingsDialog";
+
+type MemberLevel = "view" | "comment" | "edit";
 import {
   FieldError,
   PrimaryButton,

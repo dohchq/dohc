@@ -380,65 +380,63 @@ export function OpenSharedView(
         <IconButton aria-label="Back" title="Back" onClick={props.onBack} className="shrink-0">
           <ArrowLeft size={13} aria-hidden />
         </IconButton>
-        <h2 className="m-0 text-base font-semibold text-ink">
-          Open a share
-        </h2>
+        <h2 className="m-0 text-base font-semibold text-ink">Open a share</h2>
       </div>
 
-        <div className="flex flex-col gap-1.5">
-          <SectionLabel>Share code</SectionLabel>
-          {props.resolvedShare ? (
-            <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3">
-              <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
-                {props.resolvedShare.shareId}
-              </code>
-              <Check size={13} strokeWidth={2.2} aria-hidden className="shrink-0 text-success" />
-            </div>
-          ) : (
-            <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3 transition-colors focus-within:border-ink">
-              <input
-                data-testid="open-share-code"
-                data-framed-input=""
-                aria-label="Share code"
-                value={code}
-                onChange={(event) => {
-                  setCode(event.currentTarget.value);
-                  setError(null);
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter" && !isComposingKey(event)) void open();
-                }}
-                placeholder="dohc-share:…"
-                spellCheck={false}
-                autoCapitalize="off"
-                autoCorrect="off"
-                autoFocus
-                className="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-[13px] text-ink outline-none placeholder:text-subtle"
+      <div className="flex flex-col gap-1.5">
+        <SectionLabel>Share code</SectionLabel>
+        {props.resolvedShare ? (
+          <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3">
+            <code className="min-w-0 flex-1 truncate font-mono text-[13px] text-ink">
+              {props.resolvedShare.shareId}
+            </code>
+            <Check size={13} strokeWidth={2.2} aria-hidden className="shrink-0 text-success" />
+          </div>
+        ) : (
+          <div className="flex h-9 w-full items-center gap-2.5 rounded-md border border-line bg-bg px-3 transition-colors focus-within:border-ink">
+            <input
+              data-testid="open-share-code"
+              data-framed-input=""
+              aria-label="Share code"
+              value={code}
+              onChange={(event) => {
+                setCode(event.currentTarget.value);
+                setError(null);
+              }}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" && !isComposingKey(event)) void open();
+              }}
+              placeholder="dohc-share:…"
+              spellCheck={false}
+              autoCapitalize="off"
+              autoCorrect="off"
+              autoFocus
+              className="min-w-0 flex-1 border-0 bg-transparent p-0 font-mono text-[13px] text-ink outline-none placeholder:text-subtle"
+            />
+            {shareId !== null ? (
+              <Check
+                size={13}
+                strokeWidth={2.2}
+                aria-label="Valid share code"
+                className="shrink-0 text-success"
               />
-              {shareId !== null ? (
-                <Check
-                  size={13}
-                  strokeWidth={2.2}
-                  aria-label="Valid share code"
-                  className="shrink-0 text-success"
-                />
-              ) : null}
-            </div>
-          )}
-        </div>
+            ) : null}
+          </div>
+        )}
+      </div>
 
       {preview?.shareId === shareId && (
-          <div data-testid="open-share-summary" className="flex flex-col gap-0.5">
-            <p className="m-0 truncate text-[13px] font-medium text-ink">
-              {preview.subjectName ?? shareSubjectFallback(preview.selector)}
-            </p>
-            <p className="m-0 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]">
-              {preview.damaged
-                ? `${shareAccessLabel(preview.access)} access`
-                : SHARE_ACCESS_WORDS[preview.access]}{" "}
-              · From {shareSenderLabel(preview.sharerName, preview.granterEmail)}
-            </p>
-          </div>
+        <div data-testid="open-share-summary" className="flex flex-col gap-0.5">
+          <p className="m-0 truncate text-[13px] font-medium text-ink">
+            {preview.subjectName ?? shareSubjectFallback(preview.selector)}
+          </p>
+          <p className="m-0 text-[12px] leading-4 text-muted [overflow-wrap:anywhere]">
+            {preview.damaged
+              ? `${shareAccessLabel(preview.access)} access`
+              : SHARE_ACCESS_WORDS[preview.access]}{" "}
+            · From {shareSenderLabel(preview.sharerName, preview.granterEmail)}
+          </p>
+        </div>
       )}
       {props.mountInto ? (
         <div className="flex flex-col gap-1.5">

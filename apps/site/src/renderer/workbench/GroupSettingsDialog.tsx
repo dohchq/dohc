@@ -1,6 +1,5 @@
 import { TriangleAlert } from "lucide-react";
 import { useEffect, useId, useRef, useState } from "react";
-import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { Overlay } from "../../../../desktop/src/renderer/Overlay";
 import { basenameOf } from "../../../../desktop/src/renderer/path";
 import {
@@ -12,6 +11,7 @@ import { SegmentedControl } from "../../../../desktop/src/renderer/ui/SegmentedC
 import { PendingState } from "../../../../desktop/src/renderer/ui/PendingState";
 
 type MemberLevel = "view" | "comment" | "edit";
+export type GroupRuleLevel = "comment" | "view" | "none";
 
 export type GroupAccess =
   | { level: GroupRuleLevel | null; memberLevel: MemberLevel; alone: boolean }

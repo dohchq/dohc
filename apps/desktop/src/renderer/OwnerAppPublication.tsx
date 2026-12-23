@@ -2360,9 +2360,7 @@ function PublicationDialog(
                   : "Publishes the app as it is now. Later edits wait until you publish changes."}
               </p>
               <div className="text-[12px] text-muted">
-                <span className="font-medium text-ink">
-                  Link
-                </span>
+                <span className="font-medium text-ink">Link</span>
                 <p className="m-0 break-words">
                   {(() => {
                     const liveLink = preparedGrantId
@@ -2798,13 +2796,7 @@ function PublicationDialog(
                 </SecondaryButton>
                 {synced === false ? null : (
                   <PrimaryButton
-                    disabled={
-                      !!busy ||
-                      responsesBusy ||
-                      !selectedLink ||
-                      loading ||
-                      !!loadError
-                    }
+                    disabled={!!busy || responsesBusy || !selectedLink || loading || !!loadError}
                     onClick={() => void prepare()}
                   >
                     {busy === "prepare" && !busyPublicationId ? "Preparing app…" : "Prepare app"}

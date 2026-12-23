@@ -91,8 +91,12 @@ export function createNamedDatasetData(input: {
   const ownerOnly = async (): Promise<never> => {
     throw datasetOwnerOnlyError();
   };
-  const managed: Pick<NamedDatasetData, "permissions" | "setGrant" | "setDefaults" | "approval"> =
-    { permissions: ownerOnly, setGrant: ownerOnly, setDefaults: ownerOnly, approval: ownerOnly };
+  const managed: Pick<NamedDatasetData, "permissions" | "setGrant" | "setDefaults" | "approval"> = {
+    permissions: ownerOnly,
+    setGrant: ownerOnly,
+    setDefaults: ownerOnly,
+    approval: ownerOnly,
+  };
   const exposed = {
     list: data.list,
     describe: data.describe,

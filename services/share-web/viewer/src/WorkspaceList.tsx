@@ -111,20 +111,18 @@ export function WorkspaceList({
           <p className="workspaces-empty">No workspaces on this account yet.</p>
         ) : (
           <section aria-labelledby="workspaces-owned">
-                <h2 id="workspaces-owned">Your workspaces</h2>
-                <ul>
-                  {list.owned.map((item) => (
-                    <li key={item.workspaceId}>
-                      <a className="workspace-row" href={ownerCanvasPath(item.workspaceId)}>
-                        <Icon name="folder" size={16} />
-                        <span className="workspace-row-name">
-                          {item.name ?? "Unnamed workspace"}
-                        </span>
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+            <h2 id="workspaces-owned">Your workspaces</h2>
+            <ul>
+              {list.owned.map((item) => (
+                <li key={item.workspaceId}>
+                  <a className="workspace-row" href={ownerCanvasPath(item.workspaceId)}>
+                    <Icon name="folder" size={16} />
+                    <span className="workspace-row-name">{item.name ?? "Unnamed workspace"}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         <p className="workspaces-account">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}

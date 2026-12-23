@@ -62,6 +62,7 @@ import {
   IMPORT_SKIPS_LISTED,
 } from "../ipc/channels";
 import { isInside, isInsideOrUnknown } from "../security/pathContainment";
+import { MAX_CANVAS_FILE_BYTES } from "./workspaceEngineCaptureLimits";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
 import { storedEntryPath } from "./storedEntryPath";
 import type { LocalStateWorkspace } from "./workspaceLocalState";
@@ -890,8 +891,7 @@ async function copyWithoutOverwrite(
   source: string,
   absDir: string,
   name: string,
-  place: (target: string) => Promise<unknown> = (target) =>
-    copyFile(source, target, constants.COPYFILE_EXCL),
+  place: (target: string) => Promise<unknown>,
 ): Promise<string | { skip: "too-long" | "taken" }> {
   // One budget, used both to shape the candidates and to classify a failure.
   // Two copies of this fact can disagree, and did.
@@ -944,26 +944,52 @@ async function copyWithoutOverwrite(
 // drag-in) is importDroppedPaths, whose screen hands over DroppedSources —
 // never wire renderer input straight into here as strings.
 // `skips` holds what the drag-in screen already left out.
-// The size of a file over `maxFileBytes`, or null. A file this can't read is
-// left for the copy to report. A picked file's link is followed, as its copy is.
-async function sizeOverLimit(path: string, maxFileBytes: number | undefined, follow = false) {
-  if (maxFileBytes === undefined) return null;
+// Why an import leaves a file out for its size, or null.
+export type SizeSkip = (path: string, bytes: number) => ImportSkipReason | null;
+
+// A file this can't read is left for the copy to report. A picked file's link
+// is followed, as its copy is.
+async function skipForSize(path: string, sizeSkip: SizeSkip | undefined, follow = false) {
+  if (!sizeSkip) return null;
   try {
     const info = await (follow ? stat(path) : lstat(path));
-    return info.isFile() && info.size > maxFileBytes ? info.size : null;
+    const reason = info.isFile() ? sizeSkip(path, info.size) : null;
+    return reason && { reason, bytes: info.size };
   } catch {
     return null;
   }
 }
 
-// `maxFileBytes` skips each larger file before anything is copied, such as a
-// file a canvas could not place.
+/** Whether an import would bring in a file `wanted` names by its path and size. */
+export async function importHolds(
+  sources: readonly ImportSource[],
+  wanted: (path: string, bytes: number) => boolean,
+): Promise<boolean> {
+  const matches = async (path: string, follow: boolean) => {
+    const info = await (follow ? stat(path) : lstat(path)).catch(() => null);
+    return !!info?.isFile() && wanted(path, info.size);
+  };
+  for (const source of sources) {
+    if (typeof source === "string") {
+      if (await matches(source, true)) return true;
+    } else if (source.entries === null) {
+      if (await matches(source.source, false)) return true;
+    } else {
+      for (const entry of source.entries)
+        if (!entry.folder && (await matches(join(source.source, entry.path), false))) return true;
+    }
+  }
+  return false;
+}
+
+// `sizeSkip` leaves a file out before it is copied, such as one a canvas
+// could not place.
 export async function copyIntoWorkspace(
   rootPath: string,
   sources: readonly ImportSource[],
   targetDir?: string,
   skips = new ImportSkips(),
-  maxFileBytes?: number,
+  sizeSkip?: SizeSkip,
 ): Promise<ImportCopyOutcome> {
   const { absDir, relDir } = await resolveImportDestination(rootPath, targetDir);
   const imported: string[] = [];
@@ -979,9 +1005,9 @@ export async function copyIntoWorkspace(
       continue;
     }
     if (typeof source === "string" || source.entries === null) {
-      const bytes = await sizeOverLimit(sourcePath, maxFileBytes, typeof source === "string");
-      if (bytes !== null) {
-        skips.add(name, "too-large-for-canvas", bytes);
+      const skip = await skipForSize(sourcePath, sizeSkip, typeof source === "string");
+      if (skip) {
+        skips.add(name, skip.reason, skip.bytes);
         continue;
       }
     }
@@ -990,7 +1016,9 @@ export async function copyIntoWorkspace(
     let landed: Awaited<ReturnType<typeof copyWithoutOverwrite>>;
     try {
       if (typeof source === "string") {
-        landed = await copyWithoutOverwrite(sourcePath, absDir, name);
+        landed = await copyWithoutOverwrite(sourcePath, absDir, name, (target) =>
+          copyPickedFile(sourcePath, target),
+        );
       } else if (source.entries === null) {
         landed = await copyWithoutOverwrite(sourcePath, absDir, name, (target) =>
           copyDroppedFile(sourcePath, source.identity, target, undefined),
@@ -1009,9 +1037,9 @@ export async function copyIntoWorkspace(
               await assertRealParent(join(absDir, current));
               await mkdir(join(absDir, current));
             } else {
-              const bytes = await sizeOverLimit(from, maxFileBytes);
-              if (bytes !== null) {
-                skips.add(`${name}/${entry.path}`, "too-large-for-canvas", bytes);
+              const skip = await skipForSize(from, sizeSkip);
+              if (skip) {
+                skips.add(`${name}/${entry.path}`, skip.reason, skip.bytes);
                 continue;
               }
               await copyDroppedFile(
@@ -1202,26 +1230,58 @@ async function copyDroppedFile(
   const from = await openDroppedFile(path, identity, parent);
   try {
     await assertRealParent(target);
-    const to = await open(target, "wx");
-    const created = await to.stat({ bigint: true }).catch(() => null);
-    try {
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
-      for (let read; (read = (await from.read(buffer, 0, buffer.length)).bytesRead) > 0;) {
-        // A write can take fewer bytes than it was given.
-        for (let written = 0; written < read;) {
-          written += (await to.write(buffer, written, read - written)).bytesWritten;
-        }
+    await copyOpenedFile(from, target);
+  } finally {
+    await from.close();
+  }
+}
+
+// Copies an open file, at the size it has now, into one this creates.
+async function copyOpenedFile(from: FileHandle, target: string): Promise<void> {
+  const { size } = await from.stat();
+  const to = await open(target, "wx");
+  const created = await to.stat({ bigint: true }).catch(() => null);
+  try {
+    // The folder scan can look before the copy ends. At its full size, a file
+    // too large to sync never passes for a small one.
+    const large = size > MAX_CANVAS_FILE_BYTES;
+    if (large) await to.truncate(size);
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let copied = 0;
+    while (copied < size) {
+      const { bytesRead: read } = await from.read(
+        buffer,
+        0,
+        Math.min(buffer.length, size - copied),
+      );
+      if (read === 0) break;
+      // A write can take fewer bytes than it was given.
+      for (let written = 0; written < read;) {
+        written += (await to.write(buffer, written, read - written)).bytesWritten;
       }
-      await to.chmod(Number((await from.stat()).mode) & 0o777);
-      await to.close();
-    } catch (error) {
-      await to.close().catch(() => undefined);
-      // Only the file this copy created, never one put at its path since.
-      const now = await lstat(target, { bigint: true }).catch(() => null);
-      if (created && now && sameFsEntry(created, now) === "same")
-        await unlink(target).catch(() => undefined);
-      throw error;
+      copied += read;
     }
+    // The source can shrink while it is copied.
+    if (large && copied < size) await to.truncate(copied);
+    await to.chmod(Number((await from.stat()).mode) & 0o777);
+    await to.close();
+  } catch (error) {
+    await to.close().catch(() => undefined);
+    // Only the file this copy created, never one put at its path since.
+    const now = await lstat(target, { bigint: true }).catch(() => null);
+    if (created && now && sameFsEntry(created, now) === "same")
+      await unlink(target).catch(() => undefined);
+    throw error;
+  }
+}
+
+// A picked file's link is followed, as copyFile follows it.
+async function copyPickedFile(path: string, target: string): Promise<void> {
+  if ((await stat(path)).size <= MAX_CANVAS_FILE_BYTES)
+    return copyFile(path, target, constants.COPYFILE_EXCL);
+  const from = await open(path);
+  try {
+    await copyOpenedFile(from, target);
   } finally {
     await from.close();
   }
@@ -1236,11 +1296,11 @@ export async function importDroppedPaths(
   absolutePaths: string[],
   registeredRoots: string[],
   targetDir?: string,
-  maxFileBytes?: number,
+  sizeSkip?: SizeSkip,
 ): Promise<ImportCopyOutcome> {
   const { relDir } = await resolveImportDestination(rootPath, targetDir);
   const screened = await screenDroppedPaths(absolutePaths, registeredRoots, relDir);
-  return copyIntoWorkspace(rootPath, screened.usable, targetDir, screened.skips, maxFileBytes);
+  return copyIntoWorkspace(rootPath, screened.usable, targetDir, screened.skips, sizeSkip);
 }
 
 // Whether a real path is inside any `.dohc` folder, registered or not. What

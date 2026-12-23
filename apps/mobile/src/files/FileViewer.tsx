@@ -38,7 +38,7 @@ import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
-import { useProblemText, useView } from "../workspace/useView";
+import { useFeed, useProblemText, useView } from "../workspace/useView";
 import { CsvTable } from "./CsvTable";
 import { parseCsv } from "./csvParse";
 import { ZoomableImage } from "./ZoomableImage";
@@ -58,7 +58,13 @@ type State =
   | { status: "missing" }
   | { status: "failed"; cause: ReturnType<typeof shownProblem> };
 
+/** Starts afresh with each opened workspace, so nothing read in the last one shows before the server answers again. */
 export function FileViewerScreen() {
+  const { data } = useAccountStores();
+  return <FileViewer key={data?.instance ?? "none"} />;
+}
+
+function FileViewer() {
   const params = useLocalSearchParams<{
     path?: string | string[];
     workspace?: string | string[];
@@ -184,8 +190,8 @@ export function FileViewerScreen() {
           setState({ status: "missing" });
           return;
         }
-        const cause = shownProblem(error);
-        if (cause !== null) setState({ status: "failed", cause });
+        // Without a cause, the workspace stopped, or a server restore deleted its pictures on their way.
+        setState({ status: "failed", cause: shownProblem(error) });
       }
     })();
     return () => {
@@ -235,7 +241,10 @@ export function FileViewerScreen() {
   );
   const actionLabel =
     Platform.OS === "ios" ? workspaceWords.shareFile : workspaceWords.openInAnotherApp;
-  const loaded = !elsewhere && state.status === "ready" ? state.loaded : null;
+  // The workspace may no longer reach this phone, so nothing of it shows, as on a page or chat.
+  useFeed();
+  const shown: State = data?.isOpen() === false ? { status: "failed", cause: "refused" } : state;
+  const loaded = !elsewhere && shown.status === "ready" ? shown.loaded : null;
   const preview = loaded?.preview;
   const table = useMemo(
     () => (preview?.kind === "csv" ? parseCsv(preview.text, preview.delimiter) : null),
@@ -319,40 +328,44 @@ export function FileViewerScreen() {
   return (
     <View style={[styles.flex, { backgroundColor: theme.bg }]}>
       <Stack.Screen options={options} />
-      {state.status === "loading" ? (
+      {shown.status === "loading" ? (
         <View style={styles.center}>
           <ActivityIndicator />
         </View>
-      ) : state.status === "missing" ? (
+      ) : shown.status === "missing" ? (
         <ScreenFailure text={workspaceWords.fileMissing} />
-      ) : state.status === "failed" ? (
+      ) : shown.status === "failed" ? (
         <ScreenFailure
           text={workspaceWords.fileReadFailed}
-          cause={state.cause ? problemText(state.cause) : undefined}
-          onRetry={() => setAttempt((n) => n + 1)}
+          cause={shown.cause ? problemText(shown.cause) : undefined}
+          onRetry={() => {
+            // A workspace that stopped has to open again first.
+            if (data?.isOpen() === false) data.retry(views.files);
+            else setAttempt((n) => n + 1);
+          }}
         />
-      ) : state.loaded.preview.kind === "image" && !imageError ? (
-        <ZoomableImage uri={state.loaded.uri} title={title} onError={() => setImageError(true)} />
-      ) : state.loaded.preview.kind === "pdf" && Platform.OS === "ios" ? (
+      ) : shown.loaded.preview.kind === "image" && !imageError ? (
+        <ZoomableImage uri={shown.loaded.uri} title={title} onError={() => setImageError(true)} />
+      ) : shown.loaded.preview.kind === "pdf" && Platform.OS === "ios" ? (
         <WebView
-          source={{ uri: state.loaded.uri }}
-          allowingReadAccessToURL={state.loaded.uri}
+          source={{ uri: shown.loaded.uri }}
+          allowingReadAccessToURL={shown.loaded.uri}
           // Keep every URL inside onShouldStartLoadWithRequest; a narrow originWhitelist triggers Linking.openURL first.
           originWhitelist={["*"]}
           javaScriptEnabled={false}
           contentInsetAdjustmentBehavior="automatic"
-          onShouldStartLoadWithRequest={(req) => req.url === state.loaded.uri}
+          onShouldStartLoadWithRequest={(req) => req.url === shown.loaded.uri}
           style={styles.flex}
         />
       ) : table ? (
         <CsvTable parsed={table} />
-      ) : state.loaded.preview.kind === "text" || state.loaded.preview.kind === "csv" ? (
+      ) : shown.loaded.preview.kind === "text" || shown.loaded.preview.kind === "csv" ? (
         <ScrollView
           contentInsetAdjustmentBehavior="automatic"
           contentContainerStyle={[styles.textWrap, { paddingBottom: 16 + insets.bottom }]}
         >
           <Text selectable style={[styles.mono, { color: theme.ink }]}>
-            {state.loaded.preview.text}
+            {shown.loaded.preview.text}
           </Text>
         </ScrollView>
       ) : (
@@ -362,10 +375,10 @@ export function FileViewerScreen() {
             {title}
           </Text>
           <Text style={[styles.meta, { color: theme.muted }]}>
-            {formatByteSize(state.loaded.size)}
+            {formatByteSize(shown.loaded.size)}
           </Text>
           <Text style={[styles.note, { color: theme.subtle }]}>
-            {state.loaded.preview.kind === "other" && state.loaded.preview.reason === "too-large"
+            {shown.loaded.preview.kind === "other" && shown.loaded.preview.reason === "too-large"
               ? workspaceWords.fileTextTooLarge
               : workspaceWords.filePreviewUnavailable}
           </Text>
@@ -373,7 +386,7 @@ export function FileViewerScreen() {
             give={WIDE_GIVE}
             radius={10}
             clipStyle={styles.openBtnWrap}
-            onPress={() => void openExternal(state.loaded)}
+            onPress={() => void openExternal(shown.loaded)}
             android_ripple={ripple(theme)}
             style={({ pressed }) => [
               styles.openBtn,

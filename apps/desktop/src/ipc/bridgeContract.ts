@@ -8102,6 +8102,17 @@ export const workLinkOperations = {
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },
+  // The files too large to sync, which stay on this computer.
+  listLargeFiles: {
+    capabilityId: "file.list",
+    reads: true,
+    scope: "workspace",
+    channel: "desktop:list-large-files",
+    payload: z.object({ workspaceId: WORKSPACE_ID }).strict(),
+    result: z.object({ paths: z.array(PATH_STRING) }).strict(),
+    guard: "active-workspace",
+    inactiveMessage: "This window changed workspaces.",
+  },
 } as const satisfies OperationTable;
 
 // Reports and diagnostics. Only main sends usage and error reports, and

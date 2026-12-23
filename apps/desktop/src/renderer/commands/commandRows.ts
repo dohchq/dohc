@@ -13,10 +13,8 @@ export interface CommandContext {
 
 export const COMMAND_AVAILABILITY = {
   always: (_context: CommandContext) => true,
-  workspaceWritable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView).write,
-  folderCreatable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView).folder,
+  workspaceWritable: (context: CommandContext) => workspaceCreateOffers(context.shareView).write,
+  folderCreatable: (context: CommandContext) => workspaceCreateOffers(context.shareView).folder,
   collectionCreatable: (context: CommandContext) =>
     workspaceCreateOffers(context.shareView).collection,
   activeSourceToggle: (context: CommandContext) =>

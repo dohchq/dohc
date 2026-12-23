@@ -547,6 +547,16 @@ mod collection_adoption_update_tests {
         cache: &mut WriterDocCache,
         root: &std::path::Path,
     ) -> Result<CollectionReconciliation, RuntimeError> {
+        reconcile_observed(store, cache, root, &LeaseRegistry::new(), None)
+    }
+
+    fn reconcile_observed(
+        store: &mut EngineStore,
+        cache: &mut WriterDocCache,
+        root: &std::path::Path,
+        leases: &LeaseRegistry,
+        committed: Option<&(dyn Fn(&CollectionReconciliation) + Send + Sync)>,
+    ) -> Result<CollectionReconciliation, RuntimeError> {
         reconcile_collections_on_store(
             store,
             cache,
@@ -554,12 +564,12 @@ mod collection_adoption_update_tests {
             "main",
             root,
             None,
-            &LeaseRegistry::new(),
+            leases,
             &(),
             10,
             &dohc_engine_storage::NoFaults,
             &CancellationToken::new(),
-            None,
+            committed,
             &super::super::markdown_recovery::MarkdownRecoverySignal::default(),
         )
     }
@@ -804,6 +814,52 @@ mod collection_adoption_update_tests {
                 .changed_paths
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn a_record_without_its_id_is_reported_only_when_its_file_is_rewritten() {
+        let (scratch, mut store, mut cache) = fixture();
+        capture(
+            &mut store,
+            "tasks/collection.yaml",
+            "fields:\n  related:\n    type: relation\n    collection: tasks\n    many: false\n",
+            3,
+        );
+        let path = "tasks/own-id.md";
+        let text = "---\nid: 42\nrelated: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\nBody\n";
+        let key = seed(&mut store, &mut cache, path, text);
+        std::fs::write(scratch.path().join(path), text).unwrap();
+        let leases = LeaseRegistry::new();
+        let reconcile = |store: &mut EngineStore, cache: &mut WriterDocCache| {
+            let steps = std::sync::Mutex::new(Vec::new());
+            let result = reconcile_observed(
+                store,
+                cache,
+                scratch.path(),
+                &leases,
+                Some(&|step| steps.lock().unwrap().extend(step.changed_paths.clone())),
+            )
+            .unwrap();
+            assert_eq!(steps.into_inner().unwrap(), result.changed_paths);
+            result
+        };
+
+        let lease = leases.acquire(&key).unwrap();
+        let held = reconcile(&mut store, &mut cache);
+        assert!(held.lease_held);
+        assert!(held.changed_paths.is_empty(), "the open page decides");
+        lease.release();
+
+        // Adoption declines the record, and the cleanup still rewrites it.
+        let rewritten = reconcile(&mut store, &mut cache);
+        assert_eq!(rewritten.changed_paths, [path]);
+        let on_disk = std::fs::read_to_string(scratch.path().join(path)).unwrap();
+        assert!(on_disk.contains("id: 42") && !on_disk.contains("related:"));
+
+        for pass in 0..2 {
+            let again = reconcile(&mut store, &mut cache);
+            assert!(again.changed_paths.is_empty(), "declined pass {pass}");
+        }
     }
 
     fn seed_relation_referrers(
@@ -1590,8 +1646,10 @@ pub struct CollectionReconciliation {
     )>,
     /// An adoption candidate or relation-cleanup source still has a live lease.
     pub lease_held: bool,
-    /// Workspace paths the reconciliation rewrote: record id adoptions and
-    /// relation cleanups.
+    /// Workspace paths the reconciliation rewrote, record id adoptions and
+    /// relation cleanups, and those whose record it added without a rewrite.
+    /// The capture pass that adds a record need not be the one that saw its
+    /// file, so the caller announces these itself.
     pub changed_paths: Vec<String>,
     /// Automation claims for the records it added or removed on this
     /// computer, committed with the bindings. The caller announces them.
@@ -1649,13 +1707,14 @@ fn reconcile_collections_on_store(
         TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
     };
 
+    let mut changed_paths = reconciliation.added_paths;
     if let Some(committed) = committed {
         committed(&CollectionReconciliation {
+            changed_paths: changed_paths.clone(),
             automation_claims: automation_claims.clone(),
             ..Default::default()
         });
     }
-    let mut changed_paths = Vec::new();
     let mut pending_seed_objects = HashSet::new();
     let mut lease_held = false;
     let mut held_documents = Vec::new();

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 import { MARKDOWN_SANITIZE_CONFIG, renderSafeMarkdown } from "./markdown";
 import { resolveSharedImage, type SharedFile } from "./model";
@@ -123,5 +123,34 @@ Plain paragraph text.
     const headings = template.content.querySelectorAll("h2");
     expect(headings[0]!.getAttribute("id")).toBeNull();
     expect(headings[1]!.getAttribute("id")).toBe("h-safe-id");
+  });
+
+  it("marks empty tasks inside nested lists, quotes and callouts", () => {
+    const html = renderSafeMarkdown(
+      "- outer\n  - [ ]\n\n> - [x]\n\n> [!NOTE] Later\n> - [ ]\n>   - [X]\n",
+    );
+    expect(html.match(/class="task-item[^"]*"/gu)).toEqual([
+      'class="task-item"',
+      'class="task-item task-item-checked"',
+      'class="task-item"',
+      'class="task-item task-item-checked"',
+    ]);
+  });
+
+  // marked's own walk copied its results at every token, so twice the note took four times the work.
+  it("copies no more array items per section as a note grows", () => {
+    const copied = (sections: number) => {
+      const concat = vi.spyOn(Array.prototype, "concat");
+      try {
+        renderSafeMarkdown("## Topic\n\nSome **bold** words.\n\n- one\n- two\n\n".repeat(sections));
+        return concat.mock.contexts.reduce<number>(
+          (total, list) => total + (list as unknown[]).length,
+          0,
+        );
+      } finally {
+        concat.mockRestore();
+      }
+    };
+    expect(copied(200)).toBeLessThanOrEqual(copied(100) * 2);
   });
 });

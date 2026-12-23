@@ -657,7 +657,7 @@ export const OwnerAppPublicationRequest = z.discriminatedUnion(
   },
 );
 export type OwnerAppPublicationRequest = z.infer<typeof OwnerAppPublicationRequest>;
-/** The app actions a member may run in a joined workspace, for their Personal apps. */
+/** The app actions a recipient may run for their Personal apps, in a canvas shared with them. */
 export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["action"]> = new Set([
   "personalFolder",
   "offer",

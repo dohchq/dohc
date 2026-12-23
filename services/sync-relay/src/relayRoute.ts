@@ -286,6 +286,12 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     if (parts[2] === "received-canvases") {
       if (parts.length === 3) return { route: "phone-canvases" };
       if (parts.length === 4) return { route: "phone-canvas", shareId: parseShareId(parts[3]) };
+      if (parts.length === 5 && parts[4] === "lists")
+        return { route: "phone-canvas-lists", shareId: parseShareId(parts[3]) };
+      if (parts.length === 5 && parts[4] === "room")
+        return { route: "phone-canvas-room", shareId: parseShareId(parts[3]) };
+      if (parts.length === 6 && parts[4] === "files" && /^[A-Za-z0-9_-]{43}$/.test(parts[5]!))
+        return { route: "phone-canvas-file", shareId: parseShareId(parts[3]), revision: parts[5]! };
       throw notFound();
     }
     if (parts[2] === "usage" && parts.length === 3) return { route: "account-usage" };

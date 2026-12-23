@@ -6,7 +6,7 @@ import { lazySchemas } from "./lazy-schemas.mjs";
 import { cliLaunchers } from "./mcp-launchers.mjs";
 export { cliLaunchers } from "./mcp-launchers.mjs";
 
-async function bundle(input) {
+export async function bundle(input) {
   await build({
     configFile: false,
     root: input.repoDir,

@@ -1479,11 +1479,7 @@ describe("appLinkUrl and Copy app link", () => {
       await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
       const labels = [...select.options].map((option) => option.textContent);
-      expect(labels).toEqual([
-        "Edit link to trip",
-        "View link to trip",
-        "View link to trip (2)",
-      ]);
+      expect(labels).toEqual(["Edit link to trip", "View link to trip", "View link to trip (2)"]);
       expect(labels.join(" ")).not.toMatch(/abcdef01|11112222|33334444/);
       expect(select.value).toBe("11112222-view-1");
     } finally {

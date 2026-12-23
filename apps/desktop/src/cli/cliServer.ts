@@ -63,6 +63,7 @@ import type { RoomRunReads } from "../workspaces/roomReads";
 import { agentDeletesOwn, type RoomWorkspace } from "../workspaces/room";
 import { requestsLeftOut, type AgentRooms } from "../workspaces/sharedRoomRequests";
 import { roomBrowser, type CliBrowser } from "./browser";
+import { staysHere } from "../workspaces/largeFiles";
 import { admitPath } from "../workspaces/workspaceFileMoves";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
@@ -202,7 +203,7 @@ import {
 } from "@dohc/security-contract/chat-wire-ids";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
-import { chmod, mkdir, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { Worker } from "node:worker_threads";
@@ -2383,6 +2384,15 @@ async function makeLink(
         }
         const file = await missingAsNull(() => made("file", { kind: "file", path: target.path }));
         if (file) return file;
+        const size = await admitPath(context.rootPath, target.path)
+          .then(({ physical }) => lstat(join(context.rootPath, physical)))
+          .then((info) => (info.isFile() ? info.size : 0))
+          .catch(() => 0);
+        // The first one changes the workspace for good, so a person adds it.
+        if (staysHere(target.path, size))
+          throw new CliCommandError(
+            `${target.path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
+          );
       }
       const folder = await makeFolderReference(target, {
         make,
@@ -2412,7 +2422,6 @@ type WorkspaceWriteVerb = Exclude<
   UpdateRequest["verb"] | EndedCopyRequest["verb"]
 >;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
-
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
   return (

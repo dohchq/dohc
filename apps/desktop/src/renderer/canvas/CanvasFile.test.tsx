@@ -222,3 +222,17 @@ it("updates every open note's links when a note is added, renamed, moved or dele
   expect(links("Shop/Boxes.md")).toEqual(["Plan Boxes", "Plan Boxes", "Plan Boxes"]);
   expect(links()).toEqual(["Plan", "Plan", "Plan"]);
 });
+
+it("says a file too large to sync is only on this computer", () => {
+  vi.stubGlobal("dohcDesktop", { platform: "win32" });
+  const note = "Only on this computer. Files over 10 MB don’t sync yet.";
+  const widget = (staysHere: boolean) => (
+    <WidgetFrame title="Plans" actions={[]}>
+      <FileWidget ctx={context()} path="Plans.zip" revision={0} staysHere={staysHere} />
+    </WidgetFrame>
+  );
+  const view = render(widget(true));
+  expect(screen.getByText(note)).toBeTruthy();
+  view.rerender(widget(false));
+  expect(screen.queryByText(note)).toBeNull();
+});

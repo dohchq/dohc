@@ -21,7 +21,8 @@ use dohc_engine_sync::{
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use dohc_workspace_engine::{
-    AUTOMATION_CLAIMED_EVENT, EngineEventNotice, EngineService, root_binding::write_root_binding,
+    AUTOMATION_CLAIMED_EVENT, CAPTURE_MOMENT_RECORDED_EVENT, EngineEventNotice, EngineService,
+    root_binding::write_root_binding,
 };
 use serde_json::{Value, json};
 
@@ -844,6 +845,74 @@ async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
         json!({}),
     )
     .await;
+}
+
+/// A reconcile that starts from the saved files sees no change in a file dohc
+/// just published, so the pass that adds its record has no file to announce.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn capture_announces_a_record_it_adds_without_a_file_change() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
+    let service = Arc::new(EngineService::new());
+    let mut notices = service.events().subscribe();
+    let transport = InProcessTransport::new(service);
+    let opened = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            1,
+            "workspace.open",
+            None,
+            json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID }),
+        ),
+    )
+    .await
+    .expect("open watched workspace");
+    let handle: WorkspaceHandle =
+        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    reconcile_capture(&transport, &handle, 10).await;
+
+    call(
+        &transport,
+        &handle,
+        40,
+        "versionedText.write",
+        json!({
+            "versionId": "main", "path": "tasks/a.md", "origin": "api",
+            "publish": true, "createOnly": true,
+            "text": format!("---\nid: {RECORD_ID}\nTitle: First\n---\n"),
+        }),
+    )
+    .await;
+    reconcile_capture(&transport, &handle, 50).await;
+
+    let bound: i64 = rusqlite::Connection::open(engine_db_path(&scratch).unwrap())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM collection_records WHERE file_path='tasks/a.md'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(bound, 1, "the settled reconcile added the record");
+    let mut announced = || {
+        let mut paths = Vec::new();
+        while let Ok(notice) = notices.try_recv() {
+            if notice.name == CAPTURE_MOMENT_RECORDED_EVENT {
+                paths.push(notice.payload["paths"].clone());
+            }
+        }
+        paths
+    };
+    let first = announced();
+    assert!(
+        first.contains(&json!(["tasks/a.md"])),
+        "no announcement named the added record: {first:?}"
+    );
+    reconcile_capture(&transport, &handle, 80).await;
+    assert_eq!(announced(), Vec::<Value>::new(), "nothing more was added");
+    call(&transport, &handle, 110, "workspace.close", json!({})).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

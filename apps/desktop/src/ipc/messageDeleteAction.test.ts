@@ -4,7 +4,10 @@ import {
   MESSAGE_DELETE_REFUSED,
 } from "@dohc/security-contract/message-delete";
 import { createMessageDeleteAction, MESSAGE_DELETE_SHARE_VIEW } from "./messageDeleteAction";
-import { messageDeleteOperations, MESSAGE_DELETE_INACTIVE_MESSAGE } from "./messageDeleteOperations";
+import {
+  messageDeleteOperations,
+  MESSAGE_DELETE_INACTIVE_MESSAGE,
+} from "./messageDeleteOperations";
 import { operationBridge, registerOperations } from "./operationTable";
 import { deferred } from "../testing/deferred";
 
@@ -154,9 +157,7 @@ describe("message delete", () => {
   it("refuses a malformed request before main runs it", async () => {
     const h = harness();
     await expect(h.bridge.deleteMessage({ ...ask, messageId: "" })).rejects.toThrow();
-    await expect(
-      h.bridge.deleteMessage({ ...ask, threadId: "t".repeat(513) }),
-    ).rejects.toThrow();
+    await expect(h.bridge.deleteMessage({ ...ask, threadId: "t".repeat(513) })).rejects.toThrow();
     expect(h.relay).not.toHaveBeenCalled();
   });
 });

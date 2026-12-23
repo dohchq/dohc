@@ -30,11 +30,7 @@ function client(relay: (request: Request) => Response | Promise<Response>) {
     }),
   };
 }
-function request(
-  path = "/api/workspaces",
-  headers: Record<string, string> = {},
-  method = "GET",
-) {
+function request(path = "/api/workspaces", headers: Record<string, string> = {}, method = "GET") {
   return new Request(`${origin}${path}`, {
     method,
     headers: {

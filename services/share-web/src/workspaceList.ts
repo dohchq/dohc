@@ -12,8 +12,7 @@ import {
 import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 const headers = { "cache-control": "private, no-store" };
-const signedOut = () =>
-  Response.json({ ok: false, code: "signed_out" }, { status: 401, headers });
+const signedOut = () => Response.json({ ok: false, code: "signed_out" }, { status: 401, headers });
 const unavailable = () =>
   Response.json({ ok: false, code: "unavailable" }, { status: 503, headers });
 const contentType = (response: Response) =>

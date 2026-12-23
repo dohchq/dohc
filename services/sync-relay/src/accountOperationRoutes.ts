@@ -488,6 +488,7 @@ export function createAccountOperationRoute(options: {
       await authorize();
       return await options.phoneCollections!.respond({
         caller,
+        grant: null,
         workspaceId: route.workspaceId,
         operation: route.operation,
         args: undefined,
@@ -549,6 +550,7 @@ export function createAccountOperationRoute(options: {
     if (collection)
       return await options.phoneCollections!.respond({
         caller,
+        grant: null,
         workspaceId: route.workspaceId,
         operation: route.operation,
         args,

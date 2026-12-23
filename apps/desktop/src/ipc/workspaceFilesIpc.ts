@@ -4,7 +4,7 @@ import { peekVersionMismatchError } from "./errorWords";
 import { ListWorkspaceHeadingsPayload, ListWorkspaceHeadingsResult } from "./bridgeContract";
 import { extractWorkspaceHeadings, workspaceHeadingRecords } from "../workspaces/workspaceHeadings";
 import { documentPreviews } from "../workspaces/documentPreviews";
-import { MAX_CANVAS_FILE_BYTES } from "../workspaces/workspaceEngineCaptureLimits";
+import { canvasSizeSkip, staysHere } from "../workspaces/largeFiles";
 import { basename, isAbsolute } from "node:path";
 import { validateUserReadPath } from "@dohc/workspace-core";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
@@ -40,6 +40,8 @@ import {
 import {
   copyIntoWorkspace,
   importDroppedPaths,
+  importHolds,
+  screenDroppedPaths,
   screenPickedPaths,
   MAX_ZIP_ENTRIES,
   MAX_ZIP_TOTAL_BYTES,
@@ -114,6 +116,12 @@ export function createWorkspaceFilesIpc<
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,
   ) => Promise<Result>;
+  // Files too large to sync. Left out: they may not come in.
+  largeFiles?: {
+    // Asks the person when this workspace has none yet.
+    allow(workspace: Workspace, sender: Sender): Promise<boolean>;
+    copied(workspace: Workspace, paths: readonly string[]): void;
+  };
   // Runs an import's copy so History credits the files that landed to the
   // person who imported them, even while an agent runs.
   importAsPerson?: <Result>(
@@ -142,6 +150,7 @@ export function createWorkspaceFilesIpc<
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock,
+    largeFiles,
     importAsPerson = (_workspace, copy) => copy(),
   } = dependencies;
   const previews = documentPreviews<Sender>();
@@ -447,13 +456,35 @@ export function createWorkspaceFilesIpc<
       );
     },
     importWorkspaceFiles: async (input, { event }) => {
-      const maxFileBytes = input.canvas ? MAX_CANVAS_FILE_BYTES : undefined;
-      const importInto = (
+      const importInto = async (
         operation: Operation,
         absolutePaths: string[],
         screenAgainstRoots: string[] | null,
       ) => {
         const workspace = operation.workspace;
+        // Asked before the import takes the workspace, so nothing waits on the answer.
+        let allowLarge = false;
+        if (input.canvas && largeFiles && !shareViewIsPresent(workspace.shareView)) {
+          // A drop the import refuses is refused below, with its own words.
+          const sources =
+            screenAgainstRoots === null
+              ? absolutePaths
+              : await screenDroppedPaths(
+                  absolutePaths,
+                  screenAgainstRoots,
+                  input.targetDir ?? "",
+                ).then(
+                  ({ usable }) => usable,
+                  () => [],
+                );
+          if (await importHolds(sources, staysHere)) {
+            allowLarge = await largeFiles.allow(workspace, event.sender);
+            operation.assertCurrent();
+          }
+        }
+        const sizeSkip = input.canvas
+          ? (path: string, bytes: number) => canvasSizeSkip(path, bytes, allowLarge)
+          : undefined;
         return withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
           try {
             const currentWorkspace = operation.workspace;
@@ -466,7 +497,7 @@ export function createWorkspaceFilesIpc<
                 storedShareMounts(currentWorkspace),
                 shareMountRegistryIsPresent(currentWorkspace),
               );
-              return await importAsPerson(
+              const outcome = await importAsPerson(
                 currentWorkspace,
                 async () => {
                   if (screenAgainstRoots === null) {
@@ -476,7 +507,7 @@ export function createWorkspaceFilesIpc<
                       picked.usable,
                       input.targetDir,
                       picked.skips,
-                      maxFileBytes,
+                      sizeSkip,
                     );
                   }
                   return await importDroppedPaths(
@@ -484,11 +515,13 @@ export function createWorkspaceFilesIpc<
                     absolutePaths,
                     screenAgainstRoots,
                     input.targetDir,
-                    maxFileBytes,
+                    sizeSkip,
                   );
                 },
                 (outcome) => outcome.imported,
               );
+              if (allowLarge) largeFiles?.copied(workspace, outcome.imported);
+              return outcome;
             }
             return shareViewImportResult(
               workspace.workspaceId,

@@ -145,8 +145,11 @@ export const IMPORT_SKIP_REASONS = [
   // Over a shared view's limit for a file, or for text.
   "too-large",
   "too-large-text",
-  // Over the largest file a canvas can place. The skip carries the size.
+  // Over the largest file, or text, a canvas can place. The skip carries the size.
   "too-large-for-canvas",
+  "too-large-text-for-canvas",
+  // Too large to sync, and the person chose not to keep such files here.
+  "large-declined",
 ] as const;
 export const IMPORT_SKIPS_LISTED = 100;
 // The longest path Windows can name, so a skip from deep in a dropped

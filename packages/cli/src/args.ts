@@ -1203,9 +1203,7 @@ const CHAT_VERBS = {
         text: "Choose what the Group holds. The default is both.",
       },
     ],
-    notes: [
-      "The folder is the Group's name as a slug. A Group with the same name is refused.",
-    ],
+    notes: ["The folder is the Group's name as a slug. A Group with the same name is refused."],
     parse: (input) => {
       const [name, ...extra] = input.operands;
       if (!name) fail("create-group requires a name");
@@ -2408,8 +2406,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
   },
   personalFolder: {
-    summary:
-      "Show your Personal app folder for a canvas shared with you, and the apps in it.",
+    summary: "Show your Personal app folder for a canvas shared with you, and the apps in it.",
     notes: [
       "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
       "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",

@@ -63,6 +63,14 @@ import {
   isSharedWithMePath,
   safeRelativeConfigPath,
 } from "@dohc/workspace-core";
+import {
+  BINARY_SKIP,
+  FILES_PER_BATCH,
+  startFileScan,
+  textSearch,
+  type FileScan,
+  type TextMatch,
+} from "./fileScan";
 import { sendCliRequest } from "@dohc/cli/client";
 import { DohcCliError } from "@dohc/cli/errors";
 import { OwnerAppPublicationRequest, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
@@ -282,10 +290,11 @@ const FILE_CONTENT_BUDGET = STDIO_DEFAULT_MAX_BUFFER_SIZE - 128 * 1024;
 const DEFAULT_SEARCH_MAX_RESULTS = 100;
 const HARD_SEARCH_MAX_RESULTS = 1000;
 const DEFAULT_SEARCH_MAX_FILE_BYTES = 2 * 1024 * 1024;
-const SEARCH_PREVIEW_CHARS = 200;
 // Files a search has open or waiting to be scanned. This times maxFileBytes
 // bounds the file contents it holds.
 const SEARCH_READ_AHEAD = 16;
+// A search that reads this many files starts threads to read the rest.
+const SEARCH_READ_ALONE = 256;
 // A file is read this far first. A photo, video or archive shows a zero byte by
 // then, and the rest of it stays unread.
 const SEARCH_PROBE_BYTES = 8 * 1024;
@@ -1018,63 +1027,20 @@ async function readSearchText(absolute: string, size: number): Promise<Buffer | 
   }
 }
 
-function pathMatchesQuery(
-  path: string,
-  query: string,
-  caseSensitive: boolean,
-  regex: RegExp | null,
-): boolean {
-  if (regex) {
-    regex.lastIndex = 0;
-    return regex.test(path);
-  }
-  return caseSensitive ? path.includes(query) : path.toLowerCase().includes(query.toLowerCase());
-}
-
-// Each match is found as the caller asks for it, so a search that has its
-// results stops looking, however many more a long line holds.
-function* fixedStringIndexes(
-  line: string,
-  query: string,
-  caseSensitive: boolean,
-): Generator<number, void> {
-  const haystack = caseSensitive ? line : line.toLowerCase();
-  const needle = caseSensitive ? query : query.toLowerCase();
-  for (
-    let index = haystack.indexOf(needle);
-    index !== -1;
-    index = haystack.indexOf(needle, index + Math.max(1, needle.length))
-  ) {
-    yield index;
-  }
-}
-
-function* regexIndexes(line: string, regex: RegExp): Generator<number, void> {
-  regex.lastIndex = 0;
-  for (;;) {
-    const match = regex.exec(line);
-    if (!match) break;
-    // Kept across the yield: testing a path resets the same regex.
-    const next = match[0].length === 0 ? regex.lastIndex + 1 : regex.lastIndex;
-    yield match.index;
-    regex.lastIndex = next;
-  }
-}
-
-function previewLine(line: string, matchIndex: number): string {
-  if (line.length <= SEARCH_PREVIEW_CHARS) return line;
-  const start = Math.max(0, matchIndex - 60);
-  const end = Math.min(line.length, start + SEARCH_PREVIEW_CHARS);
-  return `${start > 0 ? "..." : ""}${line.slice(start, end)}${end < line.length ? "..." : ""}`;
-}
-
 // What a search found at one path, before it looks for the query.
 interface SearchEntry {
   readonly path: string;
   // A file whose name may match. False for a folder and a protected file.
   readonly named: boolean;
   readonly bytes?: Buffer;
+  readonly matches?: readonly TextMatch[];
   readonly skip?: string;
+}
+
+// A file the search may read and hasn't yet.
+interface UnreadFile {
+  readonly path: string;
+  readonly absolute: string;
 }
 
 export async function searchWorkspaceFiles(
@@ -1109,17 +1075,19 @@ export async function searchWorkspaceFiles(
   if (!root.ok) return root;
   const { scope } = root;
 
-  let regex: RegExp | null = null;
-  if (args.regex) {
-    try {
-      regex = new RegExp(args.query, `g${args.caseSensitive ? "" : "i"}`);
-    } catch (error) {
-      return { ok: false as const, reason: failureReason(error, "invalid regex") };
-    }
-  }
-
   const mode = args.mode ?? "both";
-  const caseSensitive = args.caseSensitive ?? false;
+  const names = mode !== "content";
+  const textQuery = {
+    query: args.query,
+    regex: args.regex ?? false,
+    caseSensitive: args.caseSensitive ?? false,
+  };
+  let find: ReturnType<typeof textSearch>;
+  try {
+    find = textSearch(textQuery);
+  } catch (error) {
+    return { ok: false as const, reason: failureReason(error, "invalid regex") };
+  }
   const maxResults = Math.min(
     HARD_SEARCH_MAX_RESULTS,
     Math.max(1, Math.floor(args.maxResults ?? DEFAULT_SEARCH_MAX_RESULTS)),
@@ -1146,22 +1114,24 @@ export async function searchWorkspaceFiles(
     return true;
   }
 
+  // Names a file in the search, or gives its entry if it isn't to be read.
+  function foundFile(absolute: string, path: string): SearchEntry | UnreadFile {
+    // Secret floor: never search protected files — neither their
+    // contents nor a path hit that would carry a preview. The skip is
+    // reported honestly instead of silently vanishing.
+    if (isSecretWorkspacePath(path)) {
+      return { path, named: false, skip: "protected file (secret contents are never searched)" };
+    }
+    // A path search reads only a file's name.
+    return mode === "path" ? { path, named: true } : { path, absolute };
+  }
+
   // Reads one file for the search. It never rejects: a read ahead can fail
-  // before anything waits for it.
-  async function readEntry(absolute: string, path: string): Promise<SearchEntry> {
+  // before anything waits for it. `scanWorker` follows the same rules.
+  async function readEntry(entry: SearchEntry | UnreadFile): Promise<SearchEntry> {
+    if (!("absolute" in entry)) return entry;
+    const { path, absolute } = entry;
     try {
-      // Secret floor: never search protected files — neither their
-      // contents nor a path hit that would carry a preview. The skip is
-      // reported honestly instead of silently vanishing.
-      if (isSecretWorkspacePath(path)) {
-        return {
-          path,
-          named: false,
-          skip: "protected file (secret contents are never searched)",
-        };
-      }
-      // A path search reads only a file's name.
-      if (mode === "path") return { path, named: true };
       const info = await lstat(absolute).catch(() => null);
       if (!info) return { path, named: false, skip: "path not found" };
       if (info.isSymbolicLink()) return { path, named: false };
@@ -1169,7 +1139,7 @@ export async function searchWorkspaceFiles(
       if (info.size > maxFileBytes) {
         return { path, named: true, skip: `file exceeds maxFileBytes (${info.size})` };
       }
-      const binary = { path, named: true, skip: "binary or unsupported text encoding" };
+      const binary = { path, named: true, skip: BINARY_SKIP };
       if (isBinaryType(path)) return binary;
       const bytes = await readSearchText(absolute, info.size);
       return bytes ? { path, named: true, bytes } : binary;
@@ -1178,9 +1148,28 @@ export async function searchWorkspaceFiles(
     }
   }
 
-  // Yields every entry in search order, each to be read when the search has room.
-  async function* walk(absolute: string, path: string): AsyncGenerator<() => Promise<SearchEntry>> {
-    const skip = (reason: string) => async () => ({
+  // Reads and searches files on other threads. If a thread fails, its files
+  // come back unread and the search reads them itself.
+  function scanEntries(
+    scan: FileScan,
+    entries: readonly (SearchEntry | UnreadFile)[],
+  ): Promise<SearchEntry | UnreadFile>[] {
+    const files = entries.filter((entry) => "absolute" in entry);
+    const scanned = scan.scan(
+      files.map(({ path, absolute }) => ({ path, absolute, binary: isBinaryType(path) })),
+      maxResults - matches.length,
+    );
+    let next = 0;
+    return entries.map(async (entry) => {
+      if (!("absolute" in entry)) return entry;
+      const result = await scanned[next++]!.catch(() => null);
+      return result ? { path: entry.path, ...result } : entry;
+    });
+  }
+
+  // Yields every entry in search order.
+  async function* walk(absolute: string, path: string): AsyncGenerator<SearchEntry | UnreadFile> {
+    const skip = (reason: string) => ({
       path: path || ".",
       named: false,
       skip: reason,
@@ -1192,7 +1181,7 @@ export async function searchWorkspaceFiles(
     }
     if (info.isSymbolicLink()) return;
     if (info.isFile()) {
-      yield () => readEntry(absolute, path);
+      yield foundFile(absolute, path);
       return;
     }
     if (!info.isDirectory()) {
@@ -1209,25 +1198,25 @@ export async function searchWorkspaceFiles(
     }
     // A folder takes a place in the read-ahead too, so a search that has its
     // results never walks far through folders that hold no files.
-    yield async () => ({ path, named: false });
+    yield { path, named: false };
     for (const dirent of dirents) {
       const rel = path ? `${path}/${dirent.name}` : dirent.name;
       if (hasIgnoredSegment(rel) || dirent.isSymbolicLink()) continue;
       if (scope && !(dirent.isDirectory() ? scope.folders : scope.paths).has(rel)) continue;
       const child = join(absolute, dirent.name);
       // An entry whose type the file system leaves out is checked by its own walk.
-      if (dirent.isFile()) yield () => readEntry(child, rel);
+      if (dirent.isFile()) yield foundFile(child, rel);
       else yield* walk(child, rel);
     }
   }
 
   // Adds an entry's matches. False once the search has all it may return.
-  function searchEntry({ path, named, bytes, skip }: SearchEntry): boolean {
+  function searchEntry({ path, named, bytes, matches: scanned, skip }: SearchEntry): boolean {
     const mediaType = mediaTypeForPath(path) ?? "application/octet-stream";
     if (
       named &&
-      mode !== "content" &&
-      pathMatchesQuery(path, args.query, caseSensitive, regex) &&
+      names &&
+      find.inPath(path) &&
       !pushMatch({ type: "path", path, mediaType, preview: path })
     ) {
       return false;
@@ -1236,50 +1225,49 @@ export async function searchWorkspaceFiles(
       skippedCount += 1;
       if (skipped.length < SEARCH_MAX_SKIPPED) skipped.push({ path, reason: skip });
     }
-    if (!bytes) return true;
-
-    const lines = bytes.toString("utf8").split(/\r?\n/);
-    for (let lineIndex = 0; lineIndex < lines.length; lineIndex++) {
-      const line = lines[lineIndex] ?? "";
-      const indexes = regex
-        ? regexIndexes(line, regex)
-        : fixedStringIndexes(line, args.query, caseSensitive);
-      for (const matchIndex of indexes) {
-        if (
-          !pushMatch({
-            type: "content",
-            path,
-            mediaType,
-            line: lineIndex + 1,
-            column: matchIndex + 1,
-            preview: previewLine(line, matchIndex),
-          })
-        ) {
-          return false;
-        }
-      }
-    }
-    return true;
+    const inText = scanned ?? (bytes ? find.inText(bytes, maxResults - matches.length) : []);
+    return inText.every((match) => pushMatch({ type: "content", path, mediaType, ...match }));
   }
 
   // Entries are read together but searched one by one in walk order, so the
   // results match a search that reads one file at a time.
-  const ahead: Promise<SearchEntry>[] = [];
+  const ahead: Promise<SearchEntry | UnreadFile>[] = [];
+  let starting: FileScan | null = null;
+  let scan = null as FileScan | null;
   try {
     const entries = walk(root.absolute, root.normalized);
     let walking = true;
+    let readAlone = 0;
     for (;;) {
-      while (walking && ahead.length < SEARCH_READ_AHEAD) {
-        const next = await entries.next();
-        if (next.done) walking = false;
-        else ahead.push(next.value());
+      const room = scan ? scan.filesAhead - FILES_PER_BATCH : SEARCH_READ_AHEAD - 1;
+      while (walking && ahead.length <= room) {
+        // A result that is ready may be the last one needed, so it goes first.
+        if (scan && (await Promise.race([ahead[0], Promise.resolve(null)]))) break;
+        const batch: (SearchEntry | UnreadFile)[] = [];
+        while (walking && batch.length < (scan ? FILES_PER_BATCH : 1)) {
+          const next = await entries.next();
+          if (next.done) walking = false;
+          else batch.push(next.value);
+        }
+        if (scan) {
+          ahead.push(...scanEntries(scan, batch));
+          continue;
+        }
+        ahead.push(...batch.map(readEntry));
+        readAlone += batch.filter((entry) => "absolute" in entry).length;
+        if (readAlone >= SEARCH_READ_ALONE && !starting) {
+          const threads = startFileScan({ ...textQuery, maxFileBytes, names }, SEARCH_PROBE_BYTES);
+          starting = threads;
+          void threads.ready.then(() => (scan = threads));
+        }
       }
       const entry = await ahead.shift();
-      if (!entry || !searchEntry(entry)) break;
+      if (!entry || !searchEntry(await readEntry(entry))) break;
     }
   } catch (error) {
     return { ok: false as const, reason: failureReason(error, "search failed") };
   } finally {
+    await starting?.stop();
     await Promise.all(ahead);
   }
 

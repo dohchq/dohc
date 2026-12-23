@@ -340,6 +340,10 @@ pub struct CollectionReconcileResult {
     /// one. Which of them count as added or removed is the automation
     /// claim's decision.
     pub lifecycle: Vec<CollectionRecordLifecycle>,
+    /// Files of the added records that already carry their record id. A
+    /// record without its id is not final: adoption writes the id, or declines
+    /// the record and takes it out again.
+    pub added_paths: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -5479,11 +5483,18 @@ pub fn reconcile_collections_in_tx(
         &moved_record_ids,
         &just_indexed,
     )?;
+    let mut added_paths = Vec::new();
     for binding in &desired {
         let Some(record_id) = binding.record_id.as_deref() else {
             continue;
         };
         if !bound_before.contains(&(record_id, binding.collection_path.as_str())) {
+            if current_ids
+                .get(binding.file_path.as_str())
+                .is_some_and(|written_id| written_id == record_id)
+            {
+                added_paths.push(binding.file_path.clone());
+            }
             lifecycle.push(CollectionRecordLifecycle {
                 kind: CollectionRecordLifecycleKind::Added,
                 record_id: record_id.to_owned(),
@@ -5526,6 +5537,7 @@ pub fn reconcile_collections_in_tx(
         adoptions,
         relation_cleanups,
         lifecycle,
+        added_paths,
     })
 }
 

@@ -233,7 +233,8 @@ export function appendLogBatchInTransaction(
      LIMIT 1`,
   );
   const placedStmt = storage.db.prepare(
-    `SELECT 1 FROM sync_relay_object_moments m JOIN sync_relay_current_files f
+    // CROSS JOIN starts from the object's few moments, not every file in the workspace.
+    `SELECT 1 FROM sync_relay_object_moments m CROSS JOIN sync_relay_current_files f
        ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id AND f.path = m.path AND f.state_relay_seq = m.relay_seq
      WHERE m.workspace_id = ? AND m.object_id = ? LIMIT 1`,
   );

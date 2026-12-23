@@ -7,6 +7,7 @@ import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { createKeyChangeCorrection } from "./key-changes.ts";
 import { createDatasetJournal, type DatasetScope } from "./journal.ts";
 import { createDatasetSupervisor } from "./supervisor.ts";
 import { createDatasetHost, type DatasetAuthority } from "./dataset-host.ts";
@@ -97,7 +98,7 @@ function retained(db: DatabaseSync): number {
 // The journal and ledger alone. A commit's changeset comes from a session
 // over a copy of the dataset, the way the worker prepares one.
 const ledgerSchema =
-  "CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,notes TEXT NOT NULL); CREATE TABLE tags(id INTEGER PRIMARY KEY,name TEXT NOT NULL);";
+  "CREATE TABLE tasks(id TEXT PRIMARY KEY NOT NULL,status TEXT NOT NULL,notes TEXT NOT NULL); CREATE TABLE tags(id ANY PRIMARY KEY NOT NULL,name TEXT NOT NULL) STRICT;";
 const ledgerDefinition: DatasetDefinition = {
   formatVersion: 1,
   datasetId: scope.datasetId,
@@ -182,6 +183,8 @@ function ledger() {
   seed.close();
   const data = new DatabaseSync(":memory:");
   data.exec(ledgerSchema);
+  const before = new DatabaseSync(":memory:");
+  before.exec(ledgerSchema);
   const columns = Object.fromEntries(
     ["tasks", "tags"].map((table) => [
       table,
@@ -191,10 +194,12 @@ function ledger() {
         .map((column) => String(column.name)),
     ]),
   );
+  const keyChanges = createKeyChangeCorrection(data, ["tasks", "tags"], columns);
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   db.exec("PRAGMA journal_mode=WAL;");
   cleanups.push(() => {
     data.close();
+    before.close();
     db.close();
     rmSync(directory, { recursive: true, force: true });
   });
@@ -235,8 +240,9 @@ function ledger() {
   ) {
     const session = data.createSession();
     data.exec(sql);
-    const changeset = session.changeset();
+    const changeset = keyChanges.correct(session.changeset(), () => before);
     session.close();
+    before.exec(sql);
     const result = journal.commitOperation({
       expected: cursor,
       proposalId: `proposal-${key}`,
@@ -325,6 +331,40 @@ it("claims each changed record once per subscribed automation, by table, change 
   expect(f.claims.next(scope.workspaceId)).toBeNull();
   await Promise.resolve();
   expect(f.wakes).toEqual([1, 2, 4].map(() => ({ scope, failed: false, inTransaction: false })));
+});
+
+it("fails only the automation run whose record got an equal id", () => {
+  const f = ledger();
+  f.commit("INSERT INTO tags VALUES(1,'x')");
+  f.claims.subscribe(scope, subscription("collection:tags#any", ["added", "removed"], null, TAGS));
+  f.claims.subscribe(scope, subscription("collection:tags#new", ["added"], null, TAGS));
+  f.claims.subscribe(scope, subscription("collection:tasks#new", ["added"]));
+  f.commit(
+    "UPDATE tags SET id=1.0,name='y'; INSERT INTO tags VALUES(2,'z'); INSERT INTO tasks VALUES('a','Open','first')",
+  );
+  expect(f.recorded).toEqual([1, 2]);
+  expect(
+    drain(f.claims)
+      .map((claim) => `${claim.automationId} ${changeOf(claim).recordId}`)
+      .sort(),
+  ).toEqual([
+    "collection:tags#any 2",
+    "collection:tags#new 1",
+    "collection:tags#new 2",
+    "collection:tasks#new a",
+  ]);
+  expect(
+    f.db
+      .prepare(
+        "SELECT automation_id,error FROM dohc_dataset_automation_claims WHERE state='failed'",
+      )
+      .all(),
+  ).toEqual([
+    {
+      automation_id: "collection:tags#any",
+      error: expect.stringContaining("a new ID that reads the same as its old one"),
+    },
+  ]);
 });
 
 it("never claims an automation's own commit, records it for History, and stops the chain at depth 4", async () => {

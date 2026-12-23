@@ -1,3 +1,4 @@
+import { APP_BACKEND_LONG_PAGE_ROWS } from "./appBackend";
 import { datasetColumnFields, parseDatasetDefinition, type DatasetDefinition } from "./dataset";
 
 /** Display names, source paths and buttons do not change executable rules. */
@@ -35,6 +36,32 @@ export function hasGeneratedDatasetOperations(
   if (definition.operations.some((operation) => operation.kind === "action")) return false;
   return source === generateDatasetOperations(definition);
 }
+
+/**
+ * The generated operations a host runs itself to answer a list page longer than an app may ask for, or one row alone.
+ * Stored and approved rules are always the text above.
+ */
+export function longPageDatasetOperations(definition: DatasetDefinition): string {
+  const source = generateDatasetOperations(definition);
+  // The first line is the definition, whose labels and options may hold any text.
+  const start = source.indexOf("\n");
+  let rules = source.slice(start);
+  for (const [anchor, replacement] of LONG_PAGES) rules = rules.replace(anchor, replacement);
+  return source.slice(0, start) + rules;
+}
+
+const LONG_PAGES: Array<[anchor: string, replacement: string]> = [
+  ["limit > 100)", `limit > ${APP_BACKEND_LONG_PAGE_ROWS})`],
+  // One row is read without the next, which may be too large beside it. The page after the last row is then empty.
+  [
+    "    params.push(limit + 1);\n    const rows",
+    "    params.push(limit === 1 ? 1 : limit + 1);\n    const rows",
+  ],
+  [
+    "const more = rows.length > limit; if (more) rows.pop();\n    const last",
+    "const more = limit === 1 ? rows.length === 1 : rows.length > limit; if (rows.length > limit) rows.pop();\n    const last",
+  ],
+];
 
 const VALID_ANCHOR =
   "    case 'attachment': return typeof value === 'string' && /^[A-Za-z0-9._:-]{1,128}$/.test(value);";
