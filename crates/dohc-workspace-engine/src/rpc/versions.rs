@@ -772,9 +772,15 @@ impl VersionFence {
             return Err(unsettled_fork_error(content_kind));
         }
 
-        let (capture_status, capture_author_json) = lock(&open.capture)
+        let (capture_status, capture_author_json, live_files) = lock(&open.capture)
             .as_ref()
-            .map(|driver| (Arc::clone(driver.status()), driver.author_json()))
+            .map(|driver| {
+                (
+                    Arc::clone(driver.status()),
+                    driver.author_json(),
+                    driver.live_files(),
+                )
+            })
             .ok_or_else(|| {
                 WireError::new(
                     ErrorCode::WorkspaceUnavailable,
@@ -910,6 +916,7 @@ impl VersionFence {
                 &capture_status,
                 &self_writes.scoped(&open.root),
                 capture_author_json,
+                live_files,
                 match &intent {
                     VersionFenceIntent::Undo { operation_id, .. } => {
                         Some((operation_id.as_str(), &unpublished))

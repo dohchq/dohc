@@ -11,7 +11,7 @@ use dohc_engine_protocol::{
     wire::WorkspaceHandle,
 };
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
+use dohc_workspace_engine::{CaptureApplyProbe, EngineService, root_binding::write_root_binding};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use std::sync::Arc;
@@ -905,6 +905,54 @@ async fn a_switch_leaves_text_history_holds_and_deletions_missed() {
     assert_eq!(home.head(&draft, "plan.md"), saved(b"Draft plan\n", "api"));
     assert_eq!(home.head(&draft, "gone.md"), saved(b"Main gone\n", "api"));
     assert_eq!(home.disk("gone.md").as_deref(), Some(&b"Main gone\n"[..]));
+    home.close().await;
+}
+
+/// A file deleted or put back to older text just before a version change,
+/// before running capture recorded it, belongs to the version being left.
+/// Holding capture's gate while the change is made fixes that order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_switch_first_records_what_running_capture_had_not_yet() {
+    let mut home = Home::new().await;
+    save_through_dohc(&home, "main", "Older").await;
+    save_through_dohc(&home, "main", "Main").await;
+    home.close().await;
+    let probe = CaptureApplyProbe::default();
+    home.reopen_on(EngineService::with_capture_apply_probe_for_harness(
+        probe.clone(),
+    ))
+    .await;
+    // Too new for the look capture saves, so only the running one has it.
+    home.write_text("main", "new.md", "Main new\n", "api").await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+
+    probe.pause_next_version_fence();
+    let (switched, ()) = tokio::join!(home.switch("main"), async {
+        probe.wait_until_version_fence_paused().await;
+        for path in ["gone.md", "new.md"] {
+            std::fs::remove_file(home.root().join(path)).expect("delete");
+        }
+        write_file(home.root(), "plan.md", b"Older plan\n");
+        probe.release_version_fence();
+    });
+    switched.expect("switch to main");
+    for (path, text) in [
+        ("gone.md", "Main gone\n"),
+        ("new.md", "Main new\n"),
+        ("plan.md", "Main plan\n"),
+    ] {
+        assert_eq!(home.disk(path).as_deref(), Some(text.as_bytes()), "{path}");
+        assert_eq!(home.head("main", path), saved(text.as_bytes(), "api"));
+    }
+    assert_eq!(home.head(&draft, "gone.md"), None, "the deletion");
+    assert_eq!(home.head(&draft, "new.md"), None, "the new file's deletion");
+    assert_eq!(home.head(&draft, "plan.md"), captured(b"Older plan\n"));
+
+    home.switch(&draft).await.expect("switch to the draft");
+    home.look().await;
+    assert_eq!(home.listing(), ["pic.bin", "plan.md", "rec.yaml"]);
+    assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Older plan\n"[..]));
     home.close().await;
 }
 

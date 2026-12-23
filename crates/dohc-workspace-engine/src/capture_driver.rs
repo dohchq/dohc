@@ -1209,6 +1209,7 @@ pub(crate) struct CaptureDriver {
     /// The epoch is sampled into each layer; a mismatch makes the old layer
     /// restart before it may apply again.
     refresh_epoch: Arc<std::sync::atomic::AtomicU64>,
+    live_files: LiveFiles,
     apply_probe: Option<CaptureApplyProbe>,
     scan: ScanGauge,
     /// Paths `ydoc.open` is waiting on while a fresh import runs.
@@ -1277,6 +1278,8 @@ impl CaptureDriver {
         let drive_status = Arc::clone(&status);
         let drive_author_json = Arc::clone(&author_json);
         let drive_refresh_epoch = Arc::clone(&refresh_epoch);
+        let live_files = LiveFiles::default();
+        let drive_live_files = Arc::clone(&live_files);
         let import_priority = Arc::new(ImportPriority::new({
             let events = events.clone();
             let workspace_id = workspace_id.clone();
@@ -1307,6 +1310,7 @@ impl CaptureDriver {
                 store_freshly_created,
                 open_ready_tx: open_ready_tx.clone(),
                 refresh_epoch: drive_refresh_epoch,
+                live_files: drive_live_files,
                 events,
                 apply_probe,
                 scan: drive_scan,
@@ -1346,6 +1350,7 @@ impl CaptureDriver {
             flush_tx,
             open_ready,
             refresh_epoch,
+            live_files,
             apply_probe: driver_probe,
             scan,
             import_priority,
@@ -1470,6 +1475,14 @@ impl CaptureDriver {
         }
     }
 
+    /// The running layer's files actor, or `None` while no layer runs.
+    pub(crate) fn live_files(&self) -> Option<FilesHandle> {
+        self.live_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     /// Signal shutdown without taking the driver handle. Close uses this to
     /// release a capture pass that currently owns the apply gate, then takes
     /// and joins the driver after it acquires that same gate.
@@ -1491,6 +1504,10 @@ impl CaptureDriver {
         self.task.take()
     }
 }
+
+/// The running layer's files actor, shared with the version fence. The layer
+/// sets it before its first pass lets go of the apply gate.
+type LiveFiles = Arc<Mutex<Option<FilesHandle>>>;
 
 struct FilesLayer {
     files: FilesActor,
@@ -1693,6 +1710,9 @@ impl ManifestSeed {
 /// the identity of the file it read then. See [`crate::capture_stat_hints`]
 /// and [`crate::capture_file_ids`]. An undo seed never uses them.
 ///
+/// The scan before a version change passes hints with no mtimes, so it hashes
+/// every file.
+///
 /// With hints, the seed also lists a head the store leaves off when dohc's
 /// last write at its path put exactly that head there and capture's last
 /// look there saw exactly those bytes (see
@@ -1757,10 +1777,7 @@ async fn manifest_seed(
         // so only a tracked one capture last paired with these exact bytes.
         entries.extend(last_look.into_iter().filter(|entry| {
             !policy_excludes(&policy, &entry.path)
-                && hints
-                    .stat_hints
-                    .seed_mtime_ms(&entry.path, entry.size, &entry.sha256)
-                    > 0
+                && hints.stat_hints.saw(&entry.path, entry.size, &entry.sha256)
         }));
     }
     if entries.is_empty() {
@@ -1971,8 +1988,9 @@ const MAX_FLUSH_CYCLES: u32 = 32;
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FlushOutcome {
     /// Capture is quiet: the reconcile loop reached converged, and every change
-    /// visible on disk at entry has been captured, acknowledged, or deferred
-    /// to a live document session. It does not mean every edit is on disk: a
+    /// the watcher had reported at entry has been captured, acknowledged, or
+    /// deferred to a live document session. A change the watcher has yet to
+    /// report is not covered. It does not mean every edit is on disk: a
     /// live Y.Doc's edits can still be on their way, and the session's settle
     /// or close writes them. False means the cycle bound was hit, the layer is
     /// down, or teardown raced the flush.
@@ -2349,6 +2367,7 @@ struct RealEnv {
     store_freshly_created: bool,
     open_ready_tx: tokio::sync::watch::Sender<bool>,
     refresh_epoch: Arc<std::sync::atomic::AtomicU64>,
+    live_files: LiveFiles,
     events: EngineEvents,
     apply_probe: Option<CaptureApplyProbe>,
     scan: ScanGauge,
@@ -2442,7 +2461,44 @@ async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -
     .unwrap_or_default()
 }
 
+/// What capture last saw on disk, for the scan before a version change: from
+/// the running layer, or from the look it saved when none runs. A change it
+/// has not recorded yet shows as a difference from this look. It holds no
+/// mtimes, so the scan still hashes every file.
+async fn last_look(
+    root: &Path,
+    actor: &ActorHandle,
+    workspace_id: &str,
+    live_files: Option<FilesHandle>,
+) -> SeedHints {
+    let live = match live_files {
+        Some(files) => files.stat_hints(None).await.ok().flatten(),
+        None => None,
+    };
+    let look = match live {
+        Some(live) => crate::capture_stat_hints::seen(live.entries),
+        // No layer, or one that stopped after the fence took its handle.
+        None => {
+            load_seed_hints(actor, workspace_id, root)
+                .await
+                .hints
+                .stat_hints
+        }
+    };
+    SeedHints {
+        stat_hints: look.without_mtimes(),
+        file_ids: FileIds::default(),
+    }
+}
+
 impl RealEnv {
+    fn set_live_files(&self, files: Option<FilesHandle>) {
+        *self
+            .live_files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = files;
+    }
+
     /// Write the files actor's current hints and file ids when its manifest
     /// moved since the last write (or `force` is set, such as on shutdown so
     /// policy narrowing immediately purges excluded entries), each only when
@@ -2961,6 +3017,7 @@ impl DriverEnv for RealEnv {
         if let Some(probe) = &self.apply_probe {
             probe.record_layer_start();
         }
+        self.set_live_files(Some(fresh.files.handle()));
         // The baseline paired every settled file, so the next open can reuse
         // them even if this session ends before a throttled write.
         drop(_apply_guard);
@@ -3159,6 +3216,7 @@ impl DriverEnv for RealEnv {
 
     async fn stop_layer(&mut self, layer: FilesLayer) {
         self.persist_stat_hints(&layer.files.handle(), true).await;
+        self.set_live_files(None);
         layer.stop().await;
     }
 }
@@ -3166,8 +3224,10 @@ impl DriverEnv for RealEnv {
 /// Force the oracle-equivalent pre-switch full scan while the caller owns the
 /// workspace's [`ApplyGate`]. A fresh files actor is seeded from the active
 /// version so deletions are visible, but no watcher is attached: the normal
-/// driver remains alive and simply waits at the gate. Degraded listings fail
-/// before any safe-subset apply, matching the TypeScript switch path.
+/// driver remains alive and simply waits at the gate. `live_files` is that
+/// driver's files actor, whose last look (see [`last_look`]) shows a change it
+/// has not recorded yet. Degraded listings fail before any safe-subset apply,
+/// matching the TypeScript switch path.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn reconcile_full_for_switch(
     root: &Path,
@@ -3177,6 +3237,7 @@ pub(crate) async fn reconcile_full_for_switch(
     status: &Arc<DriverStatus>,
     self_writes: &SelfWriteSuppression,
     author_json: Option<String>,
+    live_files: Option<FilesHandle>,
     undo: Option<(&str, &std::collections::HashSet<String>)>,
     provenance: CaptureProvenance,
     events: EngineEvents,
@@ -3186,7 +3247,11 @@ pub(crate) async fn reconcile_full_for_switch(
     if token.is_cancelled() {
         return Err(SwitchReconcileError::Cancelled);
     }
-    let seed = manifest_seed(root, actor, workspace_id, undo, None)
+    let look = match undo {
+        Some(_) => None,
+        None => Some(last_look(root, actor, workspace_id, live_files).await),
+    };
+    let seed = manifest_seed(root, actor, workspace_id, undo, look.as_ref())
         .await
         .map_err(|_| SwitchReconcileError::Unavailable)?
         .into_scan_seed();

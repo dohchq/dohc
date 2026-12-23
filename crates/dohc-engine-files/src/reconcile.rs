@@ -786,9 +786,10 @@ enum IdentityFill {
     Done,
 }
 
-/// One manifest entry whose hash a later scan may reuse: the mtime the scan
-/// observed with that hash, past the racy-write fence, and the identity of
-/// the file it read, when known.
+/// One manifest entry a scan matched on disk. A later scan may reuse its hash
+/// when it has the mtime the scan observed with that hash, past the racy-write
+/// fence; `0` is none. The identity of the file it read comes with the mtime,
+/// when known.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatHintEntry {
     pub path: String,
@@ -935,13 +936,20 @@ impl ReconcileController {
         self.manifest_revision
     }
 
-    /// Every manifest entry with a recorded mtime pairing (`mtime_ms > 0`),
-    /// in path order. Entries without one carry nothing a later scan could
-    /// reuse.
+    /// Every manifest entry whose bytes a scan matched on disk, in path
+    /// order. One whose file had not settled yet has no mtime pairing
+    /// (`mtime_ms == 0`), so a later scan can't reuse its hash. A seeded
+    /// entry no scan has matched is left out.
     pub fn stat_hints(&self) -> Vec<StatHintEntry> {
         self.manifest
             .iter()
-            .filter(|(_, entry)| entry.mtime_ms > 0)
+            .filter(|(path, entry)| {
+                entry.mtime_ms > 0
+                    || self
+                        .unpaired_paths
+                        .get(*path)
+                        .is_some_and(|settle_at| *settle_at > 0)
+            })
             .map(|(path, entry)| StatHintEntry {
                 path: path.clone(),
                 size: entry.size,
@@ -2214,9 +2222,12 @@ mod stat_hint_tests {
         let after_first = controller.manifest_revision();
         assert_ne!(after_first, before);
         let hints = controller.stat_hints();
-        assert_eq!(hints.len(), 1, "{hints:?}");
-        assert_eq!(hints[0].path, "old.md");
-        assert!(hints[0].mtime_ms > 0);
+        // Both were seen, but only the settled file has a time to reuse.
+        let seen: Vec<_> = hints
+            .iter()
+            .map(|hint| (hint.path.as_str(), hint.mtime_ms > 0))
+            .collect();
+        assert_eq!(seen, [("fresh.md", false), ("old.md", true)]);
         controller
             .acknowledge_capture(
                 &plan,
@@ -2263,12 +2274,15 @@ mod stat_hint_tests {
             panic!("expected a plan");
         };
         assert_ne!(controller.manifest_revision(), after_first);
-        let paths: Vec<_> = controller
+        let seen: Vec<_> = controller
             .stat_hints()
             .into_iter()
-            .map(|hint| hint.path)
+            .map(|hint| (hint.path, hint.mtime_ms > 0))
             .collect();
-        assert_eq!(paths, ["fresh.md", "old.md"]);
+        assert_eq!(
+            seen,
+            [("fresh.md".to_owned(), true), ("old.md".to_owned(), true)]
+        );
     }
 }
 

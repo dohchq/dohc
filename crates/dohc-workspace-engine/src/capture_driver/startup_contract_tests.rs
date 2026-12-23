@@ -72,6 +72,7 @@ async fn failed_first_layer_start_releases_link_drain_in_the_open_workspace() {
         store_freshly_created: true,
         open_ready_tx,
         refresh_epoch: Arc::new(AtomicU64::new(0)),
+        live_files: LiveFiles::default(),
         events,
         apply_probe: None,
         scan: ScanGauge::default(),

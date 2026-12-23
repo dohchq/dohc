@@ -17,6 +17,8 @@
 //!   pending (see `capture_driver::manifest_seed`), so an edit or deletion
 //!   made while dohc was closed reaches History. Without the hint such a
 //!   head stays off the seed: the change is missed, never recorded wrongly.
+//!   The scan before a version change uses the look the same way, from the
+//!   running files actor when there is one, and takes no mtimes from it.
 //! * Reads and writes are best effort. A missing, unreadable, oversized,
 //!   corrupt, foreign or older-format file reads as no hints, and a failed
 //!   write leaves the previous file or none. Open, capture and close never
@@ -109,6 +111,23 @@ impl StatHints {
             _ => 0,
         }
     }
+
+    /// Whether capture last saw exactly these bytes at `path`.
+    pub(crate) fn saw(&self, path: &str, size: u64, sha256_hex: &str) -> bool {
+        self.entries.get(path).is_some_and(|hint| {
+            hint.size == size
+                && is_tracked(path)
+                && decode_sha256_hex(sha256_hex) == Some(hint.sha256)
+        })
+    }
+
+    /// The same look with no mtimes, so a scan seeded with it reuses no hash.
+    pub(crate) fn without_mtimes(mut self) -> Self {
+        for hint in self.entries.values_mut() {
+            hint.mtime_ms = 0;
+        }
+        self
+    }
 }
 
 /// Whether `path` is ordinary workspace content: not secret, not ignored.
@@ -123,9 +142,20 @@ pub(crate) fn persistable_hints(
     entries: impl IntoIterator<Item = dohc_engine_files::StatHintEntry>,
     narrowed: impl Fn(&str) -> bool,
 ) -> StatHints {
+    seen(
+        entries
+            .into_iter()
+            .filter(|entry| is_persistable(entry, &narrowed)),
+    )
+}
+
+/// What the files actor's scans saw, settled or not. Never persisted:
+/// [`persistable_hints`] picks what may be.
+pub(crate) fn seen(
+    entries: impl IntoIterator<Item = dohc_engine_files::StatHintEntry>,
+) -> StatHints {
     let entries = entries
         .into_iter()
-        .filter(|entry| is_persistable(entry, &narrowed))
         .filter_map(|entry| {
             let sha256 = decode_sha256_hex(&entry.sha256)?;
             Some((

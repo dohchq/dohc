@@ -184,7 +184,7 @@ enum Command {
     Close,
 }
 
-/// The manifest's reusable stat pairings at one revision. See
+/// What the manifest's scans saw, at one revision. See
 /// [`FilesHandle::stat_hints`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatHintSnapshot {
@@ -469,8 +469,9 @@ impl FilesHandle {
             .map_err(|_| FilesError::ActorUnavailable)
     }
 
-    /// The committed manifest's entries with a recorded mtime pairing, or
-    /// `None` when the manifest is still at `unless_revision`. Commands run
+    /// The committed manifest's entries a scan matched on disk (see
+    /// [`ReconcileController::stat_hints`]), or `None` when the manifest is
+    /// still at `unless_revision`. Commands run
     /// in order, so the snapshot reflects every acknowledgement sent before
     /// it.
     pub async fn stat_hints(
