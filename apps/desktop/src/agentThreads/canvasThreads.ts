@@ -67,6 +67,8 @@ export function createCanvasThreads(deps: {
       const rows = await load();
       await check(scope, op);
       const result = update(rows);
+      // An Undo or Redo that no longer applies.
+      if (result === false) return result;
       await atomicWriteFile(deps.file, JSON.stringify(rows) + "\n");
       deps.changed();
       return result;

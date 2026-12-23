@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { Bounds, Layout } from "../../canvasLayout";
 import { moveCards, removeCard, restoreCard } from "../../canvasPlacement";
-import { createCanvasUndo, type Step, type ThreadChange } from "./canvasUndo";
+import { createCanvasUndo, type SavedThreads, type Step, type ThreadChange } from "./canvasUndo";
 import { newCanvas } from "./canvasStore";
 
 const at = (x: number, y = 0): Bounds => ({ x, y, width: 300, height: 200 });
@@ -23,9 +23,13 @@ function setup(ids = ["a", "b"]) {
       return changed;
     }),
     isOpen: (_: string, id: string) => open.has(id),
-    saveThreads: vi.fn(async (_c: string, _t: readonly ThreadChange[], _to: string) => true),
+    saveThreads: vi.fn(
+      async (_c: string, threads: readonly ThreadChange[], _to: string): Promise<SavedThreads> => ({
+        done: [...threads],
+        failed: [],
+      }),
+    ),
     show: vi.fn(),
-    used: vi.fn(),
   };
   undo.desk = desk;
   // Someone else's change, which this history doesn't keep.
@@ -142,13 +146,14 @@ it("takes back a run of arrow key presses at once, until another widget or a dra
 });
 
 it("undoes only a notice's own step, once", async () => {
-  const { does, move, back, xs, desk } = setup();
-  const removal = does((l) => removeCard(l, "a"));
+  const { does, move, back, xs } = setup();
+  const dismiss = vi.fn();
+  const removal = does((l) => removeCard(l, "a"), { dismiss });
   move("b", 900);
   back(removal);
   await settled();
   expect(xs()).toEqual({ a: 0, b: 900 });
-  expect(desk.used).toHaveBeenCalledWith(removal);
+  expect(dismiss).toHaveBeenCalledTimes(1);
   back(removal);
   await settled();
   expect(xs()).toEqual({ a: 0, b: 900 });
@@ -166,10 +171,108 @@ it("waits for a thread still being saved, and passes over one that has moved sin
   back();
   await settled();
   expect(desk.saveThreads).not.toHaveBeenCalled();
-  desk.saveThreads.mockResolvedValueOnce(false);
+  desk.saveThreads.mockResolvedValueOnce({ done: [], failed: [] });
   saved();
   await settled();
   expect(desk.saveThreads).toHaveBeenCalledExactlyOnceWith(canvas, [thread], "before");
+  expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("redoes only what Undo took back", async () => {
+  const { does, back, forward, elsewhere, xs } = setup();
+  does((l) =>
+    moveCards(
+      l,
+      new Map([
+        ["a", at(50)],
+        ["b", at(900)],
+      ]),
+    ),
+  );
+  elsewhere((l) => moveCards(l, new Map([["b", at(1200)]])));
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 1200 });
+  // Back where the step began, but not by Undo.
+  elsewhere((l) => moveCards(l, new Map([["b", at(400)]])));
+  forward();
+  await settled();
+  expect(xs()).toEqual({ a: 50, b: 400 });
+});
+
+it("leaves an added or returned widget that was moved since", async () => {
+  const { does, back, forward, elsewhere, xs } = setup(["a"]);
+  does((l) => restoreCard(l, card("c", 800) as never));
+  elsewhere((l) => moveCards(l, new Map([["c", at(820)]])));
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, c: 820 });
+  does((l) => removeCard(l, "a"));
+  back();
+  await settled();
+  elsewhere((l) => moveCards(l, new Map([["a", at(30)]])));
+  forward();
+  await settled();
+  expect(xs()).toEqual({ a: 30, c: 820 });
+});
+
+it("leaves a step made while Undo waited for a save, which ends Redo", async () => {
+  const { undo, canvas, back, forward, move, xs } = setup();
+  move("a", 50);
+  let saved = () => {};
+  const thread = { linkId: "t", before: at(0), after: at(700) };
+  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  back();
+  back();
+  move("b", 900);
+  saved();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 900 });
+  expect(forward()).toBe(false);
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+});
+
+it("redoes at once after an Undo that still waits", async () => {
+  const { undo, desk, canvas, back, forward } = setup();
+  let saved = () => {};
+  const thread = { linkId: "t", before: at(0), after: at(700) };
+  undo.record(canvas, { cards: [], threads: [thread] }, new Promise<void>((r) => (saved = r)));
+  expect(back()).toBe(true);
+  expect(forward()).toBe(true);
+  saved();
+  await settled();
+  expect(desk.saveThreads.mock.calls.map(([, , to]) => to)).toEqual(["before", "after"]);
+});
+
+it("keeps a thread whose save failed for another try", async () => {
+  const { undo, desk, canvas, back, forward, does, xs } = setup();
+  const [t, u] = ["t", "u"].map((linkId) => ({ linkId, before: at(0), after: at(700) }));
+  does((l) => moveCards(l, new Map([["a", at(50)]])), { threads: [t!, u!] });
+  desk.saveThreads.mockResolvedValueOnce({ done: [t!], failed: [u!] });
+  back();
+  await settled();
+  expect(xs()).toEqual({ a: 0, b: 400 });
+  back();
+  await settled();
+  expect(desk.saveThreads).toHaveBeenLastCalledWith(canvas, [u], "before");
+  forward();
+  await settled();
+  expect(desk.saveThreads).toHaveBeenLastCalledWith(canvas, [u], "after");
+  forward();
+  await settled();
+  expect(desk.saveThreads).toHaveBeenLastCalledWith(canvas, [t], "after");
+  expect(xs()).toEqual({ a: 50, b: 400 });
+  expect(undo.run(canvas, "after")).toBe(false);
+});
+
+it("forgets arrow key presses that end where they began", async () => {
+  const { move, back, xs } = setup();
+  move("b", 900);
+  for (const x of [8, 0]) move("a", x, { nudge: true });
+  back();
+  await settled();
   expect(xs()).toEqual({ a: 0, b: 400 });
 });
 

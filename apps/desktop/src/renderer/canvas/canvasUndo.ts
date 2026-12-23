@@ -1,11 +1,4 @@
-import {
-  isKnownCard,
-  isWorkCard,
-  type Bounds,
-  type Card,
-  type KnownCard,
-  type Layout,
-} from "../../canvasLayout";
+import { isKnownCard, isWorkCard, type Bounds, type Card, type Layout } from "../../canvasLayout";
 import { movedBack, removeCard, restoreCard, sameBounds } from "../../canvasPlacement";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { removedCalendar } from "../collections/calendarDateChoice";
@@ -26,19 +19,23 @@ export interface Step {
   nudge?: boolean;
   // For Tidy, the view it was used from.
   view?: CanvasPosition | null;
+  // Takes its notice off screen, once that notice's Undo is used up.
+  dismiss?: () => void;
+  // When it was made, counted in steps and presses of Undo and Redo.
+  made?: number;
 }
+
+export type SavedThreads = Record<"done" | "failed", ThreadChange[]>;
 
 // What the open home does for its history. A reload replaces it, and the steps stay.
 export interface UndoDesk {
   edit(canvas: string, change: (layout: Layout) => Layout): boolean;
   // Whether a widget has an app running or a web page open, which taking it away would close.
   isOpen(canvas: string, id: string): boolean;
-  // Settles once the canvas shows what was saved. False when nothing changed.
-  saveThreads(canvas: string, changes: readonly ThreadChange[], to: Side): Promise<boolean>;
+  // Settles once the canvas shows what was saved, with the threads that changed and the saves that failed.
+  saveThreads(canvas: string, changes: readonly ThreadChange[], to: Side): Promise<SavedThreads>;
   // Brings what a step changed into view.
   show(canvas: string, step: Step, to: Side): void;
-  // Takes back the step's notice, whose Undo is used up.
-  used(step: Step): void;
 }
 
 const LIMIT = 100;
@@ -47,15 +44,19 @@ const shows = (card: Card) =>
   JSON.stringify([card.reference, isWorkCard(card) ? card.view : undefined]);
 
 export function createCanvasUndo(session: WorkspaceSession) {
-  const canvases = new Map<
-    string,
-    // The steps each way, newest last, and the thread saves to wait for.
-    Record<Side, Step[]> & { saving: Promise<unknown> | null }
-  >();
+  // The steps each way, newest last. `saving` is what the next one waits for. `added` and `pressed` are when the
+  // last step was made and the last Undo or Redo pressed.
+  type History = Record<Side, Step[]> & {
+    saving: Promise<unknown> | null;
+    added: number;
+    pressed: number;
+  };
+  const canvases = new Map<string, History>();
+  let clock = 0;
   const of = (canvas: string) => {
     const known = canvases.get(canvas);
     if (known) return known;
-    const made = { before: [], after: [], saving: null };
+    const made: History = { before: [], after: [], saving: null, added: 0, pressed: 0 };
     canvases.set(canvas, made);
     return made;
   };
@@ -81,30 +82,41 @@ export function createCanvasUndo(session: WorkspaceSession) {
   }
 
   // Takes each widget back only where it is still as the step left it, so nobody else's change is undone.
-  function revert(layout: Layout, cards: CardChange[], to: Side, isOpen: (id: string) => boolean) {
-    return cards.reduce((layout, change) => {
+  // `done` is what that changed, for the step the other way.
+  function revert(before: Layout, cards: CardChange[], to: Side, isOpen: (id: string) => boolean) {
+    const done: CardChange[] = [];
+    let layout = before;
+    for (const change of cards) {
       const was = change[other(to)]?.();
       const want = change[to]?.();
       const now = layout.cards.find((card) => card.id === change.id);
-      if (!was) return want && !now ? restoreCard(layout, want as KnownCard) : layout;
-      if (!now || now.reference !== was.reference) return layout;
-      if (!want) {
-        if (isOpen(now.id)) return layout;
-        change[other(to)] = keep(layout.id, now);
-        return removeCard(layout, now.id);
-      }
-      let next: Card;
-      if (shows(was) !== shows(want)) {
-        if (isOpen(now.id)) return layout;
+      let left = change[other(to)];
+      let next = layout;
+      const put = (card: Card) => ({
+        ...layout,
+        cards: layout.cards.map((c) => (c === now ? card : c)),
+      });
+      if (!was) {
+        if (want && !now) next = restoreCard(layout, want);
+      } else if (!now || now.reference !== was.reference) continue;
+      else if (!want) {
+        if (isOpen(now.id) || !sameBounds(now.bounds, was.bounds)) continue;
+        left = keep(layout.id, now);
+        next = removeCard(layout, now.id);
+      } else if (shows(was) !== shows(want)) {
+        if (isOpen(now.id)) continue;
+        left = () => now;
         // Its place stays, since it may have moved since.
-        next = { ...want, bounds: now.bounds, z: now.z };
+        next = put({ ...want, bounds: now.bounds, z: now.z });
       } else {
         const bounds = movedBack(now.bounds, was.bounds, want.bounds);
-        if (!bounds) return layout;
-        next = { ...now, bounds, z: now.z === was.z ? want.z : now.z };
+        if (bounds) next = put({ ...now, bounds, z: now.z === was.z ? want.z : now.z });
       }
-      return { ...layout, cards: layout.cards.map((card) => (card === now ? next : card)) };
-    }, layout);
+      if (next === layout) continue;
+      layout = next;
+      done.push({ ...change, [other(to)]: left });
+    }
+    return { layout, done };
   }
 
   // Whether a nudge carries on from the last one.
@@ -128,41 +140,51 @@ export function createCanvasUndo(session: WorkspaceSession) {
 
   const history = {
     desk: null as UndoDesk | null,
-    // Which step each notice on screen belongs to, by its words. Two with the same words replace each other.
-    notices: new Map<string, Step>(),
     changes,
     record(canvas: string, step: Step, saving?: Promise<unknown>) {
       const c = of(canvas);
       if (saving) hold(c, saving);
+      c.added = step.made = ++clock;
       const last = c.before.at(-1);
-      if (!c.after.length && last && carriesOn(last, step)) {
+      // A press of Undo that still waits takes the last step as it was.
+      if (!c.after.length && last && last.made! > c.pressed && carriesOn(last, step)) {
         for (const card of last.cards) card.after = step.cards.find((n) => n.id === card.id)!.after;
         for (const thread of last.threads)
           thread.after = step.threads.find((n) => n.linkId === thread.linkId)!.after;
+        // Back where they started, there is nothing left to undo.
+        if (
+          last.cards.every((n) => sameBounds(n.before!().bounds, n.after!().bounds)) &&
+          last.threads.every((n) => sameBounds(n.before!, n.after!))
+        )
+          c.before.pop();
         return;
       }
       c.after.length = 0;
       c.before.push(step);
-      if (c.before.length > LIMIT) c.before.shift();
+      if (c.before.length > LIMIT) c.before.shift()!.dismiss?.();
     },
     /**
-     * Undoes or redoes the newest step that still changes something, or only the one given. Answers
-     * whether there was one to try.
+     * Undoes or redoes the newest step that still changes something, or only the one given. A step made while this
+     * waits for a save is left alone. Answers whether there was anything to try.
      */
     run(canvas: string, to: Side, only?: Step): boolean {
       const c = of(canvas);
-      const from = c[to];
-      if (!from.length) return false;
+      if (!c[to].length && !c.saving) return false;
+      const pressed = (c.pressed = ++clock);
       const go = async () => {
-        for (let step; (step = only ?? from.at(-1)) && from.includes(step);) {
-          from.splice(from.lastIndexOf(step), 1);
-          const kept = c[other(to)];
-          kept.push(step);
-          history.desk?.used(step);
-          const done = apply(canvas, step, to);
-          if (typeof done === "boolean" ? done : await done) return;
-          const at = kept.lastIndexOf(step);
-          if (at >= 0) kept.splice(at, 1);
+        const from = c[to];
+        for (;;) {
+          const step = only ?? from.findLast((s) => s.made! < pressed);
+          const at = step ? from.indexOf(step) : -1;
+          if (!step || at < 0) return;
+          from.splice(at, 1);
+          step.dismiss?.();
+          const result = apply(canvas, step, to);
+          const { done, failed } = result instanceof Promise ? await result : result;
+          if (done) put(c, other(to), done, pressed);
+          // What could not be saved stays, to try again.
+          if (failed) put(c, to, failed, pressed);
+          if (done || failed) return;
         }
       };
       hold(c, c.saving ? c.saving.then(go) : go());
@@ -170,28 +192,47 @@ export function createCanvasUndo(session: WorkspaceSession) {
     },
   };
 
+  // Undo keeps the order steps were made in. A step made since the press has ended Redo.
+  function put(c: History, side: Side, step: Step, pressed: number) {
+    if (side === "after") {
+      if (c.added < pressed) c.after.push(step);
+    } else c.before.splice(c.before.findLastIndex((s) => s.made! < step.made!) + 1, 0, step);
+  }
+
   // The next step waits for thread saves still on their way.
-  function hold(c: { saving: Promise<unknown> | null }, next: Promise<unknown>) {
+  function hold(c: History, next: Promise<unknown>) {
     const saving: Promise<unknown> = Promise.allSettled([c.saving, next]).then(() => {
       if (c.saving === saving) c.saving = null;
     });
     c.saving = saving;
   }
 
-  function apply(canvas: string, step: Step, to: Side): boolean | Promise<boolean> {
+  type Applied = { done?: Step; failed?: Step };
+  function apply(canvas: string, step: Step, to: Side): Applied | Promise<Applied> {
     const { desk } = history;
-    if (!desk) return true;
+    if (!desk) return { failed: step };
+    let cards: CardChange[] | undefined;
     const changed =
       !!step.cards.length &&
-      desk.edit(canvas, (layout) =>
-        revert(layout, step.cards, to, (id) => desk.isOpen(canvas, id)),
-      );
-    if (changed) desk.show(canvas, step, to);
-    if (!step.threads.length) return changed;
-    return desk.saveThreads(canvas, step.threads, to).then((saved) => {
-      if (saved && !changed) desk.show(canvas, step, to);
-      return saved || changed;
-    });
+      desk.edit(canvas, (now) => {
+        const { layout, done } = revert(now, step.cards, to, (id) => desk.isOpen(canvas, id));
+        cards = done;
+        return layout;
+      });
+    // The canvas takes no changes just now.
+    if (step.cards.length && !cards) return { failed: step };
+    const kept = { ...step, cards: changed ? cards! : [], dismiss: undefined };
+    const finish = ({ done, failed }: SavedThreads): Applied => {
+      if (!changed && !done.length) return failed.length ? { failed: step } : {};
+      const applied = { ...kept, threads: done };
+      desk.show(canvas, applied, to);
+      return {
+        done: applied,
+        ...(failed.length && { failed: { ...kept, cards: [], threads: failed } }),
+      };
+    };
+    if (!step.threads.length) return finish({ done: [], failed: [] });
+    return desk.saveThreads(canvas, step.threads, to).then(finish);
   }
 
   return history;

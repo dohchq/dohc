@@ -182,6 +182,7 @@ import type {
 import {
   createCanvasUndo,
   type CanvasUndo,
+  type SavedThreads,
   type Side,
   type Step,
   type ThreadChange,
@@ -203,7 +204,7 @@ import {
   startView,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
-import { endTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
@@ -789,13 +790,13 @@ function Desk({
     while (read !== threadRead.current) await (read = threadRead.current);
   }
   // Takes threads to one side of a step, and settles once the canvas shows what was saved. Undo and Redo leave
-  // alone a thread moved since, and one unlinked too long ago stays gone. False when nothing changed.
+  // alone a thread moved since, and one unlinked too long ago stays gone.
   async function saveThreads(
     canvasId: string,
     changes: readonly ThreadChange[],
     to: Side,
     checked = true,
-  ) {
+  ): Promise<SavedThreads> {
     const scope = { workspaceId, canvasId };
     const saves = await Promise.allSettled(
       changes.map(async (change) => {
@@ -809,8 +810,14 @@ function Desk({
             bounds,
             ...(checked && { from: was }),
           });
-        if (was) change.until = (await bridge().unlinkCanvasThread({ ...scope, linkId })).undoUntil;
-        else if (!bounds || Date.now() >= (change.until ?? 0)) return false;
+        if (was) {
+          if (checked) {
+            const links = await threadsOn(workspaceId, canvasId);
+            if (!links.some((link) => link.id === linkId && sameBounds(link.bounds, was)))
+              return false;
+          }
+          change.until = (await bridge().unlinkCanvasThread({ ...scope, linkId })).undoUntil;
+        } else if (!bounds || Date.now() >= (change.until ?? 0)) return false;
         else
           await bridge().linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } });
         return true;
@@ -833,7 +840,13 @@ function Desk({
           cause,
         );
     }
-    return saves.some((save) => save.status === "rejected" || save.value);
+    return {
+      done: changes.filter((_, i) => {
+        const save = saves[i]!;
+        return save.status === "fulfilled" && save.value;
+      }),
+      failed: changes.filter((_, i) => saves[i]!.status === "rejected"),
+    };
   }
   // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
   // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
@@ -848,7 +861,8 @@ function Desk({
       cards = undo.changes(layout, next).filter(({ before, after }) => {
         const card = after?.();
         if (!card || before?.().reference === card.reference || !isKnownCard(card)) return true;
-        const kind = sourceFor(card)?.kind;
+        // A source placed just now is not resolved yet.
+        const { kind } = sources.current.get(card.reference) ?? sourceFor(card) ?? {};
         return kind !== "app" && kind !== "browser";
       });
       return next;
@@ -863,14 +877,9 @@ function Desk({
   // Says what a change did. Its Undo and the Undo key take back the same step, once.
   function announce(message: string, canvas: string, step: Step, until?: number) {
     const run = () => void undo.run(canvas, "before", step);
-    undo.notices.set(message, step);
-    runtime.notices.showSuccess(
+    step.dismiss = runtime.notices.showSuccess(
       message,
       !step.cards.length && !step.threads.length ? undefined : until ? { run, until } : run,
-      undefined,
-      undefined,
-      undefined,
-      "canvas-change:" + message,
     );
   }
   function removeWidgets(canvas: string, cards: readonly Card[], threads: ThreadChange[]) {
@@ -889,7 +898,7 @@ function Desk({
       announce("Removed from canvas.", canvas, step);
     } else
       void saving?.then(() => {
-        const until = threads[0]?.until;
+        const until = threads.find((thread) => thread.until)?.until;
         if (until && live.current && selected.current === canvas)
           announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, until);
       });
@@ -929,13 +938,6 @@ function Desk({
         width: Math.max(...places.map((b) => b.x + b.width)) - x,
         height: Math.max(...places.map((b) => b.y + b.height)) - y,
       });
-    },
-    used(step) {
-      for (const [message, shown] of undo.notices)
-        if (shown === step) {
-          undo.notices.delete(message);
-          runtime.notices.clearIdentity("canvas-change:" + message);
-        }
     },
   };
   const [drawing, setDrawing] = useState<string>();
@@ -2616,9 +2618,10 @@ function Desk({
       focus === document.body ||
       focus?.matches(".cv-stage, .cv-card, .cv-grip") ||
       (focus?.matches("button:not([data-cv-undo])") &&
+        !focus.closest('[role="menu"], .cv-pop') &&
         focus.closest(".cv-top, .cv-footer, .cv-head"));
     if (!id || !onCanvas || sheet || expanded || drawing) return false;
-    if (hasBlockingModal() || stage.current?.moving()) return false;
+    if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
     return undo.run(id, command === "undo" ? "before" : "after");
   });
   useEffect(() => onEditHistory(document.body, undoKey), []);

@@ -120,8 +120,6 @@ export function tidyCards<T extends { bounds: Bounds }>(
   });
 }
 
-// Where Undo returns a widget Tidy moved. Null once it lies somewhere else.
-
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],
