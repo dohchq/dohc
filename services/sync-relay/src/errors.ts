@@ -226,6 +226,8 @@ export class RelayError extends Error {
   limit?: QuotaLimit;
   /** `proposal-file-live`: the files edited live, so the owner can stop live editing for each. */
   files?: readonly { objectId: string; path: string | null }[];
+  /** How long to wait before asking again, when it isn't the code's usual time. */
+  retryAfterSeconds?: number;
 
   constructor(
     readonly code: RelayErrorCode,
@@ -262,10 +264,24 @@ export function notFound(): RelayError {
   return new RelayError("not_found");
 }
 
+/** Whether the server was too busy to check the request, which refuses nothing and says to ask again. */
+export function isServerBusy(error: unknown): error is RelayError {
+  return error instanceof RelayError && error.code === "server_busy";
+}
+
+/** When to ask again, for an answer that says the server is busy. */
+export function retryAfter(status: number, code: string): Record<string, string> {
+  return status === 503 && (code === "server_busy" || code === "personal_agent_unavailable")
+    ? { "retry-after": "2" }
+    : {};
+}
+
 export function errorBody(code: RelayErrorCode): Response {
+  const status = RELAY_ERROR_STATUSES[code];
   return jsonResponse(
     { ok: false, error: RELAY_ERROR_MESSAGES[code], code },
-    RELAY_ERROR_STATUSES[code],
+    status,
+    retryAfter(status, code),
   );
 }
 
@@ -299,6 +315,9 @@ export function errorResponse(error: unknown, { owner = false } = {}): Response 
         ...(owner && error.limit ? { limit: error.limit } : {}),
       },
       error.statusCode,
+      error.retryAfterSeconds === undefined
+        ? retryAfter(error.statusCode, error.code)
+        : { "retry-after": String(error.retryAfterSeconds) },
     );
   }
   if (error instanceof UnauthorizedError) {
@@ -315,6 +334,13 @@ export function errorResponse(error: unknown, { owner = false } = {}): Response 
     site === undefined ? serverLogLine(error) : `${serverLogLine(error)} at ${site}`,
   );
   return errorBody("internal_error");
+}
+
+/** A busy answer no cache keeps. */
+export function privateBusy(): Response {
+  const response = errorBody("server_busy");
+  response.headers.set("cache-control", "private, no-store");
+  return response;
 }
 
 /** The status a request line shows when the client closed the request before its answer (nginx's 499). */

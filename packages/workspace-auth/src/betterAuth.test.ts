@@ -933,7 +933,7 @@ describeWithPostgres("session kinds", () => {
         .rows[0]!.id;
     const sessions = createPostgresAccountSessions(pool);
     const current = (userId: string, sessionId: string) =>
-      sessions.phoneSessionIsCurrent({ userId, sessionId });
+      sessions.phoneSessionIsCurrent({ userId, sessionId }, new Request("https://relay.test/"));
     const phone = await sessionIdOf(await deviceSignIn("dohc-phone", email));
     const desktop = await sessionIdOf(await deviceSignIn("dohc-desktop", email));
     expect(await current(user.id, phone)).toBe(true);
