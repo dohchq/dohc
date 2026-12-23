@@ -1911,7 +1911,10 @@ export function createDatasetHandler<
             let named = await byName(false);
             // This computer's copy can be behind a rename, and its server takes a change made under
             // the old rules. So a change goes by the server's names, as does a name the copy lacks.
-            if ("refused" in named.call || !named.call.readOnly)
+            if (
+              "refused" in named.call ||
+              (!named.call.readOnly && input.idempotencyKey !== undefined)
+            )
               try {
                 named = await byName(true);
               } catch (error) {
@@ -1926,7 +1929,7 @@ export function createDatasetHandler<
               return {
                 kind: "refused" as const,
                 code: "idempotency_key_required",
-                message: `${input.operation} changes records, so send an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with the same key and it saves once.`,
+                message: `${input.operation} changes records, so send expectedDatasetId "${input.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
               };
             try {
               const { place, ...answer } = await data.invoke({

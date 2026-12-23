@@ -1032,7 +1032,7 @@ export async function createOwnerDatasetCopy(
           });
           authorize(signal);
           // The copy reads only under rules it has. An update already running may predate these.
-          if (approved.revisionSha256 !== known?.revisionSha256)
+          if (approved.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
             await within(firstOpenMs, (updating ?? Promise.resolve()).then(update));
           authorize(signal);
           return approved;

@@ -269,6 +269,27 @@ it("saves a call by name once when its answer is lost, before and after a field 
   await byName("add", { values: { "Full name": "Bo" } }, "add-bo");
   expect(await names("Full name")).toEqual(["Ada", "Bo"]);
 });
+it("never sends a retry to another Collection that has taken the path", async () => {
+  const f = await fixture();
+  const add = {
+    action: "call" as const,
+    workspaceId: "w",
+    datasetPath: "people/dataset.json",
+    operation: "add",
+    input: { values: { Name: "Ada" } },
+  };
+  const refused = await f.handler("owner", add);
+  if (refused.kind !== "refused") throw new Error("Expected a refusal");
+  // What the refusal says to send, the first time and again when no answer comes.
+  const [, expectedDatasetId] = /expectedDatasetId "([^"]+)"/.exec(refused.message)!;
+  const keyed = { ...add, idempotencyKey: "add-ada", expectedDatasetId };
+  expect(await f.handler("owner", keyed)).toMatchObject({ kind: "invoked", replayed: false });
+
+  const other = JSON.parse(f.files.get("people/dataset.json")!) as DatasetDefinition;
+  f.files.set("people/dataset.json", JSON.stringify({ ...other, datasetId: id(99) }));
+  invalidateDatasetAddresses({ workspaceId: "w" });
+  await expect(f.handler("owner", keyed)).rejects.toThrow("This Collection moved.");
+});
 const call = (revision: DatasetRevision, operationId: string, input = {}, key = "read") => ({
   datasetId: id(1),
   revision: revision.revision,
