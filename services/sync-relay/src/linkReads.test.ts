@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { TokenBucketLimiter } from "@dohc/service-http";
 
@@ -228,7 +229,7 @@ async function createLink(
         OWNER,
         `/sync/${WORKSPACE}/shares`,
         jsonBody({
-          recipientUserId: RECIPIENT,
+          recipientUserId: `link-seed-${randomUUID()}`,
           paths: input.paths,
           access: input.access,
           ...(input.versionId === undefined ? {} : { versionId: input.versionId }),

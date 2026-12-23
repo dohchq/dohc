@@ -255,8 +255,8 @@ describe("the proposal route's level gate", () => {
     const granter = new Granter(h);
     await granter.write("object-in", "docs/in.md", "granter one");
 
-    const view = await createShare(h, "view");
-    const comment = await createShare(h, "comment");
+    const view = await createShare(h, "view", { paths: ["docs", "view"] });
+    const comment = await createShare(h, "comment", { paths: ["docs", "comment"] });
     const version = await createShare(h, "edit", { paths: [], versionId: "v1" });
     const edit = await createShare(h, "edit");
 

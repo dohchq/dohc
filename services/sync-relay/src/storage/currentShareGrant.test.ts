@@ -11,7 +11,7 @@ import type { SyncRelayShareGrantRow } from "./types";
 
 afterEach(closeTestStorages);
 
-const selectorJson = JSON.stringify({ paths: ["docs"], versionId: null });
+const selectorFor = (path: string) => JSON.stringify({ paths: [path], versionId: null });
 const named: SyncRelayShareGrantRow = {
   grantId: "named",
   shareId: "s",
@@ -32,7 +32,13 @@ async function fixture() {
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   for (const shareId of ["s", "other"]) {
     storage.createShare({
-      share: { shareId, workspaceId: "w", granterUserId: "owner", selectorJson, createdAtMs: 1 },
+      share: {
+        shareId,
+        workspaceId: "w",
+        granterUserId: "owner",
+        selectorJson: selectorFor(shareId),
+        createdAtMs: 1,
+      },
       grant: { ...named, grantId: `${shareId}-named`, shareId },
     });
   }

@@ -776,7 +776,7 @@ function addShare(
       shareId: `s-${id}`,
       workspaceId,
       granterUserId: ownerUserId,
-      selectorJson: JSON.stringify({ paths: ["app", "shared"], versionId: null }),
+      selectorJson: JSON.stringify({ paths: ["app", "shared", id], versionId: null }),
       createdAtMs: 1,
     },
     grant: {

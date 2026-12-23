@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { print, type Layout } from "@dohc/workspace-contracts/canvas";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
@@ -222,7 +223,12 @@ async function canvasLink(
       request(
         OWNER,
         `/sync/${WORKSPACE}/shares`,
-        jsonBody({ recipientUserId: RECIPIENT, paths: [CANVAS], access, versionId }),
+        jsonBody({
+          recipientUserId: `link-seed-${randomUUID()}`,
+          paths: [CANVAS],
+          access,
+          versionId,
+        }),
       ),
     ),
   );

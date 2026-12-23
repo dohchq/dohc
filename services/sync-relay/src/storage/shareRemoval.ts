@@ -287,12 +287,16 @@ export function undoShareRemoval(
         .run(grantId);
       if (grant.principalKind === "link" || grant.parentGrantId !== null) continue;
       // Undo puts back what was removed, so only a share made since is in its way.
+      // An account's address counts too, so an invitation waiting there is found.
+      const { recipient } = input;
       refuseSecondFileShare(
         storage,
         input.shareId,
         {
-          userId: grant.principalUserId ?? input.recipient?.userId ?? null,
-          email: grant.principalEmail,
+          userId: grant.principalUserId ?? recipient?.userId ?? null,
+          email:
+            grant.principalEmail ??
+            (recipient && recipient.userId === grant.principalUserId ? recipient.email : null),
         },
         grant.revokedAtMs ?? 0,
       );

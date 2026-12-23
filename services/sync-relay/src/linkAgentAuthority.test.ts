@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { hashAgentCredential, pkceS256Challenge } from "./linkSecurity";
 import { linkRefusal, opaqueLinkRefusal } from "./linkRefusal";
@@ -140,7 +141,7 @@ async function createLink(
   workspaceId = WORKSPACE,
 ): Promise<Link> {
   const shareId = await createShare(f.h, OWNER, workspaceId, {
-    recipientUserId: "seed-recipient",
+    recipientUserId: `link-seed-${randomUUID()}`,
     paths,
     access: access === "edit" ? "edit" : "view",
   });
