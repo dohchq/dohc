@@ -176,12 +176,10 @@ impl Home {
     /// so capture's next look pairs them with their bytes.
     fn settle(&self, paths: &[&str]) {
         for path in paths {
-            std::fs::File::options()
-                .write(true)
-                .open(self.root().join(path))
-                .expect("open settled file")
-                .set_modified(SystemTime::now() - Duration::from_secs(3_600))
-                .expect("age file");
+            stamp(
+                &self.root().join(path),
+                SystemTime::now() - Duration::from_secs(3_600),
+            );
         }
     }
 
@@ -217,6 +215,15 @@ impl Home {
         )
         .ok()
     }
+}
+
+fn stamp(file: &std::path::Path, modified: SystemTime) {
+    std::fs::File::options()
+        .write(true)
+        .open(file)
+        .expect("open file to stamp")
+        .set_modified(modified)
+        .expect("stamp file");
 }
 
 fn sha(bytes: &[u8]) -> String {
@@ -450,12 +457,10 @@ async fn without_a_last_look_a_change_while_closed_stays_missed() {
         .await;
     home.settle(&["narrowed.md"]);
     // Inside the racy-write fence however slowly the test runs.
-    std::fs::File::options()
-        .write(true)
-        .open(home.root().join("fresh.md"))
-        .expect("open fresh.md")
-        .set_modified(SystemTime::now() + Duration::from_secs(60))
-        .expect("stamp fresh.md");
+    stamp(
+        &home.root().join("fresh.md"),
+        SystemTime::now() + Duration::from_secs(60),
+    );
     home.look().await;
     let draft = home.create_version("Draft").await;
     home.look().await;
@@ -892,8 +897,9 @@ async fn a_new_version_includes_missed_edits() {
     home.close().await;
 }
 
-/// Bytes History already holds may only be old, so a switch still does not
-/// take them for an edit. Neither does it notice a deletion.
+/// Bytes History already holds may only be old. With no last look at the draft
+/// that shows otherwise, a switch does not take them for an edit, and does not
+/// notice a deletion.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_leaves_text_history_holds_and_deletions_missed() {
     let (home, draft) = missed_in_draft(|home| {
@@ -908,35 +914,59 @@ async fn a_switch_leaves_text_history_holds_and_deletions_missed() {
     home.close().await;
 }
 
+/// Switch to `version` after a `change` that running capture had no chance to
+/// record. The change is made while the switch holds capture's gate.
+async fn switch_right_after(
+    home: &Home,
+    probe: &CaptureApplyProbe,
+    version: &str,
+    change: impl FnOnce(&std::path::Path),
+) -> Result<Value, String> {
+    probe.pause_next_version_fence();
+    let (switched, ()) = tokio::join!(home.switch(version), async {
+        probe.wait_until_version_fence_paused().await;
+        change(home.root());
+        probe.release_version_fence();
+    });
+    switched
+}
+
+async fn reopen_with_probe(home: &mut Home) -> CaptureApplyProbe {
+    let probe = CaptureApplyProbe::default();
+    home.reopen_on(EngineService::with_capture_apply_probe_for_harness(
+        probe.clone(),
+    ))
+    .await;
+    probe
+}
+
 /// A file deleted or put back to older text just before a version change,
 /// before running capture recorded it, belongs to the version being left.
-/// Holding capture's gate while the change is made fixes that order.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_switch_first_records_what_running_capture_had_not_yet() {
     let mut home = Home::new().await;
     save_through_dohc(&home, "main", "Older").await;
     save_through_dohc(&home, "main", "Main").await;
     home.close().await;
-    let probe = CaptureApplyProbe::default();
-    home.reopen_on(EngineService::with_capture_apply_probe_for_harness(
-        probe.clone(),
-    ))
-    .await;
-    // Too new for the look capture saves, so only the running one has it.
+    let probe = reopen_with_probe(&mut home).await;
+    // Too new for the look capture saves, however slowly the test runs, so
+    // only the running one has it.
     home.write_text("main", "new.md", "Main new\n", "api").await;
+    stamp(
+        &home.root().join("new.md"),
+        SystemTime::now() + Duration::from_secs(60),
+    );
     let draft = home.create_version("Draft").await;
     home.look().await;
 
-    probe.pause_next_version_fence();
-    let (switched, ()) = tokio::join!(home.switch("main"), async {
-        probe.wait_until_version_fence_paused().await;
+    switch_right_after(&home, &probe, "main", |root| {
         for path in ["gone.md", "new.md"] {
-            std::fs::remove_file(home.root().join(path)).expect("delete");
+            std::fs::remove_file(root.join(path)).expect("delete");
         }
-        write_file(home.root(), "plan.md", b"Older plan\n");
-        probe.release_version_fence();
-    });
-    switched.expect("switch to main");
+        write_file(root, "plan.md", b"Older plan\n");
+    })
+    .await
+    .expect("switch to main");
     for (path, text) in [
         ("gone.md", "Main gone\n"),
         ("new.md", "Main new\n"),
@@ -953,6 +983,36 @@ async fn a_switch_first_records_what_running_capture_had_not_yet() {
     home.look().await;
     assert_eq!(home.listing(), ["pic.bin", "plan.md", "rec.yaml"]);
     assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Older plan\n"[..]));
+    home.close().await;
+}
+
+/// Renaming only the case of a folder, or of a file along with new text, leaves
+/// the old name reaching the file, so nothing proves it gone. A version change
+/// goes ahead, and the version being left keeps the new text.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_name_that_only_changed_case_does_not_refuse_a_switch() {
+    let mut home = Home::new().await;
+    let probe = reopen_with_probe(&mut home).await;
+    for path in ["docs/a.md", "readme.md"] {
+        home.write_text("main", path, "Main text\n", "api").await;
+    }
+    home.look().await;
+    let draft = home.create_version("Draft").await;
+    home.look().await;
+
+    switch_right_after(&home, &probe, "main", |root| {
+        std::fs::rename(root.join("docs"), root.join("Docs")).expect("rename the folder");
+        std::fs::remove_file(root.join("readme.md")).expect("remove the old name");
+        write_file(root, "README.md", b"Draft text\n");
+    })
+    .await
+    .expect("switch to main");
+    assert_eq!(home.head(&draft, "README.md"), captured(b"Draft text\n"));
+    for path in ["docs/a.md", "readme.md"] {
+        assert_eq!(home.disk(path).as_deref(), Some(&b"Main text\n"[..]));
+        assert_eq!(home.head("main", path), saved(b"Main text\n", "api"));
+    }
     home.close().await;
 }
 

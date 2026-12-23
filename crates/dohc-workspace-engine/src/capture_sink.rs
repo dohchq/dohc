@@ -2,7 +2,7 @@
 
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_crypto::{SecretDataKey, create_key_file, load_key_file};
-use dohc_engine_domain::{AutomationClaim, DomainError};
+use dohc_engine_domain::{AutomationClaim, CaptureManifestSeedEntry, DomainError};
 use dohc_engine_files::media::is_text_media_type;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use dohc_engine_files::{
@@ -21,7 +21,8 @@ use dohc_engine_runtime::{
     NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -2283,6 +2284,58 @@ fn path_containment_with_root<'a>(
     // same canonical pathname remains indistinguishable by path, the same
     // identity limitation as the previous per-read resolution.
     contained_parent(canonical_root, rel_path, &canonical_parent)
+}
+
+/// The entries whose file the disk stores under exactly that path or no longer
+/// has. One it still reaches through a link or another spelling was moved or
+/// renamed, and the scan can't always prove that its old path is gone.
+pub(crate) fn stored_or_gone(
+    root: &Path,
+    entries: Vec<CaptureManifestSeedEntry>,
+) -> Vec<CaptureManifestSeedEntry> {
+    let mut by_folder: BTreeMap<String, Vec<CaptureManifestSeedEntry>> = BTreeMap::new();
+    for entry in entries {
+        let folder = entry.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+        by_folder.entry(folder.to_owned()).or_default().push(entry);
+    }
+    let folders: Vec<&String> = by_folder.keys().collect();
+    let spellings = dohc_engine_files::reconcile::PageDiskSpellings::new(&folders);
+    let mut kept = Vec::new();
+    // One listing a folder: asking the disk how it spells each file costs
+    // several times what the scan does.
+    for (folder, entries) in by_folder {
+        let Some(names) = folder_names(root, &folder, &spellings) else {
+            continue;
+        };
+        kept.extend(entries.into_iter().filter(|entry| {
+            let name = entry.path.rsplit('/').next().unwrap_or_default();
+            names.contains(OsStr::new(name))
+                || std::fs::symlink_metadata(root.join(&entry.path))
+                    .is_err_and(|error| absent_error(&error))
+        }));
+    }
+    kept
+}
+
+/// The names the disk lists in `folder`, or no names when it is gone. `None`
+/// when the disk reaches it another way or can't list it.
+fn folder_names(
+    root: &Path,
+    folder: &str,
+    spellings: &dohc_engine_files::reconcile::PageDiskSpellings,
+) -> Option<HashSet<OsString>> {
+    let absolute = root.join(folder);
+    let listed = if spellings.matches(root, folder) {
+        std::fs::read_dir(absolute)
+            .and_then(|listed| listed.map(|entry| Ok(entry?.file_name())).collect())
+            .map(Some)
+    } else {
+        std::fs::symlink_metadata(absolute).map(|_| None)
+    };
+    match listed {
+        Err(error) if absent_error(&error) => Some(HashSet::new()),
+        listed => listed.ok().flatten(),
+    }
 }
 
 /// The canonical location `rel_path` would have if NO ancestor were a

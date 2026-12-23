@@ -938,8 +938,9 @@ impl ReconcileController {
 
     /// Every manifest entry whose bytes a scan matched on disk, in path
     /// order. One whose file had not settled yet has no mtime pairing
-    /// (`mtime_ms == 0`), so a later scan can't reuse its hash. A seeded
-    /// entry no scan has matched is left out.
+    /// (`mtime_ms == 0`), so a later scan can't reuse its hash. An entry
+    /// seeded with no time is left out until a scan matches it, and can then
+    /// join without moving [`Self::manifest_revision`].
     pub fn stat_hints(&self) -> Vec<StatHintEntry> {
         self.manifest
             .iter()

@@ -413,6 +413,7 @@ async fn a_seed_takes_a_remembered_identity_only_with_its_stat_hint() {
             |_| false,
         ),
         file_ids: persistable_file_ids(&remembered, |_| false),
+        exact_names: false,
     };
     assert_eq!(hints.file_ids.len(), 2);
 
@@ -435,9 +436,7 @@ async fn a_seed_takes_a_remembered_identity_only_with_its_stat_hint() {
         .expect("encode the saved look");
     crate::capture_stat_hints::write_stat_hints(actor.location().folder(), &saved)
         .expect("save the look");
-    let look = last_look(&root, &actor, WORKSPACE_ID, None)
-        .await
-        .stat_hints;
+    let look = last_look(&actor, WORKSPACE_ID, None).await.stat_hints;
     assert!(look.saw("hinted.md", hinted.size, &hinted.sha256));
     assert_eq!(
         look.seed_mtime_ms("hinted.md", hinted.size, &hinted.sha256),
