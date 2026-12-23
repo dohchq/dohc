@@ -1,7 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
-import { routeParam } from "../../workspace/fileRoute";
+import { fileRoute } from "../../workspace/fileRoute";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import {
   safeBrowserTitle,
@@ -34,12 +34,7 @@ export type Source =
   | { kind: "loading" | "unavailable" }
   | { kind: "list"; name: string; presentation?: string; caption?: string }
   | { kind: "page" | "sketch" | "file" | "app"; name: string };
-type Route =
-  | {
-      pathname: "/page" | "/file" | "/sketch" | "/document-collection";
-      params: Record<string, string>;
-    }
-  | "/app-run";
+type Route = ReturnType<typeof fileRoute> | "/app-run";
 type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
   data: Pick<
@@ -100,7 +95,6 @@ function sourceOf(to: WorkDestination, host: Host): Source {
 export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const { data, signIn, apps } = host;
   const { workspaceId, instance } = canvas;
-  const scope = { workspace: routeParam(workspaceId), instance: String(instance) };
   const live = () =>
     !closed &&
     !data.joined &&
@@ -219,10 +213,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     }
     const folder = to?.kind === "file" && to.objectId ? documentCollectionFolder(to.path) : null;
     if (folder && source.kind === "list") {
-      return host.push({
-        pathname: "/document-collection",
-        params: { ...scope, path: routeParam(folder) },
-      });
+      return host.push(fileRoute("document-collection", workspaceId, folder, { instance }));
     }
     if (
       to?.kind === "file" &&
@@ -237,8 +228,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         const same = held?.kind === source.kind && "objectId" in held && held.objectId === objectId;
         data.invalidate(view, held !== null && !same);
       }
-      const params = { ...scope, path: routeParam(path), objectId: routeParam(objectId) };
-      return host.push({ pathname: `/${source.kind}`, params });
+      return host.push(fileRoute(source.kind, workspaceId, path, { objectId, instance }));
     }
   }
   return {

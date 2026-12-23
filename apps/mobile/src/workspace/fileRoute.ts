@@ -11,7 +11,12 @@ export function fileRoute<S extends FileScreen>(
   screen: S,
   workspaceId: string,
   path: string,
-  to: { readonly objectId?: string; readonly heading?: string } = {},
+  to: {
+    readonly objectId?: string;
+    readonly heading?: string;
+    /** Set when the screen must also refuse once this workspace has been closed and opened again. */
+    readonly instance?: number;
+  } = {},
 ) {
   const params: Record<string, string> = {
     workspace: routeParam(workspaceId),
@@ -19,6 +24,7 @@ export function fileRoute<S extends FileScreen>(
   };
   if (to.objectId) params.objectId = routeParam(to.objectId);
   if (to.heading) params.heading = routeParam(to.heading);
+  if (to.instance !== undefined) params.instance = String(to.instance);
   // When it was tapped, for the page's timings.
   if (screen === "page") params.t0 = String(Date.now());
   return { pathname: `/${screen}` as const, params };
