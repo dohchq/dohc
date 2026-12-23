@@ -322,6 +322,41 @@ it("does not accept authority or raw SQL in an invocation", async () => {
   expect(f.host.invoke).not.toHaveBeenCalled();
 });
 
+it("saves many records through one owner request, and takes no authority or more than 500 rows", async () => {
+  const f = fixture();
+  const rows = [{ input: { name: "Ada" }, idempotencyKey: "a" }];
+  const request = {
+    action: "invokeMany",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    rows,
+  };
+  const outcomes = [{ kind: "saved", result: {}, revision: 1, replayed: false }];
+  const invokeMany = vi.fn(async (_input: unknown) => ({ rows: outcomes }));
+  Object.assign(f.host, { invokeMany });
+  expect(await f.handler("window", request)).toMatchObject({
+    kind: "invoked-many",
+    rows: outcomes,
+  });
+  expect(invokeMany.mock.calls[0]![0]).toMatchObject({ datasetId, operationId: datasetId, rows });
+  for (const refused of [
+    { ...request, caller: { kind: "owner" } },
+    { ...request, rows: [] },
+    { ...request, rows: [{ ...rows[0], caller: { kind: "owner" } }] },
+    {
+      ...request,
+      rows: Array.from({ length: 501 }, (_, n) => ({ input: {}, idempotencyKey: String(n) })),
+    },
+  ])
+    await expect(f.handler("window", refused)).rejects.toThrow();
+  f.workspace.shareView = { shareId: "shared" };
+  await expect(f.handler("window", request)).rejects.toThrow(/original workspace/);
+  expect(invokeMany).toHaveBeenCalledOnce();
+});
+
 it("keeps recovery owner-only and rejects mismatched approval scope", async () => {
   const f = fixture();
   const prepared = await f.handler("window", {

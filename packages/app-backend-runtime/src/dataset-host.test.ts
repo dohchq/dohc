@@ -2218,6 +2218,33 @@ it("preserves compatible apps and grants across generated additive evolutions wh
   expect(page1.rows).toHaveLength(1);
   expect(page1.nextCursor).not.toBeNull();
 
+  // A longer page the host asks for keeps the rev-1 field ceiling, for the app and for a preview.
+  const longPage = async (input: JsonValue, app: boolean) =>
+    (
+      await f.host.invoke("owner", {
+        ...scope,
+        revision: 1,
+        revisionSha256: rev1.revisionSha256,
+        operationId: id(7),
+        input,
+        idempotencyKey: crypto.randomUUID(),
+        pageRows: 900,
+        ...(app ? { access: { kind: "app" as const, appId: "form" } } : {}),
+      })
+    ).result as { rows: Array<{ values: Record<string, unknown> }>; nextCursor: unknown };
+  for (const app of [true, false]) {
+    const long = await longPage({ limit: 1 }, app);
+    expect(long.rows).toHaveLength(2);
+    for (const row of long.rows) expect(Object.keys(row.values).sort()).toEqual([id(3), id(4)]);
+    expect(await longPage({ search: "top-secret-token", limit: 1 }, app)).toMatchObject({
+      rows: [],
+      nextCursor: null,
+    });
+    await expect(
+      longPage({ sort: { fieldId: id(9), direction: "asc" }, limit: 1 }, app),
+    ).rejects.toThrow("Check the fields and try again.");
+  }
+
   await expect(
     f.host.invoke("owner", {
       ...scope,
@@ -2319,4 +2346,204 @@ it("short-circuits resolveCompatibleDatasetRevision without querying the catalog
   });
   expect(fromCatalog.revisionSha256).toBe(approved.revisionSha256);
   expect(prepareSpy).toHaveBeenCalled();
+});
+
+it("saves a batch as single saves would, row by row, with the same records, refusals and automations", async () => {
+  const run = async (together: boolean) => {
+    const f = await linkReadFixture();
+    f.host.automationClaims.subscribe(scope, {
+      automationId: "watch",
+      tableId: id(2),
+      kinds: ["added", "changed"],
+      fieldIds: null,
+      definitionHash: "a".repeat(64),
+    });
+    const base = {
+      ...scope,
+      revision: 1,
+      revisionSha256: f.revision.revisionSha256,
+    };
+    const change = async (operationId: string, rows: [string, JsonValue][]) => {
+      if (together)
+        return (
+          await f.host.invokeMany("owner", {
+            ...base,
+            operationId,
+            rows: rows.map(([idempotencyKey, input]) => ({ idempotencyKey, input })),
+          })
+        ).rows;
+      const outcomes = [];
+      for (const [idempotencyKey, input] of rows)
+        try {
+          const { result, revision, replayed } = await f.host.invoke("owner", {
+            ...base,
+            operationId,
+            input,
+            idempotencyKey,
+          });
+          outcomes.push({ kind: "saved" as const, result, revision, replayed });
+        } catch (error) {
+          const { refusal } = error as { refusal?: { code: string; message: string } };
+          if (!refusal) throw error;
+          outcomes.push({ kind: "refused" as const, ...refusal });
+        }
+      return outcomes;
+    };
+    const made = await change(id(6), [
+      ["one", { values: { [id(4)]: "One" } }],
+      ["empty", { values: { [id(4)]: null } }],
+      ["two", { values: { [id(4)]: "Two" } }],
+    ]);
+    const ids = made.map((row) =>
+      row.kind === "saved" ? (row.result as { id: string }).id : "missing",
+    );
+    const edited = await change(id(8), [
+      ["stale", { id: ids[0]!, expectedVersion: 7, values: { [id(4)]: "Stale" } }],
+      ["gone", { id: "missing", expectedVersion: 1, values: { [id(4)]: "Gone" } }],
+      ["edit", { id: ids[2]!, expectedVersion: 1, values: { [id(4)]: "Second" } }],
+      ["edit-again", { id: ids[2]!, expectedVersion: 2, values: { [id(4)]: "Third" } }],
+    ]);
+    // Each run makes its own record ids, so compare their positions.
+    const plain = (value: unknown) =>
+      JSON.parse(
+        ids.reduce(
+          (json, recordId, index) =>
+            recordId === "missing" ? json : json.replaceAll(recordId, `record-${index}`),
+          JSON.stringify(value),
+        ),
+      );
+    const claims = f.db
+      .prepare(
+        "SELECT revision,fact,actor,depth,state FROM dohc_dataset_automation_claims ORDER BY revision",
+      )
+      .all();
+    const list = (await f.invoke("owner", id(9), {}, false)).result as {
+      rows: { id: string }[];
+    };
+    return plain({
+      made,
+      edited,
+      claims,
+      rows: list.rows.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id)),
+    });
+  };
+  const [single, batch] = [await run(false), await run(true)];
+  expect(batch).toEqual(single);
+  expect(batch.made.map((row: { kind: string }) => row.kind)).toEqual([
+    "saved",
+    "refused",
+    "saved",
+  ]);
+  expect(batch.edited.map((row: { kind: string }) => row.kind)).toEqual([
+    "refused",
+    "refused",
+    "saved",
+    "saved",
+  ]);
+  expect(batch.claims).toHaveLength(4);
+});
+
+it("starts an automation for every record of a batch over the claims one change can make", async () => {
+  const f = await linkReadFixture();
+  f.host.automationClaims.subscribe(scope, {
+    automationId: "watch",
+    tableId: id(2),
+    kinds: ["added"],
+    fieldIds: null,
+    definitionHash: "a".repeat(64),
+  });
+  const keys = Array.from({ length: 210 }, (_, index) => `row-${index}`);
+  let left = keys;
+  while (left.length) {
+    const { rows } = await f.host.invokeMany("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: f.revision.revisionSha256,
+      operationId: id(6),
+      rows: left.map((idempotencyKey) => ({
+        idempotencyKey,
+        input: { values: { [id(4)]: idempotencyKey } },
+      })),
+    });
+    expect(rows[0]!.kind).toBe("saved");
+    left = left.filter((_, index) => rows[index]!.kind === "not_run");
+  }
+  expect(
+    f.db
+      .prepare("SELECT state,count(*) n FROM dohc_dataset_automation_claims GROUP BY state")
+      .all()
+      .map((row) => ({ ...row })),
+  ).toEqual([{ state: "pending", n: 210 }]);
+});
+
+it("fails only the record whose files the host refuses, unless that is every record", async () => {
+  const f = await linkReadFixture({
+    operationResources(_context, { input }) {
+      if (JSON.stringify(input).includes("Many files"))
+        throw new Error("An action can attach at most 32 files.");
+      return {};
+    },
+  });
+  const send = (names: string[]) =>
+    f.host.invokeMany("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: f.revision.revisionSha256,
+      operationId: id(6),
+      rows: names.map((name) => ({ idempotencyKey: name, input: { values: { [id(4)]: name } } })),
+    });
+  expect((await send(["One", "Many files", "Two"])).rows).toMatchObject([
+    { kind: "saved" },
+    { kind: "failed", message: "An action can attach at most 32 files." },
+    { kind: "saved" },
+  ]);
+  await expect(send(["Many files"])).rejects.toThrow("at most 32 files");
+});
+
+it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
+  const f = await fixture();
+  await f.activate();
+  const send = (
+    context: Context,
+    rows: { input: unknown; idempotencyKey: string }[],
+    operationId = id(6),
+    requestBytes?: number,
+  ) =>
+    f.host.invokeMany(context, {
+      ...scope,
+      revision: 1,
+      revisionSha256: prepared.revision.revisionSha256,
+      operationId,
+      rows,
+      requestBytes,
+    });
+  const row = (idempotencyKey: string) => ({ input: { value: "x" }, idempotencyKey });
+  f.host.setDataGrant("owner", {
+    ...scope,
+    principalKey: "helper",
+    grant: {
+      revision: 1,
+      revisionSha256: prepared.revision.revisionSha256,
+      operationIds: [id(8)],
+      discover: true,
+    },
+  });
+  for (const context of ["helper", "friend"] as const)
+    await expect(send(context, [row("a")], id(8))).rejects.toThrow("access");
+  await expect(send("owner", [])).rejects.toThrow("at least one row");
+  await expect(send("owner", [row("a"), row("a")])).rejects.toThrow("its own idempotencyKey");
+  await expect(send("owner", [row("a"), row("")])).rejects.toThrow();
+  await expect(send("owner", [row("a")], id(7))).rejects.toThrow("changes records");
+  await expect(
+    send(
+      "owner",
+      Array.from({ length: 501 }, (_, index) => row(String(index))),
+    ),
+  ).rejects.toThrow(/500.*501/);
+  await expect(send("owner", [row("a")], id(6), 3 * 1024 * 1024)).rejects.toThrow("bytes");
+  await expect(
+    send("owner", [row("a"), { input: { value: "x".repeat(65 * 1024) }, idempotencyKey: "big" }]),
+  ).rejects.toThrow();
+  expect(f.db.prepare("SELECT count(*) n FROM dohc_dataset_events").get()!.n).toBe(0);
+  expect((await send("owner", [row("a")])).rows).toMatchObject([{ kind: "saved" }]);
 });

@@ -22,6 +22,7 @@ import {
   APP_BACKEND_PROFILE_HEADER,
   APP_BACKEND_REQUEST_BYTES,
   AppBackendLimitError,
+  DATASET_BATCH_REQUEST_BYTES,
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_CATCH_UP_HEADER,
   parseAppBackendJson,
@@ -50,7 +51,8 @@ import { streamedBody } from "./streamedBody";
 
 /** The largest JSON body a dataset action reads. */
 export function datasetRequestBytes(action: DatasetRoute["action"], owner = false): number {
-  if (action === "invoke" && owner) return APP_BACKEND_BULK_LIMITS.requestBytes;
+  if (owner && action === "invoke") return APP_BACKEND_BULK_LIMITS.requestBytes;
+  if (owner && action === "invoke-many") return DATASET_BATCH_REQUEST_BYTES;
   return action === "activate" || action === "prepare-migration"
     ? 1024 * 1024
     : // An app candidate up to its bound, inside the `localApp` wrapper.
@@ -115,6 +117,7 @@ export interface DatasetRoute {
     | "approval"
     | "confirm-approval"
     | "invoke"
+    | "invoke-many"
     | "prepare-migration"
     | "approve-migration"
     | "discard-migration"
@@ -936,6 +939,29 @@ export function createDatasetRoutes(
             return invocationResponse(result);
           const catchUp = journalAfter(host, auth, scope, after);
           return invocationResponse(catchUp ? { ...result, catchUp } : result);
+        }
+        if (route.action === "invoke-many") {
+          if (auth.grantId || !storage.workspaces.isOwnedBy(scope.workspaceId, auth.userId))
+            throw notFound();
+          const body = record(
+            raw,
+            ["revision", "revisionSha256", "operationId", "rows"],
+            ["agent"],
+          );
+          if (!Array.isArray(body.rows)) throw badRequest("Invalid operation rows.");
+          const agent = owningAgent(body.agent);
+          return host.invokeMany(agent ? { ...auth, agent } : auth, {
+            ...scope,
+            revision: positive(body.revision),
+            revisionSha256: digest(body.revisionSha256),
+            operationId: datasetId(text(body.operationId)),
+            rows: body.rows.map((value: unknown) => {
+              const row = record(value, ["input", "idempotencyKey"]);
+              return { input: row.input, idempotencyKey: text(row.idempotencyKey, 128) };
+            }),
+            requestBytes,
+            signal,
+          });
         }
         if (route.action === "local-app") {
           if (auth.grantId) throw notFound();

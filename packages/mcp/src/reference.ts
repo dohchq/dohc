@@ -104,6 +104,7 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
   approval: ["approval"],
   confirmApproval: ["approval"],
   invoke: ["invoked", "refused"],
+  invokeMany: ["invoked-many"],
 };
 
 // `dohc app` verbs that publish apps, keyed by verb, with the result kinds

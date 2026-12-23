@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { AppBackendJson } from "@dohc/security-contract/app-backend";
+import type { DatasetRowOutcome } from "@dohc/cli/dataset";
 import { deferred } from "../testing/deferred";
-import { pastedRecords, type CsvInvoke } from "./datasetCsv";
+import { pastedRecords, type CsvInvoke, type CsvInvokeMany } from "./datasetCsv";
 import type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 import { DatasetCsvTransferDialog } from "./DatasetCsvTransferDialog";
 
@@ -46,6 +46,13 @@ const dataset: TransactionalDatasetDescription = {
     },
   ],
 };
+const saved = (count: number): DatasetRowOutcome[] =>
+  Array.from({ length: count }, () => ({
+    kind: "saved",
+    result: {},
+    revision: 1,
+    replayed: false,
+  }));
 function setup(clipboard?: string) {
   const onSave = vi.fn<
       (
@@ -56,6 +63,7 @@ function setup(clipboard?: string) {
     invoke = vi
       .fn<CsvInvoke>()
       .mockResolvedValue({ revision: 0, result: { rows: [], nextCursor: null } }),
+    invokeMany = vi.fn<CsvInvokeMany>(async ({ rows }) => saved(rows.length)),
     onDiscard = vi.fn(async () => undefined);
   render(
     <DatasetCsvTransferDialog
@@ -63,6 +71,7 @@ function setup(clipboard?: string) {
       dataset={dataset}
       tableId={id(2)}
       invoke={invoke}
+      invokeMany={invokeMany}
       initialSource={
         clipboard
           ? {
@@ -79,37 +88,38 @@ function setup(clipboard?: string) {
       onError={vi.fn()}
     />,
   );
-  return { onSave, invoke };
+  return { onSave, invokeMany };
 }
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
   it("previews an import and does not submit until the owner starts it", async () => {
-    const { onSave, invoke } = setup();
+    const { onSave, invokeMany } = setup();
     fireEvent.change(screen.getByLabelText("CSV text"), {
       target: { value: "Name,Amount\nAlice,3" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
     expect(screen.getByText("1 row")).toBeTruthy();
-    expect(invoke).not.toHaveBeenCalled();
+    expect(invokeMany).not.toHaveBeenCalled();
     expect(onSave).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    await waitFor(() => expect(invoke).toHaveBeenCalledOnce());
+    await waitFor(() => expect(invokeMany).toHaveBeenCalledOnce());
     expect(onSave).toHaveBeenCalledOnce();
   });
-  it("stops an import after the row in flight, keeps its real result, and can resume", async () => {
-    const second = deferred<{ result: AppBackendJson; revision: number }>();
-    const invoke = vi
-      .fn<CsvInvoke>()
-      .mockResolvedValueOnce({ revision: 1, result: {} })
+  it("stops an import after the rows in flight, keeps their real results, and can resume", async () => {
+    const second = deferred<DatasetRowOutcome[]>();
+    const invokeMany = vi
+      .fn<CsvInvokeMany>()
+      .mockResolvedValueOnce(saved(100))
       .mockImplementationOnce(() => second.promise)
-      .mockResolvedValue({ revision: 2, result: {} });
+      .mockImplementation(async ({ rows }) => saved(rows.length));
     const onImported = vi.fn();
     render(
       <DatasetCsvTransferDialog
         workspaceId="workspace-a"
         dataset={dataset}
         tableId={id(2)}
-        invoke={invoke}
+        invoke={vi.fn<CsvInvoke>()}
+        invokeMany={invokeMany}
         onSave={async () => undefined}
         onDiscard={async () => undefined}
         onClose={vi.fn()}
@@ -118,22 +128,22 @@ describe("DatasetCsvTransferDialog", () => {
       />,
     );
     fireEvent.change(screen.getByLabelText("CSV text"), {
-      target: { value: "Name,Amount\nAlice,3\nBob,4\nCara,5" },
+      target: { value: "Name,Amount" + "\nAlice,3".repeat(250) },
     });
     fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    await screen.findByText("1 saved, 2 not sent");
+    await screen.findByText("100 saved, 150 not sent");
     fireEvent.click(screen.getByRole("button", { name: "Stop" }));
     expect((screen.getByRole("button", { name: "Stopping…" }) as HTMLButtonElement).disabled).toBe(
       true,
     );
-    await act(async () => second.resolve({ revision: 2, result: {} }));
-    await screen.findByText("2 saved, 1 not sent");
-    expect(invoke).toHaveBeenCalledTimes(2);
-    expect(invoke.mock.calls[1]![1].aborted).toBe(false);
+    await act(async () => second.resolve(saved(100)));
+    await screen.findByText("200 saved, 50 not sent");
+    expect(invokeMany).toHaveBeenCalledTimes(2);
+    expect(invokeMany.mock.calls[1]![1].aborted).toBe(false);
     expect(onImported).toHaveBeenCalledOnce();
     expect(screen.getByRole("button", { name: "Close" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Resume import" }));
-    await screen.findByText("3 saved");
+    await screen.findByText("250 saved");
   });
 });

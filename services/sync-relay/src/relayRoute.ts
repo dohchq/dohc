@@ -467,6 +467,7 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
         "approval",
         "confirm-approval",
         "invoke",
+        "invoke-many",
         "prepare-migration",
         "approve-migration",
         "discard-migration",

@@ -189,6 +189,7 @@
   "dataset.migration.preview",
   "dataset.offline.writes.read",
   "dataset.offline.writes.save",
+  "dataset.operation.batch",
   "dataset.operation.cancel",
   "dataset.operation.invoke",
   "dataset.permissions.read",
