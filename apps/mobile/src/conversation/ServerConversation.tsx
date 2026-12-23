@@ -17,6 +17,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { Dimensions, Platform, StyleSheet, Text, View } from "react-native";
@@ -82,7 +83,7 @@ import { MessageRow, PostRow } from "./MessageRow";
 import { JumpToLatest, NewLine, useJumpToUnread, useUnreadOnce } from "./JumpToLatest";
 import { useChatFiles, type ChatFiles } from "./useChatFiles";
 import { ComposerBar, RevealAboveComposer, useRevealAboveComposer } from "./revealAboveComposer";
-import { createDraftLanes } from "./drafts";
+import { createDraftLanes, draftPlace } from "./drafts";
 import { createPollDraftStore, PollDrafts } from "./pollDrafts";
 import { heldPause, laneRows, streamRows, threadRows } from "./outboxMessages";
 import { LaneComposers, LaneSwitch, type Lane } from "./LaneSwitch";
@@ -455,12 +456,12 @@ function useDraftLanes(target: string) {
   const signIn = useSignIn();
   const { data, drafts } = useAccountStores();
   const [lanes] = useState(() =>
-    createDraftLanes(drafts, (lane) =>
-      JSON.stringify([signIn.origin, signIn.userId, data?.workspaceId, target, lane]),
-    ),
+    createDraftLanes(drafts, (lane) => draftPlace(signIn, data?.workspaceId ?? "", target, lane)),
   );
   useEffect(() => lanes.leave, [lanes]);
-  return lanes;
+  // New once the phone has read its kept drafts, so a composer already on screen asks for its own again.
+  const version = useSyncExternalStore(drafts.subscribe, drafts.version);
+  return useMemo(() => ({ ...lanes, version }), [lanes, version]);
 }
 
 /** Reset the stack title as soon as the previous Room stops being shown. */
@@ -557,7 +558,6 @@ function WritableStream({
   const drafts = useDraftLanes(groupId);
   const draftLane =
     shownLane ?? (lanes && lanes.post !== lanes.send ? (lanes.post ? "posts" : "chat") : null);
-  useEffect(() => drafts.choose(replyTo ? draftLane : null), [drafts, replyTo, draftLane]);
   const chooseLane = useCallback((next: Lane) => {
     setLane(next);
     setReplyTo(null);
@@ -671,7 +671,7 @@ function WritableStream({
         if (!next) return { kind: "blocked" as const };
         const outcome = await writes.submit(workspaceId, next.write, next.dependsOn);
         // Kept: the reply context goes, unless another was chosen. One whose post or send can't take it stays, with
-        // Send off, until the person cancels Reply or chooses another message, so its text never goes to the stream.
+        // Send off, until the person cancels Reply, chooses another message or leaves, which keeps only its text.
         if (outcome.kind === "kept" || outcome.kind === "withheld")
           setReplyTo((current) => (current === chosen ? null : current));
         return outcome;
@@ -705,7 +705,8 @@ function WritableStream({
           problem={problem}
           replies={shown && replyTo !== null}
           replyTo={shown ? (replyTo?.to ?? null) : null}
-          {...drafts.composer(draft, shown && replyTo !== null, submit, cancelReply)}
+          {...drafts.composer(draft, submit)}
+          onCancelReply={cancelReply}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           revalidating={room === "revalidating"}
@@ -839,10 +840,9 @@ function WritableThread({
   const [answering, setAnswering] = useState<string | null>(answerId);
   const drafts = useDraftLanes(threadId);
   const picked = chosen !== null || answering !== null;
-  useEffect(() => drafts.choose(picked ? "reply" : null), [drafts, picked]);
   // Only a message the read shows is named and replied under: one it doesn't is never guessed at. A chosen message the
   // read doesn't show, as one that went before the thread opened from a Notice, keeps the reply context with Send off
-  // until the person cancels Reply or chooses another, so its text never goes to the thread's top.
+  // until the person cancels Reply, chooses another or leaves, which keeps only its text.
   const replyTarget = useMemo(
     () => threadReplyTarget(threadId, chosen, thread?.messages ?? []),
     [threadId, chosen, thread],
@@ -853,8 +853,8 @@ function WritableThread({
     return entry ? { name: entry.authorName, excerpt: entry.body } : UNSHOWN_MESSAGE;
   }, [chosen, thread]);
   // While Answer names a question, the text only ever answers it. Once a read shows the question answered, or no longer
-  // shows it, the context and text stay with Send off, until the person cancels Answer or chooses another message. A
-  // deleted question is one the read no longer shows.
+  // shows it, the context and text stay with Send off, until the person cancels Answer, chooses another message or
+  // leaves. A deleted question is one the read no longer shows.
   const question = useMemo(() => {
     if (answering === null) return null;
     const messages = thread?.messages ?? [];
@@ -986,13 +986,14 @@ function WritableThread({
           replies
           replyTo={question?.to ?? parent}
           closed={question?.target.kind === "closed" ? chatWords.answerClosed : null}
-          {...drafts.composer("reply", picked, submit, cancelReply)}
+          {...drafts.composer("reply", submit)}
+          onCancelReply={cancelReply}
           onLayoutHeight={onLayoutHeight}
           mentions={mentions}
           files={files}
         />
       ),
-    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts, picked],
+    [blocked, problem, question, replyTarget, parent, cancelReply, submit, files, drafts],
   );
   const threadWrites = useMemo<ScreenWrites>(
     () => ({

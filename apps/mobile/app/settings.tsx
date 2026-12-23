@@ -64,6 +64,7 @@ function SettingsScreen() {
     outbox,
     captureQueue,
     sketchDrafts,
+    drafts,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -104,9 +105,13 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const sketches = await sketchDrafts.count(signIn).catch(() => null);
+    const [sketches, unsent] = await Promise.all([
+      sketchDrafts.count(signIn).catch(() => null),
+      drafts.count(signIn).catch(() => null),
+    ]);
+    const counts = outbox.signOutCounts();
     const message = accountWords.signOutBody(
-      outbox.signOutCounts(),
+      counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
       captureQueue.signOutCount(),
       sketches,
     );
@@ -119,7 +124,7 @@ function SettingsScreen() {
       })
     )
       leave();
-  }, [captureQueue, leave, outbox, server, signIn, sketchDrafts]);
+  }, [captureQueue, drafts, leave, outbox, server, signIn, sketchDrafts]);
 
   return (
     <ScrollView
