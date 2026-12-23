@@ -1,3 +1,4 @@
+import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createServerClient } from "./client";
@@ -1304,6 +1305,38 @@ describe("the file list when only file content changes", () => {
 
     await say({ files: ["object-c"] });
     expect(reads("listFiles")).toBe(2);
+    data.stop();
+  });
+
+  it("reads a canvas's changed layout again, open or only saved, while the list stays", async () => {
+    const { server, data, reads, say, ready } = workspace("ws-layout", [
+      () => list("0.10.0", ...AB),
+    ]);
+    const plan = newCanvas("Trip");
+    let title = "Trip";
+    server.on("POST", "/sync/ws-layout/ops/readText", () =>
+      ops({ ok: true, path: marker(plan.id), text: print({ ...plan, title }) }, "0.10.0"),
+    );
+    const layout = views.canvas(plan.id, "object-layout");
+    data.subscribe(views.files, () => {});
+    const close = data.subscribe(layout, () => {});
+    await ready();
+    await vi.waitFor(() => expect(data.state(layout).value).toMatchObject({ layout: { title } }));
+    title = "Lisbon";
+    await say(kept("object-layout"));
+    await vi.waitFor(() =>
+      expect(data.state(layout)).toMatchObject({ value: { layout: { title } } }),
+    );
+    expect(data.state(layout).stale).toBeUndefined();
+
+    close();
+    title = "Porto";
+    await say(kept("object-layout"));
+    data.subscribe(layout, () => {});
+    await vi.waitFor(() =>
+      expect(data.state(layout)).toMatchObject({ value: { layout: { title } } }),
+    );
+    expect(reads("listFiles")).toBe(1);
     data.stop();
   });
 
