@@ -68,14 +68,14 @@ internal object SharedText {
   }
 
   /**
-   * JavaScript is going, and the next one may start as someone else or signed out. So what belongs to a sign-in goes,
-   * and only what arrived signed out, or arrives from here on, waits.
+   * JavaScript is going, and the next one may start as someone else or signed out. So everything a sign-in could have
+   * been offered goes with it, and only what no sign-in has seen waits.
    */
   @Synchronized
   fun leave(last: () -> Unit) {
     if (listener !== last) return
     listener = null
-    waiting.removeAll { it.session != 0 }
+    if ((session ?: 0) != 0) waiting.clear()
     session = null
   }
 }

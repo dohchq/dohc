@@ -43,7 +43,7 @@ function nativeShares() {
     /** JavaScript goes while the app's process stays. */
     leave() {
       heard.clear();
-      waiting = waiting.filter((share) => share.session === 0);
+      if (session) waiting = [];
       session = null;
     },
     deliver: () => heard.forEach((listener) => listener()),
@@ -112,6 +112,31 @@ it("keeps a sign-in's shares from whoever is signed in when the app starts again
   const last = setUp(signedIn("ben"), ana.native);
   last.follow();
   expect(last.store.next()).toMatchObject({ text: "Between launches", unclaimed: false });
+});
+
+it("drops shares that arrived signed out with the first sign-in that could be offered them", () => {
+  const ana = setUp(signedOut);
+  ana.follow();
+  ana.share("First");
+  ana.share("Second");
+  ana.become(signedIn("ana"));
+  ana.store.remove(ana.store.next()!.id);
+  expect(ana.store.next()).toMatchObject({ text: "Second", unclaimed: true });
+  ana.native.leave();
+  const again = setUp(signedOut, ana.native);
+  again.follow();
+  again.become(signedIn("ben"));
+  expect(again.store.next()).toBeNull();
+});
+
+it("keeps what no sign-in has seen when the app starts again", () => {
+  const first = setUp(signedOut);
+  first.follow();
+  first.share("While signed out");
+  first.native.leave();
+  const again = setUp(signedIn("ana"), first.native);
+  again.follow();
+  expect(again.store.next()).toMatchObject({ text: "While signed out", unclaimed: true });
 });
 
 it("claims a share from a cold launch once it knows who is signed in", () => {
