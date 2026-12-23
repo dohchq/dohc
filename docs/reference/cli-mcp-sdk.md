@@ -697,7 +697,7 @@ Returns `{ ok: true, threadId, messageId, emoji, state }`.
 
 ### `dohc_delete_message`
 
-Delete a message in a Group or a file's Comments, in a workspace the person owns and that syncs. Message ids come from dohc_read_chat. It needs a connection and can't be undone: the message shows as deleted everywhere it syncs, but people who already read it may keep a copy. Ask the person you work for before you delete someone else's message.
+Delete a message in a Group or a file's Comments, in a workspace the person owns and that syncs. Message ids come from dohc_read_chat. It needs a connection and can't be undone: the message shows as deleted everywhere it syncs, but people who already read it may keep a copy. A Room's agent or an automation can't use it. Ask the person you work for before you delete someone else's message.
 
 Deleting a message belongs to the original workspace and its owner. Shared profiles do not offer this tool.
 

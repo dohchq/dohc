@@ -3211,7 +3211,10 @@ export async function reactToChat(
 // Delete a message in a Group or a file's Comments of a workspace the person
 // owns. The desktop sends it to the relay, which decides.
 export async function deleteMessage(ctx: ToolContext, args: { messageId: string }) {
-  const result = await requestCli(ctx, "chatDelete", { message: args.messageId });
+  const result = await requestCli(ctx, "chatDelete", {
+    message: args.messageId,
+    ownerOnly: true,
+  });
   if ("ok" in result) return result;
   return {
     ok: true as const,

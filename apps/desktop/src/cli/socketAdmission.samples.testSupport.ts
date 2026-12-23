@@ -327,7 +327,7 @@ export const SOCKET_SAMPLES: {
   reply: [{ thread: "thread-1", attachments: [], needsDecision: false, body: "hi" }],
   nothingToReport: [{ thread: "thread-1" }],
   react: [{ message: "msg-1", emoji: "+1" }],
-  chatDelete: [{ message: "msg-1" }],
+  chatDelete: [{ message: "msg-1" }, { message: "msg-1", ownerOnly: true }],
   grep: [
     {
       pattern: "tokyo",

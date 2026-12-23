@@ -10,6 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import {
+  deleteMessage,
   DOHC_TRANSPORT_UNAVAILABLE_REASON,
   listGroups,
   listChanges,
@@ -129,12 +130,21 @@ const results = {
     resolvedMessageId: "msg_1",
     warning: PROVENANCE_WARNING,
   },
+  chatDelete: { threadId: "thread-1", messageId: "message-1", deleted: true as const },
   react: { threadId: "th_1", messageId: "msg_1", emoji: "✅", state: "added" as const },
 } satisfies {
   [
     Verb in Extract<
       CliVerb,
-      "moments" | "moment" | "fileChats" | "chat" | "groupsFull" | "post" | "reply" | "react"
+      | "moments"
+      | "moment"
+      | "fileChats"
+      | "chat"
+      | "groupsFull"
+      | "post"
+      | "reply"
+      | "react"
+      | "chatDelete"
     >
   ]: CliResultByVerb[Verb];
 };
@@ -345,6 +355,23 @@ describe("desktop CLI proxy", () => {
             agent: "Helper",
           },
         ],
+      ]);
+    });
+  });
+
+  it("always asks for the owner-only rule when it deletes a message", async () => {
+    await withWorkspace(async (base) => {
+      const { ctx, requests } = recordingContext({ ...base, runId: "run_1" });
+
+      await expect(deleteMessage(ctx, { messageId: message.id })).resolves.toEqual({
+        ok: true,
+        threadId: "thread-1",
+        messageId: "message-1",
+        deleted: true,
+      });
+
+      expect(requests.map((request) => [request.verb, request.args])).toEqual([
+        ["chatDelete", { cwd: base.root, actor: "agent", message: message.id, ownerOnly: true }],
       ]);
     });
   });

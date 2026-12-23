@@ -2608,6 +2608,31 @@ describe("CLI socket server", () => {
           expect(deleted).toEqual([message.id]);
         });
 
+        it("deletes through MCP only for an agent you run while a Room's run works", async () => {
+          const { message, run } = await fairRunBesideSharedStall();
+          const throughMcp = (caller: Record<string, unknown>) =>
+            rawRequest({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb: "chatDelete",
+              args: { ...caller, message: cliMessageId(message.id), ownerOnly: true },
+              ...(callerRunSecret === undefined ? {} : { runSecret: callerRunSecret }),
+            });
+          expect(callerRunSecret).toBeDefined();
+          expect(await throughMcp(run)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining("can't use owner-only commands"),
+          });
+          callerRunSecret = undefined;
+          expect(await throughMcp(run)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining("dohc can't tell who is asking"),
+          });
+          expect(deleted).toEqual([]);
+          expect(await throughMcp(terminal())).toMatchObject({ ok: true });
+          expect(deleted).toEqual([message.id]);
+        });
+
         it("deletes an agent's own message in a shared Room, and no one else's", async () => {
           const home = await homeListing({});
           const { thread, message } = await ownerAsks();

@@ -298,7 +298,14 @@ const reactArgsSchema = z
     agent: documentAgentNameSchema.optional(),
   })
   .strict();
-const chatDeleteArgsSchema = z.object({ ...argsBase, message: z.string().min(1) }).strict();
+const chatDeleteArgsSchema = z
+  .object({
+    ...argsBase,
+    message: z.string().min(1),
+    // MCP asks for the owner-only rule. The command leaves it out, so a Room's run deletes in its own Room.
+    ownerOnly: z.literal(true).optional(),
+  })
+  .strict();
 const grepArgsSchema = z
   .object({
     ...argsBase,

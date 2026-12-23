@@ -7155,8 +7155,6 @@ export const CheckSharedViewAccessResult = z.object({
   access: z.enum(["view", "comment", "edit"]).optional(),
   // Whether this check changed a membership's level.
   levelChanged: z.literal(true).optional(),
-  // Who changed it, as the relay recorded the change. Only with levelChanged.
-  levelChangedBy: z.string().min(1).optional(),
   relayStatesMore: z.literal(true).optional(),
 });
 export type CheckSharedViewAccessResult = z.infer<typeof CheckSharedViewAccessResult>;

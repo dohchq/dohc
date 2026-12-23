@@ -1822,14 +1822,7 @@ export function registerSharedViewsIpcHandlers<
                 ? {
                     status: "current",
                     access: answered,
-                    ...(committedPin.access !== levelAtRead
-                      ? {
-                          levelChanged: true,
-                          ...(stated.levelChangedBy
-                            ? { levelChangedBy: stated.levelChangedBy }
-                            : {}),
-                        }
-                      : {}),
+                    ...(committedPin.access !== levelAtRead ? { levelChanged: true } : {}),
                     ...statesMore,
                   }
                 : { status: "current", access: committedPin.access, ...statesMore };

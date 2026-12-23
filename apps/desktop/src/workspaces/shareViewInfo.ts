@@ -228,7 +228,6 @@ export async function fetchShareViewAccess(input: {
 }): Promise<{
   access: ShareAccess;
   fromLink?: boolean;
-  levelChangedBy?: string;
 }> {
   const response = await relayRequest({
     relay: input.relay,
@@ -256,20 +255,13 @@ export async function fetchShareViewAccess(input: {
   ) {
     throw new ShareSelectorInvalidError(input.shareId);
   }
-  // A membership also names its role, and the person who set its level.
-  if (!("role" in body))
-    return {
-      access: body.access,
-      // An older relay says nothing, and the copy keeps what it knew.
-      ...("fromLink" in body && typeof body.fromLink === "boolean"
-        ? { fromLink: body.fromLink }
-        : {}),
-    };
-  if (readWorkspaceRole(body) === null) throw new ShareSelectorInvalidError(input.shareId);
-  if (!("levelChangedBy" in body)) return { access: body.access };
-  if (typeof body.levelChangedBy !== "string" || !body.levelChangedBy.trim())
-    throw new ShareSelectorInvalidError(input.shareId);
-  return { access: body.access, levelChangedBy: body.levelChangedBy };
+  return {
+    access: body.access,
+    // An older relay says nothing, and the copy keeps what it knew.
+    ...("fromLink" in body && typeof body.fromLink === "boolean"
+      ? { fromLink: body.fromLink }
+      : {}),
+  };
 }
 
 /**
