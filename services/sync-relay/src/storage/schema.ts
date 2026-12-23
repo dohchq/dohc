@@ -1487,6 +1487,16 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
       CREATE INDEX IF NOT EXISTS idx_sync_relay_shared_layouts_v1_projected
         ON sync_relay_shared_layouts_v1(workspace_id, projected);
 
+      -- Who uploaded each blob through a share (shareUploads.ts).
+      CREATE TABLE IF NOT EXISTS sync_relay_share_uploads (
+        workspace_id TEXT NOT NULL,
+        sha256 TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        PRIMARY KEY (workspace_id, sha256, user_id),
+        FOREIGN KEY (workspace_id, sha256)
+          REFERENCES sync_relay_blobs(workspace_id, sha256) ON DELETE CASCADE
+      ) STRICT, WITHOUT ROWID;
+
       CREATE TABLE IF NOT EXISTS sync_relay_key_envelopes (
         workspace_id TEXT PRIMARY KEY,
         envelope_json TEXT NOT NULL,

@@ -27,6 +27,7 @@ import { ServiceActivationStore } from "./storage/serviceActivation";
 import * as serviceHostEnrollmentStorage from "./storage/serviceHostEnrollment";
 import * as serviceHostFeedStorage from "./storage/serviceHostFeed";
 import * as serviceHostUploadStorage from "./storage/serviceHostUploads";
+import * as shareUploadStorage from "./storage/shareUploads";
 import * as serviceKeptEditsStorage from "./storage/serviceKeptEdits";
 import { LiveCommittedDeliveryStore } from "./storage/liveCommittedDelivery";
 import { RelayWriteOwner } from "./storage/writeOwner";
@@ -1794,6 +1795,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     createdAtMs: number;
   }): PutBlobResult {
     return blobsStorage.putBlob(this, input);
+  }
+
+  putShareBlob(input: Parameters<typeof shareUploadStorage.putShareBlob>[1]): PutBlobResult {
+    return shareUploadStorage.putShareBlob(this, input);
+  }
+
+  assertUploadedBy(workspaceId: string, userId: string, sha256s: Iterable<string>): void {
+    shareUploadStorage.assertUploadedBy(this, workspaceId, userId, sha256s);
   }
 
   collectUnreferencedBlobs(

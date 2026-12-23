@@ -137,7 +137,7 @@ export function createNamedShareTransportRoutes(
     | "messageDeleted"
     | "deletedMessageCount"
     | "appendLogBatch"
-    | "putBlob"
+    | "putShareBlob"
     | "listWorkReferences"
     | "shareLogHead"
     | "readShareTx"
@@ -564,11 +564,12 @@ export function createNamedShareTransportRoutes(
       if (actual !== route.sha256) {
         throw badRequest("blob content does not match sha256 path");
       }
-      const put = storage.putBlob({
+      const put = storage.putShareBlob({
         workspaceId: share.workspaceId,
         sha256: route.sha256,
         content: bytes,
         createdAtMs: nowMs(),
+        userId: actor.userId,
       });
       // Re-check the grant immediately before answering, mirroring the read
       // routes: a revoke that raced this upload aborts rather than

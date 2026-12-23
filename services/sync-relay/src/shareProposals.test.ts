@@ -329,6 +329,36 @@ describe("what a proposal may name", () => {
   });
 });
 
+describe("the content a proposal names", () => {
+  it("takes each file once its proposer has uploaded it, and answers alike until then", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const granter = new Granter(h);
+    await granter.write("object-in", "docs/in.md", "granter one");
+    await granter.write("object-out", "notes/out.md", "granter only");
+    const shareId = await createShare(h, "edit");
+    const otherShare = await createShare(h, "edit", { recipient: OTHER });
+    expect((await uploadShareBlob(h, otherShare, "from another", OTHER)).status).toBe(200);
+
+    const answers = new Set<string>();
+    for (const text of ["never stored", "granter only", "from another"]) {
+      const named = change({ afterBlobSha256: sha256(text), afterByteLength: text.length });
+      const refused = await submit(h, shareId, [named]);
+      expect(refused.status, await refused.clone().text()).toBe(422);
+      answers.add((await denialBytes(refused)).replaceAll(sha256(text), "<hash>"));
+    }
+    expect(answers.size).toBe(1);
+    expect(await reviewRows(h)).toEqual([]);
+
+    expect((await uploadShareBlob(h, shareId, "granter only")).status).toBe(200);
+    const taken = await submit(h, shareId, [
+      change({ afterBlobSha256: sha256("granter only"), afterByteLength: "granter only".length }),
+    ]);
+    expect(taken.status, await taken.clone().text()).toBe(200);
+  });
+});
+
 describe("the version a share exposes", () => {
   it("never takes a base from a version this share does not expose", async () => {
     // A share exposes exactly one version. The same content can sit under the

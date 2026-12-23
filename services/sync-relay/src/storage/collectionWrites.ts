@@ -44,7 +44,7 @@ import {
   type ProposedChange,
 } from "../shareFilter";
 import type { StorageContext } from "./context";
-import { SyncRelayBlobMissingError } from "./errors";
+import { assertUploadedBy } from "./shareUploads";
 import {
   commitLinkEnrollment,
   linkPrincipalLimitReached,
@@ -283,9 +283,7 @@ export function commitCollectionWrite(
           storage,
           workspaceId,
           input.write,
-          writer.kind !== "named"
-            ? suppliedBytes(writer.content)
-            : storedBytes(storage, workspaceId, input.write),
+          writtenBytes(storage, workspaceId, writer, input.write),
         );
 
   return storage.tx(() => {
@@ -324,16 +322,14 @@ export function commitCollectionWrite(
     }
     checkBases(storage, workspaceId, decision.write);
     if (decision.write.kind === "dataset-rules") {
-      validateDatasetRules(storage, workspaceId, decision.write);
+      validateDatasetRules(storage, workspaceId, writer, decision.write);
     }
     if (decision.write.kind === "new-record") {
       checkRecordCreation(
         storage,
         workspaceId,
         decision.write,
-        writer.kind !== "named"
-          ? suppliedBytes(writer.content)
-          : storedBytes(storage, workspaceId, decision.write),
+        writtenBytes(storage, workspaceId, writer, decision.write),
       );
     }
 
@@ -1099,6 +1095,7 @@ function checkBases(storage: StorageContext, workspaceId: string, write: Collect
 function validateDatasetRules(
   storage: StorageContext,
   workspaceId: string,
+  writer: CollectionWriter,
   write: Extract<CollectionWrite, { kind: "dataset-rules" }>,
 ): void {
   const descriptorPath = `${write.collectionPath}/dataset.json`;
@@ -1113,7 +1110,7 @@ function validateDatasetRules(
   const before = prior
     ? parse(priorText(storage, workspaceId, prior.blobSha256, DATASET_METADATA_MAX_BYTES))
     : null;
-  const bytesOf = storedBytes(storage, workspaceId, write);
+  const bytesOf = writtenBytes(storage, workspaceId, writer, write);
   const texts = new Map<string, string>();
   for (const change of write.changes) {
     const path = change.afterPath!;
@@ -1361,20 +1358,21 @@ export function momentFor(
 /** The bytes of one file a write names, of exactly its stated size, or null. */
 type ContentBytes = (sha256: string, byteLength: number) => Uint8Array | null;
 
-// A named recipient's content: blobs they uploaded before the write.
-function storedBytes(
+// A named recipient's content is the blobs they uploaded before the write.
+// A link's is in its request.
+function writtenBytes(
   storage: StorageContext,
   workspaceId: string,
+  writer: CollectionWriter,
   write: CollectionWrite,
 ): ContentBytes {
-  const missing = storage.missingBlobs(workspaceId, [
-    ...new Set(changesOf(write).map((change) => change.afterBlobSha256!)),
-  ]);
-  if (missing.length > 0) {
-    throw new SyncRelayBlobMissingError(
-      `this write references ${missing.length} blob(s) not stored on the relay (first: ${missing[0]}); upload and retry`,
-    );
-  }
+  if (writer.kind !== "named") return suppliedBytes(writer.content);
+  assertUploadedBy(
+    storage,
+    workspaceId,
+    writer.userId,
+    changesOf(write).map((change) => change.afterBlobSha256!),
+  );
   return (sha256, byteLength) => storedBlob(storage, workspaceId, sha256, byteLength);
 }
 

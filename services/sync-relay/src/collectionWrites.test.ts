@@ -319,6 +319,16 @@ async function expectCode(
   return body;
 }
 
+// The answer that asks for an upload, without the hash the caller sent.
+async function uploadAnswer(response: Response, text: string): Promise<string> {
+  const answer = await response.text();
+  expect({ status: response.status, code: JSON.parse(answer).code }, answer).toEqual({
+    status: 422,
+    code: "blob_missing",
+  });
+  return answer.replaceAll(sha256(text), "<hash>");
+}
+
 describe("direct writes to a Collection's own files", () => {
   const record = (id = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa") =>
     `---\nid: ${id}\nTitle: Socks\n---\nBring two pairs.\n`;
@@ -394,6 +404,76 @@ describe("direct writes to a Collection's own files", () => {
       403,
       "share_op_rejected",
     );
+  });
+
+  it("takes each file a person names once they have uploaded it, and answers alike until then", async () => {
+    const r = await relay();
+    const stored = record();
+    const absent = record("rec_bbbbbbbbbbbbbbbbbbbbbbbbbb");
+    const others = record("rec_cccccccccccccccccccccccccc");
+    const abroad = record("rec_dddddddddddddddddddddddddd");
+    await r.owner.write("object-elsewhere", "elsewhere/Socks.md", stored);
+    await claimWorkspace(r.h, "neighbor", "workspace-b");
+    for (const [owner, workspaceId, recipientUserId, text] of [
+      [OWNER, WORKSPACE, "coeditor", others],
+      ["neighbor", "workspace-b", RECIPIENT, abroad],
+    ] as const) {
+      const share = { recipientUserId, paths: ["trip"], access: "edit" as const };
+      const shareId = await createShare(r.h, owner, workspaceId, share);
+      const uploaded = await r.h(
+        request(recipientUserId, `/sync/shares/${shareId}/blobs/${sha256(text)}`, {
+          method: "PUT",
+          body: new TextEncoder().encode(text),
+        }),
+      );
+      expect(uploaded.status).toBe(200);
+    }
+    const answers = new Set<string>();
+    for (const text of [absent, stored, others, abroad])
+      answers.add(await uploadAnswer(await write(r, [create(`${PACKING}/Socks.md`, text)]), text));
+    expect(answers.size).toBe(1);
+    expect(await r.owner.directMoments()).toEqual([]);
+
+    await upload(r, stored);
+    expect((await write(r, [create(`${PACKING}/Socks.md`, stored)])).status).toBe(200);
+  });
+
+  it("asks again for an upload that clean-up took or an older relay did not record, then answers a retry", async () => {
+    const r = await relay({ storage: { blobGraceMs: 0 } });
+    const body = record();
+    const changes = [create(`${PACKING}/Socks.md`, body)];
+    await upload(r, body);
+    const swept = await r.storage.collectUnreferencedBlobs(WORKSPACE, { nowMs: CLOCK + 1 });
+    expect(swept.removedSha256s).toContain(sha256(body));
+    await uploadAnswer(await write(r, changes), body);
+    await upload(r, body);
+    const first = await json(await write(r, changes));
+    expect(first).toMatchObject({ ok: true, created: true });
+
+    const dbPath = storagePath(r.storage);
+    closeTestStorage(r.storage);
+    const older = inspectDatabase(dbPath);
+    older.exec("DROP TABLE sync_relay_share_uploads");
+    older.close();
+    r.storage = reopenTestStorage(dbPath);
+    r.h = testHandler(r.storage, { nowMs: () => CLOCK });
+    await uploadAnswer(await write(r, changes), body);
+    await upload(r, body);
+    expect(await json(await write(r, changes))).toEqual({ ...first, created: false });
+  });
+
+  it("asks for the upload of a new Collection, a schema and automations alike", async () => {
+    const r = await relay();
+    const steps = automations(STAMP);
+    await r.owner.write("object-schema-two", "elsewhere/collection.yaml", SCHEMA_TWO);
+    await r.owner.write("object-automations", "elsewhere/automations.yaml", steps);
+    for (const [text, change] of [
+      [SCHEMA_TWO, create("trip/new/collection.yaml", SCHEMA_TWO)],
+      [SCHEMA_TWO, edit(`${PACKING}/collection.yaml`, SCHEMA, SCHEMA_TWO)],
+      [steps, create(`${PACKING}/automations.yaml`, steps)],
+    ] as const)
+      await uploadAnswer(await write(r, [change]), text);
+    expect(await r.owner.directMoments()).toEqual([]);
   });
 
   it("rejects a forged author or owner identity on a record request", async () => {
@@ -834,6 +914,24 @@ describe("a new page in the owner's workspace", () => {
       "share_op_rejected",
     );
     expect(await r.owner.directMoments()).toEqual([]);
+  });
+
+  it("asks for the upload of a new page and of a Collection's rules", async () => {
+    const r = await workspace();
+    const admin = await member(r, "ana", "admin");
+    const page = "# An idea\n";
+    await r.owner.write("object-page", "elsewhere/idea.md", page);
+    await uploadAnswer(await ruleWrite(r, admin, [create("docs/idea.md", page)], "page"), page);
+
+    const files = Object.entries(ruleFiles("docs/people"));
+    const changes = files.map(([path, text]) => create(path, text)).reverse();
+    for (const [index, [, text]] of files.entries())
+      await r.owner.write(`object-rules-${index}`, `elsewhere/rules-${index}.txt`, text);
+    await expectCode(await ruleWrite(r, admin, changes), 422, "blob_missing");
+    expect(await r.owner.directMoments()).toEqual([]);
+
+    for (const [, text] of files) await uploadAs(r, admin, text);
+    expect((await ruleWrite(r, admin, changes)).status).toBe(200);
   });
 
   it("refuses every page while the owner's account is fenced", async () => {

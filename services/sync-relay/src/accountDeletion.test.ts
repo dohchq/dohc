@@ -457,6 +457,15 @@ async function fixture() {
       )
     ).status,
   ).toBe(200);
+  const sent = Buffer.from("Sent to another workspace");
+  const upload = await h(
+    request(
+      deleted,
+      "/sync/shares/" + receivedShare + "/blobs/" + createHash("sha256").update(sent).digest("hex"),
+      { method: "PUT", body: sent },
+    ),
+  );
+  expect(upload.status, await upload.clone().text()).toBe(200);
   const proposed = await h(
     request(
       "other",
