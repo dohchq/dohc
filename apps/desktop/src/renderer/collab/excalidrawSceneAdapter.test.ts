@@ -95,6 +95,17 @@ describe("Excalidraw scene adapter", () => {
     expect(new ExcalidrawSceneBinding(doc).current().elements).toEqual([rectangle(1, 1, 10)]);
   });
 
+  it("stores locked groups once there are some, not when a drawing is opened", () => {
+    const doc = new Y.Doc();
+    const lock = (lockedMultiSelections: Record<string, true>) => {
+      bindingFor(doc).apply({ elements: [], appState: { lockedMultiSelections }, files: {} });
+      return foldScene(doc).appState;
+    };
+    expect(lock({})).toEqual({});
+    expect(lock({ group: true })).toEqual({ lockedMultiSelections: { group: true } });
+    expect(lock({})).toEqual({ lockedMultiSelections: {} });
+  });
+
   it("converges after two mirrors edit offline", () => {
     const left = new Y.Doc();
     const right = new Y.Doc();
