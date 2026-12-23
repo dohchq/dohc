@@ -763,6 +763,7 @@ fn captures_forget_earlier_writes_before_the_next_command() {
         now_ms: 11,
         request_id: None,
         claim_foreign_head: false,
+        track_large: false,
     };
 
     actor
