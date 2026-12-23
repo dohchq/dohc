@@ -10,13 +10,8 @@ const excalidraw = vi.hoisted(() => ({
         appState: Record<string, unknown>,
         files: Record<string, unknown>,
       ) => void),
-  restore: vi.fn(
-    (document: {
-      elements: unknown[];
-      appState: Record<string, unknown>;
-      files: Record<string, unknown>;
-    }) => document,
-  ),
+  restoreElements: vi.fn((elements: readonly unknown[]) => elements),
+  restoreAppState: vi.fn((appState: Record<string, unknown>) => appState),
   serializeAsJSON: vi.fn(
     (
       elements: readonly unknown[],
@@ -45,7 +40,11 @@ vi.mock("@excalidraw/excalidraw", () => {
   );
   return {
     MainMenu,
-    restore: excalidraw.restore,
+    getNonDeletedElements: (elements: readonly { isDeleted?: boolean }[]) =>
+      elements.filter((e) => !e.isDeleted),
+    isInvisiblySmallElement: () => false,
+    restoreAppState: excalidraw.restoreAppState,
+    restoreElements: excalidraw.restoreElements,
     serializeAsJSON: excalidraw.serializeAsJSON,
     Excalidraw: (props: {
       viewModeEnabled?: boolean;
@@ -182,7 +181,7 @@ describe("ExcalidrawCanvas", () => {
     excalidraw.lastOnChange?.(elements, { ...appState, scrollX: 40 }, {});
     expect(onLazyChange).not.toHaveBeenCalled();
 
-    // Mutate the element object in place, as Excalidraw 0.18 does during drags.
+    // Mutate the element object in place, as Excalidraw does during drags.
     rect.x = 55;
     rect.version = 2;
     rect.versionNonce = 202;
@@ -192,6 +191,24 @@ describe("ExcalidrawCanvas", () => {
     expect(onLazyChange).toHaveBeenCalledTimes(1);
     const serialize = onLazyChange.mock.calls[0]![0] as () => string;
     expect(JSON.parse(serialize()).elements[0].x).toBe(55);
+  });
+
+  it("leaves deleted elements out of the file", () => {
+    const kept = { id: "kept", type: "rectangle", version: 1, versionNonce: 1 };
+    const deleted = { id: "gone", type: "text", text: "Private", version: 2, versionNonce: 2 };
+    const onChange = vi.fn();
+    const view = render(
+      <ExcalidrawCanvas document={document} readOnly={false} onChange={onChange} />,
+    );
+    excalidraw.lastOnChange?.([kept, { ...deleted, isDeleted: true }], {}, {});
+    expect(JSON.parse(onChange.mock.calls[0]![0]).elements).toEqual([kept]);
+    view.unmount();
+
+    const onLazyChange = vi.fn();
+    render(<ExcalidrawCanvas document={document} readOnly={false} onLazyChange={onLazyChange} />);
+    excalidraw.lastOnChange?.([kept, { ...deleted, isDeleted: true }], {}, {});
+    const serialize = onLazyChange.mock.calls[0]![0] as () => string;
+    expect(JSON.parse(serialize()).elements).toEqual([kept]);
   });
 
   it("opens links through the audited desktop bridge", async () => {

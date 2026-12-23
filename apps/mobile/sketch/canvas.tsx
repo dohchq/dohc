@@ -3,7 +3,15 @@ import {
   type ElementSnapshot,
   type JsonObject,
 } from "@dohc/excalidraw-scene";
-import { CaptureUpdateAction, Excalidraw, MainMenu, restore } from "@excalidraw/excalidraw";
+import { openElements } from "@dohc/excalidraw-scene/opening";
+import {
+  CaptureUpdateAction,
+  Excalidraw,
+  isInvisiblySmallElement,
+  MainMenu,
+  restoreAppState,
+  restoreElements,
+} from "@excalidraw/excalidraw";
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
@@ -48,26 +56,27 @@ interface SketchHostWindow extends Window {
 
 /** How long after a change the page posts what isn't saved. */
 const DRAFT_MS = 500;
+const CANVAS_UI = { disabled: { minimap: true } };
+// Excalidraw otherwise starts a phone on the lasso.
+const SELECTION_TOOL = { type: "selection", initialized: true };
 
 const host = window as SketchHostWindow;
 const post = (kind: string, payload: Record<string, unknown> = {}) =>
   host.ReactNativeWebView?.postMessage?.(JSON.stringify({ kind, ...payload }));
 
 function restoreScene(payload: SketchPayload) {
-  const r = restore(
-    {
-      elements: payload.elements,
-      appState: payload.appState,
-      files: payload.files,
-    } as unknown as ExcalidrawInitialDataState,
+  const elements = openElements(
+    payload.elements as unknown as Parameters<typeof isInvisiblySmallElement>[0][],
+    { restoreElements, isInvisiblySmallElement },
+  );
+  const appState = restoreAppState(
+    payload.appState as unknown as ExcalidrawInitialDataState["appState"],
     null,
-    null,
-    { repairBindings: true },
   );
   return {
-    elements: r.elements as unknown as ElementSnapshot[],
-    appState: r.appState as unknown as Record<string, unknown>,
-    files: r.files ?? payload.files,
+    elements: elements as unknown as ElementSnapshot[],
+    appState: appState as unknown as Record<string, unknown>,
+    files: payload.files ?? {},
   };
 }
 
@@ -271,7 +280,7 @@ function SketchCanvas() {
       const filesKnown = Object.values(scene.files).every((f) =>
         loadedFileIdsRef.current.has(f.id),
       );
-      // The same scene again keeps the canvas as it is, pan and zoom included (even before `excalidrawAPI` fires).
+      // The same scene again keeps the canvas as it is, pan and zoom included (even before `onExcalidrawAPI` fires).
       if (
         !edited &&
         filesKnown &&
@@ -335,6 +344,7 @@ function SketchCanvas() {
   if (!loaded) return null;
   const initialData = {
     ...loaded.scene,
+    appState: { ...loaded.scene.appState, preferredSelectionTool: SELECTION_TOOL },
     scrollToContent: loaded.scene.elements.length > 0,
   } as unknown as ExcalidrawInitialDataState;
 
@@ -347,11 +357,13 @@ function SketchCanvas() {
         viewModeEnabled={loaded.readOnly}
         autoFocus={false}
         aiEnabled={false}
+        ui={CANVAS_UI}
         validateEmbeddable={false}
         onLinkOpen={(_element, event) => event.preventDefault()}
         langCode="en"
-        excalidrawAPI={(api) => {
+        onExcalidrawAPI={(api) => {
           apiRef.current = api;
+          if (!api) return;
           apiMountRef.current = loaded.mount;
           if (paintedMountRef.current === loaded.mount) return;
           paintedMountRef.current = loaded.mount;

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import canonicalJsonFixture from "../fixtures/canonical-json.json";
+import excalidrawElements from "../fixtures/excalidraw-elements.json";
 import {
   applySceneDelta,
   canonicalPortableScene,
@@ -15,6 +16,7 @@ import {
   revisionKey,
   setAppStateProperty,
   stableJson,
+  type ElementSnapshot,
 } from "./index";
 
 const SHA256 = "a".repeat(64);
@@ -435,6 +437,17 @@ describe("portable export", () => {
       gridStep: 5,
       viewBackgroundColor: "#ffffff",
     });
+  });
+
+  it("keeps everything Excalidraw writes for sticky notes, arcs, labels, bindings and pens", () => {
+    const { elements, appState } = excalidrawElements;
+    const doc = new Y.Doc();
+    for (const e of elements) insertElementRevision(doc, e as unknown as ElementSnapshot);
+    for (const [key, value] of Object.entries(appState)) setAppStateProperty(doc, key, value);
+    expect(JSON.parse(exportPortableScene(doc))).toEqual(excalidrawElements);
+
+    const portable = canonicalPortableScene(elements as unknown as ElementSnapshot[], appState, {});
+    expect(JSON.parse(portable)).toEqual(excalidrawElements);
   });
 
   it("rejects invalid revisions and asset references", () => {

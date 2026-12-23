@@ -1,4 +1,4 @@
-import { Excalidraw, restore } from "@excalidraw/excalidraw";
+import { Excalidraw, restoreAppState, restoreElements } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -11,6 +11,7 @@ import { Icon } from "./icons";
 const DARK_MEDIA = "(prefers-color-scheme: dark)";
 const MIN_ZOOM = 0.1;
 const MAX_ZOOM = 4;
+const VIEWER_UI = { disabled: { minimap: true } };
 
 type ZoomValue = ReturnType<ExcalidrawImperativeAPI["getAppState"]>["zoom"]["value"];
 
@@ -31,34 +32,31 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
   const [api, setApi] = useState<ExcalidrawImperativeAPI | null>(null);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const initialData = useMemo(() => {
-    const restored = restore(
-      {
-        elements: props.scene.elements,
-        appState: props.scene.appState,
-        files: {},
-      } as unknown as ExcalidrawInitialDataState,
-      null,
-      null,
-      { repairBindings: true },
-    );
+    const scene = props.scene as unknown as ExcalidrawInitialDataState;
     return {
-      ...restored,
+      elements: restoreElements(scene.elements, null, { repairBindings: true }),
+      appState: restoreAppState(scene.appState, null),
       files: {},
       scrollToContent: true,
     } satisfies ExcalidrawInitialDataState;
   }, [props.scene]);
 
-  const handleApi = useCallback((instance: ExcalidrawImperativeAPI) => {
+  const handleApi = useCallback((instance: ExcalidrawImperativeAPI | null) => {
     apiRef.current = instance;
     setApi(instance);
   }, []);
 
   const fitView = useCallback(() => {
-    apiRef.current?.scrollToContent(undefined, {
-      fitToViewport: true,
-      viewportZoomFactor: 0.9,
-      minZoom: MIN_ZOOM,
-      maxZoom: 1,
+    const current = apiRef.current;
+    const elements = current?.getSceneElements() ?? [];
+    if (!current || elements.length === 0) return;
+    const { width, height } = current.getAppState();
+    const [x, y] = [width * 0.05, height * 0.05];
+    current.setViewport({
+      target: elements,
+      fit: "scale-down",
+      offsets: { top: y, right: x, bottom: y, left: x },
+      animation: false,
     });
   }, []);
 
@@ -93,11 +91,12 @@ export default function ExcalidrawView(props: { scene: PublicExcalidrawScene }) 
     <div className="excalidraw-view">
       <Excalidraw
         initialData={initialData}
-        excalidrawAPI={handleApi}
+        onExcalidrawAPI={handleApi}
         theme={dark ? "dark" : "light"}
         viewModeEnabled
         autoFocus={false}
         aiEnabled={false}
+        ui={VIEWER_UI}
         validateEmbeddable={() => false}
         renderEmbeddable={() => null}
         onLinkOpen={(_element, event) => event.preventDefault()}

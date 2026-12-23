@@ -103,16 +103,33 @@ export function withoutExcalidrawCdnFallback(code: string): string {
   return code.replace(excalidrawCdnFallback, "0");
 }
 
+// Excalidraw ignores Delete, arrows and tool letters pressed inside any modal
+// dialog. The Sketch editor is itself in one, so only dialogs without the
+// drawing in them, such as Excalidraw's own, may hold those keys back.
+const excalidrawModalKeys = `closest?.('[aria-modal="true"]')`;
+
+export function withExcalidrawKeysInDialogs(code: string): string {
+  const found = code.split(excalidrawModalKeys).length - 1;
+  if (found !== 1) throw new Error(`Expected one Excalidraw dialog key check, found ${found}.`);
+  return code.replace(
+    excalidrawModalKeys,
+    `closest?.('[aria-modal="true"]:not(:has(canvas.interactive))')`,
+  );
+}
+
 function excalidrawFonts(): Plugin {
   return {
     name: "excalidraw-fonts",
     transform(code, id) {
       if (
-        !/[\\/]@excalidraw[\\/]excalidraw[\\/]/u.test(id) ||
+        !/[\\/]@excalidraw[\\/_]excalidraw[\\/.]/u.test(id) ||
         !code.includes("ASSETS_FALLBACK_URL")
       )
         return null;
-      return { code: withoutExcalidrawCdnFallback(code), map: null };
+      return {
+        code: withExcalidrawKeysInDialogs(withoutExcalidrawCdnFallback(code)),
+        map: null,
+      };
     },
     configureServer(server) {
       let assets: ReturnType<typeof excalidrawFontAssets> | undefined;

@@ -56,6 +56,7 @@ const configFiles = {
 // Native tests include these shared fixtures. The daemon does not.
 const nativeTestInputs = [
   "packages/excalidraw-scene/fixtures/canonical-json.json",
+  "packages/excalidraw-scene/fixtures/excalidraw-elements.json",
   "packages/live-session-contract/src/liveObjectBinding.vectors.json",
   "packages/live-session-contract/vectors/live-update-admission-vectors.json",
   "packages/security-contract/vectors/share-grant-vectors.json",
