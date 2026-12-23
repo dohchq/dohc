@@ -471,16 +471,17 @@ async function jumpToLatest(shot) {
 // What the launcher starts for the icon's shortcut, with the flags Android adds to a static shortcut: a new, cleared task.
 const captureShortcut = `am start -W -f 0x10008000 -n ${app}/app.dohc.captureshortcut.CaptureShortcutActivity > /dev/null`;
 const noteField = 'content-desc="Note"';
-// What the system's own dump says of the keyboard. Its words differ between Android versions.
+// What the system says of the keyboard: whether it is asked for, and whether its window still has a picture on screen,
+// which can outlast that. Its words differ between Android versions.
 const keyboardLines = () =>
-  shell("dumpsys input_method")
+  shell("dumpsys input_method; dumpsys window InputMethod")
     .split("\n")
     .map((line) => line.trim())
-    .filter((line) => /m(?:InputShown|IsInputViewShown|ImeWindowVis|WindowVisible)\b/u.test(line));
+    .filter((line) =>
+      /\b(?:mInputShown|mImeWindowVis|mHasSurface|isOnScreen|isVisible)=/u.test(line),
+    );
 const keyboardUp = () =>
-  keyboardLines().some((line) =>
-    /m(?:InputShown|IsInputViewShown)=true|mImeWindowVis=(?:0x)?3\b/u.test(line),
-  );
+  keyboardLines().some((line) => /\b(?:mInputShown|mHasSurface|isVisible)=true/u.test(line));
 async function waitForKeyboard(up, ms = 10_000) {
   const until = Date.now() + ms;
   while (Date.now() < until) {
@@ -516,6 +517,9 @@ async function saveCapture(shot) {
   const typed = await waitFor("Paper bags", 10_000);
   if (typed) return typed;
   shell("input keyevent KEYCODE_HOME");
+  // The key can arrive after the shortcut's start, and would then cover the app it brought back.
+  const left = await waitGone("Paper bags");
+  if (left) return `after Home, ${left}`;
   shell(captureShortcut);
   const kept = await waitFor("Paper bags", 10_000);
   if (kept) return `after the shortcut again, ${kept}`;
