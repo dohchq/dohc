@@ -158,6 +158,7 @@ it("leaves out a question on a hidden file, in a thread the log doesn't hold, de
   append("trip", [
     onFile("on-env", ".env"),
     onFile("on-plan", "plan.md"),
+    onFile("on-more", "more.md"),
     ...asks("q-env", "on-env"),
     ...asks("q-plan", "on-plan"),
     ...asks("q-lost", "never-created"),
@@ -193,8 +194,12 @@ it("leaves out a question on a hidden file, in a thread the log doesn't hold, de
   expect(await listed()).toEqual([]);
   append("trip", [chatThreadCreate("trip-room", "wire-room")], "origin-b");
   expect(await listed()).toEqual(["q-after"]);
-  // A thread that showed before the restore and is on a hidden file after it.
-  append("trip", [onFile("on-plan", ".env"), ...asks("q-moved", "on-plan")], "origin-b");
+  // Opened again after the restore, a question from before it has no message in any copy.
+  append("trip", [decision("trip-room", "q-deleted", "open", 90)], "origin-b");
+  append("trip", [decision("on-plan", "q-plan", "open", 90)], "origin-b");
+  append("trip", [chatThreadCreate("on-plan", "wire-room")], "origin-b");
+  expect(await listed()).toEqual(["q-after"]);
+  append("trip", [onFile("on-more", ".env"), ...asks("q-moved", "on-more")], "origin-b");
   expect(await listed()).toEqual(["q-after"]);
 });
 
@@ -248,6 +253,7 @@ it("keeps its list whole past a decision or message every copy refuses", async (
     { state: "resolved", atMs: 50, resolvedByMessageId: "" },
     { state: "resolved", atMs: 50, resolvedByMessageId: null },
     { state: "resolved", atMs: 50, chosenOption: "none of them" },
+    { state: "resolved", atMs: 50, resolvedByMessageId: "\ud800" },
     { state: "done", atMs: 50 },
   ];
   for (const [index, fields] of refused.entries())
@@ -288,6 +294,11 @@ it("keeps its list whole past a decision or message every copy refuses", async (
       decision("trip-room", messageId, "open", 3),
     ]);
   }
+  for (const [index, authorKind] of [["agent"], null].entries())
+    append("trip", [
+      chatMessageAppend(`q-by-${index}`, "trip-room", "?", { authorUserId: "ana", authorKind }),
+      decision("trip-room", `q-by-${index}`, "open", 3),
+    ]);
   expect((await listed()).toSorted()).toEqual(refused.map((_, index) => `q-${index}`));
 });
 
@@ -337,9 +348,44 @@ it("says its list is cut short when it can't reach the oldest decisions, and sti
   });
 });
 
+it("says so when it leaves out a question the phone couldn't take", async () => {
+  const { append, phone } = await relay();
+  append("trip", [...asks("q".repeat(257), "trip-room"), ...asks("q-short", "trip-room")]);
+  expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-short" }] });
+});
+
+it("counts a long decision and message for more, so few of them end a read", async () => {
+  const { append, phone } = await relay();
+  const long = "x".repeat(250_000);
+  append(
+    "trip",
+    Array.from({ length: 80 }, (_, index) => ({
+      opKind: "chat.decision.set",
+      payload: { ...decision("trip-room", `long-${index}`, "resolved", 3).payload, long },
+    })),
+  );
+  append("notes", asks("q-notes", "notes-room"));
+  expect(await phone()).toMatchObject({ truncated: false, questions: [{ messageId: "q-notes" }] });
+  append(
+    "trip",
+    Array.from({ length: 80 }, (_, index) => [
+      chatMessageAppend(`q-long-${index}`, "trip-room", long, { authorUserId: "ben" }),
+      decision("trip-room", `q-long-${index}`, "open", 3),
+    ]).flat(),
+  );
+  expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
+});
+
 it("isn't kept from another workspace's questions by a Room full of other people's", async () => {
   const { append, phone } = await relay();
+  // More decisions than the full Room, almost all answered, so it isn't simply read first.
   append("notes", asks("q-notes", "notes-room"));
+  append(
+    "notes",
+    Array.from({ length: OPEN_QUESTION_LOOKUPS + 10 }, (_, index) =>
+      decision("notes-room", `answered-${index}`, "resolved", 3),
+    ),
+  );
   append(
     "trip",
     Array.from({ length: OPEN_QUESTION_LOOKUPS }, (_, index) =>

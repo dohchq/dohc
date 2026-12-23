@@ -2012,7 +2012,17 @@ export function decisionApplies(payload: Record<string, unknown>): payload is {
   atMs: number;
 } {
   const { threadId, messageId, state, atMs, resolvedByMessageId: resolver } = payload;
+  // The engine reads no JSON holding half a surrogate pair.
+  const { options, chosenOption } = payload;
+  const texts = [
+    threadId,
+    messageId,
+    resolver,
+    chosenOption,
+    ...(Array.isArray(options) ? options : []),
+  ];
   return (
+    texts.every((text) => typeof text !== "string" || text.isWellFormed()) &&
     collectString(threadId) !== null &&
     collectString(messageId) !== null &&
     (state === "open" || state === "resolved") &&

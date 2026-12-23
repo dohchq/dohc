@@ -12,10 +12,19 @@ import { earliestAppend } from "./objectIndex";
 import type { SqliteDb } from "./types";
 import { ownsWorkspace } from "./workspaceOwner";
 
-/** The most decisions one read takes, across the account's workspaces: a question is one, and its answer another. */
+export { decisionApplies };
+
+/**
+ * The most decisions one read takes, across the account's workspaces: a question is one, and its answer another. One
+ * counts again for each further DECISION_BYTES it holds, which only a poll with long choices does.
+ */
 export const OPEN_QUESTION_DECISIONS = 10_000;
-/** The most open decisions one read looks up the message of, whoever asked. */
+const DECISION_BYTES = 2_048;
+/** The most open decisions one read looks up the message of, whoever asked, counted the same way. */
 export const OPEN_QUESTION_LOOKUPS = 1_000;
+const MESSAGE_BYTES = 16_384;
+
+const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
 
 /** A workspace's decisions, newest first. Without it, each read would walk the workspace's whole log. */
 export function initializeOpenQuestionIndex(db: SqliteDb): void {
@@ -23,7 +32,7 @@ export function initializeOpenQuestionIndex(db: SqliteDb): void {
     ON sync_relay_log(workspace_id, relay_seq) WHERE op_kind = 'chat.decision.set'`);
 }
 
-interface Decision {
+export interface Decision {
   threadId: string;
   messageId: string;
   open: boolean;
@@ -41,7 +50,7 @@ function parsed(json: unknown): Record<string, unknown> | null {
 }
 
 /** Whether `a` stands over `b`, by the order `apply_decision` compares (dohc-engine-sync's apply.rs). */
-const standsOver = (a: Decision, b: Decision) =>
+export const standsOver = (a: Decision, b: Decision) =>
   (a.atMs - b.atMs ||
     Number(b.open) - Number(a.open) ||
     a.originId.compare(b.originId) ||
@@ -63,7 +72,6 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
       ORDER BY relay_seq DESC LIMIT ?`;
     const count = storage.db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 ${newest})`);
     const decisions = storage.db.prepare(`SELECT payload_json, origin_id, origin_seq ${newest}`);
-    // Those with the fewest decisions first, so what they leave goes to the others and no one takes another's share.
     const workspaces = storage.db
       .prepare(
         `SELECT w.workspace_id, COALESCE(w.epoch_log_floor, 0) AS floor FROM sync_relay_workspaces w
@@ -74,58 +82,63 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
       )
       .all(userId)
       .map((row) => ({ workspaceId: String(row.workspace_id), floor: Number(row.floor) }))
-      .filter(({ workspaceId }) => ownsWorkspace(storage, workspaceId, userId))
-      .map((workspace) => ({
-        ...workspace,
-        rows: Number(
-          count.get(workspace.workspaceId, workspace.floor, OPEN_QUESTION_DECISIONS + 1)?.n ?? 0,
-        ),
-      }))
-      .sort((a, b) => a.rows - b.rows);
-
-    const found: Array<{ question: OpenQuestion; relaySeq: number }> = [];
-    let left = OPEN_QUESTION_DECISIONS;
-    let lookups = OPEN_QUESTION_LOOKUPS;
+      .filter(({ workspaceId }) => ownsWorkspace(storage, workspaceId, userId));
+    const even = Math.ceil(OPEN_QUESTION_DECISIONS / Math.max(1, workspaces.length));
     let truncated = false;
-    for (const [index, { workspaceId, floor, rows }] of workspaces.entries()) {
-      const share = Math.floor(left / (workspaces.length - index));
-      left -= Math.min(rows, share);
-      if (rows > share) truncated = true;
-      const standing = new Map<string, Decision>();
-      for (const row of decisions.iterate(workspaceId, floor, share)) {
-        const payload = parsed(row.payload_json);
-        if (!payload || !decisionApplies(payload)) continue;
-        const decision: Decision = {
-          threadId: payload.threadId,
-          messageId: payload.messageId,
-          open: payload.state === "open",
-          atMs: payload.atMs,
-          originId: Buffer.from(String(row.origin_id)),
-          originSeq: Number(row.origin_seq),
-        };
-        const last = standing.get(decision.messageId);
-        if (!last || standsOver(decision, last)) standing.set(decision.messageId, decision);
-      }
+
+    const standing = shared(
+      OPEN_QUESTION_DECISIONS,
+      // Counted no further than an even share, so the counting is bounded too.
+      workspaces.map((workspace) => ({
+        ...workspace,
+        size: Number(count.get(workspace.workspaceId, workspace.floor, even)?.n ?? 0),
+      })),
+      ({ workspaceId, floor }, share) => {
+        const latest = new Map<string, Decision>();
+        let used = 0;
+        for (const row of decisions.iterate(workspaceId, floor, share + 1)) {
+          used += cost(row.payload_json, DECISION_BYTES);
+          if (used > share) {
+            truncated = true;
+            break;
+          }
+          const payload = parsed(row.payload_json);
+          if (!payload || !decisionApplies(payload)) continue;
+          const decision: Decision = {
+            threadId: payload.threadId,
+            messageId: payload.messageId,
+            open: payload.state === "open",
+            atMs: payload.atMs,
+            originId: Buffer.from(String(row.origin_id)),
+            originSeq: Number(row.origin_seq),
+          };
+          const last = latest.get(decision.messageId);
+          if (!last || standsOver(decision, last)) latest.set(decision.messageId, decision);
+        }
+        const open = [...latest.values()].filter((decision) => decision.open);
+        return { used, value: { workspaceId, floor, open, size: open.length } };
+      },
+    );
+
+    const found = shared(OPEN_QUESTION_LOOKUPS, standing, ({ workspaceId, floor, open }, share) => {
+      const questions: Array<{ question: OpenQuestion; relaySeq: number }> = [];
       const threads = new Map<string, boolean>();
-      for (const { open, threadId, messageId } of standing.values()) {
-        if (!open) continue;
-        if (lookups === 0) {
+      let used = 0;
+      for (const { threadId, messageId } of open) {
+        if (used >= share) {
           truncated = true;
           break;
         }
-        lookups -= 1;
         const row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
+        used += cost(row?.payload_json, MESSAGE_BYTES);
         const message = parsed(row?.payload_json);
+        if (!row || !message) continue;
+        const { authorKind, authorUserId, createdAtMs: askedAtMs } = message;
         if (
-          !row ||
-          !message ||
-          !isOwnAgentMessage(
-            {
-              authorKind: String(message.authorKind),
-              authorUserId: typeof message.authorUserId === "string" ? message.authorUserId : null,
-            },
-            userId,
-          )
+          typeof authorKind !== "string" ||
+          typeof authorUserId !== "string" ||
+          !isOwnAgentMessage({ authorKind, authorUserId }, userId) ||
+          !Number.isSafeInteger(askedAtMs)
         )
           continue;
         let shown = threads.get(threadId);
@@ -134,21 +147,39 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
           threads.set(threadId, shown);
         }
         if (!shown) continue;
-        // One the phone couldn't parse would lose it the whole list.
-        const question = OpenQuestion.safeParse({
-          workspaceId,
-          threadId,
-          messageId,
-          askedAtMs: message.createdAtMs,
-        });
+        // One the phone couldn't parse would lose it the whole list, and is one more than the list holds.
+        const question = OpenQuestion.safeParse({ workspaceId, threadId, messageId, askedAtMs });
         if (question.success)
-          found.push({ question: question.data, relaySeq: Number(row.relay_seq) });
+          questions.push({ question: question.data, relaySeq: Number(row.relay_seq) });
+        else truncated = true;
       }
-    }
+      return { used, value: questions };
+    }).flat();
+
     found.sort((a, b) => b.relaySeq - a.relaySeq);
     return {
       questions: found.slice(0, PHONE_OPEN_QUESTIONS_MAX).map(({ question }) => question),
       truncated: truncated || found.length > PHONE_OPEN_QUESTIONS_MAX,
     };
   });
+}
+
+/**
+ * Runs `take` for each workspace with its share of `budget`, the smallest first. What one leaves goes to the rest, so
+ * a full workspace never takes from another.
+ */
+function shared<Workspace extends { size: number }, Value>(
+  budget: number,
+  workspaces: readonly Workspace[],
+  take: (workspace: Workspace, share: number) => { used: number; value: Value },
+): Value[] {
+  let left = budget;
+  return workspaces
+    .toSorted((a, b) => a.size - b.size)
+    .map((workspace, index) => {
+      const share = Math.floor(left / (workspaces.length - index));
+      const { used, value } = take(workspace, share);
+      left = Math.max(0, left - Math.min(used, share));
+      return value;
+    });
 }
