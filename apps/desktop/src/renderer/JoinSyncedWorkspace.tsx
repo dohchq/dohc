@@ -2,6 +2,7 @@ import { useMouseBackButton } from "./useMouseBackButton";
 import { isComposingKey } from "./ui/keys";
 import { useRequestSequence } from "./useRequestSequence";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
+import { parseSyncCode } from "../workspaces/syncCode";
 import { ipcErrorMessage } from "./ipcError";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -11,6 +12,7 @@ import { CloudAccountRow } from "./settings/CloudAccountRow";
 import { SyncedHomesList } from "./settings/SyncedHomesList";
 import type { CloudSyncedHomesResult, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import type { ConnectionNoticeHost } from "./shell/connectionNotices";
+import { downloadedFiles } from "./cloudSyncWords";
 import { FieldError, IconButton, PrimaryButton, RetryRow } from "./ui/controls";
 import { FolderChip, Step } from "./ui/Step";
 
@@ -59,6 +61,8 @@ export function JoinSyncedWorkspace(
   const [recoveryNote, setRecoveryNote] = useState<string | null>(null);
   const [passphrase, setPassphrase] = useState("");
   const [joining, setJoining] = useState(false);
+  // How many files this download has written, once its first page lands.
+  const [downloaded, setDownloaded] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   const [codeTouched, setCodeTouched] = useState(false);
   const [passphraseTouched, setPassphraseTouched] = useState(false);
@@ -143,6 +147,15 @@ export function JoinSyncedWorkspace(
   useEffect(() => {
     props.onJoiningChange?.(joining);
   }, [joining, props.onJoiningChange]);
+
+  useEffect(() => {
+    if (!joining) return;
+    setDownloaded(null);
+    const joined = parseSyncCode(code)?.workspaceId;
+    return bridge().onHomeDownloadProgress?.((event) => {
+      if (event.workspaceId === joined) setDownloaded(event.files);
+    });
+  }, [joining, code]);
 
   useEffect(() => {
     if (manual) codeField.current?.focus();
@@ -465,6 +478,19 @@ export function JoinSyncedWorkspace(
           >
             {joining ? "Downloading…" : home?.pendingRoot ? "Finish download" : "Join workspace"}
           </PrimaryButton>
+          {joining ? (
+            <div className="text-xs leading-relaxed text-muted">
+              {/* The count moves with every page, so it shows without being announced. */}
+              {downloaded ? (
+                <p data-testid="join-progress" className="m-0 tabular-nums">
+                  {downloadedFiles(downloaded, !!home?.pendingRoot)}
+                </p>
+              ) : null}
+              <p role="status" className="m-0">
+                Your home opens when all of it is here.
+              </p>
+            </div>
+          ) : null}
         </Step>
       </div>
     </div>

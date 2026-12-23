@@ -441,6 +441,30 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("counts the changes a backlog has sent, and drops the count once it is empty", async () => {
+      const onChange = vi.fn();
+      const sync = engine({ capture: capture(), onChange });
+      const second = Promise.withResolvers<typeof more>();
+      const last = Promise.withResolvers<typeof more>();
+      pushMock
+        .mockResolvedValueOnce(more)
+        .mockReturnValueOnce(second.promise)
+        .mockReturnValueOnce(last.promise);
+      await sync.start();
+      expect(sync.snapshot().uploadedChangeCount).toBe(500);
+      expect(sync.snapshot().lastSyncedAtMs).toBeNull();
+      expect(onChange).toHaveBeenCalled();
+      await vi.advanceTimersToNextTimerAsync();
+      second.resolve({ ...more, pushed: 320 });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().uploadedChangeCount).toBe(820);
+      last.resolve({ ...more, pushed: 7, hasMore: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sync.snapshot().uploadedChangeCount).toBeUndefined();
+      expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
+      await sync.stop();
+    });
+
     it("drains until a push leaves nothing behind, and refuses once sync stopped", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();

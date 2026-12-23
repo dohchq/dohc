@@ -28,6 +28,8 @@ import { bridge } from "../bridge";
 import { DriveConnectionHelp } from "../CloudLogin";
 import { stopKeepingEngineDocs } from "../collab/engineDocLease";
 import {
+  changesSent,
+  SERVER_UNREACHABLE_KEEPS,
   SYNC_NOT_CONNECTED,
   SYNC_SIGN_IN_EXPIRED,
   SYNC_UNCONFIRMED_ACCOUNT,
@@ -40,6 +42,7 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
+import { changesUploading, filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -85,6 +88,8 @@ export type CloudSettings = {
   signInExpired?: boolean;
   // Its last sync found that the server doesn't have this workspace.
   notOnServer?: boolean;
+  // How this home's sync is going, for the line under its switch.
+  syncStatus?: SyncStatusResult | null;
   // Sync status's protected-file need and confirmation from the relay check.
   protectedFiles?: SyncStatusResult["protectedFiles"];
   protectedFilesConfirmed?: boolean;
@@ -584,7 +589,6 @@ export function CloudSyncSettings(props: {
           }
         />
       ) : null}
-      {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
       {/* Main refuses to enroll a shared view: it syncs through its share. */}
       {props.sharedView ? null : (
         <>
@@ -615,12 +619,16 @@ export function CloudSyncSettings(props: {
                     </span>
                   ) : null}
                 </>
-              ) : sync.workspaceSynced ? (
-                props.cloud.hasReceivedShares ? (
-                  SYNC_OFF_KEEPS_WITH_RECEIVED
-                ) : (
-                  SYNC_OFF_KEEPS
-                )
+              ) : sync.workspaceSynced || (syncBusy === "enable" && passphrasePurpose === null) ? (
+                <>
+                  <SyncProgressLine
+                    status={props.cloud.syncStatus ?? null}
+                    starting={syncBusy === "enable"}
+                  />
+                  <span className="block">
+                    {props.cloud.hasReceivedShares ? SYNC_OFF_KEEPS_WITH_RECEIVED : SYNC_OFF_KEEPS}
+                  </span>
+                </>
               ) : (
                 <>Sync uploads all of {home} to your server. You choose what to share separately.</>
               )
@@ -736,8 +744,31 @@ export function CloudSyncSettings(props: {
           ) : null}
         </>
       )}
+      {phoneServer ? <PhoneConnectRow serverOrigin={phoneServer} /> : null}
     </>
   );
+}
+
+// How far this home's files are: uploading, on the server, or waiting for the
+// server to come back. Anything that needs the person has its own Notice.
+function SyncProgressLine(props: { status: SyncStatusResult | null; starting: boolean }) {
+  const { status } = props;
+  const words = () => {
+    if (status?.state === "sync-failed")
+      return status.syncFailure?.cause === "server-unreachable" ? SERVER_UNREACHABLE_KEEPS : null;
+    const uploaded = status ? changesUploading(status) : undefined;
+    if (props.starting || uploaded)
+      return uploaded ? `Uploading… ${changesSent(uploaded)} so far.` : "Uploading…";
+    if (status?.state === "syncing") return "Syncing…";
+    const syncedAtMs = status && filesSyncedAtMs(status);
+    return syncedAtMs ? `Files synced as of ${formatChatTime(syncedAtMs).label}.` : null;
+  };
+  const line = words();
+  return line ? (
+    <span data-testid="cloud-sync-progress" className="block tabular-nums text-ink">
+      {line}
+    </span>
+  ) : null;
 }
 
 // Who paused this workspace's sync, and when. An agent carries the agent mark.

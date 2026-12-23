@@ -104,6 +104,43 @@ afterEach(() => {
 });
 
 describe("CloudSyncSettings", () => {
+  it("says how far this home's files are, and that nothing is lost while offline", () => {
+    const status = {
+      pendingChangeCount: 0,
+      lastSyncedAtMs: null,
+      historyRecordingUnavailable: false,
+      historyShareView: false,
+      liveSessionsGeneration: 0,
+    };
+    const line = (syncStatus: CloudSettings["syncStatus"]) => {
+      cleanup();
+      render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { syncStatus })} />);
+      return screen.queryByTestId("cloud-sync-progress")?.textContent ?? null;
+    };
+    expect(line({ ...status, state: "syncing", uploadedChangeCount: 1500 })).toBe(
+      "Uploading… 1,500 changes sent so far.",
+    );
+    expect(line({ ...status, state: "synced", lastSyncedAtMs: PAUSED_AT })).toMatch(
+      /^Files synced as of /,
+    );
+    // A conflict hides a failed upload, which leaves its count behind.
+    for (const state of ["conflict", "update-required"] as const)
+      expect(line({ ...status, state, uploadedChangeCount: 500 })).toBeNull();
+    // An edit on its way, or one held back, isn't synced, whenever the last sync was.
+    const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
+    expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");
+    expect(line({ ...synced, state: "local-changes" })).toBeNull();
+    expect(line({ ...synced, historyCaptureFailed: true, engineStoreRefused: null })).toBeNull();
+    expect(line({ ...synced, syncNotRunning: true })).toBeNull();
+    const failed = { ...status, state: "sync-failed" as const };
+    const failure = { detail: "", sinceMs: 1, attempts: 1 };
+    expect(line({ ...failed, syncFailure: { ...failure, cause: "server-unreachable" } })).toContain(
+      "You can keep working",
+    );
+    // Any other failure has its own Notice, so this line claims nothing.
+    expect(line({ ...failed, syncFailure: { ...failure, cause: "unknown" } })).toBeNull();
+  });
+
   // Main refuses to enroll a shared view, so the page offers no switch that
   // could only fail. The session is the installation's, so the account stays.
   it("shows the account but no sync switch in a shared view", () => {

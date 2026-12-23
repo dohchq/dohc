@@ -3,6 +3,7 @@ import { historyHeldWords } from "@dohc/interface-words/notices";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
 import { queueHoldsNote } from "../fileViewHost";
 import { unwrittenKeptEdits } from "../shell/liveTryAgain";
+import { changesSent, SERVER_UNREACHABLE_KEEPS } from "../cloudSyncWords";
 import { formatChatTime } from "../time";
 import type { TableDelivery } from "../transactionalWriteQueue";
 import { usePendingPhase } from "../ui/useShownAfter";
@@ -233,6 +234,25 @@ function outstanding(
   if (list === "pending") return mark("ring", "Saving list changes…");
 }
 
+// How many changes a backlog has sent while it is still going up. A conflict, a
+// failure or a needed update leaves the last count behind, so those have none.
+export function changesUploading(status: SyncStatusResult): number | undefined {
+  const uploading =
+    ["syncing", "local-changes", "synced"].includes(status.state) && !status.workspaceFolderMissing;
+  return uploading ? status.uploadedChangeCount : undefined;
+}
+
+// Every file change is on the server as of the last sync, with none held back.
+export function filesSyncedAtMs(status: SyncStatusResult): number | null {
+  const held =
+    status.state !== "synced" ||
+    status.syncNotRunning ||
+    status.workspaceFolderMissing ||
+    status.updateRequired ||
+    outstanding(status, null);
+  return held ? null : status.lastSyncedAtMs;
+}
+
 // The workspace's save and sync state. An editor's own edits in flight show
 // on its tab, not here: this is a live region, and typing must not make it
 // speak.
@@ -280,6 +300,8 @@ export function WorkspaceSyncStatus({
   const phase = usePendingPhase(checking);
   const notRunning = state === "synced" && syncStatus?.syncNotRunning === true;
   const folderMissing = syncStatus?.workspaceFolderMissing === true;
+  // A backlog on its way to the server, such as a home's first upload.
+  const uploaded = syncStatus ? changesUploading(syncStatus) : undefined;
   const last = syncStatus?.lastSyncedAtMs && formatChatTime(syncStatus.lastSyncedAtMs).label;
   function delivery() {
     if (folderMissing)
@@ -311,9 +333,18 @@ export function WorkspaceSyncStatus({
     if (state === "sync-failed") {
       if (syncWaitsOnBusyServer(syncStatus))
         return mark("ring", SERVER_BUSY_LABEL, undefined, SERVER_BUSY_DESCRIPTION);
-      const label = syncNamesServer(syncStatus) ? "Server unreachable" : SYNC_LABEL[state];
+      // Being offline is nobody's fault, and dohc keeps trying by itself.
+      if (syncNamesServer(syncStatus))
+        return mark(
+          "stalled",
+          "Server unreachable",
+          onRetrySync,
+          `${SERVER_UNREACHABLE_KEEPS} Try sync again.`,
+        );
+      const label = SYNC_LABEL[state];
       return mark("attention", label, onRetrySync, `${label}. Try sync again.`);
     }
+    if (uploaded) return mark("ring", "Uploading…");
     if (state === "syncing" && syncStatus?.claimingIdentity)
       return mark("ring", "Setting up sync…");
     if (state === "synced" && listCheck)
@@ -339,7 +370,22 @@ export function WorkspaceSyncStatus({
       : summary;
   const worded =
     !ended &&
-    (dot === "attention" || dot === "off" || dot === "stalled" || (dot === "waiting" && !checking));
+    (shownLabel === "Uploading…" ||
+      dot === "attention" ||
+      dot === "off" ||
+      dot === "stalled" ||
+      (dot === "waiting" && !checking));
+  // The count moves with every batch, so it shows without being announced.
+  const progress =
+    uploaded && shownLabel === "Uploading…" ? (
+      <span
+        aria-hidden
+        data-testid="sync-upload-count"
+        className="tabular-nums max-[1100px]:hidden"
+      >
+        {changesSent(uploaded)}
+      </span>
+    ) : null;
   const labelClass = worded ? "max-[1100px]:sr-only" : "sr-only";
 
   // Absent means this workspace has nothing to say about live delivery, so
@@ -386,6 +432,7 @@ export function WorkspaceSyncStatus({
           <>
             <Dot kind={dot} />
             <span className={labelClass}>{shownLabel}</span>
+            {progress}
           </>
         )}
       </span>
