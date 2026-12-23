@@ -26,6 +26,7 @@ const REFUSALS: readonly (string | null)[] = [
  * Whether the kept updates go into `doc` whole and nobody changed since what they changed. `seen` is the page's snapshot
  * with them in it. What this refuses, the person is asked about, so it refuses too much rather than too little:
  * - a property or block setting that was also set or removed since, as it holds one value;
+ * - a word the others changed too, as both changes would run together;
  * - text put next to something deleted since, as the end of a line that's gone would join the line above;
  * - a deletion next to something written since.
  */
@@ -79,7 +80,7 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
                 named(struct.id.client, struct.id.clock, struct.length)),
           ),
         ) &&
-        !textMeets(copy.getText(BODY_SEQUENCE_FIELD), then, before);
+        !wordsClash(copy.getText(BODY_SEQUENCE_FIELD), then, before, named);
     });
     return whole;
   } catch {
@@ -89,31 +90,52 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
   }
 }
 
-/** Whether one side's new text is next to what the other side deleted, on the page as each side had it. */
-function textMeets(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot): boolean {
-  const NEW = 1;
-  const GONE = 2;
-  let phone = 0;
-  let others = 0;
+/**
+ * Whether the phone and the others changed the same words. Between two spaces or line starts that both pages still have,
+ * one side typed and the other deleted, or both replaced the same text. Or what both typed now makes one word.
+ */
+function wordsClash(
+  sequence: Y.Text,
+  then: Y.Snapshot,
+  before: Y.Snapshot,
+  phoneDeleted: (client: number, clock: number) => boolean,
+): boolean {
+  const between = { typed: false, deleted: false, theyTyped: false, theyDeleted: false };
+  const word = { typed: false, theyTyped: false };
+  let bothDeleted = false;
   for (let item = sequence._start; item; item = item.right) {
     if (!item.countable && !item.deleted) continue;
+    const { content } = item;
     const { client, clock } = item.id;
     const thenHad = then.sv.get(client) ?? 0;
     const beforeHad = before.sv.get(client) ?? 0;
     for (let at = clock; at < clock + item.length; at += 1) {
       const id = Y.createID(client, at);
-      if (at < thenHad && !Y.isDeleted(then.ds, id)) {
-        // The phone's page: what it typed, and what others deleted since.
-        const side = at >= beforeHad ? NEW : Y.isDeleted(before.ds, id) ? GONE : 0;
-        if (phone + side === NEW + GONE) return true;
-        phone = side;
+      const onPhone = at < thenHad && !Y.isDeleted(then.ds, id);
+      const onTheirs = at < beforeHad && !Y.isDeleted(before.ds, id);
+      const edge = !(content instanceof Y.ContentString) || /\s/.test(content.str[at - clock]!);
+      if (onPhone && onTheirs) {
+        if (!edge) continue;
+        between.typed = between.deleted = between.theyTyped = between.theyDeleted = false;
+        word.typed = word.theyTyped = bothDeleted = false;
+        continue;
       }
-      if (at < beforeHad && !Y.isDeleted(before.ds, id)) {
-        // The others' page: what they typed since, and what the phone deleted.
-        const side = at >= thenHad ? NEW : item.deleted ? GONE : 0;
-        if (others + side === NEW + GONE) return true;
-        others = side;
-      }
+      if (onPhone && at < beforeHad) between.theyDeleted = true;
+      else if (onTheirs && at < thenHad) between.deleted = true;
+      else if (onPhone || onTheirs) {
+        if (edge) word.typed = word.theyTyped = false;
+        else if (onPhone) word.typed = true;
+        else word.theyTyped = true;
+        if (onPhone) between.typed = true;
+        else between.theyTyped = true;
+      } else bothDeleted ||= at < beforeHad && phoneDeleted(client, at);
+      if (
+        (between.typed && between.theyDeleted) ||
+        (between.theyTyped && between.deleted) ||
+        (between.typed && between.theyTyped && bothDeleted) ||
+        (word.typed && word.theyTyped)
+      )
+        return true;
     }
   }
   return false;

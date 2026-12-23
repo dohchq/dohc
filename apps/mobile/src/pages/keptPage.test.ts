@@ -298,8 +298,8 @@ const body = (doc: Y.Doc) =>
 const LINE = "\nSwimwear for Cascais";
 const cut = (doc: Y.Doc, text: string) =>
   doc.getText("sequence").delete(body(doc).indexOf(text), text.length);
-const put = (doc: Y.Doc, after: string, text: string) =>
-  doc.getText("sequence").insert(body(doc).indexOf(after) + after.length, text);
+const put = (doc: Y.Doc, after: string, text: string, before = "") =>
+  doc.getText("sequence").insert(body(doc).indexOf(after + before) + after.length, text);
 
 it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
   ["at the end of a line deleted since", (doc) => put(doc, LINE, " Mine"), (doc) => cut(doc, LINE)],
@@ -313,6 +313,21 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
     "over a line someone typed in since",
     (doc) => (cut(doc, LINE), put(doc, "Passports", " Mine")),
     (doc) => put(doc, "Swimwear", " theirs"),
+  ],
+  [
+    "to a word replaced since",
+    (doc) => (cut(doc, "Swimwear"), put(doc, "\n", "Mine", " for Cascais")),
+    (doc) => (cut(doc, "Swimwear"), put(doc, "\n", "Theirs", " for Cascais")),
+  ],
+  [
+    "to a word whose other end changed since",
+    (doc) => (cut(doc, "wear"), put(doc, "Swim", "Mine")),
+    (doc) => put(doc, "\nS", "t"),
+  ],
+  [
+    "at the end of a word that got longer since",
+    (doc) => put(doc, LINE, "Mine"),
+    (doc) => put(doc, LINE, "Theirs"),
   ],
 ])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
   const page = await open();
@@ -346,7 +361,10 @@ it("puts edits back only where the words around them still are, whatever two peo
     Y.applyUpdate(phone, start);
     Y.applyUpdate(server, start);
     phone.on("update", (update: Uint8Array) => updates.push(update));
-    /** Types a word beside another, or deletes a word or a line. Answers the lines changed and what was typed where. */
+    /**
+     * Types beside a word, at its end or in its place, or deletes a word or a line. Answers the lines changed and what
+     * was typed beside what.
+     */
     const change = (doc: Y.Doc, name: string) => {
       const typed: [word: string, beside: string][] = [];
       const lines = new Set<number>();
@@ -359,13 +377,14 @@ it("puts edits back only where the words around them still are, whatever two peo
         const from = rows.slice(0, line).reduce((sum, row) => sum + row.length + 1, 0);
         const at = from + 1 + index;
         const text = doc.getText("sequence");
-        const kind = random(3);
+        const kind = random(5);
         if (kind === 0) text.delete(at, word.length);
         else if (kind === 1 && !typed.length) text.delete(from, rows[line]!.length + 1);
         else {
           const added = `${name}${step}`;
-          text.insert(at + word.length, ` ${added}`);
-          typed.push([added, word]);
+          if (kind === 2) text.delete(at, word.length);
+          text.insert(kind === 2 ? at : at + word.length, kind === 4 ? ` ${added}` : added);
+          typed.push([added, kind === 2 ? "" : word]);
         }
         lines.add(line);
       }
@@ -393,11 +412,15 @@ it("puts edits back only where the words around them still are, whatever two peo
     const merged = body(server).split("\n");
     for (const [side, { typed }] of [mine, theirs].entries())
       for (const [added, word] of typed) {
-        // Its author still had both on one line.
-        if (!pages[side]!.split("\n").some((row) => row.includes(added) && row.includes(word)))
-          continue;
+        // Its author still had both on one line. What was typed is the same whole word on the page.
+        const own = pages[side]!.split("\n").find(
+          (row) => row.includes(added) && row.includes(word),
+        );
+        if (own === undefined) continue;
         const row = merged.find((text) => text.includes(added));
         expect(row, `round ${round}: ${added}`).toContain(word);
+        const whole = own.split(/\s/).find((text) => text.includes(added));
+        expect(row!.split(/\s/), `round ${round}: ${added}`).toContain(whole);
       }
     const once = body(server);
     for (const update of updates) Y.applyUpdate(server, update);
