@@ -266,6 +266,8 @@ async function signUp(page: Page, account: { email: string; password: string }) 
   const before = server.mail.length;
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
   await expect(page).toHaveURL(/\/account\/sign-up/);
+  // The form does nothing until the page's script has loaded.
+  await page.waitForLoadState("load");
   const fold = page.locator("details.password:not([open]) > summary");
   if (await fold.isVisible()) await fold.click();
   await page.getByLabel(/^name$/i).fill("Ana");
@@ -350,13 +352,10 @@ test("a home synced by the previous release still syncs after the update", async
   const two = computer("beside-updated", appTwo, folder);
   const person = await (await chrome.newContext()).newPage();
 
-  let theirs: string[] = [];
   const home = await test.step("the previous release syncs a home", async () => {
     const home = await syncFromPrevious(updated, person, account);
     // The new release on another computer shows the work reached the server before the update.
-    const before = new Set(server.bearers);
     const joined = await joinHome(two, person, account);
-    theirs = server.bearers.filter((bearer) => !before.has(bearer));
     expect(joined.workspaceId).toBe(home.workspaceId);
     await within("the previous release's work on the second computer", 180, () =>
       ["Trip.md", "Costs.csv"].every(
@@ -397,10 +396,6 @@ test("a home synced by the previous release still syncs after the update", async
   await two.page.getByTestId("cloud-disconnect").click();
   await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
   await closeCanvasSyncSettings(two.page);
-  for (const bearer of theirs) {
-    const { status } = await ask(`${server.origin}/sync/account/sessions`, "GET", bearer);
-    say(`trial: after Disconnect, the server answers its old credential with ${status}`);
-  }
   writeFileSync(join(home.other, "After disconnect.md"), "Never sent.\n");
   writeFileSync(join(home.rootPath, "Still syncing.md"), "Never received.\n");
   await page.waitForTimeout(15_000);
