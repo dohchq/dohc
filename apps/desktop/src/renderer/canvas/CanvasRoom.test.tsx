@@ -2,6 +2,7 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { type ComponentProps, Profiler, useLayoutEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
+import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import type { CanvasContext } from "./types";
@@ -849,15 +850,20 @@ it("shows a message sent in a Room opened again before it is read", async () => 
 it.each(["while it was hidden", "while it was open"])(
   "reads a Room again after the account changes %s",
   async (when) => {
-    let changed = () => {};
+    type Listener = Parameters<DohcDesktopBridge["onCloudSessionChanged"]>[0];
+    const listeners = new Set<Listener>();
     vi.stubGlobal("dohcDesktop", {
       ...bridgeMock,
       ...chat.port,
-      onCloudSessionChanged: (listener: () => void) => {
-        changed = listener;
-        return () => {};
+      onCloudSessionChanged: (listener: Listener) => {
+        listeners.add(listener);
+        return () => void listeners.delete(listener);
       },
     });
+    const changed = () => {
+      for (const listener of listeners)
+        listener({ sessionKey: null, phase: "ready", settled: true });
+    };
     const view = await leaveShop();
     if (when === "while it was open") {
       view.rerender(room("Shop"));
