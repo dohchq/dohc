@@ -17,7 +17,7 @@ function phone(initial: Promise<State>) {
     },
     returned,
   );
-  return { report: (isConnected: boolean) => report({ isConnected }), returned, remove, stop };
+  return { report: (isConnected?: boolean) => report({ isConnected }), returned, remove, stop };
 }
 
 it("says once that the network is back, however often the phone reports it", async () => {
@@ -32,6 +32,7 @@ it("says once that the network is back, however often the phone reports it", asy
   report(true);
   expect(returned).toHaveBeenCalledOnce();
   report(false);
+  report(undefined);
   report(true);
   expect(returned).toHaveBeenCalledTimes(2);
   stop();

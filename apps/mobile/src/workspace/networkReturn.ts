@@ -13,7 +13,9 @@ export function onNetworkReturn(
 ): () => void {
   let connected: boolean | undefined;
   const listening = network.addNetworkStateListener(({ isConnected }) => {
-    const back = connected === false && isConnected === true;
+    // A report that doesn't say leaves what is known.
+    if (isConnected === undefined) return;
+    const back = connected === false && isConnected;
     connected = isConnected;
     if (back) returned();
   });
