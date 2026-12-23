@@ -88,8 +88,7 @@ test("@self-host-onboarding a copied sign-in stops working after Disconnect, and
     await page.getByTestId("cloud-disconnect").click();
     await expect(connect).toBeVisible();
     // Signing in again at once: the first sign-in's end must not touch this one.
-    await connect.click();
-    await openDesktopApproval(desktop, accountPage, origin);
+    await openDesktopApproval(desktop, accountPage, origin, () => connect.click());
     await approveDesktop(accountPage, account);
     await expect(connected).toContainText(account.email);
     await expect.poll(() => answerTo(first), { timeout: 30_000 }).toBe(401);
