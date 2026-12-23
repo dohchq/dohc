@@ -88,11 +88,13 @@ globalThis.operations = {
 - `ctx.refuse(code, message)` rolls back the transaction and returns a structured refusal (`code` matches `/^[a-z][a-z0-9_]{0,63}$/`).
 - `ctx.caller.kind` is `"owner"`, `"named"`, `"link"`, `"automation"`, or `"webhook"` (with `webhookId`). A `"link"` caller has `grantId`, the link's ID. The owner copies it from Share → Link options → **Copy link ID**; `dohc_publish_app` `createLink` returns it too.
 - `ctx.localDate(timeZone)` returns today's `YYYY-MM-DD` at `ctx.nowMs` in a zone name such as `Asia/Singapore`. The caller picks the zone, so use it for calendar checks, never access.
+- `ctx.sha256(text)` returns 64 lowercase hex characters. Use it instead of writing a hash in JavaScript, such as for duplicate keys. The app needs `"version": 5`, and a self-hosted server must be updated first, or the operation fails there.
 - `ctx.search.fts(table, query, { columns, limit, prefix })` returns `[{ id, score }]`, best first, matching every word in the table's text columns, ignoring case and accents. Read-only operations only; at most 256 characters, 16 words, and 100 results (20 by default). Search syntax counts as plain words. The Collection's search box doesn't use it.
 - `ctx.search.vector(table, column, vector, { limit })` returns `[{ id, score }]`, most similar first by cosine, from a vector field's SQL column. The search vector has the field's length. `ctx.search.hybrid(table, { query, column, vector, limit, columns, prefix })` ranks with both searches and fuses the ranks. dohc stores no embedding model: the app or agent computes vectors and writes them.
 - Operations read and write only their own Collection's tables. No `ATTACH`, `PRAGMA`, schema changes, `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
 - Name rows by the table's primary key, not `rowid` (allowed only when the key is an `INTEGER PRIMARY KEY` that aliases `rowid`). Use `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.
 - Default limits per call: 64 KiB input, 256 KiB result, 1,000 rows and 256 KiB per query, 128 statements, 128 parameters per statement, 24 MiB memory, and 1 s for the operation's code. Size and count refusals name the limit, its unit, and the actual usage; time and memory refusals name the limit.
+- Put heavy calculation, such as simulations, optimizers, and large file parsing, in the app's own window, where it can run 10 to 80 times faster, and use operations to read and save data. An operation can't verify numbers the app sends, so recompute any it must trust. Automations and direct calls have no window, so keep what they need in the operation.
 
 ### Follow a link from chat
 

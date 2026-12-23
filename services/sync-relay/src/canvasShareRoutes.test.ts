@@ -19,6 +19,8 @@ import { pendingCanvasDataKey } from "./storage/canvasShares";
 import {
   appendLog,
   chatChannelCreate,
+  chatMessageAppend,
+  chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -196,7 +198,7 @@ async function setup(overrides: HandlerOverrides = {}): Promise<Setup> {
     OWNER,
     WS,
     [
-      chatChannelCreate(ROOM, { folderPath: CANVAS }),
+      chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
       chatChannelCreate("dm-wire", { kind: "dm" }),
       chatChannelCreate("other-room", { folderPath: OTHER_CANVAS }),
     ].map((op) => logOp(op.opKind, op.payload)),
@@ -269,6 +271,132 @@ const dataGrantCount = (storage: StorageContext) =>
   Number(storage.db.prepare("SELECT count(*) AS n FROM dohc_dataset_data_grants").get()!.n);
 
 describe("sharing a canvas", () => {
+  async function phoneRoom() {
+    let pending: (() => Promise<void>) | undefined;
+    const { h, storage } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      lookupUserDisplayName: async (userId) => {
+        const run = pending;
+        pending = undefined;
+        await run?.();
+        return userId === OWNER ? "Ada" : "Ben";
+      },
+    });
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [
+        chatThreadCreate("fair", ROOM, { lane: "chat" }),
+        chatMessageAppend("announcement", "fair", "Bring @[private/stock.csv]", {
+          authorUserId: OWNER,
+        }),
+        chatThreadCreate("outside", "other-room"),
+        chatMessageAppend("not-for-ben", "outside", "Private", { authorUserId: OWNER }),
+      ].map((op) => logOp(op.opKind, op.payload)),
+    );
+    const { shareId, roomShareId, grantId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId + "/room";
+    const call = (body?: unknown, url = root, user = BEN) =>
+      h(
+        request(null, url, {
+          ...(body === undefined ? {} : jsonBody(body)),
+          headers: { authorization: "Bearer phone:" + user, "content-type": "application/json" },
+        }),
+      );
+    const change = async (access: string) => {
+      expect(
+        (
+          await post(h, OWNER, `/sync/shares/${shareId}/grants/${grantId}/retune`, {
+            workspaceId: WS,
+            access,
+          })
+        ).status,
+      ).toBe(200);
+    };
+    return {
+      call,
+      change,
+      root,
+      h,
+      storage,
+      roomShareId,
+      shareId,
+      duringLookup: (run: () => Promise<void>) => {
+        pending = run;
+      },
+    };
+  }
+
+  it("reads only the linked phone Room and takes no posts", async () => {
+    const { call, root, h, shareId, roomShareId, change } = await phoneRoom();
+    const later = chatMessageAppend("later", "fair", "Bring ink", { authorUserId: OWNER });
+    await appendLog(h, OWNER, WS, [logOp(later.opKind, later.payload)]);
+    const first = await call();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    const page = await json(first);
+    expect(page).toMatchObject({
+      olderCursor: null,
+      messages: [
+        { authorDisplayName: "Ada", authorKind: "human", messageId: "later" },
+        { authorDisplayName: "Ada", messageId: "announcement" },
+      ],
+    });
+    for (const privateField of [
+      roomShareId,
+      "private/stock",
+      "threadId",
+      "channelWireId",
+      "authorUserId",
+      "not-for-ben",
+    ])
+      expect(JSON.stringify(page)).not.toContain(privateField);
+    expect((await call(undefined, root, "cara")).status).toBe(404);
+    expect((await call(undefined, root, OWNER)).status).toBe(404);
+    expect((await h(request(BEN, root))).status).toBe(404);
+    expect((await call(undefined, root.replace(shareId, roomShareId))).status).toBe(404);
+    expect((await call(undefined, root + "?since=1")).status).toBe(400);
+    expect((await call({ id: "first", body: "I'll bring ink" })).status).toBe(405);
+    expect(await json(await call())).toEqual(page);
+    expect(
+      (
+        await json(
+          await call(
+            undefined,
+            root + "?before=" + (page.messages as { relaySeq: number }[])[0]!.relaySeq,
+          ),
+        )
+      ).messages,
+    ).toMatchObject([{ messageId: "announcement" }]);
+    await change("view");
+    expect((await call()).status).toBe(200);
+    await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
+    expect((await call()).status).toBe(404);
+  });
+
+  it("rechecks phone Room rights and deleted text after account name lookups", async () => {
+    const { call, h, change, duringLookup, shareId } = await phoneRoom();
+    duringLookup(async () => {
+      expect(
+        (
+          await post(h, OWNER, `/sync/${WS}/chat/messages/announcement/delete`, {
+            threadId: "fair",
+          })
+        ).status,
+      ).toBe(200);
+    });
+    expect((await json(await call())).messages).toMatchObject([
+      { body: null, deletedAtMs: expect.any(Number) },
+    ]);
+    duringLookup(() => change("view"));
+    expect((await call()).status).toBe(404);
+    duringLookup(async () => {
+      await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
+    });
+    expect((await call()).status).toBe(404);
+  });
+
   it("opens only the named canvas on a phone without joining another workspace", async () => {
     const f = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,
@@ -309,7 +437,12 @@ describe("sharing a canvas", () => {
     ).toBe(datasetPrincipalKey(WS, ids.grantId, BEN));
     const canvas = "/" + ids.shareId;
     expect((await json(await phone(canvas))).files).toEqual([
-      { path: "notes.md", contentKind: "text" },
+      {
+        path: "notes.md",
+        contentKind: "text",
+        fileId: expect.any(String),
+        revision: expect.any(String),
+      },
     ]);
     expect((await phone("/" + ids.roomShareId)).status).toBe(404);
     expect((await phone(canvas, OWNER)).status).toBe(404);
@@ -346,20 +479,22 @@ describe("sharing a canvas", () => {
     expect((await json(await phone())).canvases).toEqual([]);
   });
 
-  it("keeps a renamed layout off the phone but lists a separate file with the same bytes", async () => {
+  it("keeps a renamed layout off the phone but opens a separate file with the same bytes", async () => {
     const { h } = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,
       linkCurrentFileLimit: 1,
     });
     const { shareId } = await shared(h, {});
-    const files = async () => {
-      const response = await h(
-        request(null, "/sync/account/received-canvases/" + shareId, {
+    const phone = (suffix = "") =>
+      h(
+        request(null, "/sync/account/received-canvases/" + shareId + suffix, {
           headers: { authorization: "Bearer phone:" + BEN },
         }),
       );
+    const files = async () => {
+      const response = await phone();
       expect(response.status).toBe(200);
-      return (await json(response)).files as { path: string }[];
+      return (await json(response)).files as { path: string; revision: string }[];
     };
     const layout = "x".repeat(150000);
     const layoutPath = CANVAS + "/canvas.dohc.json";
@@ -377,7 +512,143 @@ describe("sharing a canvas", () => {
         beforeContent: layout,
       }),
     ]);
-    expect((await files()).map((file) => file.path)).toEqual(["copy.json"]);
+    const listed = await files();
+    expect(listed.map((file) => file.path)).toEqual(["copy.json"]);
+    const url = "/files/" + listed[0]!.revision;
+    const reader = (await phone(url)).body!.getReader();
+    expect((await reader.read()).value!.length).toBe(64 * 1024);
+    // One save removes the separate file and moves the layout to its path, with the same bytes.
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/copy.json", layout, {
+        objectId: "copy",
+        operation: "delete",
+        beforePath: CANVAS + "/copy.json",
+        beforeContent: layout,
+        afterPath: null,
+        afterContent: null,
+      }),
+      moment(CANVAS + "/copy.json", layout, {
+        objectId: "layout",
+        operation: "rename",
+        beforePath: CANVAS + "/backup.json",
+        beforeContent: layout,
+      }),
+    ]);
+    await expect(reader.read()).rejects.toThrow();
+    expect(await files()).toEqual([]);
+    expect((await phone(url)).status).toBe(404);
+  });
+
+  it("guards every chunk of a named phone preview and refreshes its revision on a save", async () => {
+    const { h } = await setup({ resolvePhoneCapableAccountSession: resolveTestAccountSession });
+    const ids = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + ids.shareId;
+    const phone = (suffix = "", user = BEN) =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + user } }));
+    const path = CANVAS + "/plan.txt";
+    const write = async (text: string, beforeContent?: string) => {
+      await putBlob(h, OWNER, WS, text);
+      await appendLog(h, OWNER, WS, [
+        moment(path, text, {
+          objectId: "file",
+          beforePath: beforeContent ? path : null,
+          beforeContent,
+        }),
+      ]);
+      return ((await json(await phone())).files as { fileId: string; revision: string }[])[0]!;
+    };
+    const first = await write("First");
+    const url = "/files/" + first.revision;
+    const response = await phone(url);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.text()).toBe("First");
+    expect((await phone(url, "cara")).status).toBe(404);
+    const saved = await write("x".repeat(150000), "First");
+    expect(saved.fileId).toBe(first.fileId);
+    expect(saved.revision).not.toBe(first.revision);
+    expect((await phone(url)).status).toBe(404);
+    const next = "/files/" + saved.revision;
+    const stream = await phone(next);
+    const reader = stream.body!.getReader();
+    expect((await reader.read()).value!.length).toBe(64 * 1024);
+    expect((await post(h, OWNER, `/sync/shares/${ids.shareId}/revoke`)).status).toBe(200);
+    await expect(reader.read()).rejects.toThrow();
+    expect((await phone(next)).status).toBe(404);
+  });
+
+  it("reports only a lower bound on visible files, including overflow after a phone opens the canvas", async () => {
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      linkCurrentFileLimit: 2,
+    });
+    const { shareId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId;
+    const phone = (suffix = "", user = BEN) =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + user } }));
+    const add = async (...names: string[]) => {
+      await appendLog(
+        h,
+        OWNER,
+        WS,
+        names.map((name) => moment(CANVAS + "/" + name, "text")),
+      );
+    };
+    await putBlob(h, OWNER, WS, "text");
+    await add("a.txt", "b.txt", "canvas.dohc.json");
+    const files = (await json(await phone())).files as { revision: string }[];
+    expect(files).toHaveLength(2);
+    const suffix = "/files/" + files[0]!.revision;
+    await add("c.txt", "d.txt");
+    for (const path of ["", suffix]) {
+      const denied = await phone(path, "cara");
+      expect(denied.status).toBe(404);
+      expect(await json(denied)).not.toHaveProperty("previewLimit");
+      const refusal = await phone(path);
+      expect(refusal.status).toBe(413);
+      expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+      expect(await json(refusal)).toEqual({
+        ok: false,
+        code: "payload_too_large",
+        error: expect.any(String),
+        previewLimit: { unit: "files", limit: 2, atLeast: 3 },
+      });
+    }
+  });
+
+  it("stops a preview at a change of phone session and refuses oversized text", async () => {
+    let replaced = false;
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: async (request) => {
+        const session = await resolveTestAccountSession(request);
+        return replaced ? { ...session, sessionId: "new-session" } : session;
+      },
+    });
+    const { shareId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId;
+    const phone = (suffix = "") =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + BEN } }));
+    const small = "x".repeat(150000);
+    const large = "y".repeat(512 * 1024 + 1);
+    for (const text of [small, large]) await putBlob(h, OWNER, WS, text);
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/a.txt", small),
+      moment(CANVAS + "/b.txt", large),
+    ]);
+    const files = (await json(await phone())).files as { revision: string }[];
+    const refusal = await phone("/files/" + files[1]!.revision);
+    expect(refusal.status).toBe(413);
+    expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+    expect(await json(refusal)).toEqual({
+      ok: false,
+      code: "payload_too_large",
+      error: expect.any(String),
+      previewLimit: { unit: "bytes", limit: 524288, actual: 524289 },
+    });
+    const reader = (await phone("/files/" + files[0]!.revision)).body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    replaced = true;
+    await expect(reader.read()).rejects.toThrow();
   });
 
   it("leaves a revoked canvas and Room unclaimed", async () => {

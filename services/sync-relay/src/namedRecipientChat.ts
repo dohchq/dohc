@@ -179,7 +179,7 @@ function linkProvenanceHolds(p: Record<string, unknown>, originId: string): bool
  * profile name "You". An agent's or automation's message names the account it
  * ran for the same way. Each account is looked up once per page.
  */
-async function namedByAccount<Message extends NamedChatMessage>(
+export async function namedByAccount<Message extends NamedChatMessage>(
   messages: Message[],
   lookup: LogAuthorNameLookup | undefined,
 ): Promise<Message[]> {
@@ -1170,7 +1170,7 @@ export function createNamedRecipientChat(options: {
 }
 
 /** Each account's name, looked up once: "Unnamed" for one with none, as a post names it. */
-function accountNames(lookup: LogAuthorNameLookup | undefined) {
+export function accountNames(lookup: LogAuthorNameLookup | undefined) {
   const names = new Map<string, Promise<string>>();
   return (userId: string) => {
     let name = names.get(userId);

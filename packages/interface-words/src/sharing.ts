@@ -72,13 +72,38 @@ export function namesOf(names: readonly string[], none: string): string {
 export const sharingWords = {
   heading: "Sharing",
   receivedCanvases: "Shared canvases",
+  lists: "Lists",
+  previousPage: "Previous page",
+  nextPage: "Next page",
+  noLists: "There are no lists to show here.",
+  noListRead: (table: string) => `This invitation doesn’t include reading records in ${table}.`,
+  listUnavailable: "This list or canvas is no longer available to you.",
+  olderMessages: "Older messages",
+  omittedMessage: "This message is too large to show.",
+  roomReadOnly: "You can read this Room on your phone. You can’t post from here yet.",
+  roomAuthor: (
+    name: string,
+    kind: "human" | "agent" | "automation" | "link",
+    owner: string | null,
+    linkAgent: boolean,
+  ) => {
+    if (kind === "human") return name;
+    if (kind === "link") return linkAgent ? `${name} · Agent via link` : `${name} · Via link`;
+    return [name, kind === "agent" ? "Agent" : "Automation", owner].filter(Boolean).join(" · ");
+  },
   noCanvases: "No one has shared a canvas with this account yet.",
   canvasUnavailable: "You no longer have access to this canvas.",
   receivedUnavailable: "This server can’t show shared canvases on a phone.",
   checkAccess: "Connect to the server to check your access and see shared work.",
   tooManyFiles: "This canvas has too many files to show on a phone.",
+  canvasFileLimit: (atLeast: number, limit: number) =>
+    `This canvas has at least ${atLeast.toLocaleString("en-US")} files. A phone can show up to ${limit.toLocaleString("en-US")} ${limit === 1 ? "file" : "files"}.`,
+  previewSize: (actual: number, limit: number, unit: "bytes" | "pixels") =>
+    `This file has ${actual.toLocaleString("en-US")} ${unit}. The preview limit is ${limit.toLocaleString("en-US")} ${unit}.`,
   noCanvasFiles: "No files in this canvas.",
   canvasFiles: "Files in this canvas",
+  filePreviewLimit: "Shared photos can be previewed up to 5 MiB and 16 megapixels.",
+  previewUnavailable: "This server can list shared files but can’t preview them on a phone.",
   lane: {
     granted: {
       label: "Shared by me",

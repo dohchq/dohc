@@ -14,12 +14,15 @@ export function formatSize(bytes: number): string {
   return `${(bytes / BYTES_PER_MB).toFixed(1)} MB`;
 }
 
-// The largest file a canvas can place: the engine keeps no record of a larger
-// one, so a widget could not point to it. Text and other files share one cap.
+// The largest file that syncs, and the largest text a canvas can place.
 export const MAX_CANVAS_FILE_BYTES = Math.min(
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
 );
+
+// The largest photo, PDF, video or other file a canvas can place in a workspace
+// this computer owns. One over MAX_CANVAS_FILE_BYTES stays on this computer.
+export const MAX_LARGE_CANVAS_FILE_BYTES = 64 * BYTES_PER_MB;
 
 // A file's size beside a limit. A size that rounds to the limit shows in bytes.
 function sizeOver(bytes: number, limit: number): string {
@@ -28,8 +31,6 @@ function sizeOver(bytes: number, limit: number): string {
     ? `${bytes.toLocaleString("en-US")} bytes`
     : shown;
 }
-
-const limitWords = `${MAX_CANVAS_FILE_BYTES / BYTES_PER_MB} MB`;
 
 // The largest file History takes in, text or not.
 const MAX_HISTORY_FILE_BYTES = Math.max(
@@ -42,15 +43,16 @@ export function overHistoryLimitWords(bytes: number): string {
   return `${sizeOver(bytes, MAX_HISTORY_FILE_BYTES)}, over the ${MAX_HISTORY_FILE_BYTES / BYTES_PER_MB} MB History can take in`;
 }
 
-export function canvasFileTooLargeWords(name: string, bytes: number): string {
-  return `${name} is ${sizeOver(bytes, MAX_CANVAS_FILE_BYTES)}, and dohc can place or link files up to ${limitWords}. Make it smaller, then add it.`;
+export function canvasFileTooLargeWords(name: string, bytes: number, text: boolean): string {
+  const limit = text ? MAX_CANVAS_FILE_BYTES : MAX_LARGE_CANVAS_FILE_BYTES;
+  return `${name} is ${sizeOver(bytes, limit)}, and dohc can place or link ${text ? "text files" : "files"} up to ${limit / BYTES_PER_MB} MB. Make it smaller, then add it.`;
 }
 
 // A file too large to place on a canvas or link to. Trying again repeats the
 // refusal.
 export class WorkFileTooLargeError extends Error {
-  constructor(name: string, bytes: number) {
-    super(canvasFileTooLargeWords(name, bytes));
+  constructor(name: string, bytes: number, text: boolean) {
+    super(canvasFileTooLargeWords(name, bytes, text));
     this.name = "WorkFileTooLargeError";
   }
 }

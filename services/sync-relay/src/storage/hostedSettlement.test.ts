@@ -8,6 +8,7 @@ import {
   prepareHostedSettlements,
   settlementRecordDigest,
 } from "./hostedSettlement.js";
+import { fileWalks } from "../testing/index.js";
 import type { StorageContext } from "./context.js";
 import { writeAccountPlan } from "./accountPlans.js";
 import { SyncRelayQuotaExceededError } from "./errors.js";
@@ -717,6 +718,59 @@ it("refuses new live updates when the account is full, while letting already-adm
     expect(append(f, [op])).toMatchObject({ inserted: 1 });
     expect(op).toMatchObject({ settlementAdmission: { status: "accepted" } });
     expect(refusedChecks()).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("starts the first settlement after a Stop from the owner's save, looked up by path", async () => {
+  const f = registered({ deployment: true });
+  try {
+    const first = publication(f, "first");
+    await prepare(f, [first.op]);
+    append(f, [first.op]);
+    const next = publication(f, "after-resume", first.receipt.journalCursor, "", 1);
+    next.payload.payloadBeforeBlobSha256 = next.markdownSha;
+    next.op.payloadJson = stableJsonStringify(next.payload);
+    next.op.originSeq = 1;
+    const path = first.record.binding.currentPath;
+    f.storage.appendLogBatch({
+      workspaceId: "workspace",
+      originId: "owner-laptop",
+      ops: [
+        {
+          originSeq: 0,
+          opKind: "moment.append",
+          recordedAtMs: 2,
+          payloadJson: stableJsonStringify({
+            momentId: "owner-save",
+            objectId: first.record.binding.objectId,
+            versionId: "main",
+            path,
+            operation: "write",
+            payloadBeforePath: path,
+            payloadAfterPath: path,
+            payloadBeforeContentKind: "text",
+            payloadBeforeBlobSha256: first.markdownSha,
+            payloadAfterBlobSha256: next.markdownSha,
+            payloadAfterByteLength: 1,
+            payloadAfterContentKind: "text",
+            recordedAtMs: 2,
+          }),
+        },
+      ],
+    });
+    const prepared = vi.spyOn((f.storage as StorageContext).db, "prepare");
+    let statements: string[];
+    try {
+      await prepare(f, [next.op]);
+      expect(append(f, [next.op]).settlementRefusals).toBeUndefined();
+      statements = prepared.mock.calls.map(([sql]) => sql);
+    } finally {
+      prepared.mockRestore();
+    }
+    expect(statements).toContainEqual(expect.stringContaining("AS settled_seq"));
+    expect(fileWalks(f.raw, statements)).toEqual([]);
   } finally {
     f.close();
   }

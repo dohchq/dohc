@@ -365,7 +365,8 @@ function ownerSavedSince(
     .prepare(
       `SELECT f.blob_sha256,l.relay_seq,l.origin_id,json_extract(l.payload_json,'$.objectId') AS object_id,
         (SELECT s.relay_seq FROM sync_relay_log s WHERE s.workspace_id=f.workspace_id AND s.origin_id=? AND s.origin_seq=?) AS settled_seq
-        FROM sync_relay_current_files f JOIN sync_relay_log l ON l.relay_seq=f.state_relay_seq
+        FROM sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+        JOIN sync_relay_log l ON l.relay_seq=f.state_relay_seq
         WHERE f.workspace_id=? AND f.version_id='main' AND f.path=?`,
     )
     .get(settled.originId, settled.originSeq, p.binding.workspaceId, p.binding.currentPath);

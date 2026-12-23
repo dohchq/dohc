@@ -148,12 +148,14 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 - `data` is set once the last page arrives. `revision` is the first page's revision.
 - If the Collection changes while pages load, the read starts again from the first page, at most twice. After the second restart it keeps the pages it gets, even if they come from different revisions.
+- On a share link or for a signed-in person, a generated read's third page in a row, and those after it, hold up to 900 rows or 256 KiB. A list of 1,000 rows with four short fields takes four calls. This needs no `limit`, or a `limit` of 100. Pages keep any smaller `limit`, so set one when the app shows a page at a time.
+- A generated read asked for more rows than fit in 256 KiB answers fewer, with a `nextCursor` for the rest. The last page can then be empty.
 - When a page hits a rate limit, the read waits `retryAfterMs`, or 2 s when the host gives none, and asks for that page again.
 - A page without a `nextCursor` field, or a `nextCursor` the read already followed, fails with `error.status === 400`. `groupBy` reads, which return `nextGroupCursor`, and offset-paged reads need `useDatasetQuery`.
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 4, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+`version` is the app level: the oldest dohc features the app needs. Set it to 5, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
 
 `inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
 
@@ -161,7 +163,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -177,7 +179,7 @@ An app can bind between 1 and 16 Collections on the same host by replacing `data
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {
@@ -421,4 +423,4 @@ Published and local apps run inside an opaque-origin `srcdoc` iframe (`window.or
 - **Fullscreen.** On a share link, the frame allows full screen after a click or key press. In dohc's own tab and in `verifyFrontend`, it doesn't: `document.fullscreenEnabled` is `false`, and `requestFullscreen()` rejects and logs a Permissions Policy console error, which fails `verifyFrontend`. Fill the frame with CSS (`height: 100vh`), and offer full screen only when `document.fullscreenEnabled` is `true`, from a click or key handler.
 - **IntersectionObserver.** Without a `root`, an observer ignores `rootMargin`, because the frame's origin differs from the page around it. To load content before it scrolls into view, pass `root: document` or the scrolling element.
 - **Failures in Notices.** After your own error toast, call `notice({ message, detail })` from `dohc/app` so the failure stays in dohc's Notices after the toast is gone. In dohc's own app tab, it adds one row for the app, which names the app and shows your text as plain text, and its Try again opens the app. A newer notice replaces the app's row. `message` is one line of up to 200 characters and `detail` one line of up to 500. It resolves `true` when dohc recorded the row, and `false` on a share link, in a browser, while another notice is on its way, or within 5 s of the last recorded notice.
-- **Stale queries and rate limits.** `useDatasetQuery` and `useDatasetPages` cancel queued superseded requests when their operation, dataset, or input changes. When a request hits a rate limit (`error.status === 429`), `error.message` names the limit, unit, usage window, and retry timing, and `error.retryAfterMs` gives the retry delay in milliseconds when known. `await appBudget()` returns the host's budget: how many requests can be in flight, and the burst and refill of operation calls and of file reads, which have their own budget. The client sends waiting calls before waiting file reads and keeps one slot free for calls, so a save never waits behind a wall of photos.
+- **Stale queries and rate limits.** `useDatasetQuery` and `useDatasetPages` cancel queued superseded requests when their operation, dataset, or input changes. A read waits up to 10 s for its turn when calls run out, two reads at a time, and leaves the last call for a save. When a request still hits a rate limit (`error.status === 429`), `error.message` names the limit, unit, usage window, and retry timing, and `error.retryAfterMs` gives the retry delay in milliseconds when known. `await appBudget()` returns the host's budget: how many requests can be in flight, and the burst and refill of operation calls and of file reads, which have their own budget. The client sends waiting calls before waiting file reads and keeps one slot free for calls, so a save never waits behind a wall of photos.

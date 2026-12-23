@@ -1705,6 +1705,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         return { workspaceId, actor, collections };
       },
       datasetRevision,
+      authorize: host.authorize,
       requireCollectionFile,
       lifecycle: host.lifecycle,
       archiveDataset: host.archiveDataset,

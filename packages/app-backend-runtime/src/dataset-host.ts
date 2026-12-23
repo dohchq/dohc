@@ -28,7 +28,10 @@ import {
   parseDatasetBinding,
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
+import {
+  generateDatasetOperations,
+  longPageDatasetOperations,
+} from "@dohc/security-contract/dataset-operations";
 export type { DatasetDescription } from "@dohc/security-contract/dataset";
 import {
   datasetRevisionsCompatibleWithSources,
@@ -63,7 +66,13 @@ import type {
   createDatasetSupervisor,
   DatasetMigrationCandidate,
 } from "./supervisor.js";
-import type { AppOperationRefusal, JsonValue } from "./protocol.js";
+import {
+  DEFAULT_LIMITS,
+  isAppBackendRuntimeError,
+  operationLimits,
+  type AppOperationRefusal,
+  type JsonValue,
+} from "./protocol.js";
 import type { PersistentSqlParam, PersistentSqlResult } from "./persistent-protocol.js";
 import {
   createDatasetTraceBuffer,
@@ -409,6 +418,8 @@ export interface InvokeDatasetInput extends DatasetScope {
   input: unknown;
   idempotencyKey: string;
   access?: DatasetAccess;
+  /** Answer a generated read with up to this many rows in place of its own `limit`. The app never sets it. */
+  pageRows?: number;
   signal?: AbortSignal;
 }
 export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacityBytes"> {
@@ -481,6 +492,47 @@ export function missingUndo(
     message: `${operation.label} is reversed by ${operation.reversedBy}, so it must return undo: the input ${operation.reversedBy} takes to reverse it, at most 16 KB.`,
   };
 }
+/** A list page's input and its row limit, or null for anything the read answers otherwise or refuses. */
+function listPage(input: JsonValue) {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.hasOwn(input, "groupBy")
+  )
+    return null;
+  const { limit = 50 } = input;
+  return typeof limit === "number" && Number.isSafeInteger(limit) && limit >= 1 && limit <= 100
+    ? { input, limit }
+    : null;
+}
+/** Whether the input for the page after `result` stays within the input limit. */
+function canFollow(input: Record<string, JsonValue>, result: JsonValue, profile?: "bulk"): boolean {
+  const after = (result as { nextCursor?: JsonValue }).nextCursor ?? null;
+  return (
+    after === null ||
+    Buffer.byteLength(JSON.stringify({ ...input, after })) <=
+      operationLimits(DEFAULT_LIMITS, profile).inputBytes
+  );
+}
+/** Whether `error` refused a run for passing any of its limits. */
+function overLimit(error: unknown): boolean {
+  return (
+    error instanceof AppBackendLimitError ||
+    (isAppBackendRuntimeError(error) && error.refusal.code === "resource_limit")
+  );
+}
+/** Whether `error` refused a result for its size. */
+function tooLong(error: unknown): boolean {
+  return (
+    isAppBackendRuntimeError(error) &&
+    error.refusal.code === "resource_limit" &&
+    /^(Query result|Operation result|Collection action JSON) exceeded its limit of /.test(
+      error.refusal.message,
+    )
+  );
+}
+
 function remember<K, V>(cache: Map<K, V>, key: K, value: V, limit = 64): V {
   if (cache.size >= limit) cache.delete(cache.keys().next().value!);
   cache.set(key, value);
@@ -2624,21 +2676,28 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const pinnedFieldCeiling =
         approvedOperation !== undefined &&
         approvedOperation.fieldIds.some((fieldId) => !effectiveFieldIds.includes(fieldId));
-      let pinnedSource: string | undefined;
+      const generatedRead =
+        operation.kind === "read" &&
+        operation.readOnly &&
+        hasGeneratedDatasetRevision(permitted.revision, generatedRevision);
+      const pinnedDefinition = pinnedFieldCeiling
+        ? {
+            ...permitted.revision.definition,
+            operations: permitted.revision.definition.operations.map((candidate) =>
+              candidate.operationId === operationId
+                ? { ...candidate, fieldIds: effectiveFieldIds }
+                : candidate,
+            ),
+          }
+        : permitted.revision.definition;
+      let hostSource: string | undefined;
       if (pinnedFieldCeiling) {
         if (
           !hasGeneratedDatasetRevision(permitted.revision, generatedRevision) ||
           hash(artifacts(key).operationSource) !== permitted.revision.operationsSha256
         )
           denied();
-        pinnedSource = generateDatasetOperations({
-          ...permitted.revision.definition,
-          operations: permitted.revision.definition.operations.map((candidate) =>
-            candidate.operationId === operationId
-              ? { ...candidate, fieldIds: effectiveFieldIds }
-              : candidate,
-          ),
-        });
+        hostSource = generateDatasetOperations(pinnedDefinition);
       }
       const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
@@ -2686,46 +2745,86 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const recordTrace = traces.start(key);
       let response: DatasetInvocationResult;
       try {
-        response = await options.supervisor.invoke({
-          scope: key,
-          tables: approvedLinkRead
-            ? [table.sqlName]
-            : permitted.revision.definition.tables.map((table) => table.sqlName),
-          restrictTables: approvedLinkRead || undefined,
-          ...(pinnedSource === undefined ? {} : { source: pinnedSource }),
-          operation: operation.name,
-          profile,
-          caller: approvedLinkRead
-            ? { ...permitted.authority.caller, approvedRead: operationId }
-            : permitted.authority.caller,
-          callerKey,
-          input,
-          idempotencyKey,
-          payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
-          readOnly: operation.readOnly,
-          files: resources.files,
-          accountAndAttach: resources.accountAndAttach,
-          signal: raw.signal,
-          authorize,
-          ...(permitted.authority.beforeCommit
-            ? { beforeCommit: permitted.authority.beforeCommit }
-            : {}),
-          recordCommit: (commit) =>
-            automations.recordCommit({
-              ...commit,
-              approved: permitted.revision,
-              actor: committedBy,
-            }),
-          ...(operation.reversedBy === undefined
-            ? {}
-            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
-        });
+        const run = (page: JsonValue, source = hostSource) =>
+          options.supervisor.invoke({
+            scope: key,
+            tables: approvedLinkRead
+              ? [table.sqlName]
+              : permitted.revision.definition.tables.map((table) => table.sqlName),
+            restrictTables: approvedLinkRead || undefined,
+            ...(source === undefined ? {} : { source }),
+            operation: operation.name,
+            profile,
+            caller: approvedLinkRead
+              ? { ...permitted.authority.caller, approvedRead: operationId }
+              : permitted.authority.caller,
+            callerKey,
+            input: page,
+            idempotencyKey,
+            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
+            readOnly: operation.readOnly,
+            files: resources.files,
+            accountAndAttach: resources.accountAndAttach,
+            signal: raw.signal,
+            authorize,
+            ...(permitted.authority.beforeCommit
+              ? { beforeCommit: permitted.authority.beforeCommit }
+              : {}),
+            recordCommit: (commit) =>
+              automations.recordCommit({
+                ...commit,
+                approved: permitted.revision,
+                actor: committedBy,
+              }),
+            ...(operation.reversedBy === undefined
+              ? {}
+              : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+          });
+        let page = input;
+        const list = generatedRead ? listPage(input) : null;
+        if (!list) response = await run(input);
+        else {
+          let longSource: string | undefined;
+          // Answers fewer rows, with a cursor for the rest, while the rows asked for hold too much.
+          const upTo = async (limit: number): Promise<DatasetInvocationResult> => {
+            for (;;) {
+              page = { ...list.input, limit };
+              try {
+                return await run(
+                  page,
+                  (longSource ??= longPageDatasetOperations(pinnedDefinition)),
+                );
+              } catch (error) {
+                if (!tooLong(error) || limit === 1) throw error;
+                limit = Math.floor(limit / 2);
+              }
+            }
+          };
+          let long: DatasetInvocationResult | undefined;
+          if (raw.pageRows !== undefined && raw.pageRows > list.limit)
+            try {
+              const answer = await upTo(raw.pageRows);
+              if (canFollow(list.input, answer.result, profile)) long = answer;
+            } catch (error) {
+              if (!overLimit(error)) throw error;
+            }
+          // A long page that cannot run, or whose cursor is too large to send back, gives way to the app's own.
+          if (long) response = long;
+          else
+            try {
+              page = input;
+              response = await run(input);
+            } catch (error) {
+              if (!tooLong(error)) throw error;
+              response = await upTo(Math.max(1, Math.floor(list.limit / 2)));
+            }
+        }
         if (approvedLinkRead)
           response = {
             ...response,
             result: validateDatasetReadResult(
               response.result,
-              input,
+              page,
               permitted.revision.definition,
               operation,
             ),

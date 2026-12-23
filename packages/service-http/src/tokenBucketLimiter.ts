@@ -1,3 +1,6 @@
+/** Refilling adds fractions, so a bucket a caller waited out can sit a rounding error below a whole token. */
+const ROUNDING = 1e-9;
+
 type Bucket = {
   tokens: number;
   updatedAtMs: number;
@@ -23,15 +26,15 @@ export class TokenBucketLimiter {
 
   allow(key: string, nowMs: number, cost = 1): boolean {
     const bucket = this.bucketFor(key || "unknown", nowMs);
-    if (bucket.tokens < cost) return false;
-    bucket.tokens -= cost;
+    if (bucket.tokens < cost - ROUNDING) return false;
+    bucket.tokens = Math.max(0, bucket.tokens - cost);
     return true;
   }
 
   /** Says whether `key` holds `cost` tokens, without taking them or adding a bucket. */
   has(key: string, nowMs: number, cost = 1): boolean {
     if (!this.buckets.has(key || "unknown")) return this.capacity >= cost;
-    return this.bucketFor(key || "unknown", nowMs).tokens >= cost;
+    return this.bucketFor(key || "unknown", nowMs).tokens >= cost - ROUNDING;
   }
 
   get size(): number {

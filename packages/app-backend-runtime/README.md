@@ -41,6 +41,7 @@ Operations are synchronous. They receive frozen input and a frozen context:
 - `refuse(code, message)`: refuses the candidate with a bounded public message. Catching the guest exception cannot cancel the refusal.
 - `files.attach(fileId)`: returns admitted file metadata and records its attachment. It does not expose bytes or commit the attachment. A file the host didn't admit is refused as `file_not_attachable`, the same for every reason.
 - `localDate(timeZone)`: the date at `nowMs` in an IANA time zone name, such as `Asia/Singapore`, as `YYYY-MM-DD`. Fixed offsets such as `+08:00` are refused.
+- `sha256(text)`: the SHA-256 of the text's UTF-8 bytes, as lowercase hex. A lone surrogate counts as its own three bytes, so different texts never share bytes. The text may use as many bytes as one statement's parameters.
 - `search.fts(table, query, options)`: in a persistent worker's read-only operation, returns `[{ id, score }]` from a full-text index of the table's text columns, best first. The worker indexes each table in `search.sqlite` on its first search, outside the operation's CPU and time budget, and catches it up from committed changesets. The index never enters checkpoints or the journal. Elsewhere the call refuses as `search_unavailable`.
 - `search.vector(table, column, vector, options)` and `search.hybrid(table, options)`: the same, ranked by cosine similarity from the column's JSON vectors, which the worker keeps in memory up to 32 MiB, or by fusing both searches' ranks.
 
@@ -50,7 +51,7 @@ Use `ctx.refuse` when a business rule fails. Returning `{ ok: false }` is an ord
 The caller receives `AppBackendRuntimeError` with `code: 'operation_refused'` and a `refusal` containing the supplied code and message.
 The host also refuses for the operation when one of these errors escapes it uncaught:
 
-- `invalid_input`: a SQL parameter of another type, named by its position, a `localDate` zone that isn't a time zone name, or a `search` table, column, query, vector, or option the indexes can't serve.
+- `invalid_input`: a SQL parameter of another type, named by its position, a `localDate` zone that isn't a time zone name, a `sha256` argument that isn't text, or a `search` table, column, query, vector, or option the indexes can't serve.
 - `sql_not_allowed`: SQL the authorizer denies, such as a table the operation can't use or an unsafe function. The message names the table or function.
 
 An operation that catches one of these errors can recover or refuse in its own words.
@@ -169,7 +170,9 @@ Use `ctx.db.execute(...).changes` for the current statement's affected row count
 Journaled datasets reject `AUTOINCREMENT` because SQLite changesets omit its retained sequence state. Use an `INTEGER PRIMARY KEY` or an explicit ID.
 Implicit `rowid`, `oid`, and `_rowid_` reads are unavailable unless backed by a declared `INTEGER PRIMARY KEY`.
 Those alias names are reserved for an `INTEGER PRIMARY KEY`; use other names for ordinary fields.
-Prepare refuses deferred foreign-key violations and transactions ended by conflict handling before the host can commit a journal event.
+Prepare refuses broken foreign keys and transactions ended by conflict handling before the host can commit a journal event. It checks every key, because SQLite doesn't catch some violations as they happen, such as between columns of different types.
+SQLite can record one row twice, in a way it can't apply, when an operation changes a primary key to an equal one, such as `a` to `A` under `NOCASE`, or changes a row with a `REAL` key more than once. Prepare corrects the change before it is saved. Replay corrects changes saved earlier as it reads them, without changing saved history, and refuses one that doesn't give the rows it recorded. Neither corrects a table whose key and key column compare in different ways, because SQLite can then record the wrong row, or one with more than 255 key columns or 1,000 columns.
+When a `STRICT` table refuses a value's type and the operation catches the error, prepare checks the indexes and refuses the operation if they no longer match their tables.
 The persistent storage reservation defaults to 128 MiB and can be lowered. It includes internal cursor pages; other guest limits retain snapshot defaults.
 Under Node.js builds where SQLite compiles with `DEFAULT_MEMSTATUS=0` and ignores `PRAGMA hard_heap_limit`, persistent workers enforce a 256 MiB peak-RSS ceiling on their budget watch thread during budgeted steps, terminating and recycling an over-budget worker with `worker_budget`. Builds that honor `PRAGMA hard_heap_limit` enforce the 64 MiB SQLite limit directly without killing the worker.
 Where SQLite enforces its heap limit, as in Electron, opening a dataset maps its file into memory while the full integrity check runs, then unmaps it. Mapped pages use no SQLite heap. Builds under the peak-RSS ceiling do not map, because mapped pages count toward it.

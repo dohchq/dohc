@@ -77,7 +77,7 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
+import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate, removedCalendar } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -1032,6 +1032,20 @@ function Desk({
     // answer replaces the entire cache, including unavailable references.
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
+  // A file becomes large when it is placed, so a new list of placed files asks again.
+  const placedFiles = [...(resolved?.values() ?? [])]
+    .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
+    .sort()
+    .join("\n");
+  const large = useWorkspaceQuery(session, {
+    key: "large-files\n" + placedFiles,
+    load: async () => (placedFiles ? await bridge().listLargeFiles({ workspaceId }) : null),
+  });
+  const stableLarge = useRef<readonly string[]>([]);
+  if (large.value && !sameStringList(stableLarge.current, large.value.paths))
+    stableLarge.current = large.value.paths;
+  const largePaths = stableLarge.current;
+  const largeFiles = useMemo(() => new Set(largePaths), [largePaths]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -1969,14 +1983,14 @@ function Desk({
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
-            // A file too large to place stays too large, so there is no Try again.
-            const tooLarge = isWorkFileTooLarge(result.reason);
+            // Trying again repeats the refusal, so there is no Try again.
+            const refused = isWorkFileRefused(result.reason);
             report(
-              tooLarge
+              refused
                 ? (readError(result.reason).words ?? "")
                 : "Couldn’t add " + sourceName(source) + " to " + layout.title + ".",
               result.reason,
-              tooLarge
+              refused
                 ? null
                 : () => void open(source, at, intent === "openApp" ? undefined : intent),
               identity,
@@ -2649,6 +2663,7 @@ function Desk({
             canvasNames={namesForCanvas(canvas)}
             canvasChangedFiles={changedFilesForCanvas(record)}
             filePaths={filePaths}
+            largeFiles={largeFiles}
             files={files}
             folders={folders}
             canvasTitles={canvasTitles}
@@ -3501,6 +3516,7 @@ type CanvasLayerProps = {
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
   filePaths: ReadonlySet<string>;
+  largeFiles: ReadonlySet<string>;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
   canvasTitles: ReadonlyMap<string, string>;
@@ -3559,6 +3575,7 @@ const CanvasLayer = memo(function CanvasLayer({
   canvasNames,
   canvasChangedFiles,
   filePaths,
+  largeFiles,
   files,
   folders,
   canvasTitles,
@@ -3897,7 +3914,7 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : "This item is unavailable. If you moved or renamed it, choose it again in the Library."}
+                    : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
@@ -3962,6 +3979,7 @@ const CanvasLayer = memo(function CanvasLayer({
             <FileWidget
               ctx={contextForCard}
               path={filePath}
+              staysHere={largeFiles.has(filePath)}
               revision={canvasChangedFiles[filePath] ?? 0}
               {...(landingHere?.card === p.id && landingHere.heading
                 ? { headingTarget: landingHere.heading }
@@ -4049,6 +4067,7 @@ const CanvasLayer = memo(function CanvasLayer({
       runningKeys,
       canAsk,
       filePaths,
+      largeFiles,
       visible,
       pendingPlanMatches,
       offerHistory,

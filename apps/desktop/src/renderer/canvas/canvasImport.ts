@@ -1,5 +1,5 @@
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
-import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
+import { MAX_CANVAS_FILE_BYTES } from "../../workspaces/workspaceEngineCaptureLimits";
 import { bridge } from "../bridge";
 import { importSkipLines } from "../shell/importSkips";
 import { importStopSentence, namedPaths } from "../shell/importStop";
@@ -30,9 +30,10 @@ export async function importCanvasFiles(
     // Screenshots on the clipboard have bytes but no file on disk.
     const saved: string[] = [];
     for (const image of images) {
-      if (image.size > WRITE_ASSET_MAX_BYTES) {
+      // A larger one stays on this computer, which an import from disk asks about first.
+      if (image.size > MAX_CANVAS_FILE_BYTES) {
         problems.push(
-          `${image.name || "This image"} is ${image.size} bytes. Images can be up to ${WRITE_ASSET_MAX_BYTES} bytes.`,
+          `${image.name || "This image"} is over 10 MB. Save it to your device, then drop the file here.`,
         );
         continue;
       }

@@ -134,7 +134,9 @@
     }
     return bytes;
   }
-  function sha256(value) {
+  // dohc before app level 5 has no ctx.sha256. Both give the same hash, so saved rows still match.
+  function sha256(ctx, value) {
+    if (ctx.sha256) return ctx.sha256(value);
     const bytes = utf8(value);
     const words = new Array(((bytes.length + 72) >> 6) << 4).fill(0);
     for (let index = 0; index < bytes.length; index++)
@@ -1148,6 +1150,7 @@
         );
       const description = row[1].trim().replace(/\s+/g, " ");
       const base = sha256(
+        ctx,
         [bank.id, row[0], String(amountCents), rowCurrency, description.toLowerCase()].join("\n"),
       );
       return { lineNo: input.firstLine + index, date: row[0], description, amountCents, base };
@@ -1163,7 +1166,7 @@
     for (const row of parsed) {
       const occurrence = (priorCounts.get(row.base) || 0) + 1;
       priorCounts.set(row.base, occurrence);
-      row.hash = sha256(`${row.base}\n${occurrence}`);
+      row.hash = sha256(ctx, `${row.base}\n${occurrence}`);
     }
     const known = new Set(
       ctx.db
@@ -1736,10 +1739,10 @@
         .map((item) => item.hash),
     );
     let occurrence = existing.size + 1;
-    let nextHash = sha256(`${row.baseHash}\n${occurrence}`);
+    let nextHash = sha256(ctx, `${row.baseHash}\n${occurrence}`);
     while (existing.has(nextHash)) {
       occurrence += 1;
-      nextHash = sha256(`${row.baseHash}\n${occurrence}`);
+      nextHash = sha256(ctx, `${row.baseHash}\n${occurrence}`);
     }
     execute(
       ctx,

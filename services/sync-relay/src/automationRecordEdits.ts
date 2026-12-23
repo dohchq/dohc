@@ -202,7 +202,7 @@ export function replicaRecordEditContext(
     },
     withAdapter: async (work) => (replica.signal.aborted ? null : await work(adapter)),
     // No change notices here. A new record is adopted before its create returns;
-    // a deduped one adopted later makes the run wait out its adoption deadline and resume on retry.
+    // the wait's own recheck finds a deduped one adopted later.
     onRecordsChanged: () => () => undefined,
     signal,
   };

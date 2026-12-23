@@ -418,7 +418,9 @@ export function createPhoneCollections(options: {
   async function run(input: {
     caller: AccountSession;
     /** The canvas share grant the caller acts through, or null for the owner. */
-    grant?: { grantId: string } | null;
+    grant: { grantId: string } | null;
+    /** Only lists with an operation still allowed by this canvas invitation. */
+    canvas?: boolean;
     /** What still lets the caller in. The phone's sign-in fence, place in the workspace and Show on phone by default. */
     holds?(): void;
     workspaceId: string;
@@ -446,6 +448,34 @@ export function createPhoneCollections(options: {
       const { cursor: after } = args(input.args, [], ["cursor"]);
       if (after !== undefined) id(after);
       if (!host) return phoneWire("collections", { collections: [], nextCursor: null });
+      if (input.canvas) {
+        // The host's cursor can name a list whose file is hidden. Page on visible IDs only.
+        const collections: { datasetId: string; name: string }[] = [];
+        let cursor = after as string | undefined;
+        do {
+          const page = host.list(auth, {
+            workspaceId,
+            limit: PHONE_COLLECTION_PAGE,
+            after: cursor,
+          });
+          for (const dataset of page.datasets) {
+            if (
+              !dataset.operations.length ||
+              dataset.archived ||
+              !visible(workspaceId, dataset.datasetId)
+            )
+              continue;
+            if (collections.length === PHONE_COLLECTION_PAGE)
+              return phoneWire("collections", {
+                collections,
+                nextCursor: collections.at(-1)!.datasetId,
+              });
+            collections.push({ datasetId: dataset.datasetId, name: dataset.name });
+          }
+          cursor = page.nextCursor ?? undefined;
+        } while (cursor);
+        return phoneWire("collections", { collections, nextCursor: null });
+      }
       const page = host.list(auth, {
         workspaceId,
         limit: PHONE_COLLECTION_PAGE,
@@ -462,6 +492,7 @@ export function createPhoneCollections(options: {
     if (operation === "collection") {
       const datasetId = id(args(input.args, ["datasetId"]).datasetId);
       const description = describe(host, auth, workspaceId, datasetId);
+      if (input.canvas && !description.operations.length) throw notFound();
       const targetCache = new Map<string, RelationTarget | null>();
       return {
         datasetId,
@@ -1042,6 +1073,7 @@ export function createPhoneCollections(options: {
       throw badRequest("Invalid Collection arguments.");
     const description = describe(host, auth, workspaceId, datasetId);
     const table = description.tables.find((table) => table.tableId === tableId);
+    if (input.canvas && !description.operations.length) throw notFound();
     if (!table) throw notFound();
     const read = readOperation(description, tableId);
     if (!read) return { status: "refused", reason: "no-read" };

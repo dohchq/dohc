@@ -1,34 +1,47 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { receivedWho, sharingWords as words } from "@dohc/interface-words/sharing";
-import { canvasWords } from "@dohc/interface-words/workspace";
+import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
 import { Stack, useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect, useState } from "react";
-import { FlatList, Pressable, StyleSheet, Text, View } from "react-native";
+import { FlatList, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { useSignIn } from "../src/account/AccountProvider";
 import { useVisible } from "../src/conversation/useVisible";
+import { ZoomableImage } from "../src/files/ZoomableImage";
 import { ActionPill } from "../src/notices/ActionPill";
 import { signedInOnly } from "../src/sampleOnly";
 import { ServerError, shownProblem } from "../src/server/client";
 import { serverName } from "../src/server/origin";
 import {
   openReceivedCanvas,
+  previewLimitMessage,
   receivedCanvases,
   type OpenedCanvas,
   type ReceivedCanvas,
 } from "../src/server/receivedCanvases";
+import { readReceivedFile, type ReceivedFile } from "../src/server/receivedFile";
 import { useTheme } from "../src/theme";
 import { pressFill, ripple, TOUCH } from "../src/touch";
 import { EmptyLine, HoldScreen, ScreenFailure } from "../src/workspace/ListStates";
 
 function Received() {
-  const { shareId } = useLocalSearchParams<{ shareId?: string }>();
+  const { shareId, fileId } = useLocalSearchParams<{ shareId?: string; fileId?: string }>();
   const { origin, userId } = useSignIn();
   const visible = useVisible();
   return (
     <>
-      <Stack.Screen options={{ title: shareId ? canvasWords.canvas : words.receivedCanvases }} />
+      <Stack.Screen
+        options={
+          fileId
+            ? { title: canvasWords.file, headerTransparent: false, headerLargeTitle: false }
+            : { title: shareId ? canvasWords.canvas : words.receivedCanvases }
+        }
+      />
       {visible ? (
-        <Reader key={JSON.stringify([origin, userId, shareId])} shareId={shareId} />
+        <Reader
+          key={JSON.stringify([origin, userId, shareId, fileId])}
+          shareId={shareId}
+          fileId={fileId}
+        />
       ) : null}
     </>
   );
@@ -45,32 +58,54 @@ function Label({ canvas }: { canvas: ReceivedCanvas }) {
 }
 
 // Only one request runs at a time. Leaving the foreground discards the entire reader.
-function Reader({ shareId }: { shareId?: string }) {
+function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
   const signIn = useSignIn();
   const router = useRouter();
   const theme = useTheme();
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<ReceivedCanvas[] | OpenedCanvas | string | null>(null);
+  const [result, setResult] = useState<
+    ReceivedCanvas[] | OpenedCanvas | { name: string; preview: ReceivedFile } | string | null
+  >(null);
   useEffect(() => {
     const controller = new AbortController();
     const { signal } = controller;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let revision: string | undefined;
     async function read() {
+      let readingFile = false;
       try {
         const answer = shareId
           ? await openReceivedCanvas(signIn.client, shareId, signal)
           : await receivedCanvases(signIn.client, signal);
         if (signal.aborted || !signIn.isCurrent()) return;
-        setResult(answer);
+        if (fileId && !Array.isArray(answer)) {
+          const file = answer.files.find((item) => item.fileId === fileId);
+          if (!file) return setResult(workspaceWords.fileMissing);
+          if (!file.revision) return setResult(words.previewUnavailable);
+          if (revision !== file.revision) {
+            readingFile = true;
+            setResult(null);
+            const preview = await readReceivedFile(signIn.client, answer, file, signal);
+            if (signal.aborted || !signIn.isCurrent()) return;
+            revision = file.revision;
+            setResult({ name: file.path, preview });
+          }
+        } else setResult(answer);
         if (shareId) timer = setTimeout(read, 30_000);
       } catch (error) {
         if (signal.aborted || !signIn.isCurrent()) return;
         const problem = shownProblem(error);
         if (!problem) return;
         if (error instanceof ServerError && error.problem === "not-found")
-          setResult(shareId ? words.canvasUnavailable : words.receivedUnavailable);
-        else if (error instanceof ServerError && error.status === 413)
-          setResult(words.tooManyFiles);
+          setResult(
+            readingFile
+              ? workspaceWords.fileMissing
+              : shareId
+                ? words.canvasUnavailable
+                : words.receivedUnavailable,
+          );
+        else if (shareId && error instanceof ServerError && error.status === 413)
+          setResult(previewLimitMessage(error));
         else
           setResult(
             problem === "offline"
@@ -84,13 +119,33 @@ function Reader({ shareId }: { shareId?: string }) {
       controller.abort();
       clearTimeout(timer);
     };
-  }, [shareId, signIn, attempt]);
+  }, [shareId, fileId, signIn, attempt]);
   function refresh() {
     setResult(null);
     setAttempt((n) => n + 1);
   }
   if (result === null) return <HoldScreen />;
   if (typeof result === "string") return <ScreenFailure text={result} onRetry={refresh} />;
+  if ("preview" in result) {
+    const { name, preview } = result;
+    if (preview.kind === "unavailable") return <ScreenFailure text={preview.reason} />;
+    if (preview.kind === "picture")
+      return (
+        <ZoomableImage
+          uri={preview.uri}
+          title={name}
+          onError={() => setResult(workspaceWords.filePreviewUnavailable)}
+        />
+      );
+    return (
+      <ScrollView contentInsetAdjustmentBehavior="automatic">
+        <Text accessibilityRole="header" style={[styles.row, styles.title, { color: theme.ink }]}>
+          {name}
+        </Text>
+        <Text style={[styles.row, { fontSize: 17, color: theme.ink }]}>{preview.text}</Text>
+      </ScrollView>
+    );
+  }
   const footer = (
     <View style={styles.actions}>
       <ActionPill label={canvasWords.refresh} onPress={refresh} />
@@ -122,6 +177,20 @@ function Reader({ shareId }: { shareId?: string }) {
       ListHeaderComponent={
         <>
           <Label canvas={result} />
+          <View style={{ flexDirection: "row", gap: 12, flexWrap: "wrap", padding: 16 }}>
+            <ActionPill
+              label={canvasWords.room}
+              onPress={() =>
+                router.push({ pathname: "/received-room", params: { shareId: result.shareId } })
+              }
+            />
+            <ActionPill
+              label={words.lists}
+              onPress={() =>
+                router.push({ pathname: "/received-lists", params: { shareId: result.shareId } })
+              }
+            />
+          </View>
           <Text accessibilityRole="header" style={[styles.row, styles.title, { color: theme.ink }]}>
             {words.canvasFiles}
           </Text>
@@ -130,7 +199,21 @@ function Reader({ shareId }: { shareId?: string }) {
       ListEmptyComponent={<EmptyLine text={words.noCanvasFiles} />}
       ListFooterComponent={footer}
       renderItem={({ item }) => (
-        <Text style={[styles.row, { color: theme.ink, fontSize: 17 }]}>{item.path}</Text>
+        <Pressable
+          accessibilityRole="button"
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => pressFill(theme, pressed)}
+          onPress={() =>
+            item.fileId
+              ? router.push({
+                  pathname: "/received",
+                  params: { shareId: result.shareId, fileId: item.fileId },
+                })
+              : setResult(words.previewUnavailable)
+          }
+        >
+          <Text style={[styles.row, { color: theme.ink, fontSize: 17 }]}>{item.path}</Text>
+        </Pressable>
       )}
     />
   );

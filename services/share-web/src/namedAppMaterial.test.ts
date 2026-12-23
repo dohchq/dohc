@@ -117,3 +117,19 @@ it("rejects missing or ambiguous account cookies and invalid launch identifiers"
   expect((await f.resolve(workspaceId, publicationId + "\n", cookie, signal)).ok).toBe(false);
   expect(f.requests).toHaveLength(0);
 });
+
+it("asks for a long page only on an operation call", async () => {
+  const f = await fixture();
+  for (const action of ["invoke", "attempt"])
+    await f.material.fetchRelay(
+      new Request(`${prefix}/backend/${action}`, {
+        method: "POST",
+        body: '{"authorityRevision":3}',
+        headers: { "content-type": "application/json", "x-dohc-app-page-rows": "900" },
+      }),
+    );
+  expect(f.requests.map((request) => request.headers.get("x-dohc-app-page-rows"))).toEqual([
+    "900",
+    null,
+  ]);
+});

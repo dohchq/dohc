@@ -31,3 +31,12 @@ it("bounds datasets, global work, large bodies and participant-map churn", () =>
     createAppBackendAdmission({ participant: { capacity: 1, refillPerSecond: Infinity } }),
   ).toThrow();
 });
+
+it("admits a call once its wait is over, though refilling adds fractions", () => {
+  const admit = createAppBackendAdmission({ participant: { capacity: 1, refillPerSecond: 0.5 } });
+  const scope = { dataset: "a", participant: "1", organizer: false };
+  admit(scope, "invoke", 0)();
+  for (let ms = 200; ms < 2000; ms += 200) expect(() => admit(scope, "invoke", ms)).toThrow();
+  admit(scope, "invoke", 2000)();
+  expect(() => admit(scope, "invoke", 2000)).toThrow();
+});

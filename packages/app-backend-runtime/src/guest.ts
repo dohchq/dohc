@@ -1,4 +1,4 @@
-import { randomFillSync } from "node:crypto";
+import { createHash, randomFillSync } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { DatabaseSync, constants, type StatementSync } from "node:sqlite";
@@ -284,7 +284,8 @@ function calendarDate(ms: number, timeZone: string): string | undefined {
 const MiB = 1024 * 1024,
   WASM_PAGE_BYTES = 64 * 1024,
   MAX_SQL_PARAMETERS = 128,
-  SQLITE_NOMEM = 7;
+  SQLITE_NOMEM = 7,
+  SQLITE_CONSTRAINT_DATATYPE = 3091;
 let quickjsCode: Promise<WebAssembly.Module> | undefined;
 const compiledQuickJS = () =>
   (quickjsCode ??= readFile(
@@ -296,11 +297,29 @@ interface Allocator {
   _free(pointer: number): void;
 }
 type CallbackResult = QuickJSHandle | { error: QuickJSHandle };
-type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate" | "search";
+type HostFnName = "query" | "execute" | "refuse" | "attach" | "localDate" | "sha256" | "search";
 type CallDispatch = Record<HostFnName, (...args: QuickJSHandle[]) => CallbackResult> & {
   shouldInterrupt(): boolean;
 };
 type QuickJSInstance = Awaited<ReturnType<typeof createQuickJSInstance>>;
+
+/** UTF-8, but a lone surrogate keeps its own three bytes, so two different texts never have the same bytes. */
+function utf8(text: string): Buffer {
+  const bytes = Buffer.from(text);
+  if (text.isWellFormed()) return bytes;
+  // Buffer writes a lone surrogate as U+FFFD, which is also three bytes.
+  for (let index = 0, at = 0; index < text.length; index++) {
+    const code = text.codePointAt(index)!;
+    if (code > 0xffff) index++;
+    else if (code >= 0xd800 && code <= 0xdfff) {
+      bytes[at] = 0xed;
+      bytes[at + 1] = 0x80 | ((code >> 6) & 63);
+      bytes[at + 2] = 0x80 | (code & 63);
+    }
+    at += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+}
 
 const MAX_SOURCE_SNAP_DELTA = 2 * MiB;
 const MIN_COMPACT_GAP_BYTES = 64 * 1024;
@@ -317,12 +336,12 @@ interface CompactSnapshot {
 }
 const BOOTSTRAP = `(() => {
   const parse = JSON.parse, stringify = JSON.stringify, freeze = Object.freeze, keys = Object.keys, hasOwn = Object.hasOwn, finite = Number.isFinite, isArray = Array.isArray, JsError = Error;
-  const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate, s = globalThis.__search;
-  delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate; delete globalThis.__search;
+  const q = globalThis.__query, e = globalThis.__execute, refuse = globalThis.__refuse, attach = globalThis.__attach, localDate = globalThis.__localDate, hash = globalThis.__sha256, s = globalThis.__search;
+  delete globalThis.__query; delete globalThis.__execute; delete globalThis.__refuse; delete globalThis.__attach; delete globalThis.__localDate; delete globalThis.__sha256; delete globalThis.__search;
   const deepFreeze = value => { if (value && typeof value === 'object') { const names = keys(value); for (let i = 0; i < names.length; i++) deepFreeze(value[names[i]]); freeze(value); } return value; };
   const scalar = value => value === null || typeof value === 'string' || (typeof value === 'number' && finite(value));
   const bind = params => { if (!isArray(params)) return 'null'; const bound = []; for (let i = 0; i < params.length; i++) { const value = params[i]; bound[i] = value === undefined ? null : scalar(value) ? value : {}; } return stringify(bound); };
-  const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone);
+  const db = freeze({ query: (sql, params = []) => parse(q(sql, bind(params))), execute: (sql, params = []) => parse(e(sql, bind(params))) }), files = freeze({ attach: id => deepFreeze(parse(attach(id))) }), localDateFn = zone => localDate(zone), sha256 = text => { hash(); return hash(typeof text === 'string' ? stringify(text) : null); };
   const search = freeze({ fts: (table, query, options) => parse(s(stringify(['fts', table, query, options]))), vector: (table, column, vector, options) => parse(s(stringify(['vector', table, column, vector, options]))), hybrid: (table, options) => parse(s(stringify(['hybrid', table, options]))) });
   let currentCtx, currentInput;
   // Captured before any app code runs. A thrown value is read only as a string or through a genuine Error's own
@@ -340,7 +359,7 @@ const BOOTSTRAP = `(() => {
     return stringify(slice((name || 'Error') + (message && ': ' + message), 0, ${DIAGNOSTIC_CHARS}));
   };
   globalThis.__guestHooks = [
-    (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, search, nowMs, requestId, secret }); },
+    (callerJson, inputJson, nowMs, requestId, secret) => { currentInput = deepFreeze(parse(inputJson)); currentCtx = freeze({ caller: deepFreeze(parse(callerJson)), db, refuse, files, localDate: localDateFn, sha256, search, nowMs, requestId, secret }); },
     operation => {
       const ctx = currentCtx, input = currentInput, operations = globalThis.operations; currentCtx = undefined; currentInput = undefined;
       if (!operations || !hasOwn(operations, operation) || typeof operations[operation] !== 'function') throw JsError('Unknown app operation.');
@@ -564,7 +583,15 @@ async function createQuickJSInstance(memoryBytes: number, cacheable: boolean) {
     runtime,
   );
   runtime.setInterruptHandler(() => Boolean(state.activeCall?.shouldInterrupt()));
-  for (const name of ["query", "execute", "refuse", "attach", "localDate", "search"] as const) {
+  for (const name of [
+    "query",
+    "execute",
+    "refuse",
+    "attach",
+    "localDate",
+    "sha256",
+    "search",
+  ] as const) {
     vm.newFunction(name, (...args) => state.activeCall![name](...args)).consume((handle) =>
       vm.setProp(vm.global, `__${name}`, handle),
     );
@@ -641,12 +668,20 @@ const knows = (instance: QuickJSInstance, request: GuestRequest) =>
   instance.sourceSnap?.source === request.source &&
   instance.sourceSnap.stackBytes === request.limits.stackBytes;
 
+interface Evaluated {
+  resultJson: string;
+  attachedFileIds: string[];
+  metrics: OperationMetrics;
+  /** Whether a STRICT table refused a value's type. The caller must then check indexes before saving. */
+  typeRefused: boolean;
+}
+
 // The trusted caller owns the transaction and clears authorization before host metadata writes.
 export async function evaluate(
   db: DatabaseSync,
   request: GuestRequest,
   options: GuestOptions = {},
-): Promise<{ resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics }> {
+): Promise<Evaluated> {
   if (options.persistentConnection && !persistentRowidTables.has(db)) {
     db.setAuthorizer(null);
     const tables = new Set<string>();
@@ -684,7 +719,7 @@ function run(
   request: GuestRequest,
   options: GuestOptions,
   authState: AuthorizerState,
-): { resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics } {
+): Evaluated {
   const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
     [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
@@ -728,6 +763,7 @@ function run(
   };
   let statements = 0;
   let rowsRead = 0;
+  let typeRefused = false;
   let resourceLimit: AppBackendLimitError | undefined;
   let refusal: AppOperationRefusal | undefined;
   const attachedFileIds = new Set<string>();
@@ -760,6 +796,13 @@ function run(
     if (failed.error !== limitError) thrown.push({ error: failed.error.dup(), refusal });
     return failed;
   };
+  // QuickJS checks for an interrupt too rarely to stop a loop of slow host calls, so each one checks the deadline.
+  const beforeDeadline = () => {
+    if (performance.now() >= deadline) {
+      interrupted = true;
+      throw guestFailure("App database operation limit exceeded.");
+    }
+  };
   // Each SQL statement and search counts toward the statement limit and must start before the deadline.
   const startStatement = () => {
     if (++statements > request.limits.statements)
@@ -771,10 +814,7 @@ function run(
           "SQL statements",
         ),
       );
-    if (performance.now() >= deadline) {
-      interrupted = true;
-      throw guestFailure("App database operation limit exceeded.");
-    }
+    beforeDeadline();
   };
   const callback = (write: boolean): CallDispatch["query"] => {
     // SQLite authorizes at prepare time. Each operation gets separate query and execute callbacks.
@@ -877,6 +917,8 @@ function run(
       error &&
       typeof error === "object" &&
       (error as { code?: unknown }).code === "ERR_SQLITE_ERROR";
+    if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_CONSTRAINT_DATATYPE)
+      typeRefused = true;
     if (error instanceof AppBackendLimitError) resourceLimit = error;
     else if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
       resourceLimit = new AppBackendLimitError(
@@ -961,6 +1003,29 @@ function run(
             message: `${JSON.stringify(name.slice(0, 64))} isn't a time zone name, such as "Asia/Singapore".`,
           });
     };
+    const sha256: CallDispatch["sha256"] = (textJson) => {
+      try {
+        beforeDeadline();
+        // The guest asks with no text first, so a loop that catches the timeout stops copying large texts.
+        if (textJson === undefined) return vm.undefined;
+        if (vm.typeof(textJson) !== "string")
+          throw new AppBackendRuntimeError({
+            code: "invalid_input",
+            message: "ctx.sha256 takes text.",
+          });
+        // JSON keeps a NUL and a lone surrogate, which QuickJS's string copy would cut or change.
+        const text = JSON.parse(vm.getString(textJson)) as string;
+        const bytes = Buffer.byteLength(text);
+        const maxBytes = Math.max(request.limits.inputBytes, request.limits.queryBytes);
+        if (bytes > maxBytes)
+          throw new AppBackendLimitError(
+            appBackendLimit("ctx.sha256 text", maxBytes, bytes, "bytes"),
+          );
+        return reply(createHash("sha256").update(utf8(text)).digest("hex"));
+      } catch (error) {
+        return failed(error);
+      }
+    };
     state.activeCall = {
       shouldInterrupt: () => (interrupted ||= performance.now() >= deadline),
       query: callback(false),
@@ -968,6 +1033,7 @@ function run(
       refuse,
       attach,
       localDate,
+      sha256,
       search,
     };
     if (!sourceSnap) {
@@ -1034,6 +1100,7 @@ function run(
       ),
       attachedFileIds: [...attachedFileIds],
       metrics: { statementCount: statements, rowsRead },
+      typeRefused,
     };
     cleanExit = true;
     return out;

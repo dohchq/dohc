@@ -178,8 +178,8 @@ export function bridgeCaptureEventsToRenderer(
  * Calls `listener` for each capture announcement that can concern one
  * workspace: that workspace's announcements with their paths, or null when an
  * announcement did not list every path or could not name its workspace.
- * Returns the unsubscribe. A caller waiting for one path it wrote wakes here
- * instead of polling.
+ * Returns the unsubscribe. A caller waiting for one path it wrote wakes here,
+ * and looks again itself now and then: the engine can drop an announcement.
  */
 export function onWorkspaceCaptureSettled(
   daemon: { onEvent(handler: (event: Event) => void): () => void },
