@@ -621,6 +621,7 @@ describe("a Document Collection in a canvas share", () => {
     };
     expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
     // Ben opens an Edit link to the same canvas in dohc, after the owner named him at View.
+    // By hand, because the relay refuses a link on a canvas share today.
     const grant = storage.db.prepare(
       `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
         VALUES(?,?,?,?,NULL,'edit',1,'active',?,NULL,?)`,

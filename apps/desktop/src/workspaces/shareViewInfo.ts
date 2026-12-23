@@ -232,7 +232,12 @@ export async function fetchShareViewAccess(input: {
   relay: SyncRelayConnection;
   shareId: string;
   signal?: AbortSignal;
-}): Promise<{ access: ShareAccess; role?: WorkspaceRole; levelChangedBy?: string }> {
+}): Promise<{
+  access: ShareAccess;
+  fromLink?: boolean;
+  role?: WorkspaceRole;
+  levelChangedBy?: string;
+}> {
   const response = await relayRequest({
     relay: input.relay,
     path: `/sync/shares/${encodeURIComponent(input.shareId)}/access`,
@@ -260,7 +265,14 @@ export async function fetchShareViewAccess(input: {
     throw new ShareSelectorInvalidError(input.shareId);
   }
   // A membership also names its role, and the person who set its level.
-  if (!("role" in body)) return { access: body.access };
+  if (!("role" in body))
+    return {
+      access: body.access,
+      // An older relay says nothing, and the copy keeps what it knew.
+      ...("fromLink" in body && typeof body.fromLink === "boolean"
+        ? { fromLink: body.fromLink }
+        : {}),
+    };
   const role = readWorkspaceRole(body);
   if (role === null) throw new ShareSelectorInvalidError(input.shareId);
   if (!("levelChangedBy" in body)) return { access: body.access, role };

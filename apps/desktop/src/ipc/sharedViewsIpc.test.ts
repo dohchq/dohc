@@ -160,6 +160,28 @@ describe("metadata-only access checks", () => {
     expect(h.reconcile).not.toHaveBeenCalled();
   });
 
+  it("follows the grant that decides from a name to a link and back, at the same level", async () => {
+    const h = await harness();
+    h.workspace.shareView!.fromLink = false;
+    const stated = async (fromLink?: boolean) => {
+      h.fetchAccess.mockResolvedValue({
+        access: "edit",
+        ...(fromLink === undefined ? {} : { fromLink }),
+      });
+      await h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
+      return personalAppsAllowed(h.workspace.shareView);
+    };
+    expect(await stated(false)).toBe(true);
+    expect(h.notify).not.toHaveBeenCalled();
+    // The owner took the name off, and the link they opened gives the same level.
+    expect(await stated(true)).toBe(false);
+    expect(h.notify).toHaveBeenCalledWith({ workspaceId: "existing", summaryChanged: true });
+    // A relay that doesn't say leaves the last answer.
+    expect(await stated()).toBe(false);
+    expect(await stated(false)).toBe(true);
+    expect(h.fetchInfo).not.toHaveBeenCalled();
+  });
+
   describe("when the owner raised this person's level", () => {
     const check = (h: Awaited<ReturnType<typeof harness>>) =>
       h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);

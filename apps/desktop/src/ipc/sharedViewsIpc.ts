@@ -1724,6 +1724,15 @@ export function registerSharedViewsIpcHandlers<
                 });
                 notifyRenderer({ workspaceId: workspace.workspaceId, summaryChanged: true });
               }
+              // A name can end while the link they opened still gives the same
+              // level. No pull reports that, so this check keeps it current.
+              if (stated.fromLink !== undefined && committed.fromLink !== stated.fromLink) {
+                await setWorkspaceShareView(workspace.workspaceId, {
+                  ...committed,
+                  fromLink: stated.fromLink,
+                });
+                notifyRenderer({ workspaceId: workspace.workspaceId, summaryChanged: true });
+              }
               // A membership that waits to send answers View where it is pinned
               // at Edit, as its write gates and summary do.
               const answered =

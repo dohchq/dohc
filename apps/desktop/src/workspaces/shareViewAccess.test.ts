@@ -20,6 +20,15 @@ it("recognizes only the relay's access-removed reason", async () => {
   await expect(check(200, { status: "current", access: "edit" })).resolves.toEqual({
     access: "edit",
   });
+  // An older relay doesn't say whether a link's grant decides.
+  for (const fromLink of [true, false])
+    await expect(check(200, { status: "current", access: "edit", fromLink })).resolves.toEqual({
+      access: "edit",
+      fromLink,
+    });
+  await expect(check(200, { status: "current", access: "edit", fromLink: "no" })).resolves.toEqual({
+    access: "edit",
+  });
   await expect(check(200, { access: "admin" })).rejects.toThrow();
   // A membership names its role, so the desktop can tell an admin at Edit
   // from a member at Edit.
