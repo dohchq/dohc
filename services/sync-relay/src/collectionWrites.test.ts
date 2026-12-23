@@ -6,6 +6,8 @@ import { sharedLayout } from "./sharedLayout";
 import { type SyncRelayHandler } from "./server";
 import { type ProposedChange } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
   closeTestStorage,
@@ -542,6 +544,17 @@ describe("the owner's read of a grant's direct writes", () => {
   async function ownerRead(r: Relay, grantId: string, query = "", as = OWNER): Promise<Response> {
     return await r.h(request(as, `/sync/${WORKSPACE}/collection-writes/${grantId}${query}`));
   }
+
+  it("refuses a recipient's write once the owner's account is being deleted", async () => {
+    const r = await relay();
+    const text = "---\nTitle: Tent\n---\n";
+    const changes = [create(`${PACKING}/Tent.md`, text)];
+    await upload(r, text);
+    const context = r.storage as StorageContext;
+    initializeAccountDeletion(context, "fence-test");
+    fenceAccount(context, "fence-test", OWNER, `${OWNER}@dohc.test`);
+    expect((await write(r, changes)).status).toBe(404);
+  });
 
   it("answers only the workspace's owner, for a grant on one of its shares", async () => {
     const r = await relay();
