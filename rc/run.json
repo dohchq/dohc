@@ -1,1 +1,1 @@
-{"clients":[{"name":"mac","runner":"macos-15","artifact":"rc-mac-arm64","run":51382675973,"parts":["update","sync","full","link"]}],"lane":true,"holdMinutes":75,"quotaBytes":80000000}
+{"clients":[],"lane":true,"holdMinutes":75,"quotaBytes":1000000000}

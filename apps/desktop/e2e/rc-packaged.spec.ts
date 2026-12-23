@@ -332,6 +332,17 @@ test.afterEach(async ({}, info) => {
 });
 test.afterAll(async () => chrome?.close());
 
+/** Why a new canvas's welcome buttons can't be clicked: which ancestor hides them, and whether the window paints. */
+function welcomeState() {
+  const chain = [];
+  for (let el = document.querySelector("[data-current-canvas] .cv-welcome button"); el; el = el.parentElement) {
+    const style = getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    chain.push([el.tagName, el.className.toString().slice(0, 40), style.display, style.visibility, style.opacity, Math.round(box.width), Math.round(box.height)]);
+  }
+  const marks = document.querySelector("[data-current-canvas] .cv-ink-surface")?.getAttribute("data-marks");
+  return { page: document.visibilityState, focus: document.hasFocus(), size: [innerWidth, innerHeight], marks, chain };
+}
 /** A new person makes their home, canvas, page and list, then turns on sync. */
 async function firstComputer(pc: Computer, who: ReturnType<typeof person>, web: Page) {
   const desk = await launch(pc);
@@ -340,7 +351,10 @@ async function firstComputer(pc: Computer, who: ReturnType<typeof person>, web: 
   await desk.getByRole("button", { name: "Create folder and canvas" }).click();
   await ready(desk);
   const home = await homeOf(pc);
-  const title = await createCanvas(desk);
+  const title = await createCanvas(desk).catch(async (error) => {
+    say(`${pc.name}: new canvas state ${JSON.stringify(await desk.evaluate(welcomeState))}`);
+    throw error;
+  });
   await openCanvasSyncSettings(desk);
   await desk.getByTestId("settings-cloud-connect").click();
   await connect(pc, who, web, true);
@@ -760,6 +774,8 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     await guest.page.getByTestId("canvas-invitation-open").click();
     await expect(guest.page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", { timeout: 120_000 });
     await shoot(guest.page, "guest-canvas");
+    await expect.soft(guest.page.getByText("Opening Room…")).toHaveCount(0, { timeout: 45_000 });
+    await shoot(guest.page, "guest-canvas-settled");
   });
   expect([...owner.errors, ...guest.errors]).toEqual([]);
 });
