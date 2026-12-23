@@ -326,6 +326,79 @@ describe("ShareViewFiles", () => {
     expect(await readFile(join(rootPath, path), "utf8")).toBe(text);
   });
 
+  it("refuses to save over a shared file that isn't UTF-8", async () => {
+    const rootPath = await workspaceRoot();
+    const path = "notes/names.csv";
+    const bytes = Buffer.from([0x6e, 0x0a, 0x4a, 0x6f, 0x73, 0xe9, 0x0a]);
+    const contentHash = createHash("sha256").update(bytes).digest("hex");
+    const store = mutableTextStore();
+    store.readTextFile.mockResolvedValue({
+      path,
+      contentKind: "binary",
+      text: "",
+      sha256: contentHash,
+    } as never);
+    store.readBinaryFile.mockResolvedValue(bytes as never);
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => ({
+        ...target(rootPath),
+        grantedSelector: { paths: ["notes"], access: "edit" as const, versionId: null },
+      }),
+      openStore: () => store,
+    });
+    const save = (expectedContentHash: string) =>
+      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: "workspace-a" },
+          { kind: "save", path, text: "n\nJos\uFFFD\nAna\n", expectedContentHash },
+        ),
+      );
+    await expect(save(contentHash)).rejects.toThrow("UTF-8");
+    await expect(save("0".repeat(64))).resolves.toMatchObject({
+      value: { status: "conflict", currentContentHash: contentHash },
+    });
+    store.readBinaryFile.mockResolvedValue(null);
+    await expect(save(contentHash)).resolves.toMatchObject({ value: { status: "conflict" } });
+    expect(store.writeTextFile).not.toHaveBeenCalled();
+  });
+
+  it("saves over a shared file stored as binary whose bytes are UTF-8", async () => {
+    const rootPath = await workspaceRoot();
+    const path = "notes/names.csv";
+    const text = "n\nJos\u00e9\n";
+    await mkdir(join(rootPath, "notes"), { recursive: true });
+    await writeFile(join(rootPath, path), text);
+    const contentHash = createHash("sha256").update(text).digest("hex");
+    const store = mutableTextStore({ initial: [{ path, text }] });
+    store.readTextFile.mockResolvedValueOnce({
+      path,
+      contentKind: "binary",
+      text: "",
+      sha256: contentHash,
+    } as never);
+    store.readBinaryFile.mockResolvedValue(Buffer.from(text) as never);
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => ({
+        ...target(rootPath),
+        grantedSelector: { paths: ["notes"], access: "edit" as const, versionId: null },
+      }),
+      openStore: () => store,
+    });
+    await expect(
+      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: "workspace-a" },
+          { kind: "save", path, text: `${text}Ana\n`, expectedContentHash: contentHash },
+        ),
+      ),
+    ).resolves.toMatchObject({ value: { status: "written" } });
+    expect(await readFile(join(rootPath, path), "utf8")).toBe(`${text}Ana\n`);
+  });
+
   it("refuses automation saves on mounted shares", async () => {
     const rootPath = await workspaceRoot();
     const initial = "version: 1\nautomations: []\n";

@@ -1502,6 +1502,8 @@ export const ReadWorkspaceTextResult = z.discriminatedUnion("truncated", [
     text: z.string(),
     truncated: z.literal(false),
     contentHash: WORKSPACE_TEXT_CONTENT_HASH,
+    // The bytes aren't UTF-8, so the text has lost characters and can't be saved.
+    notUtf8: z.literal(true).optional(),
   }),
   // Capped: text views are for human-scale files; very large files fall back
   // to a download affordance rather than streaming megabytes through IPC.

@@ -96,6 +96,9 @@ export const documentWords = {
       explanation: "This file was deleted while you had it open. You can still copy what's here.",
     },
   },
+  /** A file whose bytes aren't UTF-8, such as an older Windows format: it opens read-only, and no save writes it. */
+  notUtf8:
+    "This file uses a text format dohc can't save without changing some characters. To edit it here, save it as UTF-8 in another app first.",
   lossy: "dohc can't edit this note yet without changing parts it can't show.",
   lossyHeld: "dohc held a change to this note. Saving it would also change parts dohc can't show.",
   editAnyway: "Edit anyway",

@@ -275,13 +275,14 @@ export function CsvViewActions(props: {
   onShare?: () => void;
   saveState: SaveState;
   truncated?: boolean;
+  notUtf8?: boolean;
   readOnly?: boolean;
   mode: CsvMode;
   onModeChange: (mode: CsvMode) => void;
   importing?: boolean;
   onImport?: () => void;
 }) {
-  const locked = Boolean(props.truncated || props.readOnly);
+  const locked = Boolean(props.truncated || props.notUtf8 || props.readOnly);
   return (
     <ViewActions
       onShare={props.onShare}
@@ -291,7 +292,15 @@ export function CsvViewActions(props: {
           truncate
           quietWhenCalm
           state={props.saveState}
-          shown={props.readOnly ? "read-only" : props.truncated ? "too-large" : props.saveState}
+          shown={
+            props.readOnly
+              ? "read-only"
+              : props.notUtf8
+                ? "read-only-unavailable"
+                : props.truncated
+                  ? "too-large"
+                  : props.saveState
+          }
         />
       }
       actions={
@@ -535,6 +544,7 @@ export function CsvView({
   path,
   onOpenPath,
   truncated,
+  notUtf8,
   readOnly,
   reopenKey,
   switchReadPending,
@@ -557,10 +567,11 @@ export function CsvView({
   workspaceId: string;
   path: string;
   onOpenPath?: (path: string) => void;
-  // Two reasons the table cannot take edits, kept apart so the chip can
-  // name the right one: the bounded read cut the file short, or the share
-  // is read-only.
+  // Why the table cannot take edits, kept apart so the chip can name the
+  // right reason: the bounded read cut the file short, the file isn't UTF-8,
+  // or the share is read-only.
   truncated?: boolean;
+  notUtf8?: boolean;
   readOnly?: boolean;
   localBuffer: SharedLocalDocument;
   // Where the file comes from. Only a workspace's own CSV is offered Import
@@ -572,7 +583,7 @@ export function CsvView({
   onError?: ReportButtonError;
   onNotice?: CsvNoticeCallback;
 }) {
-  const locked = Boolean(truncated || readOnly);
+  const locked = Boolean(truncated || notUtf8 || readOnly);
   const [raw, setRaw] = useState(false);
   const importing = useImportRunning(workspaceId, path);
   const pendingUndoDismissRef = useRef<Array<() => void>>([]);
@@ -952,6 +963,7 @@ export function CsvView({
         onShare={onShare}
         saveState={draft.saveState}
         truncated={truncated}
+        notUtf8={notUtf8}
         readOnly={readOnly}
         mode={raw ? "raw" : "table"}
         onModeChange={chooseMode}
