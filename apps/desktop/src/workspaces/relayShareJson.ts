@@ -103,19 +103,19 @@ export type RelayShareJsonOptions =
   | { retainNotFound: true }
   | { retainUnavailable: true };
 
-// The server works on 8 of an owner's Collection requests at once, 4 of them for
-// one Collection, and refuses the rest (maxOrganizerPending in
-// services/sync-relay/src/appBackendAdmission.ts). Every open Collection reads
-// again when a workspace starts to sync, so they take turns here, which leaves
-// room for the owner's other devices.
-const COLLECTION_REQUESTS_AT_ONCE = 4;
+// The server works on 8 of an owner's Collection requests at once and refuses
+// the rest (maxOrganizerPending in services/sync-relay/src/appBackendAdmission.ts).
+// Every open Collection reads again when a workspace starts to sync, so those
+// reads take turns here. What a person does is never held back: it is sent at once.
+const COLLECTION_READS_AT_ONCE = 4;
+// A read the server hasn't answered by then goes on, but lets the next one start.
+const COLLECTION_READ_TURN_MS = 5_000;
 
-/** A short read or an operation of the owner's Collections, never a move, an export or a saved copy's download. */
+/** A short read of the owner's Collections, not an export, a move or a saved copy's download. */
 function takesTurns(path: string, method = "GET"): boolean {
-  if (/^\/sync\/[^/]+\/automation-host$/.test(path)) return method === "GET";
-  const action = path.startsWith("/sync/shares/") ? null : datasetResponseAction(path);
-  if (action === null || !/^\/sync\/[^/]+\/datasets/.test(path)) return false;
-  return method === "GET" ? action !== "export" : action === "invoke";
+  if (method !== "GET" || !/^\/sync\/[^/]+\/datasets/.test(path)) return false;
+  const action = datasetResponseAction(path);
+  return action !== null && action !== "export";
 }
 
 // A relay-share call that answers JSON: the signed-in session's bearer goes
@@ -131,8 +131,8 @@ export function createRelayShareJson(dependencies: {
   sessionEnded(): boolean;
 }) {
   const responses = createRelayShareResponses(dependencies);
-  const inTurn = createBoundedTaskQueue(COLLECTION_REQUESTS_AT_ONCE);
-  return function relayShareJson(
+  const inTurn = createBoundedTaskQueue(COLLECTION_READS_AT_ONCE);
+  return async function relayShareJson(
     credentials: RelayShareCredentials,
     path: string,
     init?: RequestInit,
@@ -140,12 +140,21 @@ export function createRelayShareJson(dependencies: {
   ): Promise<unknown> {
     if (!takesTurns(path, init?.method)) return request(credentials, path, init, options);
     const signal = init?.signal;
-    if (signal?.aborted) return Promise.reject(signal.reason);
-    const answer = inTurn(async () => {
+    const turn = inTurn(async () => {
       signal?.throwIfAborted();
-      return request(credentials, path, init, options);
+      const answer = request(credentials, path, init, options);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        answer.catch(() => undefined),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, COLLECTION_READ_TURN_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      return { answer };
     });
-    return signal ? abortable(answer, signal) : answer;
+    const { answer } = await (signal ? abortable(turn, signal) : turn);
+    return answer;
   };
   async function request(
     credentials: RelayShareCredentials,

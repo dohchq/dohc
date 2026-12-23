@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { RelaySessionError } from "../mainChatIpcHandlers";
 import { createRelayShareJson, relayShareErrorCopy } from "./relayShareJson";
 import { SERVER_SESSION_ENDED } from "./relayShareResponses";
@@ -47,7 +47,7 @@ describe("a relay-share JSON call the relay refuses as signed out", () => {
   });
 });
 
-describe("the owner's Collection requests", () => {
+describe("the owner's Collection reads", () => {
   function server() {
     const waiting: Array<() => void> = [];
     let most = 0;
@@ -66,35 +66,63 @@ describe("the owner's Collection requests", () => {
     return { json, waiting, most: () => most, settle };
   }
 
-  it("go 4 at a time, and other requests don't wait for them", async () => {
+  const list = "/sync/w/datasets/00000000-0000-4000-8000-000000000001";
+
+  it("go 4 at a time, and nothing else waits for them", async () => {
     const { json, waiting, most, settle } = server();
-    const reads = Array.from({ length: 10 }, () => json(credentials, "/sync/w/automation-host"));
+    const reads = ["", "/history?limit=50", "/permissions", "/artifacts", "/approval"]
+      .concat("", "", "", "", "")
+      .map((read) => json(credentials, `${list}${read}`));
     await settle();
     expect(waiting).toHaveLength(4);
-    const other = json(credentials, "/sync/w/shares");
+    const others = [
+      json(credentials, `${list}/invoke`, { method: "POST", body: "{}" }),
+      json(credentials, `${list}/export`),
+      json(credentials, `${list}/imports/00000000-0000-4000-8000-000000000002`),
+      json(credentials, "/sync/shares/s/datasets"),
+      json(credentials, "/sync/w/shares"),
+    ];
     await settle();
-    expect(waiting).toHaveLength(5);
-    waiting.pop()!();
-    await other;
+    expect(waiting).toHaveLength(9);
+    for (const answer of waiting.splice(4)) answer();
+    await Promise.allSettled(others);
     for (let left = 10; left > 0; left -= 1) {
+      expect(waiting).toHaveLength(Math.min(left, 4));
       waiting.shift()!();
       await settle();
     }
     await Promise.all(reads);
-    expect(most()).toBe(5);
+    expect(most()).toBe(9);
   });
 
   it("stops one waiting its turn as soon as it is cancelled, and never sends it", async () => {
     const { json, waiting, settle } = server();
-    const reads = Array.from({ length: 4 }, () => json(credentials, "/sync/w/automation-host"));
+    const reads = Array.from({ length: 4 }, () => json(credentials, list));
     const closing = new AbortController();
-    const cancelled = json(credentials, "/sync/w/automation-host", { signal: closing.signal });
+    const cancelled = json(credentials, list, { signal: closing.signal });
     closing.abort(new Error("closed"));
     await expect(cancelled).rejects.toThrow("closed");
+    await settle();
     for (const answer of waiting.splice(0)) answer();
     await Promise.all(reads);
     await settle();
     expect(waiting).toHaveLength(0);
+  });
+
+  it("let the next one start when the server is slow to answer, and still get their answer", async () => {
+    vi.useFakeTimers();
+    try {
+      const { json, waiting } = server();
+      const reads = Array.from({ length: 5 }, () => json(credentials, list));
+      await vi.advanceTimersByTimeAsync(4_999);
+      expect(waiting).toHaveLength(4);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(waiting).toHaveLength(5);
+      for (const answer of waiting.splice(0)) answer();
+      await expect(Promise.all(reads)).resolves.toHaveLength(5);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

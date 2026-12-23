@@ -121,19 +121,19 @@ async function homeWithLists(count: number) {
     resolveActor: (_request, workspaceId) => ({ workspaceId, userId: "owner" }),
   });
   const requests: string[] = [];
+  const send: typeof fetch = async (url, init) => {
+    const request = new Request(url, {
+      method: init?.method,
+      headers: init?.headers,
+      body: init?.body,
+      signal: init?.signal,
+      ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
+    });
+    requests.push(request.url);
+    return handler(request);
+  };
   const relayJson = createRelayShareJson({
-    fetch: async (url, init) => {
-      const request = new Request(url, {
-        method: init?.method,
-        headers: init?.headers,
-        body: init?.body,
-        signal: init?.signal,
-        ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
-      });
-      const { pathname } = new URL(request.url);
-      requests.push(`${request.method} ${pathname.replace(/[0-9a-f]{8}-[0-9a-f-]{27}/gu, ":id")}`);
-      return handler(request);
-    },
+    fetch: send,
     unauthorized: async () => false,
     sessionEnded: () => false,
   });
@@ -248,7 +248,7 @@ async function homeWithLists(count: number) {
       onServer(datasetId)
         ? readServerDataset("w", datasetId, server, async () => ({
             status: 200,
-            body: await relayJson(credentials, "/sync/w/automation-host", { method: "GET" }),
+            body: await (await send("https://relay.test/sync/w/automation-host")).json(),
           }))
         : null,
   });
@@ -318,9 +318,7 @@ async function homeWithLists(count: number) {
 async function moved(count: number) {
   const home = await homeWithLists(count);
   expect(await home.sendUp()).toEqual(new Map());
-  const routes: Record<string, number> = {};
-  for (const request of home.requests) routes[request] = (routes[request] ?? 0) + 1;
-  return { ...home, total: home.requests.length, routes };
+  return { ...home, total: home.requests.length };
 }
 
 it("asks the server for each list as many times however many lists move, and shows each one's last change", async () => {
@@ -336,15 +334,16 @@ it("asks the server for each list as many times however many lists move, and sho
 
 it("shows what moved when a later list can't move", async () => {
   const home = await homeWithLists(3);
-  const [arrived, stuck] = home.lists.map(({ datasetId }) => datasetId);
+  const [first, stuck, last] = home.lists.map(({ datasetId }) => datasetId);
   const unsent = await home.sendUp(async (credentials, path, init) => {
     if (path.includes(stuck!)) throw new Error("The connection dropped.");
     return home.relayJson(credentials, path, init);
   });
   expect([...unsent.keys()]).toEqual([stuck]);
   expect(home.announced).toEqual({ automations: 1, runs: 1 });
-  expect(home.shown.get(arrived!)).toBe(true);
+  expect(home.shown.get(first!)).toBe(true);
   expect(home.shown.get(stuck!)).toBe(false);
+  expect(home.shown.get(last!)).toBe(true);
 }, 120_000);
 
 it("announces any other change at once while lists move, and the moves after the last sender", async () => {

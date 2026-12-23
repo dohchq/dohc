@@ -1855,7 +1855,9 @@ export class CollectionAutomations {
       if (this.moveHolds > 0 || !this.moveAnnouncementHeld) return;
       this.moveAnnouncementHeld = false;
       // After the last move's index, even one that failed.
-      void this.enqueue(async () => undefined).then(() => this.announceDatasets());
+      void this.enqueue(async () => undefined)
+        .then(() => this.announceDatasets())
+        .catch((error: unknown) => this.options.onError("reload dataset automations", error));
     };
   }
 
