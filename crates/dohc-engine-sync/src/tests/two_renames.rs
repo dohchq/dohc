@@ -629,10 +629,10 @@ fn the_kept_name_is_taken(kind: Kind) {
     }
 }
 
-/// A names its file again while everyone is asked. Someone else answers about
-/// that name.
+/// A names its file again while everyone is asked, and B answers about that
+/// name. A note waits for the third device's own answer.
 fn a_new_name_before_the_answer(kind: Kind) {
-    the_next_answer_settles(kind, &[B, C], |d| d.renames(A, "left", "final", 2_000));
+    b_answers_and_c_agrees(kind, "final", kind == Kind::Note);
 }
 
 /// A gives its file B's name while everyone is asked. B's question doesn't
@@ -640,24 +640,84 @@ fn a_new_name_before_the_answer(kind: Kind) {
 #[test]
 fn the_other_name_before_the_answer() {
     for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
-        for who in [B, C] {
-            for (side, answer) in [KeepCurrent, ApplyIncoming].into_iter().enumerate() {
-                let case = format!("{kind:?}, {} {answer:?}", ORIGINS[who]);
-                let mut d = renamed_apart(kind, A);
-                d.renames(A, "left", "right", 2_000);
+        b_answers_and_c_agrees(kind, "right", true);
+    }
+}
+
+/// A gives its file another name while everyone is asked, then B answers.
+/// The third device picks the name B kept each time it is still asked.
+fn b_answers_and_c_agrees(kind: Kind, name: &str, asked_again: bool) {
+    let mut asked = renamed_apart(kind, A);
+    asked.renames(A, "left", name, 2_000);
+    asked.syncs();
+    assert_eq!(asked.open(), [1, 1, 1], "{kind:?}: everyone is asked");
+    for (answer, kept) in [KeepCurrent, ApplyIncoming].into_iter().zip(asked.sides(B)) {
+        let case = format!("{kind:?}, {name}, {answer:?}");
+        let mut d = asked.copy();
+        d.answers(B, answer, "b-answer");
+        d.syncs();
+        assert_eq!(d.open()[C], i64::from(asked_again), "{case}: C");
+        for moment in ["c-agrees", "c-agrees-again"] {
+            if d.open()[C] == 1 {
+                let shown = d.sides(C)[0].0 == kept.0;
+                let answer = if shown { KeepCurrent } else { ApplyIncoming };
+                d.answers(C, answer, moment);
                 d.syncs();
-                let kept = d.sides(who)[side].clone();
-                d.answers(who, answer, "answer");
-                d.syncs();
-                if who == B {
-                    assert_eq!(d.open(), [1, 0, 1], "{case}");
-                    d.answers(C, KeepCurrent, "again");
-                    d.syncs();
-                }
-                assert_eq!(d.settled(&case), kept, "{case}");
             }
         }
+        assert_eq!(d.settled(&case), kept, "{case}");
+        for (store, origin) in d.stores.iter().zip(ORIGINS) {
+            let last = decisions(store).pop();
+            assert_eq!(last.as_ref(), Some(&kept.0), "{case}: {origin} records it");
+        }
     }
+}
+
+/// A gives its file B's name and then its own again before it answers. The
+/// third device saw each name.
+#[test]
+fn the_first_name_again_before_the_answer() {
+    for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
+        let mut d = devices(kind);
+        d.renames(A, "order", "left", 100);
+        d.renames(B, "order", "right", 100);
+        d.sends(A);
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        for (from, to, now_ms) in [("left", "right", 2_000), ("right", "left", 2_100)] {
+            d.renames(A, from, to, now_ms);
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+        }
+        d.pulls(A, &NoLiveLeases);
+        d.answers(A, KeepCurrent, "answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        if kind == Kind::Note {
+            assert_eq!(d.open()[C], 1, "{kind:?}: C is still asked");
+            d.answers(C, KeepCurrent, "again");
+        }
+        assert_eq!(d.open()[C], 0, "{kind:?}: A's answer settles it");
+        let last = decisions(&d.stores[C]).pop();
+        assert_eq!(last, Some(kind.path("left")), "{kind:?}: C records it");
+    }
+}
+
+/// A gives its note another name and then its own again. The question left on
+/// the third device can still be answered.
+#[test]
+fn a_note_named_back_before_the_answer() {
+    let mut d = renamed_apart(Kind::Note, A);
+    d.renames(A, "left", "final", 2_000);
+    d.renames(A, "final", "left", 2_100);
+    d.syncs();
+    let kept = d.sides(B)[1].clone();
+    d.answers(B, ApplyIncoming, "b-answer");
+    d.syncs();
+    assert_eq!(d.open(), [0, 0, 1], "C is asked about the name in between");
+    d.answers(C, KeepCurrent, "c-answer");
+    d.syncs();
+    assert_eq!(d.settled("after C answers"), kept);
 }
 
 /// The third device gives its file A's name before A's answer reaches it. A

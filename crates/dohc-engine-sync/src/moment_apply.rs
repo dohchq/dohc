@@ -1121,6 +1121,7 @@ fn apply_moment_append(
             .map_err(SyncError::corrupt)?;
         let continues_current = head_fast_forward
             && matches!(decision, ImportedTextHead::Settle)
+            && payload.operation == "write"
             && crate::ydoc_apply::asks_about_two_names_in_tx(tx, &complete.key)?;
         if same_branch == Some(false) && !continues_current {
             return Err(SyncError::RetryableState {
@@ -1669,9 +1670,8 @@ fn apply_moment_append(
     })
 }
 
-/// Show `current`, which may have a new name, in a question about this file's
-/// two names. A question about an older version of this machine's own file
-/// can't be answered.
+/// Show `current` in a question about this file's two names. A question about
+/// an older version of this machine's own file can't be answered.
 fn show_this_name_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -1686,22 +1686,17 @@ fn show_this_name_in_tx(
                AND status='open' AND metadata_origin='sync' \
                AND current_exists=1 AND incoming_exists=1 \
                AND current_object_id=?3 AND incoming_object_id=?3 \
-               AND current_path<>incoming_path",
+               AND current_path=?4 AND incoming_path<>?4",
         )
         .map_err(SyncError::corrupt)?
         .query_map(
-            params![workspace_id, version_id, current.object_id],
+            params![workspace_id, version_id, current.object_id, current.path],
             |row| row.get::<_, String>(0),
         )
         .map_err(SyncError::corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
     for conflict_id in asked {
-        tx.execute(
-            "UPDATE conflicts SET path=?3 WHERE workspace_id=?1 AND conflict_id=?2",
-            params![workspace_id, conflict_id, current.path],
-        )
-        .map_err(SyncError::persist)?;
         coalesce_conflict_side(
             tx,
             workspace_id,

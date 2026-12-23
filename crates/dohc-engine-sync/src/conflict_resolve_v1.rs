@@ -2334,7 +2334,7 @@ fn show_this_file_as_it_is_in_tx(
              WHERE c.workspace_id=?1 AND c.target_version_id=?2 AND c.status='open' \
                AND c.metadata_origin='sync' AND c.current_exists=1 AND c.incoming_exists=1 \
                AND c.current_object_id=?3 AND c.incoming_object_id=?3 \
-               AND c.current_path<>c.incoming_path \
+               AND (c.current_path<>c.incoming_path OR s.path<>c.current_path) \
                AND (s.path<>c.current_path \
                  OR ?4 AND s.latest_moment_id IS NOT c.current_latest_moment_id) \
              ORDER BY c.conflict_id",
@@ -3572,6 +3572,11 @@ fn close_imported_conflict(
             }
             (ResolutionV1::AppliedMerged, _) => ("merged", "applied-merged"),
         };
+        let (choice, resolution) = if payload.resolution == ResolutionV1::AppliedMerged {
+            (choice, resolution)
+        } else {
+            side_with_the_kept_name(tx, payload, &conflict_id)?.unwrap_or((choice, resolution))
+        };
         let changed = tx
             .execute(
                 "UPDATE conflicts SET status='resolved',chosen_from=?3,resolution=?4,updated_at_ms=?5 \
@@ -3590,6 +3595,44 @@ fn close_imported_conflict(
         }
     }
     close_reviews_of_the_same_merge(tx, payload)
+}
+
+/// How a question whose sides don't both have the kept name was answered. This
+/// machine's side takes that name if neither has it.
+fn side_with_the_kept_name(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    conflict_id: &str,
+) -> Result<Option<(&'static str, &'static str)>, SyncError> {
+    let Some(result) = payload.result.present() else {
+        return Ok(None);
+    };
+    let kept = &payload.paths[result.path_ref];
+    let asked: Option<(String, String)> = tx
+        .query_row(
+            "SELECT current_path,incoming_path FROM conflicts \
+             WHERE workspace_id=?1 AND conflict_id=?2 AND status='open' \
+               AND current_exists=1 AND incoming_exists=1 \
+               AND current_object_id=?3 AND incoming_object_id=?3",
+            params![payload.workspace_id, conflict_id, result.object_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let Some((current, incoming)) = asked else {
+        return Ok(None);
+    };
+    Ok(match (current == *kept, incoming == *kept) {
+        (true, true) => None,
+        (false, true) => Some(("incoming", "applied-incoming")),
+        (true, false) => Some(("current", "kept-current")),
+        (false, false) => {
+            let mut asked = payload.clone();
+            conflict_id.clone_into(&mut asked.conflict_id);
+            show_current_side(tx, &asked, &payload.result)?;
+            Some(("current", "kept-current"))
+        }
+    })
 }
 
 fn close_reviews_of_the_same_merge(
