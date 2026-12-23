@@ -20,6 +20,12 @@ const accountOf = (place: Place) => JSON.stringify((JSON.parse(place) as string[
 const SAVE_MS = 500;
 const AGAIN_MS = 5_000;
 
+/** A composer: its place, and the store's epoch when its screen opened. */
+interface Holder {
+  readonly place: Place;
+  readonly epoch: number;
+}
+
 /** `kept`: null holds the drafts in memory only, as the sample account does. */
 export function createDraftStore(
   kept: {
@@ -30,8 +36,8 @@ export function createDraftStore(
 ) {
   /** The drafts no composer holds. */
   const drafts = new Map<Place, string>();
-  /** What each composer holds. */
-  const holding = new Map<object, { readonly place: Place; text: string }>();
+  /** What each composer holds, from its first edit. */
+  const holding = new Map<Holder, string>();
   /** The places whose row may be out of date. */
   const unsaved = new Set<Place>();
   /** The accounts whose rows are read. Until then nothing writes to them. */
@@ -43,11 +49,12 @@ export function createDraftStore(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let due = Infinity;
 
-  const join = (...texts: (string | undefined)[]) => texts.filter(Boolean).join("\n\n");
+  const join = (...texts: (string | undefined)[]) =>
+    [...new Set(texts.filter(Boolean))].join("\n\n");
   const textAt = (place: Place) =>
     join(
       drafts.get(place),
-      ...[...holding.values()].filter((each) => each.place === place).map((each) => each.text),
+      ...[...holding].map(([holder, text]) => (holder.place === place ? text : "")),
     );
 
   function saveIn(ms: number) {
@@ -142,28 +149,27 @@ export function createDraftStore(
       return () => void listeners.delete(listener);
     },
     load,
-    /** Gives the place's draft to a composer, which holds it until `leave`. */
-    take(place: Place, holder: object, from: number): string {
-      if (from !== epoch) return "";
-      const text = join(drafts.get(place), holding.get(holder)?.text);
-      drafts.delete(place);
-      holding.set(holder, { place, text });
-      return text;
+    /** The place's draft, for a composer to show. It stays the store's until the composer's field has it. */
+    peek: ({ place, epoch: from }: Holder) => (from === epoch ? (drafts.get(place) ?? "") : ""),
+    /** The composer's field shows `text`. If that's still the place's draft, the composer holds it until `leave`. */
+    take(holder: Holder, text: string) {
+      if (holder.epoch !== epoch || !text || drafts.get(holder.place) !== text) return;
+      holding.set(holder, text);
+      drafts.delete(holder.place);
     },
     /** What the composer holds now. */
-    edit(holder: object, text: string) {
-      const held = holding.get(holder);
-      if (!held || held.text === text) return;
-      held.text = text;
-      unsaved.add(held.place);
+    edit(holder: Holder, text: string) {
+      if (holder.epoch !== epoch || (holding.get(holder) ?? "") === text) return;
+      holding.set(holder, text);
+      unsaved.add(holder.place);
       saveIn(SAVE_MS);
     },
-    /** The composer has gone: the next one at its place takes what it held. */
-    leave(holder: object) {
-      const held = holding.get(holder);
-      if (!held) return;
+    /** The composer has gone: the next one at its place shows what it held. */
+    leave(holder: Holder) {
+      const text = holding.get(holder);
+      if (text === undefined) return;
       holding.delete(holder);
-      if (held.text) drafts.set(held.place, join(drafts.get(held.place), held.text));
+      if (text) drafts.set(holder.place, join(drafts.get(holder.place), text));
       void save();
     },
     /** Saves what's typed at once, as when the app leaves the front. */
@@ -174,7 +180,7 @@ export function createDraftStore(
       const account = JSON.stringify([signIn.origin, signIn.userId]);
       const places = new Set([
         ...drafts.keys(),
-        ...[...holding.values()].map((each) => each.place),
+        ...[...holding.keys()].map((holder) => holder.place),
       ]);
       return [...places].filter((place) => accountOf(place) === account && textAt(place)).length;
     },
@@ -190,8 +196,18 @@ export function createDraftStore(
 
 export type DraftStore = ReturnType<typeof createDraftStore>;
 
-/** A lane's field: its text, its edits, the Sends the outbox hasn't answered, and whether it holds a reply's context. */
-type Lane = { text: string; edits: number; sending: number; marked: boolean; picked: boolean };
+/**
+ * A lane's field: the draft it was given, its text, its edits, the Sends the outbox hasn't answered, and whether it
+ * holds a reply's context.
+ */
+type Lane = Holder & {
+  given: string;
+  text: string;
+  edits: number;
+  sending: number;
+  marked: boolean;
+  picked: boolean;
+};
 type Submit = (...args: ["send" | "post" | "reply", string, string]) => Promise<SubmitOutcome>;
 
 /** Whether the outbox keeps the text, or may. */
@@ -201,8 +217,8 @@ const tookText = (outcome: SubmitOutcome) =>
   (outcome.kind === "stale" && !outcome.unsent);
 
 /**
- * A screen's composers by lane. Each takes its draft as it first shows, keeps it as it's typed, and gives it back on
- * leave. Text typed with a reply's context isn't kept, so it never goes to the chat as a message of its own.
+ * A screen's composers by lane. Each is given its draft until its first edit, keeps its text as it's typed, and gives it
+ * back on leave. Text typed with a reply's context isn't kept, so it never goes to the chat as a message of its own.
  */
 export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => string) {
   const epoch = store.epoch();
@@ -213,6 +229,9 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
     composer(lane: string | null, picked: boolean, onSubmit: Submit, onCancelReply: () => void) {
       if (lane === null) return { onSubmit, onCancelReply };
       const own: Lane = lanes.get(lane) ?? {
+        place: placeOf(lane),
+        epoch,
+        given: "",
         text: "",
         edits: 0,
         sending: 0,
@@ -220,24 +239,25 @@ export function createDraftLanes(store: DraftStore, placeOf: (lane: string) => s
         picked,
       };
       lanes.set(lane, own);
-      // An untouched field takes its draft, even one the phone reads after the field first showed.
-      if (own.edits === 0 && !own.marked) {
-        own.text = store.take(placeOf(lane), own, epoch);
-        if (own.text) own.edits = 1;
-      }
+      // An untouched field is given its draft, even one the phone reads after the field first showed.
+      if (own.edits === 0) own.given = own.marked ? "" : store.peek(own);
       const submit: Submit = async (...args) => {
         const at = own.edits;
-        const plain = !own.marked;
         own.sending += 1;
         const outcome = await onSubmit(...args).finally(() => void (own.sending -= 1));
         // The outbox has the text now, so it's no draft. An edit made meanwhile is one.
-        if (plain && tookText(outcome) && own.edits === at) store.edit(own, "");
+        if (tookText(outcome) && own.edits === at) {
+          store.edit(own, "");
+          void store.save();
+        }
         if (left && own.sending === 0) store.leave(own);
         return outcome;
       };
       return {
-        initialText: own.text,
+        initialText: own.edits === 0 ? own.given : own.text,
         onText(next: string) {
+          // The field reports the draft it shows. One typed in first never shows it, so the store keeps both.
+          if (own.edits === 0 && next === own.given) store.take(own, next);
           own.text = next;
           own.edits += 1;
           if (next === "" && !own.picked) own.marked = false;

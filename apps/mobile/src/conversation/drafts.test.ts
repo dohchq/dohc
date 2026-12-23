@@ -30,13 +30,20 @@ const composer = (
   lanes: Lanes,
   submit: SubmitOutcome | Promise<SubmitOutcome> = kept,
   lane = "chat",
+  picked = false,
 ) =>
   lanes.composer(
     lane,
-    false,
+    picked,
     async () => submit,
     () => {},
   );
+/** The composer draws, and its field reports the draft it shows, as the native one does. */
+const open = (lanes: Lanes) => {
+  const field = composer(lanes);
+  if (field.initialText) field.onText?.(field.initialText);
+  return field.initialText;
+};
 const shown = (
   drafts: DraftStore,
   ...at: Parameters<typeof chat> extends [unknown, ...infer R] ? R : never
@@ -90,7 +97,7 @@ describe("a draft", () => {
     composer(first).onText?.("Later");
     first.leave();
     const next = chat(drafts);
-    expect(composer(next).initialText).toBe("Later");
+    expect(open(next)).toBe("Later");
     expect(shown(drafts)).toBe("");
     next.leave();
     expect(shown(drafts)).toBe("Later");
@@ -125,9 +132,28 @@ describe("a draft", () => {
     await drafts.load(me);
     expect(composer(early).initialText).toBe("From before");
     expect(composer(typed).initialText).toBe("New");
+    // A letter typed as the draft arrived keeps the draft out of the field, not out of the phone.
+    composer(early).onText?.("N");
+    early.leave();
     typed.leave();
     await saved();
-    expect(shown(await relaunch(), me, "home", "other")).toBe("Other\n\nNew");
+    const again = await relaunch();
+    expect(shown(again)).toBe("From before\n\nN");
+    expect(shown(again, me, "home", "other")).toBe("Other\n\nNew");
+  });
+
+  it("stays when a screen that drew it never came up", async () => {
+    const drafts = run();
+    await drafts.load(me);
+    composer(chat(drafts)).onText?.("Hello");
+    await saved();
+    const again = await relaunch();
+    expect(shown(again)).toBe("Hello");
+    const field = chat(again);
+    expect(open(field)).toBe("Hello");
+    composer(field).onText?.("Hello again");
+    await saved();
+    expect(rows()).toEqual([{ account_id: "a", text: "Hello again" }]);
   });
 
   it("is written once the phone can, and counted as unknown until it can be read", async () => {
@@ -160,7 +186,8 @@ describe("a sent draft", () => {
     expect(rows()).toHaveLength(1);
     answer(kept);
     await sending;
-    await saved();
+    // At once, so the app closing now doesn't show it as unsent.
+    await vi.advanceTimersByTimeAsync(0);
     expect(rows()).toEqual([]);
 
     const next = composer(chat(drafts));
@@ -211,6 +238,37 @@ it("doesn't keep text written as a reply, which has nowhere of its own to go", a
   field.onCancelReply();
   await saved();
   expect(rows()).toEqual([{ account_id: "a", text: "To one message" }]);
+});
+
+it("keeps what's typed after a reply in a chat that opened on one", async () => {
+  const drafts = run();
+  await drafts.load(me);
+  const lanes = chat(drafts);
+  const field = composer(lanes, kept, "chat", true);
+  field.onText?.("The reply");
+  await field.onSubmit("reply", "The reply", "");
+  lanes.choose(null);
+  field.onText?.("");
+  field.onText?.("One more thing");
+  await saved();
+  expect(shown(await relaunch())).toBe("One more thing");
+});
+
+it("doesn't show a sent reply again when its context was cancelled mid-send", async () => {
+  const drafts = run();
+  await drafts.load(me);
+  let answer!: (outcome: SubmitOutcome) => void;
+  const lanes = chat(drafts);
+  const field = composer(lanes, new Promise((resolve) => (answer = resolve)), "chat", true);
+  field.onText?.("The reply");
+  const sending = field.onSubmit("reply", "The reply", "");
+  lanes.choose(null);
+  field.onCancelReply();
+  lanes.leave();
+  answer(kept);
+  await sending;
+  await saved();
+  expect(shown(await relaunch())).toBe("");
 });
 
 it("Sign out deletes the account's, and nothing typed before it is kept after", async () => {
