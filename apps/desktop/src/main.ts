@@ -232,6 +232,7 @@ import {
 import { namedDatasetFetch } from "./workspaces/namedDatasetTransport";
 import { writeDatasetRecoveryExport } from "./workspaces/datasetRecoveryExport";
 import { openRemoteDatasetRecoveryExport } from "./workspaces/remoteDatasetRecoveryExport";
+import { accountSwitchWarning } from "./workspaces/accountSwitchWarning";
 import {
   createOwnerDatasetCopyRegistry,
   datasetCopyOwnerKey,
@@ -11652,18 +11653,21 @@ function registerIpcHandlers(): AgentDoors {
       for (const key of unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey)) {
         pendingKeys.add(key);
       }
-      const pending = pendingKeys.size;
-      if (pending === 0) return true;
+      const warning = accountSwitchWarning({
+        workspaces: await ownerDatasetCopies.workspacesLosingCopies(nextOwnerKey),
+        queued: pendingKeys.size,
+      });
+      if (!warning) return true;
       const owner = BrowserWindow.fromWebContents(event.sender);
       const options = {
         type: "warning" as const,
-        buttons: ["Cancel", "Sign in and discard"],
+        buttons: ["Cancel", warning.confirm],
         defaultId: 0,
         cancelId: 0,
         noLink: true,
-        title: "Discard queued offline Collection changes?",
-        message: "Discard queued offline Collection changes?",
-        detail: `Another account has ${pending} queued offline Collection ${pending === 1 ? "change" : "changes"} on this computer. Signing in with this account will remove them. Cancel and sign back in with the previous account to sync them first.`,
+        title: warning.title,
+        message: warning.title,
+        detail: warning.detail,
       };
       const answer = owner
         ? await dialog.showMessageBox(owner, options)

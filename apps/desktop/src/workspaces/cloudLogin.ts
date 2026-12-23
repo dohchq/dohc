@@ -487,7 +487,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         if (!proceed) {
           if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
           throw new Error(
-            "Sign-in cancelled so your queued offline Collection changes were kept. Sign back in with the previous account to sync them.",
+            "Sign-in cancelled. The other account's Collection copies and queued changes are still on this computer.",
           );
         }
       }
