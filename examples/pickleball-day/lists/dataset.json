@@ -1,0 +1,173 @@
+{
+  "formatVersion": 2,
+  "datasetId": "982b5845-585b-48df-afcf-38542b495ae5",
+  "name": "Pickleball fundraiser",
+  "tables": [
+    {
+      "name": "Schedule",
+      "sqlName": "schedule",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "What",
+          "sqlColumn": "what",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Time",
+          "sqlColumn": "time",
+          "type": "text"
+        },
+        {
+          "name": "Who",
+          "sqlColumn": "who",
+          "type": "text"
+        }
+      ]
+    },
+    {
+      "name": "Volunteers",
+      "sqlName": "volunteers",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Name",
+          "sqlColumn": "name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Job",
+          "sqlColumn": "job",
+          "type": "text"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Asked",
+            "Confirmed"
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listSchedule",
+      "label": "Read schedule",
+      "table": "schedule",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "what",
+        "time",
+        "who"
+      ]
+    },
+    {
+      "name": "addSlot",
+      "label": "Add a slot",
+      "table": "schedule",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "what",
+        "time",
+        "who"
+      ]
+    },
+    {
+      "name": "editSlot",
+      "label": "Change a slot",
+      "table": "schedule",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "what",
+        "time",
+        "who"
+      ]
+    },
+    {
+      "name": "deleteSlot",
+      "label": "Delete a slot",
+      "table": "schedule",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listVolunteers",
+      "label": "Read volunteers",
+      "table": "volunteers",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "name",
+        "job",
+        "status"
+      ]
+    },
+    {
+      "name": "addVolunteer",
+      "label": "Add a volunteer",
+      "table": "volunteers",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "job",
+        "status"
+      ]
+    },
+    {
+      "name": "editVolunteer",
+      "label": "Change a volunteer",
+      "table": "volunteers",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "job",
+        "status"
+      ]
+    },
+    {
+      "name": "deleteVolunteer",
+      "label": "Delete a volunteer",
+      "table": "volunteers",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

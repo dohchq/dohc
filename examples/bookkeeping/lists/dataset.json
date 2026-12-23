@@ -1,0 +1,203 @@
+{
+  "formatVersion": 2,
+  "datasetId": "43991b52-828d-4030-b309-439b71faeec6",
+  "name": "Bookkeeping",
+  "tables": [
+    {
+      "name": "Receipts",
+      "sqlName": "receipts",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Receipt",
+          "sqlColumn": "receipt",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Category",
+          "sqlColumn": "category",
+          "type": "select",
+          "options": [
+            "Supplies",
+            "Software",
+            "Travel",
+            "Meals"
+          ]
+        },
+        {
+          "name": "Amount",
+          "sqlColumn": "amount",
+          "type": "number"
+        },
+        {
+          "name": "Date",
+          "sqlColumn": "date",
+          "type": "date"
+        },
+        {
+          "name": "In the books",
+          "sqlColumn": "in_the_books",
+          "type": "checkbox"
+        }
+      ]
+    },
+    {
+      "name": "Bills",
+      "sqlName": "bills",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Bill",
+          "sqlColumn": "bill",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Due",
+          "sqlColumn": "due",
+          "type": "date"
+        },
+        {
+          "name": "Amount",
+          "sqlColumn": "amount",
+          "type": "number"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "To pay",
+            "Paid"
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listReceipts",
+      "label": "Read receipts",
+      "table": "receipts",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "receipt",
+        "category",
+        "amount",
+        "date",
+        "in_the_books"
+      ]
+    },
+    {
+      "name": "addReceipt",
+      "label": "Add a receipt",
+      "table": "receipts",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "receipt",
+        "category",
+        "amount",
+        "date",
+        "in_the_books"
+      ]
+    },
+    {
+      "name": "editReceipt",
+      "label": "Change a receipt",
+      "table": "receipts",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "receipt",
+        "category",
+        "amount",
+        "date",
+        "in_the_books"
+      ]
+    },
+    {
+      "name": "deleteReceipt",
+      "label": "Delete a receipt",
+      "table": "receipts",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listBills",
+      "label": "Read bills",
+      "table": "bills",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "bill",
+        "due",
+        "amount",
+        "status"
+      ]
+    },
+    {
+      "name": "addBill",
+      "label": "Add a bill",
+      "table": "bills",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "bill",
+        "due",
+        "amount",
+        "status"
+      ]
+    },
+    {
+      "name": "editBill",
+      "label": "Change a bill",
+      "table": "bills",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "bill",
+        "due",
+        "amount",
+        "status"
+      ]
+    },
+    {
+      "name": "deleteBill",
+      "label": "Delete a bill",
+      "table": "bills",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

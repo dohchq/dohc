@@ -580,7 +580,7 @@ function createRegisterView(
     el(
       "p",
       {},
-      "Register players and spectators for the synthetic pickleball fundraiser. Sessions have 36 player slots each.",
+      "Register players and spectators for the pickleball fundraiser. Sessions have 36 player slots each.",
     ),
     form,
     confirmation,

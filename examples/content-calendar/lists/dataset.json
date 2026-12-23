@@ -1,0 +1,108 @@
+{
+  "formatVersion": 2,
+  "datasetId": "bce4dee6-47e5-41b1-9ef1-026bc2ec3ce0",
+  "name": "Content calendar",
+  "tables": [
+    {
+      "name": "Posts",
+      "sqlName": "posts",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Post",
+          "sqlColumn": "post",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Where",
+          "sqlColumn": "where",
+          "type": "select",
+          "options": [
+            "Instagram",
+            "Newsletter",
+            "YouTube"
+          ]
+        },
+        {
+          "name": "Date",
+          "sqlColumn": "date",
+          "type": "date"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Idea",
+            "Draft",
+            "Ready",
+            "Posted"
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listPosts",
+      "label": "Read posts",
+      "table": "posts",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "post",
+        "where",
+        "date",
+        "status"
+      ]
+    },
+    {
+      "name": "addPost",
+      "label": "Add a post",
+      "table": "posts",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "post",
+        "where",
+        "date",
+        "status"
+      ]
+    },
+    {
+      "name": "editPost",
+      "label": "Change a post",
+      "table": "posts",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "post",
+        "where",
+        "date",
+        "status"
+      ]
+    },
+    {
+      "name": "deletePost",
+      "label": "Delete a post",
+      "table": "posts",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

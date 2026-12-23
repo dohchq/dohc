@@ -1,0 +1,94 @@
+{
+  "formatVersion": 2,
+  "datasetId": "d00233b2-01cb-4f8e-82e1-c9173919c5b0",
+  "name": "Product launch",
+  "tables": [
+    {
+      "name": "Feedback",
+      "sqlName": "feedback",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Feedback",
+          "sqlColumn": "feedback",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "From",
+          "sqlColumn": "from",
+          "type": "text"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "New",
+            "Planned",
+            "Shipped"
+          ]
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listFeedback",
+      "label": "Read feedback",
+      "table": "feedback",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "feedback",
+        "from",
+        "status"
+      ]
+    },
+    {
+      "name": "addNote",
+      "label": "Add a note",
+      "table": "feedback",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "feedback",
+        "from",
+        "status"
+      ]
+    },
+    {
+      "name": "editNote",
+      "label": "Change a note",
+      "table": "feedback",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "feedback",
+        "from",
+        "status"
+      ]
+    },
+    {
+      "name": "deleteNote",
+      "label": "Delete a note",
+      "table": "feedback",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}
