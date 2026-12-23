@@ -537,9 +537,9 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const most = { requestId: "x".repeat(36), kind: "note", body: "" };
     const room = 256 * 1024 - JSON.stringify(most).length;
     const photo = { bytesBase64: full.toString("base64") };
-    void h(
+    const first = h(
       postOp("cap", "captureInboxPhoto", "ana", { ...most, body: "w".repeat(room), photo }),
-    ).then((answer) => expect(answer.status).toBe(200));
+    );
     await vi.waitFor(() => expect(started).toBe(1));
 
     const second = send(jpeg, "b");
@@ -550,7 +550,9 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const text = h(postOp("cap", "captureInboxItem", "ana", { body: "Words", requestId: "d" }));
     await vi.waitFor(() => expect(started).toBe(3));
     finish();
-    expect((await Promise.all([second, text])).map((answer) => answer.status)).toEqual([200, 200]);
+    expect((await Promise.all([first, second, text])).map((answer) => answer.status)).toEqual([
+      200, 200, 200,
+    ]);
     expect((await send(jpeg, "c")).status).toBe(200);
   });
 

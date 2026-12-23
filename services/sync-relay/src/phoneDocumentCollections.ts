@@ -987,12 +987,7 @@ export async function runPhoneDocumentCollectionWrite(
     const occupied = (reason: string) => ({ ok: false, refusal: "folder-occupied", reason });
     const result = await withCopy(async (replica, files) => {
       await files.ensureMainVersion({ workspaceId });
-      await assertOutsideCollection(
-        files,
-        workspaceId,
-        photo ? photoPath : INBOX_SCHEMA_PATH,
-        true,
-      );
+      await assertOutsideCollection(files, workspaceId, INBOX_SCHEMA_PATH, true);
       const confirmCapture = async (path: string, objectId: string) => {
         await seedRichDocLineage(deps.storage, replica, { workspaceId, path, objectId });
         await replica.sync(signal);
@@ -1067,6 +1062,7 @@ export async function runPhoneDocumentCollectionWrite(
         if (currentPath) return await confirmCapture(currentPath, prior.objectId);
         return { ok: true, path: prior.path, objectId: prior.objectId, recordId };
       }
+      if (photo) await assertOutsideCollection(files, workspaceId, photoPath, true);
       const suffix = recordId.slice(-6).toLowerCase();
       const base = `${INBOX_COLLECTION_PATH}/${receivedIso.slice(0, 10)}-${safeInboxSlug(title, kind, 52)}-${suffix}`;
       const candidates = [`${base}.md`, `${base}-2.md`];
@@ -1088,7 +1084,14 @@ export async function runPhoneDocumentCollectionWrite(
         return occupied(`A file named ${INBOX_COLLECTION_PATH} already exists.`);
       if (photo && filesHit?.status === "found")
         return occupied(`A file named ${INBOX_FILES_DIR} already exists.`);
-      if (noteHits.every((hit) => hit.status === "found")) return namesTaken;
+      const folderNamed = async (path: string) =>
+        (await files.listTextFilePage({ workspaceId, versionId: "main", under: path, limit: 1 }))
+          .files.length > 0;
+      const open: string[] = [];
+      for (const [at, path] of candidates.entries())
+        if (noteHits[at]?.status !== "found" && !(photo && (await folderNamed(path))))
+          open.push(path);
+      if (open.length === 0) return namesTaken;
       const schemaFile = await files.readTextFile({
         workspaceId,
         versionId: "main",
@@ -1128,6 +1131,7 @@ export async function runPhoneDocumentCollectionWrite(
         )
           return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       }
+      let photoId = priorPhoto?.objectId;
       if (photo) {
         // The photo goes first, so a record never names one that isn't there. A retry finds it by its correlation ID.
         if (!priorPhoto) {
@@ -1142,10 +1146,11 @@ export async function runPhoneDocumentCollectionWrite(
           });
           if (!created) return changedPhoto;
           await replica.sync(signal);
-          if (!photoStands(created.objectId)) throw unconfirmed("the photo");
+          photoId = created.objectId;
+          if (!photoStands(photoId)) throw unconfirmed("the photo");
         } else if (!photoStands(priorPhoto.objectId)) return changedPhoto;
       }
-      for (const candidate of candidates) {
+      for (const candidate of open) {
         await authorize();
         const created = await createIdempotentFile(files, {
           workspaceId,
@@ -1155,7 +1160,10 @@ export async function runPhoneDocumentCollectionWrite(
           correlationId,
           author,
         });
-        if (created.ok) return await confirmCapture(candidate, created.objectId);
+        if (!created.ok) continue;
+        const saved = await confirmCapture(candidate, created.objectId);
+        // Someone changed the photo as its note went in, so the phone keeps the one it has.
+        return photoId && !photoStands(photoId) ? changedPhoto : saved;
       }
       return namesTaken;
     });

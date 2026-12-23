@@ -671,6 +671,36 @@ describe.skipIf(engine.missing)(
           await stack.phoneOp("captureInboxItem", { body: "Words", requestId: "photo-1" }),
         ).toMatchObject({ refusal: "id-reused" });
 
+        // Someone swaps the photo as its note goes in: the phone is told, so it keeps its own.
+        const desktop = await stack.connectDesktop("desktop-swap");
+        const writeText = VersionedLiveAdapter.prototype.writeTextFile;
+        const spy = vi
+          .spyOn(VersionedLiveAdapter.prototype, "writeTextFile")
+          .mockImplementation(async function (this: VersionedLiveAdapter, input) {
+            if (input.requestId !== "swap") return await writeText.call(this, input);
+            const recordId = derivedRecordId(`phone-inbox-capture:${WORKSPACE}:swap`);
+            await desktop.pull();
+            await desktop.desktop.sessions.run(
+              desktop.desktop.workspace,
+              async ({ client, workspace }) => {
+                const files = new VersionedLiveAdapter(client, workspace, {
+                  workspaceId: WORKSPACE,
+                });
+                await files.writeBinaryFile({
+                  workspaceId: WORKSPACE,
+                  versionId: "main",
+                  path: `Incoming/files/photo-${recordId}.jpg`,
+                  bytes: jpeg(9),
+                  metadata: { origin: "api" },
+                });
+              },
+            );
+            await desktop.push();
+            return await writeText.call(this, input);
+          });
+        cleanup.push(() => spy.mockRestore());
+        expect(await send("swap", jpeg(5))).toMatchObject({ ok: false, refusal: "photo-changed" });
+
         // A photo alone is a capture.
         const alone = await send("photo-2", jpeg(4));
         const bare = await stack.phoneOp<{ markdown: string }>("documentRead", {
@@ -694,7 +724,10 @@ describe.skipIf(engine.missing)(
             "captureInboxPhoto",
             { requestId, photo: { bytesBase64 } },
           );
-        await stack.phoneOp("captureInboxItem", { body: "Makes Incoming", requestId: "first" });
+        const first = await stack.phoneOp<{ path: string }>("captureInboxItem", {
+          body: "Makes Incoming",
+          requestId: "first",
+        });
         const writeText = VersionedLiveAdapter.prototype.writeTextFile;
         let failing = true;
         const spy = vi
@@ -735,12 +768,14 @@ describe.skipIf(engine.missing)(
           desktop.desktop.workspace,
           async ({ client, workspace }) => {
             const files = new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE });
-            await files.deleteTextFile({
-              workspaceId: WORKSPACE,
-              versionId: "main",
-              path: "Incoming/collection.yaml",
-              metadata: { origin: "api" },
-            });
+            const half = `Incoming/files/photo-${finished.recordId}.jpg`;
+            for (const path of [first.path, finished.path, half, "Incoming/collection.yaml"])
+              await files.deleteTextFile({
+                workspaceId: WORKSPACE,
+                versionId: "main",
+                path,
+                metadata: { origin: "api" },
+              });
           },
         );
         await desktop.push();
