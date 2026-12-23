@@ -73,8 +73,9 @@ export function canvasShareErrorCopy(
   const said = data?.error?.trim() ?? "";
   const bare = said === "" || said === RELAY_DEFAULT_WORDS[data?.code ?? ""];
   if (bare && data?.code === "invalid_chat") return "This canvas's Room can't be shared.";
+  // A server from before canvas shares answers the same as one still waiting for this canvas.
   if (bare && data?.code === "not_found")
-    return "Your server doesn't have this canvas or its lists yet. Wait for them to sync.";
+    return "Your server couldn't share this canvas. It may still be syncing, or the server may need an update.";
   if (status >= 500) return relayShareErrorCopy(status, data);
   if (bare) return "dohc could not share this canvas. Try again.";
   return said.replace(/\bgroup\b/gu, "Room").replace(/\bGroup\b/gu, "Room");
