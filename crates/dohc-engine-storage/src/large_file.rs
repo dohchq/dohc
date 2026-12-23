@@ -226,7 +226,9 @@ fn damaged(sha256: &str) -> StorageError {
 
 /// Run `write` so that it applies whole or not at all, inside the caller's
 /// transaction or without one. SQLite can end the whole transaction itself
-/// when the disk is full, and then there is nothing left to roll back.
+/// when the disk is full, and then there is nothing left to roll back. If the
+/// rollback fails, its error replaces the first one: a caller can go on after
+/// some errors, but not with part of `write` still in its transaction.
 fn atomically(
     conn: &Connection,
     write: impl FnOnce() -> Result<(), StorageError>,
@@ -238,17 +240,21 @@ fn atomically(
             .map_err(StorageError::persist)
     });
     if written.is_err() && !conn.is_autocommit() {
-        // The first error says what went wrong.
-        let _ = conn.execute_batch("ROLLBACK TO large_file; RELEASE large_file");
+        conn.execute_batch("ROLLBACK TO large_file; RELEASE large_file")
+            .map_err(|source| StorageError::PersistFailed {
+                source: Some(Box::new(source)),
+            })?;
     }
     written
 }
 
 /// Store the `byte_length` bytes of `content` under `claimed_sha256`, holding
-/// one new part in memory at a time. Content that does not match the claim is
+/// one new part in memory at a time. A damaged copy already in parts is
+/// repaired. Content that does not match the claim is
 /// [`StorageError::BlobIntegrity`]. A failed put adds nothing. After any other
 /// error the caller must also stop writing in `tx`, because a full disk can
-/// end the transaction itself.
+/// end the transaction itself. [`StorageError::StateCorrupt`] is the exception
+/// while `tx.is_autocommit()` is still false.
 pub fn put_file_blob(
     tx: &Transaction<'_>,
     claimed_sha256: &str,
@@ -289,8 +295,21 @@ fn put_parts(
         )
         .map_err(StorageError::persist)?
         == 1;
+    // A whole stored copy keeps its form, and then `content` only has to match
+    // the claim. A damaged one can be repaired if it is in parts.
+    let is_whole = !added
+        && match copy_binary_blob(tx, sha256, &mut std::io::sink()) {
+            Ok(stored) => stored == Some(byte_length),
+            Err(StorageError::BlobIntegrity { .. }) => false,
+            Err(error) => return Err(error),
+        };
+    let repairs = !added && !is_whole;
+    if repairs && !is_stored_in_parts(tx, sha256)? {
+        return Err(damaged(sha256));
+    }
     let mut whole = Sha256::new();
     let mut total = 0_u64;
+    let mut parts = 0_i64;
     let mut part = Vec::with_capacity(FILE_PART_BYTES);
     for ordinal in 0_i64.. {
         part.clear();
@@ -303,9 +322,10 @@ fn put_parts(
         }
         whole.update(&part);
         total += part.len() as u64;
-        if added {
+        if !is_whole {
             put_part(tx, sha256, ordinal, &part)?;
         }
+        parts = ordinal + 1;
         // Only the last part may be short, even if the source has more later.
         if part.len() < FILE_PART_BYTES {
             break;
@@ -314,9 +334,15 @@ fn put_parts(
     if total != byte_length || hex(&whole.finalize()) != sha256 {
         return Err(damaged(sha256));
     }
-    // Content already stored keeps its form, once it is known to be whole.
-    if !added && copy_binary_blob(tx, sha256, &mut std::io::sink())? != Some(byte_length) {
-        return Err(damaged(sha256));
+    if repairs {
+        tx.execute(
+            "DELETE FROM file_part_order WHERE file_sha256 = ?1 AND ordinal >= ?2",
+            rusqlite::params![sha256, parts],
+        )
+        .map_err(StorageError::persist)?;
+        if copy_binary_blob(tx, sha256, &mut std::io::sink())? != Some(byte_length) {
+            return Err(damaged(sha256));
+        }
     }
     Ok(())
 }
@@ -340,7 +366,9 @@ fn put_part(
             .map_err(StorageError::persist)?;
     }
     tx.prepare_cached(
-        "INSERT INTO file_part_order (file_sha256, ordinal, part_sha256) VALUES (?1, ?2, ?3)",
+        "INSERT INTO file_part_order (file_sha256, ordinal, part_sha256) VALUES (?1, ?2, ?3) \
+         ON CONFLICT (file_sha256, ordinal) DO UPDATE SET part_sha256 = excluded.part_sha256 \
+         WHERE part_sha256 <> excluded.part_sha256",
     )
     .and_then(|mut insert| insert.execute(rusqlite::params![file_sha256, ordinal, sha256]))
     .map(drop)
@@ -434,7 +462,7 @@ fn copy_parts(
 /// Keep `bytes` inline for content that was stored in parts, for a writer
 /// whose readers take the row's own bytes. The caller has hashed `bytes` to
 /// `sha256` and found the stored content whole. Does nothing to content that
-/// is already inline. The parts stay, for other files that share them.
+/// is already inline. Parts that another file shares stay.
 pub(crate) fn keep_inline(
     conn: &Connection,
     sha256: &str,
@@ -449,12 +477,21 @@ pub(crate) fn keep_inline(
             rusqlite::params![sha256, bytes],
         )
         .and_then(|_| {
-            conn.execute(
-                "DELETE FROM file_part_order WHERE file_sha256 = ?1",
-                [sha256],
-            )
+            conn.prepare(
+                "DELETE FROM file_part_order WHERE file_sha256 = ?1 RETURNING part_sha256",
+            )?
+            .query_map([sha256], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()
         })
-        .map(drop)
+        .and_then(|parts| {
+            let mut remove = conn.prepare(
+                "DELETE FROM file_parts WHERE sha256 = ?1 \
+                 AND NOT EXISTS (SELECT 1 FROM file_part_order WHERE part_sha256 = ?1)",
+            )?;
+            parts
+                .iter()
+                .try_for_each(|part| remove.execute([part]).map(drop))
+        })
         .map_err(StorageError::persist)
     })
 }

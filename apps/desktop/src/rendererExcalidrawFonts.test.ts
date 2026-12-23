@@ -1,7 +1,13 @@
 import { readdir, readFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+// @ts-expect-error jsdom ships no types.
+import { JSDOM } from "jsdom";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { excalidrawFontsSource, withoutExcalidrawCdnFallback } from "../electron.vite.config";
+import {
+  excalidrawFontsSource,
+  withExcalidrawKeysInDialogs,
+  withoutExcalidrawCdnFallback,
+} from "../electron.vite.config";
 
 async function excalidrawBundle(): Promise<string> {
   const directory = dirname(excalidrawFontsSource);
@@ -22,5 +28,19 @@ describe("Excalidraw fonts in the renderer", () => {
       /\.push\(new URL\([^()]*ASSETS_FALLBACK_URL\)\)/u,
     );
     expect(() => withoutExcalidrawCdnFallback("urls.push(new URL(path, base));")).toThrow();
+  });
+});
+
+describe("Excalidraw keys in the renderer", () => {
+  it("lets Delete and arrows reach a drawing inside a dialog, but not one behind it", async () => {
+    const [, selector] = withExcalidrawKeysInDialogs(await excalidrawBundle()).match(
+      /closest\?\.\('(\[aria-modal="true"\][^']*)'\)/u,
+    )!;
+    const { document }: Window = new JSDOM(`
+      <div aria-modal="true"><canvas class="excalidraw__canvas interactive"></canvas></div>
+      <div aria-modal="true"><input /></div>`).window;
+    expect(document.querySelector("canvas")!.closest(selector!)).toBeNull();
+    expect(document.querySelector("input")!.closest(selector!)).not.toBeNull();
+    expect(() => withExcalidrawKeysInDialogs("")).toThrow();
   });
 });

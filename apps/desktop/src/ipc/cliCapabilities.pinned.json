@@ -213,6 +213,7 @@
       "dataset.migration.approve",
       "dataset.migration.discard",
       "dataset.operation.invoke",
+      "dataset.operation.batch",
       "dataset.operation.cancel"
     ],
     "appPublication": [
@@ -469,7 +470,7 @@
     ],
     "canvasRemove": [
       "canvas.widget.remove"
-      ],
+    ],
     "endedCopyPreview": [
       "device.ended.copy.preview"
     ],
@@ -553,6 +554,7 @@
     "dataset approval": "dataset.approval.read",
     "dataset confirmApproval": "dataset.approval.confirm",
     "dataset invoke": "dataset.operation.invoke",
+    "dataset invokeMany": "dataset.operation.batch",
     "app createLink": "app.link.create",
     "app personalFolder": "app.personal.folder",
     "app offer": "app.personal.offer",

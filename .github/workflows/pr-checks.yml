@@ -119,6 +119,7 @@ jobs:
               - 'packages/workspace-core/**'
               - 'packages/workspace-fs/text-media-cases.json'
               - 'packages/excalidraw-scene/fixtures/canonical-json.json'
+              - 'packages/excalidraw-scene/fixtures/excalidraw-elements.json'
               - 'packages/workspace-engine-client/**'
               - 'packages/workspace-auth/**'
               - 'packages/service-http/**'

@@ -5,6 +5,7 @@ import { z } from "zod";
 import { CreationPartial } from "./creation";
 import {
   APP_BACKEND_BULK_LIMITS,
+  DATASET_BATCH_ROWS,
   APP_BACKEND_INPUT_BYTES,
   APP_BACKEND_UPLOAD_BYTES,
   AppBackendLimitError,
@@ -101,6 +102,7 @@ const fileBytes = z
     else if ((value.length / 4) * 3 - padding > DATASET_CLI_FILE_BYTES)
       context.addIssue({ code: "custom", message: cliFileLimit((value.length / 4) * 3 - padding) });
   });
+const retryKey = z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/);
 const inputJson = (profile?: "bulk") =>
   z.unknown().transform((value, context) => {
     try {
@@ -568,12 +570,26 @@ const DATASET_RULE_OPTIONS = {
     input: inputJson("bulk").describe(
       "For a generated edit operation, pass { id, expectedVersion, values }. Use the row's id and version from the latest read and key values by field ID.",
     ),
-    idempotencyKey: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/),
+    idempotencyKey: retryKey,
     invocationId: identity
       .describe(
         "A fresh id for this running request. cancelInvoke requests cancellation; retry with the same input and idempotencyKey.",
       )
       .optional(),
+  }),
+  invokeMany: datasetAction({
+    ...selection,
+    action: z.literal("invokeMany"),
+    operationId: identity,
+    revision: z.number().int().positive(),
+    revisionSha256: sha256,
+    rows: z
+      .array(z.object({ input: inputJson("bulk"), idempotencyKey: retryKey }).strict())
+      .min(1)
+      .max(DATASET_BATCH_ROWS)
+      .describe(
+        "One entry per record. Each input is what invoke takes, and each idempotencyKey is new for that change.",
+      ),
   }),
   create: datasetAction({ ...workspace, action: z.literal("create"), definition }),
   prepareSchemaChange: datasetAction({
@@ -786,6 +802,7 @@ const DATASET_REQUEST_OPTIONS = [
   DATASET_RULE_OPTIONS.approveMigration,
   DATASET_RULE_OPTIONS.discardMigration,
   DATASET_RULE_OPTIONS.invoke,
+  DATASET_RULE_OPTIONS.invokeMany,
   datasetAction({ ...workspace, action: z.literal("cancelInvoke"), invocationId: identity }),
 ] as const;
 
@@ -971,6 +988,25 @@ export const DatasetInvocationResult = z
     }
   });
 export type DatasetInvocationResult = z.infer<typeof DatasetInvocationResult>;
+/** What became of one `invokeMany` row. Only `saved` surely changed a record. `uncertain` may have, and `not_run` was not reached by this call. */
+export const DatasetRowOutcome = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("saved"),
+      result: z.custom<AppBackendJson>((value) => value !== undefined),
+      revision: z.number().int().nonnegative(),
+      replayed: z.boolean(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("refused"), code: z.string(), message: z.string() }).strict(),
+  z.object({ kind: z.literal("failed"), message: z.string() }).strict(),
+  z.object({ kind: z.literal("uncertain"), message: z.string() }).strict(),
+  z.object({ kind: z.literal("not_run") }).strict(),
+]);
+export type DatasetRowOutcome = z.infer<typeof DatasetRowOutcome>;
+export const DatasetBatchOutcome = z
+  .object({ rows: z.array(DatasetRowOutcome).max(DATASET_BATCH_ROWS) })
+  .strict();
 const DatasetHistoryUndo = z
   .object({
     operationId: identity,
@@ -1228,6 +1264,10 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     kind: z.literal("invoked"),
     place: DatasetPlace.optional(),
   }).strict(),
+  DatasetBatchOutcome.extend({
+    kind: z.literal("invoked-many"),
+    place: DatasetPlace.optional(),
+  }).strict(),
   z
     .object({
       kind: z.literal("refused"),
@@ -1332,5 +1372,6 @@ export const DATASET_CAPABILITIES = {
   approveMigration: "dataset.migration.approve",
   discardMigration: "dataset.migration.discard",
   invoke: "dataset.operation.invoke",
+  invokeMany: "dataset.operation.batch",
   cancelInvoke: "dataset.operation.cancel",
 } as const satisfies Record<DatasetRequest["action"], CapabilityId>;

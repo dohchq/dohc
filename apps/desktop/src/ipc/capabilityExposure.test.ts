@@ -299,7 +299,7 @@ describe("capability identities and exposure", () => {
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
       DesktopDatasetRequest.options[0].options.map((option) => option.shape.action.value).sort(),
     );
-    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(42);
+    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(43);
     assertAdmission(row);
   });
 

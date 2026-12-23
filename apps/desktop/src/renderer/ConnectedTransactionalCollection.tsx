@@ -76,7 +76,7 @@ import { hasPendingEditorDrafts } from "./pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
 import { collectionFieldDelivery } from "./collections/recordFieldWrites";
 import { handleOfflineWriteSessionChange, tableDelivery } from "./transactionalWriteQueue";
-import { pastedRecords, type CsvTable } from "./datasetCsv";
+import { pastedRecords, type CsvInvokeMany, type CsvTable } from "./datasetCsv";
 import { CollectionHistoryPanel } from "./CollectionHistoryPanel";
 import { useCollectionHistoryUndo } from "./useCollectionHistoryUndo";
 import { CollectionFieldsDialog } from "./CollectionFieldsDialog";
@@ -371,6 +371,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     )
       setWrites((value) => value + 1);
     return result;
+  };
+  const invokeMany: CsvInvokeMany = async (input, signal) => {
+    const sequence = request.current;
+    signal.throwIfAborted();
+    const result = await bridge().dataset({ ...addressInput(input), action: "invokeMany" });
+    signal.throwIfAborted();
+    if (result.kind !== "invoked-many") throw Error("dohc could not confirm the save.");
+    if (sequence === request.current) setCopy(undefined);
+    if (result.rows.some((row) => row.kind === "saved")) setWrites((value) => value + 1);
+    return result.rows;
   };
   const invokeAction = (input: TransactionalInvoke, signal: AbortSignal) =>
     invoke(input, signal, true);
@@ -1372,6 +1382,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           dataset={columns}
           tableId={tableId}
           invoke={invoke}
+          invokeMany={invokeMany}
           onError={onError}
           onClose={() => setTransferringCsv(false)}
           onImported={() => setRecordsVersion((value) => value + 1)}

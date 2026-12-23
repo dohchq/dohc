@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { datasetColumnFields, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import {
@@ -80,7 +81,7 @@ const invocation = {
   input: {},
   idempotencyKey: "retry",
 };
-function fixture() {
+function fixture(shareId?: string) {
   const credentials = {
     serverUrl: "https://account.example",
     relayUrl: "https://relay.example",
@@ -101,6 +102,7 @@ function fixture() {
   );
   const data = createRemoteDatasetData({
     workspaceId: "workspace",
+    ...(shareId === undefined ? {} : { shareId }),
     credentials,
     credentialGeneration: generation,
     signal: controller.signal,
@@ -137,6 +139,65 @@ describe("remote Collection authority", () => {
     });
     await f.data.invoke({ ...invocation, datasetId: id(1) });
     expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).not.toHaveProperty("agent");
+  });
+  const batch = {
+    datasetId: id(1),
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationId: id(4),
+    rows: ["a", "b", "c", "d"].map((key) => ({ input: { key }, idempotencyKey: key })),
+  };
+  it("saves many records in one request, and reports a lost reply as an error to retry", async () => {
+    const f = fixture();
+    const rows = [
+      { kind: "saved", result: { id: "1" }, revision: 1, replayed: false },
+      { kind: "refused", code: "full", message: "Full." },
+      { kind: "failed", message: "Storage is full." },
+      { kind: "not_run" },
+    ];
+    f.relay.mockResolvedValueOnce({ rows });
+    expect(await f.data.invokeMany!({ ...batch, agent: { depth: 1 } as never })).toMatchObject({
+      rows,
+      place: { kind: "server" },
+    });
+    const [, path, init] = f.relay.mock.calls.at(-1)!;
+    expect(path).toMatch(/\/invoke-many$/);
+    expect(JSON.parse(String(init.body))).toEqual({
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(4),
+      rows: batch.rows,
+      agent: { depth: 1 },
+    });
+    f.relay.mockRejectedValueOnce(new TypeError("fetch failed"));
+    await expect(f.data.invokeMany!(batch)).rejects.toThrow("fetch failed");
+    expect(f.relay).toHaveBeenCalledTimes(2);
+  });
+  it("saves many records only in a workspace you own", async () => {
+    const f = fixture("share");
+    await expect(f.data.invokeMany!(batch)).rejects.toThrow("Open the original workspace");
+    expect(f.relay).not.toHaveBeenCalled();
+  });
+  it("saves records one at a time, with the same keys, on a server from before it took many", async () => {
+    const f = fixture();
+    const sent: string[] = [];
+    f.relay.mockImplementation(async (_auth, path, init) => {
+      if (path.endsWith("/invoke-many"))
+        throw Object.assign(new Error("not found"), { status: 404 });
+      const { idempotencyKey } = JSON.parse(String(init.body));
+      sent.push(idempotencyKey);
+      if (idempotencyKey === "b")
+        throw new AppBackendRuntimeError({ code: "full", message: "Full." });
+      if (idempotencyKey === "c") throw new TypeError("fetch failed");
+      return { result: { id: "1" }, revision: 1, replayed: false };
+    });
+    expect((await f.data.invokeMany!(batch)).rows).toEqual([
+      { kind: "saved", result: { id: "1" }, revision: 1, replayed: false },
+      { kind: "refused", code: "full", message: "Full." },
+      { kind: "uncertain", message: "fetch failed" },
+      { kind: "not_run" },
+    ]);
+    expect(sent).toEqual(["a", "b", "c"]);
   });
   it("sends captured migration bytes and approves the resulting candidate", async () => {
     const f = fixture();

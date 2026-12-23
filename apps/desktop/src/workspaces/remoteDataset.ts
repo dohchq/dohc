@@ -2,6 +2,7 @@ import { z } from "zod";
 import { createHash } from "node:crypto";
 import {
   DatasetCursor as CursorSchema,
+  DatasetBatchOutcome,
   DatasetInvocationResult,
   DatasetResult,
   DesktopDatasetResult,
@@ -18,6 +19,7 @@ import {
   DatasetDeleted,
   DatasetApproval,
   type DatasetPlace,
+  type DatasetRowOutcome,
 } from "@dohc/cli/dataset";
 import type { ResolvedDatasetRequest as DatasetRequest } from "./datasetAddress";
 import {
@@ -34,7 +36,8 @@ import {
 } from "@dohc/security-contract/app-backend";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
-import type { LocalDatasetInvocation } from "./localDatasetHost";
+import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
@@ -137,6 +140,10 @@ export interface OwnerDatasetData {
   invoke(
     input: LocalDatasetInvocation & { after?: DatasetCursor },
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
+  /** Runs one write on many records. Each row answers its own outcome, in order. */
+  invokeMany?(
+    input: LocalDatasetBatch,
+  ): Promise<{ rows: DatasetRowOutcome[]; place?: DatasetPlace }>;
   upload(
     input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal },
   ): Promise<{ file: AppBackendFile; replayed: boolean }>;
@@ -309,6 +316,47 @@ export function createRemoteDatasetData(input: {
       signal.throwIfAborted();
       return value;
     });
+  /** The owner's agent, which the server records. A share's recipient sends none. */
+  const sentAgent = (agent: LocalDatasetInvocation["agent"]) =>
+    agent && input.shareId === undefined
+      ? {
+          agent:
+            agent.agentId === undefined
+              ? { depth: agent.depth }
+              : { depth: agent.depth, agentId: agent.agentId },
+        }
+      : {};
+  const invoke: OwnerDatasetData["invoke"] = async (invocation) => {
+    const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
+      invocation;
+    const signal = invocation.signal
+      ? AbortSignal.any([input.signal, invocation.signal])
+      : input.signal;
+    const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
+      await request(
+        `${path(datasetId)}/invoke`,
+        {
+          revision,
+          revisionSha256,
+          operationId,
+          input: invocation.input,
+          idempotencyKey,
+          ...sentAgent(agent),
+        },
+        signal,
+        after === undefined || input.shareId !== undefined
+          ? {}
+          : { [APP_BACKEND_CATCH_UP_HEADER]: JSON.stringify(after) },
+      ),
+    );
+    // The change is committed whatever the journal holds; the copy catches up later without it.
+    const journal = DatasetCatchUp.safeParse(catchUp);
+    return {
+      ...DatasetInvocationResult.parse(result),
+      ...(journal.success ? { catchUp: journal.data } : {}),
+      place,
+    };
+  };
   return {
     async lifecycle(value) {
       const query = new URLSearchParams();
@@ -676,42 +724,58 @@ export function createRemoteDatasetData(input: {
           ),
         );
     },
-    async invoke(invocation) {
-      const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
-        invocation;
-      const signal = invocation.signal
-        ? AbortSignal.any([input.signal, invocation.signal])
-        : input.signal;
-      const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
-        await request(
-          `${path(datasetId)}/invoke`,
-          {
-            revision,
-            revisionSha256,
-            operationId,
-            input: invocation.input,
-            idempotencyKey,
-            // The owner's agent, which the server records. A share's recipient sends none.
-            ...(agent && input.shareId === undefined
-              ? {
-                  agent:
-                    agent.agentId === undefined
-                      ? { depth: agent.depth }
-                      : { depth: agent.depth, agentId: agent.agentId },
-                }
-              : {}),
-          },
-          signal,
-          after === undefined || input.shareId !== undefined
-            ? {}
-            : { [APP_BACKEND_CATCH_UP_HEADER]: JSON.stringify(after) },
-        ),
-      );
-      // The change is committed whatever the journal holds; the copy catches up later without it.
-      const journal = DatasetCatchUp.safeParse(catchUp);
+    invoke,
+    async invokeMany(batch) {
+      if (input.shareId !== undefined)
+        throw new Error("Open the original workspace to save many records at once.");
+      const signal = batch.signal ? AbortSignal.any([input.signal, batch.signal]) : input.signal;
+      try {
+        return {
+          ...DatasetBatchOutcome.parse(
+            await request(
+              `${path(batch.datasetId)}/invoke-many`,
+              {
+                revision: batch.revision,
+                revisionSha256: batch.revisionSha256,
+                operationId: batch.operationId,
+                rows: batch.rows.map((row) => ({
+                  input: row.input,
+                  idempotencyKey: row.idempotencyKey,
+                })),
+                ...sentAgent(batch.agent),
+              },
+              signal,
+            ),
+          ),
+          place,
+        };
+      } catch (error) {
+        if ((error as { status?: unknown }).status !== 404) throw error;
+      }
+      // A server from before invoke-many. Save the rows one at a time, for as long as a batch runs.
+      const { rows, ...operation } = batch,
+        outcomes: DatasetRowOutcome[] = [],
+        started = performance.now();
+      for (const row of rows) {
+        if (outcomes.length && performance.now() - started >= 1_000) break;
+        try {
+          const { result, revision, replayed } = await invoke({ ...operation, ...row });
+          outcomes.push({ kind: "saved", result, revision, replayed });
+        } catch (error) {
+          if (isAppBackendRuntimeError(error)) {
+            outcomes.push({ kind: "refused", ...error.refusal });
+            continue;
+          }
+          if (!outcomes.length) throw error;
+          outcomes.push({
+            kind: "uncertain",
+            message: error instanceof Error ? error.message : "dohc could not confirm the save.",
+          });
+          break;
+        }
+      }
       return {
-        ...DatasetInvocationResult.parse(result),
-        ...(journal.success ? { catchUp: journal.data } : {}),
+        rows: rows.map((_, index) => outcomes[index] ?? { kind: "not_run" as const }),
         place,
       };
     },
@@ -955,6 +1019,7 @@ export function createDatasetAuthorityRouter(
         | "discardMigrationCandidate"
         | "migrationPreviewPage"
         | "invoke"
+        | "invokeMany"
         | "upload"
         | "file"
         | "history"
@@ -1125,6 +1190,12 @@ export function routeEachDataset(
       return authority.discardMigrationCandidate(value);
     },
     invoke: async (value) => (await target(value.datasetId)).invoke(value),
+    invokeMany: async (value) => {
+      const authority = await target(value.datasetId);
+      if (!authority.invokeMany)
+        throw new Error("Changing many records at once is unavailable for this Collection.");
+      return authority.invokeMany(value);
+    },
     upload: async (value) => (await target(value.datasetId)).upload(value),
     file: async (value) => (await target(value.datasetId)).file(value),
     permissions: async (value) => {

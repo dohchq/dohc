@@ -100,6 +100,7 @@ const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>>
   approval: false,
   confirmApproval: true,
   invoke: true,
+  invokeMany: true,
   cancelInvoke: true,
   sql: false,
   trace: false,

@@ -327,7 +327,13 @@ it.skipIf(engine.missing)(
         const recordContext = ctx.recordContext(ctx.person, signal);
         let adopting: Promise<void> | undefined;
         try {
-          await recordContext.createFile(path, `---\nid: ${recordId}\n---\n`, author);
+          // The write itself adds a file that holds only its id. One with a field waits
+          // for the next pass, which the trigger stops.
+          await recordContext.createFile(
+            path,
+            `---\nid: ${recordId}\nFinished on: never\n---\n`,
+            author,
+          );
           expect(await readFile(join(ctx.root, path), "utf8")).toContain(recordId);
           expect(
             (

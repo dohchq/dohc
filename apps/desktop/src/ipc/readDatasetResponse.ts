@@ -6,6 +6,7 @@ import {
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_PROFILE_HEADER,
   APP_BACKEND_RESULT_BYTES,
+  DATASET_BATCH_RESPONSE_BYTES,
   parseAppBackendFile,
 } from "@dohc/security-contract/app-backend";
 
@@ -72,7 +73,9 @@ export async function readDatasetResponse(
         ? 2 * 1024 * 1024
         : action === "invoke"
           ? resultBytes + APP_BACKEND_CATCH_UP_BYTES + 4096
-          : APP_BACKEND_RESULT_BYTES + 4096;
+          : action === "invoke-many"
+            ? DATASET_BATCH_RESPONSE_BYTES
+            : APP_BACKEND_RESULT_BYTES + 4096;
   const value: unknown = await readBoundedJson(response, limit, signal);
   if (profile === "bulk" && response.ok && value && typeof value === "object" && "result" in value)
     return { ...value, profile };

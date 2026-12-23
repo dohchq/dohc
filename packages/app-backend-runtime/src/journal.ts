@@ -111,6 +111,8 @@ export class JournalError extends Error {
   }
 }
 type Authorize = () => unknown;
+/** Rolls back a batch at a row whose retry key was saved after the row ran. */
+const ALREADY_SAVED = new JournalError("conflict", "This change is already saved.");
 /** A read that wrote would skip the host's write checks, so it fails and its read transaction rolls back. */
 export function readOnly(db: JournalDb, readTransaction: <T>(run: () => T) => T) {
   const changes = () => preparedStatement(db, "SELECT total_changes() AS n").get()!.n;
@@ -217,6 +219,14 @@ export interface CommitOperationInput {
   ) => unknown;
   /** The host records what the commit changed here, using the same transaction. A receipt replay never reaches it. */
   recordCommit?: (commit: Readonly<JournalCommit>) => unknown;
+}
+/** One change's finished event, not saved yet. A later draft can name its cursor as `expected`. */
+export interface OperationDraft {
+  readonly event: JournalEvent;
+  readonly storageBytes: number;
+  readonly authorize: Authorize;
+  readonly accountAndAttach?: CommitOperationInput["accountAndAttach"];
+  readonly recordCommit?: CommitOperationInput["recordCommit"];
 }
 export interface JournalCommit {
   cursor: DatasetCursor;
@@ -358,6 +368,13 @@ export interface DatasetJournal {
   ):
     | { kind: "committed"; receipt: JournalReceipt; event: JournalEvent }
     | { kind: "replayed"; receipt: JournalReceipt };
+  draftOperation(input: CommitOperationInput): OperationDraft;
+  /**
+   * Save drafts in order in one transaction, each with its own event and receipt.
+   * When one cannot be saved, the ones before it are, and `error` says why. Saves
+   * nothing and throws when the transaction itself fails.
+   */
+  commitDrafts(drafts: readonly OperationDraft[]): { saved: number; error?: unknown };
   events(input: {
     scope: DatasetScope;
     after: DatasetCursor;
@@ -804,6 +821,126 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       payloadSha256: event.payloadSha256,
       resultJson: event.resultJson,
     };
+  }
+  function draftOperation(input: CommitOperationInput): OperationDraft {
+    const expected = cursor(input.expected),
+      proposalId = text(input.proposalId, 256),
+      operation = text(input.operation, 256),
+      callerKey = text(input.callerKey, 1024),
+      idempotencyKey = text(input.idempotencyKey, 128);
+    const payloadSha256 = digest(input.payloadSha256),
+      resultJson = resultText(
+        input.resultJson,
+        input.profile === "bulk" ? APP_BACKEND_BULK_LIMITS.resultBytes : undefined,
+      ),
+      changeset = copyBytes(input.changeset, maxEvent, "Collection change"),
+      changesetSha256 = digest(input.changesetSha256);
+    const attachedFileIds = fileIds(input.attachedFileIds),
+      recordedAtMs = integer(input.recordedAtMs ?? now()),
+      authorize = input.authorize,
+      accountAndAttach = input.accountAndAttach,
+      recordCommit = input.recordCommit;
+    synchronous(authorize);
+    if (accountAndAttach) synchronous(accountAndAttach);
+    if (recordCommit) synchronous(recordCommit);
+    if (hash(changeset) !== changesetSha256) invalid("This change does not match its checksum.");
+    const metadata = {
+      proposalId,
+      operation,
+      callerKey,
+      idempotencyKey,
+      payloadSha256,
+      resultJson,
+      changesetSha256,
+      attachedFileIds,
+      recordedAtMs,
+    };
+    const storageBytes = journalEventStorageBytes(expected, metadata, changeset.byteLength);
+    if (storageBytes > maxEvent)
+      invalid(appBackendLimit("Collection change", maxEvent, storageBytes, "bytes"));
+    const event: JournalEvent = {
+      ...metadata,
+      previousDigest: expected.digest,
+      changeset,
+      cursor: { ...expected, revision: integer(expected.revision + 1, 1), digest: "" },
+    };
+    event.cursor = cursor({ ...event.cursor, digest: eventHash(event) });
+    return { event, storageBytes, authorize, accountAndAttach, recordCommit };
+  }
+  /** Saves a draft inside the caller's transaction, or answers the receipt its key already has. */
+  function saveDraft(draft: OperationDraft): JournalReceipt | null {
+    const { event, storageBytes, authorize, accountAndAttach, recordCommit } = draft,
+      { attachedFileIds, changeset, previousDigest } = event,
+      { revision } = event.cursor;
+    callback(authorize);
+    const h = storedHead(event.cursor);
+    active(h);
+    if (!sameIdentity(event.cursor, h.cursor))
+      throw new JournalError("conflict", "The Collection's rules or host changed. Try again.");
+    const receipt = readReceipt(
+      event.cursor,
+      event.callerKey,
+      event.idempotencyKey,
+      event.payloadSha256,
+    );
+    if (receipt) return receipt;
+    assertCursor({ ...event.cursor, revision: revision - 1, digest: previousDigest }, h.cursor);
+    if (attachedFileIds.length && !accountAndAttach)
+      invalid("Attachment commit requires host validation.");
+    if (accountAndAttach)
+      callback(() =>
+        accountAndAttach(Object.freeze({ revision, bytes: storageBytes, attachedFileIds })),
+      );
+    callback(authorize);
+    stmt("INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
+      event.cursor.workspaceId,
+      event.cursor.datasetId,
+      revision,
+      previousDigest,
+      event.cursor.digest,
+      event.cursor.hostEpoch,
+      event.cursor.approvedRevisionHash,
+      event.proposalId,
+      event.operation,
+      event.callerKey,
+      event.idempotencyKey,
+      event.payloadSha256,
+      event.resultJson,
+      changeset,
+      event.changesetSha256,
+      JSON.stringify(attachedFileIds),
+      event.recordedAtMs,
+      storageBytes,
+    );
+    if (recordCommit)
+      callback(() => recordCommit(Object.freeze({ cursor: event.cursor, changeset })));
+    stmt("INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
+      event.cursor.workspaceId,
+      event.cursor.datasetId,
+      event.callerKey,
+      event.idempotencyKey,
+      event.payloadSha256,
+      revision,
+      event.resultJson,
+    );
+    const updated =
+      stmt(`UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
+      AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`).run(
+        revision,
+        event.cursor.digest,
+        event.cursor.workspaceId,
+        event.cursor.datasetId,
+        revision - 1,
+        previousDigest,
+        event.cursor.hostEpoch,
+        event.cursor.approvedRevisionHash,
+      );
+    if (Number(updated.changes) !== 1)
+      throw new JournalError(
+        "conflict",
+        "The Collection changed while dohc saved this change. Try again.",
+      );
+    return null;
   }
   function assertCursor(wanted: DatasetCursor, actual: DatasetCursor) {
     if (!sameCursor(wanted, actual))
@@ -1710,116 +1847,44 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         return readReceipt(key, callerKey, idempotencyKey, payloadSha256);
       });
     },
+    draftOperation,
     commitOperation(input) {
-      const expected = cursor(input.expected),
-        proposalId = text(input.proposalId, 256),
-        operation = text(input.operation, 256),
-        callerKey = text(input.callerKey, 1024),
-        idempotencyKey = text(input.idempotencyKey, 128);
-      const payloadSha256 = digest(input.payloadSha256),
-        resultJson = resultText(
-          input.resultJson,
-          input.profile === "bulk" ? APP_BACKEND_BULK_LIMITS.resultBytes : undefined,
-        ),
-        changeset = copyBytes(input.changeset, maxEvent, "Collection change"),
-        changesetSha256 = digest(input.changesetSha256);
-      const attachedFileIds = fileIds(input.attachedFileIds),
-        recordedAtMs = integer(input.recordedAtMs ?? now()),
-        authorize = input.authorize,
-        accountAndAttach = input.accountAndAttach,
-        recordCommit = input.recordCommit;
-      synchronous(authorize);
-      if (accountAndAttach) synchronous(accountAndAttach);
-      if (recordCommit) synchronous(recordCommit);
-      if (hash(changeset) !== changesetSha256) invalid("This change does not match its checksum.");
-      const metadata = {
-        proposalId,
-        operation,
-        callerKey,
-        idempotencyKey,
-        payloadSha256,
-        resultJson,
-        changesetSha256,
-        attachedFileIds,
-        recordedAtMs,
-      };
-      const storageBytes = journalEventStorageBytes(expected, metadata, changeset.byteLength);
-      if (storageBytes > maxEvent)
-        invalid(appBackendLimit("Collection change", maxEvent, storageBytes, "bytes"));
+      const draft = draftOperation(input),
+        { event } = draft;
       return tx(() => {
-        callback(authorize);
-        const h = storedHead(expected);
-        active(h);
-        if (!sameIdentity(expected, h.cursor))
-          throw new JournalError("conflict", "The Collection's rules or host changed. Try again.");
-        const receipt = readReceipt(expected, callerKey, idempotencyKey, payloadSha256);
+        const receipt = saveDraft(draft);
         if (receipt) return { kind: "replayed", receipt };
-        assertCursor(expected, h.cursor);
-        const revision = integer(expected.revision + 1, 1);
-        const event: JournalEvent = {
-          ...metadata,
-          previousDigest: expected.digest,
-          changeset,
-          cursor: { ...expected, revision, digest: "" },
+        return {
+          kind: "committed",
+          receipt: {
+            revision: event.cursor.revision,
+            payloadSha256: event.payloadSha256,
+            resultJson: event.resultJson,
+          },
+          event,
         };
-        event.cursor = cursor({ ...event.cursor, digest: eventHash(event) });
-        if (attachedFileIds.length && !accountAndAttach)
-          invalid("Attachment commit requires host validation.");
-        if (accountAndAttach)
-          callback(() =>
-            accountAndAttach(Object.freeze({ revision, bytes: storageBytes, attachedFileIds })),
-          );
-        callback(authorize);
-        stmt("INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
-          expected.workspaceId,
-          expected.datasetId,
-          revision,
-          expected.digest,
-          event.cursor.digest,
-          expected.hostEpoch,
-          expected.approvedRevisionHash,
-          proposalId,
-          operation,
-          callerKey,
-          idempotencyKey,
-          payloadSha256,
-          resultJson,
-          changeset,
-          changesetSha256,
-          JSON.stringify(attachedFileIds),
-          recordedAtMs,
-          storageBytes,
-        );
-        if (recordCommit)
-          callback(() => recordCommit(Object.freeze({ cursor: event.cursor, changeset })));
-        stmt("INSERT INTO dohc_dataset_receipts VALUES(?,?,?,?,?,?,?)").run(
-          expected.workspaceId,
-          expected.datasetId,
-          callerKey,
-          idempotencyKey,
-          payloadSha256,
-          revision,
-          resultJson,
-        );
-        const updated =
-          stmt(`UPDATE dohc_dataset_journals SET revision=?,digest=? WHERE workspace_id=? AND dataset_id=?
-          AND revision=? AND digest=? AND host_epoch=? AND approved_revision_hash=? AND active=1`).run(
-            revision,
-            event.cursor.digest,
-            expected.workspaceId,
-            expected.datasetId,
-            expected.revision,
-            expected.digest,
-            expected.hostEpoch,
-            expected.approvedRevisionHash,
-          );
-        if (Number(updated.changes) !== 1)
-          throw new JournalError(
-            "conflict",
-            "The Collection changed while dohc saved this change. Try again.",
-          );
-        return { kind: "committed", receipt: { revision, payloadSha256, resultJson }, event };
       });
+    },
+    commitDrafts(drafts) {
+      let error: unknown;
+      for (let count = drafts.length; count > 0;) {
+        let failed: number | undefined;
+        try {
+          tx(() => {
+            for (let index = 0; index < count; index++) {
+              failed = index;
+              if (saveDraft(drafts[index]!)) throw ALREADY_SAVED;
+            }
+            failed = undefined;
+          });
+          return error === undefined ? { saved: count } : { saved: count, error };
+        } catch (cause) {
+          if (failed === undefined) throw cause;
+          error = cause === ALREADY_SAVED ? undefined : cause;
+          count = failed;
+        }
+      }
+      return error === undefined ? { saved: 0 } : { saved: 0, error };
     },
     events(input) {
       const key = scope(input.scope),
