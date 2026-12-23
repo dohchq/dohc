@@ -1292,6 +1292,11 @@ export async function runDesktopDataset(
   const result = await run(request);
   if (result.kind === "file" && result.bytes.byteLength > DATASET_CLI_FILE_BYTES)
     throw new AppBackendLimitError(cliFileLimit(result.bytes.byteLength));
+  if (result.kind === "description") {
+    // Only the window reads where the Collection is. This answer stays as earlier versions read it.
+    const { place: _, ...described } = result;
+    return DatasetResult.parse(described);
+  }
   return DatasetResult.parse(
     result.kind === "file"
       ? {

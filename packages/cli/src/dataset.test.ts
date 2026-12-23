@@ -5,7 +5,7 @@ import {
   DatasetRequest,
   DatasetResult,
   DesktopDatasetRequest,
-  type DesktopDatasetResult,
+  DesktopDatasetResult,
   runDesktopDataset,
 } from "./dataset";
 import { createHash } from "node:crypto";
@@ -381,5 +381,30 @@ describe("runDesktopDataset", () => {
         return { kind: "file", file, bytes: new Uint8Array(bytes) };
       }),
     ).toEqual({ kind: "file", file, bytesBase64: bytes.toString("base64") });
+  });
+
+  it("gives a Collection's description without where it is, which only the window reads", async () => {
+    const dataset = {
+      datasetId: id(1),
+      name: "Equipment",
+      revision: 1,
+      revisionSha256: digest,
+      tables: [],
+      operations: [],
+      datasetPath: pinned.datasetPath,
+    };
+    const request = DatasetRequest.parse({
+      action: "describe",
+      workspaceId: "w",
+      datasetPath: pinned.datasetPath,
+    });
+    expect(
+      await runDesktopDataset(request, async () => {
+        const place = { kind: "server", host: "sync.example" };
+        const answer = DesktopDatasetResult.parse({ kind: "description", dataset, place });
+        expect(answer).toMatchObject({ place });
+        return answer;
+      }),
+    ).toEqual({ kind: "description", dataset });
   });
 });
