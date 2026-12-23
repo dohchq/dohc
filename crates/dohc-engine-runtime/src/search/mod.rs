@@ -12,7 +12,7 @@
 //! Layers:
 //! - [`policy`] — the path floor, the `.dohc/*.toml` rule parser, the
 //!   effective-policy resolver, and the **fail-closed** policy reader.
-//! - [`index`] — per-write FTS upserts and the durable per-version rebuild.
+//! - [`index`] — per-write FTS upserts and the durable per-version build.
 //! - [`query`] — the policy-filtered, `rowid`-ordered candidate query.
 //!
 //! ## Fail-closed, scoped to files
@@ -27,6 +27,7 @@ pub mod index;
 pub mod policy;
 pub mod query;
 
+pub(crate) use index::{SearchIndexStep, step_search_index};
 pub use index::{
     delete_file_search_index, ensure_search_index_for_version, upsert_file_search_index,
 };
@@ -471,10 +472,29 @@ fn preview_line_matches_after(
     out
 }
 
-/// Ensure the index, bind the read to a search-data generation, and
-/// return a keyset page. Chat candidates hydrate only the exact matching
-/// message; canonical message placement is derived from `(created_at_ms,
-/// message_id)` ranks without loading the rest of the thread.
+/// Whether a page from [`search_indexed_page`] needs the version's index built
+/// first. A page that matches nothing by definition needs no index.
+pub(crate) fn page_needs_index(
+    conn: &Connection,
+    policy: &SearchPolicySnapshot,
+    workspace_id: &str,
+    version_id: &str,
+    query: &str,
+    limit: Option<i64>,
+) -> Result<bool, SearchError> {
+    if normalize_query(query).is_empty() || limit.is_some_and(|limit| limit <= 0) {
+        return Ok(false);
+    }
+    Ok(!index::is_search_index_certified(
+        conn,
+        policy,
+        workspace_id,
+        version_id,
+    )?)
+}
+
+/// Ensure the index at once, then return a page from [`search_indexed_page`],
+/// for a caller that owns the connection.
 #[allow(clippy::too_many_arguments)]
 pub fn search_workspace_page(
     conn: &Connection,
@@ -484,6 +504,47 @@ pub fn search_workspace_page(
     query: &str,
     limit: Option<i64>,
     now_ms: i64,
+    expected_generation: Option<u64>,
+    after: Option<SearchResultKey>,
+    options: &SearchOptions,
+) -> Result<SearchPageBatch, SearchError> {
+    let mut policy = read_engine_search_policy(root_dir);
+    if page_needs_index(conn, &policy, workspace_id, version_id, query, limit)? {
+        index::ensure_search_index_for_version(
+            conn,
+            root_dir,
+            workspace_id,
+            version_id,
+            now_ms,
+            &dohc_engine_storage::NoFaults,
+        )?;
+        policy = read_engine_search_policy(root_dir);
+    }
+    search_indexed_page(
+        conn,
+        &policy,
+        workspace_id,
+        version_id,
+        query,
+        limit,
+        expected_generation,
+        after,
+        options,
+    )
+}
+
+/// Bind the read to a search-data generation and return a keyset page of what
+/// the index holds. Chat candidates hydrate only the exact matching
+/// message; canonical message placement is derived from `(created_at_ms,
+/// message_id)` ranks without loading the rest of the thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_indexed_page(
+    conn: &Connection,
+    policy: &SearchPolicySnapshot,
+    workspace_id: &str,
+    version_id: &str,
+    query: &str,
+    limit: Option<i64>,
     expected_generation: Option<u64>,
     after: Option<SearchResultKey>,
     options: &SearchOptions,
@@ -512,14 +573,6 @@ pub fn search_workspace_page(
         .unwrap_or(MAX_RESULT_LIMIT)
         .min(MAX_RESULT_LIMIT);
 
-    index::ensure_search_index_for_version(
-        conn,
-        root_dir,
-        workspace_id,
-        version_id,
-        now_ms,
-        &dohc_engine_storage::NoFaults,
-    )?;
     let generation = dohc_engine_storage::search_generation(conn)?;
     if expected_generation.is_some_and(|expected| expected != generation) {
         return Ok(SearchPageBatch {
@@ -537,7 +590,7 @@ pub fn search_workspace_page(
     });
     let candidate_batch = query::query_search_index_keyset(
         conn,
-        root_dir,
+        policy,
         workspace_id,
         version_id,
         query,

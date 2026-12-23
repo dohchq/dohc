@@ -16,7 +16,7 @@ use dohc_engine_runtime::search::{
     FILE_SEARCH_PAGE_SOURCE_BYTE_BUDGET, FILE_SEARCH_RESULT_SOURCE_BYTE_BUDGET,
     SHORT_QUERY_PAGE_ROW_BUDGET, SearchCandidate, SearchOptions, SearchPageDisposition,
     SearchSurface, ensure_search_index_for_version, query_chat_messages_granular_bounded,
-    query_search_index_keyset, search_workspace_page,
+    query_search_index_keyset, read_engine_search_policy, search_workspace_page,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
 use dohc_engine_sync::{ReplicationEnvelope, apply_chat_envelope};
@@ -339,7 +339,7 @@ fn candidates(
 ) -> Result<Vec<SearchCandidate>, dohc_engine_runtime::SearchError> {
     Ok(query_search_index_keyset(
         conn,
-        root,
+        &read_engine_search_policy(root),
         WS,
         V,
         query,

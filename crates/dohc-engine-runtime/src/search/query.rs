@@ -19,14 +19,14 @@
 //! and `crate::retrieval` are the readers and both enforce this check; keep it
 //! that way.
 
-use crate::search::policy::{path_is_search_indexed, read_engine_search_policy};
+use crate::search::index;
+use crate::search::policy::{SearchPolicySnapshot, path_is_search_indexed};
 use crate::search::{
     MAX_FTS_FETCH, MAX_GRANULAR_CHAT_RESULT_LIMIT, MAX_QUERY_CHARS, MAX_RESULT_LIMIT,
     MIN_TRIGRAM_QUERY_CHARS, SearchError, SearchOptions, THREAD_HEADER_MESSAGE_ID,
 };
 use dohc_engine_domain::is_js_trim_ws;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
 
 /// Whether the live head for `object_id` in this version is a binary head. Used
 /// by the file-search reader to filter a stale text FTS row whose path has since
@@ -102,7 +102,9 @@ pub struct GranularChatMessageSearchResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GranularChatMessageSearchBatch {
     pub results: Vec<GranularChatMessageSearchResult>,
-    pub saturated_by_bytes: bool,
+    /// More messages may match: the byte budget ran out, or the index is still
+    /// being built.
+    pub incomplete: bool,
 }
 
 /// How a raw query classifies against the trigram/length bounds.
@@ -160,7 +162,7 @@ fn fetch_size(limit: usize, multiplier: usize) -> i64 {
 #[allow(clippy::too_many_arguments)]
 pub fn query_search_index_keyset(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     query: &str,
@@ -171,7 +173,6 @@ pub fn query_search_index_keyset(
     short_query_page_row_budget: usize,
     options: &SearchOptions,
 ) -> Result<SearchCandidateBatch, SearchError> {
-    let policy = read_engine_search_policy(root_dir);
     let Some(limit) = clamp_limit(limit, MAX_RESULT_LIMIT) else {
         return Ok(SearchCandidateBatch {
             candidates: Vec::new(),
@@ -300,7 +301,7 @@ pub fn query_search_index_keyset(
             let path: String = row.get(path_column)?;
             // Live re-check: a policy changed after indexing still applies. A
             // degraded policy makes this false for every path (file half closed).
-            if !path_is_search_indexed(&policy, &path) || !options.allows_file(&path) {
+            if !path_is_search_indexed(policy, &path) || !options.allows_file(&path) {
                 resume_after = Some(scanned_anchor);
                 continue;
             }
@@ -526,14 +527,14 @@ pub fn query_chat_messages_granular_bounded(
     let Some(limit) = clamp_limit(limit, MAX_GRANULAR_CHAT_RESULT_LIMIT) else {
         return Ok(GranularChatMessageSearchBatch {
             results: Vec::new(),
-            saturated_by_bytes: false,
+            incomplete: false,
         });
     };
     let QueryTerm::Match(match_expr) = classify_query(query) else {
         // Too short or too long: nothing to serve (no fallback surface here).
         return Ok(GranularChatMessageSearchBatch {
             results: Vec::new(),
-            saturated_by_bytes: false,
+            incomplete: false,
         });
     };
     let mut stmt = conn.prepare(
@@ -549,7 +550,7 @@ pub fn query_chat_messages_granular_bounded(
     let mut rows = stmt.query(params![match_expr, workspace_id, cap])?;
     let mut out: Vec<GranularChatMessageSearchResult> = Vec::new();
     let mut materialized_bytes = 0usize;
-    let mut saturated_by_bytes = false;
+    let mut incomplete = index::is_chat_index_building(conn, workspace_id)?;
     while let Some(row) = rows.next()? {
         let thread_id_bytes = usize::try_from(row.get::<_, i64>(0)?)
             .map_err(|_| SearchError::Corrupt("negative granular thread-id length"))?;
@@ -561,7 +562,7 @@ pub fn query_chat_messages_granular_bounded(
             .saturating_add(message_id_bytes)
             .saturating_add(text_bytes);
         if row_bytes > materialized_byte_budget.saturating_sub(materialized_bytes) {
-            saturated_by_bytes = true;
+            incomplete = true;
             break;
         }
         let thread_id: String = row.get(3)?;
@@ -580,7 +581,7 @@ pub fn query_chat_messages_granular_bounded(
     }
     Ok(GranularChatMessageSearchBatch {
         results: out,
-        saturated_by_bytes,
+        incomplete,
     })
 }
 
