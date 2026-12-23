@@ -275,13 +275,24 @@ function toolArg(value: string | undefined): McpToolName {
 // read, and a dropped check unguards a write.
 function strictArguments<Shape extends z.ZodRawShape>(shape: Shape) {
   const names = Object.keys(shape);
-  return z.strictObject(shape, {
+  const schema = z.strictObject(shape, {
     error: (issue) => {
       if (issue.code !== "unrecognized_keys") return undefined;
       const unknown = issue.keys.map((key) => JSON.stringify(key)).join(", ");
       return `Unknown argument${issue.keys.length === 1 ? "" : "s"} ${unknown}. This tool takes ${names.join(", ") || "no arguments"}.`;
     },
   });
+  // An agent that loads a tool reads its whole schema, and a UUID's pattern repeated 65 times is
+  // a third of dohc_dataset's. The list says `format: "uuid"`. Calls are still checked in full.
+  schema._zod.toJSONSchema = () =>
+    z.toJSONSchema(z.strictObject(shape), {
+      target: "draft-7",
+      io: "input",
+      override: ({ jsonSchema }) => {
+        if (jsonSchema.format === "uuid") delete jsonSchema.pattern;
+      },
+    });
+  return schema;
 }
 
 function text(structuredContent: Record<string, unknown> | null) {
