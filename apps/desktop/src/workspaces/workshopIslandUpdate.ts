@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { MembersResult } from "@dohc/cli/members";
 import type { OwnerAppPublicationResult, StagedAppSummary } from "@dohc/cli/app-publication";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { shareViewIsPresent } from "./shareViewMarker";
@@ -193,7 +192,7 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
     datasetId: string,
   ): Promise<Parameters<typeof collectionKey>[0] | null>;
   crateOpen(operation: Operation, datasetId: string): Promise<boolean>;
-  /** Why this workspace can't take an update now: its version, members, or this computer. */
+  /** Why this workspace can't take an update now: its version, a share, or this computer. */
   refusal(operation: Operation): Promise<string | undefined>;
   /** Writes the files under the island folder as one change in History. */
   write(operation: Operation, files: readonly IslandWrite[]): Promise<void>;
@@ -269,7 +268,6 @@ type IslandWorkspace = { shareView?: unknown; remote?: unknown; pausedRemote?: u
 
 export type IslandUpdateChecks<Operation> = {
   appCompilerRefusal(): Promise<string | undefined>;
-  readMembers(operation: Operation): Promise<MembersResult>;
   activeVersion(operation: Operation): Promise<string>;
 };
 
@@ -282,16 +280,7 @@ export async function workshopIslandUpdateRefusal<Operation extends { workspace:
     return "Workshop Island needs local apps, which this computer can't run.";
   const { workspace } = operation;
   if (shareViewIsPresent(workspace.shareView))
-    return "Workshop Island can only be updated in your own workspace without other members.";
-  if (workspace.remote || workspace.pausedRemote) {
-    const members = await deps.readMembers(operation);
-    if (
-      members.status !== "ready" ||
-      members.view.people.some((person) => person.state === "active" && person.role !== "owner")
-    ) {
-      return "Workshop Island can only be updated in your own workspace without other members.";
-    }
-  }
+    return "Workshop Island can only be updated in your own workspace.";
   if ((await deps.activeVersion(operation)) !== "main")
     return "Switch to Main to update Workshop Island.";
   return undefined;

@@ -110,7 +110,7 @@ export const bridgeMock = {
   orderAgents: vi.fn(),
   listChatReactions: vi.fn(),
   setChatReaction: vi.fn(),
-  workspaceMembers: vi.fn(),
+  deleteMessage: vi.fn(),
   chatDispatchStateForThread: vi.fn(),
   stopAgentRun: vi.fn(),
   resumeThreadDispatch: vi.fn(),

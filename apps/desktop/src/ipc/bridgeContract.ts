@@ -55,7 +55,6 @@ import {
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
-import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import { hasEngineIgnoredSegment, WORKSPACE_KINDS, WORKSPACE_MODES } from "@dohc/workspace-core";
 import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
@@ -3329,9 +3328,6 @@ export const CreateChatChannelPayload = z.object({
   purpose: z.string().max(200).optional(),
   // The group's folder. When absent main derives it from the name.
   folderPath: PATH_STRING.optional(),
-  // The members' level, kept by the relay as the Group's rule. A level needs
-  // the relay, so the Group is made there and has no folder.
-  level: z.enum(GROUP_RULE_LEVELS).optional(),
 });
 export type CreateChatChannelPayload = z.infer<typeof CreateChatChannelPayload>;
 
@@ -4882,18 +4878,6 @@ const RelayShareReadableState = z.object({
   damaged: z.never().optional(),
 });
 
-// A membership this account holds: the whole workspace, at the role the
-// relay states. Only a received row carries it.
-export const RelayShareMembershipSelector = z.object({
-  kind: z.literal("workspace"),
-  role: z.enum(["admin", "member"]),
-});
-const RelayShareMembershipState = z.object({
-  selector: RelayShareMembershipSelector,
-  access: SHARE_ACCESS,
-  damaged: z.never().optional(),
-});
-
 const RelayShareDamagedState = z.object({
   selector: z.null(),
   // Damage reports carry the raw stored value so Settings can keep the
@@ -4927,7 +4911,7 @@ export const RelayShareGrantedRow = z.union([
 ]);
 export type RelayShareGrantedRow = z.infer<typeof RelayShareGrantedRow>;
 
-// A path/version share or a membership granted TO this account (the receive side). The
+// A path/version share granted TO this account (the receive side). The
 // relay deliberately omits the granter's workspace id; the selector and
 // granter identity are all a recipient ever sees.
 const RelayShareReceivedRowBase = z.object({
@@ -4946,7 +4930,6 @@ const RelayShareReceivedRowBase = z.object({
 
 export const RelayShareReceivedRow = z.union([
   RelayShareReceivedRowBase.extend(RelayShareReadableState.shape),
-  RelayShareReceivedRowBase.extend(RelayShareMembershipState.shape),
   RelayShareReceivedRowBase.extend(RelayShareDamagedState.shape),
 ]);
 export type RelayShareReceivedRow = z.infer<typeof RelayShareReceivedRow>;

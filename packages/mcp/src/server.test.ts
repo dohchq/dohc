@@ -55,9 +55,8 @@ const CHAT_WRITE_TOOLS = ["dohc_start_group_chat", "dohc_start_file_chat", "dohc
 // Some tools apply only to joined workspaces or only to received canvases.
 // The socket checks which view is open.
 const PROFILE_TOOLS = {
-  view: ["dohc_members", "dohc_collection_access", "dohc_publish_app"],
+  view: ["dohc_collection_access", "dohc_publish_app"],
   comment: [
-    "dohc_members",
     "dohc_collection_access",
     "dohc_publish_app",
     "dohc_start_group_chat",
@@ -65,7 +64,6 @@ const PROFILE_TOOLS = {
     "dohc_start_file_chat",
   ],
   edit: [
-    "dohc_members",
     "dohc_collection_access",
     "dohc_publish_app",
     "dohc_start_group_chat",
@@ -532,7 +530,7 @@ describe("share-level tool profiles", () => {
         ...CHAT_WRITE_TOOLS,
         "dohc_create_document",
         "dohc_create_group",
-        "dohc_members",
+        "dohc_delete_message",
         "dohc_collection_access",
         "dohc_dataset",
       ]) {

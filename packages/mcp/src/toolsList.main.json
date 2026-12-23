@@ -1956,7 +1956,7 @@
       "edit"
     ],
     "name": "dohc_create_group",
-    "description": "Create a Chats group and its folder, as New group does. `name` is the group's name, 1 to 80 characters with a letter or number; its folder is the name as a slug. `purpose` says what the group is for. `type` is posts, chat, or both, the default. `level` sets what members can do in it as it is made: comment lets them post, view lets them read, none hides it from them. A group made with a level has no folder, and needs a connection. A name already taken is refused; find that group with dohc_list_groups. Returns the group's id, name, slug, and kind for dohc_start_group_chat.",
+    "description": "Create a Chats group and its folder, as New group does. `name` is the group's name, 1 to 80 characters with a letter or number; its folder is the name as a slug. `purpose` says what the group is for. `type` is posts, chat, or both, the default. A name already taken is refused; find that group with dohc_list_groups. Returns the group's id, name, slug, and kind for dohc_start_group_chat.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1975,14 +1975,6 @@
             "posts",
             "chat",
             "both"
-          ]
-        },
-        "level": {
-          "type": "string",
-          "enum": [
-            "comment",
-            "view",
-            "none"
           ]
         }
       },
@@ -4299,6 +4291,37 @@
     "levels": [
       "owner"
     ],
+    "name": "dohc_delete_message",
+    "description": "Delete a message in a Group or a file's Comments, in a workspace the person owns and that syncs. Message ids come from dohc_read_chat. It needs a connection and can't be undone: the message shows as deleted everywhere it syncs, but people who already read it may keep a copy. Ask the person you work for before you delete someone else's message.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512
+        }
+      },
+      "required": [
+        "messageId"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
     "name": "dohc_delete_path",
     "description": "Delete a visible workspace file or folder. Returns operationId and undo availability. Use dohc_undo_operation when available. Requires dohc open. History records the delete under your agent name, and Restore there brings the file back. Files over 10 MiB delete without a History row. Text with invalid UTF-8 also deletes without a row when History cannot keep it as binary. `withoutHistory` lists their paths. Restore these files from the trash. The file or folder goes through the workspace's .dohc/local/trash to the system trash, or stays in .dohc/local/trash when the system refuses; `trashed` says which. Refuses links, and secret, excluded, or reserved paths, including any inside a folder. If History refuses a file in a folder, `deleted` lists the files already deleted, and the rest go back to their place. In a version other than Main, refuses to change files the version does not track, such as files over that size, because they have one copy for every version and the change also happens in Main. Set confirmNotVersioned to true to change them anyway.",
     "inputSchema": {
@@ -4935,45 +4958,6 @@
   },
   {
     "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_fork_member_app",
-    "description": "Copy a Member app's source into a new folder in the Personal app folder, to read or change it. The copy is a Personal app that only you use until you approve or share it. Refuses a folder that exists.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "publicationId": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "personalApp": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        }
-      },
-      "required": [
-        "publicationId",
-        "personalApp"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false
-    }
-  },
-  {
-    "levels": [
       "owner"
     ],
     "name": "dohc_held_note_change",
@@ -5244,39 +5228,6 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": true
-    }
-  },
-  {
-    "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_inspect_member_app",
-    "description": "Show what a Member app can do: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "publicationId": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      },
-      "required": [
-        "publicationId"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
     }
   },
   {
@@ -5959,36 +5910,6 @@
       "comment",
       "edit"
     ],
-    "name": "dohc_list_member_apps",
-    "description": "List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. Member apps open directly within both the author's and viewer's reach. membersCanShare, on the first page, says whether members may share new apps.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "cursor": {
-          "type": "string",
-          "pattern": "^(w[0-9a-f]{64}|m([0-9a-f]{64})?)$"
-        }
-      },
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    }
-  },
-  {
-    "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
     "name": "dohc_list_notices",
     "description": "List the Notices rows for this workspace, newest first. Each row has its title, text, sender, time, whether it is read, and where it opens (`opens`): a file or folder path, a chat thread and message to read with dohc_read_chat, or an automation. A row with nowhere to go has `opens: null`, and `note` says why when dohc knows. Listing does not change whether rows are read.",
     "inputSchema": {
@@ -6150,455 +6071,6 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
-    }
-  },
-  {
-    "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_members",
-    "description": "Do what the Members page does, in a workspace you own or joined: list people, invites, and removed accounts; invite by email (dohc emails them an invitation when the server sends email, and inviting the same address again emails it again; they join when they sign in to dohc with that address); remove someone; let a removed account back in; make someone an admin or a member; set what members can do (view, comment, or edit); show or set what members can do in one Group (group is a Group name or id; level comment lets them post, view lets them read, none hides the Group, null removes the Group's own access so it takes the member level; leave level out to read it); set or clear folder access (folder with change containing a workspace-relative folder and members plus people, or clear: true; use ruleId and revision from list to target a specific rule; members null hides the folder; people are email and level pairs); remove an unknown marker (folderMarker with folder); turn the invite link on or off or reset it; end membership for everyone; or delete a message in a Group or a file's Comments (deleteMessage, with its threadId and messageId). The server decides what your role allows: members see names and roles and delete their own messages; admins also invite, remove members, let them back in, set the level and folder or Group access, manage the invite link, and delete any message in a Group or Comments; only the owner changes roles or ends membership. A person is a memberId from list, or an email. Removing someone or ending membership ends their access; copies already on their computers stay. Deleting a message can't be undone. It shows as deleted everywhere it syncs, but people who already read it may keep a copy. Ask the person you work for before you remove anyone, hide a Group, narrow folder access, end membership, or delete someone else's message.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "request": {
-          "oneOf": [
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "list"
-                }
-              },
-              "required": [
-                "action"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "invite"
-                },
-                "email": {
-                  "type": "string",
-                  "minLength": 3,
-                  "maxLength": 320,
-                  "pattern": "^[^\\s@]+@[^\\s@]+$"
-                }
-              },
-              "required": [
-                "action",
-                "email"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "level"
-                },
-                "level": {
-                  "type": "string",
-                  "enum": [
-                    "view",
-                    "comment",
-                    "edit"
-                  ]
-                }
-              },
-              "required": [
-                "action",
-                "level"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "role"
-                },
-                "person": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 320
-                },
-                "role": {
-                  "type": "string",
-                  "enum": [
-                    "admin",
-                    "member"
-                  ]
-                }
-              },
-              "required": [
-                "action",
-                "person",
-                "role"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "remove"
-                },
-                "person": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 320
-                }
-              },
-              "required": [
-                "action",
-                "person"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "letBackIn"
-                },
-                "person": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 320
-                }
-              },
-              "required": [
-                "action",
-                "person"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "link"
-                },
-                "change": {
-                  "type": "string",
-                  "enum": [
-                    "turn-on",
-                    "turn-off",
-                    "reset"
-                  ]
-                }
-              },
-              "required": [
-                "action",
-                "change"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "end"
-                }
-              },
-              "required": [
-                "action"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "group"
-                },
-                "group": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 256
-                },
-                "level": {
-                  "anyOf": [
-                    {
-                      "type": "string",
-                      "enum": [
-                        "comment",
-                        "view",
-                        "none"
-                      ]
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "action",
-                "group"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "deleteMessage"
-                },
-                "threadId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 512
-                },
-                "messageId": {
-                  "type": "string",
-                  "minLength": 1,
-                  "maxLength": 512
-                }
-              },
-              "required": [
-                "action",
-                "threadId",
-                "messageId"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "folder"
-                },
-                "change": {
-                  "anyOf": [
-                    {
-                      "type": "object",
-                      "properties": {
-                        "folder": {
-                          "type": "string",
-                          "maxLength": 4096
-                        },
-                        "members": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "enum": [
-                                "view",
-                                "comment",
-                                "edit"
-                              ]
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "people": {
-                          "maxItems": 1000,
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "email": {
-                                "type": "string",
-                                "minLength": 3,
-                                "maxLength": 320,
-                                "pattern": "^[^\\s@]+@[^\\s@]+$"
-                              },
-                              "level": {
-                                "type": "string",
-                                "enum": [
-                                  "view",
-                                  "comment",
-                                  "edit"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "email",
-                              "level"
-                            ],
-                            "additionalProperties": false
-                          }
-                        },
-                        "create": {
-                          "type": "boolean",
-                          "const": true
-                        }
-                      },
-                      "required": [
-                        "folder",
-                        "members",
-                        "people"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "ruleId": {
-                          "type": "string"
-                        },
-                        "revision": {
-                          "type": "integer",
-                          "exclusiveMinimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "members": {
-                          "anyOf": [
-                            {
-                              "type": "string",
-                              "enum": [
-                                "view",
-                                "comment",
-                                "edit"
-                              ]
-                            },
-                            {
-                              "type": "null"
-                            }
-                          ]
-                        },
-                        "people": {
-                          "maxItems": 1000,
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "email": {
-                                "type": "string",
-                                "minLength": 3,
-                                "maxLength": 320,
-                                "pattern": "^[^\\s@]+@[^\\s@]+$"
-                              },
-                              "level": {
-                                "type": "string",
-                                "enum": [
-                                  "view",
-                                  "comment",
-                                  "edit"
-                                ]
-                              }
-                            },
-                            "required": [
-                              "email",
-                              "level"
-                            ],
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "required": [
-                        "ruleId",
-                        "revision",
-                        "members",
-                        "people"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "folder": {
-                          "type": "string",
-                          "maxLength": 4096
-                        },
-                        "clear": {
-                          "type": "boolean",
-                          "const": true
-                        }
-                      },
-                      "required": [
-                        "folder",
-                        "clear"
-                      ],
-                      "additionalProperties": false
-                    },
-                    {
-                      "type": "object",
-                      "properties": {
-                        "ruleId": {
-                          "type": "string"
-                        },
-                        "revision": {
-                          "type": "integer",
-                          "exclusiveMinimum": 0,
-                          "maximum": 9007199254740991
-                        },
-                        "clear": {
-                          "type": "boolean",
-                          "const": true
-                        }
-                      },
-                      "required": [
-                        "ruleId",
-                        "revision",
-                        "clear"
-                      ],
-                      "additionalProperties": false
-                    }
-                  ]
-                }
-              },
-              "required": [
-                "action",
-                "change"
-              ],
-              "additionalProperties": false
-            },
-            {
-              "type": "object",
-              "properties": {
-                "action": {
-                  "type": "string",
-                  "const": "folderMarker"
-                },
-                "folder": {
-                  "type": "string",
-                  "maxLength": 4096
-                }
-              },
-              "required": [
-                "action",
-                "folder"
-              ],
-              "additionalProperties": false
-            }
-          ]
-        }
-      },
-      "required": [
-        "request"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true
     }
   },
   {
@@ -6963,49 +6435,13 @@
   },
   {
     "levels": [
-      "owner"
-    ],
-    "name": "dohc_promote_member_app",
-    "description": "Copy a Member app's source into a new folder of a synced workspace the person you work for owns, on Main, so its owner can review and publish it as an official app. Refuses a folder that exists and apps that call outside services. The copy runs for no one until the owner publishes it. Ask the person you work for first.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "publicationId": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "folder": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        }
-      },
-      "required": [
-        "publicationId",
-        "folder"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false
-    }
-  },
-  {
-    "levels": [
       "owner",
       "view",
       "comment",
       "edit"
     ],
     "name": "dohc_publish_app",
-    "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. In a workspace you joined, dohc_list_member_apps lists published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+    "description": "Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -8700,45 +8136,6 @@
   },
   {
     "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_read_member_app_source",
-    "description": "Read one source file of a Member app, by a path dohc_inspect_member_app lists. text is null when the file is not UTF-8 text or is larger than 256 KiB; byteLength is its size.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "publicationId": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "path": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 1024
-        }
-      },
-      "required": [
-        "publicationId",
-        "path"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": true,
-      "destructiveHint": false,
-      "idempotentHint": true,
-      "openWorldHint": false
-    }
-  },
-  {
-    "levels": [
       "owner"
     ],
     "name": "dohc_read_operation",
@@ -9668,38 +9065,6 @@
   {
     "levels": [
       "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_set_member_app_sharing",
-    "description": "Turn on or off whether members of a workspace can share new apps. Only its owner and admins can change it. Off stops new shares from members while existing Member apps keep working until withdrawn; admins can still share apps. Ask the person you work for first.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "membersCanShare": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "membersCanShare"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    }
-  },
-  {
-    "levels": [
-      "owner",
       "edit"
     ],
     "name": "dohc_set_record_fields",
@@ -9866,44 +9231,6 @@
       "destructiveHint": false,
       "idempotentHint": false,
       "openWorldHint": true
-    }
-  },
-  {
-    "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_share_member_app",
-    "description": "Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members open it directly without a review screen. It can do only what both its author and each viewer can do, and never reaches another person's private rows.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "personalApp": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 255
-        },
-        "slug": {
-          "type": "string",
-          "pattern": "^[a-z0-9-]{1,64}$"
-        }
-      },
-      "required": [
-        "personalApp"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
-      "idempotentHint": false,
-      "openWorldHint": true
-    },
-    "execution": {
-      "taskSupport": "forbidden"
     }
   },
   {
@@ -10708,39 +10035,6 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": true
-    }
-  },
-  {
-    "levels": [
-      "owner",
-      "view",
-      "comment",
-      "edit"
-    ],
-    "name": "dohc_withdraw_member_app",
-    "description": "Stop sharing a Member app. Authors withdraw their own; the workspace owner and admins can withdraw any member's app. Members can no longer open it. The author can share it again. Ask the person you work for before you withdraw someone else's app.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "publicationId": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      },
-      "required": [
-        "publicationId"
-      ],
-      "$schema": "http://json-schema.org/draft-07/schema#",
-      "additionalProperties": false
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": true
     }

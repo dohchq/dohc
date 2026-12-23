@@ -348,13 +348,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   shareCanvas: ownerOnly,
   shareLevel: ownerOnly,
   shareEnd: ownerOnly,
-  // Reading a Group's access is open. The list shows the invite link, and
-  // every other action changes access.
-  members: {
-    share: "owner",
-    ownerOnly: ({ args: { request } }) =>
-      !(request.action === "group" && request.level === undefined),
-  },
   keptCopies: { share: "owner" },
   saveKeptCopy: { share: "owner" },
   keepOutsideChange: { share: "owner" },

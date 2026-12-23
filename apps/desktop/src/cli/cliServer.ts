@@ -3,10 +3,7 @@ import {
   type UpdateActionResult,
   type UpdateCheckResult,
 } from "@dohc/workspace-contracts/desktop-update";
-import {
-  MESSAGE_DELETE_FAILED,
-  type GroupRuleLevel,
-} from "@dohc/security-contract/workspace-members";
+import { MESSAGE_DELETE_FAILED } from "@dohc/security-contract/message-delete";
 import type {
   AgentRunUndoKind,
   UndoAgentRunResult,
@@ -666,16 +663,12 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
       input: import("@dohc/workspace-contracts/canvas-share").ShareGrantInput,
     ): Promise<CliResultByVerb["shareEnd"]>;
   };
-  // `beforeSend` runs just before the relay is asked, and refuses by throwing.
-  members?(
-    request: import("@dohc/cli/members").AgentMembersRequest,
+  // A message's delete in a workspace this computer owns. `beforeSend` runs
+  // just before the relay is asked, and refuses by throwing.
+  deleteMessage?(
+    message: { threadId: string; messageId: string },
     options?: { beforeSend?(): void },
-  ): Promise<import("@dohc/cli/members").MembersResult>;
-  memberApps?: {
-    [Verb in "share" | "fork" | "promote" | "withdraw" | "sharing"]: (
-      input: never,
-    ) => Promise<Record<string, unknown>>;
-  };
+  ): Promise<{ deleted: true }>;
   access?: {
     refresh(): Promise<import("@dohc/workspace-contracts/access").AccessRefreshResult>;
     object(
@@ -736,7 +729,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     name: string;
     purpose?: string;
     type?: ChatChannelType;
-    level?: GroupRuleLevel;
   }): Promise<ChatChannel>;
   fileObjectIdForPath(path: string): Promise<string | null>;
   filePathForObjectId(objectId: string): Promise<string | null>;
@@ -2423,20 +2415,6 @@ type WorkspaceWriteVerb = Exclude<
 >;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
-// The relay decides each Member app change by the signed-in account's role.
-async function memberAppWrite<Result extends Record<string, unknown>>(
-  context: CliWorkspaceContext,
-  action: keyof NonNullable<CliWorkspaceContext["memberApps"]>,
-  input: unknown,
-): Promise<({ ok: true } & Result) | { ok: false; reason: string }> {
-  if (!context.memberApps)
-    return { ok: false, reason: "Workspace apps are unavailable in this workspace." };
-  try {
-    return { ok: true, ...((await context.memberApps[action](input as never)) as Result) };
-  } catch (error) {
-    return pathFreeFailure(error, "dohc could not change workspace apps.");
-  }
-}
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
   return (
@@ -2833,11 +2811,6 @@ const DECLARED_WRITERS: {
       return pathFreeFailure(error, "dohc could not delete this incoming webhook.");
     }
   },
-  memberAppShare: (request, context) => memberAppWrite(context, "share", request.args),
-  memberAppFork: (request, context) => memberAppWrite(context, "fork", request.args),
-  memberAppPromote: (request, context) => memberAppWrite(context, "promote", request.args),
-  memberAppWithdraw: (request, context) => memberAppWrite(context, "withdraw", request.args),
-  memberAppSharing: (request, context) => memberAppWrite(context, "sharing", request.args),
   drawingCreate: async (request, context, options, completion) => {
     const drawings = context.drawings;
     if (!drawings) return { ok: false as const, reason: "Drawings are unavailable." };
@@ -2897,29 +2870,6 @@ const DECLARED_WRITERS: {
     }
   },
 };
-
-// The Group `dohc members group` names, by its wire id: an ordinary Group,
-// never General, a direct message or an agent's chat.
-async function membersGroup(
-  chats: ChatsHost,
-  input: string,
-): Promise<{ name: string; wireId: string }> {
-  const channel = resolveChannel(input, await loadChannels(chats));
-  const wireId =
-    channel.engine.kind === "channel"
-      ? await chats.store.getChannelWireId({
-          workspaceId: chats.workspaceId,
-          channelId: channel.engine.id,
-        })
-      : null;
-  if (
-    wireId === null ||
-    wireId === GENERAL_CHANNEL_WIRE_ID ||
-    agentIdForChannelWireId(wireId) !== null
-  )
-    throw new CliCommandError(`${channel.cli.name} has no Group access rule.`);
-  return { name: channel.cli.name, wireId };
-}
 
 async function dispatchWorkspace(
   request: CliRequest,
@@ -3020,30 +2970,6 @@ async function dispatchWorkspace(
       return request.verb === "shareLevel"
         ? context.canvasShares.setLevel({ ...grant, level: request.args.level })
         : context.canvasShares.end(grant);
-    }
-    case "members": {
-      // A joined workspace reaches the owner's Members with the person's own
-      // account. Any other share view has none.
-      if ((context.readOnly && !context.joined) || !context.members)
-        throw new CliCommandError("Open the original workspace to manage its members.");
-      const asked = request.args.request;
-      if (asked.action === "deleteMessage") {
-        const { threadId, beforeSend } = await agentDelete(options, context, asked.messageId);
-        return context.members({ ...asked, threadId: threadId ?? asked.threadId }, { beforeSend });
-      }
-      if (asked.action !== "group") return context.members(asked);
-      const group = await membersGroup(chats, asked.group);
-      const result = await context.members({ ...asked, group: group.wireId });
-      if (result.status !== "ready") return result;
-      if (result.view.groupRules === null)
-        throw new CliCommandError("Only the owner and admins see a Group's access.");
-      return {
-        status: "group",
-        name: group.name,
-        level:
-          result.view.groupRules.find((rule) => rule.channelWireId === group.wireId)?.level ?? null,
-        memberLevel: result.view.memberLevel,
-      };
     }
     case "accessRefresh":
       if (!context.access) throw new CliCommandError("Access observations are unavailable.");
@@ -4410,7 +4336,6 @@ async function dispatchWorkspace(
         name: request.args.name,
         ...(request.args.purpose !== undefined ? { purpose: request.args.purpose } : {}),
         ...(request.args.type ? { type: request.args.type } : {}),
-        ...(request.args.level ? { level: request.args.level } : {}),
       });
       await notifyWrite(options, context);
       return { group: groupForCli(channel) };
@@ -4797,22 +4722,18 @@ async function dispatchWorkspace(
     }
 
     case "chatDelete": {
-      // A delete goes to the relay, as the Members page's actions do. A
-      // workspace that never synced, or another share view, has none.
-      if ((context.readOnly && !context.joined) || !context.members)
-        throw new CliCommandError("Delete messages in a workspace that syncs, or one you joined.");
+      // A delete goes to the relay. A workspace that never synced, or a
+      // share view, has none.
+      if (context.readOnly || !context.deleteMessage)
+        throw new CliCommandError("Delete messages in a workspace you own that syncs.");
       const target = await findThreadOrMessage(chats, channels, request.args.message);
       if (!target.rootMessage) {
         throw new CliCommandError(`no such message: ${request.args.message}`);
       }
       const { beforeSend } = await agentDelete(options, context, target.rootMessage.id);
       try {
-        await context.members(
-          {
-            action: "deleteMessage",
-            threadId: target.thread.thread.id,
-            messageId: target.rootMessage.id,
-          },
+        await context.deleteMessage(
+          { threadId: target.thread.thread.id, messageId: target.rootMessage.id },
           { beforeSend },
         );
       } catch (cause) {
@@ -5637,7 +5558,6 @@ function cliToolOutcome(
     if ("kind" in result && (result.kind === "refused" || result.kind === "collections-refused")) {
       return "refused";
     }
-    if ("status" in result && result.status === "refused") return "refused";
     if ("kind" in result && result.kind === "partial") return "error";
     if (request.verb === "automationPress" && "ok" in result && !result.ok && "confirm" in result) {
       return "refused";

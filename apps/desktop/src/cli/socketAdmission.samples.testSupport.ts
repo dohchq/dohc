@@ -72,9 +72,6 @@ export const SOCKET_SAMPLES: {
   linksWork: [{ references: ["A".repeat(43)] }],
   linksIn: [{ subject: { path: "a.md" } }, { subject: { objectId: "obj-1" } }],
   linksResolve: [{ source: "a.md", literals: [{ kind: "wikilink", literal: "b" }] }],
-  memberAppsList: [{}],
-  memberAppInspect: [{ publicationId: HEX64 }],
-  memberAppSource: [{ publicationId: HEX64, path: "index.html" }],
   workspaceSearch: [
     { query: "tokyo" },
     { query: "tokyo", pathPrefix: "notes", collectionPath: "people" },
@@ -100,11 +97,6 @@ export const SOCKET_SAMPLES: {
   inboxArchive: [{ item: "Incoming/a.md" }],
   inboxMove: [{ item: "Incoming/a.md", targetFolder: "people" }],
   liveResume: [{ path: "a.md" }],
-  memberAppShare: [{ personalApp: "apps/hello" }],
-  memberAppFork: [{ publicationId: HEX64, personalApp: "apps/hello" }],
-  memberAppPromote: [{ publicationId: HEX64, folder: "apps/hello" }],
-  memberAppWithdraw: [{ publicationId: HEX64 }],
-  memberAppSharing: [{ membersCanShare: true }],
   restoreProtectedCopy: [{ id: ID(2) }],
   chatRetry: [{ thread: "thread-1" }],
   endedCopyPreview: [{ copyId: "ws-ended" }],
@@ -114,7 +106,7 @@ export const SOCKET_SAMPLES: {
   updateDownload: [{}],
   updateRestart: [{}],
 
-  // Shares, automations host, webhooks, members, account.
+  // Shares, automations host, webhooks, account.
   shareCopy: [{ shareId: "share-1", grantId: "grant-1" }],
   shareAgents: [{ shareId: "share-1", grantId: "grant-1" }],
   shareDisconnect: [{ shareId: "share-1", grantId: "grant-1", connectionId: "conn-1" }],
@@ -133,17 +125,6 @@ export const SOCKET_SAMPLES: {
   automationHost: [{}],
   webhookList: [{}],
   secretList: [{}],
-  members: [
-    { request: { action: "list" } },
-    { request: { action: "level", level: "view" } },
-    { request: { action: "folder", change: { folder: "people", members: "view", people: [] } } },
-    { request: { action: "remove", person: "sam@example.com" } },
-    { request: { action: "group", group: "Shop" } },
-    { request: { action: "invite", email: "sam@example.com" } },
-    { request: { action: "link", change: "reset" } },
-    { request: { action: "role", person: "sam@example.com", role: "admin" } },
-    { request: { action: "deleteMessage", threadId: "thread-1", messageId: "msg-1" } },
-  ],
   accountDeletePreview: [{}],
   accountDelete: [{ server: "https://example.test", previewToken: "preview-1", password: "pw" }],
 

@@ -271,14 +271,6 @@ export const COMMAND_ROWS = {
     icon: "share",
     keywords: ["shares", "links", "members"],
   },
-  "workspace-apps": {
-    label: "Workspace apps…",
-    availability: "membersWorkspace",
-    capabilityId: "app.member.list",
-    group: "Views",
-    icon: "app-window",
-    keywords: ["apps", "members", "shared", "review"],
-  },
   "open-home": {
     label: "Open Home",
     availability: "always",

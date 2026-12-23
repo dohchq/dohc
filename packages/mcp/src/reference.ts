@@ -111,7 +111,6 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
 // localOwnerAppPublication.ts answer with.
 export const APP_RESULTS: Record<AppAction, AppKind[]> = {
   verifyFrontend: ["frontendVerified"],
-  readiness: ["readiness"],
   createLink: ["linkCreated", "urlUnavailable"],
   personalFolder: ["personalFolder"],
   offer: ["offered"],
@@ -337,7 +336,6 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_browser_close: "`{ action, placementId, closed: true }`",
     dohc_link: { cli: "link" },
     dohc_read_share_copy: { cli: "shareCopy" },
-    dohc_members: { cli: "members" },
     dohc_list_link_agents: { cli: "shareAgents" },
     dohc_disconnect_link_agent: { cli: "shareDisconnect" },
     dohc_share_canvas: { cli: "shareCanvas" },
@@ -415,6 +413,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_reply_to_chat:
       "`{ ok: true, threadId, messageId, parentMessageId?, resolvedMessageId?, warning? }`, or `{ ok: true, threadId, nothingToReport: true }`",
     dohc_react_to_chat: "`{ ok: true, threadId, messageId, emoji, state }`",
+    dohc_delete_message: "`{ ok: true, threadId, messageId, deleted: true }`",
     dohc_query_collection: { cli: "collectionQuery" },
     dohc_read_record: { cli: "collectionRecord" },
     dohc_set_record_fields: { cli: "collectionSetFields" },
@@ -656,8 +655,8 @@ const NOT_SHARED_READS: Record<string, string> = {
   dohc_share_canvas: OWNER_SHARING,
   dohc_set_share_level: OWNER_SHARING,
   dohc_end_share: OWNER_SHARING,
-  dohc_members:
-    "Members belong to the original workspace and its owner. Shared profiles do not offer this tool.",
+  dohc_delete_message:
+    "Deleting a message belongs to the original workspace and its owner. Shared profiles do not offer this tool.",
   dohc_list_live_documents:
     "Live editing belongs to the owner's sharing. Shared profiles do not offer this read.",
   dohc_list_automation_runs:
@@ -734,6 +733,7 @@ const HAND_TOOL_GROUPS = {
       "dohc_start_group_chat",
       "dohc_reply_to_chat",
       "dohc_react_to_chat",
+      "dohc_delete_message",
       "dohc_list_file_chats",
       "dohc_start_file_chat",
       "dohc_wait_for_messages",
@@ -784,7 +784,6 @@ const HAND_TOOL_GROUPS = {
       "dohc_read_share_copy",
       "dohc_list_link_agents",
       "dohc_disconnect_link_agent",
-      "dohc_members",
       "dohc_collection_access",
     ],
   },

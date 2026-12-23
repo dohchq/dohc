@@ -22,12 +22,12 @@ const REACH = {
       role: "owner",
       dmChannelWireId: "wire-dm",
     },
-    // One its person joined: no DM there.
+    // One it only reads.
     {
       workspaceId: "fundraiser",
       name: "Fundraiser",
       level: "view",
-      role: "member",
+      role: "owner",
       dmChannelWireId: null,
     },
   ],
@@ -227,7 +227,7 @@ it("lists the workspaces from the reach check that starts each request", async (
         workspace: "fundraiser",
         name: "Fundraiser",
         level: "view",
-        role: "member",
+        role: "owner",
         dmChannel: null,
       },
     ],

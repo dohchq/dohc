@@ -103,7 +103,7 @@ function discoverAppInputs(
 export interface OwnerPublicationSelection {
   workspaceId: string;
   appRoot: string;
-  audience?: "link" | "workspace";
+  audience?: "link" | "unlinked";
   shareId?: string;
   grantId?: string;
 }

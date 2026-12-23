@@ -15,7 +15,6 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { RelaySessionError } from "../mainChatIpcHandlers";
-import { AppReadiness } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -470,21 +469,21 @@ export function createOwnerAppPublicationHandler<
             ...cas,
             agent,
           };
-        return selection.audience === "workspace"
-          ? { audience: "workspace", candidate, ...cas, agent }
-          : {
-              shareId: selection.shareId,
-              grantId: selection.grantId,
-              expectedGrantGeneration: generation,
-              candidate,
-              ...cas,
-              agent,
-            };
+        return {
+          shareId: selection.shareId,
+          grantId: selection.grantId,
+          expectedGrantGeneration: generation,
+          candidate,
+          ...cas,
+          agent,
+        };
       };
       /** The app's live version for this audience, which a new version replaces once it is live. */
       const liveVersion = async (
         selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
       ) => {
+        // Deploy's first review has no link, so nothing is live for it yet.
+        if (selection.audience === "unlinked") return null;
         let newest: { publicationId: string; createdAtMs: number } | null = null;
         let cursor: string | undefined;
         do {
@@ -505,9 +504,7 @@ export function createOwnerAppPublicationHandler<
               row.active &&
               row.linkCurrent &&
               row.appRoot === selection.appRoot &&
-              (selection.audience === "workspace"
-                ? row.audience === "workspace"
-                : row.grantId === selection.grantId) &&
+              row.grantId === selection.grantId &&
               (row.createdAtMs ?? 0) >= (newest?.createdAtMs ?? -1)
             )
               newest = { publicationId: row.publicationId, createdAtMs: row.createdAtMs ?? 0 };
@@ -583,7 +580,7 @@ export function createOwnerAppPublicationHandler<
               access: "view" | "comment" | "edit";
               selector: { paths: string[]; versionId: string | null } | null;
             }
-          | "workspace"
+          | "unlinked"
           | "canvas",
         expectedCurrentPublicationId?: string | null,
       ) => {
@@ -694,10 +691,10 @@ export function createOwnerAppPublicationHandler<
           likelySecrets: prepared.likelySecrets,
           capabilities,
           ...(candidate.external ? { external: candidate.external } : {}),
-          ...(candidate.signIn && audience !== "workspace" ? { signIn: true } : {}),
+          ...(candidate.signIn && audience !== "unlinked" ? { signIn: true } : {}),
           externalNetwork: true,
-          ...(audience === "workspace"
-            ? { audience }
+          ...(audience === "unlinked"
+            ? {}
             : audience.selector
               ? {
                   audience: {
@@ -760,27 +757,19 @@ export function createOwnerAppPublicationHandler<
           publicationId: input.publicationId,
           authorityRevision: row.authorityRevision!,
         };
-        const workspace = row.owner.grantId === undefined;
+        if (row.owner.grantId === undefined)
+          throw new Error("This app has no link to republish on. Publish it on a link.");
         const selection = OwnerAppPublicationRequest.parse({
           action: "prepare",
           workspaceId: input.workspaceId,
           appRoot: candidate.appRoot,
-          ...(workspace
-            ? { audience: "workspace" }
-            : { shareId: row.owner.shareId, grantId: row.owner.grantId }),
+          shareId: row.owner.shareId,
+          grantId: row.owner.grantId,
         });
         if (selection.action !== "prepare") throw new Error("Invalid publication selection.");
         // Capture the actual live publication now, so a deploy or rollback review that confirms
         // through approve names the right prior version to relay CAS.
         const live = await liveVersion(selection);
-        if (workspace)
-          return await remember(
-            { candidate, files: [], likelySecrets: [] },
-            selection,
-            reactivation,
-            "workspace",
-            live,
-          );
         const grant = await currentGrant(selection.shareId!, selection.grantId!);
         if (
           grant.generation !== row.owner.generation ||
@@ -851,23 +840,6 @@ export function createOwnerAppPublicationHandler<
         )
           throw new Error("The publication list belongs to another app.");
         return result;
-      }
-      if (input.action === "readiness") {
-        const query = input.memberId ? `?${new URLSearchParams({ memberId: input.memberId })}` : "";
-        const parsed = AppReadiness.safeParse(
-          await session.run(() =>
-            dependencies.relayJson(
-              remote.credentials,
-              `/sync/${encodeURIComponent(input.workspaceId)}/app-publications/${input.publicationId}/readiness${query}`,
-              { signal: operation.signal },
-            ),
-          ),
-        );
-        if (!parsed.success || parsed.data.publicationId !== input.publicationId)
-          throw new Error(
-            "dohc could not read this app's readiness. dohc or the server needs an update.",
-          );
-        return parsed.data;
       }
       if (input.action === "withdraw") {
         const raw = await session.run(() =>
@@ -991,7 +963,7 @@ export function createOwnerAppPublicationHandler<
         const finish = async (entry: PendingEntry, approvalId: string, review: DeployReview) => {
           let digest = entry.candidateDigest;
           let url: string | undefined;
-          if (entry.input.audience === "workspace") {
+          if (entry.input.audience === "unlinked") {
             // First publish: verify the source still matches the reviewed candidate BEFORE createLink,
             // so a source edit or dataset revision change between review and confirmation never
             // leaves an orphaned link.
@@ -999,7 +971,7 @@ export function createOwnerAppPublicationHandler<
               const recheck = await sub({
                 action: "prepare",
                 appRoot,
-                audience: "workspace",
+                audience: "unlinked",
               });
               const recheckEntry =
                 recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
@@ -1080,7 +1052,7 @@ export function createOwnerAppPublicationHandler<
             );
           // A confirmation can't retarget to another link, so a shareId or grantId mismatch refuses.
           if (
-            entry.input.audience === "workspace"
+            entry.input.audience === "unlinked"
               ? input.shareId !== undefined || input.grantId !== undefined
               : input.shareId !== undefined &&
                 (input.shareId !== entry.input.shareId || input.grantId !== entry.input.grantId)
@@ -1119,7 +1091,7 @@ export function createOwnerAppPublicationHandler<
           reviewed = await sub({
             action: "prepare",
             appRoot,
-            ...(link ? pick(link) : { audience: "workspace" }),
+            ...(link ? pick(link) : { audience: "unlinked" }),
           });
         else {
           // The newest version this link replaced, skipping operator takedowns and stale-generation
@@ -1388,6 +1360,7 @@ export function createOwnerAppPublicationHandler<
           return OwnerAppPublicationResult.parse({ kind: "cancelled" });
         }
         if (entry.deploy) throw new Error(`Confirm this review with ${entry.deploy.action}.`);
+        if (entry.input.audience === "unlinked") throw new Error("Publish this app on a link.");
         if (entry.input.canvas && (room || input.linkReads !== undefined))
           throw new Error("Only the owner can include this app, without link access.");
         if (input.candidateDigest !== entry.candidateDigest)
@@ -1411,9 +1384,7 @@ export function createOwnerAppPublicationHandler<
             return OwnerAppPublicationResult.parse({
               ...published,
               authorityRevision,
-              ...(entry.input.audience === "workspace"
-                ? {}
-                : { appQuery: `?app=${String(publicationId)}` }),
+              appQuery: `?app=${String(publicationId)}`,
               ...(entry.access
                 ? { access: entry.access, bearerWarning: bearerWarning(entry.access) }
                 : {}),
@@ -1559,11 +1530,9 @@ export function createOwnerAppPublicationHandler<
             row.publicationId !== target.publicationId ||
             (row.active !== true && row.pendingActivation !== true) ||
             row.owner?.workspaceId !== input.workspaceId ||
-            (entry.input.audience === "workspace"
-              ? row.owner.grantId !== undefined
-              : row.owner.shareId !== entry.input.shareId ||
-                row.owner.grantId !== entry.input.grantId ||
-                row.owner.generation !== prepared.generation)
+            row.owner.shareId !== entry.input.shareId ||
+            row.owner.grantId !== entry.input.grantId ||
+            row.owner.generation !== prepared.generation
           )
             throw new Error(
               "dohc could not confirm that this app was republished. Refresh the publication list.",
@@ -1662,11 +1631,9 @@ export function createOwnerAppPublicationHandler<
         if (
           !owner ||
           owner.workspaceId !== input.workspaceId ||
-          (entry.input.audience === "workspace"
-            ? owner.grantId !== undefined
-            : owner.shareId !== entry.input.shareId ||
-              owner.grantId !== entry.input.grantId ||
-              owner.generation !== prepared.generation) ||
+          owner.shareId !== entry.input.shareId ||
+          owner.grantId !== entry.input.grantId ||
+          owner.generation !== prepared.generation ||
           JSON.stringify(row.candidate) !== JSON.stringify(candidate)
         )
           throw new Error("The app publication changed. Review it again.");
@@ -1704,7 +1671,7 @@ export function createOwnerAppPublicationHandler<
       try {
         if (room && input.canvas) throw new Error("Only the owner can include a canvas app.");
         const grant =
-          input.audience === "workspace" || input.canvas
+          input.audience === "unlinked" || input.canvas
             ? null
             : await currentGrant(input.shareId!, input.grantId!);
         if (inherited && (grant?.generation !== inherited.generation || grant.access !== "view"))
@@ -1772,7 +1739,7 @@ export function createOwnerAppPublicationHandler<
             prepared,
             input,
             undefined,
-            input.canvas ? "canvas" : "workspace",
+            input.canvas ? "canvas" : "unlinked",
             expected,
           );
         if (!["view", "comment", "edit"].includes(grant.access))
@@ -1788,6 +1755,9 @@ export function createOwnerAppPublicationHandler<
         if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
       }
     };
+    // Only deploy prepares an app without its link.
+    if (request.action === "prepare" && request.audience === "unlinked")
+      throw new Error("Prepare an app for a link or a canvas recipient.");
     return dependencies.withWorkspaceOperation(caller, request.workspaceId, (operation) =>
       run(operation, request),
     );

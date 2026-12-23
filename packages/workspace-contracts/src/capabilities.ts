@@ -47,6 +47,28 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "workspace.trust.read",
   "workspace.trust.request",
   "workspace.trust.restrict",
+  // Workspace membership ended with ADR 0023.
+  "app.member.list",
+  "app.member.inspect",
+  "app.member.share",
+  "app.member.source",
+  "app.member.fork",
+  "app.member.promote",
+  "app.member.withdraw",
+  "app.member.sharing",
+  "members.list",
+  "members.folder.rule",
+  "members.folder.marker.remove",
+  "members.invite",
+  "members.level.set",
+  "members.group.rule",
+  "members.role.set",
+  "members.remove",
+  "members.readmit",
+  "members.link.change",
+  "members.end",
+  "members.leave",
+  "app.publication.readiness",
 ];
 
 export interface CapabilityMetadata {
@@ -255,118 +277,6 @@ const LISTED_CAPABILITIES = {
   "share.discussion.activity.wait": capability("Wait for share discussion activity."),
   "share.discussion.activity.cancel": capability("Cancel a share discussion activity wait."),
   "share.skips.dismiss": capability("Acknowledge skipped changes in a received share."),
-  "app.member.list": capability(
-    "List the apps members can open in a workspace and whether members may share apps.",
-  ),
-  "app.member.inspect": capability(
-    "Show a Member app's author, Collection access, and source files.",
-  ),
-  "app.member.share": capability("Share a Personal app with a workspace's members, or update it."),
-  "app.member.source": capability("Read one source file of a Member app."),
-  "app.member.fork": capability("Copy a Member app's source into a new Personal app."),
-  "app.member.promote": capability(
-    "Copy a Member app's source into a new folder of an owned workspace, to publish it.",
-  ),
-  "app.member.withdraw": capability("Stop sharing a Member app with a workspace."),
-  "app.member.sharing": capability("Turn members' app sharing on or off."),
-  "members.list": capability(
-    "List a workspace's people, invites, removed accounts, member level, and invite link.",
-    {
-      mcp: {
-        owner: ["dohc_members"],
-        view: ["dohc_members"],
-        comment: ["dohc_members"],
-        edit: ["dohc_members"],
-      },
-    },
-  ),
-  "members.folder.rule": capability("Set or clear access to a workspace folder.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.folder.marker.remove": capability("Remove an unreadable or unknown folder marker.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.invite": capability("Invite someone to a workspace by email.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.level.set": capability(
-    "Set what every member can do in a workspace: View, Comment, or Edit.",
-    {
-      mcp: {
-        owner: ["dohc_members"],
-        view: ["dohc_members"],
-        comment: ["dohc_members"],
-        edit: ["dohc_members"],
-      },
-    },
-  ),
-  "members.group.rule": capability(
-    "Show or set what members can do in one Group: post, view, or nothing.",
-    {
-      mcp: {
-        owner: ["dohc_members"],
-        view: ["dohc_members"],
-        comment: ["dohc_members"],
-        edit: ["dohc_members"],
-      },
-    },
-  ),
-  "members.role.set": capability("Make a member an admin, or an admin a member.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.remove": capability("Remove a person or an invite from a workspace.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.readmit": capability("Let a removed account back into a workspace.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.link.change": capability("Turn a workspace's invite link on or off, or reset it.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.end": capability("End membership of a workspace for everyone.", {
-    mcp: {
-      owner: ["dohc_members"],
-      view: ["dohc_members"],
-      comment: ["dohc_members"],
-      edit: ["dohc_members"],
-    },
-  }),
-  "members.leave": capability("Leave a workspace you are a member or an admin of."),
   "share.copy.read": capability(
     "Read one owned grant's share code and named-account invite link.",
     { mcp: { owner: ["dohc_read_share_copy"] } },
@@ -568,15 +478,8 @@ const LISTED_CAPABILITIES = {
   "chat.reactions.list": capability("List a thread's reactions for the current viewer."),
   "chat.reaction.set": capability("Set the local person's reaction to added or removed."),
   "chat.message.delete": capability(
-    "Delete a message in a Group or a file's Comments: your own, or any as the owner or an admin.",
-    {
-      mcp: {
-        owner: ["dohc_members"],
-        view: ["dohc_members"],
-        comment: ["dohc_members"],
-        edit: ["dohc_members"],
-      },
-    },
+    "Delete a message in a Group or a file's Comments: any as the owner, or a personal agent's own.",
+    { mcp: { owner: ["dohc_delete_message"] } },
   ),
   "chat.message.link": capability("Make a web link to a message in a workspace that syncs."),
   "work.link.resolve": capability(
@@ -996,10 +899,6 @@ const LISTED_CAPABILITIES = {
   ),
   "app.local.launch": capability("Get a local URL for an approved app.", { mcp: publishAppTool }),
   "app.publication.list": capability("List an app's shared publications.", { mcp: publishAppTool }),
-  "app.publication.readiness": capability(
-    "Read what a workspace app gives each member now: whether it opens and which actions they can run.",
-    { mcp: publishAppTool },
-  ),
   "app.publication.prepare": capability("Prepare an app for a share link.", {
     mcp: publishAppTool,
   }),

@@ -46,7 +46,6 @@ import {
   SharingAccessInput,
 } from "@dohc/workspace-contracts/access";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
-import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import type {
   AutomationDefinitionList,
   AutomationSwitchResult,
@@ -61,7 +60,6 @@ import {
 } from "./dataset";
 import { OwnerAppPublicationRequest, OwnerAppPublicationResult } from "./appPublication";
 import { BROWSER_CAPABILITIES, BrowserRequest, BrowserResult } from "./browser";
-import { MEMBERS_CAPABILITIES, MembersResult, AgentMembersRequest } from "./members";
 import { OwnerAppResponsesRequest, OwnerAppResponsesResult } from "./appResponses";
 import {
   ServerAccountDeletionPreview,
@@ -177,7 +175,6 @@ const groupCreateArgsSchema = z
     name: z.string().min(1).max(80),
     purpose: z.string().max(200).optional(),
     type: z.enum(["posts", "chat", "both"]).optional(),
-    level: z.enum(GROUP_RULE_LEVELS).optional(),
   })
   .strict();
 const threadsArgsSchema = z.object({ ...argsBase, group: z.string().min(1) }).strict();
@@ -1027,7 +1024,6 @@ const writtenRequestArgs = {
   shareCanvas: ShareCanvasInput.extend(argsBase).strict(),
   shareLevel: ShareLevelInput.extend(argsBase).strict(),
   shareEnd: ShareGrantInput.extend(argsBase).strict(),
-  members: z.object({ ...argsBase, request: AgentMembersRequest }).strict(),
   accountDeletePreview: accountDeletePreviewArgsSchema,
   accountDelete: accountDeleteArgsSchema,
   accessRefresh: z.object(argsBase).strict(),
@@ -1161,7 +1157,6 @@ export function parseCliRequest(request: {
 
 export const APP_PUBLICATION_CAPABILITIES = {
   verifyFrontend: "app.frontend.verify",
-  readiness: "app.publication.readiness",
   createLink: "app.link.create",
   personalFolder: "app.personal.folder",
   offer: "app.personal.offer",
@@ -1208,7 +1203,6 @@ export const CLI_CAPABILITIES = distinct(
     shareCanvas: ["share.canvas.create"],
     shareLevel: ["share.grant.access.set"],
     shareEnd: ["share.grant.revoke"],
-    members: Object.values(MEMBERS_CAPABILITIES).filter((id) => id !== MEMBERS_CAPABILITIES.leave),
     accountDeletePreview: ["account.delete.preview"],
     accountDelete: ["account.delete"],
     accessRefresh: ["access.refresh"],
@@ -2867,7 +2861,6 @@ const writtenResultSchemas = {
   shareCanvas: ShareCanvasResult,
   shareLevel: ShareGrantResult,
   shareEnd: ShareGrantResult,
-  members: MembersResult,
   accountDeletePreview: ServerAccountDeletionPreview,
   accountDelete: ServerAccountDeleteResult,
   accessRefresh: AccessRefreshResult,

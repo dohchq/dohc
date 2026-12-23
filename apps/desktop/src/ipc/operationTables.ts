@@ -79,14 +79,13 @@ import {
 } from "./operationTable";
 import { shareCopyOperations } from "./shareCopyOperations";
 import { accessOperations } from "./accessOperations";
-import { memberOperations } from "./memberOperations";
+import { messageDeleteOperations } from "./messageDeleteOperations";
 import { workspaceCopyOperations } from "./workspaceCopyOperations";
 import { workspaceFileOperations } from "./workspaceFileOperations";
 import { workspaceSecretsOperations } from "./workspaceSecretsOperations";
 import { incomingWebhooksOperations } from "./incomingWebhooksOperations";
 import { inboxReadOperations, inboxWriteOperations } from "./inboxOperations";
 import { explorerMenuOperations } from "./explorerMenuOperations";
-import { memberAppsReadOperations, memberAppsWriteOperations } from "./memberAppsOperations";
 
 // The only list of operation tables. The preload's bridge and the
 // DohcDesktopBridge type derive from it, and main refuses to start with a row
@@ -119,7 +118,7 @@ export const OPERATION_TABLES = [
   endedCopyOperations,
   connectServerOperations,
   accessOperations,
-  memberOperations,
+  messageDeleteOperations,
   updateOperations,
   workspaceVersionOperations,
   historyOperations,
@@ -163,8 +162,6 @@ export const OPERATION_TABLES = [
   browserViewOperations,
   appPreviewOperations,
   visualPreviewOperations,
-  memberAppsReadOperations,
-  memberAppsWriteOperations,
 ] as const satisfies readonly OperationTable[];
 
 // Each channel names one row, one window event, or one CHANNELS entry, and each

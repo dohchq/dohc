@@ -14,7 +14,6 @@ import {
   Table2,
   TriangleAlert,
   Unlink,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -72,8 +71,6 @@ const unconfirmedResponses = (count: number) => `${responses(count)} not yet con
 const unconfirmedRemoval = (count: number) =>
   `dohc removed this app's approval but has not confirmed whether ${responses(count)} ${count === 1 ? "was" : "were"} saved.`;
 
-const MEMBERS = "workspace";
-const MEMBERS_LABEL = "Workspace members";
 const APP_LINK_SECRET = {
   what: "the app link",
   again: "Open Review app to copy it again.",
@@ -168,13 +165,11 @@ const More = ({ children }: { children: ReactNode }) => (
 // onLocalChange runs after anything that may change this device's approvals, so other views read them again.
 // An app approved here opens in its Widget on its own.
 // access: the shell's workspace server connection, and that server's address, so a signed-out Publish box can say so.
-// forMembers prepares the app for Workspace members as soon as it can, as after Promote.
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
   title?: string;
   publishOnly?: boolean;
-  forMembers?: boolean;
   reportError?: ReportPermissionError;
   onLocalChange?: () => void;
   onCollectionsChange?: () => void;
@@ -401,7 +396,8 @@ function PublicationDialog(
   const [links, setLinks] = useState<ActiveLink[]>([]);
   const previousLinksRef = useRef<ActiveLink[]>([]);
   const hasChosenLinkRef = useRef(false);
-  const [selected, setSelected] = useState(MEMBERS);
+  // The link the app publishes on, by its grant, or "" before there is one.
+  const [selected, setSelected] = useState("");
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -411,7 +407,6 @@ function PublicationDialog(
   const [preparedLink, setPreparedLink] = useState("");
   const [preparedGrantId, setPreparedGrantId] = useState<string | null>(null);
   const [preparedLinkAccess, setPreparedLinkAccess] = useState<ActiveLink["access"] | null>(null);
-  const [preparedForMembers, setPreparedForMembers] = useState(false);
   const [busy, setBusy] = useState<
     "prepare" | "approve" | "withdraw" | "revokeCollection" | "open" | "preview" | null
   >(null);
@@ -497,7 +492,6 @@ function PublicationDialog(
         : cloudHost === "pending"
           ? ("checking" as const)
           : ("failed" as const);
-  const membersPrepared = useRef(!props.forMembers);
   const alive = useRef(true);
   const request = useRef(0);
   const preparing = useRef(0);
@@ -605,8 +599,7 @@ function PublicationDialog(
         previousLinksRef.current = rows;
         setLinks(rows);
         setSelected((value) => {
-          if (value === MEMBERS && hasChosenLinkRef.current) return MEMBERS;
-          if (value !== MEMBERS) {
+          if (value) {
             const match = rows.find((link) => link.grantId === value);
             const prev = previous.find((link) => link.grantId === value);
             if (match && (!prev || prev.access === match.access)) return value;
@@ -620,7 +613,7 @@ function PublicationDialog(
               link.selector.paths[0] === props.appRoot,
           );
           const anyView = rows.find((link) => link.access === "view");
-          return exactFolderView?.grantId ?? anyView?.grantId ?? MEMBERS;
+          return exactFolderView?.grantId ?? anyView?.grantId ?? "";
         });
       }
     })()
@@ -628,9 +621,7 @@ function PublicationDialog(
         if (current) {
           setLoadError(ipcErrorMessage(error, "dohc could not load the links."));
           setSelected((value) =>
-            value === MEMBERS || previousLinksRef.current.some((link) => link.grantId === value)
-              ? value
-              : MEMBERS,
+            previousLinksRef.current.some((link) => link.grantId === value) ? value : "",
           );
         }
       })
@@ -1118,10 +1109,7 @@ function PublicationDialog(
     setError(null);
     setNotice(null);
     try {
-      const initialGrant =
-        typeof input !== "function" && input.audience !== "workspace"
-          ? (input.grantId ?? null)
-          : null;
+      const initialGrant = typeof input !== "function" ? (input.grantId ?? null) : null;
       const initialAccess = initialGrant
         ? (previousLinksRef.current.find((row) => row.grantId === initialGrant)?.access ?? null)
         : typeof input === "function"
@@ -1143,7 +1131,7 @@ function PublicationDialog(
       setPrepared(verified);
       setReactivating(false);
       setLinkReads([]);
-      const preparedGrant = selection.audience === "workspace" ? null : (selection.grantId ?? null);
+      const preparedGrant = selection.grantId ?? null;
       const currentLink = preparedGrant
         ? previousLinksRef.current.find((row) => row.grantId === preparedGrant)
         : undefined;
@@ -1152,7 +1140,6 @@ function PublicationDialog(
       setPreparedLink(currentLink ? linkLabel(currentLink, previousLinksRef.current) : link);
       setPreparedNote(note);
       setSupersedes(replaces);
-      setPreparedForMembers(selection.audience === "workspace");
     } catch (cause) {
       if (alive.current && mine === request.current) {
         cancel(candidate.current);
@@ -1172,28 +1159,18 @@ function PublicationDialog(
     }
   };
   const prepare = () =>
-    selected === MEMBERS
+    selectedLink
       ? prepareWith(
           {
             action: "prepare",
             workspaceId: props.workspaceId,
             appRoot: props.appRoot,
-            audience: "workspace",
+            shareId: selectedLink.shareId,
+            grantId: selectedLink.grantId,
           },
-          MEMBERS_LABEL,
+          linkLabel(selectedLink, links),
         )
-      : selectedLink
-        ? prepareWith(
-            {
-              action: "prepare",
-              workspaceId: props.workspaceId,
-              appRoot: props.appRoot,
-              shareId: selectedLink.shareId,
-              grantId: selectedLink.grantId,
-            },
-            linkLabel(selectedLink, links),
-          )
-        : undefined;
+      : undefined;
 
   const reviewReactivation = async (
     publication: Publication | LocalHistoryEntry,
@@ -1222,8 +1199,7 @@ function PublicationDialog(
     const loadError = localHistory
       ? "dohc could not load this earlier version."
       : "dohc could not load this publication.";
-    const targetGrant =
-      !localHistory && publication.audience !== "workspace" ? (publication.grantId ?? null) : null;
+    const targetGrant = !localHistory ? (publication.grantId ?? null) : null;
     const targetAccess = targetGrant
       ? (previousLinksRef.current.find((row) => row.grantId === targetGrant)?.access ?? null)
       : null;
@@ -1250,18 +1226,9 @@ function PublicationDialog(
       setReactivating(true);
       setSupersedes(localHistory ? [] : replaces);
       setPreparedNote(localHistory ? null : note);
-      setPreparedForMembers(!localHistory && publication.audience === "workspace");
       setPreparedGrantId(targetGrant);
       setPreparedLinkAccess(targetAccess);
-      setPreparedLink(
-        localHistory
-          ? ""
-          : publication.audience === "workspace"
-            ? MEMBERS_LABEL
-            : targetGrant
-              ? linkName(targetGrant)
-              : "Share link",
-      );
+      setPreparedLink(localHistory ? "" : targetGrant ? linkName(targetGrant) : "Share link");
     } catch (cause) {
       if (alive.current && mine === request.current) {
         cancel(candidate.current);
@@ -1298,7 +1265,6 @@ function PublicationDialog(
         candidateDigest: prepared.candidateDigest,
         ...(!localRestore &&
         !reactivating &&
-        !preparedForMembers &&
         prepared.capabilities.some((value) => value.kind === "dataset")
           ? { linkReads }
           : {}),
@@ -1325,9 +1291,7 @@ function PublicationDialog(
           ? "App republished."
           : supersedes.length > 0
             ? "Changes published."
-            : preparedForMembers
-              ? "App published for workspace members."
-              : "App published. Anyone with the link can open it.",
+            : "App published. Anyone with the link can open it.",
       );
     } catch (cause) {
       if (alive.current && mine === request.current) {
@@ -1382,11 +1346,7 @@ function PublicationDialog(
       if (local) localChanged();
       else {
         setPublicationsReload((value) => value + 1);
-        setNotice(
-          "audience" in publication && publication.audience === "workspace"
-            ? "App unpublished for workspace members."
-            : "App unpublished. The share link still works for its other shared content.",
-        );
+        setNotice("App unpublished. The share link still works for its other shared content.");
       }
       return true;
     } catch (cause) {
@@ -1595,18 +1555,15 @@ function PublicationDialog(
     synced === true &&
     !linksHidden &&
     (!publicationsLoading || linksFailed);
-  // The two audiences on the first screen. A row reads this app's live publications for its audience.
+  // A row on the first screen reads this app's live publications on links.
   const own = publications.filter(
     (publication): publication is OwnPublication =>
       !publication.manifestUnavailable && publication.appRoot === props.appRoot,
   );
-  const live = (members: boolean) =>
+  const live = () =>
     own.filter(
       (publication) =>
-        publication.active &&
-        publication.linkCurrent &&
-        !publication.operatorTakedown &&
-        (publication.audience === "workspace") === members,
+        publication.active && publication.linkCurrent && !publication.operatorTakedown,
     );
   const sourceRevision = review?.source?.sourceRevision ?? null;
   // Unknown source counts as current, so a failed check never claims changes.
@@ -1630,19 +1587,15 @@ function PublicationDialog(
   const outsideFolder = !!review?.source?.sourcePaths.some(
     (path) => !path.startsWith(`${props.appRoot}/`),
   );
-  const filesCollection = !!boxCapabilities?.some(
-    (capability) => capability.kind === "collection-create",
-  );
   const rowBusy = !!busy || responsesBusy || candidateState === "loading";
   // The relay keeps one record per revision, so the source it once published returns through its stored review.
-  const withdrawn = (members: boolean, grantId: string | null) =>
+  const withdrawn = (grantId: string | null) =>
     own.find(
       (publication) =>
         !publication.active &&
         !publication.operatorTakedown &&
         publication.linkCurrent &&
-        (publication.audience === "workspace") === members &&
-        (members || publication.grantId === grantId) &&
+        publication.grantId === grantId &&
         sourceRevision !== null &&
         publication.sourceRevision === sourceRevision,
     );
@@ -1654,7 +1607,7 @@ function PublicationDialog(
       replaces.length > 0
         ? "People who open the link, or an app link copied before, get the new version."
         : `Uses your existing view link to ${folderLabel}. Anyone who has it can open the app.`;
-    const stored = withdrawn(false, old.grantId);
+    const stored = withdrawn(old.grantId);
     if (stored) return void reviewReactivation(stored, replaces, note);
     void prepareWith(
       { ...base, shareId: old.shareId, grantId: old.grantId },
@@ -1671,16 +1624,6 @@ function PublicationDialog(
       link ? linkLabel(link, links) : linkName(publication.grantId),
     );
   };
-  const publishForMembers = (replaces: Publication[]) => {
-    const stored = withdrawn(true, null);
-    if (stored) return void reviewReactivation(stored, replaces);
-    void prepareWith({ ...base, audience: "workspace" }, MEMBERS_LABEL, replaces);
-  };
-  useEffect(() => {
-    if (membersPrepared.current || synced !== true || busy || publicationsLoading) return;
-    membersPrepared.current = true;
-    if (!filesCollection && live(true).length === 0) publishForMembers([]);
-  });
   const manage = () => {
     setError(null);
     setNotice(null);
@@ -1732,18 +1675,17 @@ function PublicationDialog(
       ? { text: "Published", published: true }
       : { text: "Changes not published", published: false };
   // A publication the operator disabled, or whose link changed, stays visible until the owner handles it.
-  const stopped = (members: boolean): RowState | null => {
+  const stopped = (): RowState | null => {
     const row = own.find(
       (publication) =>
-        (publication.audience === "workspace") === members &&
-        (publication.operatorTakedown || (publication.active && !publication.linkCurrent)),
+        publication.operatorTakedown || (publication.active && !publication.linkCurrent),
     );
     if (!row) return null;
     const text = row.operatorTakedown ? "Disabled by server operator" : "Link changed";
     return rowState(text, false, rowButton("Manage"));
   };
   const linkRowState = (): RowState => {
-    const rows = live(false);
+    const rows = live();
     const grants = new Set(rows.map((row) => row.grantId));
     const link = links.find(
       (item) => item.shareId === rows[0]?.shareId && item.grantId === rows[0]?.grantId,
@@ -1781,7 +1723,7 @@ function PublicationDialog(
         false,
         rowButton(sharingWords.approveAppAgain, () => reviewMovedLink(moved)),
       );
-    const problem = stopped(false);
+    const problem = stopped();
     if (problem) return problem;
     if (outsideFolder)
       return rowState("Uses files outside its folder", null, rowButton("Choose a link"));
@@ -1800,27 +1742,6 @@ function PublicationDialog(
         </SecondaryButton>
       ),
     };
-  };
-  const membersRowState = (): RowState => {
-    const rows = live(true);
-    if (rows.length > 0)
-      return {
-        status: publishedStatus(rows),
-        actions: publishedActions(
-          rows,
-          "workspace members",
-          null,
-          filesCollection ? null : () => publishForMembers(rows),
-        ),
-      };
-    const problem = stopped(true);
-    if (problem) return problem;
-    if (filesCollection) return rowState("Only on a link, since it saves files", null, null);
-    return rowState(
-      "Not published",
-      null,
-      rowButton("Publish", () => publishForMembers([])),
-    );
   };
   const phonesRow = phones ? (
     <AudienceRow
@@ -2250,12 +2171,6 @@ function PublicationDialog(
                         label="Anyone with the link"
                         {...linkRowState()}
                       />
-                      <AudienceRow
-                        icon={Users}
-                        testId="app-publish-members"
-                        label={MEMBERS_LABEL}
-                        {...membersRowState()}
-                      />
                       {phonesRow}
                       <li className="flex items-center justify-end px-1.5 py-1">
                         <GhostButton disabled={rowBusy} onClick={manage}>
@@ -2437,11 +2352,7 @@ function PublicationDialog(
                 tabIndex={-1}
                 className="m-0 text-[13px] font-medium text-ink"
               >
-                {reactivating
-                  ? "Republish this revision"
-                  : preparedForMembers
-                    ? "Publish for workspace members"
-                    : "Publish for anyone with the link"}
+                {reactivating ? "Republish this revision" : "Publish for anyone with the link"}
               </h3>
               <p className="m-0 text-[13px] text-ink">
                 {reactivating
@@ -2450,14 +2361,13 @@ function PublicationDialog(
               </p>
               <div className="text-[12px] text-muted">
                 <span className="font-medium text-ink">
-                  {preparedForMembers ? "Who can open it" : "Link"}
+                  Link
                 </span>
                 <p className="m-0 break-words">
                   {(() => {
-                    const liveLink =
-                      !preparedForMembers && preparedGrantId
-                        ? links.find((item) => item.grantId === preparedGrantId)
-                        : undefined;
+                    const liveLink = preparedGrantId
+                      ? links.find((item) => item.grantId === preparedGrantId)
+                      : undefined;
                     return liveLink ? linkLabel(liveLink, links) : preparedLink;
                   })()}
                 </p>
@@ -2501,7 +2411,7 @@ function PublicationDialog(
                         workspaceId={props.workspaceId}
                         key={collectionKey(prepared.approvalId, capability.datasetId)}
                         capability={capability}
-                        {...(reactivating || preparedForMembers ? {} : { linkReadChoice })}
+                        {...(reactivating ? {} : { linkReadChoice })}
                       />
                     ) : (
                       <CollectionPermissionCard
@@ -2543,25 +2453,13 @@ function PublicationDialog(
                 </dl>
               </details>
               {(() => {
-                const liveLink =
-                  !preparedForMembers && preparedGrantId
-                    ? links.find((item) => item.grantId === preparedGrantId)
-                    : undefined;
+                const liveLink = preparedGrantId
+                  ? links.find((item) => item.grantId === preparedGrantId)
+                  : undefined;
                 const accessChanged =
                   !!liveLink && !!preparedLinkAccess && liveLink.access !== preparedLinkAccess;
-                const filesForMembers =
-                  preparedForMembers &&
-                  prepared.capabilities.some(
-                    (capability) => capability.kind === "collection-create",
-                  );
                 return (
                   <>
-                    {filesForMembers ? (
-                      <p role="alert" className="m-0 text-[13px] text-warning">
-                        Apps that save files to a Collection can only be published on a share link,
-                        not for workspace members.
-                      </p>
-                    ) : null}
                     {accessChanged ? (
                       <p role="alert" className="m-0 text-[13px] text-warning">
                         This link’s access changed to {liveLink.access}. Go back and choose a link
@@ -2574,7 +2472,7 @@ function PublicationDialog(
                       </SecondaryButton>
                       <PrimaryButton
                         data-testid="app-publication-approve"
-                        disabled={!!busy || responsesBusy || filesForMembers || accessChanged}
+                        disabled={!!busy || responsesBusy || accessChanged}
                         onClick={() => void approve()}
                       >
                         {busy === "approve"
@@ -2616,7 +2514,7 @@ function PublicationDialog(
                         const directAppUrl = publicationAppUrl(publication);
                         const audience = publication.grantId
                           ? linkName(publication.grantId)
-                          : MEMBERS_LABEL;
+                          : "Share link";
                         return (
                           <li
                             key={publication.publicationId}
@@ -2836,7 +2734,7 @@ function PublicationDialog(
                       }}
                       className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
                     >
-                      <option value={MEMBERS}>{MEMBERS_LABEL}</option>
+                      {links.length === 0 ? <option value="">No share links yet</option> : null}
                       {links.map((link) => (
                         <option key={link.grantId} value={link.grantId}>
                           {linkLabel(link, links)}
@@ -2896,7 +2794,9 @@ function PublicationDialog(
                     disabled={
                       !!busy ||
                       responsesBusy ||
-                      (selected !== MEMBERS && (!selectedLink || loading || !!loadError))
+                      !selectedLink ||
+                      loading ||
+                      !!loadError
                     }
                     onClick={() => void prepare()}
                   >
@@ -2956,11 +2856,9 @@ function PublicationDialog(
           }}
         >
           <p>
-            {firstWithdraw.audience === "workspace"
-              ? "This stops access through the workspace. Apps published on links stay available."
-              : firstWithdraw.linkCurrent
-                ? "This stops app access on this link. The share link still works for the files it shares."
-                : "This stops access through this publication."}{" "}
+            {firstWithdraw.linkCurrent
+              ? "This stops app access on this link. The share link still works for the files it shares."
+              : "This stops access through this publication."}{" "}
             Copies sent elsewhere stay with their recipients.
           </p>
           <p>

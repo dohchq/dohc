@@ -304,18 +304,7 @@ function fixture(
   const activity = { queueCloudSync: vi.fn() };
   const syncSharedChannelsForChatTarget = vi.fn(async () => 0);
   const pushShareViewChat = vi.fn(async (_workspaceId: string) => undefined);
-  const createJoinedWorkspaceGroup = vi.fn(
-    async (_view: RegistryEntry["shareView"], _input: { name: string }) => ({
-      channelWireId: "channel_wire_joined",
-    }),
-  );
-  const createOwnedWorkspaceGroup = vi.fn(
-    async (_workspaceId: string, _input: { name: string }) => ({
-      channelWireId: "channel_wire_joined",
-    }),
-  );
   const chatWriteListeners = new Set<() => void>();
-  const pullJoinedWorkspace = vi.fn(async (_workspaceId: string) => undefined);
   const subscribeChatWrites = vi.fn((_workspaceId: string, listener: () => void) => {
     chatWriteListeners.add(listener);
     return () => {
@@ -496,10 +485,7 @@ function fixture(
     ensureGroupFolder,
     rememberRunModel,
     liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
-    createJoinedWorkspaceGroup,
-    createOwnedWorkspaceGroup,
     subscribeChatWrites,
-    pullJoinedWorkspace,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
     const handler = handlers.get(channel);
@@ -538,8 +524,6 @@ function fixture(
     notifyRenderer,
     rememberRunModel,
     pushShareViewChat,
-    createJoinedWorkspaceGroup,
-    createOwnedWorkspaceGroup,
     subscribeChatWrites,
     signalChatWrite: () => {
       for (const listener of [...chatWriteListeners]) listener();

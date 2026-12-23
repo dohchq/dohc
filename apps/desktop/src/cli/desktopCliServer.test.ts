@@ -356,15 +356,6 @@ function fixture(
         truncated: false,
       })),
       chatLinks: vi.fn(async () => null),
-      memberAppsList: vi.fn(async () => ({ apps: [], nextCursor: null })),
-      memberAppInspect: vi.fn(async () => ({
-        name: "app",
-        authorName: null,
-        consent: "none" as const,
-        collections: [],
-        source: [],
-      })),
-      memberAppSource: vi.fn(async () => ({ path: "app/index.html", byteLength: 0, text: "" })),
       linksEdges: vi.fn(async () => ({
         versionId: "main",
         files: [],
@@ -423,14 +414,6 @@ function fixture(
     sharedViewHistory: vi.fn(() => {
       throw new Error("No shared view History configured");
     }),
-    createJoinedGroup: vi.fn(
-      async (_workspace, _store, input) =>
-        ({ id: "channel_wire_joined", name: input.name }) as never,
-    ),
-    createOwnedGroupWithLevel: vi.fn(
-      async (_workspace, _store, input) =>
-        ({ id: "channel_wire_owned", name: input.name }) as never,
-    ),
     joinedPages: {
       role: vi.fn(() => undefined),
       folderHoldsFile: vi.fn(async () => true),

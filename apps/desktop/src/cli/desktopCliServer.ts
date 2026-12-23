@@ -86,7 +86,6 @@ import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
 import { syncFailureWords } from "../workspaces/syncFailureWords";
-import type { JoinedGroupInput } from "../workspaces/joinedGroupCreate";
 import type { ReceivedRecordDraft } from "../workspaces/receivedShareRecordCreation";
 import type { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
 import type { CreationPartial } from "@dohc/cli/creation";
@@ -252,23 +251,12 @@ interface DesktopCliServerDependencies<State> {
   canvasShares?: ReturnType<
     typeof import("../ipc/canvasShareActions").createCanvasShareActions<RegistryEntry>
   >;
-  /** The Members page's actions (workspaceMembersActions.ts). */
-  workspaceMembers?(
+  /** A message's Delete in a workspace this computer owns (messageDeleteAction.ts). */
+  deleteMessage?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-    request: import("@dohc/cli/members").MembersRequest,
+    message: { threadId: string; messageId: string },
     options?: { beforeSend?(): void },
-  ): Promise<import("@dohc/cli/members").MembersResult>;
-  /** Workspace apps and Member apps (memberAppsActions.ts). */
-  memberApps?: Pick<
-    ReturnType<
-      typeof import("../ipc/memberAppsActions").createMemberAppsActions<
-        RegistryEntry,
-        WorkspaceAuthorityOperation<RegistryEntry, State>,
-        unknown
-      >
-    >,
-    "share" | "fork" | "promote" | "withdraw" | "sharing"
-  >;
+  ): Promise<{ deleted: true }>;
   /** Catches a live page, or a folder holding one, up with the server before an agent moves it. */
   recordShareMove?: PathChangeOptions["recordShareMove"];
   beforeMove?(workspaceId: string, storedSpelling: () => Promise<string>): Promise<void>;
@@ -421,20 +409,6 @@ interface DesktopCliServerDependencies<State> {
   ): Pick<WorkspaceEngineCapture, "listMoments" | "readMoment">;
   // An agent's new page in a joined workspace. The relay decides each one;
   // the role and folders only give a refusal its reason first.
-  // New group in a joined workspace, through the relay (joinedGroupCreate).
-  createJoinedGroup(
-    workspace: RegistryEntry,
-    store: DesktopLinkedChatStore,
-    input: JoinedGroupInput,
-    assertCurrent: () => void,
-  ): Promise<ChatChannelSummary>;
-  // The owner's new Group with a level: the relay creates it with its rule.
-  createOwnedGroupWithLevel(
-    workspace: RegistryEntry,
-    store: DesktopLinkedChatStore,
-    input: JoinedGroupInput,
-    assertCurrent: () => void,
-  ): Promise<ChatChannelSummary>;
   joinedPages: {
     // The role the relay last named, or undefined before it has.
     role(workspaceId: string): "admin" | "member" | undefined;
@@ -874,26 +848,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             },
           }
         : {}),
-      ...(dependencies.workspaceMembers
+      ...(dependencies.deleteMessage
         ? {
-            members: (
-              request: import("@dohc/cli/members").AgentMembersRequest,
+            deleteMessage: (
+              message: { threadId: string; messageId: string },
               options?: { beforeSend?(): void },
             ) =>
               withAttachment((operation) =>
-                dependencies.workspaceMembers!(operation, request, options),
+                dependencies.deleteMessage!(operation, message, options),
               ),
-          }
-        : {}),
-      ...(dependencies.memberApps
-        ? {
-            memberApps: {
-              share: attached(dependencies.memberApps.share),
-              fork: attached(dependencies.memberApps.fork),
-              promote: attached(dependencies.memberApps.promote),
-              withdraw: attached(dependencies.memberApps.withdraw),
-              sharing: attached(dependencies.memberApps.sharing),
-            },
           }
         : {}),
       ...(dependencies.access ? { access: dependencies.access(workspace.workspaceId) } : {}),
@@ -1003,20 +966,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       },
       createGroup: (input) =>
         withAttachment(async (operation) => {
-          if (sharedViewOf(workspace.workspaceId)?.membership === true) {
-            return await dependencies.createJoinedGroup(operation.workspace, store, input, () =>
-              operation.assertCurrent(),
-            );
-          }
           if (sharedViewOf(workspace.workspaceId))
             throw new Error("This workspace is read-only. Write in the owning workspace.");
-          if (input.level !== undefined)
-            return await dependencies.createOwnedGroupWithLevel(
-              operation.workspace,
-              store,
-              input,
-              () => operation.assertCurrent(),
-            );
           return await createGroup(
             store,
             async (folderPath) => {

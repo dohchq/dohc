@@ -30,8 +30,6 @@ import {
   useRadioGroup,
   type SegmentedOption,
 } from "./ui/SegmentedControl";
-import { shareSenderParts } from "./ShareSender";
-import { membershipWho } from "./workbench/membershipWords";
 
 // "Open a share": the receive side of an external share grant. One card:
 // the code someone sent, where it goes, and Open. Signing in is dohc's
@@ -96,8 +94,7 @@ function isWindows(): boolean {
 }
 
 // Edit on the live version is the grant a separate view can edit. A folder
-// added to a workspace is read-only at every level. A membership does not
-// edit live yet.
+// added to a workspace is read-only at every level.
 export function opensForLiveEditing(share: RelayShareReceivedRow): boolean {
   return (
     share.access === "edit" &&
@@ -105,11 +102,6 @@ export function opensForLiveEditing(share: RelayShareReceivedRow): boolean {
     "paths" in share.selector &&
     (share.selector.versionId === null || share.selector.versionId === "main")
   );
-}
-
-// A whole workspace the account joined, or null for a share of files.
-function membershipOf(share: RelayShareReceivedRow | null) {
-  return share?.selector && "kind" in share.selector ? share.selector : null;
 }
 
 export function shareLevel(share: RelayShareReceivedRow | null): ShareAccess | null {
@@ -217,14 +209,9 @@ export function OpenSharedView(
     : shareId === null
       ? null
       : (pastedLevels.get(shareId) ?? null);
-  const membership = preview?.shareId === shareId ? membershipOf(preview) : null;
-  const membershipName = membership ? (preview?.subjectName ?? null) : null;
   // Edit defaults to Open separately, as the browser handoff does, because
-  // a folder added to this workspace cannot be edited. A membership is a
-  // whole workspace, so it only opens as its own.
-  const mode = membership
-    ? "separate"
-    : (pickedMode ?? (props.mountInto && level !== "edit" ? "mount" : "separate"));
+  // a folder added to this workspace cannot be edited.
+  const mode = pickedMode ?? (props.mountInto && level !== "edit" ? "mount" : "separate");
   const mounting = mode === "mount" && !!props.mountInto;
 
   // Only a pasted code has an unknown grant, and only a signed-in session
@@ -276,7 +263,7 @@ export function OpenSharedView(
     setSettledSuggestionShareId(null);
     if (mounting || shareId === null) return;
     void bridge()
-      .getDefaultShareRoot(membershipName ? { shareId, name: membershipName } : { shareId })
+      .getDefaultShareRoot({ shareId })
       .then((root) => {
         if (suggestRequestRef.isCurrent(request)) setSuggested({ shareId, root });
       })
@@ -287,7 +274,7 @@ export function OpenSharedView(
         if (suggestRequestRef.isCurrent(request)) setSettledSuggestionShareId(shareId);
       });
     // suggestRequestRef is a stable ref holder.
-  }, [mounting, shareId, membershipName]);
+  }, [mounting, shareId]);
 
   // The first pull's count, for this share only, while Open runs.
   useEffect(() => {
@@ -394,11 +381,10 @@ export function OpenSharedView(
           <ArrowLeft size={13} aria-hidden />
         </IconButton>
         <h2 className="m-0 text-base font-semibold text-ink">
-          {membership ? `Open ${membershipName ?? "workspace"}` : "Open a share"}
+          Open a share
         </h2>
       </div>
 
-      {membership && props.resolvedShare ? null : (
         <div className="flex flex-col gap-1.5">
           <SectionLabel>Share code</SectionLabel>
           {props.resolvedShare ? (
@@ -440,14 +426,8 @@ export function OpenSharedView(
             </div>
           )}
         </div>
-      )}
 
-      {preview?.shareId === shareId &&
-        (membership ? (
-          <p data-testid="open-share-summary" className="m-0 text-[13px] text-ink">
-            {membershipWho(membership.role, displaySender(preview), preview.access)}
-          </p>
-        ) : (
+      {preview?.shareId === shareId && (
           <div data-testid="open-share-summary" className="flex flex-col gap-0.5">
             <p className="m-0 truncate text-[13px] font-medium text-ink">
               {preview.subjectName ?? shareSubjectFallback(preview.selector)}
@@ -459,8 +439,8 @@ export function OpenSharedView(
               · From {shareSenderLabel(preview.sharerName, preview.granterEmail)}
             </p>
           </div>
-        ))}
-      {props.mountInto && !membership ? (
+      )}
+      {props.mountInto ? (
         <div className="flex flex-col gap-1.5">
           <SectionLabel>How to open</SectionLabel>
           <div
@@ -528,16 +508,10 @@ export function OpenSharedView(
             : opening
               ? mounting
                 ? "Adding share…"
-                : membership
-                  ? "Opening workspace…"
-                  : "Opening share…"
-              : membership
-                ? error
-                  ? "Try again"
-                  : "Open workspace"
-                : mounting
-                  ? "Add share"
-                  : "Open share"}
+                : "Opening share…"
+              : mounting
+                ? "Add share"
+                : "Open share"}
         </PrimaryButton>
         {missingInputReason ? (
           <p id="open-share-missing-input" className="m-0 text-xs leading-relaxed text-muted">
@@ -579,15 +553,9 @@ export function OpenSharedView(
         <p className="m-0 text-xs text-subtle">
           {mounting
             ? "If you go back, dohc keeps adding the share to shared-with-me/."
-            : `If you go back, dohc keeps opening ${membership ? (membershipName ?? "the workspace") : "the share"} into the folder you chose.`}
+            : `If you go back, dohc keeps opening the share into the folder you chose.`}
         </p>
       ) : null}
     </div>
   );
-}
-
-// The sender as Sharing's row names them: a name when there is one.
-function displaySender(share: RelayShareReceivedRow): string {
-  const parts = shareSenderParts(share.sharerName, share.granterEmail);
-  return parts.displayName ?? parts.full;
 }

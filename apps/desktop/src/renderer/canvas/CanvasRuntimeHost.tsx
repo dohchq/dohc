@@ -19,7 +19,6 @@ import type {
   ListWorkspaceFilesResult,
   MenuCommand,
   RebuildEngineStoreResult,
-  RelayShareReceivedRow,
   SyncStatusResult,
   WorkspaceActivatedMessage,
   WorkspaceFileEntry,
@@ -1459,11 +1458,6 @@ export function CanvasRuntimeHost(props: {
         onTabChange={setSyncSheetTab}
         sharingFocus={sharingFocus}
         onSharingFocused={() => setSharingFocus(null)}
-        onShowSharing={(target) => {
-          setSharingFocus(target);
-          setSyncSheetTab("sharing");
-        }}
-        onSharingOpenTaken={() => setSharingFocus(null)}
         cloud={cloudSettings}
         agents={props.settings?.settings.agents}
         accessContext={accessContext}
@@ -1480,13 +1474,6 @@ export function CanvasRuntimeHost(props: {
         reportError={(fallback, error, retry, identity) =>
           notices.reportError(fallback, error, retry, undefined, identity)
         }
-        onOpenMembership={(share: RelayShareReceivedRow) => {
-          setDialog("openShare", {
-            resolvedShare: { shareId: share.shareId, shareCode: share.shareCode, share },
-            level: shareLevel(share),
-            path: null,
-          });
-        }}
         onShare={openShareTarget}
         onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
           setDialog("openShare", {

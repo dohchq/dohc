@@ -3,10 +3,8 @@ import "../../testing/legendListMock";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { createRef } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { MembersRequest, MembersResult } from "@dohc/cli/members";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
-import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { ChatMessageList, type ChatMessageListHandle } from "./chatMessages";
 import { MessageDeleteRole, useMessageDelete } from "./messageDelete";
 
@@ -36,38 +34,21 @@ const theirs: ChatMessageRecord = {
   createdAtMs: at + 600_000,
 };
 
-type Role = "owner" | "admin" | "member";
-const view = (role: Role): MembersResult => ({
-  status: "ready",
-  view: {
-    workspaceId: "relay-ws",
-    workspaceName: "Trip",
-    viewer: { memberId: role === "owner" ? "owner" : "member-me", role },
-    memberLevel: "edit",
-    inviteLink: role === "member" ? null : { enabled: false, url: null },
-    groupRules: role === "member" ? null : [],
-    folderRules: role === "member" ? null : [],
-    people: [],
-  },
-});
+type DeleteAsk = { workspaceId: string; threadId: string; messageId: string };
 
-// The bridge's Members action: a list answers with the role, and each delete
-// waits for the test to answer it.
-function stubMembers(list: () => Promise<MembersResult>) {
+// The bridge's delete: each waits for the test to answer it.
+function stubDelete() {
   const deletes: Array<{
-    request: MembersRequest;
-    answer: ReturnType<typeof deferred<MembersResult>>;
+    request: DeleteAsk;
+    answer: ReturnType<typeof deferred<{ deleted: true }>>;
   }> = [];
-  const workspaceMembers = vi.fn(
-    (input: { workspaceId: string; request: MembersRequest }): Promise<MembersResult> => {
-      if (input.request.action === "list") return list();
-      const answer = deferred<MembersResult>();
-      deletes.push({ request: input.request, answer });
-      return answer.promise;
-    },
-  );
-  vi.stubGlobal("dohcDesktop", { workspaceMembers });
-  return { workspaceMembers, deletes };
+  const deleteMessage = vi.fn((request: DeleteAsk) => {
+    const answer = deferred<{ deleted: true }>();
+    deletes.push({ request, answer });
+    return answer.promise;
+  });
+  vi.stubGlobal("dohcDesktop", { deleteMessage });
+  return { deleteMessage, deletes };
 }
 
 function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
@@ -106,23 +87,12 @@ function Chat(props: { messages: ChatMessageRecord[]; enabled?: boolean }) {
   );
 }
 
-function chatIn(
-  messages: ChatMessageRecord[],
-  enabled?: boolean,
-  refreshKey = "online",
-  admitted = true,
-) {
-  return (
-    <WorkspaceSessionProvider workspaceId="ws">
-      <MessageDeleteRole workspaceId="ws" refreshKey={refreshKey} admitted={admitted}>
-        <Chat messages={messages} enabled={enabled} />
-      </MessageDeleteRole>
-    </WorkspaceSessionProvider>
+function renderChat(messages: ChatMessageRecord[], owner = true) {
+  return render(
+    <MessageDeleteRole owner={owner}>
+      <Chat messages={messages} />
+    </MessageDeleteRole>,
   );
-}
-
-function renderChat(messages: ChatMessageRecord[], enabled?: boolean) {
-  return render(chatIn(messages, enabled));
 }
 
 const row = (id: string) =>
@@ -130,15 +100,19 @@ const row = (id: string) =>
 const deleteIn = (id: string) => within(row(id)).queryByTestId("chat-delete");
 
 describe("Delete on a message", () => {
-  it("shows a member Delete only on their own messages", async () => {
-    stubMembers(async () => view("member"));
+  it("shows the owner Delete on every message, and no one else any", async () => {
+    stubDelete();
     renderChat([mine, theirs]);
-    await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
+    expect(deleteIn("message-mine")).not.toBeNull();
+    expect(deleteIn("message-theirs")).not.toBeNull();
+    cleanup();
+    renderChat([mine, theirs], false);
+    expect(deleteIn("message-mine")).toBeNull();
     expect(deleteIn("message-theirs")).toBeNull();
   });
 
   it("asks, shows progress, and closes with the message gone when the relay deletes", async () => {
-    const { deletes } = stubMembers(async () => view("member"));
+    const { deletes } = stubDelete();
     renderChat([mine]);
     await waitFor(() => expect(deleteIn("message-mine")).not.toBeNull());
     fireEvent.click(deleteIn("message-mine")!);
@@ -161,13 +135,13 @@ describe("Delete on a message", () => {
     expect(confirm.disabled).toBe(true);
     expect((screen.getByTestId("message-delete-cancel") as HTMLButtonElement).disabled).toBe(true);
     expect(deletes.map((sent) => sent.request)).toEqual([
-      { action: "deleteMessage", threadId: "thread-1", messageId: "message-mine" },
+      { workspaceId: "ws", threadId: "thread-1", messageId: "message-mine" },
     ]);
     // Escape doesn't close it while the delete runs.
     fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
     expect(screen.queryByTestId("message-delete")).not.toBeNull();
 
-    deletes[0]!.answer.resolve({ status: "done" });
+    deletes[0]!.answer.resolve({ deleted: true });
     await waitFor(() => expect(screen.queryByTestId("message-delete")).toBeNull());
     // Gone at once, without waiting for this copy to pull the delete.
     expect(within(row("message-mine")).getByTestId("chat-message-deleted").textContent).toBe(

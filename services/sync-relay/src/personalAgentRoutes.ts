@@ -1,7 +1,7 @@
 import { matchesSource, projectLayouts, readSharedLayout, type BlobSource } from "./sharedLayout";
 import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
-import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/workspace-members";
+import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-delete";
 import { chatMentionTokens } from "@dohc/workspace-contracts/chat-mentions";
 import {
   AGENT_CHAT_MAX_WAIT_MS,

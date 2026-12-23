@@ -194,7 +194,6 @@ import { closeAppPreview, openAppPreview, previewOwner } from "./window/appPrevi
 import { createVisualPreviewHandlers } from "./ipc/visualPreviewIpc";
 import { denyVisualPermissions, visualPreviewHost } from "./security/visualPreviewHost";
 import { previewStagedApp } from "./workspaces/localStagedApps";
-import { loadServedWorkspaceApp } from "./workspaces/servedWorkspaceApp";
 import { receivedCanvasApp } from "./workspaces/receivedCanvasApp";
 import { runAppFrontendBrowserVerification } from "./window/appFrontendVerifyBrowser";
 import {
@@ -380,14 +379,9 @@ import { createShareCopyHandler, createShareCopyReader } from "./ipc/shareCopyHa
 import { shareCopyOperations } from "./ipc/shareCopyOperations";
 import { createShareLinkAgentActions } from "./ipc/shareLinkAgentActions";
 import { createCanvasShareActions } from "./ipc/canvasShareActions";
-import {
-  createJoinedWorkspaceGroupAction,
-  createOwnedWorkspaceGroupAction,
-  createWorkspaceMembersActions,
-} from "./ipc/workspaceMembersActions";
+import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
-import { createJoinedGroup } from "./workspaces/joinedGroupCreate";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
@@ -397,9 +391,7 @@ import {
   type UnsentFiles,
 } from "./workspaces/endedCopyFiles";
 import { sharedViewHistory } from "./workspaces/sharedViewHistory";
-import { memberOperations } from "./ipc/memberOperations";
-import { createMemberAppsActions } from "./ipc/memberAppsActions";
-import { memberAppsReadOperations, memberAppsWriteOperations } from "./ipc/memberAppsOperations";
+import { messageDeleteOperations } from "./ipc/messageDeleteOperations";
 import { accessOperations } from "./ipc/accessOperations";
 import { assertResolvedWorkspacePath } from "./workspaces/workspaceRealPath";
 import {
@@ -8514,18 +8506,6 @@ const chatWrites = createChatWrites({
   },
 });
 
-let personalMemberApps:
-  | {
-      folder(workspace: RegistryEntry): string | null;
-      prepare(
-        operation: { workspace: RegistryEntry; signal: AbortSignal; assertCurrent(): void },
-        appRoot: string,
-      ): Promise<{
-        candidate: import("@dohc/security-contract/app-publication").AppPublicationCandidate;
-        files: Array<{ sha256: string; bytes: Uint8Array }>;
-      }>;
-    }
-  | undefined;
 type PhoneAppWorkspace = DesktopWorkspaceOperation["workspace"];
 let phoneAppSender: ReturnType<typeof createPhoneAppSender<PhoneAppWorkspace>> | null = null;
 let workspaceShareMoves: ReturnType<typeof createWorkspaceShareMoves> | undefined;
@@ -8588,62 +8568,13 @@ const canvasShares = createCanvasShareActions<RegistryEntry>({
   webhooksAShareWouldPause: incomingWebhookShareStops,
   sharesChanged: notifySharesChanged,
 });
-// The Members page, and agents through the CLI and MCP, through one set of actions.
-const workspaceMembers = createWorkspaceMembersActions<RegistryEntry, CloudSessionCredentials>({
+// A message's Delete, for the window and for agents through the CLI and MCP.
+const deleteMessage = createMessageDeleteAction<RegistryEntry, CloudSessionCredentials>({
   remoteForWorkspace,
-  remoteForJoinedWorkspace: async (workspace) => {
-    await warmCredentialCache();
-    const credentials = cachedCredentials;
-    if (!joinedByAccount(workspace.shareView, credentials))
-      throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
-    return { credentials, credentialGeneration: credentialCacheGeneration };
-  },
-  currentCredentialGeneration: () => credentialCacheGeneration,
-  relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
-  sharesChanged: notifySharesChanged,
-  serverAnswered: () => activity.reconnectCloudSyncs("failing"),
-});
-// Workspace apps and Member apps, for the window and for agents through the CLI and MCP.
-const memberApps = createMemberAppsActions<
-  RegistryEntry,
-  { workspace: RegistryEntry; signal: AbortSignal; assertCurrent(): void },
-  CloudSessionCredentials
->({
-  remoteForWorkspace,
-  remoteForJoinedWorkspace: async (workspace) => {
-    await warmCredentialCache();
-    const credentials = cachedCredentials;
-    if (!joinedByAccount(workspace.shareView, credentials))
-      throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
-    return { credentials, credentialGeneration: credentialCacheGeneration };
-  },
   currentCredentialGeneration: () => credentialCacheGeneration,
   relayResponse: (credentials, path, init) =>
     relayShareResponseWithCredentials(credentials, path, init),
   serverAnswered: () => activity.reconnectCloudSyncs("failing"),
-  personalFolder: (workspace) => personalMemberApps?.folder(workspace) ?? null,
-  preparePersonalApp: (operation, appRoot) => {
-    if (!personalMemberApps) throw new Error("Personal apps are not ready. Try again.");
-    return personalMemberApps.prepare(operation, appRoot);
-  },
-  withVersionLock: async ({ workspace }, work) => {
-    assertWritableWorkspace(workspace);
-    const { capture } = await requireEngineCapture(workspace, "History");
-    await capture.withVersionLock(async () => {
-      const active = await withEngineAdapter(workspace, (adapter) =>
-        adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-      );
-      await work(active?.id ?? "main");
-    });
-  },
-  capture: async ({ workspace, signal }, paths) => {
-    const captured = await withEngineAdapter(workspace, async (adapter) => {
-      await flushDatasetSourceCapture(adapter, signal, paths);
-      return true;
-    });
-    if (!captured) throw new Error("The workspace engine is unavailable. Reopen the workspace.");
-  },
 });
 // The desktop window and the CLI delete the account through this one client.
 // Afterwards this computer forgets every session of the deleted account, even
@@ -8690,28 +8621,6 @@ const moveAcceptedEdits = createMoveAcceptedEditsGuard({
 
 // Settings › Agents shows an agent you run as listening while it holds a chat wait.
 const agentWaits = createAgentWaits((agentIds) => windowEmit.agentsListening({ agentIds }));
-
-// An admin's New group in a joined workspace, for the app and for agents.
-const createJoinedWorkspaceGroup = createJoinedWorkspaceGroupAction<CloudSessionCredentials>({
-  credentials: async () => {
-    await warmCredentialCache();
-    return cachedCredentials;
-  },
-  relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
-});
-// The owner's New group with a level, made by the relay with its rule.
-const createOwnedWorkspaceGroup = createOwnedWorkspaceGroupAction<CloudSessionCredentials>({
-  credentials: async (workspaceId) =>
-    (await remoteForWorkspace(requireWorkspace(workspaceId))).credentials,
-  relayResponse: (credentials, path, init) =>
-    relayShareResponseWithCredentials(credentials, path, init),
-});
-// The pull a New group in a joined workspace starts itself, so the Group arrives with no window open.
-const pullJoinedWorkspace = (workspaceId: string) =>
-  withStaleSensitiveWorkspaceOperation(requireWorkspace(workspaceId).rootPath, (lease) =>
-    shareViewFiles.reconcile(lease, { kind: "standalone", workspaceId }, "refresh"),
-  );
 
 const agentRunUndo = createAgentRunUndoActions<WebContents>({
   requireEngineCapture,
@@ -8848,9 +8757,6 @@ const declaredReads: DeclaredReadHandlers<DesktopWorkspaceOperation, WebContents
     });
   },
   workspaceSearch: (operation, input) => workspaceRetrieval.search(operation.workspace, input),
-  memberAppsList: (operation, input) => memberApps.list(operation, input),
-  memberAppInspect: (operation, input) => memberApps.inspect(operation, input),
-  memberAppSource: (operation, input) => memberApps.source(operation, input),
 };
 type CliOptions = Parameters<typeof createDesktopCliServer<DesktopWorkspaceOperation["state"]>>[0];
 type ButtonsIpc = ReturnType<
@@ -8950,8 +8856,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   shareCopy: shareCopyReader,
   shareLinkAgents: shareLinkAgentsForCli,
   canvasShares,
-  workspaceMembers,
-  memberApps,
+  deleteMessage,
   beforeMove: moveAcceptedEdits.beforeMove,
   recordShareMove,
   updates: {
@@ -9102,29 +9007,6 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
       }),
       workspace.workspaceId,
     ),
-  createJoinedGroup: async (workspace, store, input, assertCurrent) =>
-    (
-      await createJoinedGroup(
-        { createJoinedWorkspaceGroup, subscribeChatWrites, pullJoinedWorkspace },
-        { workspace, store },
-        input,
-        assertCurrent,
-      )
-    ).channel,
-  createOwnedGroupWithLevel: async (workspace, store, input, assertCurrent) =>
-    (
-      await createJoinedGroup(
-        {
-          createJoinedWorkspaceGroup: (_view, groupInput) =>
-            createOwnedWorkspaceGroup(workspace.workspaceId, groupInput),
-          subscribeChatWrites,
-          pullJoinedWorkspace: async (workspaceId) => activity.queueCloudSync(workspaceId),
-        },
-        { workspace, store },
-        input,
-        assertCurrent,
-      )
-    ).channel,
   joinedPages: {
     role: memberRoleOf,
     folderHoldsFile: async (workspaceId, folder) =>
@@ -11261,25 +11143,9 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, shareCopyOperations, {
     getShareCopyDetails: (input, { event }) => shareCopyHandler(event.sender, input),
   });
-  registerOperations(operationBoundary, memberOperations, {
-    workspaceMembers: ({ request }, { operation }) => workspaceMembers(operation, request),
-  });
-  registerOperations(
-    operationBoundary,
-    memberAppsReadOperations,
-    windowReads("memberApps", declaredReads),
-  );
-  registerOperations(operationBoundary, memberAppsWriteOperations, {
-    memberAppShare: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.share(operation, input),
-    memberAppFork: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.fork(operation, input),
-    memberAppPromote: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.promote(operation, input),
-    memberAppWithdraw: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.withdraw(operation, input),
-    memberAppSharing: ({ workspaceId: _, ...input }, { operation }) =>
-      memberApps.sharing(operation, input),
+  registerOperations(operationBoundary, messageDeleteOperations, {
+    deleteMessage: ({ threadId, messageId }, { operation }) =>
+      deleteMessage(operation, { threadId, messageId }),
   });
   registerOperations(operationBoundary, accessOperations, {
     getObjectAccess: (input, { operation }) => accessOwner.object(operation!, input),
@@ -11337,8 +11203,6 @@ function registerIpcHandlers(): AgentDoors {
     : join(desktopPackageRootInDev(), "..", "..", "examples", ISLAND_APP_ROOT);
   const islandChecks = {
     appCompilerRefusal: thisComputerAppCompilerRefusal,
-    readMembers: (operation: DesktopRendererWorkspaceOperation) =>
-      workspaceMembers(operation, { action: "list" }),
     activeVersion: async ({ workspace }: DesktopRendererWorkspaceOperation) =>
       (
         await withEngineAdapter(workspace, (adapter) =>
@@ -12930,29 +12794,6 @@ function registerIpcHandlers(): AgentDoors {
           (await localDatasetHostFor(workspace, operation.signal)).apps.verificationPublication(
             publicationId,
           ),
-        hasLocalPublication: async (publicationId) =>
-          (await localDatasetHostFor(workspace, operation.signal)).apps.has(publicationId),
-        workspacePublication: async (publicationId, memberId) => {
-          const remote = await remoteForWorkspace(workspace);
-          return loadServedWorkspaceApp({
-            workspaceId: workspace.workspaceId,
-            ownerUserId: remote.credentials.userId,
-            publicationId,
-            memberId,
-            relayJson: (path) =>
-              relayShareJsonWithCredentials(remote.credentials, path, {
-                signal: operation.signal,
-              }),
-            relayBytes: async (path) => {
-              const response = await relayShareResponseWithCredentials(remote.credentials, path, {
-                signal: operation.signal,
-              });
-              if (!response.ok)
-                throw new Error(`dohc could not download this app's files (${response.status}).`);
-              return new Uint8Array(await response.arrayBuffer());
-            },
-          });
-        },
       }),
   });
   const personalHosts = new WeakMap<
@@ -13033,7 +12874,6 @@ function registerIpcHandlers(): AgentDoors {
       return shareDirectWrites.proposeFiles(operation, input);
     },
   });
-  personalMemberApps = personalPublication;
   const sharedVerifyFrontend = createSharedAppVerifier({
     withAdapter: ownerPublicationDependencies.withAdapter,
     compile: ownerPublicationDependencies.compile,
@@ -14719,10 +14559,7 @@ function registerIpcHandlers(): AgentDoors {
         const run = workspaceActivity.agentRun(lease.state.activity);
         return run && run.dispatch !== "self-test" ? (run.threadId ?? null) : null;
       }) ?? null,
-    createJoinedWorkspaceGroup,
-    createOwnedWorkspaceGroup,
     subscribeChatWrites,
-    pullJoinedWorkspace,
   });
 
   agentRunsIpc.registerChatRunRecords();
