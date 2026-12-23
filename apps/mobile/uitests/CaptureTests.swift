@@ -17,6 +17,8 @@ final class CaptureTests: XCTestCase {
   /// Opens the icon's menu from the Home Screen and picks capture.
   @MainActor
   private func openFromIcon() {
+    // Once leaves the app, and once more goes back to the first page.
+    XCUIDevice.shared.press(.home)
     XCUIDevice.shared.press(.home)
     let icon = springboard.icons["dohc"].firstMatch
     XCTAssertTrue(icon.waitForExistence(timeout: 15), "The Home Screen should have the app")
@@ -66,6 +68,7 @@ final class CaptureTests: XCTestCase {
     XCTAssertTrue(app.textFields["Link"].exists, "Link should unfold")
     XCTAssertFalse(app.buttons["Add a title or link"].exists, "The fields should take the button's place")
     attach("07-capture-details")
+    XCTAssertTrue(app.staticTexts["To Incoming in Lisbon trip"].exists, "Capture should still say where it goes")
     // The shortcut again must not lose what is typed.
     openFromIcon()
     XCTAssertTrue(note.waitForExistence(timeout: 15), "Capture should still be open")

@@ -1,7 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the link the app icon's
-// shortcut opens, and taps a wikilink in a page. When a page's
+// It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the app icon's
+// shortcut, and taps a wikilink in a page. When a page's
 // words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
@@ -17,7 +17,8 @@ const screens = [
   ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
-  ["capture", "dohc://capture", 'content-desc="Note"'],
+  // The shortcut opens this one, from a cold launch.
+  ["capture", null, 'content-desc="Note"'],
 ];
 
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
@@ -467,18 +468,40 @@ async function jumpToLatest(shot) {
   return "Jump to latest stayed after a press";
 }
 
-// Capture opens ready to type. Add closes it and shows the capture's receipt. Returns what went wrong, or "".
+// What the launcher starts for the icon's shortcut, with the flags Android adds to a static shortcut: a new, cleared task.
+const captureShortcut = `am start -W -f 0x10008000 -n ${app}/app.dohc.captureshortcut.CaptureShortcutActivity > /dev/null`;
+const noteField = 'content-desc="Note"';
+
+async function waitGone(label, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      if (!screenText().includes(label)) return "";
+    } catch {
+      // uiautomator fails while the screen changes; read it again.
+    }
+    await sleep(500);
+  }
+  return `"${label}" stayed`;
+}
+
+// Capture opens ready to type, the shortcut again keeps what is typed, and Add closes it and shows the capture's
+// receipt. Returns what went wrong, or "".
 async function saveCapture(shot) {
-  if (!shell(`dumpsys shortcut ${app}`).includes("dohc://capture"))
+  if (!shell("dumpsys shortcut").includes("CaptureShortcutActivity"))
     return "the app icon has no capture shortcut";
   if (screenNow().includes('text="Title"')) return "Title was not folded away";
   shell("input text Paper%sbags");
   const typed = await waitFor("Paper bags", 10_000);
   if (typed) return typed;
+  shell("input keyevent KEYCODE_HOME");
+  shell(captureShortcut);
+  const kept = await waitFor("Paper bags", 10_000);
+  if (kept) return `after the shortcut again, ${kept}`;
   tap('text="Add"');
   const saved = await waitFor("Saved to Incoming", 10_000);
   shot();
-  return saved || (screenNow().includes('content-desc="Note"') ? "capture stayed open" : "");
+  return saved || waitGone(noteField);
 }
 
 const [apk, out] = process.argv.slice(2);
@@ -503,8 +526,12 @@ for (const mode of ["light", "dark"]) {
   for (const [name, link, label] of screens) {
     // After uiautomator has read a page, as the canvas step just did, the emulator's WebView can give it a later page as
     // an empty editor, though the page is drawn and has its words. A freshly started app has not done that.
-    if (name === "page") shell(`am force-stop ${app}`);
-    shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
+    if (name === "page" || name === "capture") shell(`am force-stop ${app}`);
+    shell(
+      link
+        ? `am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`
+        : captureShortcut,
+    );
     const missing = await waitFor(label);
     // What the check last read, to see why a label it waited for was missing.
     if (missing && lastScreen) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);

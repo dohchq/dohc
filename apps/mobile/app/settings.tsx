@@ -53,7 +53,6 @@ const LAUNCH_STEPS: readonly (readonly [LaunchStep, string])[] = [
   ["databases", "Databases open"],
   ["chosen", "Workspace chosen"],
   ["canvas", "Canvas shown"],
-  ["capture", "Capture ready to type"],
 ];
 
 function SettingsScreen() {

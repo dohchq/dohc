@@ -133,6 +133,7 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       workspaceId: "ws-1",
       title: "Offline thought",
       path: "Incoming/2026-11-28-quick-note-aaaaaa.md",
+      objectId: "obj-1",
     });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
   });
@@ -449,6 +450,48 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(queue.state().items).toEqual([]);
     const sent = server.calls.filter((c) => c.path.endsWith("captureInboxItem"));
     expect(sent.map((c) => c.path)).toEqual(["/sync/ws-2/ops/captureInboxItem"]);
+  });
+
+  it("offers only the new capture when replacing a refused one can't be confirmed", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on(
+      "POST",
+      CAPTURE_PATH,
+      { status: 400, body: { ok: false, code: "bad_request" } },
+      okCapture(),
+    );
+    const real = disk.launch();
+    let failing = false;
+    let commits = 0;
+    const queue = createCaptureQueue({
+      store: {
+        read: (source, params) =>
+          failing && source.startsWith("SELECT stage")
+            ? Promise.reject(new StoreError("failed", "unreadable"))
+            : real.read(source, params),
+        checkpoint: () => real.checkpoint(),
+        destroy: () => real.destroy(),
+        async transaction(body) {
+          const result = await real.transaction(body);
+          if (failing && ++commits === 2) throw new StoreError("uncertain", "Injected uncertain");
+          return result;
+        },
+      },
+    });
+    const stop = queue.follow(await signedInAccount(server));
+    const note = { workspaceId: "ws-1", kind: "note" } as const;
+    await queue.enqueue({ ...note, body: "Bags", requestId: "r-1" });
+    await waitFor(() => queue.state().items[0]?.stage === "refused");
+    failing = true;
+    const edited = { ...note, body: "Paper bags", requestId: "r-2", replaces: ["r-1"] };
+    await expect(queue.enqueue(edited)).rejects.toThrow("uncertain");
+    expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
+    await queue.enqueue(edited);
+    await waitFor(() => queue.state().lastEvent?.kind === "saved");
+    stop();
+    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+    expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(2);
   });
 
   it("never lets a reused request ID replace or move another capture", async () => {

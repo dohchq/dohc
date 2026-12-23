@@ -1,6 +1,9 @@
 {
-  "platforms": ["apple"],
+  "platforms": ["apple", "android"],
   "apple": {
     "appDelegateSubscribers": ["CaptureShortcutSubscriber"]
+  },
+  "android": {
+    "modules": []
   }
 }

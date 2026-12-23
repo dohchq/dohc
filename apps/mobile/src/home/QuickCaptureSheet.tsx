@@ -23,24 +23,24 @@ import {
   capturePayloadBytes,
   type QueuedCapture,
 } from "../server/captureQueue";
+import type { SignIn } from "../server/account";
 import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
 import { askDiscardEdits } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
-import { markLaunch } from "../startup";
 import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
 
 const noSubscribe = () => () => {};
+const draftKey = ({ origin, userId }: Pick<SignIn, "origin" | "userId">) =>
+  JSON.stringify(["capture", origin, userId]);
 
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
   readonly onClose: () => void;
-  /** The note takes typing. */
-  readonly onReady?: () => void;
 }
 
 export function QuickCaptureSheet(props: CaptureProps) {
@@ -58,11 +58,7 @@ export function CaptureScreen() {
   const router = useRouter();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const leave = () => (router.canGoBack() ? router.back() : router.replace("/"));
-  const form = useCaptureForm({
-    open: true,
-    onClose: () => setLeaving(() => leave),
-    onReady: () => markLaunch("capture"),
-  })!;
+  const form = useCaptureForm({ open: true, onClose: () => setLeaving(() => leave) })!;
   usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
     if (form.saving) return;
     void askDiscardEdits().then((discard) => {
@@ -83,7 +79,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const { open, onClose } = props;
   const draft = open ? props.draft : null;
   const theme = useTheme();
-  const { data, signIn, captureQueue } = useAccountStores();
+  const { data, signIn, captureQueue, drafts } = useAccountStores();
   const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
   const current =
     workspaces.status === "ready"
@@ -95,39 +91,65 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     open && data ? data.subscribeFeed : noSubscribe,
     () => !!(open && data?.isOpen()),
   );
+  const [note, setNote] = useState("");
+  const [title, setTitle] = useState("");
+  const [link, setLink] = useState("");
+  const dirty =
+    note !== (draft?.body ?? "") || title !== (draft?.title ?? "") || link !== (draft?.url ?? "");
+  const [details, setDetails] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // One form is one capture, under one request ID.
+  const [request, setRequest] = useState<string | null>(null);
+  // It stays with the home it was typed for, whichever home opens meanwhile.
+  const [home, setHome] = useState<{ readonly id: string; readonly name: string } | null>(null);
+  if (
+    open &&
+    current &&
+    current.workspaceId !== home?.id &&
+    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
+  )
+    setHome({ id: current.workspaceId, name: workspaceName(current) });
   const writable =
     live &&
     signIn?.isCurrent() &&
     !!data &&
     current?.workspaceId === data.workspaceId &&
+    home?.id === data.workspaceId &&
     (sampleBuild || canWriteFiles(data, current));
   const allowed = useLatest(writable);
   // From a cold launch the note can be typed before the phone has read which home is open.
   const opening = workspaces.status === "loading" || choosingWorkspace;
-  const [note, setNote] = useState("");
-  const [title, setTitle] = useState("");
-  const [link, setLink] = useState("");
-  const [details, setDetails] = useState(false);
-  const [saving, setSaving] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  // A request ID names one capture in one home, so a try in another home takes its own.
-  const request = useRef<{ readonly id: string; readonly workspaceId: string } | null>(null);
 
+  const typed = useLatest(dirty ? JSON.stringify({ note, title, link }) : "");
   const pending = useRef(false);
+  const queued = useRef(false);
   useLayoutEffect(() => {
     pending.current = false;
+    queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    setNote(draft?.body ?? "");
-    setTitle(draft?.title ?? "");
-    setLink(draft?.url ?? "");
-    setDetails(!!(draft?.title || draft?.url));
+    const kept = open && !draft && signIn ? drafts.take(draftKey(signIn)) : "";
+    const start = kept
+      ? (JSON.parse(kept) as { note: string; title: string; link: string })
+      : { note: draft?.body ?? "", title: draft?.title ?? "", link: draft?.url ?? "" };
+    setNote(start.note);
+    setTitle(start.title);
+    setLink(start.link);
+    setDetails(!!(start.title || start.link));
     setSaving(false);
+    setHome(null);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
-    request.current =
-      draft?.stage === "withheld" ? { id: draft.requestId, workspaceId: draft.workspaceId } : null;
-  }, [open, draft]);
+    setRequest(draft?.stage === "withheld" ? draft.requestId : null);
+    if (!open || draft || !signIn) return;
+    const { epoch } = drafts;
+    return () => {
+      // The server ending the session takes the form down without asking. The same account finds its note again.
+      if (!signIn.isCurrent() && !queued.current && typed.current)
+        drafts.set(draftKey(signIn), typed.current, epoch);
+    };
+  }, [open, draft, signIn, drafts, typed]);
 
   if (!open) return null;
 
@@ -141,14 +163,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   const submit = async () => {
-    if (
-      pending.current ||
-      !allowed.current ||
-      !data?.isOpen() ||
-      !signIn?.isCurrent() ||
-      (draft && draft.workspaceId !== data.workspaceId)
-    )
-      return;
+    if (pending.current || !allowed.current || !data?.isOpen() || !signIn?.isCurrent()) return;
     const stillOpen = showing();
     if (!stillOpen()) return;
     const fields = captureFields({ note, title, link });
@@ -165,20 +180,20 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       capturePayloadBytes(fields) > CAPTURE_MAX_BODY_BYTES
     )
       return fail(workspaceWords.captureTooLarge);
-    const { workspaceId } = data;
-    const earlier = request.current;
-    const sent =
-      earlier?.workspaceId === workspaceId ? earlier : { id: newFileRequestId(), workspaceId };
-    request.current = sent;
+    const requestId = request ?? newFileRequestId();
+    setRequest(requestId);
     pending.current = true;
     setSaving(true);
     setError(null);
     try {
-      // It replaces the draft it was edited from, and an earlier try the phone may have kept.
-      const replaces = [draft?.requestId, earlier?.id].filter((id) => id !== undefined);
-      await captureQueue.enqueue({ ...fields, workspaceId, requestId: sent.id, replaces });
+      await captureQueue.enqueue({
+        ...fields,
+        workspaceId: data.workspaceId,
+        requestId,
+        ...(draft ? { replaces: [draft.requestId] } : {}),
+      });
+      queued.current = true;
       if (!stillOpen() || !signIn.isCurrent()) return;
-      request.current = null;
       haptics.landed();
       onClose();
     } catch {
@@ -199,8 +214,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     saving,
     savingLabel: workspaceWords.capturing,
     actionLabel: workspaceWords.captureSave,
-    dirty:
-      note !== (draft?.body ?? "") || title !== (draft?.title ?? "") || link !== (draft?.url ?? ""),
+    dirty,
     avoidKeyboard: true,
     onClose,
     onAction: writable ? () => void submit() : undefined,
@@ -210,6 +224,11 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
+        {home ? (
+          <Text style={[styles.to, { color: theme.muted }]}>
+            {workspaceWords.captureTo(home.name)}
+          </Text>
+        ) : null}
         <TextInput
           value={note}
           onChangeText={edit(setNote)}
@@ -217,7 +236,6 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           placeholderTextColor={theme.subtle}
           editable={!saving}
           autoFocus
-          onFocus={props.onReady}
           multiline
           textAlignVertical="top"
           accessibilityLabel={workspaceWords.captureNoteLabel}
@@ -275,11 +293,6 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
             {writable || opening ? error : workspaceWords.captureUnavailable}
           </Text>
         ) : null}
-        {current ? (
-          <Text style={[styles.to, { color: theme.muted }]}>
-            {workspaceWords.captureTo(workspaceName(current))}
-          </Text>
-        ) : null}
       </ScrollView>
     ),
   };
@@ -293,12 +306,13 @@ const styles = StyleSheet.create({
     alignItems: "center",
     alignSelf: "flex-start",
     gap: 8,
+    maxWidth: "100%",
     minHeight: TOUCH,
     paddingRight: 12,
     borderRadius: 8,
     overflow: "hidden",
   },
-  moreText: { fontSize: 17 },
+  moreText: { fontSize: 17, flexShrink: 1 },
   to: { fontSize: 15, lineHeight: 20 },
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {

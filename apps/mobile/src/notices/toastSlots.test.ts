@@ -53,9 +53,11 @@ it("keeps an unread refusal in Notices even when the owner has switched homes", 
       expect(toast).toMatchObject({ workspaceId: "shop", tone: "failure", body: notice?.body });
     else expect(toast).toBeUndefined();
   }
-  for (const kind of ["queued", "saved"] as const) {
-    expect(captureFeedback({ ...event, kind }, "other", list)).toEqual({});
-    expect(captureFeedback({ ...event, kind }, "shop", list).toast?.tone).toBe("success");
+  const home = { workspaceId: "shop", seq: 1 } as const;
+  const saved = { title: "Paper bags", path: "Incoming/bags.md", objectId: "o-1" } as const;
+  for (const kept of [{ kind: "queued" }, { kind: "saved", ...saved }] as const) {
+    expect(captureFeedback({ ...home, ...kept }, "other", list)).toEqual({});
+    expect(captureFeedback({ ...home, ...kept }, "shop", list).toast?.tone).toBe("success");
   }
 });
 
@@ -68,13 +70,19 @@ it("shows what a capture saved, and opens it where the server put it", () => {
     kind: "saved",
     title: "Paper bags",
     path: "Incoming/bags.md",
+    objectId: "o-1",
   } as const;
-  const { toast } = captureFeedback(saved, "shop", list, (path) => opened.push(path));
+  const { toast } = captureFeedback(saved, "shop", list, ({ path }) => opened.push(path));
   expect(toast).toMatchObject({ title: "Paper bags", body: "Saved to Incoming", landed: true });
   toast?.action?.onPress?.();
   expect(opened).toEqual(["Incoming/bags.md"]);
   // A capture still on this phone hasn't landed anywhere.
-  const queued = captureFeedback({ ...saved, kind: "queued" }, "shop", list).toast;
+  const queued = captureFeedback(
+    { workspaceId: "shop", seq: 3, kind: "queued" },
+    "shop",
+    list,
+    () => undefined,
+  ).toast;
   expect(queued?.landed).toBeUndefined();
   expect(queued?.action).toBeUndefined();
 });

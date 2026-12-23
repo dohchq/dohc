@@ -38,6 +38,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useVisible } from "../conversation/useVisible";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
@@ -67,7 +68,7 @@ import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStat
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
-import { LandsOnCapture } from "./LandsOnCapture";
+import { LandsOnCapture, useCaptureLanding } from "./captureLanding";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { useStartUpload } from "./UploadProvider";
 import {
@@ -312,6 +313,8 @@ function Files({
   const createAbort = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ path: string; requestId: string } | null>(null);
   const { data, apps, collections, captureQueue, runner } = useAccountStores();
+  const visible = useVisible();
+  const landing = useCaptureLanding(workspaceId, visible);
   const { bottom } = useSafeAreaInsets();
   const openApp = useOpenApp(apps, runner);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
@@ -730,7 +733,7 @@ function Files({
             </RowPressable>
           );
           return path === INBOX_COLLECTION_PATH ? (
-            <LandsOnCapture workspaceId={workspaceId}>{row}</LandsOnCapture>
+            <LandsOnCapture landing={landing}>{row}</LandsOnCapture>
           ) : (
             row
           );
@@ -739,6 +742,7 @@ function Files({
     },
     [
       theme,
+      landing,
       captureQueue,
       workspaceId,
       canEditFiles,

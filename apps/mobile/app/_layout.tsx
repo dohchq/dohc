@@ -92,8 +92,11 @@ function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
     const ev = captureState.lastEvent;
     if (!ev || ev.seq <= seenSeq.current) return;
     seenSeq.current = ev.seq;
-    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces, (path) =>
-      router.push(fileRoute("page", ev.workspaceId, path)),
+    const { toast, notice } = captureFeedback(
+      ev,
+      currentWorkspaceId,
+      workspaces,
+      ({ path, objectId }) => router.push(fileRoute("page", ev.workspaceId, path, { objectId })),
     );
     if (toast) show(toast);
     if (notice) notices?.add(notice);

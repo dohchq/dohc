@@ -1,5 +1,5 @@
 // A long press on the app icon offers capture: a static shortcut, which needs no app extension and no provisioning.
-// iOS hands it to modules/capture-shortcut, and Android opens its link itself. Both open dohc://capture (app/capture.tsx).
+// Both platforms hand it to modules/capture-shortcut, which opens dohc://capture (app/capture.tsx).
 const fs = require("fs");
 const path = require("path");
 const {
@@ -12,15 +12,17 @@ const {
 
 const TITLE = "Add to Incoming";
 
-// Lucide's square-pen, in the launcher's 24 dp icon.
+// Lucide's square-pen, 24 dp in the middle of the launcher's 48 dp icon, clear of its round mask.
 const icon = `<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
+  <group android:translateX="12" android:translateY="12">
   <path android:strokeColor="@color/colorPrimary" android:strokeWidth="2" android:strokeLineCap="round"
       android:strokeLineJoin="round" android:fillColor="#00000000"
       android:pathData="M12,3H5a2,2 0 0,0 -2,2v14a2,2 0 0,0 2,2h14a2,2 0 0,0 2,-2v-7" />
   <path android:strokeColor="@color/colorPrimary" android:strokeWidth="2" android:strokeLineCap="round"
       android:strokeLineJoin="round" android:fillColor="#00000000"
       android:pathData="M18.375,2.625a1,1 0 0,1 3,3l-9.013,9.014a2,2 0 0,1 -0.853,0.505l-2.873,0.84a0.5,0.5 0 0,1 -0.62,-0.62l0.84,-2.873a2,2 0 0,1 0.506,-0.852z" />
+  </group>
 </vector>
 `;
 
@@ -29,8 +31,8 @@ const shortcuts = (
 ) => `<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
   <shortcut android:shortcutId="capture" android:enabled="true" android:icon="@drawable/shortcut_capture"
       android:shortcutShortLabel="@string/shortcut_capture">
-    <intent android:action="android.intent.action.VIEW" android:data="dohc://capture"
-        android:targetPackage="${androidPackage}" android:targetClass="${androidPackage}.MainActivity" />
+    <intent android:action="android.intent.action.VIEW" android:targetPackage="${androidPackage}"
+        android:targetClass="app.dohc.captureshortcut.CaptureShortcutActivity" />
   </shortcut>
 </shortcuts>
 `;

@@ -34,7 +34,7 @@ function files(directory: string): string[] {
 
 const routes = () =>
   files(APP)
-    .filter((path) => !path.endsWith("_layout.tsx"))
+    .filter((path) => !/(?:_layout|\+native-intent)\.tsx$/.test(path))
     .map((path) => slashed(relative(APP, path)));
 
 describe("routes opened from a link", () => {

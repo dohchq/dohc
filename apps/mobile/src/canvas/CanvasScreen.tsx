@@ -27,7 +27,7 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
-import { LandsOnCapture } from "../home/LandsOnCapture";
+import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
 import { Check, ChevronDown, Inbox, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
@@ -184,6 +184,7 @@ function Overview() {
     [register, focused, dock],
   );
   const { workspaceId, instance, refresh, recheck, confirmFirst } = home;
+  const landing = useCaptureLanding(workspaceId, visible);
   const current =
     active &&
     data?.isOpen() &&
@@ -560,8 +561,8 @@ function Overview() {
                       marginTop: Math.min(32, delta / 3),
                     }}
                   >
-                    {workspaceId && incoming(card) ? (
-                      <LandsOnCapture workspaceId={workspaceId}>{widget}</LandsOnCapture>
+                    {incoming(card) ? (
+                      <LandsOnCapture landing={landing}>{widget}</LandsOnCapture>
                     ) : (
                       widget
                     )}
