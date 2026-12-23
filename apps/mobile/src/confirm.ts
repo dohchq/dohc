@@ -17,13 +17,23 @@ export interface Choices {
 
 type Sheet = (choices: Choices, answer: (index: number | null) => void) => void;
 let sheet: Sheet | null = null;
+let closeSheet: (() => void) | null = null;
 
 /** Android's menu sheet registers here while it's mounted (src/ChoiceSheet.tsx); the returned function unregisters. */
-export function showSheetWith(show: Sheet): () => void {
+export function showSheetWith(show: Sheet, close: () => void): () => void {
   sheet = show;
+  closeSheet = close;
   return () => {
-    if (sheet === show) sheet = null;
+    if (sheet !== show) return;
+    sheet = null;
+    closeSheet = null;
   };
+}
+
+/** Closes a menu whose screen has gone, as when a session ends under it. It answers as cancelled. */
+export function dismissChoices() {
+  if (Platform.OS === "ios") ActionSheetIOS.dismissActionSheet();
+  else closeSheet?.();
 }
 
 // The platform's own sheet: an action sheet on iOS. On Android, a menu of two or more choices is a Material bottom

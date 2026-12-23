@@ -79,6 +79,7 @@ export const workspaceWords = {
   captureOpen: "Open",
   captureChooseHome: "Choose where it goes",
   captureSavedIn: (home: string) => `Saved to Incoming in ${home}`,
+  captureQueuedIn: (home: string) => `Waiting to send to Incoming in ${home}`,
   captureEmptyError: "Enter a title, note, or link.",
   captureInvalidLink: "Enter a link starting with http:// or https://.",
   captureTooLarge: "This note is too large to send. Shorten it and try again.",

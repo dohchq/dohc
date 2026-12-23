@@ -24,7 +24,7 @@ import {
   type QueuedCapture,
 } from "../server/captureQueue";
 import { newFileRequestId } from "../server/fileWrites";
-import { askDiscardEdits, choose } from "../confirm";
+import { askDiscardEdits, choose, dismissChoices } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
@@ -152,6 +152,14 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   );
   const pending = useRef(false);
   const queued = useRef(false);
+  const choosing = useRef(false);
+  // The menu names this account's homes, so it goes with the form.
+  useEffect(
+    () => () => {
+      if (choosing.current) dismissChoices();
+    },
+    [open],
+  );
   useLayoutEffect(() => {
     pending.current = false;
     queued.current = false;
@@ -176,7 +184,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
     setRequest(start.request);
-    if (!open || draft || !signIn) return;
+    // What another app shared goes with its sign-in, as it does before a form holds it.
+    if (!open || draft || shared || !signIn) return;
     const { epoch } = unsentCaptures;
     return () => {
       // The server ending the session takes the form down without asking. The same account finds its note again.
@@ -229,13 +238,13 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         ...(draft ? { replaces: [draft.requestId] } : {}),
       });
       queued.current = true;
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();
     } catch {
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
@@ -245,10 +254,14 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   // A try already kept belongs to its home, and so does a draft.
-  const movable = !draft && !request && !saving && homes.length > (home ? 1 : 0);
+  const movable = !draft && !request && !saving && homes.some((w) => w.workspaceId !== home?.id);
   const chooseHome = async () => {
     const options = homes.map((w) => ({ label: workspaceName(w) }));
+    const stillOpen = showing();
+    choosing.current = true;
     const picked = await choose({ title: workspaceWords.captureChooseHome, options });
+    choosing.current = false;
+    if (!stillOpen() || pending.current) return;
     const to = picked === null ? null : homes[picked];
     if (!to) return;
     setChosen(true);

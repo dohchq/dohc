@@ -55,7 +55,9 @@ it("keeps an unread refusal in Notices even when the owner has switched homes", 
   }
   const home = { workspaceId: "shop", seq: 1 } as const;
   const saved = { title: "Paper bags", path: "Incoming/bags.md", objectId: "o-1" } as const;
-  expect(captureFeedback({ ...home, kind: "queued" }, "other", list)).toEqual({});
+  expect(captureFeedback({ ...home, kind: "queued" }, "other", list).toast?.title).toBe(
+    "Waiting to send to Incoming in Print fair",
+  );
   const elsewhere = captureFeedback({ ...home, kind: "saved", ...saved }, "other", list, () => {});
   expect(elsewhere.toast).toMatchObject({
     title: "Paper bags",

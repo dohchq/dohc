@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
-import { createSharedText } from "./sharedText";
+import { createSharedText, type SharedItem } from "./sharedText";
 
 const signedIn = (userId: string): AccountState => ({
   status: "signed-in",
@@ -14,18 +14,40 @@ const signedOut: AccountState = {
   pendingSignOut: null,
 };
 
-function setUp(state: AccountState) {
-  const waiting: { text: string; title: string | null }[] = [];
+/** The list SharedTextModule.kt keeps, whose event reaches JavaScript only when the test delivers it. */
+function nativeShares() {
+  let session: number | null = null;
+  let waiting: { id: number; text: string; session: number | null }[] = [];
   const heard = new Set<() => void>();
-  const followers = new Set<() => void>();
-  const store = createSharedText({
-    take: () => waiting.shift() ?? null,
-    addListener: (_, listener) => (heard.add(listener), { remove: () => heard.delete(listener) }),
-  });
-  const share = (text: string) => {
-    waiting.push({ text, title: null });
-    for (const listener of heard) listener();
+  return {
+    follow(next: number): readonly SharedItem[] {
+      if (session !== null && session !== 0 && session !== next) waiting = [];
+      waiting = waiting.map((share) => ({ ...share, session: share.session ?? next }));
+      session = next;
+      return waiting.map(({ id, text, session: arrived }) => ({
+        id,
+        text,
+        title: "",
+        unclaimed: arrived === 0,
+      }));
+    },
+    remove(id: number) {
+      waiting = waiting.filter((share) => share.id !== id);
+    },
+    addListener: (_: "onShared", listener: () => void) => (
+      heard.add(listener),
+      { remove: () => void heard.delete(listener) }
+    ),
+    arrive: (text: string) => void waiting.push({ id: waiting.length + 1, text, session }),
+    deliver: () => heard.forEach((listener) => listener()),
+    waiting: () => waiting.map((share) => share.text),
   };
+}
+
+function setUp(state: AccountState) {
+  const native = nativeShares();
+  const followers = new Set<() => void>();
+  const store = createSharedText(native);
   const become = (next: AccountState) => {
     state = next;
     for (const listener of followers) listener();
@@ -35,7 +57,11 @@ function setUp(state: AccountState) {
       state: () => state,
       subscribe: (listener) => (followers.add(listener), () => followers.delete(listener)),
     });
-  return { store, share, become, follow };
+  const share = (text: string) => {
+    native.arrive(text);
+    native.deliver();
+  };
+  return { native, store, share, become, follow };
 }
 
 it("never offers a share to an account other than the one it arrived in", () => {
@@ -52,17 +78,32 @@ it("never offers a share to an account other than the one it arrived in", () => 
   expect(store.next()).toBeNull();
 });
 
-it("claims a share from a cold launch once it knows who is signed in", () => {
-  const { store, share, become, follow } = setUp({ status: "loading" });
-  share("Before launch");
+it.each([
+  ["Sign out or a 401", [signedOut, signedIn("ben")]],
+  ["another sign-in", [signedIn("ben")]],
+])("drops a share whose event is still on its way at %s", (_, states) => {
+  const { native, store, become, follow } = setUp(signedIn("ana"));
   follow();
+  native.arrive("Ana's link");
+  for (const state of states) become(state);
+  native.deliver();
+  expect(native.waiting()).toEqual([]);
+  expect(store.next()).toBeNull();
+});
+
+it("claims a share from a cold launch once it knows who is signed in", () => {
+  const { native, store, become, follow } = setUp({ status: "loading" });
+  native.arrive("Before launch");
+  follow();
+  expect(store.next()).toBeNull();
+  become({ status: "unreadable" });
   expect(store.next()).toBeNull();
   become(signedIn("ana"));
   expect(store.next()).toMatchObject({ text: "Before launch", unclaimed: false });
 });
 
 it("keeps a share that arrives signed out, and leaves its home to be chosen", () => {
-  const { store, share, become, follow } = setUp(signedOut);
+  const { native, store, share, become, follow } = setUp(signedOut);
   const stop = follow();
   share("While signed out");
   expect(store.next()).toBeNull();
@@ -70,10 +111,12 @@ it("keeps a share that arrives signed out, and leaves its home to be chosen", ()
   const next = store.next()!;
   expect(next).toMatchObject({ text: "While signed out", unclaimed: true });
   share("Second");
-  expect(store.get(next.id)).toBe(next);
+  expect(store.get(next.id)).toEqual(next);
   store.remove(next.id);
   expect(store.get(next.id)).toBeNull();
   expect(store.next()).toMatchObject({ text: "Second", unclaimed: false });
+  // What waits stays on the native list, which holds its limit, until a form takes it.
+  expect(native.waiting()).toEqual(["Second"]);
   stop();
   share("After");
   expect(store.next()).toMatchObject({ text: "Second" });
