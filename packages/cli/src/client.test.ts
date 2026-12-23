@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer } from "node:net";
+import { createServer, type Server, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,9 +9,15 @@ import { DohcCliError } from "./errors";
 import { CLI_PROTOCOL_VERSION } from "./protocol";
 
 const TOKEN = "a".repeat(64);
+const MAY_HAVE_HAPPENED =
+  "desktop app closed the connection before it answered. If you asked for a change, check whether it happened before you try again.";
 const cleanupDirs: string[] = [];
+const servers: Server[] = [];
 
 afterEach(async () => {
+  await Promise.all(
+    servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))),
+  );
   await Promise.all(cleanupDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -24,6 +30,21 @@ async function tempStateDir(withToken = true): Promise<string> {
 
 async function describeEndpoint(stateDir: string, pipeName: string): Promise<void> {
   await writeFile(join(stateDir, "dohc-cli-endpoint"), `${pipeName}\n`);
+}
+
+// A desktop app at this state dir that takes the start of a request and never answers.
+async function listen(stateDir: string, onRequest: (socket: Socket) => void): Promise<void> {
+  const windows = process.platform === "win32";
+  const path = windows
+    ? `\\\\.\\pipe\\dohc-cli-${randomBytes(16).toString("hex")}`
+    : join(stateDir, "dohc-cli.sock");
+  const server = createServer((socket) => {
+    socket.on("error", () => undefined);
+    socket.once("data", () => onRequest(socket));
+  });
+  servers.push(server);
+  await new Promise<void>((resolve) => server.listen(path, resolve));
+  if (windows) await describeEndpoint(stateDir, path);
 }
 
 describe("sendCliRequest", () => {
@@ -242,41 +263,53 @@ describe("sendCliRequest", () => {
     expect(transport).not.toHaveBeenCalled();
   });
 
-  it.each(["closes", "breaks"] as const)(
-    "says a sent change may have happened when the desktop app %s the connection before it answers",
-    async (how) => {
-      const stateDir = await tempStateDir();
-      const name = `dohc-cli-${randomBytes(16).toString("hex")}`;
-      const socketPath =
-        process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(stateDir, "dohc-cli.sock");
-      if (process.platform === "win32") await describeEndpoint(stateDir, socketPath);
-      let received = 0;
-      const server = createServer((socket) => {
-        socket.on("error", () => undefined);
-        socket.once("data", () => {
-          received += 1;
-          if (how === "closes") socket.end();
-          else socket.destroy();
-        });
-      });
-      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
-      try {
-        await expect(
-          sendCliRequest(
-            {
-              protocolVersion: CLI_PROTOCOL_VERSION,
-              verb: "groups",
-              args: { cwd: "/workspace", actor: "agent" },
-            },
-            { stateDir },
-          ),
-        ).rejects.toThrow(
-          "desktop app closed the connection before it answered. If you asked for a change, check whether it happened before you try again.",
-        );
-        expect(received).toBe(1);
-      } finally {
-        await new Promise((resolve) => server.close(resolve));
-      }
-    },
-  );
+  it("says a sent change may have happened when the desktop app closes the connection before it answers", async () => {
+    const stateDir = await tempStateDir();
+    await listen(stateDir, (socket) => socket.end());
+    await expect(
+      sendCliRequest(
+        {
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          verb: "groups",
+          args: { cwd: "/workspace", actor: "agent" },
+        },
+        { stateDir },
+      ),
+    ).rejects.toThrow(MAY_HAVE_HAPPENED);
+  });
+
+  it("never sends a request again to another desktop app when the first one breaks the connection", async () => {
+    const home = await mkdtemp(join(tmpdir(), "dohc-cli-"));
+    cleanupDirs.push(home);
+    const first = join(home, "dohc");
+    const second = join(home, "@dohc", "desktop");
+    for (const dir of [first, second]) {
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "dohc-cli-token"), `${TOKEN}\n`);
+    }
+    // Gone partway through the request, which the client sees as an error.
+    await listen(first, (socket) => socket.destroy());
+    const resent = vi.fn((socket: Socket) => void socket.end());
+    await listen(second, resent);
+    await expect(
+      sendCliRequest(
+        {
+          protocolVersion: CLI_PROTOCOL_VERSION,
+          verb: "fileWrite",
+          args: {
+            cwd: "/workspace",
+            actor: "agent",
+            requestId: "write-1",
+            files: [{ path: "plan.md", contentBase64: "A".repeat(8 * 1024 * 1024) }],
+          },
+        },
+        {
+          env: { XDG_CONFIG_HOME: home, APPDATA: home },
+          homeDir: home,
+          platform: process.platform === "win32" ? "win32" : "linux",
+        },
+      ),
+    ).rejects.toThrow(MAY_HAVE_HAPPENED);
+    expect(resent).not.toHaveBeenCalled();
+  });
 });
