@@ -3311,6 +3311,7 @@ const desktopChatBookmarks = createDesktopChatBookmarks({
   warmCredentialCache,
   localUserId,
   sharedViewOf,
+  filesWritten: (workspaceId, paths) => notifyRenderer({ workspaceId, paths }),
   activity: {
     listOpenWorkspaceIds: () => activity.listOpenWorkspaceIds(),
     engineCaptureFor: (workspaceId, rootPath) => activity.engineCaptureFor(workspaceId, rootPath),

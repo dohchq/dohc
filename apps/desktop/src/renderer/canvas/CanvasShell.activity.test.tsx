@@ -67,6 +67,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
+  const held: { lookup?: Promise<void> } = {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -109,6 +110,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
       if (firstLookupError && known.size === 0) throw firstLookupError;
+      await held.lookup;
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
@@ -209,6 +211,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
     after,
     known,
     failing,
+    held,
     notifyRenderer,
     statusChanged: callbacks.notifyStatusChanged,
     sync: callbacks.createRelayOnChange(entry),
@@ -280,6 +283,24 @@ it("looks again on a status change after one widget's lookup failed and kept its
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
   home.failing.add(reference);
   await home.after(() => home.sync({ files: true }));
+  home.failing.clear();
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("looks again after a lookup that failed for one widget, when the status changed while it ran", async () => {
+  const other = "b".repeat(43);
+  const second = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: other };
+  const home = await openHome([card, second]);
+  home.known.set(reference, "Notes/moved.md").set(other, "Notes/other.md");
+  await home.after(() => home.sync({ files: true }));
+  home.failing.add(reference);
+  let release = () => {};
+  home.held.lookup = new Promise((resolve) => (release = resolve));
+  await home.after(() => home.sync({ files: true }));
+  expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+  // The held lookup asks for the failed widget alone, then all of it runs once more.
+  expect(await home.after(() => release())).toMatchObject({ links: 3 });
   home.failing.clear();
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });

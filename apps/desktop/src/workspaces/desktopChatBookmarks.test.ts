@@ -148,6 +148,7 @@ function fixture() {
   const sharedViewOf = vi.fn(() => false);
   const engineCaptureFor = vi.fn(() => capture);
   const linkedChatStoreFor = vi.fn(() => store);
+  const filesWritten = vi.fn();
   const owner = createDesktopChatBookmarks({
     findWorkspace: () => workspace,
     requireWorkspaceAuthority: (id) => authorities.acquire(id),
@@ -163,6 +164,7 @@ function fixture() {
     warmCredentialCache,
     localUserId: () => "owner",
     sharedViewOf,
+    filesWritten,
     activity: { listOpenWorkspaceIds: () => [workspace.workspaceId], engineCaptureFor },
   });
   return {
@@ -178,6 +180,7 @@ function fixture() {
     sharedViewOf,
     engineCaptureFor,
     linkedChatStoreFor,
+    filesWritten,
     state() {
       const lease = authorities.acquire(workspace.workspaceId);
       lease.release();
@@ -230,6 +233,25 @@ describe("desktop chat bookmarks", () => {
       projectionObjectId: "durable-id",
       projectionPath: test.bookmark.destinationPath,
     });
+  });
+
+  // The pull or message that marked the bookmark names no file.
+  it("reports the files a projection or an archive may have written, even when it fails", async () => {
+    const test = fixture();
+    const page = test.bookmark.destinationPath;
+    await test.owner.projectPendingChatBookmarks("workspace");
+    expect(test.filesWritten.mock.calls).toEqual([["workspace", [page]]]);
+    await test.owner.projectPendingChatBookmarks("workspace");
+    expect(test.filesWritten).toHaveBeenCalledTimes(1);
+
+    await test.owner.archiveChatBookmark(test.workspace, test.capture, "owner", "bookmark");
+    const archived = "Bookmarks/Chats/Archived/Chat--thread--g2.md";
+    expect(test.filesWritten).toHaveBeenLastCalledWith("workspace", [page, archived]);
+
+    const failing = fixture();
+    failing.capture.writeGeneratedTextFile.mockRejectedValueOnce(new Error("cut off"));
+    await failing.owner.projectPendingChatBookmarks("workspace");
+    expect(failing.filesWritten.mock.calls).toEqual([["workspace", [page]]]);
   });
 
   it("serializes duplicate projections and archives on the same bookmark lane", async () => {
