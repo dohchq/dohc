@@ -61,6 +61,8 @@ export type InkProps = {
 type Props = InkProps & {
   placements: readonly Placement[];
   boundsRef: RefObject<Bounds | undefined>;
+  // Placements are on their way to where they were already drawn once.
+  sliding?: boolean;
 };
 const tools = {
   Pen: PenLine,
@@ -229,7 +231,7 @@ function useStableInkPlacements(placements: readonly Placement[]) {
 }
 
 export function CanvasInk(props: Props) {
-  const { ctx, active, close, boundsRef, placements, cards } = props;
+  const { ctx, active, close, boundsRef, placements, cards, sliding } = props;
   const { folder, workspaceId } = ctx;
   useLayoutEffect(registerCanvasHand, []);
   const path = inkPath(folder);
@@ -328,11 +330,15 @@ export function CanvasInk(props: Props) {
   const request = useRequestSequence([session, active, props.canAsk, ctx.channel.id]);
   const ready = useEffectEvent(props.onReady);
   useLayoutEffect(() => {
-    boundsRef.current = inkBounds(marks.map((m) => m.box));
-    return () => {
+    // Fit to canvas frames where the drawing ends up, not where a slide has it.
+    if (!sliding) boundsRef.current = inkBounds(marks.map((m) => m.box));
+  }, [boundsRef, marks, sliding]);
+  useLayoutEffect(
+    () => () => {
       boundsRef.current = undefined;
-    };
-  }, [boundsRef, marks]);
+    },
+    [boundsRef],
+  );
   useLayoutEffect(() => {
     if (session && !initial && session.current().length) ready();
   }, [session, initial]);

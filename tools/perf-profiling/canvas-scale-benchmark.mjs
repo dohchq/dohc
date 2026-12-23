@@ -1147,7 +1147,7 @@ async function main() {
       "The fixture cache key covers the generator, seed format, tier and seed, not the engine store schema. A snapshot from a newer engine fails the prime integrity check and stops the run.",
       "Milestone checks run at most once per animation frame, when the DOM mutated since the last check or every fourth frame otherwise; a frame check that matches counts that frame as the paint. Visibility uses Element.checkVisibility where available.",
       "heavySettled waits for the PDF's first page to be drawn (.cv-pdf aria-busy false). Reports before this change counted the blank page canvas mounting, so the comparator marks heavySettledMs redefined.",
-      "switch.heavyReturn is the second visit to Heavy in a run; inkEdit then draws one Pen stroke on Heavy's sketch and undoes it. Both run before the settled reopen, typing and gesture journeys.",
+      "switch.heavyReturn is the second visit to Heavy in a run; inkEdit then draws one Pen stroke on Heavy's sketch and undoes it, and tidy ties arrows to its widgets, lines the widgets up and undoes that. All run before the settled reopen, typing and gesture journeys.",
       "idle.visibleProduct pauses the fixture apps' own tickers (app-01 on Primary repaints every 250 ms) and runs after the visible and minimized windows, for min(idle seconds, 30) s.",
     ],
   };
@@ -2214,6 +2214,80 @@ async function main() {
       return result;
     }
 
+    // The seeded sketch has no marks tied to widgets, so draw arrows from each widget on screen to the
+    // next one with the Arrow tool. They redraw on every frame their widgets move.
+    async function tieArrows(instance, hero) {
+      const page = instance.page;
+      const scope = `[data-current-canvas="${hero.id}"]`;
+      const marks = page.locator(`${scope} svg.cv-ink-surface [data-mark]`);
+      await page.locator('button[aria-label="Fit to canvas"]').click();
+      await sleep(500);
+      const before = await marks.count();
+      await page.locator('button[aria-label="Draw on canvas"]').first().click();
+      await page
+        .locator(`${scope} svg.cv-ink-surface[data-tool="Pen"]`)
+        .waitFor({ state: "attached", timeout: 60000 });
+      await page.locator(`${scope} .cv-ink-tools button[aria-label="Arrow"]`).click();
+      const ends = await page.locator(`${scope} .cv-card`).evaluateAll((cards) => {
+        const boxes = cards.map((card) => card.getBoundingClientRect());
+        const open = ({ x, y }) => !!document.elementFromPoint(x, y)?.closest(".cv-ink-surface");
+        return boxes
+          .slice(1)
+          .map((to, i) => [
+            { x: boxes[i].right, y: boxes[i].top + boxes[i].height / 2 },
+            { x: to.left, y: to.top + to.height / 2 },
+          ])
+          .filter((pair) => pair.every(open))
+          .slice(0, 20);
+      });
+      for (const [from, to] of ends) {
+        await page.mouse.move(from.x, from.y);
+        await page.mouse.down();
+        await page.mouse.move(to.x, to.y, { steps: 3 });
+        await page.mouse.up();
+      }
+      await page.locator(`${scope} button[aria-label="Done drawing"]`).click();
+      await sleep(500);
+      const tied = (await marks.count()) - before;
+      if (!tied) throw Error("No arrows were tied to widgets");
+      return tied;
+    }
+
+    // Tidy widgets on a canvas with a large sketch, then its Undo. Every widget changes place at once
+    // and takes its tied arrows along, so frames covers the ink and the widgets together.
+    async function tidyJourney(instance, hero) {
+      const page = instance.page;
+      await ensureOn(instance, hero);
+      const tied = await tieArrows(instance, hero);
+      const places = () =>
+        page
+          .locator(`[data-current-canvas="${hero.id}"] .cv-card`)
+          .evaluateAll((cards) =>
+            Object.fromEntries(cards.map((card) => [card.dataset.cvId, card.style.transform])),
+          );
+      const settled = async (before) => {
+        await sleep(400);
+        const after = await places();
+        return Object.keys(after).filter((id) => after[id] !== before[id]).length;
+      };
+      const before = await places();
+      await page.locator('button[aria-label="Workspace menu"]').click();
+      const item = page.locator('[role="menuitem"]', { hasText: "Tidy widgets" });
+      await item.waitFor();
+      await sleep(300);
+      const result = { tied };
+      result.frames = await frames(instance, async () => {
+        await item.click();
+        result.moved = await settled(before);
+      });
+      if (!result.moved) throw Error("Tidy moved no widgets");
+      result.undoFrames = await frames(instance, async () => {
+        await page.getByRole("button", { name: "Undo", exact: true }).first().click();
+        result.leftMoved = await settled(before);
+      });
+      return result;
+    }
+
     async function libraryJourney(instance, query) {
       const page = instance.page;
       const open = await measure(
@@ -2645,6 +2719,10 @@ async function main() {
               await sleep(1500);
               result.interaction.inkEdit = await attempt("ink-edit", () =>
                 traced(instance, "ink-edit", () => inkEditJourney(instance, heroes.heavy)),
+              );
+              await sleep(1500);
+              result.interaction.tidy = await attempt("tidy", () =>
+                traced(instance, "tidy", () => tidyJourney(instance, heroes.heavy)),
               );
               await sleep(1500);
               await attempt("back-to-primary", () => ensureOn(instance, heroes.primary));
@@ -3080,6 +3158,13 @@ async function main() {
         maxHitchMs: pick(matureOk, (r) => r.interaction.inkEdit?.frames?.maxHitchMs),
         marksBefore: pick(matureOk, (r) => r.interaction.inkEdit?.marksBefore),
       },
+      tidy: {
+        p95Ms: pick(matureOk, (r) => r.interaction.tidy?.frames?.p95Ms),
+        maxHitchMs: pick(matureOk, (r) => r.interaction.tidy?.frames?.maxHitchMs),
+        undoP95Ms: pick(matureOk, (r) => r.interaction.tidy?.undoFrames?.p95Ms),
+        undoMaxHitchMs: pick(matureOk, (r) => r.interaction.tidy?.undoFrames?.maxHitchMs),
+        moved: pick(matureOk, (r) => r.interaction.tidy?.moved),
+      },
     };
     report.mature = {
       coldStart: { summary: startupSummary(matureOk) },
@@ -3226,6 +3311,10 @@ export function headlineMetrics(report) {
   put("mature.inkEdit.undoMs", metric(p50(i.inkEdit?.undoMs), "ms"));
   put("mature.inkEdit.frameP95Ms", metric(p50(i.inkEdit?.frameP95Ms), "ms"));
   put("mature.inkEdit.maxHitchMs", metric(p50(i.inkEdit?.maxHitchMs), "ms"));
+  put("mature.tidy.frameP95Ms", metric(p50(i.tidy?.p95Ms), "ms"));
+  put("mature.tidy.maxHitchMs", metric(p50(i.tidy?.maxHitchMs), "ms"));
+  put("mature.tidy.undoFrameP95Ms", metric(p50(i.tidy?.undoP95Ms), "ms"));
+  put("mature.tidy.undoMaxHitchMs", metric(p50(i.tidy?.undoMaxHitchMs), "ms"));
   const settle = report.settleRelease;
   if (settle && !settle.error) {
     put(
@@ -3303,6 +3392,11 @@ export function summaryMarkdown(report) {
   if (ink?.strokeMs?.n)
     journeys.push(
       `- inkEdit: one Pen stroke on Heavy's sketch of ${ink.marksBefore.p50} marks, then Undo drawing; ${ink.strokeMs.n} of ${runs.length} runs measured.`,
+    );
+  const tidied = report.mature?.interaction?.tidy;
+  if (tidied?.moved?.n)
+    journeys.push(
+      `- tidy: Tidy widgets on Heavy moved ${tidied.moved.p50} widgets, then Undo; ${tidied.moved.n} of ${runs.length} runs measured.`,
     );
   const product = report.mature?.idle?.visibleProduct;
   if (product && !product.error)

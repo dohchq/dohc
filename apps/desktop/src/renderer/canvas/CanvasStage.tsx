@@ -44,6 +44,7 @@ import {
   type Edge,
   type Guide,
 } from "./stageGeometry";
+import { useCardMotion } from "./cardMotion";
 import type { Bounds, Camera, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
@@ -80,13 +81,17 @@ interface Props {
   zoomLabel?: RefObject<HTMLButtonElement | null>;
   // False on a hidden warm canvas: its editors stay, their popovers don't.
   visible?: boolean;
+  // True until every widget here has loaded. Late ones appear without a motion.
+  loading?: boolean;
   activeId: string | null;
   expandedId: string | null;
   onCamera(camera: Camera, position: CanvasPosition | null): void;
   onFocus(id: string): void;
   // Without these, the stage only shows the arrangement: nothing moves,
   // resizes, leaves or lands on it.
-  onMove?(id: string, bounds: Bounds): void;
+  // A move that takes time to save settles its promise either way, and the
+  // widget stays where it was dropped until then.
+  onMove?(id: string, bounds: Bounds): void | Promise<void>;
   onReuse?(id: string, canvas: string): void;
   onExpand(id: string): void;
   onRemove?(id: string): void;
@@ -107,7 +112,9 @@ interface Gesture {
   pointerId?: number;
   handle?: HTMLElement;
   viewId?: string;
+  // The widget as it was on screen when grabbed, and where it was saved.
   placement?: Placement;
+  saved?: Bounds;
   edge?: Edge;
   tab?: HTMLElement;
   // The pointer's last place, and whether the key that turns snapping off is held.
@@ -176,20 +183,34 @@ function inkWorld(stage: HTMLElement) {
   return null;
 }
 
+// Widgets shown away from where they are saved: the one being dragged and any
+// that are sliding into place. `of` is the arrangement a slide is heading for.
+type Drafts = {
+  cards: ReadonlyMap<string, Bounds>;
+  sliding: boolean;
+  of: readonly Placement[];
+};
+
 const InkOverlay = memo(function InkOverlay(props: {
   ink: InkProps;
   boundsRef: RefObject<Bounds | undefined>;
   placements: readonly Placement[];
   subscribeDraft: (listener: () => void) => () => void;
-  getDraft: () => { id: string; bounds: Bounds } | null;
+  getDrafts: () => Drafts | null;
 }) {
-  const draft = useSyncExternalStore(props.subscribeDraft, props.getDraft);
+  const latest = useSyncExternalStore(props.subscribeDraft, props.getDrafts);
+  // A new arrangement renders once where it ends up, so the drawing can be
+  // measured there. The slide's next frame comes before the paint.
+  const drafts = latest?.sliding && latest.of !== props.placements ? null : latest;
   const placements = useMemo(
     () =>
-      draft
-        ? props.placements.map((p) => (p.id === draft.id ? { ...p, bounds: draft.bounds } : p))
+      drafts
+        ? props.placements.map((p) => {
+            const bounds = drafts.cards.get(p.id);
+            return bounds ? { ...p, bounds } : p;
+          })
         : props.placements,
-    [props.placements, draft],
+    [props.placements, drafts],
   );
   return (
     <CanvasInk
@@ -197,12 +218,25 @@ const InkOverlay = memo(function InkOverlay(props: {
       {...props.ink}
       boundsRef={props.boundsRef}
       placements={placements}
+      sliding={!!drafts?.sliding}
     />
   );
 });
 
 function CanvasStageInner(props: Props) {
-  const { placements, activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
+  const { activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
+  // Where widgets were dropped, until their moves are saved.
+  const [held, setHeld] = useState<ReadonlyMap<string, Bounds>>(() => new Map());
+  const placements = useMemo(
+    () =>
+      held.size
+        ? props.placements.map((p) => {
+            const bounds = held.get(p.id);
+            return bounds ? { ...p, bounds } : p;
+          })
+        : props.placements,
+    [props.placements, held],
+  );
   const stage = useRef<HTMLDivElement>(null);
   const plane = useRef<HTMLDivElement>(null);
   const frame = useRef<number | null>(null);
@@ -219,6 +253,7 @@ function CanvasStageInner(props: Props) {
   >(null);
   const draftCamera = useRef<Camera | null>(null);
   const draftCard = useRef<{ id: string; bounds: Bounds } | null>(null);
+  const drafts = useRef<Drafts | null>(null);
   const draftCardListeners = useRef(new Set<() => void>());
   const subscribeCardDraft = useCallback((listener: () => void) => {
     draftCardListeners.current.add(listener);
@@ -226,10 +261,18 @@ function CanvasStageInner(props: Props) {
       draftCardListeners.current.delete(listener);
     };
   }, []);
-  const getCardDraft = useCallback(() => draftCard.current, []);
-  const notifyCardDraft = useCallback(() => {
+  const getDrafts = useCallback(() => drafts.current, []);
+  function notifyCardDraft() {
+    const sliding = cardMotion.sliding();
+    const cards = new Map<string, Bounds>();
+    for (const [id, { at, to }] of sliding) cards.set(id, { ...to, x: at.x, y: at.y });
+    const dragged = draftCard.current;
+    if (dragged) cards.set(dragged.id, dragged.bounds);
+    drafts.current = cards.size
+      ? { cards, sliding: sliding.size > 0, of: shownPlacements.current }
+      : null;
     for (const listener of draftCardListeners.current) listener();
-  }, []);
+  }
   const guideElements = useRef<Record<Guide["axis"], HTMLElement | null>>({ x: null, y: null });
   const lifted = useRef<{ element: HTMLElement; by: number; motion: Animation } | null>(null);
   const lastHandle = useRef<string | null>(null);
@@ -337,6 +380,7 @@ function CanvasStageInner(props: Props) {
     [placements, order, renderBody, renderTitle],
   );
   const inkPlacements = useMemo(() => placements.filter((p) => !p.privateThread), [placements]);
+  const shownPlacements = useRef(inkPlacements);
   useLayoutEffect(() => {
     if (order.size !== contents.length || contents.some(({ p }) => !order.has(p.id)))
       setOrder(new Map(contents.map(({ p }, i) => [p.id, i])));
@@ -357,6 +401,31 @@ function CanvasStageInner(props: Props) {
   };
   const active = () =>
     stage.current && !stage.current.closest("[inert], [hidden]") && !hasBlockingModal();
+
+  const cardMotion = useCardMotion({
+    cards: cardElements,
+    placements,
+    expandedId,
+    still: props.visible === false || !!props.loading,
+    view: rect,
+    camera: () => draftCamera.current ?? shown.current,
+    onFrame() {
+      markMoving();
+      notifyCardDraft();
+      window.dispatchEvent(new Event(CANVAS_MOVED));
+    },
+  });
+  function move(id: string, bounds: Bounds) {
+    cardMotion.place(id, bounds);
+    const saving = props.onMove?.(id, bounds);
+    if (!saving) return;
+    setHeld((all) => new Map(all).set(id, bounds));
+    const release = () =>
+      setHeld((all) =>
+        all.get(id) === bounds ? new Map([...all].filter(([other]) => other !== id)) : all,
+      );
+    void saving.then(release, release);
+  }
 
   const step = useCallback(
     function next(time: number) {
@@ -573,6 +642,7 @@ function CanvasStageInner(props: Props) {
     gesture.current = g;
     travel.current = 0;
     if (g.placement) {
+      cardMotion.stop(g.placement.id);
       draftCamera.current = null;
       draftCard.current = { id: g.placement.id, bounds: g.placement.bounds };
       notifyCardDraft();
@@ -627,21 +697,26 @@ function CanvasStageInner(props: Props) {
         change(course?.to ?? next.camera, course);
       } else if (hadPanDraft) paint(shown.current);
     }
-    if (g.placement && next.bounds && !same(g.placement.bounds, next.bounds))
-      props.onMove?.(g.placement.id, next.bounds);
+    if (!g.placement || !next.bounds || same(g.placement.bounds, next.bounds)) return;
+    if (g.saved && same(g.saved, next.bounds)) return;
+    // A click that slips on a sliding widget leaves it where it was heading.
+    if (g.saved && travel.current <= CLICK_PX && !same(g.saved, g.placement.bounds)) return;
+    move(g.placement.id, next.bounds);
   }
 
   useLayoutEffect(() => {
+    shownPlacements.current = inkPlacements;
     const g = gesture.current;
-    if (!g) return;
-    const p = g.placement;
+    const p = g?.placement;
     const saved = p && placements.find((item) => item.id === p.id);
-    if (!active() || expandedId || (p && (!saved || !same(p.bounds, saved.bounds)))) {
+    if (g && (!active() || expandedId || (p && !(saved && same(g.saved!, saved.bounds))))) {
+      // Another edit moved it. It goes there from where it is on screen.
+      if (draftCard.current) cardMotion.place(draftCard.current.id, draftCard.current.bounds);
       finish();
-      return;
     }
     // A neighbor may have moved, so show where the widget would land now.
-    if (p) applyPreview(g, g.at);
+    else if (g && p) applyPreview(g, g.at);
+    cardMotion.arrive();
   });
 
   function escape() {
@@ -674,6 +749,7 @@ function CanvasStageInner(props: Props) {
     event.preventDefault();
     if (pan) event.stopPropagation();
     const handle = pan ? event.currentTarget : (grip ?? card!);
+    const at = p && cardMotion.at(p.id);
     begin({
       start: client(event),
       at: client(event),
@@ -682,7 +758,8 @@ function CanvasStageInner(props: Props) {
       samples: [],
       pointerId: event.pointerId,
       handle,
-      placement: pan ? undefined : p,
+      placement: pan || !p ? undefined : at ? { ...p, bounds: { ...p.bounds, ...at } } : p,
+      saved: p?.bounds,
       edge,
     });
     handle.focus({ preventScroll: true });
@@ -886,11 +963,15 @@ function CanvasStageInner(props: Props) {
     if (gesture.current || !target.matches(".cv-grip, :focus-visible") || !active()) return;
     if (activeId !== id) props.onFocus(id);
     if (expandedId || !target.matches(".cv-grip, .cv-head > button, .cv-settings")) return;
-    // Measure where the camera is going. The pending frame puts back what's on screen before anyone sees it.
+    // Measure where the camera and the widget are going. The pending frame puts back what's on screen
+    // before anyone sees it.
     if (frame.current !== null) paint(live.current);
     const area = rect();
+    const ahead = cardMotion.ahead(id);
     const b = target.getBoundingClientRect();
     if (!b.width || !b.height) return;
+    b.x += ahead.x * live.current.zoom;
+    b.y += ahead.y * live.current.zoom;
     const dx = Math.max(area.left + 16 - b.left, Math.min(0, area.right - 16 - b.right));
     const floor = area.bottom - footerRoom(area.width, props.tabs) - 8;
     const dy = Math.max(area.top + 64 - b.top, Math.min(0, floor - b.bottom));
@@ -942,7 +1023,8 @@ function CanvasStageInner(props: Props) {
       const [x, y] = dir;
       if (p) {
         const step = event.shiftKey ? 1 : 8;
-        props.onMove?.(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
+        if (props.onMove)
+          move(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
       } else {
         const c = shown.current;
         change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
@@ -1067,7 +1149,7 @@ function CanvasStageInner(props: Props) {
               id: "reset",
               label: "Reset size",
               icon: <RotateCcw size={15} />,
-              onSelect: () => onMove(p.id, { ...b, ...size }),
+              onSelect: () => void onMove(p.id, { ...b, ...size }),
             });
           if (onRemove && actions.length) actions.push("separator");
           if (onRemove)
@@ -1159,7 +1241,7 @@ function CanvasStageInner(props: Props) {
           boundsRef={drawingBounds}
           placements={inkPlacements}
           subscribeDraft={subscribeCardDraft}
-          getDraft={getCardDraft}
+          getDrafts={getDrafts}
         />
       )}
       {props.onMove &&
