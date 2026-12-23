@@ -1,1 +1,1 @@
-{"clients":[{"name":"win","runner":"windows-2025","artifact":"rc-desktop-Windows-x64","run":51386144241,"parts":["rows"]},{"name":"mac","runner":"macos-15","artifact":"rc-mac-arm64","run":51382675973,"parts":["rows"]}],"lane":true,"holdMinutes":80,"quotaBytes":20000000000}
+{"clients":[{"name":"phone","runner":"windows-2025","artifact":"rc-desktop-Windows-x64","run":51386144241,"parts":["sync"]}],"lane":true,"holdMinutes":85,"quotaBytes":20000000000}

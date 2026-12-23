@@ -630,6 +630,25 @@ test("two computers and a browser", async () => {
   expect([...one.errors, ...two.errors]).toEqual([]);
 });
 
+/** The phone is driven by hand from the lane's own emulator, so this computer waits for what it writes. */
+test("a computer and the phone trade edits", async () => {
+  test.setTimeout(70 * 60_000);
+  const pc = computer("phone-desk");
+  const web = await (await browserFor()).newPage();
+  const home = await secondComputer(pc, person("Ana"), web);
+  const page = () => read(home.rootPath, "Lisbon plan.md");
+  await within("the page reached this computer", 180, () => page().includes("Land at 10:40."));
+  await typeInto(pc, "Lisbon plan.md", " For the phone.");
+  await closeHomeFile(pc.page);
+  await shoot(pc.page, "phone-desk-ready");
+  const missing: string[] = [];
+  for (const text of ["From the phone.", "Phone offline.", "Phone reopened."])
+    await within(`"${text}" reached this computer`, 40 * 60, () => count(page(), text) === 1).catch(() => missing.push(text));
+  say(`the page ends as: ${JSON.stringify(page())}`);
+  await shoot(pc.page, "phone-desk-done");
+  expect(missing).toEqual([]);
+});
+
 test("a full account still receives, and marks what it could not send", async () => {
   const full = person("Full");
   const one = computer("full-one");
