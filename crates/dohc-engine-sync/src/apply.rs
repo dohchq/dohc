@@ -351,6 +351,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
     crate::settlement_publication::validate(envelope)?;
     let payload_json = envelope.payload_json()?;
     let passive = store.is_passive();
+    let mut moves = crate::large_file_names::NameMoves::plan(store, envelope)?;
     let result = store.write_with(faults, |tx| {
         if passive && let Some(cursor) = envelope.relay_seq {
             dohc_engine_storage::replica::advance_frontiers(tx, &envelope.workspace_id, cursor, 0)?;
@@ -410,10 +411,12 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         };
         let mutation_result = match server_refusal {
             Some(refusal) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
-            None => mutation(tx,envelope).map_err(|error| match error {
-                SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
-                error => error,
-            }),
+            None => crate::large_file_names::free_claimed_name_in_tx(tx, envelope, &mut moves)
+                .and_then(|()| mutation(tx, envelope))
+                .map_err(|error| match error {
+                    SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
+                    error => error,
+                }),
         };
         let admission = match mutation_result {
             Ok(MutationOutcome::Applied(value)) => {
@@ -447,6 +450,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
                      RELEASE dohc_replication_mutation",
                 )
                 .map_err(SyncError::persist)?;
+                moves.forget_renames();
                 let reason = match refusal_reason(&error) {
                     Some(reason) => {
                         recovered = crate::live_audit::refused_before(tx, envelope)?;
@@ -574,8 +578,18 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         if crashes(faults, FaultPoint::SyncBeforeApplyCommit) {
             return Err(SyncError::FaultCrash);
         }
+        // Last, so nothing after it but the commit can fail.
+        moves.run_in_tx(tx)?;
         Ok(admission)
     });
+    moves.finish(
+        store,
+        &envelope.workspace_id,
+        matches!(
+            &result,
+            Ok(TxnOutcome::Committed(_) | TxnOutcome::Crashed { committed: true })
+        ),
+    );
     let primary = match result {
         Ok(TxnOutcome::Committed(Admission::Applied(value))) => ApplyDisposition::Applied(value),
         Ok(TxnOutcome::Committed(Admission::Refused(refusal))) => {

@@ -8,11 +8,11 @@ use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults, StorageError, 
 use dohc_engine_testkit::engine_db_path;
 use serde_json::json;
 
-const FILM: &str = "film.mov";
-const LARGE: usize = 11 * FILE_PART_BYTES;
+pub(crate) const FILM: &str = "film.mov";
+pub(crate) const LARGE: usize = 11 * FILE_PART_BYTES;
 const MIB: u64 = 1024 * 1024;
 
-fn content(edit: u8) -> Vec<u8> {
+pub(crate) fn content(edit: u8) -> Vec<u8> {
     let mut bytes = vec![0xff; LARGE];
     for (at, part) in bytes.chunks_mut(FILE_PART_BYTES).enumerate() {
         part[0] = at as u8;
@@ -21,18 +21,18 @@ fn content(edit: u8) -> Vec<u8> {
     bytes
 }
 
-fn store(home: &Home) -> EngineStore {
+pub(crate) fn store(home: &Home) -> EngineStore {
     EngineStore::open(&engine_db_path(&home.scratch).unwrap(), 1).unwrap()
 }
 
 /// Save `bytes` as another program does, and let the scan see it.
-async fn save(home: &Home, path: &str, bytes: &[u8]) {
+pub(crate) async fn save(home: &Home, path: &str, bytes: &[u8]) {
     std::fs::write(home.root().join(path), bytes).unwrap();
     home.settle(&[path]);
     home.look().await;
 }
 
-fn head(home: &Home, version: &str, path: &str) -> Option<String> {
+pub(crate) fn head(home: &Home, version: &str, path: &str) -> Option<String> {
     home.head(version, path).map(|(sha256, _)| sha256)
 }
 
@@ -49,8 +49,15 @@ async fn home_with_film() -> Home {
         save(&home, path, &content(1)).await;
         assert_eq!(head(&home, "main", path), None);
     }
+    track_film(&mut home).await;
+    home
+}
+
+/// Place the film in the folder and track it.
+pub(crate) async fn track_film(home: &mut Home) {
+    save(home, FILM, &content(1)).await;
     home.close().await;
-    let mut store = store(&home);
+    let mut store = store(home);
     store.enable_large_files(1).unwrap();
     VersionedTextStore::new(&mut store)
         .capture_ingest_binary(
@@ -73,7 +80,6 @@ async fn home_with_film() -> Home {
         .unwrap();
     drop(store);
     home.reopen().await;
-    home
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

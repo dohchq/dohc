@@ -734,6 +734,23 @@ impl EngineService {
         let cancellation = OperationCancellation::new(ctx);
         if let Some(envelope) = params.envelope {
             enforce_workspace(&open, &envelope.workspace_id)?;
+            // It can move a large file, as a pull can.
+            let capture = if open
+                .actor
+                .can_track_large_files()
+                .await
+                .map_err(map_runtime)?
+            {
+                Some(tokio::select! {
+                    biased;
+                    () = cancellation.token.cancelled() => {
+                        return Err(cancellation.interruption("conflicts.resolve"));
+                    }
+                    guard = open.capture_apply_gate.lock() => guard,
+                })
+            } else {
+                None
+            };
             let result = open
                 .actor
                 .conflict_apply_replicated(
@@ -743,7 +760,9 @@ impl EngineService {
                     cancellation.token(),
                 )
                 .await
-                .map_err(map_runtime)?;
+                .map_err(map_runtime);
+            drop(capture);
+            let result = result?;
             // A replay reconciles too: the update its original owed may not
             // have run.
             if matches!(&result.primary, ApplyDisposition::Applied(_))
@@ -914,5 +933,61 @@ mod tests {
                 "reason": "conflict.open must describe an unresolved conflict"
             })
         );
+    }
+
+    /// Capture may be reading a large file that the resolve would move.
+    #[tokio::test]
+    async fn a_replicated_resolve_waits_for_capture_in_a_home_with_large_files() {
+        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
+        let supervisor: &'static crate::WorkspaceSupervisor =
+            Box::leak(Box::new(crate::WorkspaceSupervisor::new()));
+        let service = EngineService::with_supervisor(supervisor);
+        let opened = service
+            .workspace_open(
+                &RequestContext::unbounded(),
+                json!({
+                    "rootDir": scratch.path().to_string_lossy(),
+                    "workspaceId": "ws",
+                    "captureMode": "none",
+                }),
+            )
+            .await
+            .expect("open");
+        let handle: WorkspaceHandle =
+            serde_json::from_value(opened["workspace"].clone()).expect("handle");
+        let open = service.open(Some(&handle)).expect("open handle");
+        let resolve = async |deadline: Option<std::time::Instant>| {
+            let mut ctx = RequestContext::unbounded();
+            ctx.deadline = deadline;
+            let envelope = json!({
+                "workspaceId": "ws", "originId": "peer", "originSeq": 1, "relaySeq": 1,
+                "opKind": "conflict.resolve", "payload": {}, "recordedAtMs": 1,
+            });
+            service
+                .conflicts_resolve(
+                    &ctx,
+                    1,
+                    None,
+                    Some(handle.clone()),
+                    json!({ "envelope": envelope }),
+                    None,
+                )
+                .await
+                .map_err(|error| error.code)
+        };
+        let soon = || Some(std::time::Instant::now() + std::time::Duration::from_millis(200));
+        let capture = open.capture_apply_gate.lock().await;
+        assert_ne!(resolve(None).await.err(), Some(ErrorCode::DeadlineExceeded));
+        dohc_engine_storage::EngineStore::open(open.actor.database_path(), 1)
+            .expect("store")
+            .enable_large_files(1)
+            .expect("large files");
+        assert_eq!(
+            resolve(soon()).await.err(),
+            Some(ErrorCode::DeadlineExceeded)
+        );
+        drop(capture);
+        assert_ne!(resolve(None).await.err(), Some(ErrorCode::DeadlineExceeded));
+        service.workspace_close(Some(handle)).await.expect("close");
     }
 }

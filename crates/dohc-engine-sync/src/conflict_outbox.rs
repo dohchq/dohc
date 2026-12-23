@@ -43,6 +43,9 @@ pub(crate) fn pending_conflict_bundle_cuts_in_tx(
 /// All payload bytes and blob roots are validated before the first durable
 /// insert. The parent and its children still share the caller's transaction,
 /// so an immediate journal failure rolls the whole reviewed resolution back.
+///
+/// A conflict with a large file on any side stays local, since the bundle
+/// carries every side. Its effects on other files are sent as plain moments.
 pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
     tx: &Transaction<'_>,
     built: &BuiltConflictResolveV1,
@@ -61,6 +64,19 @@ pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
             recorded_at_ms: expected.effect_context.recorded_at_ms,
         },
     )?;
+    let payload = &validated.payload;
+    for head in [&payload.current, &payload.incoming, &payload.result] {
+        let Some(head) = head.present() else { continue };
+        if !dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)? {
+            continue;
+        }
+        if crate::workspace_replicates_with_relay_in_tx(tx, &payload.workspace_id)? {
+            for effect in &payload.effects {
+                crate::journal_moment_append_in_tx(tx, &payload.workspace_id, &effect.moment_id)?;
+            }
+        }
+        return Ok(());
+    }
     let payload_json = canonical_json(&built.value)?;
     crate::journal::validate_local_payload_json(
         &validated.payload.workspace_id,

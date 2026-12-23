@@ -253,22 +253,37 @@ pub(crate) fn journal_local_payload_json_in_tx(
     Ok((origin_id, origin_seq))
 }
 
-type MomentStoreCheck = fn() -> Result<(), SyncError>;
+type MomentStoreCheck = fn(again: bool) -> Result<(), SyncError>;
 
 thread_local! {
     static MOMENT_STORE_CHECK: std::cell::Cell<Option<MomentStoreCheck>> = const { std::cell::Cell::new(None) };
+    static WORKSPACE_FOLDER: std::cell::RefCell<Option<std::path::PathBuf>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Install the actor's store identity check on its writer thread.
-pub fn install_moment_store_check(check: MomentStoreCheck) {
+/// Install the actor's store identity check and the folder its workspace's
+/// files are in on its writer thread. The check looks once per command, or
+/// on every call that asks it to look again.
+pub fn install_moment_store_check(check: MomentStoreCheck, folder: std::path::PathBuf) {
     MOMENT_STORE_CHECK.set(Some(check));
+    WORKSPACE_FOLDER.set(Some(folder));
+}
+
+/// The folder this thread's workspace has its files in, when it has one.
+pub(crate) fn workspace_folder() -> Option<std::path::PathBuf> {
+    WORKSPACE_FOLDER.with_borrow(Clone::clone)
+}
+
+/// Refuse when this thread's store is no longer the one in its folder. `again`
+/// looks even when this command already has.
+pub(crate) fn check_store(again: bool) -> Result<(), SyncError> {
+    MOMENT_STORE_CHECK
+        .get()
+        .map_or(Ok(()), |check| check(again))
 }
 
 fn check_moment_store(op_kind: &str) -> Result<(), SyncError> {
-    if op_kind == "moment.append"
-        && let Some(check) = MOMENT_STORE_CHECK.get()
-    {
-        check()?;
+    if op_kind == "moment.append" {
+        check_store(false)?;
     }
     Ok(())
 }

@@ -2,8 +2,8 @@ use super::{
     VersionedTextStore, alias_object_id, blob_text, committed, get_file_object, get_moment,
     get_snapshot, hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request,
     moment_exists, next_moment_order, record_request, refuse_large_content_at_text_path,
-    require_writable_version, snapshot_text_view, upsert_snapshot,
-    validate_addressable_plaintext_path, validate_identifier, validate_moment_id,
+    refuse_tracked_file_at_text_path, require_writable_version, snapshot_text_view,
+    upsert_snapshot, validate_addressable_plaintext_path, validate_identifier, validate_moment_id,
     validate_moment_metadata, validate_plaintext_storable_path, version_is_active,
 };
 use crate::error::DomainError;
@@ -142,6 +142,7 @@ where
             return Err(DomainError::TargetPathExists);
         }
         refuse_large_content_at_text_path(conn, before.binary_sha256.as_deref(), &input.to_path)?;
+        refuse_tracked_file_at_text_path(conn, ws, &object_id, &input.to_path)?;
         if moment_exists(conn, ws, &input.moment_id)? {
             return Err(DomainError::DuplicateMomentId);
         }

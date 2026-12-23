@@ -25,6 +25,8 @@ mod hydration;
 mod journal;
 mod kept_replay;
 pub use kept_replay::replay_kept_format_two;
+mod large_file_names;
+pub use large_file_names::settle_file_moves;
 mod live_audit;
 mod model;
 mod moment_apply;

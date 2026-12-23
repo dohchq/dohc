@@ -1590,18 +1590,29 @@ impl EngineService {
         // A Collections update already admitted under the gate runs before
         // this pull places a page, and none is admitted until the pull is
         // between pages or done. Fetching does not enter this gate.
-        let pulling = if self.reconciles_collections_itself(open) {
+        let collections = self.reconciles_collections_itself(open);
+        // Capture must not read a large file under one name and record it
+        // after this page moved it to another.
+        let large_files = open
+            .actor
+            .can_track_large_files()
+            .await
+            .map_err(map_runtime)?;
+        let capture = if collections || large_files {
             let cancellation = OperationCancellation::new(ctx);
-            let _apply = tokio::select! {
+            Some(tokio::select! {
                 biased;
                 () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.applyPull")),
                 guard = open.capture_apply_gate.lock() => guard,
-            };
-            open.pulls_in_flight.fetch_add(1, Ordering::SeqCst);
-            Some(PullInFlight(&open.pulls_in_flight))
+            })
         } else {
             None
         };
+        let pulling = collections.then(|| {
+            open.pulls_in_flight.fetch_add(1, Ordering::SeqCst);
+            PullInFlight(&open.pulls_in_flight)
+        });
+        let capture = capture.filter(|_| large_files);
         let operation = RelayOperation::ApplyPull {
             workspace_id: open.workspace_id.clone(),
             page: Arc::clone(&page),
@@ -1609,7 +1620,9 @@ impl EngineService {
         };
         let outcome = self
             .relay_execute(ctx, open, configuration, operation, "sync.applyPull")
-            .await?;
+            .await;
+        drop(capture);
+        let outcome = outcome?;
         if matches!(&outcome, RelayOperationOutcome::PullRetry) {
             drop(pulling);
             open.pull_repair_retries.fetch_add(1, Ordering::SeqCst);

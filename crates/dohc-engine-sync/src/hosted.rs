@@ -591,7 +591,7 @@ fn held_by_departed(
 /// The path and version an op takes or writes through: a moment's after
 /// side, unless it deletes, a Y.Doc row's projection, and a resolve's one
 /// path.
-fn claimed_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
+pub(crate) fn claimed_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
     let payload = &op.payload;
     let (path, version) = match op.op_kind.as_str() {
         "moment.append" if payload["operation"] != "delete" => {

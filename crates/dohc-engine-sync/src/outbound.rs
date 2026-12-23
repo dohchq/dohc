@@ -283,6 +283,8 @@ impl PortableBefore {
 
 /// Project one committed domain moment into the relay-visible log.
 /// A checked delete stays local until its pending publication job is removed.
+/// A tracked large file's moments always stay local: the relay takes no blob
+/// that large, and one it refuses would stop every later change.
 ///
 /// The caller must check [`crate::workspace_replicates_with_relay_in_tx`]
 /// before this function because the local journal requires a sync identity.
@@ -302,7 +304,10 @@ pub fn journal_moment_append_in_tx(
             |row| row.get(0),
         )
         .map_err(SyncError::corrupt)?;
-    if recovery || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)? {
+    if recovery
+        || moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)?
+        || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)?
+    {
         return Ok(());
     }
     let (payload, recorded_at_ms) =
@@ -315,6 +320,61 @@ pub fn journal_moment_append_in_tx(
         recorded_at_ms,
     )?;
     mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+}
+
+fn moment_is_of_large_file_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    moment_id: &str,
+) -> Result<bool, SyncError> {
+    if !dohc_engine_storage::has_large_file_tables(tx)? {
+        return Ok(false);
+    }
+    let object_id: Option<String> = tx
+        .query_row(
+            "SELECT object_id FROM moments WHERE workspace_id=?1 AND moment_id=?2",
+            [workspace_id, moment_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    Ok(match object_id {
+        Some(object_id) => dohc_engine_storage::is_large_file(tx, workspace_id, &object_id)?,
+        None => false,
+    })
+}
+
+/// The fork point other devices get for a version. They never receive a large
+/// file's moments, so a fork made after one starts from the last moment before
+/// it that they do receive.
+fn sent_fork_moment_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    fork_moment_id: Option<&str>,
+) -> Result<Option<String>, SyncError> {
+    let Some(moment_id) = fork_moment_id else {
+        return Ok(None);
+    };
+    if !moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)? {
+        return Ok(Some(moment_id.to_owned()));
+    }
+    tx.query_row(
+        concat!(
+            "SELECT m.moment_id FROM moments f JOIN moments m \
+               ON m.workspace_id=f.workspace_id AND m.version_id=f.version_id \
+                 AND m.moment_order<f.moment_order \
+             WHERE f.workspace_id=?1 AND f.moment_id=?2 \
+               AND COALESCE(m.sync_record_only,0)=0 AND ",
+            dohc_engine_domain::exclude_capture_recovery_sql!("m"),
+            " AND NOT EXISTS (SELECT 1 FROM large_files l \
+                 WHERE l.workspace_id=m.workspace_id AND l.object_id=m.object_id) \
+             ORDER BY m.moment_order DESC LIMIT 1"
+        ),
+        [workspace_id, moment_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
 }
 
 fn checked_delete_is_pending_in_tx(
@@ -718,12 +778,21 @@ pub fn journal_version_create_in_tx(
             .as_str()
             .is_some_and(crate::path_policy::floor_ignores)
     });
+    // A large file stays local in every version.
+    let large = dohc_engine_storage::large_file_ids(tx, &record.workspace_id)?;
+    fork_snapshots.retain(|row| {
+        !row["objectId"]
+            .as_str()
+            .is_some_and(|object_id| large.contains(object_id))
+    });
+    let fork_moment_id =
+        sent_fork_moment_in_tx(tx, &record.workspace_id, record.fork_moment_id.as_deref())?;
     let header = serde_json::json!({
         "versionId": record.version_id,
         "name": record.name,
         "kind": record.kind.as_str(),
         "forkVersionId": record.fork_version_id,
-        "forkMomentId": record.fork_moment_id,
+        "forkMomentId": fork_moment_id,
         "createdAtMs": record.created_at_ms,
         "forkSnapshots": [],
     });
