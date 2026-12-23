@@ -3,7 +3,8 @@ import type { SqliteDb } from "./types";
 
 // Workspace membership was removed (ADR 0023). Its tables stay on a relay that
 // had them, and a new relay still creates them, so every relay has one schema
-// until a later migration drops them. Nothing reads or writes them.
+// until a later migration drops them. Nothing reads them, and only account
+// deletion writes them, to delete the account's rows.
 
 const MARKER = "workspace-members-v1";
 const MEMBERSHIPS = "sync_relay_workspace_memberships";
