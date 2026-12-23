@@ -486,9 +486,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         assertCurrentAttempt(attempt);
         if (!proceed) {
           if (pending === attempt && attempt.epoch === attemptEpoch) pending = null;
-          throw new Error(
-            "Sign-in cancelled. The other account's Collection copies and queued changes are still on this computer.",
-          );
+          throw new Error("Sign-in cancelled. dohc didn't remove anything from this computer.");
         }
       }
       await mutateStore(async () => {

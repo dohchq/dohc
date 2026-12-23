@@ -11650,11 +11650,13 @@ function registerIpcHandlers(): AgentDoors {
       const nextOwnerKey = datasetCopyOwnerKey(credentials);
       const pendingKeys =
         await ownerDatasetCopies.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey);
+      const copies = await ownerDatasetCopies.copiesSignInRemoves(nextOwnerKey);
+      // Read last, so a save that failed while dohc looked still counts.
       for (const key of unpersistedOfflineWrites.pendingKeysForOtherAccount(nextOwnerKey)) {
         pendingKeys.add(key);
       }
       const warning = accountSwitchWarning({
-        workspaces: await ownerDatasetCopies.workspacesLosingCopies(nextOwnerKey),
+        ...copies,
         queued: pendingKeys.size,
       });
       if (!warning) return true;

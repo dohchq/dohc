@@ -1070,9 +1070,7 @@ it("passes confirmAccountSwitch into cloudLogin.poll before credentials are save
     }) => {
       const ok = await options?.confirmCredentials?.(credentials);
       if (!ok) {
-        throw new Error(
-          "Sign-in cancelled. The other account's Collection copies and queued changes are still on this computer.",
-        );
+        throw new Error("Sign-in cancelled. dohc didn't remove anything from this computer.");
       }
       return { status: "complete" };
     },

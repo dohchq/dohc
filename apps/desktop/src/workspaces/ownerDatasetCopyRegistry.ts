@@ -348,26 +348,6 @@ export function createOwnerDatasetCopyRegistry(options: {
       [listing, ...closed, ...found, ...removed, intent, saving].find(rejected) ?? unreadable;
     if (failure) throw failure.reason;
   }
-  // The copies an account other than this one keeps in the known workspaces.
-  async function* copiesOfOthers(nextOwnerKey: string) {
-    await barrier.catch(() => undefined);
-    if (!loaded) await load();
-    const nextTag = ownerTag(nextOwnerKey);
-    let roots: string[];
-    try {
-      roots = [...new Set([...requested, ...options.workspaces()])];
-    } catch {
-      roots = [...requested];
-    }
-    for (const root of roots) {
-      const found = await realFolder(join(resolve(root), ...COPIES)).catch(() => null);
-      if (!found || found === "missing" || !found.real) continue;
-      for (const name of await readdir(found.folder).catch(() => [])) {
-        const tag = KEY.test(name) ? tagOf(name) : null;
-        if (tag !== null && tag !== nextTag) yield { root, tag, folder: join(found.folder, name) };
-      }
-    }
-  }
   // What the windows heard last. A folder no try has failed yet stays out of
   // it, so each try tells them what changed, even if they read before it.
   let told = JSON.stringify(leftover());
@@ -441,27 +421,83 @@ export function createOwnerDatasetCopyRegistry(options: {
       }
     },
     async pendingOfflineWriteKeysForOtherAccount(nextOwnerKey: string): Promise<Set<string>> {
-      const keys = new Set<string>();
-      for await (const { folder } of copiesOfOthers(nextOwnerKey))
-        for (const key of await pendingOfflineWriteKeysInFolder(folder)) keys.add(key);
-      return keys;
-    },
-    // The workspaces whose Collection copies signing in as `nextOwnerKey`
-    // removes: those of the account signed in here last, or of every other
-    // account when the record can't say which that was. Copies of an account
-    // that left before are on their way out already.
-    async workspacesLosingCopies(nextOwnerKey: string): Promise<string[]> {
-      const losing = new Set<string>();
-      for await (const { root, tag, folder } of copiesOfOthers(nextOwnerKey)) {
-        if (account !== undefined && tag !== account) continue;
-        // A folder with no database holds no records, such as the saved list's.
-        const database = await orMissing(lstat(join(folder, "replica.sqlite"))).catch(() => true);
-        if (database) losing.add(root);
+      await barrier.catch(() => undefined);
+      if (!loaded) await load();
+      const nextTag = ownerTag(nextOwnerKey);
+      let roots: string[];
+      try {
+        roots = [...new Set([...requested, ...options.workspaces()])];
+      } catch {
+        roots = [...requested];
       }
-      return [...losing];
+      const keys = new Set<string>();
+      for (const root of roots) {
+        const found = await realFolder(join(resolve(root), ...COPIES)).catch(() => null);
+        if (!found || found === "missing" || !found.real) continue;
+        const names = await readdir(found.folder).catch(() => []);
+        for (const name of names) {
+          if (!KEY.test(name)) continue;
+          const tag = tagOf(name);
+          if (tag === null || tag === nextTag) continue;
+          for (const key of await pendingOfflineWriteKeysInFolder(join(found.folder, name))) {
+            keys.add(key);
+          }
+        }
+      }
+      return keys;
     },
     async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
       return (await this.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey)).size;
+    },
+    // The workspaces whose Collection copies signing in as `nextOwnerKey`
+    // would remove, found as `sweep` finds them, and whether dohc could not
+    // look everywhere the sign-in will. Leaves out what goes either way: copies
+    // of an account that left before, once their removal is owed. A workspace
+    // that is not on this computer now can't be looked in.
+    async copiesSignInRemoves(
+      nextOwnerKey: string,
+    ): Promise<{ workspaces: string[]; unchecked: boolean }> {
+      await barrier.catch(() => undefined);
+      if (!loaded) await load();
+      const tag = ownerTag(nextOwnerKey),
+        leaving = account && account !== tag ? account : null,
+        keep = account === undefined ? tag : null,
+        gone = new Set(departed);
+      if (leaving) gone.add(leaving);
+      gone.delete(tag);
+      const roots = [...requested];
+      let unchecked = false;
+      if (leaving || keep || owed) {
+        try {
+          roots.push(...options.workspaces());
+        } catch {
+          unchecked = true;
+        }
+      }
+      const workspaces = new Set<string>();
+      for (const path of new Set([
+        ...left.keys(),
+        ...roots.map((root) => join(resolve(root), ...COPIES)),
+      ])) {
+        try {
+          const folders = await foldersOf(path, gone, keep);
+          if (folders === "missing") continue;
+          for (const folder of folders) {
+            const owner = tagOf(basename(folder));
+            // dohc opens no copy without a tag, so no one can read those now.
+            if (owner === null || owner === tag) continue;
+            if (departed.has(owner) && (owed || left.has(path) || left.has(folder))) continue;
+            const found = await realFolder(folder);
+            if (!found || found === "missing" || !found.real) continue;
+            // A folder with no database holds no records, such as the saved list's.
+            if (await orMissing(lstat(join(found.folder, "replica.sqlite"))))
+              workspaces.add(placeOf(path)!.root);
+          }
+        } catch {
+          unchecked = true;
+        }
+      }
+      return { workspaces: [...workspaces], unchecked: unchecked && !!(leaving || keep) };
     },
     // The workspaces where dohc could not remove a folder, and whether it
     // could not read its record of them.

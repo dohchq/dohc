@@ -333,6 +333,35 @@ describe("cloud device-flow login", () => {
     });
   });
 
+  it("saves nothing when the person cancels at the warning, and can start again", async () => {
+    const store = memoryStore();
+    const { impl } = fakeFetch({
+      "/api/auth/device/code": () => ({ body: DEVICE }),
+      "/api/auth/device/token": () => ({ body: { access_token: "session-token-xyz" } }),
+      "/api/auth/get-session": () => ({
+        body: { user: { email: "ice@dohc.test", id: "usr_ice" } },
+      }),
+    });
+    const login = createCloudLogin({ store, fetch: impl });
+    await login.start("https://cloud.test");
+    const asked: string[] = [];
+    await expect(
+      login.poll({
+        confirmCredentials: async ({ userId }) => {
+          asked.push(userId);
+          return false;
+        },
+      }),
+    ).rejects.toThrow("Sign-in cancelled. dohc didn't remove anything from this computer.");
+    expect(asked).toEqual(["usr_ice"]);
+    expect(store.saved).toBeNull();
+    await expect(login.poll()).rejects.toThrow("No cloud login in progress");
+    await login.start("https://cloud.test");
+    await expect(login.poll({ confirmCredentials: async () => true })).resolves.toMatchObject({
+      status: "complete",
+    });
+  });
+
   it("captures the Better Auth user id as the OPAQUE reactor identity (never the email)", async () => {
     // Security: the reactor author key is a replicated CRDT cell key, so
     // it must be the opaque Better Auth user id, never the raw email (PII would
