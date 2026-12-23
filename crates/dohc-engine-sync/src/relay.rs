@@ -267,6 +267,9 @@ pub struct BlobUploadRequest {
 }
 
 pub const MAX_BLOB_DOWNLOAD_BATCH: usize = 8;
+/// A typed update is a few bytes unless someone pastes. A larger one is read
+/// as any other blob is.
+pub const SMALL_BLOB_BYTES: usize = 16 * 1024;
 /// The most blobs one `share_blobs` call names. Each body may run to
 /// `MAX_INGEST_BLOB_BYTES`, so this bounds what a share pull holds at once.
 pub const MAX_SHARE_BLOB_BATCH: usize = MAX_BLOB_DOWNLOAD_BATCH;
@@ -282,6 +285,8 @@ pub struct BlobDownloadBatchRequest {
     pub workspace_id: String,
     pub replication_epoch: String,
     pub stream_identity: String,
+    /// Every blob here is a typed update, so the batch downloads all at once.
+    pub likely_small: bool,
     pub blobs: Vec<BlobDownloadSpec>,
 }
 
@@ -1000,6 +1005,11 @@ struct PreparedPullHydration {
     reference_page: (Vec<WorkReferenceMapping>, Option<String>, bool),
     repairs: BaseRepairAnswers,
     blob_refs: BTreeMap<String, BTreeSet<BlobKind>>,
+    typed_updates: BTreeSet<String>,
+    /// The batch before held no blob over `SMALL_BLOB_BYTES`. Until one has, a
+    /// batch downloads as files do: large updates that wait for each other can
+    /// miss the deadline, and a retry must then get them as it always did.
+    last_batch_small: bool,
     pending: Vec<MissingBlob>,
     next_blob_index: usize,
     stamp: StoreMutationStamp,
@@ -3432,6 +3442,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     BaseRepairPhase::Fetch(&mut repairs),
                 )?;
                 let blob_refs = blob_refs_to_apply(store, &ops)?;
+                let typed_updates = typed_update_blobs(&ops)?;
                 let (pending, stamp) = build_missing_blob_inventory(store, &blob_refs)?;
                 PreparedPullHydration {
                     workspace_id: workspace_id.to_owned(),
@@ -3447,6 +3458,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     reference_page,
                     repairs,
                     blob_refs,
+                    typed_updates,
+                    last_batch_small: false,
                     pending,
                     next_blob_index: 0,
                     stamp,
@@ -6621,7 +6634,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let blob_refs = blob_refs_to_apply(store, ops)?;
         let pending = collect_missing_blobs(store, &blob_refs)?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, faults)?;
+            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, false, faults)?;
         }
         Ok(())
     }
@@ -6644,7 +6657,19 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
             let end = (state.next_blob_index + MAX_BLOB_DOWNLOAD_BATCH).min(state.pending.len());
             let chunk = &state.pending[state.next_blob_index..end];
-            self.hydrate_missing_blob_chunk(store, workspace_id, identity, chunk, faults)?;
+            let likely_small = state.last_batch_small
+                && chunk
+                    .iter()
+                    .all(|blob| state.typed_updates.contains(&blob.sha256));
+            let largest = self.hydrate_missing_blob_chunk(
+                store,
+                workspace_id,
+                identity,
+                chunk,
+                likely_small,
+                faults,
+            )?;
+            state.last_batch_small = largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote
@@ -6665,14 +6690,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         Ok(())
     }
 
+    /// Stores one batch and returns the length of its largest blob.
     fn hydrate_missing_blob_chunk(
         &self,
         store: &mut EngineStore,
         workspace_id: &str,
         identity: &crate::SyncIdentity,
         chunk: &[MissingBlob],
+        likely_small: bool,
         faults: &dyn FaultInjector,
-    ) -> Result<(), RelayError> {
+    ) -> Result<usize, RelayError> {
         let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
         let response = self
             .transport
@@ -6680,6 +6707,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 workspace_id: workspace_id.to_owned(),
                 replication_epoch: identity.replication_epoch.clone(),
                 stream_identity: identity.stream_identity.clone(),
+                likely_small,
                 blobs: chunk
                     .iter()
                     .map(|blob| BlobDownloadSpec {
@@ -6693,6 +6721,19 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             return Err(RelayError::InvalidResponse);
         }
 
+        // The next fetch asks for a failed batch again as files are asked for.
+        // Storing part of it would regroup the rest, and large updates that
+        // used to be in two batches could then miss the deadline in one.
+        if likely_small
+            && let Some((blob, error)) = chunk
+                .iter()
+                .zip(&response.results)
+                .find_map(|(blob, result)| Some((blob, result.as_ref().err()?.clone())))
+        {
+            return Err(relabel_ceiling(error, blob.constraint, blob.limit_bytes));
+        }
+
+        let mut largest = 0;
         for (blob, result) in chunk.iter().zip(response.results) {
             let response = result
                 .map_err(|error| relabel_ceiling(error, blob.constraint, blob.limit_bytes))?;
@@ -6705,6 +6746,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     observed: ObservedBytes::Exact(response.bytes.len()),
                 });
             }
+            largest = largest.max(response.bytes.len());
             let verified = VerifiedBlob::verify(&blob.sha256, &response.bytes)
                 .map_err(|_| RelayError::BlobInvalid)?;
             for kind in &blob.kinds {
@@ -6730,8 +6772,27 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        Ok(())
+        Ok(largest)
     }
+}
+
+/// The blobs `ops` name only as typed updates. A document's full state, and any
+/// blob another op also names, is not one.
+fn typed_update_blobs(ops: &[ReplicationEnvelope]) -> Result<BTreeSet<String>, RelayError> {
+    let mut typed = BTreeSet::new();
+    let mut others = BTreeSet::new();
+    for op in ops {
+        let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
+        if op.op_kind == "ydoc.update"
+            && op.payload.get("isBaseState") == Some(&serde_json::Value::Bool(false))
+        {
+            typed.extend(refs);
+        } else {
+            others.extend(refs);
+        }
+    }
+    typed.retain(|sha256| !others.contains(sha256));
+    Ok(typed)
 }
 
 fn build_missing_blob_inventory(
@@ -11287,6 +11348,10 @@ mod wave2_relay_tests {
         blobs: HashMap<String, Vec<u8>>,
         pull_calls: AtomicUsize,
         download_calls: AtomicUsize,
+        requests: std::sync::Mutex<Vec<BlobDownloadBatchRequest>>,
+        /// Large blobs asked for all at once fail, and small ones beside them
+        /// arrive.
+        large_at_once_fails: bool,
         pending: AtomicBool,
         yield_once_per_download: bool,
         cross_conn_delete_during_first_chunk:
@@ -11341,6 +11406,7 @@ mod wave2_relay_tests {
             }
             self.pending.store(false, Ordering::SeqCst);
             self.download_calls.fetch_add(1, Ordering::SeqCst);
+            self.requests.lock().unwrap().push(req.clone());
             if let Some((db_path, sha_to_delete)) = self
                 .cross_conn_delete_during_first_chunk
                 .lock()
@@ -11364,11 +11430,18 @@ mod wave2_relay_tests {
                 .blobs
                 .into_iter()
                 .map(|spec| {
-                    self.blobs
+                    let bytes = self
+                        .blobs
                         .get(&spec.sha256)
                         .cloned()
-                        .map(|bytes| BlobDownloadResponse { bytes })
-                        .ok_or(RelayError::BlobMissing)
+                        .ok_or(RelayError::BlobMissing)?;
+                    if self.large_at_once_fails
+                        && req.likely_small
+                        && bytes.len() > SMALL_BLOB_BYTES
+                    {
+                        return Err(RelayError::InvalidResponse);
+                    }
+                    Ok(BlobDownloadResponse { bytes })
                 })
                 .collect();
             Ok(BlobDownloadBatchResponse { results })
@@ -11472,6 +11545,8 @@ mod wave2_relay_tests {
             blobs,
             pull_calls: AtomicUsize::new(0),
             download_calls: AtomicUsize::new(0),
+            requests: std::sync::Mutex::default(),
+            large_at_once_fails: false,
             pending: AtomicBool::new(false),
             yield_once_per_download: true,
             cross_conn_delete_during_first_chunk: std::sync::Mutex::new(Some((
@@ -11546,5 +11621,221 @@ mod wave2_relay_tests {
                 "every referenced blob including cross-connection deleted {sha} must be present"
             );
         }
+    }
+    struct TypedPull {
+        _scratch: ScratchDir,
+        store: EngineStore,
+        ops: Vec<ReplicationEnvelope>,
+        blobs: HashMap<String, Vec<u8>>,
+    }
+
+    impl TypedPull {
+        /// A page that starts with a document's full state.
+        fn new() -> (Self, String) {
+            let scratch = ScratchDir::new().unwrap();
+            let db_path = engine_db_path(&scratch).unwrap();
+            let mut store = EngineStore::open(&db_path, 1).unwrap();
+            crate::adopt_join_identity(
+                &mut store,
+                "ws-typed",
+                "local-origin",
+                "epoch-1",
+                "stream-1",
+                1,
+                &NoFaults,
+            )
+            .unwrap();
+            let mut pull = Self {
+                _scratch: scratch,
+                store,
+                ops: Vec::new(),
+                blobs: HashMap::new(),
+            };
+            let base = pull.update(b"the whole note".to_vec(), None);
+            (pull, base)
+        }
+
+        fn op(&mut self, op_kind: &str, payload: serde_json::Value) {
+            let index = self.ops.len() as i64;
+            self.ops.push(ReplicationEnvelope {
+                settlement_admission: None,
+                admitted_author_snapshot: None,
+                workspace_id: "ws-typed".to_owned(),
+                origin_id: "peer-origin".to_owned(),
+                origin_seq: index,
+                relay_seq: Some(index + 1),
+                op_kind: op_kind.to_owned(),
+                payload,
+                recorded_at_ms: 100 + index,
+            });
+        }
+
+        /// A typed update of the document `base` began, or a new full state.
+        fn update(&mut self, bytes: Vec<u8>, base: Option<&str>) -> String {
+            let sha = hex_sha256(&bytes);
+            self.blobs.insert(sha.clone(), bytes);
+            self.op(
+                "ydoc.update",
+                serde_json::json!({
+                    "versionId": "main", "objectId": "note", "path": "note.md",
+                    "contentKind": "plaintext", "updateBlobSha256": sha,
+                    "lineageClaimId": base.unwrap_or(&sha), "isBaseState": base.is_none(),
+                }),
+            );
+            sha
+        }
+
+        /// Typed updates whose hashes start in `hashes`, which decides their
+        /// place in the batches.
+        fn updates(&mut self, count: usize, len: usize, hashes: std::ops::Range<char>, base: &str) {
+            let updates = (0..=u16::MAX)
+                .map(|key| {
+                    let mut bytes = key.to_be_bytes().to_vec();
+                    bytes.resize(len, b'k');
+                    bytes
+                })
+                .filter(|bytes| hashes.contains(&hex_sha256(bytes).chars().next().unwrap()))
+                .take(count)
+                .collect::<Vec<_>>();
+            assert_eq!(updates.len(), count);
+            for bytes in updates {
+                self.update(bytes, Some(base));
+            }
+        }
+
+        /// One fetch, and what it asked for.
+        fn fetch(
+            &mut self,
+            large_at_once_fails: bool,
+        ) -> (Vec<BlobDownloadBatchRequest>, Result<(), RelayError>) {
+            let transport = SteppingHydrationTransport {
+                ops: self.ops.clone(),
+                blobs: self.blobs.clone(),
+                pull_calls: AtomicUsize::new(0),
+                download_calls: AtomicUsize::new(0),
+                requests: std::sync::Mutex::default(),
+                large_at_once_fails,
+                pending: AtomicBool::new(false),
+                yield_once_per_download: true,
+                cross_conn_delete_during_first_chunk: std::sync::Mutex::default(),
+            };
+            let client = RelaySyncClient::resuming(transport, PullContinuation::default());
+            for _ in 0..200 {
+                let fetched = match client.fetch_pull(&mut self.store, "ws-typed", &NoFaults) {
+                    Err(RelayError::Local(reason)) if reason == "relay-io-pending" => continue,
+                    fetched => fetched.map(drop),
+                };
+                if fetched.is_ok() {
+                    for (sha, bytes) in &self.blobs {
+                        assert_eq!(
+                            self.store.get_binary_blob(sha).unwrap().as_ref(),
+                            Some(bytes),
+                            "{sha} is stored whole"
+                        );
+                    }
+                }
+                let requests = std::mem::take(&mut *client.transport().requests.lock().unwrap());
+                return (requests, fetched);
+            }
+            panic!("the fetch never finished");
+        }
+    }
+
+    fn all_at_once(requests: &[BlobDownloadBatchRequest]) -> Vec<bool> {
+        requests
+            .iter()
+            .map(|request| {
+                assert_eq!(request.blobs.len(), MAX_BLOB_DOWNLOAD_BATCH);
+                request.likely_small
+            })
+            .collect()
+    }
+
+    #[test]
+    fn only_batches_of_typed_updates_download_all_at_once() {
+        let (mut pull, base) = TypedPull::new();
+        for key in 0..60_u8 {
+            pull.update(vec![b'k', key], Some(&base));
+        }
+        // The same bytes as an update and as a file are not only a typed update.
+        let also_a_file = pull.update(b"also a file".to_vec(), Some(&base));
+        pull.op(
+            "secret.file.put",
+            serde_json::json!({ "ciphertextSha256": also_a_file }),
+        );
+        let mut in_hash_order = pull.blobs.keys().cloned().collect::<Vec<_>>();
+        in_hash_order.sort();
+
+        let (requests, fetched) = pull.fetch(false);
+
+        fetched.unwrap();
+        let asked = requests
+            .iter()
+            .map(|request| {
+                request
+                    .blobs
+                    .iter()
+                    .map(|blob| blob.sha256.clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            asked,
+            in_hash_order
+                .chunks(MAX_BLOB_DOWNLOAD_BATCH)
+                .map(<[String]>::to_vec)
+                .collect::<Vec<_>>(),
+            "a batch holds the blobs it always did, each asked for once"
+        );
+        assert!(
+            !requests[0].likely_small,
+            "nothing is known to be small yet"
+        );
+        for request in &requests[1..] {
+            let only_typed = request
+                .blobs
+                .iter()
+                .all(|blob| ![&base, &also_a_file].contains(&&blob.sha256));
+            assert_eq!(request.likely_small, only_typed);
+        }
+        assert!(requests.iter().any(|request| request.likely_small));
+    }
+
+    #[test]
+    fn typed_updates_download_all_at_once_only_after_a_batch_of_small_ones() {
+        let (mut pull, base) = TypedPull::new();
+        let base_bytes = pull.blobs[&base].clone();
+        pull.store.put_binary_blob(&base_bytes).unwrap();
+        pull.updates(8, 100, '0'..'4', &base);
+        pull.updates(8, SMALL_BLOB_BYTES + 1, '4'..'8', &base);
+        pull.updates(8, SMALL_BLOB_BYTES, '8'..'c', &base);
+        pull.updates(8, 100, 'c'..'g', &base);
+
+        let (requests, fetched) = pull.fetch(false);
+
+        fetched.unwrap();
+        assert_eq!(all_at_once(&requests), [false, true, false, true]);
+    }
+
+    #[test]
+    fn a_batch_that_fails_all_at_once_is_asked_for_again_whole_as_files_are() {
+        let (mut pull, base) = TypedPull::new();
+        let base_bytes = pull.blobs[&base].clone();
+        pull.store.put_binary_blob(&base_bytes).unwrap();
+        pull.updates(8, 100, '0'..'4', &base);
+        pull.updates(4, 100, '4'..'6', &base);
+        pull.updates(12, SMALL_BLOB_BYTES + 1, '6'..'g', &base);
+
+        let (failed, fetched) = pull.fetch(true);
+        assert_eq!(fetched, Err(RelayError::InvalidResponse));
+        assert_eq!(all_at_once(&failed), [false, true]);
+
+        let (again, fetched) = pull.fetch(true);
+        fetched.unwrap();
+        assert_eq!(all_at_once(&again), [false, false]);
+        assert_eq!(
+            again[0].blobs, failed[1].blobs,
+            "the four that arrived don't make room for four more large ones"
+        );
     }
 }

@@ -135,7 +135,7 @@ pub use relay::{
     ProbeRequest, ProbeResponse, PullContinuation, PullRequest, PullResponse, PushRequest,
     PushResponse, PushWorkspaceProgress, RecoverResponse, RelaySyncClient, RelayTransport,
     RoomPushMode, SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD, SHARE_COMMENT_LEVEL_LOWERED,
-    SettlementPublicationRefusal, ShareBlobRequest, ShareBlobUploadRequest,
+    SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest, ShareBlobUploadRequest,
     ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
     ShareProposalChange, ShareProposalSubmitOutcome, ShareProposalSubmitRequest,
     ShareProposalSubmitResponse, ShareReachSignatures, ShareReplicationEnvelope,
