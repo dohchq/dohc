@@ -59,7 +59,7 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@excalidraw/excalidraw": "0.18.1",
+    "@excalidraw/excalidraw": "0.18.0-6917251",
     "@types/react": "~19.2.0",
     "@types/react-dom": "~19.2.0",
     "esbuild": "0.28.1",

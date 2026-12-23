@@ -226,6 +226,260 @@ async fn scene_open_rejects_forged_asset_namespace_without_a_writable_fallback()
     assert_eq!(invalid.message, "ydoc-artifact-assets-invalid");
 }
 
+/// Written before the workspace opens, so its first capture takes the file.
+fn write_empty_sketch(scratch: &ScratchDir) {
+    write_file(
+        scratch.path(),
+        "board.excalidraw",
+        br#"{"type":"excalidraw","version":2,"source":"https://excalidraw.com","elements":[],"appState":{},"files":{}}"#,
+    );
+}
+
+async fn open_sketch(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+) -> Value {
+    call(
+        transport,
+        handle,
+        2,
+        "ydoc.open",
+        json!({
+            "versionId": "main", "path": "board.excalidraw",
+            "contentKind": "scene", "seedFromArtifact": true
+        }),
+    )
+    .await
+}
+
+fn put_image_params(opened: &Value, id: &str, mime_type: &str, bytes: &[u8]) -> Value {
+    json!({
+        "sessionId": opened["sessionId"],
+        "expectedLineageClaimId": opened["lineageClaimId"],
+        "id": id, "mimeType": mime_type, "created": 12,
+        "contentBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
+    })
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_added_sketch_image_is_stored_saved_and_reopened() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    write_empty_sketch(&scratch);
+    let handle = open_workspace(&transport, &scratch, "ws-rpc-scene-put", 1).await;
+    let opened = open_sketch(&transport, &handle).await;
+    let params = put_image_params(&opened, "image-file", "image/png", &[1, 2, 3, 4]);
+
+    let put = call(&transport, &handle, 3, "ydoc.putSceneAsset", params.clone()).await;
+    assert_eq!(put["status"], json!("stored"), "{put}");
+    let asset = &put["asset"];
+    let file = scratch.path().join(asset["ref"].as_str().expect("ref"));
+    assert_eq!(std::fs::read(&file).expect("image file"), [1, 2, 3, 4]);
+    // Nothing shows the image until the editor adds it.
+    let before = std::fs::read_to_string(scratch.path().join("board.excalidraw")).unwrap();
+    assert!(!before.contains("image-file"));
+    // Adding it again answers with the same file.
+    assert_eq!(
+        call(&transport, &handle, 4, "ydoc.putSceneAsset", params).await,
+        put
+    );
+
+    call(
+        &transport,
+        &handle,
+        5,
+        "ydoc.recordUpdate",
+        json!({
+            "sessionId": opened["sessionId"],
+            "expectedLineageClaimId": opened["lineageClaimId"],
+            "updateBase64": image_scene_update_with_asset_record(
+                "image-file",
+                "image/png",
+                asset["ref"].as_str().unwrap(),
+                asset["sha256"].as_str().unwrap(),
+            ),
+        }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        6,
+        "ydoc.settle",
+        json!({ "sessionId": opened["sessionId"] }),
+    )
+    .await;
+    let saved = std::fs::read_to_string(scratch.path().join("board.excalidraw")).unwrap();
+    assert!(saved.contains("data:image/png;base64,AQIDBA=="), "{saved}");
+    call(
+        &transport,
+        &handle,
+        7,
+        "ydoc.close",
+        json!({ "sessionId": opened["sessionId"] }),
+    )
+    .await;
+    let reopened = open_sketch(&transport, &handle).await;
+    assert_eq!(reopened["artifactAssets"], json!([asset]));
+
+    // Someone deletes the image's file, then adds the same image again.
+    std::fs::remove_file(&file).expect("delete image file");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    let mut id = 100;
+    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+    let again = call(
+        &transport,
+        &handle,
+        500,
+        "ydoc.putSceneAsset",
+        put_image_params(&reopened, "image-file", "image/png", &[1, 2, 3, 4]),
+    )
+    .await;
+    assert_eq!(again["asset"]["ref"], asset["ref"], "{again}");
+    call(
+        &transport,
+        &handle,
+        501,
+        "ydoc.settle",
+        json!({ "sessionId": reopened["sessionId"] }),
+    )
+    .await;
+    let saved = std::fs::read_to_string(scratch.path().join("board.excalidraw")).unwrap();
+    assert!(saved.contains("data:image/png;base64,AQIDBA=="), "{saved}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sketch_image_is_refused_before_the_sketch_could_not_be_saved() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    write_empty_sketch(&scratch);
+    let handle = open_workspace(&transport, &scratch, "ws-rpc-scene-limit", 1).await;
+    let opened = open_sketch(&transport, &handle).await;
+    let limit = dohc_engine_domain::MAX_TEXT_BYTES;
+
+    let refused = call(
+        &transport,
+        &handle,
+        3,
+        "ydoc.putSceneAsset",
+        put_image_params(&opened, "large", "image/png", &vec![7; limit / 4 * 3]),
+    )
+    .await;
+    assert_eq!(refused["status"], json!("tooLarge"), "{refused}");
+    assert_eq!(refused["limitBytes"], json!(limit));
+    assert!(refused["actualBytes"].as_u64().unwrap() > limit as u64);
+    assert!(!scratch.path().join("assets").exists());
+
+    // An image stored a moment ago and not added yet counts too.
+    let mut beside_another = put_image_params(&opened, "beside", "image/png", &[8; 16 * 1024]);
+    beside_another["reservedBytes"] = json!(limit - 16 * 1024);
+    let refused = call(&transport, &handle, 8, "ydoc.putSceneAsset", beside_another).await;
+    assert_eq!(refused["status"], json!("tooLarge"), "{refused}");
+
+    // The largest image it accepts still saves.
+    let fits = vec![7_u8; (limit - 8 * 1024) / 4 * 3];
+    let put = call(
+        &transport,
+        &handle,
+        4,
+        "ydoc.putSceneAsset",
+        put_image_params(&opened, "image-file", "image/png", &fits),
+    )
+    .await;
+    assert_eq!(put["status"], json!("stored"));
+    call(
+        &transport,
+        &handle,
+        5,
+        "ydoc.recordUpdate",
+        json!({
+            "sessionId": opened["sessionId"],
+            "expectedLineageClaimId": opened["lineageClaimId"],
+            "updateBase64": image_scene_update_with_asset_record(
+                "image-file",
+                "image/png",
+                put["asset"]["ref"].as_str().unwrap(),
+                put["asset"]["sha256"].as_str().unwrap(),
+            ),
+        }),
+    )
+    .await;
+    call(
+        &transport,
+        &handle,
+        6,
+        "ydoc.settle",
+        json!({ "sessionId": opened["sessionId"] }),
+    )
+    .await;
+    assert!(
+        std::fs::metadata(scratch.path().join("board.excalidraw"))
+            .unwrap()
+            .len()
+            <= limit as u64
+    );
+    // The Sketch is full, so even a small second image is refused.
+    let second = call(
+        &transport,
+        &handle,
+        7,
+        "ydoc.putSceneAsset",
+        put_image_params(&opened, "small", "image/png", &[8; 16 * 1024]),
+    )
+    .await;
+    assert_eq!(second["status"], json!("tooLarge"), "{second}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn only_a_current_sketch_session_can_store_an_image() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_file(scratch.path(), "note.txt", b"note");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    write_empty_sketch(&scratch);
+    let handle = open_workspace(&transport, &scratch, "ws-rpc-scene-refuse", 1).await;
+    let note = call(
+        &transport,
+        &handle,
+        3,
+        "ydoc.open",
+        json!({ "versionId": "main", "path": "note.txt", "contentKind": "plaintext" }),
+    )
+    .await;
+    let opened = open_sketch(&transport, &handle).await;
+    let mut stale = put_image_params(&opened, "image", "image/png", &[1]);
+    stale["expectedLineageClaimId"] = json!("another-lineage");
+    let mut elsewhere = put_image_params(&opened, "image", "image/png", &[1]);
+    elsewhere["path"] = json!("notes/chosen.png");
+    for (case, params, message) in [
+        (
+            "a note",
+            put_image_params(&note, "image", "image/png", &[1]),
+            Some("ydoc-scene-asset-unsupported"),
+        ),
+        ("an earlier lineage", stale, Some("ydoc-lineage-stale")),
+        ("a chosen path", elsewhere, None),
+        (
+            "a file that is no image",
+            put_image_params(&opened, "image", "text/html", &[1]),
+            None,
+        ),
+    ] {
+        let error = call_error(&transport, &handle, 4, "ydoc.putSceneAsset", params).await;
+        assert_eq!(error.code, ErrorCode::InvalidParams, "{case}: {error:?}");
+        if let Some(message) = message {
+            assert_eq!(error.message, message, "{case}");
+        }
+    }
+    assert!(!scratch.path().join("assets").exists());
+}
+
 async fn moment_count_for_object(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,

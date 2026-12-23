@@ -19,6 +19,7 @@
 //! marker has no such state: its saved artifact history remains the source
 //! for enrollment. A declined lineage exports one current saved version; its
 //! intermediate settles stay local after prune, claim, and later enrollment.
+//! A Sketch's images have no CRDT state and are exported before the Sketches.
 //!
 //! A live append stores its path on `ydoc_docs`, so enrollment can originate
 //! the lineage before any settle creates a snapshot. Once a snapshot exists,
@@ -51,6 +52,7 @@ pub(crate) fn backfill_enrolment_window_in_tx(
     backfill_versions(tx, workspace_id)?;
     crate::live_audit::enrollment::queue_history_in_tx(tx, workspace_id)?;
     let sharing_declined = if !crate::live_audit::enrollment::pending_in_tx(tx, workspace_id)? {
+        backfill_scene_assets(tx, workspace_id)?;
         let declined = originate_unclaimed_ydoc_bases_in_tx(tx, workspace_id, leases, now_ms)?;
         export_covered_heads_in_tx(tx, workspace_id)?;
         backfill_moments_and_conflict_bundles(tx, workspace_id)?;
@@ -68,10 +70,45 @@ pub(crate) fn finish_live_history_enrolment_in_tx(
     leases: &dyn LeaseProbe,
     now_ms: i64,
 ) -> Result<Vec<SharingDeclined>, SyncError> {
+    backfill_scene_assets(tx, workspace_id)?;
     let declined = originate_unclaimed_ydoc_bases_in_tx(tx, workspace_id, leases, now_ms)?;
     export_covered_heads_in_tx(tx, workspace_id)?;
     backfill_moments_and_conflict_bundles(tx, workspace_id)?;
     Ok(declined)
+}
+
+/// A Sketch's images are written with the Sketch's own origin, but no Y.Doc
+/// carries their bytes. They go before the Sketches that show them, so a
+/// receiver never reads a Sketch whose image it was not sent.
+fn backfill_scene_assets(tx: &Transaction<'_>, workspace_id: &str) -> Result<(), SyncError> {
+    let moment_ids = collect_rows(
+        tx,
+        concat!(
+            "SELECT m.moment_id FROM moments m \
+             WHERE m.workspace_id=?1 AND m.metadata_origin='ydoc' \
+               AND m.path GLOB 'assets/excalidraw/*' AND ",
+            dohc_engine_domain::exclude_capture_recovery_sql!("m"),
+            " AND NOT EXISTS (SELECT 1 FROM ydoc_docs d \
+                 WHERE d.workspace_id=m.workspace_id AND d.version_id=m.version_id \
+                   AND d.object_id=m.object_id) \
+               AND NOT EXISTS (SELECT 1 FROM replication_pending_conflict_moments p \
+                 WHERE p.workspace_id=m.workspace_id AND p.moment_id=m.moment_id) \
+               AND NOT EXISTS (SELECT 1 FROM replication_log r \
+                 WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
+                   AND json_extract(r.payload_json,'$.momentId')=m.moment_id \
+                   AND (r.imported=0 OR NOT EXISTS ( \
+                     SELECT 1 FROM replication_pending_refusals p \
+                     WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
+                       AND p.origin_seq=r.origin_seq))) \
+             ORDER BY m.moment_order"
+        ),
+        workspace_id,
+        |row| row.get::<_, String>(0),
+    )?;
+    for moment_id in moment_ids {
+        journal_moment_append_in_tx(tx, workspace_id, &moment_id)?;
+    }
+    Ok(())
 }
 
 /// A lineage with a live session is left unclaimed. The claim is the

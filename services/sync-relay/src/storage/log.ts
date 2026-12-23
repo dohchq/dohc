@@ -26,7 +26,12 @@ import {
 } from "./types";
 import { asRecord } from "@dohc/workspace-core";
 import { SyncRelayConflictError, logBlobsMissing } from "./errors";
-import { referencedBlobShas, versionIdFromVersionCreatePayload } from "./blobReferences";
+import {
+  referencedBlobs,
+  referencedBlobShas,
+  versionIdFromVersionCreatePayload,
+} from "./blobReferences";
+import { recordNamedLargeFilesInTransaction } from "./largeFiles";
 import {
   OBJECT_PATH_UPSERT_SQL,
   OBJECT_MOMENT_INSERT_SQL,
@@ -142,6 +147,7 @@ export function appendLogBatch(
     guard?: (context: AppendLogBatchGuardContext) => void;
     admit?: (ops: SyncRelayLogInput[]) => void;
     confirm?: (ops: SyncRelayLogInput[]) => void;
+    fileParts?: boolean;
     workReferences?: {
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
@@ -190,6 +196,12 @@ export function appendLogBatchInTransaction(
      * its delete op adds, and a full workspace must still let a message go.
      */
     quotaExempt?: "message-delete";
+    /**
+     * Whether the owner's own engine reads files in parts. Only one that does may
+     * name a file stored in parts, or write to a home that has one. Absent for
+     * every other writer, which can do neither.
+     */
+    fileParts?: boolean;
   },
   resolved?: string[],
 ): AppendLogBatchResult {
@@ -205,6 +217,7 @@ export function appendLogBatchInTransaction(
     enforceWorkspaceIdentity: (identity) =>
       enforceWorkspaceIdentityInTransaction(storage, input.workspaceId, identity),
   });
+  if (input.fileParts === false) storage.largeFiles.refuseOldReader(input.workspaceId);
   let inserted = 0;
   let skipped = 0;
   let addedLogBytes = 0;
@@ -408,19 +421,39 @@ export function appendLogBatchInTransaction(
   // blobs were validated at first append. Any missing blob rejects the
   // whole batch atomically (no partial append) with a retryable error the
   // client resolves by re-uploading and re-posting.
-  const referencedShas = new Set<string>();
+  // Files by digest, with the objects they belong to, and what must be here whole.
+  const named = new Set<string>();
+  const files = new Map<string, Set<string>>();
+  const whole = new Set<string>();
   for (const op of newOps) {
     if (op.settlementAdmission?.status === "refused") continue;
-    for (const sha of referencedBlobShas(op.opKind, op.payloadJson, {
+    for (const { sha256, file, objectId } of referencedBlobs(op.opKind, op.payloadJson, {
       workspaceId: input.workspaceId,
       recordedAtMs: op.recordedAtMs,
     })) {
-      referencedShas.add(sha);
+      named.add(sha256);
+      if (!file) whole.add(sha256);
+      else files.set(sha256, (files.get(sha256) ?? new Set()).add(objectId));
     }
   }
-  if (referencedShas.size > 0) {
-    const missing = storage.missingBlobs(input.workspaceId, [...referencedShas]);
-    if (missing.length > 0) throw logBlobsMissing(missing);
+  if (named.size > 0) {
+    const { large, refused } = storage.largeFiles.named(
+      input.workspaceId,
+      [...files.keys()],
+      input.fileParts === true,
+    );
+    const inParts = new Set(large);
+    const missing = storage
+      .missingBlobs(input.workspaceId, [...named])
+      .filter((sha256) => whole.has(sha256) || !inParts.has(sha256));
+    if (missing.length + refused.length > 0)
+      throw logBlobsMissing([...new Set([...missing, ...refused])]);
+    if (large.length > 0)
+      recordNamedLargeFilesInTransaction(
+        storage.db,
+        input.workspaceId,
+        large.map((sha256) => [sha256, files.get(sha256)!]),
+      );
   }
 
   const closedAtMs = Date.now();

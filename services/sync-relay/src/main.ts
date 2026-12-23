@@ -181,6 +181,11 @@ if (automationsSetting !== undefined && !["0", "1"].includes(automationsSetting)
   fatal("FATAL: DOHC_RELAY_AUTOMATIONS must be 0 or 1.");
 const automationsOn =
   automationsSetting === undefined ? selfHostedLive : automationsSetting === "1";
+// Files over the ordinary upload limit stay on the computer that has them until
+// this is on. Off keeps serving the large files a home already synced.
+const largeFilesSetting = process.env.DOHC_RELAY_LARGE_FILES;
+if (largeFilesSetting !== undefined && !["0", "1"].includes(largeFilesSetting))
+  fatal("FATAL: DOHC_RELAY_LARGE_FILES must be 0 or 1.");
 const engineApiMin =
   engineApiMinimum() ??
   fatal(
@@ -482,7 +487,8 @@ let lookupVerifiedUserEmail: (userId: string) => Promise<string | null> | string
 let lookupUserDisplayName: (userId: string) => Promise<string | null> | string | null;
 let lookupUserDisplayNames: LookupUserDisplayNames;
 // The test seam has no browser sign-ins, so it serves no push subscriptions
-// and no personal agent sign-in. Its Bearer identities are desktop sign-ins.
+// and no personal agent sign-in. Its Bearer identities are desktop sign-ins, or
+// phones for `phone:<user>`.
 const accountResolvers: {
   actor: ResolveActor;
   session?: ResolveAccountSession;
@@ -564,6 +570,7 @@ const storageOptions = {
   accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),
+  largeFiles: largeFilesSetting === "1",
   ...(namedLiveConfig ? { liveTickets: { ...namedLiveConfig.tickets, now: Date.now } } : {}),
   opened: (part: SyncRelayOpenPart) => startTimeline.done(`database ${part}`),
 };
@@ -649,6 +656,17 @@ function createTestActorResolver() {
 function createTestAccountSessionResolver(): ResolveAccountSession {
   const resolveActor = createTestActorResolver();
   return async (request) => {
+    // `phone:<user>` is that person's signed-in phone. Workspace routes take only `test:<user>`.
+    const phone = /^Bearer phone:([A-Za-z0-9_.:-]+)$/u.exec(
+      request.headers.get("authorization") ?? "",
+    )?.[1];
+    if (phone)
+      return {
+        userId: phone,
+        sessionId: `phone:${phone}`,
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "phone",
+      };
     const { userId, signIn } = resolveActor(request, "");
     return {
       userId,

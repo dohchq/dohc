@@ -843,10 +843,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       lane.stopping = undefined;
     }
   }
-  function standing(input: DatasetAccess): void {
+  function assertOpen(input: DatasetAccess): void {
     if (closed)
       throw new Error("dohc closed this workspace's Collections. Open the workspace again.");
     input.signal?.throwIfAborted();
+  }
+  function standing(input: DatasetAccess): void {
+    assertOpen(input);
     const result: unknown = input.authorize();
     if (result && (typeof result === "object" || typeof result === "function") && "then" in result)
       throw new Error("Dataset authority checks must be synchronous.");
@@ -1344,6 +1347,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
 
   /**
    * Runs rows in order in the worker, then saves them in one journal transaction.
+   * Access is checked before the first row and around that transaction, not for each
+   * row: until it commits, a row exists only in the worker's own copy.
    * The worker runs ahead of the journal until that commit, so it is stopped
    * unless every row it finished was saved. The next use reopens the saved records.
    */
@@ -1390,6 +1395,12 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       let cursor = worker.cursor,
         revision = cursor.revision,
         resultBytes = 0;
+      const receiptKeys = options.journal.receiptKeys({
+        scope: input.scope,
+        callerKey: input.callerKey,
+        idempotencyKeys: input.rows.map((row) => row.idempotencyKey),
+        authorize: () => standing(input),
+      });
       for (const [index, row] of input.rows.entries()) {
         if (
           index > 0 &&
@@ -1398,14 +1409,16 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             changesetBytes >= BATCH_CHANGE_BYTES)
         )
           break;
-        standing(input);
+        assertOpen(input);
         try {
-          const receipt = options.journal.receipt({
-            ...input,
-            idempotencyKey: row.idempotencyKey,
-            payloadSha256: row.payloadSha256,
-            authorize: () => standing(input),
-          });
+          const receipt = receiptKeys.has(row.idempotencyKey)
+            ? options.journal.receipt({
+                ...input,
+                idempotencyKey: row.idempotencyKey,
+                payloadSha256: row.payloadSha256,
+                authorize: () => standing(input),
+              })
+            : null;
           if (receipt) {
             resultBytes += Buffer.byteLength(receipt.resultJson);
             outcomes[index] = {
@@ -1460,7 +1473,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             changeset: prepared.changeset,
             changesetSha256: prepared.changesetSha256,
             attachedFileIds: prepared.attachedFileIds,
-            authorize: () => standing(input),
             accountAndAttach: row.accountAndAttach,
             recordCommit:
               input.recordCommit &&
@@ -1493,7 +1505,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (finished.length) {
         if (input.beforeCommit) await input.beforeCommit();
         currentAuthority();
-        const { saved, error } = options.journal.commitDrafts(finished.map(({ draft }) => draft));
+        const { saved, error } = options.journal.commitDrafts(
+          finished.map(({ draft }) => draft),
+          () => standing(input),
+        );
         if (saved) revision = finished[saved - 1]!.draft.event.cursor.revision;
         for (const { index, draft, result } of finished.slice(0, saved))
           outcomes[index] = {

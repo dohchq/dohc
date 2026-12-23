@@ -1388,6 +1388,72 @@ describe("YdocLiveAdapter", () => {
     adapter.dispose();
   });
 
+  it("stores an image after the edits before it, under the lineage they claimed", async () => {
+    const engine = seedPlaintextEngine("text");
+    const asset = {
+      id: "image",
+      mimeType: "image/png",
+      created: 3,
+      ref: "assets/excalidraw/image.png",
+      sha256: "a".repeat(64),
+    };
+    const calls: { method: string; params: unknown }[] = [];
+    const transport: EngineTransport = {
+      ...forwardYdocBlobEgress(engine),
+      onEvent: (handler) => engine.onEvent(handler),
+      async sendRequest(request) {
+        calls.push({ method: request.method, params: request.params });
+        if (request.method === YDOC_METHOD.putSceneAsset) {
+          return { id: request.id, result: { status: "stored", asset } };
+        }
+        if (request.method !== YDOC_METHOD.recordUpdate) return engine.sendRequest(request);
+        const response = await engine.sendRequest({
+          ...request,
+          params: {
+            ...(request.params as Record<string, JsonValue>),
+            expectedLineageClaimId: null,
+          },
+        });
+        return {
+          ...response,
+          result: {
+            ...(response.result as Record<string, unknown>),
+            lineageClaimId: "claimed-by-the-edit",
+            lineageOriginatedHere: true,
+          },
+        };
+      },
+    };
+    const adapter = new YdocLiveAdapter(transport);
+    const session = await adapter.openSession({
+      workspace: WORKSPACE,
+      versionId: VERSION,
+      path: PATH,
+      contentKind: "plaintext",
+    });
+    const edit = session.applyLocalTextEdit({ root: "plainText", index: 4, insert: "!" });
+    const put = session.putSceneAsset({
+      id: "image",
+      mimeType: "image/png",
+      created: 3,
+      bytes: new Uint8Array([1, 2, 3]),
+      reservedBytes: 7,
+    });
+    await edit;
+    expect(await put).toEqual({ status: "stored", asset });
+    expect(calls.map((call) => call.method).slice(-2)).toEqual([
+      YDOC_METHOD.recordUpdate,
+      YDOC_METHOD.putSceneAsset,
+    ]);
+    expect(calls.at(-1)?.params).toMatchObject({
+      expectedLineageClaimId: "claimed-by-the-edit",
+      contentBase64: "AQID",
+      reservedBytes: 7,
+    });
+    await session.close();
+    adapter.dispose();
+  });
+
   it("never replays a refused losing-lineage edit into the winner", async () => {
     const engine = seedPlaintextEngine("losing root");
     const winner = new Y.Doc();

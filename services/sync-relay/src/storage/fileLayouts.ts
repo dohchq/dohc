@@ -1,12 +1,9 @@
-import { assertContentQuota } from "./accountPlans";
-import type { StorageContext } from "./context";
 import {
   type FileParts,
   FilePartsError,
   MAX_PARTS,
   PART_BYTES,
   snapshotFileParts,
-  verifyFilePartsInTransaction,
 } from "./fileParts";
 import type { SqliteDb } from "./types";
 
@@ -15,9 +12,14 @@ import type { SqliteDb } from "./types";
 const layoutBytes = 64 + 3 * 8;
 const ordinalBytes = 2 * 64 + 8;
 
-/** Deliberately absent from relay startup until recovery and compatibility are ready. */
-export function createFileLayoutTables(db: SqliteDb): void {
+/**
+ * What large files need: each file's ordered parts, the uploads under way, and
+ * the objects whose log names one. They exist only once a server has turned large
+ * files on, and stay when it turns them off again.
+ */
+export function createLargeFileTables(db: SqliteDb): void {
   if (!db.isTransaction) throw new Error("Creating file layouts requires a transaction");
+  if (hasLargeFileTables(db)) return;
   const workspaceBytes = "length(CAST(workspace_id AS BLOB))";
   db.exec(`
     CREATE TABLE sync_relay_file_layouts (
@@ -51,7 +53,31 @@ export function createFileLayoutTables(db: SqliteDb): void {
       WHEN NEW.workspace_id<>OLD.workspace_id OR NEW.sha256<>OLD.sha256 OR NEW.byte_length<>OLD.byte_length
         OR NEW.storage_bytes<>OLD.storage_bytes OR NEW.created_at_ms<OLD.created_at_ms
       BEGIN SELECT RAISE(ABORT,'Invalid file layout change'); END;
+    CREATE TABLE sync_relay_file_uploads (
+      workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
+      object_id TEXT NOT NULL,
+      version_id TEXT NOT NULL,
+      sha256 TEXT NOT NULL,
+      byte_length INTEGER NOT NULL,
+      stored_bytes INTEGER NOT NULL,
+      updated_at_ms INTEGER NOT NULL,
+      PRIMARY KEY(workspace_id,object_id,version_id)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX sync_relay_file_upload_age ON sync_relay_file_uploads(workspace_id,updated_at_ms);
+    CREATE TABLE sync_relay_large_file_objects (
+      workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
+      object_id TEXT NOT NULL,
+      PRIMARY KEY(workspace_id,object_id)
+    ) STRICT, WITHOUT ROWID;
   `);
+}
+
+/** Whether this database ever had large files turned on. Only opening it can change that. */
+export function hasLargeFileTables(db: SqliteDb): boolean {
+  return (
+    db.prepare("SELECT 1 FROM sqlite_schema WHERE name='sync_relay_file_layouts'").get() !==
+    undefined
+  );
 }
 
 /** Read the ordered index in one snapshot. Readers must still verify the bodies. */
@@ -88,53 +114,40 @@ export function readFileLayout(
   }
 }
 
-/** Pin a verified file until the referencing operation can take over retention. */
-export function completeFileLayout(
-  storage: StorageContext,
+/** What pinning this file adds to its workspace's usage, besides the parts themselves. */
+export function fileLayoutBytes(workspaceId: string, file: FileParts): number {
+  const workspaceBytes = Buffer.byteLength(workspaceId);
+  return workspaceBytes + layoutBytes + file.partSha256s.length * (workspaceBytes + ordinalBytes);
+}
+
+/** Pins a file whose parts this transaction verified, until an operation that names it keeps it. */
+export function pinFileLayoutInTransaction(
+  db: SqliteDb,
   workspaceId: string,
-  input: FileParts,
+  file: FileParts,
   nowMs: number,
 ): void {
-  if (!Number.isSafeInteger(nowMs) || nowMs < 0)
-    throw new FilePartsError("invalid", "Invalid relay time");
-  const file = snapshotFileParts(workspaceId, input);
-  const { db } = storage;
-  storage.tx(() => {
-    if (!db.prepare("SELECT 1 FROM sync_relay_workspaces WHERE workspace_id=?").get(workspaceId))
-      throw new FilePartsError("invalid", "Unknown file workspace");
-    const previous = readFileLayout(db, workspaceId, file.sha256);
-    const workspaceBytes = Buffer.byteLength(workspaceId);
-    const charge =
-      workspaceBytes + layoutBytes + file.partSha256s.length * (workspaceBytes + ordinalBytes);
-    if (!previous) assertContentQuota(storage, workspaceId, charge);
-    else if (
-      previous.byteLength !== file.byteLength ||
-      previous.partSha256s.some((id, i) => id !== file.partSha256s[i])
-    )
-      throw new FilePartsError("invalid", "File parts do not match the existing layout");
+  if (!db.isTransaction) throw new Error("Pinning a file layout requires a transaction");
+  db.prepare(`INSERT INTO sync_relay_file_layouts
+    (workspace_id,sha256,byte_length,created_at_ms,storage_bytes) VALUES (?,?,?,?,?)`).run(
+    workspaceId,
+    file.sha256,
+    file.byteLength,
+    nowMs,
+    fileLayoutBytes(workspaceId, file),
+  );
+  const insert = db.prepare(`INSERT INTO sync_relay_file_layout_parts
+    (workspace_id,file_sha256,ordinal,part_sha256) VALUES (?,?,?,?)`);
+  for (const [i, id] of file.partSha256s.entries()) insert.run(workspaceId, file.sha256, i, id);
+}
 
-    // Even an identical retry must not confirm damaged bytes.
-    verifyFilePartsInTransaction(db, workspaceId, file);
-    if (previous) {
-      db.prepare(`UPDATE sync_relay_file_layouts SET created_at_ms=?
-        WHERE workspace_id=? AND sha256=? AND created_at_ms<?`).run(
-        nowMs,
-        workspaceId,
-        file.sha256,
-        nowMs,
-      );
-      return;
-    }
-    db.prepare(`INSERT INTO sync_relay_file_layouts
-      (workspace_id,sha256,byte_length,created_at_ms,storage_bytes) VALUES (?,?,?,?,?)`).run(
-      workspaceId,
-      file.sha256,
-      file.byteLength,
-      nowMs,
-      charge,
-    );
-    const insert = db.prepare(`INSERT INTO sync_relay_file_layout_parts
-      (workspace_id,file_sha256,ordinal,part_sha256) VALUES (?,?,?,?)`);
-    for (const [i, id] of file.partSha256s.entries()) insert.run(workspaceId, file.sha256, i, id);
-  });
+/** Restarts a pinned file's grace, so collection cannot take it before an operation names it. */
+export function renewFileLayoutInTransaction(
+  db: SqliteDb,
+  workspaceId: string,
+  sha256: string,
+  nowMs: number,
+): void {
+  db.prepare(`UPDATE sync_relay_file_layouts SET created_at_ms=?
+    WHERE workspace_id=? AND sha256=? AND created_at_ms<?`).run(nowMs, workspaceId, sha256, nowMs);
 }

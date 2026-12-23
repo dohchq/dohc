@@ -110,6 +110,10 @@ it("gives the service host credential 404 on every ordinary replication route", 
     ["GET", `blobs/${blob}`],
     ["PUT", `blobs/${blob}`, "x"],
     ["POST", "blobs/have", JSON.stringify({ sha256s: [blob] })],
+    ["GET", "files"],
+    ["PUT", `files/${blob}`, "{}"],
+    ["GET", "hosted/files"],
+    ["PUT", `hosted/files/${blob}`, "{}"],
   ] as const) {
     expect((await request(method, suffix, body)).status, `${method} ${suffix}`).toBe(404);
   }

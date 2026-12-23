@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { declareSceneRoots, foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
+import { declareSceneRoots, insertElementRevision } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 import type { PresenceTransport } from "./collab/presenceChannel";
 
@@ -15,25 +15,26 @@ const excalidraw = vi.hoisted(() => {
     }
   });
   const addFiles = vi.fn();
-  const scrollToContent = vi.fn();
+  const setViewport = vi.fn();
   const view = { loading: false, elements: [] as unknown[], listeners: new Set<() => void>() };
   const fitApi = {
     getSceneElements: () => view.elements,
-    getAppState: () => ({ isLoading: view.loading }),
+    getSceneElementsIncludingDeleted: () => view.elements,
+    getAppState: () => ({ isLoading: view.loading, width: 800, height: 600 }),
     onChange: (listener: () => void) => {
       view.listeners.add(listener);
       return () => {
         view.listeners.delete(listener);
       };
     },
-    scrollToContent,
+    setViewport,
   };
   const defaultApi = { updateScene, addFiles, ...fitApi };
   let currentApi = defaultApi;
   return {
     updateScene,
     addFiles,
-    scrollToContent,
+    setViewport,
     view,
     fitApi,
     notifyChange: () => {
@@ -89,17 +90,30 @@ vi.mock("@excalidraw/excalidraw", () => {
   return {
     CaptureUpdateAction: { NEVER: "never" },
     MainMenu,
+    getNonDeletedElements: (elements: readonly unknown[]) => elements,
     Excalidraw: (props: Record<string, unknown>) => {
       excalidraw.props = props;
       excalidraw.beginRender();
       try {
-        excalidraw.receiveApiCallback(props.excalidrawAPI as ((api: unknown) => void) | undefined);
+        excalidraw.receiveApiCallback(
+          props.onExcalidrawAPI as ((api: unknown) => void) | undefined,
+        );
       } finally {
         excalidraw.endRender();
       }
       return null;
     },
-    restore: vi.fn(),
+    isInvisiblySmallElement: () => false,
+    restoreAppState: vi.fn(),
+    // Like Excalidraw, drops a connection to an element the scene doesn't have.
+    restoreElements: vi.fn(
+      (elements: readonly { id: string; boundElements?: { id: string }[] | null }[]) =>
+        elements.map((e) => ({
+          ...e,
+          restored: true,
+          boundElements: e.boundElements?.filter(({ id }) => elements.some((o) => o.id === id)),
+        })),
+    ),
     serializeAsJSON: vi.fn(),
   };
 });
@@ -189,7 +203,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   excalidraw.updateScene.mockReset();
   excalidraw.addFiles.mockReset();
-  excalidraw.scrollToContent.mockReset();
+  excalidraw.setViewport.mockReset();
   excalidraw.view.loading = false;
   excalidraw.view.elements = [];
   excalidraw.view.listeners.clear();
@@ -229,6 +243,58 @@ it("renders remote scene updates without echoing them", async () => {
   });
   flushAnimationFrame();
   expect(Y.encodeStateAsUpdate(doc, beforeEcho)).toHaveLength(2);
+});
+
+it("connects a label to its box when the label arrives after the box", async () => {
+  const doc = new Y.Doc();
+  declareSceneRoots(doc);
+  const boundElements = [{ id: "label", type: "text" }];
+  insertElementRevision(doc, { ...rectangle(1, 10, 20), boundElements });
+  render(
+    <ExcalidrawCanvas
+      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
+      readOnly={false}
+      sceneDoc={doc}
+    />,
+  );
+  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
+  act(() => insertElementRevision(doc, { ...rectangle(1, 11, 60), id: "label", index: "a1" }));
+
+  const shown = (excalidraw.updateScene.mock.calls as unknown as [{ elements: object[] }][]).map(
+    ([scene]) => scene.elements,
+  );
+  expect(shown[0]).toEqual([expect.objectContaining({ id: "shape", boundElements: [] })]);
+  expect(shown.at(-1)).toEqual([
+    expect.objectContaining({ id: "shape", version: 1, versionNonce: 10, boundElements }),
+    expect.objectContaining({ id: "label", version: 1, versionNonce: 11, restored: true }),
+  ]);
+});
+
+it("keeps an edit that is not saved yet when someone else's update arrives", async () => {
+  const doc = new Y.Doc();
+  declareSceneRoots(doc);
+  insertElementRevision(doc, rectangle(1, 10, 20));
+  render(
+    <ExcalidrawCanvas
+      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
+      readOnly={false}
+      sceneDoc={doc}
+    />,
+  );
+  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
+  const shape = () => {
+    const [scene] = excalidraw.updateScene.mock.lastCall as unknown as [
+      { elements: { id: string }[] },
+    ];
+    return scene.elements.find(({ id }) => id === "shape");
+  };
+
+  excalidraw.view.elements = [rectangle(2, 11, 60)];
+  act(() => insertElementRevision(doc, { ...rectangle(1, 12, 90), id: "theirs", index: "a1" }));
+  expect(shape()).toMatchObject({ version: 2, versionNonce: 11, x: 60 });
+
+  act(() => insertElementRevision(doc, rectangle(3, 13, 120)));
+  expect(shape()).toMatchObject({ version: 3, versionNonce: 13, x: 120 });
 });
 
 it("blocks a stale canvas callback as soon as the scene becomes read-only", async () => {
@@ -277,55 +343,33 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
   expect(presence.leaveCalls()).toBe(1);
 });
 
-it("removes a refused image while keeping an ordinary scene change", async () => {
+it("offers images only in a sketch that can store them", async () => {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
-  const onAssetRefusedChange = vi.fn();
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      onAssetRefusedChange={onAssetRefusedChange}
-    />,
-  );
-  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
-  excalidraw.updateScene.mockClear();
-  const onChange = excalidraw.props?.onChange as (
-    elements: readonly unknown[],
-    appState: Record<string, unknown>,
-    files: Record<string, unknown>,
-  ) => void;
-  const unsupportedImage = {
-    id: "image-element",
-    type: "image",
-    version: 1,
-    versionNonce: 20,
-    isDeleted: false,
-    index: "a1",
-    fileId: "image",
+  const canvas = {
+    document: parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT),
+    readOnly: false,
+    sceneDoc: doc,
   };
+  const images = {
+    readArtifactAsset: vi.fn(),
+    addImage: vi.fn(async () => ({ status: "unavailable" as const })),
+    flushPendingLocalUpdates: vi.fn(async () => undefined),
+  };
+  const view = render(<ExcalidrawCanvas {...canvas} />);
+  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
+  const imageTool = () => (excalidraw.props?.UIOptions as { tools?: { image: boolean } }).tools;
+  // Excalidraw lists the tool in a menu even when it is off, so this hides it.
+  const hidden = () => view.getByTestId("excalidraw-canvas").hasAttribute("data-no-images");
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  act(() =>
-    onChange(
-      [rectangle(1, 10, 20), unsupportedImage],
-      {},
-      { image: { dataURL: "data:image/png;base64,SECRET" } },
-    ),
-  );
-  flushAnimationFrame();
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} receivedShare />);
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  expect(foldScene(doc).elements).toEqual([rectangle(1, 10, 20)]);
-  expect(onAssetRefusedChange).toHaveBeenCalledWith(true);
-  expect(excalidraw.updateScene).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      elements: [expect.objectContaining({ id: "shape" })],
-      captureUpdate: "never",
-    }),
-  );
-  expect(excalidraw.props?.UIOptions).toMatchObject({ tools: { image: false } });
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} readOnly />);
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  act(() => onChange([rectangle(2, 30, 40)], {}, {}));
-  flushAnimationFrame();
-  expect(onAssetRefusedChange).toHaveBeenLastCalledWith(false);
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} />);
+  expect([imageTool(), hidden()]).toEqual([undefined, false]);
+  expect(excalidraw.props?.generateIdForFile).toBeTypeOf("function");
 });

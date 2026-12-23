@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from "vitest";
 import { createServerClient, requestGenerations } from "./client";
-import { readLists, type ListCursor } from "./receivedLists";
+import { listWriteProblem, readLists, writeList, type ListCursor } from "./receivedLists";
 import { testServer, deferred, type Answer } from "./testServer";
 
 const path = "/sync/account/received-canvases/share-1/lists";
@@ -24,6 +24,8 @@ function setup() {
   const client = createServerClient({ ...server, token: "phone", signal, onSignedOut });
   return {
     server,
+    client,
+    signal,
     onSignedOut,
     load: (cursor: ListCursor = null, loading = signal) =>
       readLists(client, "share-1", "fair", undefined, cursor, loading),
@@ -32,6 +34,100 @@ function setup() {
   };
 }
 describe("lists for a specific phone invitation", () => {
+  it("keeps an oversized change editable before it becomes an uncertain save", () => {
+    const change = (name: string) => ({
+      writeRevision: "b".repeat(64),
+      operation: "collectionCreate" as const,
+      args: {
+        datasetId: list.datasetId,
+        tableId: table.tableId,
+        revision: 1,
+        revisionSha256: description.revisionSha256,
+        idempotencyKey: "11111111-1111-4111-8111-111111111111",
+        values: { name },
+      },
+    });
+    const bytes = (name: string) => new TextEncoder().encode(JSON.stringify(change(name))).length;
+    const limit = 128 * 1024;
+    const fits = '🖨"\n' + "a".repeat(limit - bytes('🖨"\n'));
+    expect(listWriteProblem(change(fits + "é"))).toContain(String(limit + 2));
+    expect(listWriteProblem(change(fits + "é"))).toContain(String(limit));
+    expect(listWriteProblem(change(fits))).toBeNull();
+    expect(listWriteProblem(change("Ink"))).toBeNull();
+  });
+  it("keeps older relays read-only and checks the authority stamp before editing", async () => {
+    const { server, load } = setup();
+    const records = ok({ status: "ready", rows: [], files: {}, relations: {}, nextCursor: null });
+    const writeRevision = "c".repeat(64);
+    server.on(
+      "POST",
+      path,
+      ok(description),
+      records,
+      ok({ ...description, writeRevision }),
+      records,
+      ok({ ...description, writeRevision: "bad" }),
+    );
+    const old = await load();
+    expect(old.kind === "records" && old.description.writeRevision).toBeUndefined();
+    expect(await load()).toMatchObject({ description: { writeRevision } });
+    await expect(load()).rejects.toMatchObject({ problem: "invalid" });
+  });
+  it("resends only on request with the original revision, key and record version", async () => {
+    const { server, client, signal, onSignedOut } = setup();
+    const writeRevision = "e".repeat(64);
+    const args = {
+      revision: description.revision,
+      revisionSha256: description.revisionSha256,
+      datasetId: list.datasetId,
+      tableId: table.tableId,
+      idempotencyKey: "11111111-1111-4111-8111-111111111111",
+    };
+    const target = { ...args, recordId: "paper", expectedVersion: 4 };
+    const edit = {
+      operation: "collectionEdit",
+      writeRevision,
+      args: { ...target, fieldId: "name", value: "Blue paper" },
+    } as const;
+    server.on(
+      "POST",
+      path,
+      { status: 404 },
+      ok({ saved: { version: 5, priorValue: "White paper" } }),
+      ok({ saved: { id: "ink", version: 1 } }),
+      ok({ refused: { code: "stale_record", message: "Changed" } }),
+      ok({ rulesChanged: true }),
+      ok({ saved: {} }),
+    );
+    const save = () => writeList(client, "share-1", edit, signal);
+    await expect(save()).rejects.toMatchObject({ problem: "not-found" });
+    expect(onSignedOut).not.toHaveBeenCalled();
+    expect(server.calls).toHaveLength(1);
+    expect(await save()).toEqual({ kind: "saved", version: 5, priorValue: "White paper" });
+    expect(server.calls.map((c) => c.body)).toEqual([edit, edit]);
+    expect(
+      await writeList(
+        client,
+        "share-1",
+        {
+          operation: "collectionCreate",
+          writeRevision,
+          args: { ...args, values: { name: "Ink" } },
+        },
+        signal,
+      ),
+    ).toEqual({ kind: "saved", id: "ink" });
+    expect(
+      await writeList(
+        client,
+        "share-1",
+        { operation: "collectionDelete", writeRevision, args: target },
+        signal,
+      ),
+    ).toMatchObject({ kind: "refused", code: "stale_record" });
+    expect(await save()).toEqual({ kind: "rulesChanged" });
+    await expect(save()).rejects.toMatchObject({ problem: "invalid" });
+  });
   it("sends only the chosen share and page, and keeps only allowed fields", async () => {
     const { server, lists, load } = setup();
     const after = { id: "2", value: "Acme" };

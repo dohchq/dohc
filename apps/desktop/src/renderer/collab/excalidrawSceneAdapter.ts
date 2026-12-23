@@ -2,6 +2,7 @@ import {
   EXCALIDRAW_EXPORTABLE_APP_STATE,
   createIncrementalSceneFold,
   insertElementRevision,
+  putSceneAsset,
   revisionDominates,
   setAppStateProperty,
   stableJson,
@@ -10,6 +11,7 @@ import {
   type IncrementalSceneFold,
   type JsonObject,
   type JsonValue,
+  type SceneAsset,
 } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 
@@ -41,8 +43,9 @@ type CanvasScene = {
 type CanvasSceneChange = {
   elements: readonly unknown[];
   appState: Record<string, unknown>;
-  files: Record<string, unknown>;
-  hydratedFileIds?: ReadonlySet<string>;
+  // Whether an element the document does not have yet must stay out of it for
+  // now, such as an image whose file is still being stored.
+  waits?: (element: Readonly<Record<string, unknown>>) => boolean;
   // The transaction origin of this canvas. Two panes of one document share
   // one Y.Doc; each pane must recognize only its own transactions as local,
   // so the other pane's edits still render into it.
@@ -60,7 +63,7 @@ export class ExcalidrawSceneBinding {
     appState: new Map(),
   };
 
-  constructor(private readonly doc: Y.Doc) {
+  constructor(readonly doc: Y.Doc) {
     this.fold = createIncrementalSceneFold(doc);
   }
 
@@ -84,13 +87,15 @@ export class ExcalidrawSceneBinding {
     return this.canvasScene(scene);
   }
 
-  apply(input: CanvasSceneChange): {
-    changed: boolean;
-    assetsRefused: boolean;
-  } {
+  // Records where an image's file is stored. This canvas does not render the
+  // change: it is the one that added the image.
+  addAsset(asset: SceneAsset, origin: unknown): void {
+    this.transact(() => putSceneAsset(this.doc, asset), origin);
+  }
+
+  apply(input: CanvasSceneChange): { changed: boolean } {
     const current = this.fold.current();
     let changed = false;
-    let assetsRefused = false;
     let elementsToInsert: ElementSnapshot[] | null = null;
     let appStateToSet: Array<[string, JsonValue]> | null = null;
 
@@ -102,16 +107,13 @@ export class ExcalidrawSceneBinding {
       const id = record.id as string;
       const version = record.version as number;
       const versionNonce = record.versionNonce as number;
-      if (hasUnsupportedFileBytes(record, input.files, current.assets, input.hydratedFileIds)) {
-        assetsRefused = true;
-        continue;
-      }
       const echo = this.remoteEchoes.elements.get(id);
       if (echo && echo.version === version && echo.versionNonce === versionNonce) {
         this.remoteEchoes.elements.delete(id);
         continue;
       }
       const winner = this.fold.element(id);
+      if (!winner && input.waits?.(record)) continue;
       if (winner && winner.version === version && winner.versionNonce === versionNonce) {
         continue;
       }
@@ -140,6 +142,14 @@ export class ExcalidrawSceneBinding {
       const value = input.appState[key];
       if (value === undefined) continue;
       const currentValue = current.appState[key];
+      // Excalidraw always holds this set. A drawing gets one once shapes are locked together, not by being opened.
+      if (
+        key === "lockedMultiSelections" &&
+        currentValue === undefined &&
+        Object.keys(value as object).length === 0
+      ) {
+        continue;
+      }
       const rememberedRemote = this.remoteEchoes.appState.get(key);
       const hasRememberedRemote = (rememberedRemote?.size ?? 0) > 0;
       if (
@@ -174,34 +184,38 @@ export class ExcalidrawSceneBinding {
     }
 
     if (!elementsToInsert && !appStateToSet) {
-      return { changed: false, assetsRefused };
+      return { changed: false };
     }
 
-    const origin = input.origin ?? LOCAL_EXCALIDRAW_ORIGIN;
+    this.transact(() => {
+      if (elementsToInsert) {
+        for (const element of elementsToInsert) {
+          if (insertElementRevision(this.doc, element)) changed = true;
+        }
+      }
+      if (appStateToSet) {
+        for (const [key, jsonValue] of appStateToSet) {
+          setAppStateProperty(this.doc, key, jsonValue);
+          changed = true;
+        }
+      }
+    }, input.origin ?? LOCAL_EXCALIDRAW_ORIGIN);
+    return { changed };
+  }
+
+  /** Change the document and fold the result, since this canvas skips its own transactions. */
+  private transact(change: () => void, origin: unknown): void {
     let appliedTransaction: Y.Transaction | undefined;
     const captureTransaction = (transaction: Y.Transaction) => {
       if (transaction.origin === origin) appliedTransaction = transaction;
     };
     this.doc.on("afterTransaction", captureTransaction);
     try {
-      this.doc.transact(() => {
-        if (elementsToInsert) {
-          for (const element of elementsToInsert) {
-            if (insertElementRevision(this.doc, element)) changed = true;
-          }
-        }
-        if (appStateToSet) {
-          for (const [key, jsonValue] of appStateToSet) {
-            setAppStateProperty(this.doc, key, jsonValue);
-            changed = true;
-          }
-        }
-      }, origin);
+      this.doc.transact(change, origin);
     } finally {
       this.doc.off("afterTransaction", captureTransaction);
       if (appliedTransaction) this.fold.update(appliedTransaction);
     }
-    return { changed, assetsRefused };
   }
 
   private canvasScene(scene: FoldedScene): CanvasScene {
@@ -248,22 +262,6 @@ function rememberRemoteScene(
     }
     values.add(stableJson(jsonValueOf(value)));
   }
-}
-
-function hasUnsupportedFileBytes(
-  element: Readonly<Record<string, unknown>>,
-  files: Record<string, unknown>,
-  assets: Record<string, unknown>,
-  hydratedFileIds?: ReadonlySet<string>,
-): boolean {
-  if (element.isDeleted || typeof element.fileId !== "string") return false;
-  const file = files[element.fileId];
-  const carriesBytes =
-    typeof file === "object" &&
-    file !== null &&
-    "dataURL" in file &&
-    typeof (file as { dataURL?: unknown }).dataURL === "string";
-  return carriesBytes && (!assets[element.fileId] || !hydratedFileIds?.has(element.fileId));
 }
 
 function jsonObject(value: unknown): JsonObject {

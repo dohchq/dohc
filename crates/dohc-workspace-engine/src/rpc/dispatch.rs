@@ -700,6 +700,10 @@ impl EngineService {
                 Box::pin(self.ydoc_adopt_collection_record(&ctx, request.workspace, request.params))
                     .await?
             }
+            "ydoc.putSceneAsset" => {
+                self.ydoc_put_scene_asset(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "ydoc.settle" => {
                 self.ydoc_settle(&ctx, request.workspace, request.params)
                     .await?
@@ -1394,6 +1398,7 @@ impl EngineService {
                 "ydoc.open"
                     | "ydoc.recordUpdate"
                     | "ydoc.resync"
+                    | "ydoc.putSceneAsset"
                     | "ydoc.adoptCollectionRecord"
                     | "ydoc.takeOutsideChange"
                     | "ydoc.settle"

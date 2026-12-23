@@ -48,6 +48,15 @@ export function canvasFileTooLargeWords(name: string, bytes: number, text: boole
   return `${name} is ${sizeOver(bytes, limit)}, and dohc can place or link ${text ? "text files" : "files"} up to ${limit / BYTES_PER_MB} MB. Make it smaller, then add it.`;
 }
 
+/** A sketch file holds its images, so one more can take it past what saves. */
+export function sketchTooLargeWords(
+  what: "It is" | "The sketch would be",
+  bytes: number,
+  limit: number,
+): string {
+  return `This image does not fit. ${what} ${sizeOver(bytes, limit)}, over the ${limit / BYTES_PER_MB} MB a sketch can hold. Make the image smaller, then add it.`;
+}
+
 // A file too large to place on a canvas or link to. Trying again repeats the
 // refusal.
 export class WorkFileTooLargeError extends Error {

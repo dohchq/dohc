@@ -104,6 +104,7 @@ function engineState(
     replacedDraftIds: [],
     removalInProgress: null,
     artifactAssets: [],
+    addImage: async () => ({ status: "unavailable" }),
     readArtifactAsset: async () => {
       throw new Error("no artifact asset");
     },

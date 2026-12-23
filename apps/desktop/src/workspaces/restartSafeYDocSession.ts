@@ -25,6 +25,8 @@ import {
   type EngineTransport,
   type EngineYdocProviderSession,
   type EngineYdocProviderSessionOptions,
+  type PutSceneAssetResult,
+  type SceneAssetFile,
   type YdocContentKind,
   type YdocDeliveredHead,
   type YdocEditOutcome,
@@ -93,7 +95,12 @@ export type WorkspaceEngineYDocProviderSession = Omit<
   | "evict"
   // This layer resyncs a refused generation itself, inside its operation chain.
   | "resync"
+  | "putSceneAsset"
 > & {
+  // Stores an image for this Sketch. The caller adds it to the Sketch after.
+  putSceneAsset(file: SceneAssetFile): Promise<PutSceneAssetResult>;
+  // The images the Sketch names now, including those another device added.
+  refreshArtifactAssets(): Promise<readonly ArtifactAssetDescriptor[]>;
   readArtifactAsset(descriptor: ArtifactAssetDescriptor): Promise<{
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
@@ -1773,6 +1780,22 @@ export async function openRestartSafeRustYDocSession(
       return current?.artifactAssets ?? [];
     },
     path: sessionPath,
+    putSceneAsset(file) {
+      return append(() =>
+        executeWithReconnect(async (session) => {
+          if (!session.putSceneAsset) throw new Error("This document cannot store images.");
+          return session.putSceneAsset(file);
+        }),
+      );
+    },
+    refreshArtifactAssets() {
+      return append(() =>
+        executeWithReconnect(async (session) => {
+          await session.resync?.();
+          return session.artifactAssets ?? [];
+        }),
+      );
+    },
     readArtifactAsset(descriptor) {
       return Promise.reject(
         new Error(

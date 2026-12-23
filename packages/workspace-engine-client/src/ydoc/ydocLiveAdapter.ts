@@ -29,6 +29,8 @@ import { VERSIONED_METHOD, decodeVersionedResult } from "../versioned/versionedW
 import {
   YDOC_EVENT,
   YDOC_METHOD,
+  type PutSceneAssetResult,
+  type SceneAssetFile,
   decodeYdocRemoteUpdatePayload,
   decodeYdocResult,
   type ChangeAttributionWire,
@@ -961,6 +963,33 @@ export class YdocAdapterSession {
     return result;
   }
 
+  /**
+   * Store an image's bytes before the Sketch names it. It takes its turn with
+   * the edits, because the first of those can be what claims the lineage.
+   */
+  putSceneAsset(file: SceneAssetFile): Promise<PutSceneAssetResult> {
+    const operation = this.recordChain.then(async () => {
+      this.assertRecordable();
+      return decodeYdocResult(
+        YDOC_METHOD.putSceneAsset,
+        await this.adapter.request(this.workspace, YDOC_METHOD.putSceneAsset, {
+          sessionId: this.sessionId,
+          expectedLineageClaimId: this.lineageClaimId,
+          id: file.id,
+          mimeType: file.mimeType,
+          created: file.created,
+          contentBase64: bytesToBase64(file.bytes),
+          reservedBytes: file.reservedBytes,
+        }),
+      );
+    });
+    this.recordChain = operation.then(
+      () => undefined,
+      () => undefined,
+    );
+    return operation;
+  }
+
   private refuseEdit(edit: YdocPendingEdit, error: unknown): void {
     // Dependents leave with it, and its observer hears before the replacement.
     this.pendingEdits.settle(edit, { kind: "refused", error });
@@ -1394,6 +1423,8 @@ export class YdocAdapterSession {
           }
         } else {
           this.installState(update, head);
+          // Images added since the open, here or on another device.
+          this.activeArtifactAssets = result.artifactAssets;
         }
         // The event baseline is preserved across resync: transport event seqs
         // stay monotone within a session generation, and clearing the position

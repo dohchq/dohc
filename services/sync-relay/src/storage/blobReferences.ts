@@ -1,6 +1,10 @@
 import { asRecord } from "@dohc/workspace-core";
 import { readableString } from "./currentFiles";
-import { type ConflictResolveEnvelopeContext, conflictResolveBlobShas } from "../conflictResolve";
+import {
+  type BlobReference,
+  type ConflictResolveEnvelopeContext,
+  conflictResolveBlobs,
+} from "../conflictResolve";
 
 export function versionIdFromVersionCreatePayload(payloadJson: string): string | null {
   let parsed: unknown;
@@ -44,13 +48,18 @@ export function versionIdFromVersionCreatePayload(payloadJson: string): string |
 // uploaded blobs. Fully defensive: a malformed payload shape yields no refs
 // for that branch rather than throwing (the store's apply-time validation is
 // the fail-closed backstop for shape).
-export function referencedBlobShas(
+//
+// `file` marks a file's own binary content, the only kind a server may hold in
+// parts instead of whole. Text, Y.Doc, secret and audit bytes never are: their
+// readers need them in one piece. `objectId` is the file it belongs to, empty if
+// the op names none.
+export function referencedBlobs(
   opKind: string,
   payloadJson: string,
   context: ConflictResolveEnvelopeContext,
-): string[] {
+): BlobReference[] {
   if (opKind === "conflict.resolve") {
-    return conflictResolveBlobShas(payloadJson, context);
+    return conflictResolveBlobs(payloadJson, context);
   }
   let parsed: unknown;
   try {
@@ -60,14 +69,19 @@ export function referencedBlobShas(
   }
   const record = asRecord(parsed);
   if (!record) return [];
-  const shas: string[] = [];
-  const push = (value: unknown): void => {
-    if (typeof value === "string" && value.length > 0) shas.push(value);
+  const blobs: BlobReference[] = [];
+  const push = (value: unknown, contentKind?: unknown, object?: unknown): void => {
+    if (typeof value === "string" && value.length > 0)
+      blobs.push({
+        sha256: value,
+        file: contentKind === "binary",
+        objectId: readableString(object) ?? "",
+      });
   };
   if (opKind === "moment.append") {
-    push(record.payloadBeforeBlobSha256);
-    push(record.payloadAfterBlobSha256);
-    push(record.beforeBlobSha256);
+    push(record.payloadBeforeBlobSha256, record.payloadBeforeContentKind, record.objectId);
+    push(record.payloadAfterBlobSha256, record.payloadAfterContentKind, record.objectId);
+    push(record.beforeBlobSha256, record.beforeContentKind, record.objectId);
     const reference = asRecord(record.settlementReference);
     const settlement = reference ? asRecord(reference.record) : null;
     if (settlement) push(settlement.acceptedStateBlobSha256);
@@ -75,14 +89,14 @@ export function referencedBlobShas(
     for (const key of ["base", "current", "incoming"] as const) {
       const state = asRecord(record[key]);
       if (state && state.exists === true && state.contentKind === "binary") {
-        push(state.sha256);
+        push(state.sha256, state.contentKind, state.objectId);
       }
     }
   } else if (opKind === "version.create") {
     const snapshots = Array.isArray(record.forkSnapshots) ? record.forkSnapshots : [];
     for (const raw of snapshots) {
       const snapshot = asRecord(raw);
-      if (snapshot) push(snapshot.blobSha256);
+      if (snapshot) push(snapshot.blobSha256, snapshot.contentKind, snapshot.objectId);
     }
   } else if (opKind === "ydoc.update") {
     // A ydoc.update's Yjs bytes are content-addressed like any binary blob. The
@@ -118,5 +132,9 @@ export function referencedBlobShas(
       if (row) push(row.ciphertextSha256);
     }
   }
-  return shas;
+  return blobs;
+}
+
+export function referencedBlobShas(...input: Parameters<typeof referencedBlobs>): string[] {
+  return referencedBlobs(...input).map((blob) => blob.sha256);
 }

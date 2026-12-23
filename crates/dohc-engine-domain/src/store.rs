@@ -1524,6 +1524,7 @@ pub(crate) fn write_result_with_text(
         moment,
         deduped,
         automation_claims: Vec::new(),
+        added_record: false,
     })
 }
 

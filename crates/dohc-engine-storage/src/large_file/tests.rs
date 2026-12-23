@@ -131,7 +131,9 @@ fn a_file_over_the_limit_is_refused_before_it_is_read() {
 }
 
 #[test]
-fn damaged_parts_never_read_as_the_file() {
+fn damaged_parts_never_read_as_the_file_and_saving_it_again_repairs_them() {
+    let wrong_length =
+        "UPDATE binary_blobs SET byte_length = byte_length + 1 WHERE length(bytes) = 0";
     for damage in [
         "DELETE FROM file_part_order WHERE ordinal = 2",
         "DELETE FROM file_part_order WHERE ordinal = 0",
@@ -139,8 +141,10 @@ fn damaged_parts_never_read_as_the_file() {
          UPDATE file_part_order SET ordinal = CASE ordinal WHEN 5 THEN 1 WHEN 6 THEN 0 ELSE 2 END",
         "UPDATE file_parts SET bytes = zeroblob(length(bytes)) \
          WHERE sha256 = (SELECT part_sha256 FROM file_part_order WHERE ordinal = 1)",
-        "UPDATE binary_blobs SET byte_length = byte_length + 1 WHERE length(bytes) = 0",
+        "INSERT INTO file_part_order SELECT file_sha256, 3, part_sha256 \
+         FROM file_part_order WHERE ordinal = 0",
         "DELETE FROM file_part_order",
+        wrong_length,
     ] {
         let dir = ScratchDir::new_named("large-file-damage").unwrap();
         let mut store = enabled(&dir);
@@ -154,7 +158,7 @@ fn damaged_parts_never_read_as_the_file() {
             ),
             "{damage}"
         );
-        // Nor does storing the file again accept the damaged copy, or hide it.
+        // Nor does an inline put accept the damaged copy, or hide it.
         assert!(
             matches!(
                 store.put_binary_blob(&bytes),
@@ -162,17 +166,38 @@ fn damaged_parts_never_read_as_the_file() {
             ),
             "{damage}"
         );
-        store
-            .write_with(&NoFaults, |tx| {
-                let again = put_file_blob(tx, &sha256, bytes.len() as u64, &mut &bytes[..]);
-                assert!(
-                    matches!(again, Err(StorageError::BlobIntegrity { .. })),
-                    "{damage}"
-                );
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
+        if damage == wrong_length {
+            store
+                .write_with(&NoFaults, |tx| {
+                    let again = put_file_blob(tx, &sha256, bytes.len() as u64, &mut &bytes[..]);
+                    assert!(matches!(again, Err(StorageError::BlobIntegrity { .. })));
+                    Ok::<_, StorageError>(())
+                })
+                .unwrap();
+            continue;
+        }
+        put(&mut store, &bytes);
+        assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes, "{damage}");
+        assert_eq!(count(&store, "file_part_order"), 3, "{damage}");
     }
+}
+
+#[test]
+fn a_file_moved_inline_leaves_only_the_parts_others_use() {
+    let dir = ScratchDir::new_named("large-file-unused").unwrap();
+    let mut store = enabled(&dir);
+    let first = content(2 * PART + 3);
+    let second = [&first[..], b"later"].concat();
+    let a = put(&mut store, &first);
+    let b = put(&mut store, &second);
+    assert_eq!(count(&store, "file_parts"), 4);
+    store.put_binary_blob(&first).unwrap();
+    assert_eq!(count(&store, "file_parts"), 3);
+    assert_eq!(read(&store, &a).unwrap().unwrap(), first);
+    assert_eq!(read(&store, &b).unwrap().unwrap(), second);
+    store.put_binary_blob(&second).unwrap();
+    assert_eq!(count(&store, "file_parts"), 0);
+    assert_eq!(read(&store, &b).unwrap().unwrap(), second);
 }
 
 #[test]
@@ -202,23 +227,32 @@ fn content_is_inline_or_in_parts_whichever_came_first() {
 
 #[test]
 fn a_move_to_inline_that_fails_halfway_leaves_the_parts() {
-    let dir = ScratchDir::new_named("large-file-halfway").unwrap();
-    let mut store = enabled(&dir);
-    let bytes = content(PART + 7);
-    let sha256 = put(&mut store, &bytes);
-    sql(
-        &mut store,
-        "CREATE TRIGGER halfway BEFORE DELETE ON file_part_order \
-         BEGIN SELECT RAISE(ABORT, 'halfway'); END",
-    );
-    store.put_binary_blob(&bytes).unwrap_err();
-    assert_eq!(count(&store, "file_part_order"), 2);
-    assert!(
-        store
-            .read_with(|conn| is_stored_in_parts(conn, &sha256))
-            .unwrap()
-    );
-    assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+    for halfway in [
+        "file_part_order",
+        // The first part is already removed.
+        "file_parts WHEN (SELECT COUNT(*) FROM file_parts) = 1",
+    ] {
+        let dir = ScratchDir::new_named("large-file-halfway").unwrap();
+        let mut store = enabled(&dir);
+        let bytes = content(PART + 7);
+        let sha256 = put(&mut store, &bytes);
+        sql(
+            &mut store,
+            &format!(
+                "CREATE TRIGGER halfway BEFORE DELETE ON {halfway} \
+                 BEGIN SELECT RAISE(ABORT, 'halfway'); END"
+            ),
+        );
+        store.put_binary_blob(&bytes).unwrap_err();
+        assert_eq!(count(&store, "file_part_order"), 2, "{halfway}");
+        assert_eq!(count(&store, "file_parts"), 2, "{halfway}");
+        assert!(
+            store
+                .read_with(|conn| is_stored_in_parts(conn, &sha256))
+                .unwrap()
+        );
+        assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+    }
 }
 
 #[test]
@@ -379,6 +413,29 @@ fn a_full_disk_is_named_and_leaves_the_store_as_it_was() {
     assert_eq!(count(&store, "file_parts"), 0);
     assert_eq!(read(&store, &sha256).unwrap(), None);
     assert_eq!(read(&store, &kept).unwrap().unwrap(), b"small");
+}
+
+/// Capture goes on after damage it cannot repair. It must not when the partial
+/// repair is still in its transaction.
+#[test]
+fn a_failed_rollback_is_not_reported_as_damage() {
+    let conn = Connection::open_in_memory().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let rolled_back = atomically(&tx, || Err(damaged("sha")));
+    assert!(matches!(
+        rolled_back,
+        Err(StorageError::BlobIntegrity { .. })
+    ));
+    let still_there = atomically(&tx, || {
+        // The savepoint is gone, so nothing can roll back to it.
+        tx.execute_batch("RELEASE large_file").unwrap();
+        Err(damaged("sha"))
+    });
+    assert!(!tx.is_autocommit());
+    assert!(matches!(
+        still_there,
+        Err(StorageError::PersistFailed { .. })
+    ));
 }
 
 /// Another connection changes the stored form after each step of a read in

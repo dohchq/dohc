@@ -224,7 +224,6 @@ export interface CommitOperationInput {
 export interface OperationDraft {
   readonly event: JournalEvent;
   readonly storageBytes: number;
-  readonly authorize: Authorize;
   readonly accountAndAttach?: CommitOperationInput["accountAndAttach"];
   readonly recordCommit?: CommitOperationInput["recordCommit"];
 }
@@ -363,18 +362,32 @@ export interface DatasetJournal {
     payloadSha256: string;
     authorize: Authorize;
   }): JournalReceipt | null;
+  /**
+   * Which of these keys already have a receipt, looked up together. It says
+   * only that one exists: `receipt` checks it against its event and payload.
+   */
+  receiptKeys(input: {
+    scope: DatasetScope;
+    callerKey: string;
+    idempotencyKeys: readonly string[];
+    authorize: Authorize;
+  }): Set<string>;
   commitOperation(
     input: CommitOperationInput,
   ):
     | { kind: "committed"; receipt: JournalReceipt; event: JournalEvent }
     | { kind: "replayed"; receipt: JournalReceipt };
-  draftOperation(input: CommitOperationInput): OperationDraft;
+  draftOperation(input: Omit<CommitOperationInput, "authorize">): OperationDraft;
   /**
    * Save drafts in order in one transaction, each with its own event and receipt.
    * When one cannot be saved, the ones before it are, and `error` says why. Saves
-   * nothing and throws when the transaction itself fails.
+   * nothing and throws when the transaction itself fails, or when `authorize` does.
+   * That runs before the first draft and again after the last, before the commit.
    */
-  commitDrafts(drafts: readonly OperationDraft[]): { saved: number; error?: unknown };
+  commitDrafts(
+    drafts: readonly OperationDraft[],
+    authorize: Authorize,
+  ): { saved: number; error?: unknown };
   /** The cursor the Collection had at `revision`, or null when its history no longer reaches back to it. */
   cursorAt(input: {
     scope: DatasetScope;
@@ -828,7 +841,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       resultJson: event.resultJson,
     };
   }
-  function draftOperation(input: CommitOperationInput): OperationDraft {
+  function draftOperation(input: Omit<CommitOperationInput, "authorize">): OperationDraft {
     const expected = cursor(input.expected),
       proposalId = text(input.proposalId, 256),
       operation = text(input.operation, 256),
@@ -843,10 +856,8 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       changesetSha256 = digest(input.changesetSha256);
     const attachedFileIds = fileIds(input.attachedFileIds),
       recordedAtMs = integer(input.recordedAtMs ?? now()),
-      authorize = input.authorize,
       accountAndAttach = input.accountAndAttach,
       recordCommit = input.recordCommit;
-    synchronous(authorize);
     if (accountAndAttach) synchronous(accountAndAttach);
     if (recordCommit) synchronous(recordCommit);
     if (hash(changeset) !== changesetSha256) invalid("This change does not match its checksum.");
@@ -871,14 +882,16 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       cursor: { ...expected, revision: integer(expected.revision + 1, 1), digest: "" },
     };
     event.cursor = cursor({ ...event.cursor, digest: eventHash(event) });
-    return { event, storageBytes, authorize, accountAndAttach, recordCommit };
+    return { event, storageBytes, accountAndAttach, recordCommit };
   }
-  /** Saves a draft inside the caller's transaction, or answers the receipt its key already has. */
-  function saveDraft(draft: OperationDraft): JournalReceipt | null {
-    const { event, storageBytes, authorize, accountAndAttach, recordCommit } = draft,
+  /**
+   * Saves a draft inside the caller's transaction, or answers the receipt its key already has.
+   * The caller authorizes before this. `authorize` runs again once the host has accounted for it.
+   */
+  function saveDraft(draft: OperationDraft, authorize?: Authorize): JournalReceipt | null {
+    const { event, storageBytes, accountAndAttach, recordCommit } = draft,
       { attachedFileIds, changeset, previousDigest } = event,
       { revision } = event.cursor;
-    callback(authorize);
     const h = storedHead(event.cursor);
     active(h);
     if (!sameIdentity(event.cursor, h.cursor))
@@ -897,7 +910,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       callback(() =>
         accountAndAttach(Object.freeze({ revision, bytes: storageBytes, attachedFileIds })),
       );
-    callback(authorize);
+    if (authorize) callback(authorize);
     stmt("INSERT INTO dohc_dataset_events VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)").run(
       event.cursor.workspaceId,
       event.cursor.datasetId,
@@ -1853,12 +1866,30 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         return readReceipt(key, callerKey, idempotencyKey, payloadSha256);
       });
     },
+    receiptKeys(input) {
+      const key = scope(input.scope),
+        callerKey = text(input.callerKey, 1024),
+        keys = input.idempotencyKeys.map((value) => text(value, 128)),
+        authorize = input.authorize;
+      return read(() => {
+        callback(authorize);
+        active(storedHead(key));
+        const find = stmt(
+          "SELECT 1 FROM dohc_dataset_receipts WHERE workspace_id=? AND dataset_id=? AND caller_key=? AND idempotency_key=?",
+        );
+        return new Set(
+          keys.filter((value) => find.get(key.workspaceId, key.datasetId, callerKey, value)),
+        );
+      });
+    },
     draftOperation,
     commitOperation(input) {
       const draft = draftOperation(input),
-        { event } = draft;
+        { event } = draft,
+        authorize = input.authorize;
       return tx(() => {
-        const receipt = saveDraft(draft);
+        callback(authorize);
+        const receipt = saveDraft(draft, authorize);
         if (receipt) return { kind: "replayed", receipt };
         return {
           kind: "committed",
@@ -1871,17 +1902,20 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         };
       });
     },
-    commitDrafts(drafts) {
+    commitDrafts(drafts, authorize) {
       let error: unknown;
       for (let count = drafts.length; count > 0;) {
         let failed: number | undefined;
         try {
           tx(() => {
+            callback(authorize);
             for (let index = 0; index < count; index++) {
               failed = index;
               if (saveDraft(drafts[index]!)) throw ALREADY_SAVED;
             }
             failed = undefined;
+            // Nothing is saved until this transaction commits, so a refusal here saves none of it.
+            callback(authorize);
           });
           return error === undefined ? { saved: count } : { saved: count, error };
         } catch (cause) {

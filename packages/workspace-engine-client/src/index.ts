@@ -65,6 +65,8 @@ export {
   type ArtifactAssetDescriptor,
   type ChangeAttributionWire,
   type JsonObject,
+  type PutSceneAssetResult,
+  type SceneAssetFile,
   type YdocContentKind,
 } from "./ydoc/ydocWireContract";
 

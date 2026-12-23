@@ -5496,6 +5496,8 @@ export function createWorkspaceEngineCapture(
         leaveLiveEditing(leave, late) {
           return session.leaveLiveEditing!(leave, late);
         },
+        putSceneAsset: (file) => session.putSceneAsset(file),
+        refreshArtifactAssets: () => session.refreshArtifactAssets(),
         async readArtifactAsset(descriptor) {
           const bytes = await engine.readBinaryBlob({
             workspaceId,

@@ -2,29 +2,32 @@ import {
   CaptureUpdateAction,
   Excalidraw,
   MainMenu,
-  restore,
+  getNonDeletedElements,
+  isInvisiblySmallElement,
+  restoreAppState,
+  restoreElements,
   serializeAsJSON,
 } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
 import "./excalidrawTheme.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
-  BinaryFileData,
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
 import { EXCALIDRAW_EXPORTABLE_APP_STATE } from "@dohc/excalidraw-scene";
+import { openElements, restoreUpdate } from "@dohc/excalidraw-scene/opening";
 import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
 import { openLinkExternally } from "./linkActivation";
 import { ExcalidrawSceneBinding } from "./collab/excalidrawSceneAdapter";
+import { createSketchImages, type SketchImageStore } from "./collab/sketchImages";
 import {
   bindExcalidrawPresence,
   type ExcalidrawPointerUpdate,
   type ExcalidrawPresenceBinding,
   type ExcalidrawPresenceCollaboration,
 } from "./collab/excalidrawPresence";
-import { useAsyncResponseEffect } from "./useAsyncResponseEffect";
 import { useColorScheme } from "./useColorScheme";
 
 export type ExcalidrawCanvasProps = {
@@ -35,10 +38,17 @@ export type ExcalidrawCanvasProps = {
   onChange?: (serialized: string) => void;
   onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
-  hydrateAssets?: () => Promise<readonly BinaryFileData[]>;
-  onAssetRefusedChange?: (refused: boolean) => void;
+  images?: SketchImageStore;
+  // How many images did not load. A higher `imageLoadAttempt` tries them again.
+  onImageLoadFailures?: (count: number) => void;
+  imageLoadAttempt?: number;
   presence?: ExcalidrawPresenceCollaboration & { topic: string };
 };
+
+// The sketch keeps plain zoom buttons in place of the minimap.
+const CANVAS_UI = { disabled: { minimap: true } };
+// Excalidraw otherwise starts a small canvas on the lasso.
+const SELECTION_TOOL = { type: "selection", initialized: true } as const;
 
 type LocalElementRevision = {
   id: unknown;
@@ -67,7 +77,7 @@ type LocalSceneRaw = {
 };
 
 // Snapshot scalar revision fields instead of retaining element object references:
-// Excalidraw 0.18 mutates element coordinates, version, and versionNonce in place.
+// Excalidraw mutates element coordinates, version, and versionNonce in place.
 function captureLocalSceneRevision(
   elements: readonly unknown[],
   appState: Record<string, unknown>,
@@ -146,6 +156,26 @@ function sameLocalSceneRevision(
   return true;
 }
 
+type DrawnElement = Parameters<typeof isInvisiblySmallElement>[0];
+
+function restoreElementsForOpening(elements: readonly unknown[]) {
+  return openElements(elements as DrawnElement[], { restoreElements, isInvisiblySmallElement });
+}
+
+/** The file holds no deleted elements. Excalidraw writes whatever it is given. */
+function serializeLocalScene(
+  elements: readonly unknown[],
+  appState: Parameters<typeof serializeAsJSON>[1],
+  files: Parameters<typeof serializeAsJSON>[2],
+): string {
+  return serializeAsJSON(
+    getNonDeletedElements(elements as DrawnElement[]),
+    appState,
+    files,
+    "local",
+  );
+}
+
 export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const theme = useColorScheme();
   const sceneBinding = useMemo(
@@ -156,15 +186,15 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   // scene Excalidraw mounts. Opening an old but valid file must not rewrite it
   // until the scene actually changes.
   // Capture once on mount so toggling onLazyChange (e.g., peer pane open/close)
-  // never re-runs restore() or serializeAsJSON() unnecessarily.
+  // never re-runs the restore or serializeAsJSON() unnecessarily.
   const [eagerBaseline] = useState(() => !props.onLazyChange);
   const initial = useMemo(() => {
     if (sceneBinding) {
       const scene = sceneBinding.canvas();
       return {
         scene: {
-          elements: scene.elements,
-          appState: scene.appState,
+          elements: restoreElementsForOpening(scene.elements),
+          appState: { ...scene.appState, preferredSelectionTool: SELECTION_TOOL },
           files: {},
           scrollToContent: scene.elements.length > 0,
         } as unknown as ExcalidrawInitialDataState,
@@ -173,9 +203,15 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
         serialized: "" as string | null,
       };
     }
-    const restored = restore(props.document as ExcalidrawInitialDataState, null, null, {
-      repairBindings: true,
-    });
+    const source = props.document as ExcalidrawInitialDataState;
+    const restored = {
+      elements: restoreElementsForOpening(source.elements ?? []),
+      appState: {
+        ...restoreAppState(source.appState, null),
+        preferredSelectionTool: SELECTION_TOOL,
+      },
+      files: source.files ?? {},
+    };
     const appState = restored.appState as unknown as Record<string, unknown>;
     const files = restored.files as unknown as Record<string, unknown>;
     return {
@@ -192,7 +228,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       // In eager onChange mode, serialize once before Excalidraw can mutate
       // restored.elements in place; in lazy mode, revision snapshots detect edits.
       serialized: eagerBaseline
-        ? serializeAsJSON(restored.elements, restored.appState, restored.files, "local")
+        ? serializeLocalScene(restored.elements, restored.appState, restored.files)
         : null,
     };
   }, [props.document, sceneBinding, eagerBaseline]);
@@ -202,11 +238,10 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const serializeLatestLocalScene = useCallback(() => {
     const latest = latestLocalScene.current;
     if (!latest) return lastSerialized.current ?? "";
-    const serialized = serializeAsJSON(
-      latest.elements as Parameters<typeof serializeAsJSON>[0],
+    const serialized = serializeLocalScene(
+      latest.elements,
       latest.appState as Parameters<typeof serializeAsJSON>[1],
       latest.files as Parameters<typeof serializeAsJSON>[2],
-      "local",
     );
     lastSerialized.current = serialized;
     return serialized;
@@ -221,7 +256,21 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   // Y.Doc, and each pane must treat only its own transactions as local — the
   // other pane's edits are remote to this one and must render here.
   const localOrigin = useRef<symbol>(Symbol("dohc.localExcalidrawChange"));
-  const hydratedFileIds = useRef<Set<string>>(new Set());
+  const latestProps = useRef(props);
+  latestProps.current = props;
+  const sketchImages = useMemo(
+    () =>
+      sceneBinding &&
+      createSketchImages({
+        scene: sceneBinding,
+        origin: localOrigin.current,
+        getApi: () => apiRef.current,
+        store: () => latestProps.current.images,
+        canEdit: () => !readOnlyRef.current,
+        onLoadFailures: (count) => latestProps.current.onImageLoadFailures?.(count),
+      }),
+    [sceneBinding],
+  );
   const activeSceneBinding = useRef(sceneBinding);
   activeSceneBinding.current = sceneBinding;
   const pendingSceneChange = useRef<{
@@ -237,7 +286,6 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const sceneDocGeneration = useRef(0);
   if (boundSceneDoc.current !== props.sceneDoc) {
     boundSceneDoc.current = props.sceneDoc;
-    hydratedFileIds.current.clear();
     // Remount the canvas below. Excalidraw's imperative API can add files but
     // never remove them, so a replacement document that reuses a fileId would
     // otherwise show the retired lineage's bytes until — or forever, if — its
@@ -272,22 +320,30 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     (transaction?: Y.Transaction) => {
       if (!sceneBinding || !readyApi) return;
       const scene = sceneBinding.remote(transaction);
+      // An edit reaches the document a frame after it is made. Someone else's update must not undo it before then.
+      const edited = new Map(
+        transaction && !readOnlyRef.current
+          ? readyApi.getSceneElementsIncludingDeleted().map((e) => [e.id, e])
+          : [],
+      );
+      // An element's connections depend on what else has arrived, so each update restores the whole scene.
+      const elements = restoreUpdate(scene.elements as unknown as DrawnElement[], {
+        restoreElements,
+      }).map((element) => {
+        const edit = edited.get(element.id);
+        return edit && edit.version > element.version ? edit : element;
+      });
       readyApi.updateScene({
-        elements: scene.elements as unknown as Parameters<
-          ExcalidrawImperativeAPI["updateScene"]
-        >[0]["elements"],
+        elements: (sketchImages?.shown(elements) ?? elements) as typeof elements,
         appState: scene.appState as unknown as Parameters<
           ExcalidrawImperativeAPI["updateScene"]
         >[0]["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
+      sketchImages?.load();
     },
-    [sceneBinding, readyApi],
+    [sceneBinding, sketchImages, readyApi],
   );
-  const renderSceneDocRef = useRef(renderSceneDoc);
-  renderSceneDocRef.current = renderSceneDoc;
-  const onAssetRefusedChangeRef = useRef(props.onAssetRefusedChange);
-  onAssetRefusedChangeRef.current = props.onAssetRefusedChange;
 
   useEffect(() => {
     const doc = props.sceneDoc;
@@ -297,20 +353,27 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       renderSceneDoc(transaction);
     };
     doc.on("afterTransaction", onTransaction);
+    const stopImages = sketchImages?.connect();
     sceneBinding.refresh();
     renderSceneDoc();
-    return () => doc.off("afterTransaction", onTransaction);
-  }, [props.sceneDoc, readyApi, renderSceneDoc, sceneBinding]);
+    return () => {
+      stopImages?.();
+      doc.off("afterTransaction", onTransaction);
+    };
+  }, [props.sceneDoc, readyApi, renderSceneDoc, sceneBinding, sketchImages]);
 
   useEffect(() => {
     if (!readyApi) return;
     const fit = () => {
       const elements = readyApi.getSceneElements();
       if (elements.length === 0) return;
-      readyApi.scrollToContent(elements, {
-        fitToContent: true,
-        viewportZoomFactor: 0.9,
-        animate: false,
+      const { width, height } = readyApi.getAppState();
+      const [x, y] = [width * 0.05, height * 0.05];
+      readyApi.setViewport({
+        target: elements,
+        fit: "scale-down",
+        offsets: { top: y, right: x, bottom: y, left: x },
+        animation: false,
       });
     };
     if (!readyApi.getAppState().isLoading) {
@@ -325,29 +388,10 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     return stop;
   }, [readyApi]);
 
-  useAsyncResponseEffect(
-    () => {
-      hydratedFileIds.current.clear();
-      if (!props.sceneDoc || !props.hydrateAssets || !readyApi) return null;
-      return props.hydrateAssets();
-    },
-    {
-      onSuccess: (files) => {
-        if (!readyApi || apiRef.current !== readyApi) return;
-        for (const file of files) hydratedFileIds.current.add(file.id);
-        try {
-          readyApi.addFiles([...files]);
-        } catch {
-          // Asset hydration is optional. A rejected file cannot break the scene.
-        }
-      },
-      onError: () => {
-        if (!readyApi || apiRef.current !== readyApi) return;
-        props.onAssetRefusedChange?.(true);
-      },
-    },
-    [props.hydrateAssets, props.onAssetRefusedChange, props.sceneDoc, readyApi],
-  );
+  const imageLoadAttempt = props.imageLoadAttempt ?? 0;
+  useEffect(() => {
+    if (imageLoadAttempt > 0) sketchImages?.retry();
+  }, [imageLoadAttempt, sketchImages]);
 
   useEffect(() => {
     setPresenceBound(false);
@@ -388,8 +432,14 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     };
   }, [props.presence, props.readOnly, props.sceneDoc, readyApi]);
 
+  const noImages = props.sceneDoc && (props.readOnly || props.receivedShare || !props.images);
+
   return (
-    <div className="absolute inset-0" data-testid="excalidraw-canvas">
+    <div
+      className="absolute inset-0"
+      data-testid="excalidraw-canvas"
+      data-no-images={noImages ? "" : undefined}
+    >
       <Excalidraw
         key={sceneDocGeneration.current}
         initialData={initial.scene}
@@ -403,7 +453,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
               }
             : undefined
         }
-        excalidrawAPI={(api) => {
+        onExcalidrawAPI={(api) => {
           apiRef.current = api;
           queueMicrotask(() => {
             if (!mountedRef.current || apiRef.current !== api) return;
@@ -413,6 +463,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
         viewModeEnabled={props.readOnly}
         autoFocus={!props.readOnly && (props.autoFocus ?? true)}
         aiEnabled={false}
+        ui={CANVAS_UI}
         validateEmbeddable={false}
         onLinkOpen={(element, event) => {
           // The audited bridge allowlists exactly http(s) and mailto; other
@@ -435,8 +486,9 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
             export: false,
             toggleTheme: false,
           },
-          ...(props.sceneDoc ? { tools: { image: false } } : {}),
+          ...(noImages ? { tools: { image: false } } : {}),
         }}
+        generateIdForFile={sketchImages?.generateIdForFile}
         onChange={
           props.readOnly
             ? undefined
@@ -462,19 +514,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
                       ) {
                         return;
                       }
-                      const result = pending.binding.apply({
-                        elements: pending.elements,
-                        appState: pending.appState,
-                        files: pending.files,
-                        hydratedFileIds: hydratedFileIds.current,
-                        origin: localOrigin.current,
-                      });
-                      if (result.assetsRefused) {
-                        onAssetRefusedChangeRef.current?.(true);
-                        renderSceneDocRef.current();
-                      } else if (result.changed) {
-                        onAssetRefusedChangeRef.current?.(false);
-                      }
+                      sketchImages?.apply(pending);
                     });
                   }
                   return;
@@ -505,7 +545,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
                   props.onLazyChange(serializeLatestLocalScene);
                   return;
                 }
-                const serialized = serializeAsJSON(elements, appState, files, "local");
+                const serialized = serializeLocalScene(elements, appState, files);
                 if (serialized === lastSerialized.current) return;
                 lastSerialized.current = serialized;
                 props.onChange?.(serialized);

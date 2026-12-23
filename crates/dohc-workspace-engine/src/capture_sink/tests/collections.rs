@@ -636,7 +636,7 @@ fn relation_cleanup_preserves_source_backed_body_bytes() {
         sink.reconcile_collections_observed(None)
             .expect("drop inbound relation")
             .changed_paths,
-        ["tasks/source.md"]
+        ["tasks/target.md", "tasks/source.md"]
     );
 
     let cleaned =

@@ -194,6 +194,15 @@ impl OpenWorkspace {
         }
     }
 
+    /// dohc may have deleted or moved the record at `path`.
+    pub(super) fn record_file_left(&self, path: &str) {
+        if dohc_engine_domain::collections::is_collection_markdown_path(path)
+            && let Some(driver) = lock(&self.capture).as_ref()
+        {
+            driver.status().record_file_left();
+        }
+    }
+
     /// Signal the background tasks to stop without removing their handles. A version
     /// fence that already owns the apply gate can still finish against the
     /// driver; teardown takes the handle only after acquiring that gate.
@@ -1759,6 +1768,7 @@ mod tests {
             "capture.updateAuthor",
             "ydoc.open",
             "ydoc.recordUpdate",
+            "ydoc.putSceneAsset",
             "ydoc.settle",
             "ydoc.project",
             "secrets.write",
