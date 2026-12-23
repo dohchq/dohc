@@ -4470,9 +4470,6 @@ fn reconcile_collections_after_backfill(
                     .changed_paths
                     .extend(step.changed_paths.iter().cloned());
                 collected
-                    .declined_paths
-                    .extend(step.declined_paths.iter().cloned());
-                collected
                     .automation_claims
                     .extend(step.automation_claims.iter().cloned());
                 drop(collected);
@@ -4480,11 +4477,7 @@ fn reconcile_collections_after_backfill(
         let result = sink.reconcile_collections_observed(Some(listener));
         // A refusal rolls back only its own step. Announce the committed prefix
         // once per pass before retrying, even when the retry budget has expired.
-        let mut committed = committed.lock().expect("collection commit buffer");
-        let declined: BTreeSet<String> = committed.declined_paths.drain(..).collect();
-        committed
-            .changed_paths
-            .retain(|path| !declined.contains(path));
+        let committed = committed.lock().expect("collection commit buffer");
         crate::events::emit_automation_claimed(events, workspace_id, &committed.automation_claims);
         if !committed.changed_paths.is_empty() {
             events.emit(
