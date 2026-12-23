@@ -35,6 +35,8 @@ case "$RUNNER_OS" in
     app=dohc.app/Contents/MacOS/dohc; inside=dohc.app/Contents/Resources
     # macOS lets an app read a saved key only with the signature that saved it, and asks the person otherwise. Published
     # versions share one signature. The package here has none, so it and the previous release both get the same key.
+    # It must have the name Electron looks for, "dohc Key". Electron moves a key named "dohc" to that name, and then
+    # only the app that moved it can read it.
     signers="apple-tool:"
     for copy in "${copies[@]}"; do
       signature="$(codesign -dvvv "$work/$copy/dohc.app" 2>&1)"
@@ -48,8 +50,8 @@ case "$RUNNER_OS" in
     security create-keychain -p release-sync "$keychain"
     security set-keychain-settings "$keychain"
     security unlock-keychain -p release-sync "$keychain"
-    security add-generic-password -A -s "dohc Safe Storage" -a dohc -w "$(openssl rand -base64 16)" "$keychain"
-    security set-generic-password-partition-list -s "dohc Safe Storage" -a dohc -S "$signers" -k release-sync "$keychain" > /dev/null
+    security add-generic-password -A -s "dohc Safe Storage" -a "dohc Key" -w "$(openssl rand -base64 16)" "$keychain"
+    security set-generic-password-partition-list -s "dohc Safe Storage" -a "dohc Key" -S "$signers" -k release-sync "$keychain" > /dev/null
     brew install --quiet postgresql@17 > /dev/null
     brew services start postgresql@17 > /dev/null
     pg="$(brew --prefix postgresql@17)/bin"
