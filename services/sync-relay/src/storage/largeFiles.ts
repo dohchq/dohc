@@ -193,9 +193,9 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       const refused: string[] = [];
       if (!present) return { large, refused };
       const inParts = this.stored(workspaceId, sha256s);
-      const whole = db.prepare(
-        "SELECT 1 FROM sync_relay_blobs WHERE workspace_id=? AND sha256=? AND byte_length>?",
-      );
+      // The recorded length can be damaged, so the content's own length counts too.
+      const whole = db.prepare(`SELECT 1 FROM sync_relay_blobs
+        WHERE workspace_id=? AND sha256=? AND max(byte_length,length(content))>?`);
       for (const sha256 of sha256s) {
         if (inParts.has(sha256)) (readsParts ? large : refused).push(sha256);
         else if (whole.get(workspaceId, sha256, MAX_VERSIONED_BINARY_FILE_BYTES))

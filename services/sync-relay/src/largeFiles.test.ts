@@ -168,10 +168,18 @@ describe("sending", () => {
   });
 
   it("takes a file over the ordinary limit only in parts, even with a whole copy here", async () => {
-    const { h, now, old } = await home();
+    const { storage, h, now, old } = await home();
     await putBlob(h, OWNER, HOME, bytes);
-    for (const caller of [now, old])
-      await refused(await caller.append([names(file.sha256)]), 422, "blob_missing");
+    const { db } = storage as StorageContext;
+    // A damaged record of its length doesn't let it through either.
+    for (const recorded of [file.byteLength, 7]) {
+      db.prepare("UPDATE sync_relay_blobs SET byte_length=? WHERE sha256=?").run(
+        recorded,
+        file.sha256,
+      );
+      for (const caller of [now, old])
+        await refused(await caller.append([names(file.sha256)]), 422, "blob_missing");
+    }
     for (const part of parts) await putBlob(h, OWNER, HOME, part);
     expect((await json(await now.store())).missing).toEqual([]);
     await refused(await old.append([names(file.sha256)]), 422, "blob_missing");
@@ -299,7 +307,19 @@ describe("access", () => {
 it("changes nothing on a server that never turned large files on", async () => {
   const { h, now, old } = await home({ largeFiles: false });
   await refused(await now.store(), 404, "not_found");
-  await refused(await now.call("/files"), 404, "not_found");
+  for (const [path, method] of [
+    ["/files", "GET"],
+    ["/files", "POST"],
+    [`/files/${file.sha256}`, "DELETE"],
+  ] as const)
+    await refused(await now.call(path, { method }), 404, "not_found");
+  const missing = ["a", "b"].map((digit) => digit.repeat(64));
+  const [text, binary] = missing.map((sha256, originSeq) => ({
+    ...names(sha256, { payloadAfterContentKind: originSeq ? "binary" : "text" }),
+    originSeq,
+  }));
+  // The answer names the first one, in the order the operations do.
+  expect(await (await old.append([text, binary])).text()).toContain(missing[0]);
   const sha = await putBlob(h, OWNER, HOME, "small");
   expect(await (await now.call(`/blobs/${sha}`)).text()).toBe("small");
   await appendLog(h, OWNER, HOME, [moment("small.md", "small", { originSeq: 0 })]);

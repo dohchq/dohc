@@ -857,7 +857,7 @@ export function conflictResolveBlobs(
       roots.push({
         sha256,
         file: false,
-        objectId: payload.result.present ? payload.result.objectId : "",
+        objectId: "",
       });
   }
   return roots;

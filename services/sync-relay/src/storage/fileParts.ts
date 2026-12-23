@@ -118,6 +118,7 @@ export async function renewFileParts(
   const renew = storage.db.prepare(`UPDATE sync_relay_blobs SET created_at_ms=?
     WHERE workspace_id=? AND sha256=? AND created_at_ms < ?`);
   for (const id of new Set(partSha256s)) {
+    guard();
     if (!aged.get(workspaceId, id, before)) continue;
     storage.quietTx(() => {
       guard();

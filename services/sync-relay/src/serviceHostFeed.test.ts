@@ -9,6 +9,7 @@ import {
   scope,
 } from "./liveTickets.test-helper";
 import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
+import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import { hostedWriteAllowed } from "./serviceHostFeed";
 import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX, type LogAuthorNameLookup } from "./relayLogInputs";
@@ -748,11 +749,17 @@ it("neither serves nor hosts a note whose history holds a file stored in parts",
   const f = await fixture(undefined, true);
   const documents = async () => (await f.read()).scope.documents.map((row) => row.path);
   expect(await documents()).toEqual(["docs/a.md"]);
-  // Both notes are ordinary text again. Their logs once named a large file.
-  for (const objectId of [binding.objectId, "object-b"])
+  // A note that's ordinary text again, whose log once named a large file.
+  const wasLarge = (objectId: string) =>
     f.raw
       .prepare("INSERT INTO sync_relay_large_file_objects(workspace_id,object_id) VALUES (?,?)")
       .run(ws, objectId);
+  const share = { workspaceId: ws, ownerUserId: "owner-1", shareId: scope.shareId };
+  expect(serviceHostSharePaths(f.storage, share)).toEqual(["docs/a.md", "docs/b.md"]);
+  wasLarge(binding.objectId);
+  // The share's other notes can still be hosted.
+  expect(serviceHostSharePaths(f.storage, share)).toEqual(["docs/b.md"]);
+  wasLarge("object-b");
   expect(await documents()).toEqual([]);
   expect(() => f.enroll("docs/b.md")).toThrow("requires a current main document");
 });

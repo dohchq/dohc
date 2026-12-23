@@ -147,6 +147,7 @@ export function appendLogBatch(
     guard?: (context: AppendLogBatchGuardContext) => void;
     admit?: (ops: SyncRelayLogInput[]) => void;
     confirm?: (ops: SyncRelayLogInput[]) => void;
+    fileParts?: boolean;
     workReferences?: {
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
@@ -421,6 +422,7 @@ export function appendLogBatchInTransaction(
   // whole batch atomically (no partial append) with a retryable error the
   // client resolves by re-uploading and re-posting.
   // Files by digest, with the objects they belong to, and what must be here whole.
+  const named = new Set<string>();
   const files = new Map<string, Set<string>>();
   const whole = new Set<string>();
   for (const op of newOps) {
@@ -429,11 +431,12 @@ export function appendLogBatchInTransaction(
       workspaceId: input.workspaceId,
       recordedAtMs: op.recordedAtMs,
     })) {
+      named.add(sha256);
       if (!file) whole.add(sha256);
       else files.set(sha256, (files.get(sha256) ?? new Set()).add(objectId));
     }
   }
-  if (files.size + whole.size > 0) {
+  if (named.size > 0) {
     const { large, refused } = storage.largeFiles.named(
       input.workspaceId,
       [...files.keys()],
@@ -441,7 +444,7 @@ export function appendLogBatchInTransaction(
     );
     const inParts = new Set(large);
     const missing = storage
-      .missingBlobs(input.workspaceId, [...new Set([...files.keys(), ...whole])])
+      .missingBlobs(input.workspaceId, [...named])
       .filter((sha256) => whole.has(sha256) || !inParts.has(sha256));
     if (missing.length + refused.length > 0)
       throw logBlobsMissing([...new Set([...missing, ...refused])]);

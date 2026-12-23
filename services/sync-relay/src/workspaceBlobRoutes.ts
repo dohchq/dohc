@@ -120,16 +120,16 @@ export function createWorkspaceBlobRoutes(
       return jsonResponse({ ok: true, missing });
     }
 
-    if (route.route === "large-files" && request.method === "GET") {
-      if (!storage.largeFiles.present) throw notFound();
+    // Without large files these addresses answer as if they didn't exist.
+    if (route.route === "large-files" && !storage.largeFiles.present) throw notFound();
+    if (route.route === "large-file" && !storage.largeFiles.accepted) throw notFound();
+    if (route.route === "large-files" && request.method === "GET")
       return jsonResponse({
         ok: true,
         uploads: storage.largeFiles.uploads(route.workspaceId, nowMs()),
       });
-    }
 
     if (route.route === "large-file" && request.method === "PUT") {
-      if (!storage.largeFiles.accepted) throw notFound();
       assertSha256(route.sha256);
       const input = await readJsonObject(request);
       const objectId = parseString(input.objectId, "objectId", MAX_FILE_ID_CHARS);
