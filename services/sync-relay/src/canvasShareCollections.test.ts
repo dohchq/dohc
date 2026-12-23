@@ -433,6 +433,25 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "name: Tasks again\n")).toBe(404);
   });
 
+  for (const access of ["view", "edit"])
+    it(`takes the definition back from a copy once another file replaces it, at ${access}`, async () => {
+      const { h } = await setup();
+      const ids = await shared(h, access);
+      const { cursor } = await log(h, ids);
+      const other: File = [DEFINITION[0], DEFINITION[1], "other-definition"];
+      await add(h, [other]);
+      expect((await log(h, ids, cursor)).moments).toEqual([]);
+      await edit(h, other, "name: Salaries\n");
+      await edit(h, [other[0], "name: Salaries\n", other[2]], "name: Pay\n");
+      const next = await log(h, ids, cursor);
+      expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
+        ["delete", DEFINITION[0]],
+      ]);
+      const { text } = await log(h, ids);
+      for (const hidden of ["other-definition", sha256("name: Salaries\n"), sha256("name: Pay\n")])
+        expect(text).not.toContain(hidden);
+    });
+
   it("tells a copy waiting for changes that the list ended", async () => {
     const activity = new DiscussionActivityHub();
     const { h } = await setup(undefined, { discussionActivity: activity });

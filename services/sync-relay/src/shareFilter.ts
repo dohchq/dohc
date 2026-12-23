@@ -1345,7 +1345,8 @@ export function chatInCollections<Chat extends ShareFileChatResolver>(
 // A file op that names a path in an included list. A canvas share follows its
 // records as they arrive, leave and return, so it needs more than the paths:
 // it serves an op's content only while that same file is still in reach, and
-// takes a file that left back by the name the recipient knew it by.
+// takes a file that left back by the name the recipient knew it by. A file that
+// replaces a list's definition takes that definition back the same way.
 // Undefined when the op names no such path, and the ordinary filter decides.
 function collectionMomentDecision(
   files: ShareSelector & { collections: SharedCollections },
@@ -1367,6 +1368,7 @@ function collectionMomentDecision(
   const active = (path: string) => sharedCollectionOf(collections.active, path) !== null;
   const before = collectString(record.payloadBeforePath);
   const after = record.operation === "delete" ? null : collectString(record.payloadAfterPath);
+  if (after !== null && collections.replaced(objectId, after, momentId)) return takenBack(after);
   const knows =
     before !== null &&
     (inList(before) ? collections.held(objectId, before, momentId) : visible(before));
@@ -1392,6 +1394,11 @@ function collectionMomentDecision(
     }
   }
   if (!knows || record.operation === "write") return { allowed: false };
+  return takenBack(before);
+}
+
+// A delete that says nothing but the name the recipient knew.
+function takenBack(path: string): ShareOpDecision {
   return {
     allowed: true,
     payload: {
@@ -1399,8 +1406,8 @@ function collectionMomentDecision(
       versionId: MAIN_VERSION_ID,
       metadata: { origin: "sync" },
       payloadBeforeBlobSha256: null,
-      path: before,
-      payloadBeforePath: before,
+      path,
+      payloadBeforePath: path,
     },
     blobSha256s: [],
   };

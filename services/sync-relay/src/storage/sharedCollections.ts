@@ -51,6 +51,8 @@ export interface SharedCollections {
    * shared it, or it was there later while the share still reached the list.
    */
   held(objectId: string, path: string, momentId: unknown): boolean;
+  /** Whether this object's `momentId` ended a list by taking its definition's place at `path`. */
+  replaced(objectId: string, path: string, momentId: unknown): boolean;
 }
 
 interface Included {
@@ -129,6 +131,16 @@ export function sharedCollections(
       return (
         inList &&
         (list.ended === null || namedBefore(storage, workspaceId, objectId, path, list.ended))
+      );
+    },
+    replaced(objectId, path, momentId) {
+      const list = included.get(sharedCollectionOf(paths, path) ?? "");
+      return (
+        list !== undefined &&
+        list.ended !== null &&
+        path === `${list.path}/${SHARED_COLLECTION_DEFINITION}` &&
+        objectId !== list.objectId &&
+        momentSeq(storage, workspaceId, objectId, momentId) === list.ended
       );
     },
   };
