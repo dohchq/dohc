@@ -1,7 +1,7 @@
 import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { Worker } from "node:worker_threads";
+import type { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Every file status and file read a search makes, by the path it names.
@@ -44,6 +44,33 @@ vi.mock("node:fs/promises", async (importOriginal) => {
           return result;
         },
       });
+    },
+  };
+});
+
+// The threads a search starts, and how many the system lets it have.
+const threads = vi.hoisted(() => ({
+  started: [] as Worker[],
+  most: Infinity,
+  // Whether each stops as soon as it is sent files.
+  fail: false,
+  sent: 0,
+}));
+vi.mock("node:worker_threads", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:worker_threads")>();
+  return {
+    ...actual,
+    Worker: class extends actual.Worker {
+      constructor(...args: ConstructorParameters<typeof actual.Worker>) {
+        if (threads.started.length >= threads.most) throw new Error("no more threads");
+        super(...args);
+        threads.started.push(this);
+      }
+      override postMessage(message: unknown) {
+        threads.sent += 1;
+        if (threads.fail) void this.terminate();
+        else super.postMessage(message);
+      }
     },
   };
 });
@@ -323,9 +350,8 @@ describe("dohc_search_files", () => {
     const folders = ["a", "b", "c", "d"];
     const perFolder = 200;
     const write = (name: string, text: string) => writeFile(join(ctx.root, name), text);
-    let sent: ReturnType<typeof vi.spyOn>;
     beforeEach(async () => {
-      sent = vi.spyOn(Worker.prototype, "postMessage");
+      Object.assign(threads, { started: [], most: Infinity, fail: false, sent: 0 });
       for (const folder of folders) {
         await mkdir(join(ctx.root, folder));
         await Promise.all(
@@ -336,11 +362,12 @@ describe("dohc_search_files", () => {
       }
       // Once other threads may start, slow this one until they get files.
       before.open = () =>
-        calls.open.length > 256 && sent.mock.calls.length === 0
+        calls.open.length > 256 && threads.sent === 0 && threads.most === Infinity
           ? new Promise((resolve) => setTimeout(resolve, 200))
           : null;
     });
-    afterEach(() => sent.mockRestore());
+    // A thread that has ended has no ID.
+    afterEach(() => expect(threads.started.filter((thread) => thread.threadId !== -1)).toEqual([]));
 
     it("finds the same matches and skips as a search of each folder", async () => {
       const odd = {
@@ -367,10 +394,12 @@ describe("dohc_search_files", () => {
         const args = { maxResults: 1000, maxFileBytes: 2000, ...query };
         const each = [];
         for (const path of await readdir(ctx.root)) each.push(await found({ ...args, path }));
-        expect(sent).not.toHaveBeenCalled();
+        expect(threads.started).toEqual([]);
         const all = await found(args);
-        expect(sent).toHaveBeenCalled();
-        sent.mockClear();
+        expect(threads.sent).toBeGreaterThan(0);
+        // The other threads read most of the files.
+        expect(calls.open.length).toBeLessThan((folders.length * perFolder) / 2);
+        Object.assign(threads, { started: [], sent: 0 });
         expect(all.matches).toEqual(each.flatMap((one) => one.matches).slice(0, 1000));
         if (!all.limitHit) expect(all.skipped).toEqual(each.flatMap((one) => one.skipped));
         expect(all.skipped.length).toBeGreaterThan(0);
@@ -378,29 +407,35 @@ describe("dohc_search_files", () => {
     }, 60_000);
 
     it("stops at maxResults without waiting for a file it won't return", async () => {
-      const last = (await readdir(ctx.root)).at(-1)!;
+      // Every page holds one match, so the one before this fills the results.
+      const names = await found({ query: "page-", mode: "path", maxResults: 1000 });
       // This pattern never finishes on this file.
-      await write(`${last}/zz-slow.md`, `${"a".repeat(60)}!`);
+      await write(names.matches[600]!.path, `${"a".repeat(60)}!`);
 
       const result = await found({
         query: "Needle|^(a+)+$",
         regex: true,
         mode: "content",
-        maxResults: 700,
+        maxResults: 600,
       });
 
-      expect(sent).toHaveBeenCalled();
+      expect(threads.sent).toBeGreaterThan(0);
       expect(result.limitHit).toBe(true);
-      expect(result.matchCount).toBe(700);
+      expect(result.matchCount).toBe(600);
     }, 60_000);
 
-    it("reads the files itself when other threads can't", async () => {
-      sent.mockImplementation(() => {
-        throw new Error("no threads");
-      });
-      const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
-      expect(sent).toHaveBeenCalled();
-      expect(result.matchCount).toBe(folders.length * perFolder);
-    }, 60_000);
+    it.each([
+      ["stop", { fail: true }],
+      ["can't all start", { most: 1 }],
+    ])(
+      "reads the files itself when other threads %s",
+      async (_, trouble) => {
+        Object.assign(threads, trouble);
+        const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
+        expect(threads.started.length).toBeGreaterThan(0);
+        expect(result.matchCount).toBe(folders.length * perFolder);
+      },
+      60_000,
+    );
   });
 });

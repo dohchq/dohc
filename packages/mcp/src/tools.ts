@@ -63,7 +63,14 @@ import {
   isSharedWithMePath,
   safeRelativeConfigPath,
 } from "@dohc/workspace-core";
-import { BINARY_SKIP, startFileScan, textSearch, type FileScan, type TextMatch } from "./fileScan";
+import {
+  BINARY_SKIP,
+  FILES_PER_BATCH,
+  startFileScan,
+  textSearch,
+  type FileScan,
+  type TextMatch,
+} from "./fileScan";
 import { sendCliRequest } from "@dohc/cli/client";
 import { DohcCliError } from "@dohc/cli/errors";
 import { OwnerAppPublicationRequest, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
@@ -1159,23 +1166,21 @@ export async function searchWorkspaceFiles(
 
   // Reads and searches files on other threads. If a thread fails, its files
   // come back unread and the search reads them itself.
-  async function scanEntries(
+  function scanEntries(
     scan: FileScan,
     entries: readonly (SearchEntry | UnreadFile)[],
-  ): Promise<readonly (SearchEntry | UnreadFile)[]> {
+  ): Promise<SearchEntry | UnreadFile>[] {
     const files = entries.filter((entry) => "absolute" in entry);
-    if (files.length === 0) return entries;
-    try {
-      const scanned = await scan.scan(
-        files.map(({ absolute, path }) => ({ absolute, binary: isBinaryType(path) })),
-      );
-      let next = 0;
-      return entries.map((entry) =>
-        "absolute" in entry ? { path: entry.path, ...scanned[next++]! } : entry,
-      );
-    } catch {
-      return entries;
-    }
+    const scanned = scan.scan(
+      files.map(({ absolute, path }) => ({ absolute, binary: isBinaryType(path) })),
+      maxResults - matches.length,
+    );
+    let next = 0;
+    return entries.map(async (entry) => {
+      if (!("absolute" in entry)) return entry;
+      const result = await scanned[next++]!.catch(() => null);
+      return result ? { path: entry.path, ...result } : entry;
+    });
   }
 
   // Yields every entry in search order.
@@ -1242,43 +1247,36 @@ export async function searchWorkspaceFiles(
 
   // Entries are read together but searched one by one in walk order, so the
   // results match a search that reads one file at a time.
-  const ahead: Promise<readonly (SearchEntry | UnreadFile)[]>[] = [];
+  const ahead: Promise<SearchEntry | UnreadFile>[] = [];
   let starting: FileScan | null = null;
   let scan = null as FileScan | null;
   try {
     const entries = walk(root.absolute, root.normalized);
     let walking = true;
     let readAlone = 0;
-    let searching = true;
-    while (searching) {
-      while (walking && ahead.length < (scan?.batches ?? SEARCH_READ_AHEAD)) {
+    for (;;) {
+      const room = scan ? scan.filesAhead - FILES_PER_BATCH : SEARCH_READ_AHEAD - 1;
+      while (walking && ahead.length <= room) {
         const batch: (SearchEntry | UnreadFile)[] = [];
-        while (walking && batch.length < (scan?.filesPerBatch ?? 1)) {
+        while (walking && batch.length < (scan ? FILES_PER_BATCH : 1)) {
           const next = await entries.next();
           if (next.done) walking = false;
           else batch.push(next.value);
         }
         if (scan) {
-          ahead.push(scanEntries(scan, batch));
+          ahead.push(...scanEntries(scan, batch));
           continue;
         }
-        ahead.push(Promise.all(batch.map(readEntry)));
+        ahead.push(...batch.map(readEntry));
         readAlone += batch.filter((entry) => "absolute" in entry).length;
         if (readAlone >= SEARCH_READ_ALONE && !starting) {
-          const threads = startFileScan(
-            { ...textQuery, maxResults, maxFileBytes },
-            SEARCH_PROBE_BYTES,
-          );
+          const threads = startFileScan({ ...textQuery, maxFileBytes }, SEARCH_PROBE_BYTES);
           starting = threads;
           void threads.ready.then(() => (scan = threads));
         }
       }
-      const batch = await ahead.shift();
-      if (!batch) break;
-      for (const entry of batch) {
-        searching = searchEntry(await readEntry(entry));
-        if (!searching) break;
-      }
+      const entry = await ahead.shift();
+      if (!entry || !searchEntry(await readEntry(entry))) break;
     }
   } catch (error) {
     return { ok: false as const, reason: failureReason(error, "search failed") };

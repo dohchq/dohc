@@ -27,13 +27,12 @@ export interface ScannedFile {
 }
 
 interface ScanSettings extends TextQuery {
-  readonly maxResults: number;
   readonly maxFileBytes: number;
 }
 
 export const BINARY_SKIP = "binary or unsupported text encoding";
 
-const FILES_PER_BATCH = 128;
+export const FILES_PER_BATCH = 128;
 const MAX_WORKERS = 8;
 
 // Finds a query in one file's text, up to `limit` matches. Workers run this
@@ -142,15 +141,19 @@ function scanWorker(
     return { named: true, matches: find(bytes, limit) };
   }
 
-  parentPort?.on("message", (files: ScanFile[]) => {
-    let room = settings.maxResults;
-    const scanned = files.map((file) => {
+  parentPort?.on("message", ({ files, limit }: { files: ScanFile[]; limit: number }) => {
+    let room = limit;
+    let scanned: ScannedFile[] = [];
+    for (const file of files) {
       // The search is full by here, so it never looks at the rest.
-      if (room === 0) return { named: false };
-      const result = scan(file, room);
-      room -= result.matches?.length ?? 0;
-      return result;
-    });
+      const result = room > 0 ? scan(file, room) : { named: false };
+      scanned.push(result);
+      if (!result.matches?.length) continue;
+      // This may be all the search still needs, so it never waits for the next file.
+      room -= result.matches.length;
+      parentPort.postMessage(scanned);
+      scanned = [];
+    }
     parentPort.postMessage(scanned);
   });
 }
@@ -161,58 +164,68 @@ const workerSource = () =>
 (${scanWorker.toString()})(require("node:worker_threads"), require("node:fs"), ${textSearch.toString()});`;
 
 export interface FileScan {
-  // Settles once every worker runs. Never settles if one can't start.
+  // Settles once every worker runs. Never settles if one fails first.
   readonly ready: Promise<unknown>;
-  readonly filesPerBatch: number;
-  // How many batches keep every worker busy.
-  readonly batches: number;
-  // Scans files in order. Rejects if the worker fails, never for one file.
-  scan(files: readonly ScanFile[]): Promise<readonly ScannedFile[]>;
+  // How many files keep every worker busy, sent `FILES_PER_BATCH` at a time.
+  readonly filesAhead: number;
+  // Scans files in order until they hold `limit` matches. A file's result
+  // rejects if its worker fails, never for the file itself.
+  scan(files: readonly ScanFile[], limit: number): Promise<ScannedFile>[];
   stop(): Promise<void>;
+}
+
+function startWorker(settings: ScanSettings, probeBytes: number) {
+  const worker = new Worker(workerSource(), {
+    eval: true,
+    workerData: { settings, probeBytes, binarySkip: BINARY_SKIP },
+  });
+  // A worker answers in the order it got the files.
+  const waiting: PromiseWithResolvers<ScannedFile>[] = [];
+  let failure: Error | null = null;
+  const fail = (error: Error) => {
+    failure ??= error;
+    for (const file of waiting.splice(0)) file.reject(failure);
+  };
+  worker.on("message", (scanned: readonly ScannedFile[]) => {
+    for (const result of scanned) waiting.shift()?.resolve(result);
+  });
+  worker.on("error", fail);
+  worker.on("exit", () => fail(new Error("file scan stopped")));
+  return {
+    // A failed worker gets files only when no other is left.
+    load: () => (failure ? Infinity : waiting.length),
+    online: new Promise((resolve) => worker.once("online", resolve)),
+    scan(files: readonly ScanFile[], limit: number) {
+      const results = files.map(() => Promise.withResolvers<ScannedFile>());
+      if (!failure) worker.postMessage({ files, limit });
+      waiting.push(...results);
+      if (failure) fail(failure);
+      return results.map((result) => result.promise);
+    },
+    stop: () => worker.terminate(),
+  };
 }
 
 // Scans files on several threads for one search. They can take a while to
 // start, so the search goes on by itself until they are ready.
 export function startFileScan(settings: ScanSettings, probeBytes: number): FileScan {
   const size = Math.min(MAX_WORKERS, Math.max(2, Math.floor(availableParallelism() / 2)));
-  const workers = Array.from({ length: size }, () => {
-    const worker = new Worker(workerSource(), {
-      eval: true,
-      workerData: { settings, probeBytes, binarySkip: BINARY_SKIP },
-    });
-    // A worker answers its batches in the order it got them.
-    const waiting: PromiseWithResolvers<readonly ScannedFile[]>[] = [];
-    let failure: Error | null = null;
-    const fail = (error: Error) => {
-      failure ??= error;
-      for (const batch of waiting.splice(0)) batch.reject(failure);
-    };
-    worker.on("message", (files: readonly ScannedFile[]) => waiting.shift()?.resolve(files));
-    worker.on("error", fail);
-    worker.on("exit", () => fail(new Error("file scan stopped")));
-    return {
-      waiting,
-      online: new Promise((resolve) => worker.once("online", resolve)),
-      scan(files: readonly ScanFile[]) {
-        const batch = Promise.withResolvers<readonly ScannedFile[]>();
-        if (failure) batch.reject(failure);
-        else {
-          worker.postMessage(files);
-          waiting.push(batch);
-        }
-        return batch.promise;
-      },
-      stop: () => worker.terminate(),
-    };
-  });
+  const workers: ReturnType<typeof startWorker>[] = [];
+  let ready: Promise<unknown>;
+  try {
+    while (workers.length < size) workers.push(startWorker(settings, probeBytes));
+    ready = Promise.all(workers.map((worker) => worker.online));
+  } catch {
+    // The system has no more threads to give, so the search goes on alone.
+    ready = new Promise(() => {});
+  }
   return {
-    ready: Promise.all(workers.map((worker) => worker.online)),
-    filesPerBatch: FILES_PER_BATCH,
-    batches: size * 2,
-    scan: (files) =>
+    ready,
+    filesAhead: size * 2 * FILES_PER_BATCH,
+    scan: (files, limit) =>
       workers
-        .reduce((least, worker) => (worker.waiting.length < least.waiting.length ? worker : least))
-        .scan(files),
+        .reduce((least, worker) => (worker.load() < least.load() ? worker : least))
+        .scan(files, limit),
     async stop() {
       await Promise.all(workers.map((worker) => worker.stop()));
     },
