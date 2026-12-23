@@ -68,11 +68,6 @@ import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { authorizeLinkShareAction, authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { NamedLiveBrowserContext } from "./namedLiveBrowserAuth";
-import {
-  memberEditGrant,
-  type PhoneMemberLiveSession,
-  type PhoneMemberLiveSessions,
-} from "./phonePages";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import {
   linkRefusal,
@@ -179,11 +174,9 @@ interface LiveRouteOptions {
 type BrowserRouteOptions = LiveRouteOptions & {
   kind: "named" | "link";
   desktopBearer?: boolean;
-  phoneBearer?: boolean;
-  /** Desktop or phone Bearer sign-in and uncached session table, paired so keepalive cannot outlive sign-out. */
+  /** Desktop Bearer sign-in and uncached session table, paired so keepalive cannot outlive sign-out. */
   resolveAccountSession?: ResolveAccountSession;
   accountSessions?: Pick<AccountSessions, "read">;
-  phoneSessions?: Pick<PhoneMemberLiveSessions, "has" | "take">;
   sessions?: {
     resolve(
       request: Request,
@@ -304,20 +297,16 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     hosts = new Set(options.hosts);
   const kind = options.kind;
   const desktop = options.kind === "named" && options.desktopBearer === true;
-  const phone = options.kind === "named" && options.phoneBearer === true;
-  const bearerNamed = desktop || phone;
+  const bearerNamed = desktop;
   if (options.kind !== "owner" && options.kind !== "personal") {
     if (
-      (desktop && phone) ||
       (!bearerNamed && (options.resolveAccountSession || options.accountSessions)) ||
       (desktop && Boolean(options.resolveAccountSession) !== Boolean(options.accountSessions)) ||
-      (phone &&
-        (!options.resolveAccountSession || !options.accountSessions || !options.phoneSessions)) ||
-      (!phone && (!options.sessions || options.phoneSessions))
+      !options.sessions
     )
       throw new TypeError("Invalid named live route authentication options.");
   }
-  const routeKind = phone ? "phone" : desktop ? "desktop" : kind;
+  const routeKind = desktop ? "desktop" : kind;
   // Browsers reach named (not desktop/phone) and link routes through the share page's
   // gateway, which pings them; desktop and phone sockets are pinged from here,
   // while share-web's agent client opens link routes directly and keeps the idle close.
@@ -1198,19 +1187,14 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           fresh: () => linkAuthority.freshPersonal(authority),
         });
       } else {
-        let boundPhone: PhoneMemberLiveSession | undefined;
-        let context = phone ? null : await options.sessions!.resolve(authenticated, discriminator);
+        const context = await options.sessions!.resolve(authenticated, discriminator);
         signal.throwIfAborted();
         check();
-        if (!phone && (!context || context.kind !== kind)) {
+        if (!context || context.kind !== kind) {
           stop();
           return;
         }
         if (namedResolveAccountSession) {
-          if (phone && !options.phoneSessions!.has(discriminator)) {
-            stop();
-            return;
-          }
           const account = await bearerAccountSession(
             storage,
             namedResolveAccountSession,
@@ -1218,29 +1202,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           );
           signal.throwIfAborted();
           check();
-          if (phone) {
-            const taken =
-              account.clientKind === "phone"
-                ? options.phoneSessions!.take({
-                    discriminator,
-                    userId: account.userId,
-                    sessionId: account.sessionId,
-                    token,
-                  })
-                : null;
-            if (!taken) {
-              stop();
-              return;
-            }
-            boundPhone = taken;
-            context = {
-              kind: "named",
-              userId: taken.userId,
-              workspaceId: taken.workspaceId,
-              shareId: taken.shareId,
-              grantId: taken.grantId,
-            };
-          } else if (context!.kind !== "named" || account.userId !== context!.userId) {
+          if (context.kind !== "named" || account.userId !== context.userId) {
             stop();
             return;
           }
@@ -1253,22 +1215,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             },
           };
         }
-        if (!context) {
-          stop();
-          return;
-        }
-        const guard = boundPhone
-          ? (path = boundPhone.path) => {
-              if (
-                done ||
-                Date.now() >= trackedDesktop!.session.expiresAtMs ||
-                accountIsFenced(storage, boundPhone.userId) ||
-                !storage.showsOnPhone(boundPhone.userId, boundPhone.workspaceId) ||
-                !memberEditGrant(storage, { ...boundPhone, path })
-              )
-                throw new Error("The phone member's access ended.");
-            }
-          : undefined;
         // Registered before the ticket is spent, so a sign-out or Show on phone turned off from here on ends this connection.
         connectionScopes.set(stop, {
           workspaceId: context.workspaceId,
@@ -1284,7 +1230,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             sessionExpiry.unref();
           }
         }
-        guard?.();
         const principalKey =
           context.kind === "named"
             ? context.userId
@@ -1299,7 +1244,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
               principalKey,
               context.workspaceId,
               context.grantId,
-              boundPhone ? boundPhone.sessionId : discriminator,
+              discriminator,
             ]),
             limits.maxConnectionsPerSession,
             "live_session_limit",
@@ -1328,10 +1273,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           ticket.authority.principalKind !== context.kind ||
           (context.kind === "named" && ticket.authority.principalId !== context.userId) ||
           ticket.authority.grantId !== context.grantId ||
-          ticket.binding.workspaceId !== context.workspaceId ||
-          (boundPhone &&
-            (ticket.binding.objectId !== boundPhone.objectId ||
-              ticket.binding.lineageClaimId !== boundPhone.lineageClaimId))
+          ticket.binding.workspaceId !== context.workspaceId
         ) {
           stop();
           return;
@@ -1381,7 +1323,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           validate,
           reserveBytes,
           validationBudget,
-          ...(guard ? { guard: () => guard(ticket.binding.currentPath), personOnly: true } : {}),
         });
         host = options.rooms ? options.rooms.join(captured) : captured;
         host.assertCurrent();

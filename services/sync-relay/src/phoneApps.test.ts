@@ -11,6 +11,8 @@ import type { StorageContext } from "./storage/context";
 import { activateOwnerPublication } from "./storage/publications";
 import {
   appendLog,
+  chatChannelCreate,
+  logOp,
   moment,
   putBlob,
   claimWorkspace,
@@ -67,11 +69,12 @@ interface Answer {
 
 function candidate(
   capabilities: AppPublicationCandidate["capabilities"] = [capability],
+  appRoot = "docs/app",
 ): AppPublicationCandidate {
   // The bundle's bytes are the entry's, so the relay holds the entry's source and not the other input's.
   const inputs = [
-    { path: "docs/app/index.ts", sha256: digest(source), byteLength: source.byteLength },
-    { path: "docs/app/lost.ts", sha256: "9".repeat(64), byteLength: 3 },
+    { path: `${appRoot}/index.ts`, sha256: digest(source), byteLength: source.byteLength },
+    { path: `${appRoot}/lost.ts`, sha256: "9".repeat(64), byteLength: 3 },
   ];
   const files = [
     {
@@ -87,7 +90,7 @@ function candidate(
     binarySha256: "3".repeat(64),
   };
   const sourceDigest = record("dohc-app-source-v2", {
-    entry: "docs/app/index.ts",
+    entry: `${appRoot}/index.ts`,
     files: inputs,
     packages: [],
   });
@@ -95,8 +98,8 @@ function candidate(
     bundleDigest = record("dohc-app-bundle-v1", files);
   return {
     versionId: "main",
-    appRoot: "docs/app",
-    entryPath: "docs/app/index.ts",
+    appRoot,
+    entryPath: `${appRoot}/index.ts`,
     packageMap: {},
     sourceRevision: "1".repeat(64),
     sourceDigest,
@@ -298,6 +301,7 @@ async function relay() {
     sourceRevision: string,
     expectedCurrentPublicationId: string | null = null,
     capabilities: AppPublicationCandidate["capabilities"] = [],
+    appRoot?: string,
   ) =>
     h(
       request(
@@ -305,7 +309,7 @@ async function relay() {
         "/sync/trip/app-publications",
         jsonBody({
           audience: "owner",
-          candidate: { ...candidate(capabilities), sourceRevision },
+          candidate: { ...candidate(capabilities, appRoot), sourceRevision },
           expectedCurrentPublicationId,
         }),
       ),
@@ -814,55 +818,70 @@ it("keeps a launch's reach through its backend work, so revoking while it waits 
   expect(r.commits()).toBe(1);
 });
 
-it("shows a Member the workspace's official apps, never the owner's link apps, and ends their launches when they leave", async () => {
+// Phones offer no apps from a received canvas (ADR 0023), so a canvas share
+// reaches none of the owner's apps there: not an app the owner keeps for their
+// own phone, and not one published to that very share.
+it("lists and launches no app from a canvas shared with the phone's account", async () => {
   const r = await relay();
+  const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+  await appendLog(r.h, "ana", "trip", [
+    logOp(
+      chatChannelCreate("room", { folderPath: canvas }).opKind,
+      chatChannelCreate("room", { folderPath: canvas }).payload,
+    ),
+  ]);
+  const shared = await r.h(
+    request(
+      "ana",
+      "/sync/trip/canvas-shares",
+      jsonBody({
+        canvasFolder: canvas,
+        channelWireId: "room",
+        recipientEmail: "cara@dohc.test",
+        subjectName: "Print fair",
+        access: "edit",
+        lists: [],
+      }),
+    ),
+  );
+  expect(shared.status, await shared.clone().text()).toBe(200);
+  const { shareId, grantId } = (await shared.json()) as { shareId: string; grantId: string };
+  // The owner's own app in the canvas, and an app published to Cara's share of it.
+  const own = await r.publishOwner("2".repeat(64), null, [capability], `${canvas}/app`);
+  r.activateOwner(own);
+  const toShare = r.storage.publishAppPublication({
+    workspaceId: "trip",
+    ownerUserId: "ana",
+    shareId,
+    grantId,
+    generation: 1,
+    candidate: candidate([capability], `${canvas}/app`),
+    blobs: [{ sha256: digest(source), bytes: source }],
+    limits,
+    nowMs: 2_000,
+  }).publicationId;
+  const listed = await r.op("phone:ana", "apps", {});
+  expect(listed.body.result.apps.map((app) => app.publicationId)).toEqual(
+    expect.arrayContaining([own, toShare]),
+  );
+
+  const missing = await r.op("phone:cara", "apps", {}, "nowhere");
+  expect(missing.status).toBe(404);
+  expect(await r.op("phone:cara", "apps", {})).toEqual(missing);
+  for (const publicationId of [own, toShare, r.publicationId])
+    for (const [operation, args] of [
+      ["appReview", { publicationId }],
+      ["appSource", { publicationId, path: `${canvas}/app/index.ts` }],
+      ["appApprove", { publicationId, authorityRevision: 1 }],
+      ["appLaunch", { publicationId, authorityRevision: 1 }],
+    ] as const)
+      expect(await r.op("phone:cara", operation, args), operation).toEqual(missing);
+  // Nothing was approved or granted for her, so share-web has nothing to redeem.
   expect(
-    r.storage.members.invite({
-      workspaceId: "trip",
-      actorUserId: "ana",
-      workspaceName: "Lisbon",
-      email: "cara@dohc.test",
-      recipientUserId: "cara",
-      newMemberId: () => "member-cara",
-      newGrantId: () => "grant-cara",
-      newShareId: () => "share-trip",
-      nowMs: 2_000,
-    }),
-  ).toMatchObject({ ok: true });
-  expect((await r.op("phone:cara", "apps", {})).body.result).toEqual({
-    apps: [],
-    nextCursor: null,
-  });
-  const linkApp = await r.op("phone:cara", "appReview", { publicationId: r.publicationId });
-  expect(linkApp.status).toBe(404);
-  (r.storage as StorageContext).db
-    .prepare(
-      "UPDATE sync_relay_app_publications SET audience='workspace', grant_id=NULL, grant_generation=NULL WHERE publication_id=?",
-    )
-    .run(r.publicationId);
-  expect((await r.op("phone:cara", "apps", {})).body.result).toEqual({
-    apps: [expect.objectContaining({ publicationId: r.publicationId, approved: true })],
-    nextCursor: null,
-  });
-  expect(
-    (
-      await r.op("phone:cara", "appSource", {
-        publicationId: r.publicationId,
-        path: "docs/app/index.ts",
-      })
-    ).status,
-  ).toBe(200);
-  const grant = (
-    await r.op("phone:cara", "appLaunch", { publicationId: r.publicationId, authorityRevision: 1 })
-  ).body.result.grant;
-  const launchId = (await r.redeem(grant))!;
-  expect(await r.descriptor(launchId)).toBe(200);
-  r.ended.length = 0;
-  const removed = await r.h(request("ana", "/sync/trip/members/member-cara/remove", jsonBody({})));
-  expect(removed.status, await removed.clone().text()).toBe(200);
-  expect(r.ended).toEqual([digest(launchId)]);
-  expect(await r.descriptor(launchId)).toBe(404);
-  expect((await r.op("phone:cara", "apps", {})).status).toBe(404);
+    (r.storage as StorageContext).db
+      .prepare("SELECT count(*) AS n FROM sync_relay_phone_app_approvals WHERE user_id = 'cara'")
+      .get()!.n,
+  ).toBe(0);
 });
 
 it("renews an active phone launch past thirty minutes, expires idle launches, and caps at twelve hours", async () => {

@@ -4,10 +4,10 @@ import { DiscussionActivityHub } from "./discussionActivity";
 import { hashLinkBearer } from "./linkSecurity";
 import { sharedLayout } from "./sharedLayout";
 import { type SyncRelayHandler } from "./server";
-import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
-import type { StorageContext } from "./storage/context";
 import { type ProposedChange } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
   closeTestStorage,
@@ -545,6 +545,17 @@ describe("the owner's read of a grant's direct writes", () => {
     return await r.h(request(as, `/sync/${WORKSPACE}/collection-writes/${grantId}${query}`));
   }
 
+  it("refuses a recipient's write once the owner's account is being deleted", async () => {
+    const r = await relay();
+    const text = "---\nTitle: Tent\n---\n";
+    const changes = [create(`${PACKING}/Tent.md`, text)];
+    await upload(r, text);
+    const context = r.storage as StorageContext;
+    initializeAccountDeletion(context, "fence-test");
+    fenceAccount(context, "fence-test", OWNER, `${OWNER}@dohc.test`);
+    expect((await write(r, changes)).status).toBe(404);
+  });
+
   it("answers only the workspace's owner, for a grant on one of its shares", async () => {
     const r = await relay();
     await expectCode(await ownerRead(r, r.grantId, "", RECIPIENT), 404, "not_found");
@@ -782,177 +793,5 @@ describe("direct writes through an Edit share link", () => {
     expect(await r.owner.directMoments()).toEqual([]);
     expect(principals(r)).toBe(0);
     expect(r.storage.getBlob(WORKSPACE, sha256(one))).toBeNull();
-  });
-});
-
-// A person in the owner's workspace writes a new page straight into it at
-// Edit. The relay reads their role from storage; an admin may also start a
-// folder with its first page.
-describe("a new page in the owner's workspace", () => {
-  async function workspace() {
-    const r = await relay();
-    await r.owner.write("object-plan", "docs/plan.md", "the plan");
-    return r;
-  }
-
-  async function member(r: Relay, userId: string, role: "member" | "admin" = "member") {
-    const invited = await r.h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/members/invites`,
-        jsonBody({ email: `${userId}@dohc.test`, workspaceName: "Trip" }),
-      ),
-    );
-    expect(invited.status, await invited.clone().text()).toBe(200);
-    const memberId = (
-      (await json(invited)).people as Array<{ memberId: string; email: string | null }>
-    ).find((person) => person.email === `${userId}@dohc.test`)!.memberId;
-    if (role === "admin") {
-      const promoted = await r.h(
-        request(OWNER, `/sync/${WORKSPACE}/members/${memberId}/role`, jsonBody({ role: "admin" })),
-      );
-      expect(promoted.status).toBe(200);
-    }
-    const shares = await json(await r.h(request(userId, "/sync/shares")));
-    const shareId = (
-      shares.received as Array<{ shareId: string; selector: { kind?: string } }>
-    ).find((row) => row.selector.kind === "workspace")!.shareId;
-    const grantId = r.storage.listActiveShareGrantsForRecipient(shareId, userId)[0]!.grantId;
-    return { userId, memberId, shareId, grantId };
-  }
-
-  async function membersAt(r: Relay, level: "view" | "comment" | "edit") {
-    expect(
-      (await r.h(request(OWNER, `/sync/${WORKSPACE}/members/level`, jsonBody({ level })))).status,
-    ).toBe(200);
-  }
-
-  async function uploadAs(r: Relay, who: { userId: string; shareId: string }, text: string) {
-    const uploaded = await r.h(
-      request(who.userId, `/sync/shares/${who.shareId}/blobs/${sha256(text)}`, {
-        method: "PUT",
-        body: new TextEncoder().encode(text),
-      }),
-    );
-    expect(uploaded.status, await uploaded.clone().text()).toBe(200);
-  }
-
-  const datasetId = "00000000-0000-4000-8000-000000000001";
-  const rulesSchema = "CREATE TABLE people(id TEXT PRIMARY KEY NOT NULL);";
-  const rulesSource = "globalThis.operations = {};";
-
-  function rulesDescriptor(overrides: Record<string, unknown> = {}) {
-    return JSON.stringify({
-      formatVersion: 2,
-      datasetId,
-      name: "People",
-      tables: [
-        {
-          sqlName: "people",
-          primaryKey: "id",
-          fields: [{ sqlColumn: "id", type: "text", required: true, unique: true }],
-        },
-      ],
-      operations: [
-        { name: "read", table: "people", kind: "read", access: "helper", fields: ["id"] },
-      ],
-      ...overrides,
-    });
-  }
-
-  function ruleFiles(folder: string, descriptor = rulesDescriptor()) {
-    return {
-      [`${folder}/dataset.json`]: descriptor,
-      [`${folder}/schema.sql`]: rulesSchema,
-      [`${folder}/operations.js`]: rulesSource,
-      [`${folder}/migrations/001.sql`]: "SELECT 1;",
-    };
-  }
-
-  function ruleWrite(
-    r: Relay,
-    who: { userId: string; shareId: string },
-    changes: ProposedChange[],
-    submitId = "rules",
-  ) {
-    return r.h(
-      request(
-        who.userId,
-        `/sync/shares/${who.shareId}/collection-writes`,
-        jsonBody({ submitId, changes }),
-      ),
-    );
-  }
-
-  async function rulesSetup() {
-    const r = await workspace();
-    const admin = await member(r, "ana", "admin");
-    const files = ruleFiles("docs/people");
-    for (const text of Object.values(files)) await uploadAs(r, admin, text);
-    const changes = Object.entries(files)
-      .reverse()
-      .map(([path, text]) => create(path, text));
-    return { r, admin, changes };
-  }
-
-  it("refuses a Member, the Owner, and an Admin's separate folder grant", async () => {
-    const { r, admin, changes } = await rulesSetup();
-    const ben = await member(r, "ben");
-    await membersAt(r, "edit");
-    await expectCode(await ruleWrite(r, ben, changes), 403, "share_op_rejected");
-    await expectCode(
-      await ruleWrite(r, { userId: OWNER, shareId: admin.shareId }, changes),
-      404,
-      "not_found",
-    );
-    const folderShareId = await createShare(r.h, OWNER, WORKSPACE, {
-      recipientUserId: admin.userId,
-      paths: ["docs"],
-      access: "edit",
-    });
-    await expectCode(
-      await ruleWrite(r, { userId: admin.userId, shareId: folderShareId }, changes),
-      403,
-      "share_op_rejected",
-    );
-    expect(await r.owner.directMoments()).toEqual([]);
-  });
-
-  it("asks for the upload of a new page and of a Collection's rules", async () => {
-    const r = await workspace();
-    const admin = await member(r, "ana", "admin");
-    const page = "# An idea\n";
-    await r.owner.write("object-page", "elsewhere/idea.md", page);
-    await uploadAnswer(await ruleWrite(r, admin, [create("docs/idea.md", page)], "page"), page);
-
-    const files = Object.entries(ruleFiles("docs/people"));
-    const changes = files.map(([path, text]) => create(path, text)).reverse();
-    for (const [index, [, text]] of files.entries())
-      await r.owner.write(`object-rules-${index}`, `elsewhere/rules-${index}.txt`, text);
-    await expectCode(await ruleWrite(r, admin, changes), 422, "blob_missing");
-    expect(await r.owner.directMoments()).toEqual([]);
-
-    for (const [, text] of files) await uploadAs(r, admin, text);
-    expect((await ruleWrite(r, admin, changes)).status).toBe(200);
-  });
-
-  it("refuses every page while the owner's account is fenced", async () => {
-    const r = await workspace();
-    const ana = await member(r, "ana", "admin");
-    const text = "# An idea\n";
-    await uploadAs(r, ana, text);
-    const key = "account-deletion-key-at-least-32-bytes";
-    const context = r.storage as unknown as StorageContext;
-    initializeAccountDeletion(context, key);
-    fenceAccount(context, key, OWNER, `${OWNER}@dohc.test`);
-    expect(r.storage.memberFolders(WORKSPACE, "ana")).toBeNull();
-    const refused = await r.h(
-      request(
-        "ana",
-        `/sync/shares/${ana.shareId}/collection-writes`,
-        jsonBody({ submitId: "fenced", changes: [create("docs/idea.md", text)] }),
-      ),
-    );
-    expect(refused.status).not.toBe(200);
   });
 });

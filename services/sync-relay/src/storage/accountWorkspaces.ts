@@ -8,12 +8,11 @@ import {
 import { endCopyReasonInTransaction } from "./automationWorkspaces";
 import type { StorageContext } from "./context";
 import type { SqliteDb } from "./types";
-import { workspaceRoleOf } from "./workspaceMembers";
+import { ownsWorkspace } from "./workspaceOwner";
 
-// "Show on phone" is on for every workspace until a person turns it off, so
-// only the workspaces someone hid have a row, one per person. The owner's row
-// hides the workspace on the owner's phones and ends the server copy's account
-// reason; a Member's or an Admin's hides it only on their own phones. A
+// "Show on phone" is on for every workspace until its owner turns it off, so
+// only the workspaces someone hid have a row. The owner's row hides the
+// workspace on the owner's phones and ends the server copy's account reason. A
 // workspace that changes owner shows on the new owner's phone until they hide it.
 export function initializeAccountWorkspaceSchema(db: SqliteDb): void {
   db.exec(`
@@ -33,12 +32,12 @@ export function initializeAccountWorkspaceSchema(db: SqliteDb): void {
   `);
 }
 
-export type PhoneRole = "owner" | "admin" | "member";
+export type PhoneRole = "owner";
 
-/** One workspace as an account lists it: one it owns, or one it joined. */
+/** One workspace the account owns, as it lists it. */
 export interface AccountWorkspace {
   workspaceId: string;
-  /** The name its owner's computer last sent, or null before one did. A joined workspace has the name it was shared with. */
+  /** The name its owner's computer last sent, or null before one did. */
   name: string | null;
   /** It has a sync identity, so the server can make a copy of it. */
   canOpen: boolean;
@@ -49,7 +48,7 @@ export interface AccountWorkspace {
 const HIDDEN =
   "SELECT 1 FROM sync_relay_phone_hidden_workspaces WHERE workspace_id = ? AND owner_user_id = ?";
 
-/** The workspaces this account owns, by workspace ID, then those it joined, by name. */
+/** The workspaces this account owns, by workspace ID. */
 export function listAccountWorkspaces(storage: StorageContext, userId: string): AccountWorkspace[] {
   return storage.readTx(() => {
     const owned = storage.db
@@ -65,30 +64,7 @@ export function listAccountWorkspaces(storage: StorageContext, userId: string): 
         canOpen: Boolean(row.can_open),
         role: "owner" as PhoneRole,
       }));
-    const joined = storage.db
-      .prepare(
-        `SELECT m.workspace_id, ms.workspace_name, w.replication_epoch IS NOT NULL AS can_open
-     FROM sync_relay_workspace_members m
-     JOIN sync_relay_workspace_memberships ms ON ms.workspace_id = m.workspace_id
-     JOIN sync_relay_workspaces w ON w.workspace_id = m.workspace_id
-     WHERE m.user_id = ? AND m.state = 'active' ORDER BY ms.workspace_name, m.workspace_id`,
-      )
-      .all(userId)
-      .flatMap((row) => {
-        const workspaceId = String(row.workspace_id);
-        const role = workspaceRoleOf(storage, workspaceId, userId)?.role;
-        return role === "admin" || role === "member"
-          ? [
-              {
-                workspaceId,
-                name: String(row.workspace_name),
-                canOpen: Boolean(row.can_open),
-                role,
-              },
-            ]
-          : [];
-      });
-    return [...owned, ...joined].map((row) => ({
+    return owned.map((row) => ({
       ...row,
       showOnPhone: showsOnPhone(storage, userId, row.workspaceId),
     }));
@@ -98,7 +74,7 @@ export function listAccountWorkspaces(storage: StorageContext, userId: string): 
 /**
  * Ends the account's reason for every copy whose workspace its owner hid from
  * the phone, or whose workspace the account it was made for no longer owns.
- * A Member hiding a workspace never ends it. Other copies keep the reason and
+ * Other copies keep the reason and
  * leave on their usual schedule.
  */
 export function endAccountReasonsOfHiddenOrDisownedCopies(storage: StorageContext): void {
@@ -124,34 +100,29 @@ export function showsOnPhone(
   return storage.db.prepare(HIDDEN).get(workspaceId, userId) === undefined;
 }
 
-/**
- * The person's role in a workspace that shows on their phone, or null. The
- * owner, an Admin and a Member each reach it only while their own "Show on
- * phone" is on; the owner hiding it never hides it from the others.
- */
+/** "owner" for a workspace the person owns that shows on their phone, or null. */
 export function phoneRole(
   storage: StorageContext,
   userId: string,
   workspaceId: string,
 ): PhoneRole | null {
-  const role = workspaceRoleOf(storage, workspaceId, userId)?.role ?? null;
-  return role !== null && showsOnPhone(storage, userId, workspaceId) ? role : null;
+  return ownsWorkspace(storage, workspaceId, userId) && showsOnPhone(storage, userId, workspaceId)
+    ? "owner"
+    : null;
 }
 
 /**
- * Sets "Show on phone" for one person in a workspace they own or joined.
- * Only the owner turning it off ends the account's reason for the server's
- * copy, which then goes once its open visits end, unless automations still
- * keep it. Returns false, and changes nothing, when the person is not in the
- * workspace.
+ * Sets "Show on phone" for a workspace the person owns. Turning it off ends
+ * the account's reason for the server's copy, which then goes once its open
+ * visits end, unless automations still keep it. Returns false, and changes
+ * nothing, when the person doesn't own the workspace.
  */
 export function setShowOnPhone(
   storage: StorageContext,
   input: { userId: string; workspaceId: string; showOnPhone: boolean },
 ): boolean {
   return storage.tx(() => {
-    const role = workspaceRoleOf(storage, input.workspaceId, input.userId)?.role ?? null;
-    if (role === null) return false;
+    if (!ownsWorkspace(storage, input.workspaceId, input.userId)) return false;
     if (input.showOnPhone) {
       storage.db
         .prepare(
@@ -164,7 +135,7 @@ export function setShowOnPhone(
           "INSERT OR IGNORE INTO sync_relay_phone_hidden_workspaces (workspace_id, owner_user_id) VALUES (?, ?)",
         )
         .run(input.workspaceId, input.userId);
-      if (role === "owner") endCopyReasonInTransaction(storage, input.workspaceId, "account");
+      endCopyReasonInTransaction(storage, input.workspaceId, "account");
     }
     return true;
   });
@@ -200,7 +171,7 @@ export function getWorkspaceLastSeen(
   input: { userId: string; workspaceId: string },
 ): { found: false } | { found: true; cursor: WorkspaceLastSeenCursor | null } {
   return storage.readTx(() => {
-    if (!workspaceRoleOf(storage, input.workspaceId, input.userId)) return { found: false };
+    if (!ownsWorkspace(storage, input.workspaceId, input.userId)) return { found: false };
     return {
       found: true,
       cursor: readStoredLastSeenRow(storage, input.userId, input.workspaceId),
@@ -218,7 +189,7 @@ export function mergeWorkspaceLastSeen(
   },
 ): WorkspaceLastSeenCursor | null {
   return storage.tx(() => {
-    if (!workspaceRoleOf(storage, input.workspaceId, input.userId)) return null;
+    if (!ownsWorkspace(storage, input.workspaceId, input.userId)) return null;
     const nowMs = Math.max(0, Math.trunc(input.nowMs));
     const maxAtMs = nowMs + LAST_SEEN_FUTURE_SKEW_MS;
     const existing = readStoredLastSeenRow(storage, input.userId, input.workspaceId);

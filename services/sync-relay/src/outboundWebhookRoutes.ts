@@ -42,7 +42,6 @@ import {
   workspaceSecretApprovalBinding,
   type OutboundWebhookDispatchResponse,
 } from "@dohc/workspace-contracts/http-step-approvals";
-import { isShareAccessValue } from "@dohc/security-contract";
 import { sharedCollectionLevel } from "@dohc/security-contract/share-selector";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { isSharedWithMePath, stripWindowsAliasSuffix } from "@dohc/workspace-core";
@@ -65,7 +64,6 @@ import {
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
 import type { SyncRelayStorage } from "./storage";
-import type { ActiveWorkspaceShareGrantRow } from "./storage/outboundWebhooks";
 import { unsealWorkspaceSecret, type WorkspaceSecretKeyring } from "./workspaceSecretCrypto";
 
 export const MAX_HTTP_APPROVAL_BODY_BYTES = 8 * 1024;
@@ -125,20 +123,6 @@ function readCommittedCollectionId(
   }
 }
 
-function memberMayEdit(
-  storage: SyncRelayStorage,
-  workspaceId: string,
-  grant: ActiveWorkspaceShareGrantRow,
-  sourcePaths: readonly string[],
-): boolean {
-  if (!isShareAccessValue(grant.access)) return true;
-  const userId = grant.principalKind === "user" ? grant.principalUserId : null;
-  if (userId === null) return true;
-  if (storage.members.roleOf(workspaceId, userId)?.role !== "member") return true;
-  const reach = storage.memberReach(workspaceId, userId, "member", grant.access);
-  return sourcePaths.some((path) => reach.levelAt(path) === "edit");
-}
-
 function hasActiveNonOwnerEditGrantForPaths(
   storage: SyncRelayStorage,
   workspaceId: string,
@@ -150,16 +134,12 @@ function hasActiveNonOwnerEditGrantForPaths(
   const canvasLists = () => (lists ??= storage.canvasListFolders(workspaceId));
   for (const grant of storage.listActiveWorkspaceShareGrants(workspaceId)) {
     if (grant.principalKind === "user" && grant.principalUserId === ownerUserId) continue;
-    // Unclaimed invites cannot edit anything until claimed; once claimed,
-    // principalUserId becomes non-null and pendingMemberInvite becomes false.
-    if (grant.pendingMemberInvite) continue;
+    // An unclaimed invite edits nothing until claimed.
     if (grant.principalKind === "email" && grant.principalUserId === null) continue;
     const storedSelector = parseStoredAnyShareSelectorJson(grant.selectorJson);
     if (storedSelector === null) return true;
-    if ("kind" in storedSelector && storedSelector.kind === "workspace") {
-      if (memberMayEdit(storage, workspaceId, grant, sourcePaths)) return true;
-      continue;
-    }
+    // A workspace share authorizes nothing since membership was removed.
+    if ("kind" in storedSelector && storedSelector.kind === "workspace") continue;
     // A share of a canvas leaves the list folders inside it out, so it can't edit their files.
     const effective = effectiveShareSelector(canvasLists, storedSelector, grant.access);
     if (effective === null) return true;

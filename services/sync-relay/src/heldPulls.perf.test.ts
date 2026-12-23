@@ -20,20 +20,21 @@ import {
 // Run with DOHC_HELD_PULL_MEASURE=1. Each case prints one line and fails
 // above its limits.
 //
-// 100 members of one workspace each hold a pull on its log while the owner
-// posts 2 messages a second for 60 s. Every post wakes every held pull.
-// - In a Group they all reach, each woken pull filters one page near the
+// 100 people the owner shared one canvas with each hold a pull on its Room
+// while the owner posts 2 messages a second for 60 s. Every post wakes every
+// held pull.
+// - In the Room they all reach, each woken pull filters one page near the
 //   head and answers. Wake-to-response is the time from the owner's post to
-//   a member's answer carrying it.
-// - In General, which no member reaches, each woken pull filters, finds
+//   a recipient's answer carrying it.
+// - In General, which no canvas share reaches, each woken pull filters, finds
 //   nothing and waits again. This is the work design section 8 would save
 //   by waking only the waiters whose selector admits the op.
 // Relay CPU is this process's user and system time over the posting period,
-// as a share of one core. The members' requests run in the same process, so
+// as a share of one core. The recipients' requests run in the same process, so
 // it counts their client work too.
 //
 // First run, 2026-11-13, Windows 11, Node 24, 32 cores, in-process relay
-// with SQLite:
+// with SQLite, when these were workspace members:
 // - Group: p50 113.7 ms, p95 393.8 ms, max 1120 ms, CPU 0.330 of one core.
 //   A second run: p50 85.5 ms, p95 125.4 ms, max 303 ms, CPU 0.258.
 // - General: CPU 0.094 of one core, about 0.5 ms for each woken pull.
@@ -50,6 +51,7 @@ const LIMITS = {
 const OWNER = "owner";
 const WORKSPACE = "held-pulls";
 const GROUP = "wire-team";
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 
 afterEach(closeTestStorages);
 
@@ -64,7 +66,7 @@ async function ownerAppend(h: SyncRelayHandler, ops: unknown[]): Promise<void> {
   expect(response.status, await response.clone().text()).toBe(200);
 }
 
-function channel(wireId: string, slug: string) {
+function channel(wireId: string, slug: string, folderPath = slug) {
   return [
     logOp(
       "chat.channel.create",
@@ -75,7 +77,7 @@ function channel(wireId: string, slug: string) {
         kind: "channel",
         type: "both",
         purpose: "",
-        folderPath: slug,
+        folderPath,
       }).payload,
     ),
     logOp("chat.thread.create", chatThreadCreate(`t-${slug}`, wireId, { slug }).payload),
@@ -103,27 +105,34 @@ for (const where of ["group", "general"] as const) {
         (await h(request(OWNER, "/sync/workspaces", jsonBody({ workspaceId: WORKSPACE })))).status,
       ).toBe(200);
       await ownerAppend(h, [
-        ...channel(GROUP, "team"),
+        ...channel(GROUP, "team", CANVAS),
         ...channel(GENERAL_CHANNEL_WIRE_ID, "general"),
       ]);
 
       const members = Array.from({ length: MEMBERS }, (_, index) => `member-${index}`);
+      const rooms = new Map<string, string>();
       for (const member of members) {
-        const invited = await h(
+        const shared = await h(
           request(
             OWNER,
-            `/sync/${WORKSPACE}/members/invites`,
-            jsonBody({ email: `${member}@dohc.test`, workspaceName: "Community" }),
+            `/sync/${WORKSPACE}/canvas-shares`,
+            jsonBody({
+              canvasFolder: CANVAS,
+              channelWireId: GROUP,
+              recipientEmail: `${member}@dohc.test`,
+              subjectName: "Community",
+              access: "comment",
+              lists: [],
+            }),
           ),
         );
-        expect(invited.status, await invited.clone().text()).toBe(200);
+        expect(shared.status, await shared.clone().text()).toBe(200);
+        rooms.set(member, ((await json(shared)) as { roomShareId: string }).roomShareId);
       }
       const shares = new Map<string, { shareId: string; cursor: number }>();
       for (const member of members) {
-        const listed = await json(await h(request(member, "/sync/shares")));
-        const shareId = (
-          listed.received as Array<{ shareId: string; selector: { kind?: string } }>
-        ).find((row) => row.selector.kind === "workspace")!.shareId;
+        expect((await h(request(member, "/sync/shares"))).status).toBe(200);
+        const shareId = rooms.get(member)!;
         const first = await json(
           await h(request(member, `/sync/shares/${shareId}/log?since=0&limit=500`)),
         );

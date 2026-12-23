@@ -1,6 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { MEMBER_OPEN_DEMAND_MS } from "./liveHostingLimits";
-import { binding, scope } from "./liveTickets.test-helper";
+import { binding } from "./liveTickets.test-helper";
 import {
   personalRouteFixture,
   type PersonalRouteFixtureOptions,
@@ -46,116 +45,6 @@ it("refuses an agent at Comment without writing, and answers an agent at Edit wi
     ownerDemand: false,
     demandAtMs: 2_000,
   });
-});
-
-/** member-1 joins the fixture's workspace at Edit. */
-function joinAtEdit(f: Awaited<ReturnType<typeof fixture>>): void {
-  expect(
-    f.storage.members.invite({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    f.storage.members.setLevel({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      level: "edit",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    }),
-  ).toEqual({ ok: true });
-}
-
-// Proves: live documents stay owned only (22A). A member's agent at Edit in
-// a workspace its person joined at Edit opens nothing and writes nothing.
-it("refuses a member's agent at Edit in a workspace its person joined, without writing", async () => {
-  const f = await fixture();
-  joinAtEdit(f);
-  f.ready();
-  await expectCode(
-    await f.agent("member-helper", "edit", "member-1").open(),
-    403,
-    "personal_agent_out_of_reach",
-  );
-  expect(f.read()).toBeNull();
-});
-
-// Proves: an agent's open of a page a member opened first is the agent's
-// demand. The page stays hosted once the member is removed and after the
-// member's window ends.
-it("keeps a page an agent opened after a member once the member is removed and the member's window ends", async () => {
-  const f = await fixture();
-  f.revoke();
-  expect(
-    f.storage.members.invite({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    f.storage.members.setLevel({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      level: "edit",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    }),
-  ).toEqual({ ok: true });
-  f.storage.ensureOwnedLiveDocument({
-    intent: "member-open",
-    userId: "member-1",
-    workspaceId: scope.workspaceId,
-    path: binding.currentPath,
-    nowMs: 1_000,
-    guard() {},
-  });
-  expect(f.read()).toMatchObject({ shareId: "members-share", demandAtMs: 1_000 });
-  const held = f.agent("editor").open();
-  await f.holding(1, 1);
-  f.ready();
-  f.route.evaluateWaiting();
-  expect(await body(await held, 200)).toEqual(ready);
-  expect(f.read()).toMatchObject({ shareId: null, ownerDemand: false, demandAtMs: 2_000 });
-  expect(
-    f.storage.members.remove({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      memberId: "member-entry",
-      nowMs: 3_000,
-    }),
-  ).toEqual({ ok: true });
-  const late = 2_000 + MEMBER_OPEN_DEMAND_MS;
-  expect(
-    f.storage.releaseServiceHostEnrollment({
-      workspaceId: scope.workspaceId,
-      objectId: binding.objectId,
-      nowMs: late,
-    }),
-  ).toBeNull();
-  expect(f.storage.serviceHostEnrollmentCovered(f.read()!, late)).toBe(true);
-  expect(
-    f.storage.serviceActivationRetirement({
-      workspaceId: scope.workspaceId,
-      objectId: binding.objectId,
-    }),
-  ).toBeNull();
 });
 
 it("ends a held open when its owner signs the agent out, and answers one whose agent stays signed in", async () => {

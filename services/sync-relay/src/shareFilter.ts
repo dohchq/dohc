@@ -82,7 +82,7 @@ export interface StoredShareSelector {
 
 export interface PathShareSelector extends StoredShareSelector {
   access: ShareAccess;
-  // A workspace member's file reach (`workspaceFileReach`). Never stored.
+  // The owner's whole-workspace file reach (`workspaceFileReach`). Never stored.
   wholeWorkspace?: true;
   levelAt?: (path: string) => ShareAccess | null;
   // The Document Collections a canvas share includes. Never stored in the
@@ -91,9 +91,9 @@ export interface PathShareSelector extends StoredShareSelector {
 }
 
 export interface WorkspaceFileSelector extends StoredShareSelector {
-  // The member's reach, for the object checks only. The filter drops it once
-  // it has judged an op's object, so the rest of the filter judges paths alone.
-  reach?: import("./storage/memberReach").MemberReach;
+  // The reach, for the object checks only. The filter drops it once it has
+  // judged an op's object, so the rest of the filter judges paths alone.
+  reach?: import("./workspaceReach").WorkspaceReach;
   wholeWorkspace: true;
   levelAt(path: string): ShareAccess | null;
 }
@@ -412,7 +412,7 @@ export function isLiveEditShareSelector(
 ): selector is ShareSelector | WorkspaceShareSelector {
   // A workspace share at Edit opens every document its file reach covers;
   // the caller checks the path with `fileSideOf`.
-  if (isWorkspaceSelector(selector)) return selector.reach.hasLevel("edit");
+  if (isWorkspaceSelector(selector)) return selector.reach.level === "edit";
   if ("kind" in selector) return false;
   return (
     (!("access" in selector) || selector.access === "edit") &&
@@ -896,7 +896,7 @@ export function presenceTopicAllowedForShare(
     const threadId = parseChatThreadTopic(topic);
     if (threadId !== null) {
       const channel = chat.threadChannelWireId(threadId);
-      if (typeof channel === "string") return workspaceGroupReachable(selector, channel, chat);
+      if (typeof channel === "string") return workspaceGroupReachable(channel, chat);
       if (channel !== null) return false;
       const path = resolvedThreadPath(chat, chat.threadFileBinding(threadId));
       return path !== null && pathVisibleThroughShare(files, path);
@@ -909,7 +909,7 @@ export function presenceTopicAllowedForShare(
       agentIdForChannelWireId(topic) !== null ||
       chat.channelKind(topic) !== undefined
     ) {
-      return workspaceGroupReachable(selector, topic, chat);
+      return workspaceGroupReachable(topic, chat);
     }
     return pathVisibleThroughShare(files, topic);
   }
@@ -1726,24 +1726,12 @@ function shareReadDecision(
     selector.reach &&
     opKind === "moment.append"
   ) {
-    const reach = selector.reach;
     const files = { ...selector, reach: undefined };
     const record = asRecord(payload);
     if (!record || record.versionId !== "main" || !hasValidShareMomentShape(record))
       return { allowed: false };
-    const moved = boundaryMove(
-      files,
-      record,
-      (path, side) =>
-        pathVisibleThroughShare(files, path) &&
-        // A later rule removal can make a folder the member never saw look visible now.
-        (side === "after" ||
-          (typeof record.objectId === "string" &&
-            typeof record.momentId === "string" &&
-            reach.pathVisibleBeforeMoment(record.objectId, record.momentId, path))),
-      chat,
-    );
-    // A member never learns what a file held after it left their reach.
+    const moved = boundaryMove(files, record, (path) => pathVisibleThroughShare(files, path), chat);
+    // A reader never learns what a file held after it left their reach.
     if (moved?.departs) {
       if (!moved.decision.allowed) return moved.decision;
       (moved.decision.payload as Record<string, unknown>).payloadBeforeBlobSha256 = null;
@@ -1787,10 +1775,7 @@ function shareReadDecision(
     if (!side) return { allowed: false };
     // A Group keeps its folder path after a rename. Its old rules may be gone.
     const folderPath = asRecord(payload)?.folderPath;
-    const servesFolder =
-      typeof folderPath === "string" &&
-      coversLink(files, folderPath) &&
-      (selector.role === "admin" || selector.reach.pathExists(folderPath));
+    const servesFolder = typeof folderPath === "string" && coversLink(files, folderPath);
     return withheldLinks(
       filterChatOpForChannelShare(side, opKind, payload, chat, servesFolder),
       opKind,
@@ -2120,19 +2105,8 @@ export function filterProposedChangeForShare(
 ): ProposedChangeDecision {
   // A chat grant shares no files, so it can propose no change to one.
   if (isChatChannelSelector(selector)) return { allowed: false };
-  if (isWorkspaceSelector(selector)) {
-    const record = asRecord(raw);
-    if (
-      selector.reach &&
-      typeof record?.basedOnPath === "string" &&
-      typeof record.afterPath === "string" &&
-      record.basedOnPath !== record.afterPath &&
-      selector.reach.nearestRule(record.basedOnPath) !==
-        selector.reach.nearestRule(record.afterPath)
-    )
-      return { allowed: false };
+  if (isWorkspaceSelector(selector))
     return filterProposedChangeForShare(workspaceFileReach(selector), raw, chat);
-  }
   if (isGroupSelector(selector)) {
     if (!groupChannelIsOrdinary(selector, chat)) return { allowed: false };
     return filterProposedChangeForShare(fileHalfOfGroup(selector), raw, chat);
@@ -2244,15 +2218,11 @@ export const MAX_COLLECTION_WRITE_BYTES = 4 * 1024 * 1024;
 // One direct write, as the decision classifies it. Every change is a text
 // write with normalized paths, and `collectionPath` is never the root.
 export type CollectionWrite =
-  | { kind: "dataset-rules"; collectionPath: string; creates: boolean; changes: ProposedChange[] }
   // An in-place write to `<C>/collection.yaml`.
   | { kind: "schema"; collectionPath: string; change: ProposedChange }
   // An in-place write to `<C>/automations.yaml`, or creating it.
   | { kind: "automations"; collectionPath: string; change: ProposedChange }
   | { kind: "new-record"; collectionPath: string; change: ProposedChange }
-  // Creates one Markdown page, `<folder>/<name>.md`, for a person in the
-  // workspace with Edit. `folder` is "" at the top level.
-  | { kind: "new-page"; folder: string; change: ProposedChange }
   // Creates `<P>/<N>/collection.yaml`, then an optional `automations.yaml`,
   // then `.md` records directly inside `<P>/<N>`, in that order, so the
   // owner's engine meets the schema before the records.
@@ -2322,12 +2292,11 @@ export function filterCollectionWriteForShare(
   selector: AnyShareSelector,
   raw: unknown,
   chat?: Pick<ChatShareThreadResolver, "channelKind">,
-  member?: MemberFolders | null,
 ): CollectionWriteDecision {
+  // The owner's own reach writes on their computer, never through a share.
+  if (isWorkspaceSelector(selector)) return { allowed: false };
   const files = collectionEditSelector(selector, chat);
   if (files === null) return { allowed: false };
-  // A workspace share writes only while the relay finds the writer's role.
-  if (isWorkspaceSelector(selector) && !member) return { allowed: false };
   return decideCollectionWrite(
     files,
     raw,
@@ -2336,23 +2305,7 @@ export function filterCollectionWriteForShare(
     (folder) =>
       coversCollectionFolder(files, folder) ||
       ("collections" in files && files.collections?.active.includes(folder) === true),
-    isWorkspaceSelector(selector) ? member! : null,
   );
-}
-
-/**
- * What the relay knows about the owner's folders, for a person in the
- * workspace. Storage answers each question from the owner's current files on
- * main, and the role from its own rows, never from the request.
- */
-export interface MemberFolders {
-  datasetFolderFor?(path: string): string | null;
-  /** The folder holds a current file at any depth. The top level ("") always does. */
-  holdsFile(folder: string): boolean;
-  /** The folder holds `collection.yaml` or `dataset.json`. */
-  holdsSchema(folder: string): boolean;
-  /** An admin creates folders: a new page or Collection may go in a folder that holds no file yet. */
-  createsFolders: boolean;
 }
 
 /**
@@ -2386,7 +2339,6 @@ function decideCollectionWrite(
   raw: unknown,
   chat: Pick<ChatShareThreadResolver, "channelKind"> | undefined,
   coversFolder: (folder: string) => boolean,
-  member: MemberFolders | null = null,
 ): CollectionWriteDecision {
   const refused: CollectionWriteDecision = { allowed: false };
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > MAX_NEW_COLLECTION_RECORDS + 2) {
@@ -2396,7 +2348,6 @@ function decideCollectionWrite(
   // Two paths that one disk would hold as one file are one path here.
   const paths = new Set<string>();
   let bytes = 0n;
-  let canonical = true;
   for (const entry of raw) {
     if (
       entry === null ||
@@ -2435,40 +2386,9 @@ function decideCollectionWrite(
     if (paths.has(key)) return refused;
     paths.add(key);
     bytes += BigInt(change.afterByteLength);
-    canonical &&= change.afterPath === entry.afterPath && change.basedOnPath === entry.basedOnPath;
     changes.push(change);
   }
 
-  if (member?.datasetFolderFor && changes.every((change) => isDatasetRulePath(change.afterPath!))) {
-    if (!canonical) return refused;
-    if (bytes > MAX_COLLECTION_WRITE_BYTES)
-      return {
-        allowed: false,
-        reason: `Collection write is ${bytes} bytes. The limit is ${MAX_COLLECTION_WRITE_BYTES} bytes.`,
-      };
-    const descriptor = changes.find(
-      (change) => baseName(change.afterPath!) === "dataset.json" && change.basedOnPath === null,
-    );
-    const creates = descriptor !== undefined;
-    const collectionPath = descriptor
-      ? parentPath(descriptor.afterPath!)
-      : member.datasetFolderFor(changes[0]!.afterPath!);
-    if (
-      !collectionPath ||
-      changes.some((change) =>
-        creates
-          ? change.basedOnPath !== null || !change.afterPath!.startsWith(`${collectionPath}/`)
-          : (change.basedOnPath === null && !change.afterPath!.endsWith(".sql")) ||
-            member.datasetFolderFor!(change.afterPath!) !== collectionPath,
-      )
-    )
-      return refused;
-    const descriptorPath = `${collectionPath}/dataset.json`;
-    changes.sort(
-      (a, b) => Number(b.afterPath === descriptorPath) - Number(a.afterPath === descriptorPath),
-    );
-    return { allowed: true, write: { kind: "dataset-rules", collectionPath, creates, changes } };
-  }
   if (bytes > MAX_COLLECTION_WRITE_BYTES) return refused;
 
   const schemaCreates = changes.filter(
@@ -2479,20 +2399,7 @@ function decideCollectionWrite(
     if (changes.length !== 1) return refused;
     const change = changes[0]!;
     const collectionPath = parentPath(change.afterPath!);
-    if (member && pathLevel(files, change.afterPath!) !== "edit") return refused;
     const file = baseName(change.afterPath!);
-    // A page goes in a folder that holds a file, so a missing or hidden
-    // folder answers as a folder outside reach does. Only an admin creates
-    // folders. A Collection or dataset folder takes a record instead.
-    if (
-      member &&
-      change.basedOnPath === null &&
-      file.toLowerCase().endsWith(".md") &&
-      !member.holdsSchema(collectionPath)
-    ) {
-      if (!member.holdsFile(collectionPath) && !member.createsFolders) return refused;
-      return { allowed: true, write: { kind: "new-page", folder: collectionPath, change } };
-    }
     if (collectionPath === "" || !coversFolder(collectionPath)) return refused;
     if (file === COLLECTION_SCHEMA_FILE && change.basedOnPath !== null) {
       return { allowed: true, write: { kind: "schema", collectionPath, change } };
@@ -2512,8 +2419,6 @@ function decideCollectionWrite(
   const schema = schemaCreates[0]!;
   const collectionPath = parentPath(schema.afterPath!);
   if (collectionPath === "" || !coversFolder(parentPath(collectionPath))) return refused;
-  // A new Collection creates its folder, which only an admin may do.
-  if (member && !member.createsFolders) return refused;
   let automations: ProposedChange | null = null;
   const records: ProposedChange[] = [];
   for (const change of changes) {

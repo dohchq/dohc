@@ -42,7 +42,7 @@ import {
   type ChatWriteHost,
 } from "@dohc/workspace-operations/chat-writes";
 import { failure, OperationError } from "@dohc/workspace-operations/chats";
-import { currentAccountFeedCursor } from "./accountFeed";
+import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { isThreadNotFound, serverChats, type MissingResult } from "./accountOperations";
 import type { AutomationReplica } from "./automationReplicas";
 import { stableJsonStringify } from "./canonicalJson";
@@ -70,7 +70,6 @@ import {
   type PublicationStage,
   type RefusalReason,
 } from "./operationPublication";
-import { pathShown } from "./phoneMember";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 import type { OperationRecord } from "./storage/operationRecords";
@@ -775,7 +774,7 @@ function visibleTargets(storage: SyncRelayStorage, copy: AutomationReplica) {
       expectedObjectId: string,
     ): Promise<{ path: string; objectId: string }> {
       const validated = validateUserReadPath(path, { platform: process.platform });
-      if (!validated.ok || !pathShown(null, validated.normalized))
+      if (!validated.ok || !pathShown(validated.normalized))
         throw new TargetMissing(`No document at ${path}.`);
       const files = new VersionedLiveAdapter(copy.client, copy.workspace, { workspaceId });
       const [found] = (

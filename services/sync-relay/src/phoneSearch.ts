@@ -1,14 +1,12 @@
-import { posix } from "node:path";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { asRecord } from "@dohc/workspace-core";
 import { DaemonRefusalError, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
-import { currentAccountFeedCursor } from "./accountFeed";
+import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { badRequest } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
 import { pathCollisionKey } from "./pathCollisionKey";
-import { pathShown, type PhoneMember } from "./phoneMember";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 
@@ -50,17 +48,12 @@ const isInvalidQuery = (e: unknown) =>
   (e instanceof DaemonRefusalError && e.wireCode === "INVALID_PARAMS") ||
   (e instanceof EngineRequestError && e.wireError?.code === "INVALID_PARAMS");
 
-const hasFolderRules = (m: PhoneMember) =>
-  m.selector.reach.folderLevel("") === null || m.selector.reach.evaluated.rules.length > 0;
-
 const isMarkdownPage = (path: string) => liveDocumentKindForPath(path) === "richdoc";
-const pageShown = (member: PhoneMember | null, path: string) =>
-  isMarkdownPage(path) && pathShown(member, path);
+const pageShown = (path: string) => isMarkdownPage(path) && pathShown(path);
 
 function visiblePrefixes(
   allPaths: readonly string[],
   visiblePages: readonly string[],
-  member: PhoneMember | null,
   query: string,
 ): string[] {
   const blocked = new Set<string>();
@@ -71,12 +64,6 @@ function visiblePrefixes(
       slash = foldedPath.lastIndexOf("/", slash - 1);
     }
   };
-  if (member) {
-    for (const [folder] of member.selector.reach.evaluated.rules) {
-      const folded = pathCollisionKey(folder);
-      if (folded) blockAncestors(folded);
-    }
-  }
   for (const path of allPaths) {
     if (!isMarkdownPage(path)) blockAncestors(pathCollisionKey(path));
   }
@@ -88,10 +75,7 @@ function visiblePrefixes(
     for (let i = 1; i < parts.length; i += 1) {
       const dir = parts.slice(0, i).join("/");
       const folded = pathCollisionKey(dir);
-      if (
-        (member === null || member.selector.reach.folderLevel(dir) !== null) &&
-        !blocked.has(folded)
-      ) {
+      if (!blocked.has(folded)) {
         clean = dir;
         break;
       }
@@ -125,44 +109,17 @@ export function parsePhoneSearchArgs(args: unknown): { query: string; limit: num
   return { query, limit };
 }
 
-type LayoutHistory = Pick<
-  SyncRelayStorage,
-  "wasLayout" | "isLayoutRevision" | "objectMoment" | "objectIdAtPathInVersion"
->;
-
-/**
- * A page as a Member's search shows it. A canvas layout is not a page, wherever it has moved. A
- * file that has been one shows only its name, since the index can still hold its earlier text.
- */
-function memberHit(
-  storage: LayoutHistory,
-  workspaceId: string,
-  versionId: string,
-  hit: PhoneSearchHit & { objectId: string | undefined },
-): PhoneSearchHit | null {
-  const { path, title, snippet } = hit;
-  const objectId =
-    hit.objectId ?? storage.objectIdAtPathInVersion({ workspaceId, versionId, path });
-  if (objectId === undefined || !storage.wasLayout(workspaceId, objectId))
-    return { path, title, snippet };
-  const sha256 = storage.objectMoment({ workspaceId, objectId, versionId })?.blobSha256;
-  if (!sha256 || storage.isLayoutRevision(workspaceId, objectId, sha256)) return null;
-  return { path, title: posix.basename(path, posix.extname(path)), snippet: "" };
-}
-
 export async function searchWorkspacePages(
   files: PhoneSearchFiles,
   input: {
     workspaceId: string;
     query: string;
     limit: number;
-    member: PhoneMember | null;
-    storage: LayoutHistory;
     signal: AbortSignal;
     nowMs?: () => number;
   },
 ): Promise<PhoneSearchResult> {
-  const { workspaceId, query, limit, member, signal } = input;
+  const { workspaceId, query, limit, signal } = input;
   const nowMs = input.nowMs ?? Date.now;
   const startedMs = nowMs();
   let cachedPaths: readonly string[] | null = null;
@@ -196,7 +153,6 @@ export async function searchWorkspacePages(
     anyTruncated = false,
     allComplete = true,
     prefixCapped = false,
-    dropped = false,
     droppedNonMd = false;
   const collect = (raw: WorkspaceSearchResult | null) => {
     if (!raw) return;
@@ -204,32 +160,15 @@ export async function searchWorkspacePages(
     anyTruncated ||= raw.truncated;
     allComplete &&= raw.complete;
     for (const [rank, hit] of raw.results.entries()) {
-      if (hit.kind !== "page" || typeof hit.path !== "string" || hit.path === "") {
-        dropped = true;
-        continue;
-      }
+      if (hit.kind !== "page" || typeof hit.path !== "string" || hit.path === "") continue;
       if (!isMarkdownPage(hit.path)) {
-        dropped = true;
         droppedNonMd = true;
         continue;
       }
-      const { path, title, snippet, objectId } = hit;
-      const shown = !pathShown(member, path)
-        ? null
-        : member === null
-          ? { path, title, snippet }
-          : memberHit(input.storage, workspaceId, raw.versionId, {
-              path,
-              title,
-              snippet,
-              objectId,
-            });
-      if (!shown) {
-        dropped = true;
-        continue;
-      }
+      const { path, title, snippet } = hit;
+      if (!pathShown(path)) continue;
       const next = {
-        hit: shown,
+        hit: { path, title, snippet },
         terms: hit.matchedTerms.length,
         rank,
       };
@@ -241,8 +180,7 @@ export async function searchWorkspacePages(
   const runScoped = async (allPaths: readonly string[], visible: readonly string[]) => {
     anyTruncated = false;
     allComplete = true;
-    dropped = false;
-    const prefixes = visiblePrefixes(allPaths, visible, member, query);
+    const prefixes = visiblePrefixes(allPaths, visible, query);
     let ran = 0;
     for (const prefix of prefixes) {
       if (ran >= MAX_PREFIXES || nowMs() - startedMs >= PREFIX_BUDGET_MS) {
@@ -253,29 +191,20 @@ export async function searchWorkspacePages(
       ran += 1;
     }
   };
-  const restricted = member !== null && hasFolderRules(member);
-  let scoped = restricted;
-  if (restricted) {
+  let scoped = false;
+  const raw = await run();
+  collect(raw);
+  const crowded =
+    raw !== null &&
+    (raw.truncated || raw.results.length >= MAX_LIMIT) &&
+    byPath.size < limit &&
+    droppedNonMd;
+  if (crowded) {
     const allPaths = await loadPaths();
-    const visible = allPaths.filter((p) => pageShown(member, p));
-    if (visible.length === 0)
-      return { ok: true, results: [], indexBuilding: false, truncated: false, complete: true };
-    await runScoped(allPaths, visible);
-  } else {
-    const raw = await run();
-    collect(raw);
-    const crowded =
-      raw !== null &&
-      (raw.truncated || raw.results.length >= MAX_LIMIT) &&
-      byPath.size < limit &&
-      (droppedNonMd || (member !== null && dropped));
-    if (crowded) {
-      const allPaths = await loadPaths();
-      const visible = allPaths.filter((p) => pageShown(member, p));
-      if (visible.length > 0) {
-        scoped = true;
-        await runScoped(allPaths, visible);
-      }
+    const visible = allPaths.filter(pageShown);
+    if (visible.length > 0) {
+      scoped = true;
+      await runScoped(allPaths, visible);
     }
   }
   const ordered = scoped
@@ -297,7 +226,6 @@ export async function runPhoneSearch(
   server: { storage: SyncRelayStorage; copies: ServerCopies },
   input: {
     owner: string;
-    member: PhoneMember | null;
     workspaceId: string;
     args: unknown;
     visitor: Extract<CopyVisitor, { reason: "account" }>;
@@ -313,7 +241,7 @@ export async function runPhoneSearch(
     input.visitor,
     async (replica) => {
       await authorize();
-      const cursor = currentAccountFeedCursor(server.storage, input.workspaceId, input.member);
+      const cursor = currentAccountFeedCursor(server.storage, input.workspaceId);
       await replica.sync(signal);
       await authorize();
       const files = new VersionedLiveAdapter(replica.client, replica.workspace, {
@@ -324,8 +252,6 @@ export async function runPhoneSearch(
           workspaceId: input.workspaceId,
           query,
           limit,
-          member: input.member,
-          storage: server.storage,
           signal,
         }),
         signal,

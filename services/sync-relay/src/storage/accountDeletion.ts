@@ -5,13 +5,11 @@ import {
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { normalizeEmail } from "@dohc/workspace-auth/signUp";
 import { noticeIdFrom } from "./notices";
-import { accountEmail, retireRuleEmail } from "./accountEmails";
 import { CHAT_WAKE_RETRIES } from "./chatWakes";
 import { ACCOUNT_OPERATIONS } from "./operationRecords";
 import { revokeShareInTransaction } from "./shares";
 import { findChannelCreateKind } from "./objectIndex";
 import { isOldDirectMessageShare } from "../shareAuthorization";
-import { dropEndedWorkspaceInvitesInTransaction } from "./workspaceMembers";
 import {
   ACCESS_ENDED,
   SERVICE_HOST_ENROLLMENTS,
@@ -19,7 +17,6 @@ import {
   serviceHostEnrollmentsCoveredByShare,
 } from "./serviceHostEnrollment";
 import type { StorageContext } from "./context";
-import { retireMemberAppsOf } from "./memberApps";
 import { deletePublicationEvents } from "./publicationFeed";
 import { deletePendingSharedPublications } from "./publications";
 import { ACCOUNT_STORAGE_BYTES_SQL, forgetAccountPlan } from "./accountPlans";
@@ -168,7 +165,6 @@ export function fenceAccount(
       .prepare("SELECT publication_id FROM sync_relay_app_publications WHERE owner_user_id=?")
       .all(userId)
       .map((row) => String(row.publication_id));
-    retireMemberAppsOf(storage, userId);
     const manifest = { workspaces, shareIds, datasets, grantIds, publicationIds };
     for (const row of workspaces)
       storage.db
@@ -217,11 +213,10 @@ export function fenceAccount(
         "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=?,generation=generation+1 WHERE status='active' AND (principal_user_id=? OR lower(principal_email)=?)",
       )
       .run(Date.now(), userId, normalizeEmail(email));
-    dropEndedWorkspaceInvitesInTransaction(storage, normalizeEmail(email));
-    // Only an address this account verified could have matched a rule. An
-    // unverified sign-up must not retire the real holder's address.
-    const verified = accountEmail(storage.db, userId)?.verifiedEmail;
-    if (verified) retireRuleEmail(storage.db, verified);
+    // Nothing reads this table now, but it still holds invited addresses until it is dropped.
+    storage.db
+      .prepare("DELETE FROM sync_relay_workspace_members WHERE state = 'invited' AND email = ?")
+      .run(normalizeEmail(email));
     retireUncoveredServiceActivations(storage, covered, Date.now());
     storage.db
       .prepare(`UPDATE sync_relay_share_removals SET voided = 1
@@ -379,6 +374,13 @@ export function purgeAccountRows(
       }
     }
     storage.db.prepare("DELETE FROM sync_relay_ended_shares WHERE recipient_user_id=?").run(userId);
+    // Someone who published in another person's workspace leaves that workspace behind.
+    // Ending the app first unbinds its datasets there and gives their bytes back.
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE owner_user_id=? AND active=1",
+      )
+      .run(userId);
     // The feed and pending-activation rows name publications by ID only, so the sweep below misses them.
     deletePublicationEvents(storage, manifest.publicationIds);
     deletePendingSharedPublications(storage, manifest.publicationIds);

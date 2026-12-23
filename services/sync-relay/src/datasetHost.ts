@@ -1,6 +1,5 @@
 import {
   isShareAccessValue,
-  shareAccessRank,
   visibleSharePath,
   type ShareAccess,
 } from "@dohc/security-contract/share-selector";
@@ -51,7 +50,7 @@ import {
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
 import { assertContentQuota } from "./storage/accountPlans";
-import { canvasShareOf, isCanvasDataKey } from "./storage/canvasShares";
+import { canvasShareOf } from "./storage/canvasShares";
 import {
   canvasAppGrants,
   canvasPublicationId,
@@ -71,26 +70,10 @@ import {
   requirePublicationGrant,
   WHOLE_WORKSPACE,
 } from "./storage/publications";
-import { getWorkspaceMembership, workspaceRoleOf } from "./storage/workspaceMembers";
-import { workspaceStanding } from "./storage/workspaceStanding";
 import { linkWriteRefusal } from "./storage/linkEnrollment";
 import { authorizeShareGrantAction, authorizeShareAction } from "./shareAuthorization";
-import {
-  effectiveShareSelector,
-  isWorkspaceSelector,
-  MAIN_VERSION_ID,
-  targetVersionId,
-} from "./shareFilter";
+import { effectiveShareSelector, MAIN_VERSION_ID, targetVersionId } from "./shareFilter";
 import { badRequest, notFound, relayError, RelayError } from "./errors";
-import {
-  workspaceAppPage,
-  memberAppIdOf,
-  memberAppRow,
-  memberAppScopeDigest,
-  writeMemberApp,
-  type WriteMemberAppInput,
-  type MemberAppScopeCollection,
-} from "./storage/memberApps";
 import { createDatasetFiles } from "./storage/datasetFiles";
 import {
   createDatasetBlobStore,
@@ -98,17 +81,13 @@ import {
 } from "@dohc/app-backend-runtime/dataset-blobs";
 import { accountName } from "./storage/accountNames";
 import { createDatasetRecoveryFiles } from "./storage/datasetRecoveryFiles";
-import { collectionFilePaths, collectionFilePresent } from "./storage/collectionFilePresence";
-import type { MemberReach } from "./storage/memberReach";
+import { collectionFilePresent } from "./storage/collectionFilePresence";
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const lowerAccess = (a: ShareAccess, b: ShareAccess) =>
-  shareAccessRank(a) < shareAccessRank(b) ? a : b;
 const ownerPrincipalKey = (workspaceId: string) =>
   hash(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
 // A moved folder can reach the server as a delete and a later write, and a deleted file can come straight back.
 const COLLECTION_MISSING_GRACE_MS = 120_000;
-const MAX_READINESS_MEMBERS = 100;
 export interface RelayDatasetHostOptions {
   storage: StorageContext;
   directory: string;
@@ -152,7 +131,6 @@ export type CollectionWorkspaceDefaults = Record<(typeof DEFAULT_LEVELS)[number]
   revision: number;
   revisionSha256: string;
 };
-type Defaults = CollectionWorkspaceDefaults;
 
 /** An owner or named upload's metadata, sent ahead of its bytes. */
 type DatasetUploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
@@ -401,22 +379,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         : {}),
     };
   }
-  // Who sets a Collection's grants and defaults: its Owner, or an Admin acting for them on grants alone.
-  // Callers pass the result straight to the host, so the role read here cannot go stale.
+  // Only a Collection's Owner sets its grants.
   function grantManager(auth: AppBackendAuth, workspaceId: string): AppBackendAuth {
     current();
-    if (auth.kind === "named" && auth.workspaceId === workspaceId && !auth.launch) {
-      const standing = workspaceStanding(storage, workspaceId, auth.userId);
-      const ownerRow = storage.db
-        .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
-        .get(workspaceId);
-      if (
-        standing?.role === "admin" &&
-        ownerRow &&
-        (auth.grantId === undefined || auth.grantId === standing.grantId)
-      )
-        return { kind: "named", workspaceId, userId: String(ownerRow.owner_user_id) };
-    }
     owner(auth, workspaceId);
     return auth;
   }
@@ -432,22 +397,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !auth.launch &&
       !storage.workspaces.isOwnedBy(key.workspaceId, auth.userId)
     ) {
-      const standing = workspaceStanding(storage, key.workspaceId, auth.userId);
-      if (
-        standing?.role !== "admin" ||
-        (auth.grantId !== undefined && auth.grantId !== standing.grantId)
-      )
-        throw new DatasetHostError(
-          "not_authorized",
-          "Only the Owner or an Admin can change this Collection's rules.",
-        );
-      const { memberId, grantId } = standing;
-      const generation = storage.getShareGrant(grantId)?.generation ?? null;
-      return {
-        role: "admin",
-        userId: auth.userId,
-        token: JSON.stringify(["admin", memberId, grantId, generation]),
-      };
+      throw new DatasetHostError(
+        "not_authorized",
+        "Only the Owner can change this Collection's rules.",
+      );
     }
     const authority = resolveAuthority(auth, { ...key, access: { kind: "data" } });
     if (authority.caller.kind !== "owner" || authority.agent)
@@ -468,8 +421,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         approvedBy: null,
         needsOwnerConfirmation: false,
       };
-    const role = by.userId === null ? null : workspaceRoleOf(storage, workspaceId, by.userId)?.role;
-    const former = by.role === "admin" && role !== "admin" && role !== "owner";
+    // Admins are gone, so an Admin's approval waits for the Owner to confirm it.
+    const former = by.role === "admin";
     return {
       revisionSha256: result.revisionSha256,
       approvedBy: {
@@ -530,135 +483,20 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !isShareAccessValue(result.grant.access)
     )
       throw notFound();
-    return {
-      result,
-      access: result.grant.access,
-      reach: isWorkspaceSelector(result.effectiveSelector) ? result.effectiveSelector.reach : null,
-    };
+    return { result, access: result.grant.access };
   }
-  function collectionLevel(
-    reach: MemberReach,
-    workspaceId: string,
-    datasetId: string,
-  ): ShareAccess | null {
-    const paths = collectionFilePaths(storage, workspaceId, datasetId);
-    if (!paths) return null;
-    const current = paths.current ?? (paths.unnamed ? paths.approved : null);
-    const approved = reach.levelAt(paths.approved),
-      moved = current === null ? null : reach.levelAt(current);
-    return approved && moved && lowerAccess(approved, moved);
-  }
-  function readWorkspaceDefaults(workspaceId: string, datasetId: string) {
-    const row = storage.db
-      .prepare(
-        "SELECT generation,defaults_json FROM dohc_dataset_workspace_defaults WHERE workspace_id=? AND dataset_id=?",
-      )
-      .get(workspaceId, datasetId);
-    return row
-      ? {
-          generation: Number(row.generation),
-          ...(JSON.parse(String(row.defaults_json)) as Defaults),
-        }
-      : null;
-  }
-  // The operations a member holds by level, while the Collection's rules still match the ones they were chosen under.
-  function workspaceDefaults(workspaceId: string, datasetId: string, level: ShareAccess) {
-    const defaults = readWorkspaceDefaults(workspaceId, datasetId);
-    if (!defaults) return { generation: 0, operationIds: [] as string[] };
-    try {
-      resolveCompatibleDatasetRevision(storage.db, { workspaceId, datasetId }, defaults);
-    } catch (error) {
-      if (error instanceof DatasetHostError)
-        return { generation: defaults.generation, operationIds: [] };
-      throw error;
-    }
-    const levels = DEFAULT_LEVELS.filter((at) => shareAccessRank(at) <= shareAccessRank(level));
-    return {
-      generation: defaults.generation,
-      operationIds: [...new Set(levels.flatMap((at) => defaults[at]))],
-    };
-  }
-  // `publication` names a Workspace Publication's paths, which the member must still reach.
-  function named(
-    workspaceId: string,
-    grantId: string,
-    userId: string,
-    datasetId?: string,
-    publication?: { paths: readonly string[]; authorityRevision: number },
-  ): DatasetAuthority {
-    const { result, access, reach } = namedGrant(workspaceId, grantId, userId);
-    if (publication && (!reach || publication.paths.some((path) => !reach.levelAt(path))))
-      throw notFound();
-    const level =
-      reach && datasetId !== undefined ? collectionLevel(reach, workspaceId, datasetId) : access;
-    if (level === null) {
-      if (publication) throw notFound();
-      throw new DatasetHostError("not_authorized", "You do not have access to this Collection.");
-    }
-    const effective = lowerAccess(access, level);
-    const defaults =
-      reach && datasetId !== undefined
-        ? workspaceDefaults(workspaceId, datasetId, effective)
-        : null;
+  function named(workspaceId: string, grantId: string, userId: string): DatasetAuthority {
+    const { result, access: effective } = namedGrant(workspaceId, grantId, userId);
     return {
       caller: { kind: "named", userId, grantId, access: effective, helper: false },
       principalKey: datasetPrincipalKey(workspaceId, grantId, userId),
       authorityToken: hash(
-        JSON.stringify([
-          result.grant.generation,
-          result.share.selectorJson,
-          effective,
-          defaults?.generation ?? 0,
-          publication?.authorityRevision ?? null,
-        ]),
+        JSON.stringify([result.grant.generation, result.share.selectorJson, effective, 0, null]),
       ),
-      ...(defaults?.operationIds.length ? { defaultOperationIds: defaults.operationIds } : {}),
       // Below Edit, a named caller runs read-only operations only, whatever its
-      // data grant or defaults hold. `effective` is in the token above.
-      ...(publication
-        ? { operationCeiling: { grantedOnly: true, readOnlyOnly: effective !== "edit" } }
-        : effective !== "edit"
-          ? { operationCeiling: { readOnlyOnly: true } }
-          : {}),
+      // data grant holds. `effective` is in the token above.
+      ...(effective !== "edit" ? { operationCeiling: { readOnlyOnly: true } } : {}),
     };
-  }
-  function workspacePublication(
-    auth: Extract<AppBackendAuth, { kind: "named" }>,
-    publicationId: string,
-    row: Record<string, unknown>,
-    candidate: AppPublicationCandidate,
-  ) {
-    const publisher = {
-      workspaceId: auth.workspaceId,
-      shareId: String(row.share_id),
-      ownerUserId: String(row.owner_user_id),
-    };
-    if (
-      getWorkspaceMembership(storage, auth.workspaceId)?.shareId !== publisher.shareId ||
-      storage.getShare(publisher.shareId)?.granterUserId !== publisher.ownerUserId ||
-      candidate.versionId !== MAIN_VERSION_ID ||
-      publicationIdOf(publisher, hash(JSON.stringify(candidate))) !== publicationId
-    )
-      throw notFound();
-    const authorityRevision = Number(row.authority_revision);
-    if (auth.userId === publisher.ownerUserId) {
-      const authority = {
-        ...owner(auth, auth.workspaceId),
-        authorityToken: String(authorityRevision),
-      };
-      return { candidate, authorityRevision, resolveAuthority: () => authority };
-    }
-    const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
-    const resolve = (datasetId?: string) => {
-      const grantId = workspaceStanding(storage, auth.workspaceId, auth.userId)?.grantId;
-      if (!grantId || (auth.grantId !== undefined && auth.grantId !== grantId)) throw notFound();
-      return launched(
-        auth,
-        named(auth.workspaceId, grantId, auth.userId, datasetId, { paths, authorityRevision }),
-      );
-    };
-    resolve();
-    return { candidate, authorityRevision, resolveAuthority: resolve };
   }
   function ownPublication(
     auth: Extract<AppBackendAuth, { kind: "named" }>,
@@ -688,185 +526,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       ...(row.owner_state === "replaced" ? { replaced: true } : {}),
     };
   }
-  function memberReach(workspaceId: string, userId: string, datasetId: string | undefined) {
-    const standing = workspaceStanding(storage, workspaceId, userId);
-    if (!standing) return null;
-    if (standing.role === "owner")
-      return { access: "edit" as ShareAccess, operationIds: null, token: standing.role };
-    const { grantId } = standing;
-    let authority: DatasetAuthority;
-    try {
-      authority = named(workspaceId, grantId, userId, datasetId);
-    } catch (error) {
-      if (
-        error instanceof DatasetHostError ||
-        (error instanceof RelayError && error.code === "not_found")
-      )
-        return null;
-      throw error;
-    }
-    if (authority.caller.kind !== "named") return null;
-    const operationIds = new Set(authority.defaultOperationIds);
-    const row =
-      datasetId === undefined
-        ? undefined
-        : storage.db
-            .prepare(
-              "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
-            )
-            .get(workspaceId, datasetId, authority.principalKey);
-    if (row) {
-      const grant = JSON.parse(String(row.grant_json)) as DatasetDataGrant;
-      try {
-        resolveCompatibleDatasetRevision(storage.db, { workspaceId, datasetId: datasetId! }, grant);
-        for (const id of grant.operationIds) operationIds.add(id);
-      } catch (error) {
-        if (!(error instanceof DatasetHostError)) throw error;
-      }
-    }
-    return {
-      access: authority.caller.access,
-      operationIds,
-      token: [grantId, authority.authorityToken, row?.token ?? null],
-    };
-  }
-  function memberScope(
-    workspaceId: string,
-    publicationId: string,
-    authorityRevision: number,
-    candidate: AppPublicationCandidate,
-    authorUserId: string,
-    viewerUserId: string,
-  ) {
-    const author = workspaceRoleOf(storage, workspaceId, authorUserId)?.role;
-    if (!workspaceRoleOf(storage, workspaceId, viewerUserId) || !author || author === "owner")
-      return null;
-    if (
-      outsideAppRoot(candidate) ||
-      !memberReach(workspaceId, authorUserId, undefined) ||
-      !memberReach(workspaceId, viewerUserId, undefined)
-    )
-      return null;
-    const scope: Array<MemberAppScopeCollection & { access: ShareAccess }> = [];
-    const tokens: unknown[] = [author, authorityRevision];
-    for (const declared of candidate.capabilities) {
-      if (declared.kind !== "dataset") return null;
-      const reaches = [
-        memberReach(workspaceId, authorUserId, declared.datasetId),
-        memberReach(workspaceId, viewerUserId, declared.datasetId),
-      ];
-      let verified: AppDatasetCapability;
-      let revision: DatasetRevision;
-      try {
-        requireDatasetActiveForApproval(workspaceId, declared.datasetId);
-        revision = resolveCompatibleDatasetRevision(
-          storage.db,
-          { workspaceId, datasetId: declared.datasetId },
-          declared,
-        );
-        verified = capability(candidate, workspaceId, declared.datasetId);
-      } catch (error) {
-        if (error instanceof RelayError || error instanceof DatasetHostError) return null;
-        throw error;
-      }
-      if (!reaches[0] || !reaches[1]) return null;
-      const access = lowerAccess(reaches[0].access, reaches[1].access);
-      const rowFiltered = new Set(
-        revision.definition.operations
-          .filter((operation) => operation.rowFilter !== undefined)
-          .map((operation) => operation.operationId),
-      );
-      const operationIds = verified.operations
-        .filter(
-          (operation) =>
-            operation.access !== "owner" &&
-            (access === "edit" || operation.readOnly) &&
-            (authorUserId === viewerUserId || !rowFiltered.has(operation.operationId)) &&
-            reaches.every(
-              (reach) => !reach!.operationIds || reach!.operationIds.has(operation.operationId),
-            ),
-        )
-        .map((operation) => operation.operationId)
-        .sort();
-      if (!operationIds.length) return null;
-      scope.push({ datasetId: declared.datasetId, operationIds, access });
-      tokens.push(revision.revisionSha256, reaches[0].token, reaches[1].token);
-    }
-    const digest = memberAppScopeDigest(publicationId, scope);
-    return { scope, digest, token: hash(JSON.stringify([...tokens, digest])) };
-  }
-  function memberPublication(
-    auth: Extract<AppBackendAuth, { kind: "named" }>,
-    publicationId: string,
-    row: Record<string, unknown>,
-    candidate: AppPublicationCandidate,
-  ) {
-    const { workspaceId } = auth,
-      authorUserId = String(row.owner_user_id),
-      authorityRevision = Number(row.authority_revision);
-    const slug = String(row.member_slug);
-    const viewerGrantId = workspaceStanding(storage, workspaceId, auth.userId)?.grantId ?? null;
-    if (
-      (auth.grantId !== undefined && auth.grantId !== viewerGrantId) ||
-      getWorkspaceMembership(storage, workspaceId)?.shareId !== row.share_id ||
-      memberAppIdOf(workspaceId, authorUserId, slug, hash(JSON.stringify(candidate))) !==
-        publicationId
-    )
-      throw notFound();
-    let reviewed:
-      | (NonNullable<ReturnType<typeof memberScope>> & { consent: "current" })
-      | undefined;
-    const review = () => (reviewed ??= check());
-    const check = () => {
-      const current = memberScope(
-        workspaceId,
-        publicationId,
-        authorityRevision,
-        candidate,
-        authorUserId,
-        auth.userId,
-      );
-      if (!current) throw notFound();
-      return { ...current, consent: "current" as const };
-    };
-    const resolve = (datasetId?: string): DatasetAuthority => {
-      const current = review();
-      const entry = current.scope.find((value) => value.datasetId === datasetId);
-      if (datasetId !== undefined && !entry) throw notFound();
-      const operationIds = entry?.operationIds ?? [];
-      return {
-        caller: {
-          kind: "named",
-          userId: auth.userId,
-          grantId: viewerGrantId ?? "owner",
-          access: entry?.access ?? "view",
-          helper: false,
-        },
-        principalKey: viewerGrantId
-          ? datasetPrincipalKey(workspaceId, viewerGrantId, auth.userId)
-          : ownerPrincipalKey(workspaceId),
-        authorityToken: current.token,
-        defaultOperationIds: operationIds,
-        operationCeiling: {
-          grantedOnly: true,
-          readOnlyOnly: entry?.access !== "edit",
-          operationIds,
-        },
-        ...(auth.launch
-          ? {
-              authorizeOperation: () => auth.launch!.authorizeOperation(),
-              beforeCommit: () => auth.launch!.recheck(),
-            }
-          : {}),
-      };
-    };
-    return {
-      candidate,
-      authorityRevision,
-      resolveAuthority: resolve,
-      member: { slug, publisherUserId: authorUserId, ...review() },
-    };
-  }
   function namedPublication(
     auth: Extract<AppBackendAuth, { kind: "named" }>,
     publicationId: string,
@@ -876,28 +535,27 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     candidate: AppPublicationCandidate;
     authorityRevision: number;
     resolveAuthority: (datasetId?: string) => DatasetAuthority;
-    member?: ReturnType<typeof memberPublication>["member"];
     replaced?: boolean;
   } {
     const row = storage.db
       .prepare(
-        "SELECT p.*,m.slug AS member_slug,a.reference AS canvas_reference,a.approval_id FROM sync_relay_app_publications p LEFT JOIN sync_relay_member_apps m USING(publication_id) LEFT JOIN sync_relay_canvas_apps a USING(publication_id) WHERE p.workspace_id=? AND p.publication_id=?",
+        "SELECT p.*,a.reference AS canvas_reference,a.approval_id FROM sync_relay_app_publications p LEFT JOIN sync_relay_canvas_apps a USING(publication_id) WHERE p.workspace_id=? AND p.publication_id=?",
       )
       .get(auth.workspaceId, publicationId);
     const pendingActivation =
       activating &&
       Boolean(row) &&
       row!.active === 0 &&
-      row!.audience !== "owner" &&
-      row!.member_slug === null &&
+      row!.audience === "link" &&
       auth.userId === String(row!.owner_user_id) &&
       storage.workspaces.isOwnedBy(auth.workspaceId, String(row!.owner_user_id)) &&
       pendingSharedPublication(storage, publicationId) !== null;
+    // A workspace-audience row, a Workspace Publication or a Member app, opens for no one now.
     if (
       !row ||
+      row.audience === "workspace" ||
       (row.active !== 1 && !pendingActivation) ||
-      (row.member_slug === null &&
-        !storage.workspaces.isOwnedBy(auth.workspaceId, String(row.owner_user_id)))
+      !storage.workspaces.isOwnedBy(auth.workspaceId, String(row.owner_user_id))
     )
       throw notFound();
     const bytes = storage.getBlob(auth.workspaceId, String(row.manifest_sha256));
@@ -966,9 +624,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       });
       return { candidate, authorityRevision, resolveAuthority: () => recipient };
     }
-    if (row.member_slug !== null) return memberPublication(auth, publicationId, row, candidate);
-    if (row.audience === "workspace")
-      return workspacePublication(auth, publicationId, row, candidate);
     if (row.audience === "owner") return ownPublication(auth, publicationId, row, candidate);
     const publicationOwner = {
       workspaceId: auth.workspaceId,
@@ -1211,7 +866,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       local: own !== null,
       replaced: "replaced" in published && Boolean(published.replaced),
       resolveAuthority: published.resolveAuthority,
-      member: "member" in published ? published.member : undefined,
     };
   }
   function app(auth: AppBackendAuth, workspaceId: string, datasetId: string, appId: string) {
@@ -1258,22 +912,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         ? { ...owner(auth, auth.workspaceId), agent: auth.agent }
         : owner(auth, auth.workspaceId);
     if (!auth.grantId || auth.agent) throw notFound();
-    const authority = launched(
-      auth,
-      named(auth.workspaceId, auth.grantId, auth.userId, request.datasetId),
-    );
-    return adminOf(auth)
-      ? {
-          ...authority,
-          authorityToken: hash(JSON.stringify([authority.authorityToken, "admin"])),
-          adminReads: true,
-        }
-      : authority;
-  }
-  function adminOf(auth: Extract<AppBackendAuth, { kind: "named" }>) {
-    if (auth.launch) return false;
-    const standing = workspaceStanding(storage, auth.workspaceId, auth.userId);
-    return standing?.role === "admin" && auth.grantId === standing.grantId;
+    return launched(auth, named(auth.workspaceId, auth.grantId, auth.userId));
   }
   function publication(
     auth: AppBackendAuth,
@@ -1306,14 +945,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       candidate: loaded.candidate,
       /** An app the owner approved on their own computer. */
       local: loaded.local,
-      member: loaded.member,
     };
   }
   // An app that calls outside services, for a caller who can still open it.
   function externalPublication(auth: AppBackendAuth, publicationId: string) {
     current();
     const loaded = loadAppPublication(auth, publicationId);
-    if (loaded.member || !loaded.candidate.external) throw notFound();
+    if (!loaded.candidate.external) throw notFound();
     publication(auth, publicationId);
     return {
       workspaceId: loaded.workspaceId,
@@ -1344,7 +982,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       authority: published.resolveAuthority(),
       candidate: published.candidate,
       local: false,
-      member: "member" in published ? published.member : undefined,
     };
   }
   try {
@@ -1941,19 +1578,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       );
     }
     return {
-      /** An active Admin acting as themselves or on their own member grant, not through a phone launch. */
-      memberAdmin: (auth: Extract<AppBackendAuth, { kind: "named" }>, workspaceId: string) => {
-        if (auth.workspaceId !== workspaceId || auth.launch) return false;
-        const standing = workspaceStanding(storage, workspaceId, auth.userId);
-        return (
-          standing?.role === "admin" &&
-          (auth.grantId === undefined || auth.grantId === standing.grantId)
-        );
-      },
-      keeps: (workspaceId: string, datasetId: string) =>
-        storage.db
-          .prepare("SELECT 1 FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?")
-          .get(workspaceId, datasetId) !== undefined,
       webhooks,
       automations: createDatasetAutomations({
         host,
@@ -1972,14 +1596,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         current();
         if (!auth.grantId) throw notFound();
         const verified = named(auth.workspaceId, auth.grantId, auth.userId);
-        const { reach } = namedGrant(auth.workspaceId, auth.grantId, auth.userId);
         const digest = createHash("sha256").update(
           JSON.stringify([
             "named-dataset-copy-v1",
             auth.workspaceId,
             verified.principalKey,
             verified.authorityToken,
-            adminOf(auth),
+            false,
           ]),
         );
         // Stream metadata only: no record counts, source, or other principals' grants enter the response.
@@ -1990,26 +1613,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           ON c.workspace_id=g.workspace_id AND c.dataset_id=g.dataset_id
           LEFT JOIN dohc_dataset_lifecycle l ON l.workspace_id=g.workspace_id AND l.dataset_id=g.dataset_id
           WHERE g.workspace_id=? AND g.principal_key=? ORDER BY g.dataset_id`)
-          .all(auth.workspaceId, verified.principalKey)) {
-          const level = reach && collectionLevel(reach, auth.workspaceId, String(row.dataset_id));
-          if (reach && level === null) continue;
-          digest.update(JSON.stringify(reach ? [row, level] : row));
-        }
-        for (const row of reach
-          ? storage.db
-              .prepare(
-                `SELECT d.dataset_id,d.generation,
-                json_extract(c.revision_json,'$.revisionSha256') AS revision,COALESCE(l.generation,0) AS lifecycle
-                FROM dohc_dataset_workspace_defaults d JOIN dohc_dataset_catalog c
-                ON c.workspace_id=d.workspace_id AND c.dataset_id=d.dataset_id
-                LEFT JOIN dohc_dataset_lifecycle l ON l.workspace_id=d.workspace_id AND l.dataset_id=d.dataset_id
-                WHERE d.workspace_id=? ORDER BY d.dataset_id`,
-              )
-              .all(auth.workspaceId)
-          : []) {
-          const level = collectionLevel(reach!, auth.workspaceId, String(row.dataset_id));
-          if (level !== null) digest.update(JSON.stringify(["defaults", row, level]));
-        }
+          .all(auth.workspaceId, verified.principalKey))
+          digest.update(JSON.stringify(row));
         return digest.digest("hex");
       },
       activate(auth: AppBackendAuth, input: Parameters<typeof host.activate>[1]) {
@@ -2532,7 +2137,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         },
       ): string[] {
         owner(auth, input.workspaceId);
-        if (memberAppRow(storage, input.publicationId)) throw notFound();
         const loaded = loadAppPublication(auth, input.publicationId, false, true);
         if (loaded.local || loaded.workspaceId !== input.workspaceId) throw notFound();
         const operations = loaded.candidate.capabilities.map((declared) => {
@@ -2659,357 +2263,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           );
         return { publicationId: approval.publicationId, authorityRevision: 1 };
       },
-      /** Shares a verified Member app revision to the workspace, binding all its Collections and superseding its slot. */
-      publishMemberApp(
-        auth: AppBackendAuth,
-        input: Omit<
-          WriteMemberAppInput,
-          "publisherUserId" | "publicationId" | "manifest" | "manifestHash" | "nowMs"
-        >,
-      ) {
-        current();
-        const { workspaceId, candidate } = input;
-        if (auth.kind !== "named" || auth.workspaceId !== workspaceId || auth.launch)
-          throw notFound();
-        if (
-          candidate.versionId !== MAIN_VERSION_ID ||
-          [candidate.appRoot, ...candidate.inputs.map((file) => file.path)].some(
-            (path) => visibleSharePath(WHOLE_WORKSPACE, path) !== path,
-          )
-        )
-          throw badRequest("Share apps from the main version of visible files.");
-        if (outsideAppRoot(candidate))
-          throw badRequest(
-            `Keep every file of ${candidate.appRoot} inside its folder to share it.`,
-          );
-        const manifest = Buffer.from(JSON.stringify(candidate)),
-          manifestHash = hash(manifest);
-        const publicationId = memberAppIdOf(workspaceId, auth.userId, input.slug, manifestHash);
-        const operations = candidate.capabilities.map((declared) => {
-          if (declared.kind !== "dataset")
-            throw badRequest("Member apps can't create Collections.");
-          if (declared.linkReads) throw badRequest("Member apps can't read for share links.");
-          if (!memberReach(workspaceId, auth.userId, declared.datasetId)) throw notFound();
-          if (
-            capability(candidate, workspaceId, declared.datasetId).operations.some(
-              (operation) => operation.access === "owner",
-            )
-          )
-            throw badRequest("Member apps can't use owner-only actions.");
-          return bindingOf(candidate, workspaceId, declared.datasetId, publicationId);
-        });
-        const write = () => {
-          const written = writeMemberApp(storage, {
-            ...input,
-            publisherUserId: auth.userId,
-            publicationId,
-            manifest,
-            manifestHash,
-            nowMs: nowMs(),
-          });
-          if (!memberScope(workspaceId, publicationId, 1, candidate, auth.userId, auth.userId))
-            throw notFound();
-          return written;
-        };
-        const workspaceOwner = storage.db
-          .prepare("SELECT owner_user_id FROM sync_relay_workspaces WHERE workspace_id=?")
-          .get(workspaceId);
-        if (!workspaceOwner) throw notFound();
-        const shared = storage.db
-          .prepare("SELECT 1 FROM sync_relay_app_publications WHERE publication_id=? AND active=1")
-          .get(publicationId);
-        let written: ReturnType<typeof writeMemberApp> | undefined;
-        if (!operations.length || shared) written = storage.tx(write);
-        else
-          host.setBindings(
-            { kind: "named", workspaceId, userId: String(workspaceOwner.owner_user_id) },
-            { workspaceId, operations },
-            () => {
-              for (const { datasetId } of operations)
-                requireDatasetActiveForApproval(workspaceId, datasetId);
-              written = write();
-            },
-          );
-        return written!;
-      },
-      /**
-       * What the owner's workspace app gives each member now, read from the same facts a member's launch checks.
-       * It builds no member authority that could run anything.
-       */
-      publicationReadiness(input: {
-        workspaceId: string;
-        ownerUserId: string;
-        publicationId: string;
-        memberId?: string;
-      }) {
-        current();
-        const { workspaceId, publicationId } = input;
-        return storage.readTx(() => {
-          if (!storage.workspaces.isOwnedBy(workspaceId, input.ownerUserId)) throw notFound();
-          const row = storage.db
-            .prepare(
-              "SELECT * FROM sync_relay_app_publications p WHERE workspace_id=? AND publication_id=? AND owner_user_id=? AND audience='workspace' AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)",
-            )
-            .get(workspaceId, publicationId, input.ownerUserId);
-          const bytes = row && storage.getBlob(workspaceId, String(row.manifest_sha256));
-          if (!row || !bytes || hash(bytes) !== row.manifest_sha256) throw notFound();
-          const candidate = parseAppPublicationCandidate(
-            JSON.parse(Buffer.from(bytes).toString("utf8")),
-            limits,
-          );
-          const authorityRevision = Number(row.authority_revision);
-          const takenDown = storage.db
-            .prepare("SELECT 1 FROM sync_relay_app_publication_takedowns WHERE publication_id=?")
-            .get(publicationId);
-          const state = takenDown
-            ? "taken-down"
-            : row.active !== 1
-              ? "withdrawn"
-              : getWorkspaceMembership(storage, workspaceId)?.shareId !== row.share_id
-                ? "membership-changed"
-                : "active";
-          const declared = candidate.capabilities.filter(
-            (value): value is AppDatasetCapability => value.kind === "dataset",
-          );
-          const collectionState = (datasetId: string) => {
-            const files = collectionFilePaths(storage, workspaceId, datasetId);
-            if (!files) return "missing";
-            const head = storage.db
-              .prepare(
-                "SELECT active FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-              )
-              .get(workspaceId, datasetId);
-            if (!head || head.active !== 1) return "inactive";
-            const lifecycle = storage.db
-              .prepare(
-                "SELECT archived FROM dohc_dataset_lifecycle WHERE workspace_id=? AND dataset_id=?",
-              )
-              .get(workspaceId, datasetId);
-            if (lifecycle?.archived === 1) return "archived";
-            if (files.current === null && !files.unnamed) return "missing";
-            try {
-              capability(candidate, workspaceId, datasetId);
-            } catch (error) {
-              if (error instanceof DatasetHostError || error instanceof RelayError)
-                return "needs-approval";
-              throw error;
-            }
-            const bound = storage.db
-              .prepare(
-                "SELECT 1 FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-              )
-              .get(workspaceId, datasetId, publicationId);
-            return bound ? "ready" : "unbound";
-          };
-          const collections = declared.map((cap) => ({
-            datasetId: cap.datasetId,
-            ...(cap.alias !== undefined ? { alias: cap.alias } : {}),
-            name: cap.name,
-            state: collectionState(cap.datasetId),
-          }));
-          const servable =
-            state === "active" && collections.every((entry) => entry.state === "ready");
-          const paths = [candidate.appRoot, ...candidate.inputs.map((file) => file.path)];
-          // Lazily memoize per-collection file paths and compatible workspace defaults inside this
-          // readTx snapshot so member readiness doesn't repeat them M × 2C times and never fails
-          // readiness for collections no member reaches.
-          const collectionMeta = new Map<
-            string,
-            {
-              filePaths: ReturnType<typeof collectionFilePaths>;
-              compatibleDefaults: Defaults | null;
-            }
-          >();
-          const metaFor = (datasetId: string) => {
-            let meta = collectionMeta.get(datasetId);
-            if (!meta) {
-              const filePaths = collectionFilePaths(storage, workspaceId, datasetId);
-              const defaults = readWorkspaceDefaults(workspaceId, datasetId);
-              let compatibleDefaults: Defaults | null = null;
-              if (defaults) {
-                try {
-                  resolveCompatibleDatasetRevision(
-                    storage.db,
-                    { workspaceId, datasetId },
-                    defaults,
-                  );
-                  compatibleDefaults = defaults;
-                } catch (error) {
-                  if (!(error instanceof DatasetHostError)) throw error;
-                }
-              }
-              meta = { filePaths, compatibleDefaults };
-              collectionMeta.set(datasetId, meta);
-            }
-            return meta;
-          };
-          const defaultOpsForLevel = (defaults: Defaults | null, level: ShareAccess): string[] => {
-            if (!defaults) return [];
-            const levels = DEFAULT_LEVELS.filter(
-              (at) => shareAccessRank(at) <= shareAccessRank(level),
-            );
-            return [...new Set(levels.flatMap((at) => defaults[at]))];
-          };
-          const collectionLevelFromPaths = (
-            reach: MemberReach,
-            filePaths: ReturnType<typeof collectionFilePaths>,
-          ): ShareAccess | null => {
-            if (!filePaths) return null;
-            const currentPath =
-              filePaths.current ?? (filePaths.unnamed ? filePaths.approved : null);
-            const approved = reach.levelAt(filePaths.approved),
-              moved = currentPath === null ? null : reach.levelAt(currentPath);
-            return approved && moved && lowerAccess(approved, moved);
-          };
-          const dataGrantStmt = storage.db.prepare(
-            "SELECT grant_json FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
-          );
-          const rows = storage.db
-            .prepare(
-              `SELECT member_id,user_id,grant_id FROM sync_relay_workspace_members WHERE workspace_id=? AND state='active' AND user_id IS NOT NULL${input.memberId === undefined ? "" : " AND member_id=?"} ORDER BY COALESCE(joined_at_ms, invited_at_ms), member_id LIMIT ${MAX_READINESS_MEMBERS + 1}`,
-            )
-            .all(workspaceId, ...(input.memberId === undefined ? [] : [input.memberId]));
-          const members = rows.slice(0, MAX_READINESS_MEMBERS).map((member) => {
-            const userId = String(member.user_id),
-              grantId = workspaceStanding(storage, workspaceId, userId)?.grantId;
-            const identity = {
-              memberId: String(member.member_id),
-              name: accountName(storage, userId),
-            };
-            if (!grantId)
-              return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
-            let granted: ReturnType<typeof namedGrant>;
-            try {
-              granted = namedGrant(workspaceId, grantId, userId);
-            } catch (error) {
-              if (error instanceof DatasetHostError || error instanceof RelayError)
-                return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
-              throw error;
-            }
-            if (!granted.reach || paths.some((path) => !granted.reach!.levelAt(path)))
-              return { ...identity, opens: false, reason: "outside-app-folder", collections: [] };
-            const principalKey = datasetPrincipalKey(workspaceId, grantId, userId);
-            const access = declared.map((cap) => {
-              const meta = metaFor(cap.datasetId);
-              const level = collectionLevelFromPaths(granted.reach!, meta.filePaths);
-              if (level === null) {
-                return { datasetId: cap.datasetId, reach: null, operations: [] as string[] };
-              }
-              const effective = lowerAccess(granted.access, level);
-              const operationIds = new Set(defaultOpsForLevel(meta.compatibleDefaults, effective));
-              const grantRow = dataGrantStmt.get(workspaceId, cap.datasetId, principalKey);
-              if (grantRow) {
-                const dataGrant = JSON.parse(String(grantRow.grant_json)) as DatasetDataGrant;
-                try {
-                  resolveCompatibleDatasetRevision(
-                    storage.db,
-                    { workspaceId, datasetId: cap.datasetId },
-                    dataGrant,
-                  );
-                  for (const id of dataGrant.operationIds) operationIds.add(id);
-                } catch (error) {
-                  if (!(error instanceof DatasetHostError)) throw error;
-                }
-              }
-              const reach = { access: effective, operationIds };
-              return {
-                datasetId: cap.datasetId,
-                reach,
-                operations: cap.operations
-                  .filter(
-                    (operation) =>
-                      operation.access !== "owner" &&
-                      (reach.access === "edit" || operation.readOnly) &&
-                      reach.operationIds.has(operation.operationId),
-                  )
-                  .map((operation) => operation.name),
-              };
-            });
-            const reached = access.every((entry) => entry.reach !== null);
-            const opens = reached && servable;
-            return {
-              ...identity,
-              opens,
-              ...(!reached
-                ? { reason: "no-collection-access" }
-                : servable
-                  ? {}
-                  : { reason: "app-unavailable" }),
-              collections: access.flatMap(({ datasetId, reach, operations }) =>
-                reach
-                  ? [{ datasetId, access: reach.access, operations: opens ? operations : [] }]
-                  : [],
-              ),
-            };
-          });
-          return {
-            kind: "readiness" as const,
-            publicationId,
-            authorityRevision,
-            appRoot: candidate.appRoot,
-            sourceRevision: candidate.sourceRevision,
-            state,
-            collections,
-            members,
-            ...(rows.length > MAX_READINESS_MEMBERS ? { membersIncomplete: true as const } : {}),
-          };
-        });
-      },
-      /**
-       * The official Workspace Publications this person can open, then the Member apps they can open. The Owner and
-       * Admins also see every Member app, and authors their own, so they can withdraw one that stopped working.
-       */
-      memberApps(auth: AppBackendAuth, input: { workspaceId: string; cursor?: string }) {
-        current();
-        if (auth.kind !== "named" || auth.workspaceId !== input.workspaceId) throw notFound();
-        return storage.readTx(() => {
-          const role = workspaceRoleOf(storage, input.workspaceId, auth.userId)?.role;
-          if (!role) throw notFound();
-          const page = workspaceAppPage(storage, input.workspaceId, input.cursor ?? "");
-          const reachable = <T>(load: () => T) => {
-            try {
-              return load();
-            } catch (error) {
-              if (!(error instanceof RelayError || error instanceof DatasetHostError)) throw error;
-              return null;
-            }
-          };
-          const apps = page.rows.flatMap((row) => {
-            if (row.kind === "workspace") {
-              const served = reachable(() => servedPublication(auth, row.publicationId));
-              if (!served) return [];
-              return [
-                {
-                  ...row,
-                  name: served.candidate.appRoot.split("/").at(-1)!,
-                  reachable: true,
-                  consent: null,
-                  canWithdraw: false,
-                },
-              ];
-            }
-            const member =
-              reachable(() => namedPublication(auth, row.publicationId, true))?.member ?? null;
-            const own = row.publisherUserId === auth.userId;
-            if (!member && role === "member" && !own) return [];
-            return [
-              {
-                ...row,
-                name: row.slug!,
-                reachable: member !== null,
-                consent: member?.consent ?? null,
-                canWithdraw: role !== "member" || own,
-              },
-            ];
-          });
-          return { apps, nextCursor: page.nextCursor };
-        });
-      },
       unbindPublication(
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; publicationId: string },
       ): void {
-        if (memberAppRow(storage, input.publicationId)) throw notFound();
         const multi = storage.db
           .prepare(
             "SELECT candidate,owner_user_id FROM sync_relay_local_dataset_apps WHERE workspace_id=? AND app_id=? AND dataset_id IS NULL",
@@ -3169,8 +2426,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const manager = grantManager(auth, input.workspaceId);
         const target = storage.getShareGrant(input.grantId);
         if (!target || target.principalKind !== "user" || !target.principalUserId) throw notFound();
-        // Only the owner changes a canvas share's list grants, never an Admin for them.
-        if (canvasShareOf(storage, target.shareId)) owner(auth, input.workspaceId);
         const key =
           input.grant === null
             ? datasetPrincipalKey(input.workspaceId, input.grantId, target.principalUserId)
@@ -3229,11 +2484,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         input: { workspaceId: string; datasetId: string; principalKey: string },
       ): void {
         const manager = grantManager(auth, input.workspaceId);
-        if (isCanvasDataKey(storage, input.workspaceId, input.principalKey))
-          owner(auth, input.workspaceId);
         host.setDataGrant(manager, { ...input, grant: null });
       },
-      /** A Collection's grants, with its workspace defaults, for its Owner or an Admin. */
+      /** A Collection's grants and the actions its rules offer, for its Owner. */
       permissions(
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; after?: string; limit?: number },
@@ -3243,7 +2496,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const approved = host.approvedRevision(manager, input);
         return {
           ...page,
-          defaults: readWorkspaceDefaults(input.workspaceId, input.datasetId),
           rules: {
             revision: approved.revision,
             revisionSha256: approved.revisionSha256,
@@ -3252,66 +2504,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               .map(({ operationId, name, readOnly }) => ({ operationId, name, readOnly })),
           },
         };
-      },
-      /** Sets the operations each folder level holds by default. View and Comment hold only reads; no level holds an `owner` operation. */
-      setWorkspaceDefaults(
-        auth: AppBackendAuth,
-        input: { workspaceId: string; datasetId: string; defaults: Defaults },
-      ): { generation: number } {
-        const manager = grantManager(auth, input.workspaceId);
-        const { workspaceId, datasetId, defaults } = input;
-        return storage.tx(() => {
-          owner(manager, workspaceId);
-          const approved = resolveCompatibleDatasetRevision(
-            storage.db,
-            { workspaceId, datasetId },
-            defaults,
-          );
-          if (
-            approved.revision !== defaults.revision ||
-            approved.revisionSha256 !== defaults.revisionSha256
-          )
-            throw new DatasetHostError(
-              "conflict",
-              "The Collection's rules changed after you chose this access. Choose it again.",
-            );
-          for (const level of DEFAULT_LEVELS)
-            for (const operationId of defaults[level]) {
-              const operation = approved.definition.operations.find(
-                (operation) => operation.operationId === operationId,
-              );
-              if (!operation || operation.access === "owner" || operation.access === "webhook")
-                throw badRequest("Choose actions this Collection offers to members.");
-              if (level !== "edit" && !operation.readOnly)
-                throw badRequest(
-                  `"${operation.name}" changes data, so only people with Edit access can get it by default.`,
-                );
-            }
-          const json = JSON.stringify({
-            view: defaults.view,
-            comment: defaults.comment,
-            edit: defaults.edit,
-            revision: defaults.revision,
-            revisionSha256: defaults.revisionSha256,
-          });
-          const row = storage.db
-            .prepare(
-              "SELECT generation,defaults_json FROM dohc_dataset_workspace_defaults WHERE workspace_id=? AND dataset_id=?",
-            )
-            .get(workspaceId, datasetId);
-          account(
-            workspaceId,
-            datasetId,
-            Buffer.byteLength(json) - (row ? Buffer.byteLength(String(row.defaults_json)) : -128),
-          );
-          const generation = row ? Number(row.generation) + 1 : 1;
-          storage.db
-            .prepare(
-              "INSERT INTO dohc_dataset_workspace_defaults VALUES(?,?,?,?) ON CONFLICT(workspace_id,dataset_id) DO UPDATE SET defaults_json=excluded.defaults_json,generation=excluded.generation",
-            )
-            .run(workspaceId, datasetId, json, generation);
-          return { generation };
-        });
       },
       async deleteWorkspaces(datasets: readonly { workspaceId: string; datasetId: string }[]) {
         for (const scope of datasets) await host.retireScope(scope);

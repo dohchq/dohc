@@ -5,15 +5,10 @@ import { AGENT_URI_CHAR_LIMIT } from "@dohc/security-contract/wire-patterns";
 import { invalidLinkCapability, relayError } from "./errors";
 import { hashAgentCredential, servableFiles, type ValidatedLinkCapability } from "./linkSecurity";
 import type { PersonalAgents } from "./personalAgents";
-import { authorizeLinkShareAction, authorizeShareGrantAction } from "./shareAuthorization";
-import {
-  fileSideOf,
-  isWorkspaceSelector,
-  type ShareSelector,
-  type PathShareSelector,
-} from "./shareFilter";
+import { authorizeLinkShareAction } from "./shareAuthorization";
+import { fileSideOf, type ShareSelector, type PathShareSelector } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
-import type { WorkspaceOwnerCheck, Workspaces } from "./storage/workspaces";
+import type { Workspaces } from "./storage/workspaces";
 import type { AgentAccessCheck, AgentConnectionRow } from "./storage/agentConnections";
 
 // One authority for a link route, from either credential share-web sends:
@@ -22,12 +17,10 @@ import type { AgentAccessCheck, AgentConnectionRow } from "./storage/agentConnec
 //   - an agent's access token, `Authorization: DohcAgent <token>` with
 //     `x-dohc-agent-resource: <the MCP address it signed in at>`, which also
 //     needs the relay exchange key;
-//   - a workspace member's account, on the read routes only:
-//     `Authorization: DohcMember <grant>` with the account cookie and the
-//     relay exchange key. The person comes from the cookie's session.
-//   - a workspace owner's account, on the read routes only, the same way:
-//     `Authorization: DohcOwner <workspace>`. The owner holds no grant; their
-//     reach is an admin's, so the files a member never sees stay hidden.
+//   - a workspace owner's account, on the read routes only:
+//     `Authorization: DohcOwner <workspace>` with the account cookie and the
+//     relay exchange key. The person comes from the cookie's session. The
+//     owner holds no grant; they reach the whole workspace.
 //
 // Nothing is cached. Every request authenticates, and `fresh` authenticates
 // again. Every refusal is the bytes of a link that never existed.
@@ -39,14 +32,12 @@ import type { AgentAccessCheck, AgentConnectionRow } from "./storage/agentConnec
 export type LinkCredential =
   | { kind: "holder"; capabilityToken: string; capability: ValidatedLinkCapability }
   | { kind: "agent"; check: AgentAccessCheck; connection: AgentConnectionRow }
-  | { kind: "member"; userId: string }
   | { kind: "owner"; userId: string; workspaceId: string };
 
-/** The reader is a person's account in a browser: a member's, or the owner's. */
+/** The reader is a person's account in a browser: the workspace owner's. */
 export const readsAsAccount = (
   credential: LinkCredential,
-): credential is Extract<LinkCredential, { kind: "member" | "owner" }> =>
-  credential.kind === "member" || credential.kind === "owner";
+): credential is Extract<LinkCredential, { kind: "owner" }> => credential.kind === "owner";
 
 export interface LinkAuthority {
   shareId: string;
@@ -54,7 +45,7 @@ export interface LinkAuthority {
   generation: number;
   access: PathShareSelector["access"];
   effectiveSelector: ShareSelector;
-  /** Rate limits and held waits count per caller: the capability's hash, the agent's connection, or the member's account. */
+  /** Rate limits and held waits count per caller: the capability's hash, the agent's connection, or the owner's account. */
   callerKey: string;
   credential: LinkCredential;
 }
@@ -94,8 +85,8 @@ export interface LinkAuthorityResolver {
     callerLimiter: TokenBucketLimiter,
     grantLimiter: TokenBucketLimiter,
   ): LinkAuthority;
-  /** As `require`, for a member's or the owner's account (`isAccountRequest`). Only the read routes call it. */
-  requireMember(
+  /** As `require`, for the owner's account (`isAccountRequest`). Only the read routes call it. */
+  requireAccount(
     request: Request,
     callerLimiter: TokenBucketLimiter,
     grantLimiter: TokenBucketLimiter,
@@ -109,7 +100,6 @@ export interface LinkAuthorityResolver {
 }
 
 const AGENT_SCHEME = /^DohcAgent (.+)$/u;
-const MEMBER_SCHEME = /^DohcMember ([A-Za-z0-9_.:-]{1,256})$/u;
 export const OWNER_SCHEME = /^DohcOwner ([A-Za-z0-9_.:-]{1,256})$/u;
 const AGENT_TOKEN = /^[A-Za-z0-9_-]{43}$/u;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
@@ -119,17 +109,9 @@ export function isAgentRequest(request: Request): boolean {
   return (request.headers.get("authorization") ?? "").startsWith("DohcAgent ");
 }
 
-/** Whether the request names a workspace member's grant. */
-export function isMemberRequest(request: Request): boolean {
-  return (request.headers.get("authorization") ?? "").startsWith("DohcMember ");
-}
-
-/** Whether the request names a member's grant or the owner's workspace, so an account reads it. */
+/** Whether the request names the owner's workspace, so an account reads it. */
 export function isAccountRequest(request: Request): boolean {
-  return (
-    isMemberRequest(request) ||
-    (request.headers.get("authorization") ?? "").startsWith("DohcOwner ")
-  );
+  return (request.headers.get("authorization") ?? "").startsWith("DohcOwner ");
 }
 
 /** An agent's access token and the MCP address it was sent to, hashed; null when either is malformed. */
@@ -164,20 +146,13 @@ export function createLinkAuthorityResolver(input: {
     | "getShareGrant"
     | "personalCredentialOwner"
     | "authenticatePersonalAuthority"
-    | "members"
-    | "memberReach"
-  > &
-    WorkspaceOwnerCheck & { readonly workspaces: Pick<Workspaces, "intake"> };
-  /** The account behind a member's or the owner's cookie. A fenced account is already refused. */
+    | "ownerReach"
+  > & { readonly workspaces: Pick<Workspaces, "intake" | "isOwnedBy"> };
+  /** The account behind the owner's cookie. A fenced account is already refused. */
   resolveActor: ResolveActor;
-  /** share-web's origin, which a member's request names. */
+  /** share-web's origin, which an owner's request names. */
   publicOrigin: string | undefined;
   personalAgents: Pick<PersonalAgents, "readFence">;
-  /**
-   * Stores the account's current verified email when the stored one is older
-   * than the person's own reads allow. A personal agent's reach follows it.
-   */
-  refreshAccountEmail: (userId: string) => Promise<void>;
   linkKey: string | Uint8Array | undefined;
   publicEditRelease: PublicEditRelease | undefined;
   relayExchangeKeyConfigured: boolean;
@@ -260,80 +235,17 @@ export function createLinkAuthorityResolver(input: {
     return check;
   };
 
-  // A member's grant on the workspace share, while the membership, both
-  // accounts and the grant are current. The files are the workspace's reach.
-  const member = (
-    userId: string,
-    grantId: string,
-    expected?: Pick<LinkAuthority, "shareId" | "generation" | "effectiveSelector">,
-  ): LinkAuthority => {
-    const authorized = authorizeShareGrantAction({
-      storage,
-      grantId,
-      action: "read",
-      principal: { kind: "user", userId },
-    });
-    if (!authorized.ok || !isWorkspaceSelector(authorized.effectiveSelector))
-      throw invalidLinkCapability();
-    const role = storage.members.roleOf(authorized.share.workspaceId, userId);
-    const files = fileSideOf(authorized.effectiveSelector);
-    if (
-      !role ||
-      role.role === "owner" ||
-      !files ||
-      !storage.members.grantIsCurrent(authorized.share.shareId, grantId) ||
-      (expected &&
-        (expected.shareId !== authorized.share.shareId ||
-          expected.generation !== authorized.grant.generation))
-    ) {
-      throw invalidLinkCapability();
-    }
-    if (
-      expected &&
-      "reach" in expected.effectiveSelector &&
-      expected.effectiveSelector.reach &&
-      (!("reach" in files) ||
-        files.reach?.signature() !== expected.effectiveSelector.reach.signature())
-    )
-      throw invalidLinkCapability();
-    return {
-      shareId: authorized.share.shareId,
-      grantId,
-      generation: authorized.grant.generation,
-      access: authorized.effectiveSelector.reach.evaluated.level,
-      effectiveSelector: files,
-      callerKey: `member:${userId}`,
-      credential: { kind: "member", userId },
-    };
-  };
-
-  // The owner's own workspace, read as an admin reads it: every file but the ones no member ever sees.
-  // There is no grant, so the workspace names the read's limits, and it is checked again on every read.
-  const owner = (
-    userId: string,
-    workspaceId: string,
-    expected?: Pick<LinkAuthority, "effectiveSelector">,
-  ): LinkAuthority => {
+  // The owner's own workspace, every file of it. There is no grant, so the workspace names the read's limits, and its
+  // ownership is checked again on every read.
+  const owner = (userId: string, workspaceId: string): LinkAuthority => {
     // An intake's owner reads its records through its Collection, never as files.
     if (
-      storage.members.roleOf(workspaceId, userId)?.role !== "owner" ||
+      !storage.workspaces.isOwnedBy(workspaceId, userId) ||
       storage.workspaces.intake(workspaceId)
     )
       throw invalidLinkCapability();
-    const files = fileSideOf({
-      kind: "workspace",
-      role: "admin",
-      reach: storage.memberReach(workspaceId, userId, "admin", "edit"),
-    });
+    const files = fileSideOf({ kind: "workspace", reach: storage.ownerReach(workspaceId) });
     if (!files) throw invalidLinkCapability();
-    if (
-      expected &&
-      "reach" in expected.effectiveSelector &&
-      expected.effectiveSelector.reach &&
-      (!("reach" in files) ||
-        files.reach?.signature() !== expected.effectiveSelector.reach.signature())
-    )
-      throw invalidLinkCapability();
     const key = `owner:${workspaceId}`;
     return {
       shareId: key,
@@ -346,14 +258,13 @@ export function createLinkAuthorityResolver(input: {
     };
   };
 
-  // Only share-web sends a member's or the owner's request: the account's cookie, and nothing a link or an agent sends.
-  const memberRequest = async (request: Request): Promise<LinkAuthority> => {
+  // Only share-web sends the owner's request: the account's cookie, and nothing a link or an agent sends.
+  const accountRequest = async (request: Request): Promise<LinkAuthority> => {
     const authorization = request.headers.get("authorization") ?? "";
     const ownedWorkspaceId = OWNER_SCHEME.exec(authorization)?.[1];
-    const grantId = MEMBER_SCHEME.exec(authorization)?.[1];
     const cookie = request.headers.get("cookie");
     if (
-      !(grantId || ownedWorkspaceId) ||
+      !ownedWorkspaceId ||
       !cookie ||
       !input.publicOrigin ||
       request.headers.get("origin") !== input.publicOrigin ||
@@ -364,32 +275,17 @@ export function createLinkAuthorityResolver(input: {
     ) {
       throw invalidLinkCapability();
     }
-    if (ownedWorkspaceId) {
-      let actor;
-      try {
-        actor = await input.resolveActor(
-          new Request(request.url, { headers: { cookie }, signal: request.signal }),
-          ownedWorkspaceId,
-        );
-      } catch {
-        throw invalidLinkCapability();
-      }
-      if (actor.workspaceId !== ownedWorkspaceId) throw invalidLinkCapability();
-      return owner(actor.userId, ownedWorkspaceId);
-    }
-    const grant = storage.getShareGrant(grantId!);
-    const share = grant && storage.getShare(grant.shareId);
     let actor;
     try {
       actor = await input.resolveActor(
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
-        share ? share.workspaceId : "",
+        ownedWorkspaceId,
       );
     } catch {
       throw invalidLinkCapability();
     }
-    if (!share || actor.workspaceId !== share.workspaceId) throw invalidLinkCapability();
-    return member(actor.userId, grantId!);
+    if (actor.workspaceId !== ownedWorkspaceId) throw invalidLinkCapability();
+    return owner(actor.userId, ownedWorkspaceId);
   };
 
   const admit = (
@@ -427,9 +323,6 @@ export function createLinkAuthorityResolver(input: {
     const connection = storage.authenticatePersonalAuthority(check, fenceEpoch, nowMs());
     if (!connection || (connectionId !== undefined && connection.connectionId !== connectionId))
       throw invalidLinkCapability();
-    // Reach reads the stored email. Without this, a rule that named the
-    // person's old address keeps reaching their agent.
-    await input.refreshAccountEmail(connection.ownerUserId);
     return {
       kind: "personal",
       agentId: connection.agentId,
@@ -447,16 +340,13 @@ export function createLinkAuthorityResolver(input: {
     require(request, callerLimiter, grantLimiter) {
       return admit(resolve(request), callerLimiter, grantLimiter);
     },
-    async requireMember(request, callerLimiter, grantLimiter) {
-      return admit(await memberRequest(request), callerLimiter, grantLimiter);
+    async requireAccount(request, callerLimiter, grantLimiter) {
+      return admit(await accountRequest(request), callerLimiter, grantLimiter);
     },
     fresh(authority) {
       const { credential } = authority;
       if (credential.kind === "agent") return agent(credential.check, authority);
-      if (credential.kind === "member")
-        return member(credential.userId, authority.grantId, authority);
-      if (credential.kind === "owner")
-        return owner(credential.userId, credential.workspaceId, authority);
+      if (credential.kind === "owner") return owner(credential.userId, credential.workspaceId);
       return holder(
         credential.capabilityToken,
         input.requireFreshLinkRead(credential.capabilityToken, authority),

@@ -538,29 +538,8 @@ it("checks the phone list grant again before committing a new record", async () 
   expect(await rows()).toHaveLength(2);
 });
 
-it("uses only the phone canvas list grant even for an Admin with a separate invitation", async () => {
-  const { call, storage, route, room, remove } = await phoneTrip();
-  expect(
-    storage.members.invite({
-      workspaceId: "w",
-      actorUserId: "owner",
-      workspaceName: "Home",
-      email: "ben@dohc.test",
-      recipientUserId: "ben",
-      newMemberId: () => "member-ben",
-      newGrantId: () => "member-grant",
-      newShareId: () => "member-share",
-      nowMs: 1,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    storage.members.setRole({
-      workspaceId: "w",
-      actorUserId: "owner",
-      memberId: "member-ben",
-      role: "admin",
-    }),
-  ).toMatchObject({ ok: true });
+it("uses only the phone canvas list grant even when another invitation allows more", async () => {
+  const { call, route, room, remove } = await phoneTrip();
   const catalog = await call("collections");
   expect(catalog.status, await catalog.clone().text()).toBe(200);
   expect(catalog.headers.get("cache-control")).toContain("no-store");

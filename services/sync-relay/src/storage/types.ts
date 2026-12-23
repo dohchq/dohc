@@ -1,4 +1,3 @@
-import type { MemberFolders } from "../shareFilter";
 import type { ShareLabels } from "@dohc/security-contract/share-labels";
 import type { ShareLabelReader, ShareSelector } from "../shareFilter";
 import type { LiveAuthorSnapshot } from "@dohc/live-session-contract/live-authorship";
@@ -9,7 +8,6 @@ import type { LiveCommittedDeliveryStore } from "./liveCommittedDelivery";
 import type { LiveJournalHistoryAuthority } from "./liveJournalHistory";
 import type { Workspaces } from "./workspaces";
 import type { IncomingWebhooks } from "./incomingWebhooks";
-import type { WorkspaceMembers } from "./workspaceMembers";
 import type {
   AdmittedLiveUpdate,
   AdmittedLiveUpdateMetadata,
@@ -1298,8 +1296,6 @@ export interface SyncRelayStorage {
   commitPersonalCollectionWrite(
     input: import("./collectionWrites").CommitPersonalCollectionWriteInput,
   ): import("./collectionWrites").CommittedCollectionWrite;
-  /** The folders a person in the workspace may write pages in, or null without a role. */
-  memberFolders(workspaceId: string, userId: string, grantId?: string): MemberFolders | null;
   automationSwitchableFolder(workspaceId: string, folder: string): boolean;
   readOwnerCollectionWrites(
     input: import("./ownerCollectionWrites").OwnerCollectionWritesInput,
@@ -1777,6 +1773,8 @@ export interface SyncRelayStorage {
     credential: import("./personalAgentChat").PersonalCredential,
     nowMs: number,
   ): import("./personalAgentChat").PersonalScope | null;
+  /** The owner's reach through their own workspace: every file, at edit. Ownership is the caller's check. */
+  ownerReach(workspaceId: string): import("../workspaceReach").WorkspaceReach;
   readPersonalReach(
     credential: import("./personalAgentChat").PersonalCredential,
     workspaceId: string,
@@ -1858,17 +1856,6 @@ export interface SyncRelayStorage {
   readShareTx<T>(read: () => T): T;
   /** The workspace log's newest relay seq, read in the caller's share read when there is one. */
   shareLogHead(workspaceId: string): number;
-  memberReach(
-    workspaceId: string,
-    userId: string,
-    role: "admin" | "member",
-    level: import("@dohc/security-contract/share-selector").ShareAccess,
-  ): import("./memberReach").MemberReach;
-  refreshAccountEmail(
-    userId: string,
-    email: import("./accountEmails").AccountEmail | null,
-    nowMs: number,
-  ): void;
   /** The object's current file. With `inPlace`, null once a later moment names another path or deletes it. */
   currentObjectFile(input: {
     workspaceId: string;
@@ -2047,18 +2034,11 @@ export interface SyncRelayStorage {
   // Whether a current pending invite is addressed to `email`, matched on the
   // same normalized address a claim uses.
   hasPendingInvite(email: string): boolean;
-  // Workspace members (storage/workspaceMembers.ts).
-  readonly members: WorkspaceMembers;
   // Deleted messages (storage/messageDeletes.ts).
   deleteWorkspaceMessage: MessageDeletesMethod<"deleteWorkspaceMessage">;
   deletedMessageCount: MessageDeletesMethod<"deletedMessageCount">;
   messageDeleted: MessageDeletesMethod<"messageDeleted">;
   deletedMessageTimes: MessageDeletesMethod<"deletedMessageTimes">;
-  // Folder rules (storage/folderRules.ts).
-  changeFolderRule: FolderRulesMethod<"changeFolderRule">;
-  removeFolderMarkers: FolderRulesMethod<"removeFolderMarkers">;
-  readFolderRules: FolderRulesMethod<"readFolderRules">;
-  readBrokenFolderMarkers: FolderRulesMethod<"readBrokenFolderMarkers">;
   shareHasActiveGrants(shareId: string): boolean;
   getShareLabels(
     shareId: string,
@@ -2424,13 +2404,6 @@ export interface LiveTicketStoragePolicy {
   readonly now: () => number;
 }
 
-type FolderRulesModule = typeof import("./folderRules");
-type FolderRulesMethod<K extends keyof FolderRulesModule> = FolderRulesModule[K] extends (
-  storage: never,
-  ...args: infer A
-) => infer R
-  ? (...args: A) => R
-  : never;
 type MessageDeletesModule = typeof import("./messageDeletes");
 type MessageDeletesMethod<K extends keyof MessageDeletesModule> = MessageDeletesModule[K] extends (
   storage: never,

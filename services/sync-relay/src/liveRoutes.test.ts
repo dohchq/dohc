@@ -35,8 +35,6 @@ const CASES: ReadonlyArray<
   ["/sync/live/named%2Dtickets", LARGEST, LARGEST, "too-large", undefined],
   ["/sync/live/desktop-open", 2222, LARGEST, "not-found", "/sync/live/desktop-open"],
   ["/sync/live/desktop-ready", 2222, LARGEST, "not-found", "/sync/live/desktop-ready"],
-  ["/sync/live/member-open", 2222, LARGEST, "not-found", "/sync/live/member-open"],
-  ["/sync/live/member-ready", 2222, LARGEST, "not-found", "/sync/live/member-ready"],
   ["/sync/live/link-tickets", 1111, LARGEST, "opaque-link-refusal", "/sync/live/link-tickets"],
   ["/sync/live/link-session", 1111, LARGEST, "opaque-link-refusal", "/sync/live/link-session"],
   ["/sync/live/link-document", 1111, LARGEST, "opaque-link-refusal", "/sync/live/link-document"],

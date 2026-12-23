@@ -11,11 +11,7 @@ import {
 } from "@dohc/workspace-contracts/last-seen";
 import { ACCOUNT_WORKSPACE_MAX_BODY_BYTES } from "./accountWorkspaceRoutes";
 import { maxRequestBodyBytes } from "./relayRoutes";
-import {
-  fenceAccount,
-  initializeAccountDeletion,
-  purgeAccountRows,
-} from "./storage/accountDeletion";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
@@ -76,19 +72,6 @@ async function setup(options: { nowMs?: () => number; limiter?: TokenBucketLimit
   });
   await claimWorkspace(h, "ana", "trip");
   await claimWorkspace(h, "ben", "budget");
-  expect(
-    storage.members.invite({
-      workspaceId: "trip",
-      actorUserId: "ana",
-      workspaceName: "Lisbon",
-      email: "ben@dohc.test",
-      recipientUserId: "ben",
-      newMemberId: () => "member-ben",
-      newGrantId: () => "grant-ben",
-      newShareId: () => "share-trip",
-      nowMs: 1_000,
-    }),
-  ).toMatchObject({ ok: true });
   return { storage, h };
 }
 
@@ -111,9 +94,9 @@ describe("workspace last-seen cursor routes", () => {
       workspaceId: "trip",
       cursor: null,
     });
-    expect(await json(await h(getLastSeen("trip", account("ben"))))).toEqual({
+    expect(await json(await h(getLastSeen("budget", account("ben"))))).toEqual({
       ok: true,
-      workspaceId: "trip",
+      workspaceId: "budget",
       cursor: null,
     });
 
@@ -140,15 +123,21 @@ describe("workspace last-seen cursor routes", () => {
       },
     });
 
-    // Member ben has his own independent cursor and never sees ana's.
-    expect(await json(await h(getLastSeen("trip", account("ben"))))).toEqual({
-      ok: true,
-      workspaceId: "trip",
-      cursor: null,
-    });
+    // Ben reaches no cursor in ana's workspace, and keeps his own in his.
+    const missing = await denialBytes(await h(getLastSeen("no-such-workspace", account("ben"))));
+    expect(await denialBytes(await h(getLastSeen("trip", account("ben"))))).toBe(missing);
+    expect(
+      await denialBytes(
+        await h(
+          putLastSeen("trip", account("ben"), {
+            cursor: { version: 1, workspaceSeenAtMs: 6_000, objects: {} },
+          }),
+        ),
+      ),
+    ).toBe(missing);
 
     const benPut = await h(
-      putLastSeen("trip", account("ben"), {
+      putLastSeen("budget", account("ben"), {
         cursor: {
           version: 1,
           workspaceSeenAtMs: 6_000,
@@ -226,88 +215,5 @@ describe("workspace last-seen cursor routes", () => {
       if (status === 503) break;
     }
     expect(status).toBe(503);
-  });
-
-  it("deletes a member's last-seen row when removed, on leave, and on account deletion", async () => {
-    const { storage, h } = await setup();
-    const rowsFor = (userId: string) =>
-      storage.db
-        .prepare("SELECT workspace_id FROM sync_relay_workspace_last_seen WHERE user_id = ?")
-        .all(userId)
-        .map((row) => String(row.workspace_id));
-
-    expect(
-      (
-        await h(
-          putLastSeen("trip", account("ana"), {
-            cursor: { version: 1, workspaceSeenAtMs: 5_000, objects: { "file:a.md": 6_000 } },
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(
-      (
-        await h(
-          putLastSeen("trip", account("ben"), {
-            cursor: { version: 1, workspaceSeenAtMs: 5_000, objects: { "file:b.md": 6_000 } },
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(rowsFor("ben")).toEqual(["trip"]);
-
-    // Removing member ben deletes ben's row while keeping owner ana's row intact.
-    expect(
-      storage.members.remove({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        memberId: "member-ben",
-        nowMs: 2_000,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(rowsFor("ben")).toEqual([]);
-    expect(rowsFor("ana")).toEqual(["trip"]);
-    expect((await h(getLastSeen("trip", account("ben")))).status).toBe(404);
-
-    // A member who leaves also loses their stored cursor row.
-    expect(
-      storage.members.invite({
-        workspaceId: "trip",
-        actorUserId: "ana",
-        workspaceName: "Lisbon",
-        email: "cat@dohc.test",
-        recipientUserId: "cat",
-        newMemberId: () => "member-cat",
-        newGrantId: () => "grant-cat",
-        newShareId: () => "share-trip",
-        nowMs: 3_000,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      (
-        await h(
-          putLastSeen("trip", account("cat"), {
-            cursor: { version: 1, workspaceSeenAtMs: 5_000, objects: { "file:c.md": 6_000 } },
-          }),
-        )
-      ).status,
-    ).toBe(200);
-    expect(rowsFor("cat")).toEqual(["trip"]);
-    expect(
-      storage.members.leave({ workspaceId: "trip", userId: "cat", nowMs: 4_000 }),
-    ).toMatchObject({ ok: true });
-    expect(rowsFor("cat")).toEqual([]);
-    expect(rowsFor("ana")).toEqual(["trip"]);
-
-    // Account deletion purges ana's rows too.
-    initializeAccountDeletion(storage, "deletion-test");
-    purgeAccountRows(storage, "ana", "ana@dohc.test", {
-      workspaces: [{ workspaceId: "trip", replicationEpoch: null, streamIdentity: null }],
-      shareIds: [],
-      datasets: [],
-      grantIds: [],
-      publicationIds: [],
-    });
-    expect(rowsFor("ana")).toEqual([]);
   });
 });

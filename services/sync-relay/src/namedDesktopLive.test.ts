@@ -1,30 +1,24 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
-import { folderMarkerText, parseAccessRule } from "@dohc/security-contract/access-rules";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
-import { moment, RELAY_EXCHANGE_KEY, sha256 } from "./testing";
+import { moment, sha256 } from "./testing";
 
-// A workspace member's desktop open on a server that hosts members'
-// documents: it enrolls the document once, before any wait, and a refusal
-// answers at once.
+// A recipient opens a record of a list that a shared canvas includes, on a
+// server that hosts such records. The open asks for hosting once, before any
+// wait, and a refusal answers at once.
 
 const relayHost = "relay.example.test",
   origin = "https://share.example.test";
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.restoreAllMocks();
 });
 
-async function fixture(
-  options: {
-    level?: "view" | "comment" | "edit";
-    hostsMemberDocuments?: boolean;
-    browser?: boolean;
-  } = {},
-) {
+async function fixture(options: { level?: "comment" | "edit" } = {}) {
   const hostBlocked = vi.fn(
     (_document: { workspaceId: string; objectId: string }): string | undefined => undefined,
   );
@@ -35,46 +29,42 @@ async function fixture(
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  expect(
-    f.storage.members.invite({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      workspaceName: "Plans",
-      email: "sam@example.test",
-      recipientUserId: "member-1",
-      newMemberId: () => "member-entry",
-      newGrantId: () => "member-grant",
-      newShareId: () => "members-share",
-      nowMs: 5,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    f.storage.members.setLevel({
-      workspaceId: scope.workspaceId,
-      actorUserId: "owner-1",
-      level: options.level ?? "edit",
-      workspaceName: undefined,
-      newShareId: () => "unused-share",
-      nowMs: 6,
-    }),
-  ).toEqual({ ok: true });
+  // The owner shared a canvas that includes the list in `docs`, whose record is the page.
+  const marker = "x\n";
+  f.storage.putBlob({
+    workspaceId: scope.workspaceId,
+    sha256: sha256(marker),
+    content: new TextEncoder().encode(marker),
+    createdAtMs: 1,
+  });
+  const { payload, ...op } = moment("docs/collection.yaml", marker, {
+    originSeq: f.storage.maxOriginSeq(scope.workspaceId, "owner-desktop") + 1,
+    objectId: "list",
+  });
+  f.storage.appendLogBatch({
+    workspaceId: scope.workspaceId,
+    originId: "owner-desktop",
+    ops: [{ ...op, payloadJson: JSON.stringify({ ...payload, recordedAtMs: 1 }) }],
+  });
+  f.raw
+    .prepare(
+      "INSERT INTO sync_relay_shares(share_id,workspace_id,granter_user_id,selector_json,created_at_ms) VALUES ('canvas-share',?,'owner-1',?,1)",
+    )
+    .run(scope.workspaceId, JSON.stringify({ paths: [CANVAS], versionId: null }));
+  f.raw
+    .prepare(
+      "INSERT INTO sync_relay_canvas_share_collections VALUES ('canvas-share','docs','list',?,NULL)",
+    )
+    .run(f.storage.shareLogHead(scope.workspaceId));
+  f.raw
+    .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+      VALUES ('recipient-grant','canvas-share','user','recipient-1',NULL,?,1,'active',1,NULL,NULL)`)
+    .run(options.level ?? "edit");
   const tickets = {
     mint: vi.fn(async () => null as { token: string; expiresAtMs: number } | null),
   };
   const changes = createNamedFrameChanges(16);
-  // A browser's sessions belong to share-web's live route, which resolves them later.
-  let sessionCount = 0;
-  const browserSessions = {
-    create: vi.fn(() => ({
-      discriminator: `browser-${String(++sessionCount).padStart(4, "0")}`,
-      expiresAtMs: 90_000,
-    })),
-    remove: vi.fn(() => true),
-  };
   const live = createNamedDesktopLive({
-    ...(options.browser
-      ? { browser: { exchangeKey: RELAY_EXCHANGE_KEY, sessions: browserSessions } }
-      : {}),
     storage: f.storage,
     publicOrigin: origin,
     hosts: new Set([relayHost]),
@@ -83,13 +73,12 @@ async function fixture(
     resolveActor: async (request: Request, workspaceId: string) =>
       ({
         userId:
-          request.headers.get("authorization") === "Bearer member" ||
-          request.headers.get("cookie") === "session=member"
-            ? "member-1"
+          request.headers.get("authorization") === "Bearer recipient"
+            ? "recipient-1"
             : scope.userId,
         workspaceId,
       }) as never,
-    hostsMemberDocuments: () => options.hostsMemberDocuments ?? true,
+    hostsMemberDocuments: () => true,
     hostBlocked,
     readinessLimits: { maxPendingRequests: 8, maxPendingPerUser: 4, timeoutMs: 5000 },
     limits: {
@@ -130,10 +119,10 @@ async function fixture(
   function post(
     route: "open" | "ready",
     body: { shareId: string; path: string } = {
-      shareId: "members-share",
+      shareId: "canvas-share",
       path: binding.currentPath,
     },
-    who = "member",
+    who = "recipient",
     signal?: AbortSignal,
   ) {
     return live.handle(
@@ -149,123 +138,88 @@ async function fixture(
       }),
     );
   }
-  function browserPost(
-    route: "open" | "ready",
-    body: Record<string, unknown> = { grantId: "member-grant", path: binding.currentPath },
-    headers: Record<string, string> = {},
-    signal?: AbortSignal,
-  ) {
-    return live.handle(
-      new Request(`https://${relayHost}/sync/live/member-${route}`, {
-        method: "POST",
-        body: JSON.stringify(body),
-        signal,
-        headers: {
-          cookie: "session=member",
-          origin,
-          "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-          "content-type": "application/json",
-          ...headers,
-        },
-      }),
-    );
-  }
-  return { ...f, live, tickets, changes, enroll, post, browserPost, browserSessions, hostBlocked };
+  return { ...f, live, tickets, changes, enroll, post, hostBlocked };
 }
 
-it("enrolls a member's document once before waiting for its host, then admits once the host is ready", async () => {
+it("asks the server to host a shared list's record once before waiting for its host, then admits once the host is ready", async () => {
   const f = await fixture();
   const waiting = f.post("open");
   await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
   expect(f.enroll).toHaveBeenCalledTimes(1);
   expect(f.enroll.mock.calls[0]![0]).toMatchObject({
     intent: "member-open",
-    userId: "member-1",
+    userId: "recipient-1",
     workspaceId: scope.workspaceId,
     path: binding.currentPath,
   });
   expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toMatchObject(
-    { enabled: true, ownerUserId: "owner-1", shareId: "members-share" },
+    { enabled: true, ownerUserId: "owner-1", shareId: "canvas-share" },
   );
   f.tickets.mint.mockResolvedValue({ token: "ab".repeat(32), expiresAtMs: 61_000 });
   f.changes.notify(binding);
   const response = await waiting;
   expect(response.status).toBe(200);
   expect(await response.json()).toMatchObject({
-    shareId: "members-share",
-    grantId: "member-grant",
+    shareId: "canvas-share",
+    grantId: "recipient-grant",
     path: binding.currentPath,
   });
   expect(f.enroll).toHaveBeenCalledTimes(1);
 });
 
-// A change that narrows the member's access wakes the open, which re-checks
+// A change that narrows the recipient's access wakes the open, which re-checks
 // and refuses now rather than at its request timeout (5 s). Each kind of
 // change and the waits it wakes: desktopReadinessChanges.test.ts.
-//
-// ADR 0017: a tool that copies a folder can write the marker after the
-// folder's files. When the owner's computer captures it, the page's folder
-// joins the rule, though no rule operation ran and the marker is another path.
-it("refuses a member's waiting open at once when the owner's computer captures a View rule's marker in the page's folder", async () => {
-  const f = await fixture();
-  const created = f.storage.changeFolderRule({
-    workspaceId: scope.workspaceId,
-    actorUserId: "owner-1",
-    change: { kind: "create", folder: "plans", rule: parseAccessRule("members: view\n")! },
-    nowMs: 7,
-  });
-  if (!created.ok) throw new Error(created.reason);
-  let status: number | undefined;
-  void f.post("open").then((response) => (status = response.status));
-  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
-  const marker = folderMarkerText(created.ruleId, created.revision);
-  f.storage.putBlob({
-    workspaceId: scope.workspaceId,
-    sha256: sha256(marker),
-    content: new TextEncoder().encode(marker),
-    createdAtMs: 8,
-  });
-  const { payload, ...op } = moment("docs/.dohc-access", marker, {
-    originSeq: f.storage.maxOriginSeq(scope.workspaceId, "owner-desktop") + 1,
-    objectId: "copied-marker",
-  });
-  f.storage.appendLogBatch({
-    workspaceId: scope.workspaceId,
-    originId: "owner-desktop",
-    ops: [{ ...op, payloadJson: JSON.stringify(payload) }],
-  });
-  // The marker took effect: a new open is refused.
-  expect((await f.post("open")).status).toBe(404);
-  await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
-  expect(f.tickets.mint).toHaveBeenCalledTimes(1);
-});
-
-it.each(["comment"] as const)(
-  "refuses a member's open at %s at once and hosts nothing",
-  async (level) => {
-    const f = await fixture({ level });
-    expect((await f.post("open")).status).toBe(404);
-    expect(f.tickets.mint).not.toHaveBeenCalled();
-    expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBeNull();
+it.each(["a revoke", "a lower level"])(
+  "refuses a recipient's waiting open at once after %s",
+  async (change) => {
+    const f = await fixture();
+    let status: number | undefined;
+    void f.post("open").then((response) => (status = response.status));
+    await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
+    const grant = { shareId: "canvas-share", grantId: "recipient-grant" };
+    const changed =
+      change === "a revoke"
+        ? f.storage.revokeShareGrant({ ...grant, revokedAtMs: 9 })
+        : f.storage.retuneNamedShareGrant({
+            ...grant,
+            access: "view",
+            changedAtMs: 9,
+            guard() {},
+          });
+    expect(changed.ok).toBe(true);
+    await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
+    expect(f.tickets.mint).toHaveBeenCalledTimes(1);
   },
 );
 
-it.each([
-  ["a path share's open", {}, { shareId: scope.shareId, path: binding.currentPath }, "reader"],
-] as const)("enrolls nothing for %s", async (_, options, body, who) => {
-  const f = await fixture(options);
+it("refuses a recipient's open at Comment at once and hosts nothing", async () => {
+  const f = await fixture({ level: "comment" });
+  expect((await f.post("open")).status).toBe(404);
+  expect(f.tickets.mint).not.toHaveBeenCalled();
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBeNull();
+});
+
+it("starts no hosting for an ordinary path share's open", async () => {
+  const f = await fixture();
   const cancel = new AbortController();
-  const waiting = f.post("open", body, who, cancel.signal);
+  const waiting = f.post(
+    "open",
+    { shareId: scope.shareId, path: binding.currentPath },
+    "reader",
+    cancel.signal,
+  );
   await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalledTimes(1));
   cancel.abort();
   expect((await waiting).status).toBe(404);
   expect(f.enroll).not.toHaveBeenCalled();
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toBeNull();
 });
 
 // A document with no live-editing history waits for its owner's desktop to
-// start one. The member's open says so at once, even when the host blocks it
+// start one. The recipient's open says so at once, even when the host blocks it
 // while the open waits, and the readiness wait keeps waiting for the host.
-it("answers a member's open at once when the host is blocked for lack of lineage", async () => {
+it("answers 409 at once for a page with no live-editing history", async () => {
   const f = await fixture();
   f.hostBlocked.mockReturnValue("without-lineage");
   const response = await f.post("open");
@@ -276,51 +230,4 @@ it("answers a member's open at once when the host is blocked for lack of lineage
     objectId: binding.objectId,
   });
   expect(f.tickets.mint).not.toHaveBeenCalled();
-});
-
-// A member's browser opens a page through share-web: the account cookie and
-// the exchange key, the grant by name, and the browser's own live sessions.
-it("opens a member's page from a browser with the account cookie, in the browser's sessions", async () => {
-  const f = await fixture({ browser: true });
-  f.tickets.mint.mockResolvedValue({ token: "ab".repeat(32), expiresAtMs: 61_000 });
-  const response = await f.browserPost("open");
-  expect(response.status).toBe(200);
-  expect(await response.json()).toMatchObject({
-    kind: "named",
-    userId: "member-1",
-    workspaceId: "named:member-grant",
-    grantId: "member-grant",
-    shareId: "members-share",
-    path: binding.currentPath,
-    discriminator: "browser-0002",
-    ticket: { token: "ab".repeat(32) },
-  });
-  expect(f.enroll.mock.calls[0]![0]).toMatchObject({ intent: "member-open", userId: "member-1" });
-  expect(f.browserSessions.create).toHaveBeenCalledWith(
-    expect.objectContaining({
-      userId: "member-1",
-      grantId: "member-grant",
-      workspaceId: scope.workspaceId,
-    }),
-  );
-  expect((await f.browserPost("ready")).headers.get("content-type")).toBe("text/plain");
-});
-
-it.each([
-  ["another account", {}, { cookie: "session=other" }],
-  [
-    "a path share's grant",
-    { grantId: scope.grantId, path: binding.currentPath },
-    { cookie: "session=reader" },
-  ],
-] as const)("refuses a browser's open with %s", async (_, body, headers) => {
-  const f = await fixture({ browser: true });
-  f.tickets.mint.mockResolvedValue({ token: "ab".repeat(32), expiresAtMs: 61_000 });
-  const response = await f.browserPost(
-    "open",
-    Object.keys(body).length ? body : undefined,
-    headers,
-  );
-  expect(response.status).toBe(404);
-  expect(f.browserSessions.create).not.toHaveBeenCalled();
 });

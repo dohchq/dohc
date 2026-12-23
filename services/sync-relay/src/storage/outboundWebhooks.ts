@@ -37,7 +37,6 @@ export interface ActiveWorkspaceShareGrantRow {
   readonly access: string;
   readonly principalKind: string;
   readonly principalUserId: string | null;
-  readonly pendingMemberInvite: boolean;
 }
 
 const MAX_DISPATCH_ERROR_REASON_BYTES = 500;
@@ -368,9 +367,7 @@ export function listActiveWorkspaceShareGrants(
 ): ActiveWorkspaceShareGrantRow[] {
   const rows = storage.db
     .prepare(
-      `SELECT g.grant_id, g.share_id, s.selector_json, g.access, g.principal_kind, g.principal_user_id,
-              EXISTS (SELECT 1 FROM sync_relay_workspace_members m
-                       WHERE m.grant_id = g.grant_id AND m.state = 'invited') AS pending_member_invite
+      `SELECT g.grant_id, g.share_id, s.selector_json, g.access, g.principal_kind, g.principal_user_id
          FROM sync_relay_shares s
          JOIN sync_relay_share_grants g ON g.share_id = s.share_id
         WHERE s.workspace_id = ? AND g.status = 'active'`,
@@ -383,7 +380,6 @@ export function listActiveWorkspaceShareGrants(
     access: String(row.access),
     principalKind: String(row.principal_kind),
     principalUserId: row.principal_user_id == null ? null : String(row.principal_user_id),
-    pendingMemberInvite: Number(row.pending_member_invite) === 1,
   }));
 }
 

@@ -416,7 +416,6 @@ it.skipIf(engine.missing)(
         since,
         holdMs: 0,
         signal: AbortSignal.timeout(DEADLINE_MS),
-        member: () => null,
         authorize: async () => {},
       });
       if ("replace" in answer) throw new Error("The feed answered replace.");

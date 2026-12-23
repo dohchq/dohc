@@ -8,8 +8,7 @@ import {
 } from "./types";
 import { rowToProposalRow, rowToProposalOpRow } from "./rows";
 import { authorizeShareAction } from "../shareAuthorization";
-import { filterProposedChangeForShare, isWorkspaceSelector } from "../shareFilter";
-import { assertMemberChanges } from "../memberActions";
+import { filterProposedChangeForShare } from "../shareFilter";
 import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
 import { proposalBase, proposalMomentPayload } from "../recipientMoments";
@@ -45,24 +44,11 @@ export function insertShareProposal(
     });
     if (!authorized.ok || authorized.share.workspaceId !== input.workspaceId)
       throw relayError("share_op_rejected");
-    assertMemberChanges(
-      storage,
-      authorized.effectiveSelector,
-      input.proposedByUserId,
-      input.ops,
-      input.createdAtMs,
-    );
     for (const op of input.ops) {
       if (
         !filterProposedChangeForShare(authorized.effectiveSelector, op, {
           channelKind: (wire) => storage.findChannelCreateKind(input.workspaceId, wire),
         }).allowed
-      )
-        throw relayError("share_op_rejected");
-      if (
-        isWorkspaceSelector(authorized.effectiveSelector) &&
-        op.basedOnObjectId !== null &&
-        !authorized.effectiveSelector.reach.objectVisible(op.basedOnObjectId)
       )
         throw relayError("share_op_rejected");
     }
@@ -72,8 +58,8 @@ export function insertShareProposal(
           WHERE share_id = ? AND submit_id = ?`,
       )
       .get(input.shareId, input.submitId);
-    // Every member holds the workspace's one share, so a submit id is only a
-    // resend when the same person sent it.
+    // Several people can hold one share, so a submit id is only a resend when
+    // the same person sent it.
     if (existing && existing.proposed_by_user_id !== input.proposedByUserId) {
       throw relayError("conflict", "this submit id is already in use; send with a new one");
     }

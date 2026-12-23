@@ -1,5 +1,3 @@
-import { isCanvasLayoutPath } from "./canvasPaths";
-import { readsAsLayout, sharedLayout } from "./sharedLayout";
 import {
   serverOperationArgsSchemas,
   type CliResultByVerb,
@@ -50,31 +48,25 @@ import { settledDocumentMarkdown, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { readsBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { isLossyMarkdown } from "@dohc/ydoc-projection/lossy-markdown";
 import * as Y from "yjs";
-import { currentAccountFeedCursor } from "./accountFeed";
+import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { replicaChatStore } from "./automationChatWrites";
 import type { AutomationReplica } from "./automationReplicas";
 import { badRequest, notFound, RelayError } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
-import { channelShown, memberChatAnswer, pathShown, type PhoneMember } from "./phoneMember";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
-import { commentFileOf } from "./storage/personalAgentChat";
 
 // The reads an account makes through this server's copy of a workspace it
-// owns or, on a phone, joined. The caller authenticates the account and
-// decides what it can reach; this runs the read on the copy and keeps the
-// engine's own failures, every secret file, and whatever a Member's reach
-// hides out of the answer.
+// owns. The caller authenticates the account and decides what it can reach;
+// this runs the read on the copy and keeps the engine's own failures and every
+// secret file out of the answer.
 
-type MemberAccess = "read-write" | "read-only";
 type ChatThreadResult = Extract<CliResultByVerb["chat"], { ok: true; thread: unknown }>;
 export type AccountOperationResult =
   | CliResultByVerb[Exclude<ServerOperation, "listFiles" | "readText" | "groupsFull">]
   | (Extract<CliResultByVerb["documentRead"], { ok: true }> & { objectId: string })
-  | (Extract<CliResultByVerb["fileChats"], { ok: true }> & { access?: MemberAccess })
-  | (Omit<ChatThreadResult, "thread"> & {
-      thread: ChatThreadResult["thread"] & { access?: MemberAccess };
-    })
+  | Extract<CliResultByVerb["fileChats"], { ok: true }>
+  | ChatThreadResult
   | PhoneGroupsResult
   | (Extract<FileListResult, { ok: true }> & { settled?: true })
   | Extract<FileListResult, { ok: false }>
@@ -116,7 +108,7 @@ function phoneGroups(names: Map<string, string> | null, result: GroupsResult): P
 }
 
 /**
- * The owner's chats, each Group with its type, as a member's has, and each chat with the folder a message's added files
+ * The owner's chats, each Group with its type, and each chat with the folder a message's added files
  * go into, by the desktop's rule: none in a DM, and none in a Group whose shares don't cover its folder.
  */
 async function withFileFolders(
@@ -177,8 +169,6 @@ class PageMissing extends OperationError {
 export interface AccountOperationInput {
   /** The account that owns the workspace, whose copy this reads. */
   owner: string;
-  /** A Member's or an Admin's reach, which narrows every answer, or null for the owner. */
-  member: PhoneMember | null;
   workspaceId: string;
   /** The operation's name and arguments as the caller received them. */
   operation: string;
@@ -200,15 +190,6 @@ type ParsedOperation = {
 
 export const ACCOUNT_READ_DEADLINE_MS = 12_000;
 
-const CHAT_OPERATIONS: ReadonlySet<ServerOperation> = new Set([
-  "groups",
-  "threads",
-  "groupsFull",
-  "fileChats",
-  "chat",
-  "show",
-]);
-
 // The server's own path rules: the copies live on its disk.
 const PLATFORM = process.platform;
 
@@ -227,7 +208,6 @@ export function isAccountOperation(name: string): name is ServerOperation {
  *
  * The caller's duties:
  * - Authenticate the caller and check that `owner` owns the workspace before reading the arguments.
- * - Pass `member` for anyone but the owner, and only from the phone's Bearer route.
  * - Pass `phone: true` only from the phone's Bearer route.
  * - With `phone: false`, enforce the caller's own reach and level in `authorize`.
  * - Make `authorize` throw notFound() for any loss of access.
@@ -263,49 +243,28 @@ export async function runAccountOperation(
         lap("open", started);
         await authorize();
         // The sync brings the copy at least this far.
-        const cursor = currentAccountFeedCursor(server.storage, input.workspaceId, input.member);
+        const cursor = currentAccountFeedCursor(server.storage, input.workspaceId);
         const stale = !copyIsCurrent(server.storage, replica);
         await timed("sync", stale ? replica.sync(signal) : Promise.resolve());
         await authorize();
         const read = await timed(
           "read",
-          untilAborted(
-            answer(server.storage, replica, input.workspaceId, request, input.member),
-            signal,
-          ),
+          untilAborted(answer(server.storage, replica, input.workspaceId, request), signal),
         );
-        const memberResult =
-          input.member !== null && CHAT_OPERATIONS.has(request.operation)
-            ? memberChatAnswer(
-                input.member,
-                read,
-                request.operation === "groupsFull"
-                  ? server.storage.listChannelCreates(input.workspaceId)
-                  : undefined,
-              )
-            : null;
         const result =
-          memberResult !== null && input.member !== null
-            ? attachMemberFileAccess(
-                server.storage,
-                input.workspaceId,
-                input.member,
-                request.operation,
-                memberResult,
+          request.operation === "groupsFull" && input.visitor.phone
+            ? await withFileFolders(
+                replica,
+                input,
+                phoneGroups(
+                  server.storage.declaredAgentNames({
+                    accountId: input.owner,
+                    workspaceId: input.workspaceId,
+                  }),
+                  read as GroupsResult,
+                ),
               )
-            : request.operation === "groupsFull" && input.visitor.phone && input.member === null
-              ? await withFileFolders(
-                  replica,
-                  input,
-                  phoneGroups(
-                    server.storage.declaredAgentNames({
-                      accountId: input.owner,
-                      workspaceId: input.workspaceId,
-                    }),
-                    read as GroupsResult,
-                  ),
-                )
-              : read;
+            : read;
         await authorize();
         if (!("ok" in result) || result.ok)
           server.copies.hold(input.visitor.userId, input.workspaceId);
@@ -315,31 +274,6 @@ export async function runAccountOperation(
   } finally {
     console.info(`[account-reads] ${request.operation} ${spent.join(" ")}`);
   }
-}
-
-function attachMemberFileAccess(
-  storage: SyncRelayStorage,
-  workspaceId: string,
-  member: PhoneMember,
-  operation: ServerOperation,
-  result: AccountOperationResult,
-): AccountOperationResult {
-  if (!("ok" in result) || !result.ok) return result;
-  const accessAt = (path: string): MemberAccess =>
-    member.selector.reach.levelAt(path) === "view" ? "read-only" : "read-write";
-  if (operation === "fileChats" && "fileObjectId" in result && result.fileObjectId !== null)
-    return phoneWire("fileChats", { ...result, access: accessAt(result.path) });
-  if (operation === "chat" && "thread" in result) {
-    const file = commentFileOf(storage, workspaceId, result.thread.id);
-    if (file !== null && member.selector.reach.levelAt(file.filePath) !== null) {
-      const active = typeof storage.objectCurrentPath(workspaceId, file.objectId) === "string";
-      return phoneWire("chatThread", {
-        ...result,
-        thread: { ...result.thread, access: active ? accessAt(file.filePath) : "read-only" },
-      });
-    }
-  }
-  return result;
 }
 
 export async function withAccountReadDeadline<T>(
@@ -388,16 +322,15 @@ async function answer(
   replica: AutomationReplica,
   workspaceId: string,
   request: ParsedOperation,
-  member: PhoneMember | null,
 ): Promise<AccountOperationResult> {
-  const chats = serverChats(storage, replica, workspaceId, member);
-  const files = () => serverFiles(storage, replica, workspaceId, member);
+  const chats = serverChats(storage, replica, workspaceId);
+  const files = () => serverFiles(replica, workspaceId);
   try {
     switch (request.operation) {
       case "listFiles":
         return phoneWire(
           "listFiles",
-          await serverFileList(storage, replica, workspaceId, member, () =>
+          await serverFileList(storage, replica, workspaceId, () =>
             listFiles(files(), request.args, PLATFORM),
           ),
         );
@@ -428,7 +361,7 @@ async function answer(
       case "documentRead": {
         let objectId: string | undefined;
         const result = await readDocument(
-          serverDocuments(storage, replica, workspaceId, member, (id) => {
+          serverDocuments(storage, replica, workspaceId, (id) => {
             objectId = id;
           }),
           request.args.path,
@@ -524,15 +457,12 @@ type Place = (objectIds: readonly string[]) => Promise<ReadonlyMap<string, Place
  * The chat operations' host over the copy. It never writes, so a read never
  * creates General. A thread on a deleted file stays readable, with its file
  * unavailable, as on the desktop. A thread on a secret file reads as missing,
- * and an attachment to one is left out. For a Member, so does a thread or an
- * attachment on a file their reach hides, and every chat but the Groups it
- * shows.
+ * and an attachment to one is left out.
  */
 export function serverChats(
   storage: SyncRelayStorage,
   replica: AutomationReplica,
   workspaceId: string,
-  member: PhoneMember | null = null,
 ): ChatsHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
   const adapter = new ChatsLiveAdapter(replica.client, replica.workspace, { workspaceId });
@@ -555,9 +485,7 @@ export function serverChats(
         if (found?.status === "found") {
           known.set(
             objectId,
-            pathShown(member, found.path)
-              ? { kind: "placed", path: found.path }
-              : { kind: "hidden" },
+            pathShown(found.path) ? { kind: "placed", path: found.path } : { kind: "hidden" },
           );
           continue;
         }
@@ -568,21 +496,19 @@ export function serverChats(
                 (thread) => thread.linkedFile?.pathHint,
               )
             : [last];
-        const shown =
-          hints.every((hint) => pathShown(member, hint)) &&
-          (member === null || member.selector.reach.objectVisible(objectId));
+        const shown = hints.every(pathShown);
         known.set(objectId, shown ? { kind: "unavailable" } : { kind: "hidden" });
       }
     }
     return known;
   };
-  const filtered = withoutSecretFiles(chats, place, member, adapter);
+  const filtered = withoutSecretFiles(chats, place, adapter);
   return {
     workspaceId,
     store: filtered.store,
     exact: filtered.exact,
     fileObjectId: async (path) => {
-      if (!pathShown(member, path)) return null;
+      if (!pathShown(path)) return null;
       const [found] = (
         await files.resolveFiles({ workspaceId, targets: [{ path }], signal: replica.signal })
       ).results;
@@ -601,37 +527,19 @@ export function serverChats(
 
 /**
  * The store without the threads and attachments that name a secret file, by their hint or by where `place` puts their
- * object, and for a Member without the chats their reach hides. A thread's own decisions, reactions, messages and
+ * object. A thread's own decisions, reactions, messages and
  * projection answer only for a thread it lists.
  */
 function withoutSecretFiles(
   store: ChatReadStore,
   place: Place,
-  member: PhoneMember | null,
   adapter: ChatsLiveAdapter,
 ): { store: ChatReadStore; exact: NonNullable<ChatsHost["exact"]> } {
   const hidden = (
     placed: ReadonlyMap<string, Placement>,
     objectId: string | undefined,
     hint: string | undefined,
-  ) =>
-    !pathShown(member, hint) || (objectId !== undefined && placed.get(objectId)?.kind === "hidden");
-  let channels: Promise<Awaited<ReturnType<ChatReadStore["listChannels"]>>> | undefined;
-  const shownRows = (workspaceId: string) =>
-    (channels ??= store.listChannels({ workspaceId }).then(async (rows) => {
-      const shown = [];
-      for (const row of rows) {
-        const wireId = await store.getChannelWireId({ workspaceId, channelId: row.id });
-        if (channelShown(member, wireId, row.kind)) shown.push(row);
-      }
-      return shown;
-    }));
-  let shownChannelIds: Promise<ReadonlySet<string>> | undefined;
-  const shownChannels = (workspaceId: string) =>
-    (shownChannelIds ??= shownRows(workspaceId).then((rows) => new Set(rows.map((row) => row.id))));
-  const channelHidden = async (workspaceId: string, channelId: string | undefined) =>
-    member !== null &&
-    (channelId === undefined || !(await shownChannels(workspaceId)).has(channelId));
+  ) => !pathShown(hint) || (objectId !== undefined && placed.get(objectId)?.kind === "hidden");
   // Threads this read already listed, placed as `place` placed them.
   const listed = new Set<string>();
   const threads = async <
@@ -645,8 +553,6 @@ function withoutSecretFiles(
     const kept: Thread[] = [];
     for (const thread of rows) {
       if (hidden(placed, thread.linkedFile?.objectId, thread.linkedFile?.pathHint)) continue;
-      if (!thread.linkedFile && (await channelHidden(thread.workspaceId, thread.channelId)))
-        continue;
       kept.push(thread);
     }
     for (const thread of kept) listed.add(thread.id);
@@ -654,9 +560,6 @@ function withoutSecretFiles(
   };
   const exact: NonNullable<ChatsHost["exact"]> = {
     getThread: async (input) => {
-      // Load visible channels for Members before the lookup so missing and
-      // hidden targets perform the exact same reads.
-      const shown = member !== null ? await shownChannels(input.workspaceId) : null;
       let found: Awaited<ReturnType<ChatsLiveAdapter["getThread"]>>;
       try {
         found = await adapter.getThread(input);
@@ -668,22 +571,16 @@ function withoutSecretFiles(
       // resolveFiles round trip for hidden targets or diverges from listThreads
       // on linkedFile.pathHint.
       if (found.thread.linkedFile) throw new Error("thread-not-found");
-      if (
-        shown !== null &&
-        (found.thread.channelId === undefined || !shown.has(found.thread.channelId))
-      )
-        throw new Error("thread-not-found");
       listed.add(found.thread.id);
       const rawChannel = found.channel;
       let channel = null;
-      if (rawChannel && (shown === null || shown.has(rawChannel.channelId))) {
+      if (rawChannel) {
         const { channelId, ...rest } = rawChannel;
         channel = { ...rest, id: channelId };
       }
       return { ...found, channel };
     },
     getMessage: async (input) => {
-      if (member !== null) await shownChannels(input.workspaceId);
       let found: ChatMessage;
       try {
         found = await adapter.getMessage(input);
@@ -712,8 +609,7 @@ function withoutSecretFiles(
   };
   const admit = async (workspaceId: string, threadId: string): Promise<void> => {
     if (listed.has(threadId)) return;
-    // Fast path for visible threads via exact lookup; fall back on miss/hidden so Members
-    // cannot distinguish a hidden thread from a missing one by read work.
+    // Fast path for visible threads via exact lookup; fall back on miss/hidden.
     try {
       await exact.getThread({ workspaceId, threadId });
       return;
@@ -744,26 +640,18 @@ function withoutSecretFiles(
   return {
     store: {
       ...store,
-      listChannels: async (input) =>
-        member === null ? await store.listChannels(input) : await shownRows(input.workspaceId),
-      getThreadProjection: async (input) => {
-        if (member !== null) await admit(input.workspaceId, input.threadId);
-        return await store.getThreadProjection(input);
-      },
+      listChannels: async (input) => await store.listChannels(input),
+      getThreadProjection: async (input) => await store.getThreadProjection(input),
       listThreads: async (input) => await threads(await store.listThreads(input)),
       listThreadsForFile: async (input) => await threads(await store.listThreadsForFile(input)),
       listChannelThreads: async (input) => {
-        if (await channelHidden(input.workspaceId, input.channelId)) return [];
         const summaries = await store.listChannelThreads(input);
         const kept = new Set(await threads(summaries.map((summary) => summary.thread)));
         return summaries.filter((summary) => kept.has(summary.thread));
       },
       listAgentUnreadThreads: async (workspaceId, reader) =>
         await threads(await store.listAgentUnreadThreads(workspaceId, reader)),
-      listMessages: async (input) => {
-        if (member !== null) await admit(input.workspaceId, input.threadId);
-        return await messages(await store.listMessages(input));
-      },
+      listMessages: async (input) => await messages(await store.listMessages(input)),
       listThreadDecisions: async (workspaceId, threadId) => {
         await admit(workspaceId, threadId);
         return await store.listThreadDecisions(workspaceId, threadId);
@@ -773,8 +661,6 @@ function withoutSecretFiles(
         return await store.listReactions(input);
       },
       listGroupStream: async (input) => {
-        if (await channelHidden(input.workspaceId, input.channelId))
-          throw new OperationError(`chat channel not found: ${input.channelId}`);
         const page = await store.listGroupStream(input);
         const shown = await messages(page.items.map((item) => item.message));
         return {
@@ -802,15 +688,6 @@ function acceptedMarkdown(state: Uint8Array): string | null {
 }
 
 /**
- * Whether text is a canvas layout's to a Member. The copy or a live page can hold text the relay
- * has no revision of yet, so this asks about the text itself.
- */
-const layoutTextFor =
-  (storage: SyncRelayStorage, workspaceId: string, member: PhoneMember | null) =>
-  (objectId: string, text: string) =>
-    member !== null && storage.wasLayout(workspaceId, objectId) && readsAsLayout(Buffer.from(text));
-
-/**
  * Pages as the copy holds them. While the copy's active version is main, a
  * page the relay hosts live reads as its accepted state, the journal's
  * checkpoint and the updates after it, so an edit the relay accepted reads
@@ -824,15 +701,13 @@ function serverDocuments(
   storage: SyncRelayStorage,
   replica: AutomationReplica,
   workspaceId: string,
-  member: PhoneMember | null,
   onObjectId?: (objectId: string) => void,
 ): DocumentsHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
-  const readsLayout = layoutTextFor(storage, workspaceId, member);
   return {
     async read(path) {
       const missing = new PageMissing(path);
-      if (!pathShown(member, path)) throw missing;
+      if (!pathShown(path)) throw missing;
       if (liveDocumentKindForPath(path) !== "richdoc")
         throw new OperationError(`${path} is not a Markdown document.`);
       const version = await files.getActiveVersion({ workspaceId });
@@ -851,11 +726,6 @@ function serverDocuments(
       )
         throw new PageTooLarge();
       if (file?.contentKind !== "text" || typeof file.text !== "string") throw missing;
-      if (
-        (member && storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256)) ||
-        readsLayout(file.objectId, file.text)
-      )
-        throw missing;
       onObjectId?.(file.objectId);
       if (isLossyMarkdown(file.text)) return { path, markdown: file.text };
       const live =
@@ -871,9 +741,7 @@ function serverDocuments(
               ]),
             )
           : null;
-      const markdown = accepted ?? settledDocumentMarkdown(file.text);
-      if (readsLayout(file.objectId, markdown)) throw missing;
-      return { path, markdown };
+      return { path, markdown: accepted ?? settledDocumentMarkdown(file.text) };
     },
   };
 }
@@ -889,15 +757,12 @@ async function serverFileList(
   storage: SyncRelayStorage,
   replica: AutomationReplica,
   workspaceId: string,
-  member: PhoneMember | null,
   read: () => Promise<FileListResult>,
 ): Promise<FileListResult & { settled?: true }> {
   const { holdsWork } = replica;
   const list = await read();
   if (!list.ok || holdsWork) return list;
-  const logged = storage
-    .accountFeedFilePaths(workspaceId)
-    .filter((file) => pathShown(member, file.path));
+  const logged = storage.accountFeedFilePaths(workspaceId).filter((file) => pathShown(file.path));
   const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
   const listed = new Set(list.files.map((file) => file.path));
   return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&
@@ -907,44 +772,27 @@ async function serverFileList(
 }
 
 /**
- * The files in the copy's active version. A hidden file, or for a Member one
- * their reach hides, is never listed, and reads as missing without asking the
- * engine. A text file over the desktop's editor limit is refused before its
+ * The files in the copy's active version. A hidden file is never listed, and
+ * reads as missing without asking the engine. A text file over the desktop's editor limit is refused before its
  * body is fetched.
  */
-function serverFiles(
-  storage: SyncRelayStorage,
-  replica: AutomationReplica,
-  workspaceId: string,
-  member: PhoneMember | null,
-): FilesHost {
+function serverFiles(replica: AutomationReplica, workspaceId: string): FilesHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
-  const readsLayout = layoutTextFor(storage, workspaceId, member);
-  // A Member reads a layout as its shared copy, wherever the layout has moved.
-  const readsSharedLayout = (path: string, objectId: string, sha256: string) =>
-    member !== null &&
-    (isCanvasLayoutPath(path) || storage.isLayoutRevision(workspaceId, objectId, sha256));
   return {
     async list() {
       const version = await files.getActiveVersion({ workspaceId });
       if (version === null) return [];
       return (await files.listTextFileMetadata({ workspaceId, versionId: version.id }))
-        .filter((file) => pathShown(member, file.path))
-        .map(({ path, objectId, contentKind, byteLength, sha256 }) => ({
+        .filter((file) => pathShown(file.path))
+        .map(({ path, objectId, contentKind, byteLength }) => ({
           path,
           objectId,
           contentKind,
-          // The size of a shared copy isn't known until it is read. Neither is whether a file that
-          // was a layout still reads as one, when the relay has no revision of it yet.
-          byteLength:
-            readsSharedLayout(path, objectId, sha256) ||
-            (member !== null && storage.wasLayout(workspaceId, objectId))
-              ? null
-              : byteLength,
+          byteLength,
         }));
     },
     async readText(path) {
-      if (!pathShown(member, path)) return { kind: "missing" };
+      if (!pathShown(path)) return { kind: "missing" };
       const version = await files.getActiveVersion({ workspaceId });
       const file =
         version === null
@@ -959,11 +807,7 @@ function serverFiles(
       if (file.contentKind !== "text") return { kind: "binary" };
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
-      const layout =
-        readsSharedLayout(path, file.objectId, file.blobSha256) ||
-        readsLayout(file.objectId, file.text);
-      const text = layout ? sharedLayout(Buffer.from(file.text)).toString("utf8") : file.text;
-      return { kind: "text", text };
+      return { kind: "text", text: file.text };
     },
     errorDetail: "operation-only",
   };

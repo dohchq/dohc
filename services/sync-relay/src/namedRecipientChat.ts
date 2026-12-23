@@ -899,36 +899,24 @@ export function createNamedRecipientChat(options: {
           followsByWorkspace.set(share.workspaceId, workspaceCount + 1);
           followWorkspace = share.workspaceId;
         }
-        // A member's browser hears one refusal: a removed member reads like an unknown share, as the member's link reads do.
-        const membership =
-          "selectorJson" in share &&
-          (JSON.parse(share.selectorJson) as { kind?: unknown }).kind === "workspace";
-        // The owner reaches their workspace as an admin does, checked again on every read, wake and write.
+        // The owner reaches their whole workspace, checked again on every read, wake and write.
         const action = (
           kind: "read" | "append",
         ): Pick<AuthorizedShareAction, "effectiveSelector"> & {
           share: { shareId: string; workspaceId: string };
         } => {
           if (owned) {
-            if (storage.members.roleOf(owned, actor.userId)?.role !== "owner") throw notFound();
-            const reach = storage.memberReach(owned, actor.userId, "admin", "edit");
+            if (!storage.workspaces.isOwnedBy(owned, actor.userId)) throw notFound();
             return {
               share: { shareId, workspaceId: owned },
-              effectiveSelector: { kind: "workspace", role: "admin", reach },
+              effectiveSelector: { kind: "workspace", reach: storage.ownerReach(owned) },
             };
           }
-          try {
-            return requireShareAction(shareId, actor.userId, kind);
-          } catch (error) {
-            throw membership && error instanceof RelayError && error.code === "share_access_removed"
-              ? notFound()
-              : error;
-          }
+          return requireShareAction(shareId, actor.userId, kind);
         };
         const authority = action("read");
         if (authority.share.workspaceId !== share.workspaceId) throw notFound();
-        // Deleting reads the account's role and reach in the workspace, not
-        // the share's level: a member at View still deletes their own message.
+        // Deleting reads who owns the workspace, not the share's level.
         if (deleting) {
           const deleted = storage.deleteWorkspaceMessage({
             workspaceId: share.workspaceId,
@@ -961,7 +949,7 @@ export function createNamedRecipientChat(options: {
           if (
             group !== null &&
             (!isWorkspaceSelector(fresh.effectiveSelector) ||
-              !workspaceGroupReachable(fresh.effectiveSelector, group, resolver!))
+              !workspaceGroupReachable(group, resolver!))
           )
             throw notFound();
           if (
@@ -984,22 +972,21 @@ export function createNamedRecipientChat(options: {
           };
           if (!chat) {
             const groups = storage.listChannelCreates(share.workspaceId);
-            const role = storage.members.roleOf(share.workspaceId, actor.userId)?.role;
             const fresh = recheck().effectiveSelector;
             if (!isWorkspaceSelector(fresh)) throw notFound();
             const files = workspaceFileReach(fresh);
             return json({
               ...listing,
               // The page offers Delete on others' messages; the delete route decides.
-              moderates: role === "owner" || role === "admin",
+              moderates: Boolean(owned),
               channels: groups
-                .filter((group) => workspaceGroupReachable(fresh, group.channelWireId, resolver!))
+                .filter((group) => workspaceGroupReachable(group.channelWireId, resolver!))
                 .map((group) => ({
                   channelWireId: group.channelWireId,
                   name: withheldLinkText(group.name, files),
                   kind: "channel",
                   type: group.type,
-                  access: workspaceChatAccess(fresh, group.channelWireId),
+                  access: workspaceChatAccess(fresh),
                 })),
             });
           }
@@ -1063,7 +1050,7 @@ export function createNamedRecipientChat(options: {
           (chat
             ? channelWireId !== chat.channelWireId
             : !isWorkspaceSelector(authority.effectiveSelector) ||
-              !workspaceGroupReachable(authority.effectiveSelector, channelWireId, resolver!))
+              !workspaceGroupReachable(channelWireId, resolver!))
         )
           throw notFound();
         if (!chat) group = channelWireId;
@@ -1311,7 +1298,7 @@ export async function readSharedChannelPage<Message extends { relaySeq: number }
         // A file's Comments are not a Group.
         const channelWireId = input.resolver.threadChannelWireId(threadId);
         return isWorkspaceSelector(selector) &&
-          workspaceGroupReachable(selector, channelWireId, input.resolver)
+          workspaceGroupReachable(channelWireId, input.resolver)
           ? { channelWireId }
           : null;
       };

@@ -7,10 +7,7 @@ import {
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
-import {
-  admitIncomingWebhookOpsInTransaction,
-  pauseIncomingWebhooksForWorkspaceSharesInTx,
-} from "./incomingWebhooks";
+import { admitIncomingWebhookOpsInTransaction } from "./incomingWebhooks";
 import { indexWorkReferenceSnapshot } from "./workReferenceSchema";
 import { registerWorkReferencesInTransaction, updateWorkReferenceScopes } from "./workReferences";
 import { type StorageContext } from "./context";
@@ -497,11 +494,7 @@ export function appendLogBatchInTransaction(
   const chatMessages: number[] = [];
   const ownerEdits: Array<{ userId: string; payloadJson: string; authors: LiveAuthorSnapshot }> =
     [];
-  let accessRulesChanged = false;
   for (const op of newOps) {
-    if (accessRulesChanged && op.relayAdmission === undefined) {
-      admitIncomingWebhookOpsInTransaction(storage, input.workspaceId, [op], closedAtMs);
-    }
     const result = insertStmt.run(
       input.workspaceId,
       input.originId,
@@ -629,24 +622,18 @@ export function appendLogBatchInTransaction(
         }
       }
     }
-    if (
-      applyCurrentFileOp(
-        currentFileStmt,
-        input.workspaceId,
-        op.opKind,
-        op.payloadJson,
-        Number(result.lastInsertRowid),
-        replacesStoredFile,
-      )
-    ) {
-      accessRulesChanged = true;
-      pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
-    }
+    applyCurrentFileOp(
+      currentFileStmt,
+      input.workspaceId,
+      op.opKind,
+      op.payloadJson,
+      Number(result.lastInsertRowid),
+      replacesStoredFile,
+    );
     if (landed !== null)
       endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
   }
-  // Applying a folder marker charges its folder's rule span, which the check above
-  // couldn't count. A batch that took the workspace over rolls back.
+  // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)
     assertWorkspaceQuota(storage, input.workspaceId, 0, { afterWrite: true });
   for (const relaySeq of chatMessages) recordChatMessageAlerts(storage, relaySeq);

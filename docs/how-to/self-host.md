@@ -222,16 +222,6 @@ With a list, the server also accepts an address that has a pending invite.
 A pending invite exists when someone shares work with an email address that has no verified account on the server.
 Revoking that share removes the invite.
 
-A workspace invite link also admits a new account while sign-up is closed.
-The person opens the link, selects **Create an account**, and the sign-up page sends the link with the request.
-To stop invite links from creating accounts, set this in `.env.self-host`:
-
-```dotenv
-DOHC_INVITE_LINK_SIGN_UP=off
-```
-
-People who already have an account can still join through the link.
-The relay refuses to start if the value is anything other than `on` or `off`.
 The server ignores case and surrounding spaces when it compares addresses.
 
 With a list, the sign-up page asks for no name or password.
@@ -557,7 +547,7 @@ Send the key in the `x-dohc-publication-feed-key` header. A missing or wrong key
   Each event names the app's publication, version, entry file, whether it is still live, and the SHA-256 and size of each file.
 - `GET http://sync-relay:1788/internal/app-publications/<publication>/files/<sha256>` returns one listed file's bytes.
 
-The feed never includes apps published only for the owner or for workspace members, owner accounts or emails, share links, or workspace files.
+The feed never includes apps published only for the owner or to the workspace, owner accounts or emails, share links, or workspace files.
 To act on what a reviewer finds, [disable the published app](#disable-a-published-app).
 
 ## Run automations on the server
