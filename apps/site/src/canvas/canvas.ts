@@ -14,6 +14,7 @@ import { fitCanvas } from "./fit.ts";
 import { cellAt, lists, loadLists, onListChange, repaint, resetLists, step } from "./store.ts";
 import {
   arrowPath,
+  askHtml,
   bodyHtml,
   esc,
   icon,
@@ -45,6 +46,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   let front = 1;
   let popOwner: HTMLElement | undefined;
   let toastTimer = 0;
+  let script = 0;
   planes.set(open, stage.querySelector<HTMLElement>(".cx-plane")!);
 
   const canvas = () => canvases.find((c) => c.id === open)!;
@@ -175,6 +177,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     }, after);
   }
   toast.addEventListener("focusout", () => hideToast(3500));
+  const undoing = () => toast.querySelector("button");
   function say(text: string, undo?: () => void) {
     toast.textContent = text;
     if (undo) {
@@ -191,7 +194,8 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   }
 
   function addWidget(kind: WidgetKind, title: string, extra: Partial<Widget> = {}) {
-    const [w, h] = kind === "list" ? [500, 312] : kind === "room" ? [288, 300] : [270, 220];
+    const [w, h] =
+      kind === "list" ? [500, 312] : kind === "room" ? [288, canvas().ask ? 460 : 300] : [270, 220];
     const [x, y, zoom] = camera();
     const shift = (made++ % 5) * 26;
     const widget: Widget = {
@@ -204,13 +208,19 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
         w,
         h,
       ],
-      phone: [phoneRight() + 22, 0, 300, kind === "note" || kind === "photo" ? 238 : 462],
+      phone: [
+        phoneRight() + 22,
+        0,
+        kind === "room" ? 272 : 300,
+        kind === "note" || kind === "photo" ? 238 : 462,
+      ],
       ...extra,
     };
     canvas().widgets.push(widget);
     plane().insertAdjacentHTML("beforeend", widgetHtml(widget, canvas(), lists));
     const card = plane().lastElementChild as HTMLElement;
     raise(card);
+    latest(card);
     if (phone()) look(16 - widget.phone[0], 62, 1);
     say(words.added.replace("{name}", title));
     const first = card.querySelector<HTMLElement>(kind === "note" ? ".cx-note" : ".cx-grip");
@@ -236,6 +246,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       if (open !== home.id) show(home.id);
       const body = card.querySelector(".cx-body");
       if (body && widget.kind !== "note") body.innerHTML = bodyHtml(widget, home, lists);
+      latest(parent);
       const grip = card.querySelector<HTMLElement>(".cx-grip")!;
       grip.focus({ preventScroll: true });
       reveal(grip, card);
@@ -243,7 +254,72 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     toast.querySelector("button")?.focus({ preventScroll: true });
   }
 
+  // The agent --------------------------------------------------------------
+
+  function drawAsk({ id, ask }: Canvas) {
+    for (const card of planes.get(id)!.querySelectorAll<HTMLElement>(".cx-ask [data-place]"))
+      repaint(card, askHtml(ask!, card.dataset.place!));
+  }
+  /** Outlines a widget for a moment, so a change the agent makes is easy to spot. */
+  function mark(card: Element) {
+    card.toggleAttribute("data-changed", true);
+    setTimeout(() => card.removeAttribute("data-changed"), 2600);
+  }
+  /** Someone who is typing stays where they are, with nothing over what they type. */
+  const typing = () => document.activeElement?.matches("input, .cx-note");
+  /** Follows a script: no AI runs here. It makes the changes someone's own agent could. */
+  function askAgent() {
+    const home = canvas();
+    const on = plane();
+    const ask = home.ask!;
+    if (ask.working || ask.said) return;
+    const next = (wait: number, run: () => void) => (script = window.setTimeout(run, wait));
+    ask.working = true;
+    drawAsk(home);
+    next(1000, () => {
+      const cards = [...on.querySelectorAll(".cx-card")];
+      const before = cards.map((card) => card.innerHTML);
+      cellAt(ask.cell).set(ask.value);
+      const changed = cards.filter((card, i) => card.innerHTML !== before[i]);
+      changed.forEach(mark);
+      // On a phone the list is off to the side.
+      if (phone() && open === home.id && changed[0] && !typing()) {
+        shell.toggleAttribute("data-gliding", true);
+        look(16 - boxOf(changed[0] as HTMLElement)[0], 62, 1);
+        setTimeout(() => shell.removeAttribute("data-gliding"), 700);
+      }
+      next(1200, () => {
+        const note = on.querySelector(`[data-widget="${ask.note}"]`);
+        if (note) {
+          const page = note.querySelector(".cx-note")!;
+          const items = page.querySelector("ul");
+          (items ?? page).insertAdjacentHTML(
+            "beforeend",
+            items ? `<li>${esc(ask.line)}</li>` : `<p>${esc(ask.line)}</p>`,
+          );
+          const body = note.querySelector(".cx-body")!;
+          if (!note.contains(document.activeElement)) body.scrollTop = body.scrollHeight;
+          mark(note);
+        }
+        next(900, () => {
+          ask.said = note ? ask.answer : ask.answerWithoutNote;
+          drawAsk(home);
+          if (phone() && open === home.id && !undoing() && !typing()) {
+            say(ask.said);
+            hideToast(7000);
+          }
+        });
+      });
+    });
+  }
+
   // Canvases ---------------------------------------------------------------
+
+  /** Opens each Room at its newest message. */
+  function latest(on: Element) {
+    for (const list of on.querySelectorAll('[data-kind="room"] ul'))
+      list.scrollTop = list.scrollHeight;
+  }
 
   function setPaper(paper: PaperStyle) {
     canvas().paper = paper;
@@ -278,6 +354,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       } else tab.removeAttribute("aria-current");
     if (next.dataset.camera) look(...camera());
     else fitCanvas(shell);
+    latest(next);
   }
 
   function newCanvas() {
@@ -298,6 +375,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
 
   function reset() {
     closePop();
+    clearTimeout(script);
     canvases = structuredClone(seed.canvases);
     for (const element of planes.values()) element.remove();
     planes.clear();
@@ -444,6 +522,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
 
   function startPan(down: PointerEvent) {
     const [x, y, zoom] = camera();
+    shell.removeAttribute("data-gliding");
     shell.toggleAttribute("data-panning", true);
     follow(
       down,
@@ -551,6 +630,8 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const card = cardOf(target);
     if (!tabbing || !card) return;
     reveal(target, card);
+    // A message could cover it. One with Undo has to stay.
+    if (!undoing()) toast.replaceChildren();
   });
 
   shell.addEventListener("click", (event) => {
@@ -559,6 +640,7 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const { tab, do: action, view, add, look: paper, cell, by } = button.dataset;
     if (tab) show(tab);
     else if (cell) step(cell, Number(by));
+    else if ("ask" in button.dataset) askAgent();
     else if ("more" in button.dataset) widgetMenu(button);
     else if (view) {
       const card = cardOf(popOwner!)!;
@@ -664,6 +746,8 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   new ResizeObserver(() => {
     const before = width;
     width = shell.clientWidth;
+    // Scrolling any earlier would lay the page out an extra time while it loads.
+    if (!before) latest(plane());
     if (before === width || (!before && plane().dataset.camera !== loaded)) return;
     if (before) closePop();
     for (const element of planes.values()) delete element.dataset.camera;
