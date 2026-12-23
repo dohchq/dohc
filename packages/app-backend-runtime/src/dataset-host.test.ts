@@ -2218,6 +2218,33 @@ it("preserves compatible apps and grants across generated additive evolutions wh
   expect(page1.rows).toHaveLength(1);
   expect(page1.nextCursor).not.toBeNull();
 
+  // A longer page the host asks for keeps the rev-1 field ceiling, for the app and for a preview.
+  const longPage = async (input: JsonValue, app: boolean) =>
+    (
+      await f.host.invoke("owner", {
+        ...scope,
+        revision: 1,
+        revisionSha256: rev1.revisionSha256,
+        operationId: id(7),
+        input,
+        idempotencyKey: crypto.randomUUID(),
+        pageRows: 900,
+        ...(app ? { access: { kind: "app" as const, appId: "form" } } : {}),
+      })
+    ).result as { rows: Array<{ values: Record<string, unknown> }>; nextCursor: unknown };
+  for (const app of [true, false]) {
+    const long = await longPage({ limit: 1 }, app);
+    expect(long.rows).toHaveLength(2);
+    for (const row of long.rows) expect(Object.keys(row.values).sort()).toEqual([id(3), id(4)]);
+    expect(await longPage({ search: "top-secret-token", limit: 1 }, app)).toMatchObject({
+      rows: [],
+      nextCursor: null,
+    });
+    await expect(
+      longPage({ sort: { fieldId: id(9), direction: "asc" }, limit: 1 }, app),
+    ).rejects.toThrow("Check the fields and try again.");
+  }
+
   await expect(
     f.host.invoke("owner", {
       ...scope,
