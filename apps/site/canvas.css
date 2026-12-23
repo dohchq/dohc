@@ -18,8 +18,8 @@
   --cx-ink: light-dark(#252722, #fffdf5);
   --cx-muted: light-dark(#4f5c53, #c1cdc5);
   --cx-line: light-dark(#38352820, #edeae321);
-  --cx-card: light-dark(#fafffb, #294941);
-  --cx-glass: light-dark(#fafffbf2, #294941f2);
+  --cx-card: light-dark(#fafffb, #243f38);
+  --cx-glass: light-dark(#fafffbf2, #243f38f2);
   --cx-dots: radial-gradient(#478d7760 .8px, transparent 1.1px);
 }
 [data-paper='Dusk'] {
