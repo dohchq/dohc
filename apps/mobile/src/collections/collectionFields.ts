@@ -4,6 +4,7 @@ import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typ
 import {
   isRelationKey,
   type CollectionField,
+  type CollectionTable,
   type CreateCollectionField,
   type RecordId,
   type RecordValue,
@@ -116,6 +117,17 @@ export function rowText(shown: ShownValue, fieldName: string): string | null {
       return shown.text;
   }
 }
+
+/** A value alone, where an empty one and an unticked box still need words. */
+export function fieldText(shown: ShownValue, fieldName: string): string {
+  if (shown.kind === "check")
+    return shown.checked ? collectionWords.checked : collectionWords.notChecked;
+  return rowText(shown, fieldName) ?? collectionWords.emptyValue;
+}
+
+/** The field that names a record in its row and its title: the table's primary field, or its first. */
+export const leadField = (table: CollectionTable) =>
+  table.fields.find((field) => field.fieldId === table.primaryFieldId) ?? table.fields[0];
 
 /** A record's name, from the field that names it: Untitled when it has none, or only spaces, as on the desktop. */
 export function recordName(
