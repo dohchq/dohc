@@ -246,6 +246,24 @@ describe("a picture opened again", () => {
     expect(await show(files, signIn)).toBe(1);
     expect(sent(server)).toEqual([null, null, '"1-100"', null]);
   });
+
+  it("keeps what a second download found, when another open answered during the check", async () => {
+    const { server, signIn, files, launch } = setup();
+    server.on("GET", route(PHOTO), picture(1));
+    await show(files, signIn);
+    const check = deferred<Answer>();
+    server.on("GET", route(PHOTO), () => check.promise, picture(1), picture(2), "offline");
+    const older = show(files, signIn);
+    await vi.waitFor(() => expect(server.calls).toHaveLength(2));
+    // The system deletes the file, and another screen downloads it before it changes.
+    rmSync(folder(), { recursive: true });
+    expect(await show(files, signIn)).toBe(1);
+    check.resolve({ status: 304 });
+    expect(await older).toBe(2);
+    files.flush();
+    expect(onDisk()).toEqual([2]);
+    expect(await show(launch(), signIn)).toBe(2);
+  });
 });
 
 describe("what the server says of a kept picture", () => {
@@ -721,6 +739,35 @@ describe("a disk that fills, or a run that ends early", () => {
     await expect(show(files, signIn, "b.jpg")).rejects.toThrow("ENOSPC");
     expect(readFileSync(shown.uri)[0]).toBe(1);
     expect(onDisk()).toEqual([1]);
+  });
+
+  it("makes room by deleting the version that a changed picture replaces, and never shows it again", async () => {
+    const { serve, signIn, files, launch } = setup();
+    let now: Answer = picture(1);
+    serve(PHOTO, () => now);
+    await show(files, signIn);
+    now = picture(2);
+    disk.beforeWrite = () => {
+      if (onDisk().includes(1)) throw new Error("ENOSPC");
+    };
+    expect(await show(files, signIn)).toBe(2);
+    expect(onDisk()).toEqual([2]);
+
+    // Another screen shows the version that goes, so deleting it can't make room.
+    const shown = await files.open(signIn, workspace(), PHOTO, { maxBytes: 1000 });
+    now = picture(3, 50);
+    disk.beforeWrite = () => {
+      throw new Error("ENOSPC");
+    };
+    // This screen's own limit is too low for the version that goes.
+    await expect(files.open(signIn, workspace(), PHOTO, { maxBytes: 60 })).rejects.toThrow(
+      "ENOSPC",
+    );
+    expect(readFileSync(shown.uri)[0]).toBe(2);
+    shown.release();
+    expect(onDisk()).toEqual([]);
+    now = "offline";
+    await expect(show(launch(), signIn)).rejects.toThrow("offline");
   });
 
   it("deletes the picture used least recently past the cap, but none a screen shows", async () => {

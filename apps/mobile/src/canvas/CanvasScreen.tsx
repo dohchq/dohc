@@ -82,7 +82,7 @@ function Paper() {
   );
 }
 
-function Menu() {
+function Menu({ onOpen }: { onOpen(): void }) {
   const theme = useTheme();
   const router = useRouter();
   const { data } = useAccountStores();
@@ -91,6 +91,7 @@ function Menu() {
   const notices = useNoticesUnread();
   const showing = useShowing(useVisible());
   const open = async () => {
+    onOpen();
     const stillHere = showing();
     const items = [
       { label: words.unread(words.chats, chats), href: "/chats" },
@@ -461,7 +462,7 @@ function Overview() {
           </Text>
           {sampleBuild ? null : <ChevronDown size={16} color={theme.muted} />}
         </SpringPressable>
-        <Menu />
+        <Menu onOpen={taps.cancel} />
       </View>
       {kept && shownLayout && !unreachable ? (
         <Strip
