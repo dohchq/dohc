@@ -81,9 +81,9 @@ export const workspaceWords = {
   capturePhotoOverServerLimit:
     "This home's server doesn't take photos this large. Remove it, or add a smaller one.",
   capturePhotoUnsupported: "This home's server can't take photos yet.",
-  capturePhotoWaiting: "Photos wait on this phone until this home's server can take them.",
+  capturePhotoWaiting: "Photos wait on this phone until this home's server says it can take them.",
   capturePhotoWaitingFor: (title: string) =>
-    `"${title}" waits on this phone until this home's server can take photos.`,
+    `Waiting on this phone until this home's server says it can take photos: "${title}"`,
   captureTitleLabel: "Title",
   captureTitlePlaceholder: "Optional",
   captureNoteLabel: "Note",

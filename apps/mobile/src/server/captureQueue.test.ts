@@ -605,7 +605,7 @@ describe("a capture's photo", () => {
     first.workspaces(["ws-1"], []);
     const photo = { workspaceId: "ws-1", body: "Stall", kind: "note", photo: jpeg("a") } as const;
     await first.enqueue({ ...photo, requestId: "r-photo" });
-    expect(first.state().lastEvent).toMatchObject({ kind: "queued" });
+    expect(first.state().lastEvent).toMatchObject({ kind: "queued", forPhotos: true });
     // Text for the same home isn't held up by it.
     await first.enqueue({ workspaceId: "ws-1", body: "Words", kind: "note", requestId: "r-text" });
     await waitFor(() => captures(disk).length === 1);

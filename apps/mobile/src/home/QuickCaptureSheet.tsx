@@ -240,6 +240,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         setFirstPhoto(read);
         setPreparing(false);
         setUnread(read === null);
+        if (read === null) setError(workspaceWords.capturePhotoLost);
       });
     return () => {
       stopped = true;
@@ -417,11 +418,6 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
-        {unread && !error ? (
-          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-            {workspaceWords.capturePhotoLost}
-          </Text>
-        ) : null}
         {picture || unread ? (
           <View style={styles.photo}>
             {picture ? (
@@ -448,9 +444,10 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
               </Text>
             </SpringPressable>
           </View>
-        ) : preparing ? (
+        ) : null}
+        {preparing ? (
           <ActivityIndicator style={styles.preparing} />
-        ) : takesPhotos === false ? null : (
+        ) : picture || takesPhotos === false ? null : (
           <SpringPressable
             onPress={() => void addPhoto()}
             disabled={saving}
