@@ -10,11 +10,14 @@ echo "Server image $id, revision $(jq -r .revision release.json)"
 
 curl -fsSL -o "$work/cloudflared" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
 chmod +x "$work/cloudflared"
+mailroute="rc-mail-$(openssl rand -hex 24)"; echo "::add-mask::$mailroute"
+# The tunnel reaches the server through a small pass-through that can fail one test list's row changes on request.
+FAULT_PATH="/$mailroute/fault" nohup node "$here/fault-proxy.mjs" > "$work/fault.log" 2>&1 &
 # A new name's DNS record can take many minutes to appear (cloudflared issue 1835), and a new tunnel starts the wait
 # again. So open two, ask only the domain's own name servers, and keep the first that appears.
 declare -A name
 for n in 1 2; do
-  nohup "$work/cloudflared" tunnel --no-autoupdate --metrics "127.0.0.1:2024$n" --url http://127.0.0.1:1791 > "$work/tunnel-$n.log" 2>&1 &
+  nohup "$work/cloudflared" tunnel --no-autoupdate --metrics "127.0.0.1:2024$n" --url http://127.0.0.1:1792 > "$work/tunnel-$n.log" 2>&1 &
   echo $! > "$work/tunnel-$n.pid"; sleep 4
 done
 picked=""; origin=""
@@ -33,7 +36,6 @@ for n in 1 2; do
 done
 [[ -n "$origin" ]] || { echo "::error::No temporary address appeared in 30 minutes."; exit 1; }
 echo "The temporary address appeared after about $second s"
-mailroute="rc-mail-$(openssl rand -hex 24)"; echo "::add-mask::$mailroute"
 password="Rc-$(openssl rand -hex 18)"; echo "::add-mask::$password"
 printf '%s' "$origin" > "$work/origin"
 

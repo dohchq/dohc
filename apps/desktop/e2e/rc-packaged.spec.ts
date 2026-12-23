@@ -12,7 +12,9 @@ import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, test, type Browser, type BrowserContext, type Page } from "@playwright/test";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "./helpers/keys";
+import { editCell, fieldCells } from "./helpers/dataCollection";
 import {
+  canvasWidget,
   closeCanvasSyncSettings,
   closeHomeFile,
   createCanvas,
@@ -799,6 +801,137 @@ test("22 lists start syncing with room to spare", async () => {
   const { desk, home, names } = await manyLists(pc, who, web);
   await expect(syncSwitch(desk)).toHaveAttribute("aria-checked", "true", { timeout: 60_000 });
   await allListsArrive(pc, who, web, home.workspaceId, names);
+});
+
+// --- A row that only the open window holds --------------------------------------
+type Fault = "refuse" | "error" | "hang" | "lost" | "none";
+/** Chooses what the test server does with one list's row changes, or reads how many it met. */
+async function fault(listId: string, mode?: Fault): Promise<{ mode: string; hits: number }> {
+  const response = await fetch(`${note.mail}/fault?list=${listId}${mode ? `&mode=${mode}` : ""}`);
+  return (await response.json()) as { mode: string; hits: number };
+}
+/** Ends the app as a crash or a power cut would: nothing in it runs again. */
+async function kill(pc: Computer) {
+  const child = pc.child!;
+  const exited = new Promise((resolve) => child.once("exit", resolve));
+  if (process.platform === "win32") execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+  else {
+    try { execFileSync("pkill", ["-9", "-P", String(child.pid)]); } catch { /* no children left */ }
+    child.kill("SIGKILL");
+  }
+  await Promise.race([exited, delay(15_000)]);
+  await Promise.race([pc.browser?.close().catch(() => undefined), delay(5_000)]);
+  await delay(2_000);
+}
+/** Whether a value waits in the app's own file of unsent rows. */
+function waitsOnDisk(pc: Computer, text: string): boolean {
+  return readdirSync(pc.profile, { recursive: true })
+    .map(String)
+    .filter((path) => path.endsWith("offline-writes.json"))
+    .some((path) => readFileSync(join(pc.profile, path), "utf8").includes(text));
+}
+const listId = (page: Page, workspaceId: string, name: string) =>
+  page.evaluate(
+    async ([id, wanted]) => {
+      let after: string | undefined;
+      for (;;) {
+        const answer = await (window as unknown as Api).dohcDesktop.dataset({ action: "list", workspaceId: id!, limit: 50, ...(after ? { after } : {}) });
+        if (answer.kind !== "list") throw new Error(`Collections answered ${answer.kind}.`);
+        const found = answer.datasets.find((entry) => entry.name === wanted);
+        if (found) return found.datasetId;
+        if (!answer.nextCursor) throw new Error("The new list has no id.");
+        after = answer.nextCursor;
+      }
+    },
+    [workspaceId, name],
+  );
+async function addRow(list: ReturnType<typeof canvasWidget>, text: string) {
+  await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+  const input = list.locator("[data-cell-editor] input");
+  await input.fill(text);
+  await input.press("Enter");
+  await expect(list).toContainText(text);
+  await list.page().keyboard.press("Escape");
+}
+const oneLine = (text: string) => text.replaceAll(/\s*\n\s*/gu, " | ").slice(0, 400);
+
+const ROW_CASES: Array<{ name: string; server?: Fault; cut?: "now" | "known"; wait: number }> = [
+  { name: "refused", server: "refuse", wait: 6 },
+  { name: "error", server: "error", wait: 6 },
+  { name: "no answer", server: "hang", wait: 40 },
+  { name: "answer lost", server: "lost", wait: 6 },
+  { name: "cut, ended at once", cut: "now", wait: 3 },
+  { name: "cut, ended later", cut: "now", wait: 45 },
+  { name: "known offline", cut: "known", wait: 5 },
+];
+test("rows survive the app dying before they are sent", async () => {
+  test.setTimeout(45 * 60_000);
+  const who = person("Ana");
+  const pc = computer("rows");
+  const web = await (await browserFor()).newPage();
+  const { home } = await firstComputer(pc, who, web);
+  const results: Array<Record<string, unknown>> = [];
+  for (const [index, item] of ROW_CASES.entries())
+    await test.step(item.name, async () => {
+      const slug = item.name.replaceAll(/\W+/gu, "-");
+      const result: Record<string, unknown> = { case: item.name };
+      const names = [`New ${index + 1}`, `Edit ${index + 1}`];
+      const before = `Before ${index + 1}`, fresh = `Fresh row ${index + 1}`, edited = `After ${index + 1}`;
+      try {
+        await createCanvas(pc.page);
+        for (const name of names) await createCanvasList(pc.page, name);
+        const [adds, edits] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
+        await addRow(edits, before);
+        await delay(6_000);
+        const ids = await Promise.all(names.map((name) => listId(pc.page, home.workspaceId, name)));
+        if (item.server) for (const id of ids) await fault(id, item.server);
+        if (item.cut) network(pc, false);
+        if (item.cut === "known") {
+          await expect.poll(() => syncWords(pc.page), { timeout: 120_000, intervals: [2_000] }).toMatch(/offline|reach/iu);
+          await delay(10_000);
+        }
+        const began = Date.now();
+        await addRow(adds, fresh);
+        const cell = await fieldCells(edits, "Name");
+        await editCell(edits, cell.first(), edited);
+        await expect(edits).toContainText(edited);
+        result.typedInMs = Date.now() - began;
+        await delay(item.wait * 1000);
+        await shoot(pc.page, `${slug}-before-end`);
+        result.sync = await syncWords(pc.page);
+        result.alerts = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
+        result.status = (await pc.page.getByRole("status").allInnerTexts()).map(oneLine).filter(Boolean);
+        result.newList = oneLine(await adds.innerText());
+        result.editList = oneLine(await edits.innerText());
+        if (item.server) result.hits = await Promise.all(ids.map(async (id) => (await fault(id)).hits));
+        result.newOnDisk = waitsOnDisk(pc, fresh);
+        result.editOnDisk = waitsOnDisk(pc, edited);
+        await kill(pc);
+        if (item.server) for (const id of ids) await fault(id, "none");
+        if (item.cut) network(pc, true);
+        await launch(pc);
+        await ready(pc.page);
+        const [addsNow, editsNow] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
+        await expect(editsNow).toContainText(/Before|After/u, { timeout: 90_000 });
+        const shows = (list: ReturnType<typeof canvasWidget>, text: string) =>
+          expect(list).toContainText(text, { timeout: 60_000 }).then(() => true, () => false);
+        [result.newKept, result.editKept] = await Promise.all([shows(addsNow, fresh), shows(editsNow, edited)]);
+        result.newCopies = count(await addsNow.innerText(), fresh);
+        result.alertsAfter = (await pc.page.getByRole("alert").allInnerTexts()).map(oneLine);
+        await shoot(pc.page, `${slug}-reopened`);
+      } catch (error) {
+        result.harness = String(error).slice(0, 500);
+        await shoot(pc.page, `${slug}-stopped`);
+        if (item.cut) try { network(pc, true); } catch { /* already back */ }
+        if (pc.child?.exitCode !== null || pc.child?.signalCode) { await launch(pc); await ready(pc.page); }
+      }
+      results.push(result);
+      say(JSON.stringify(result));
+      writeFileSync(join(out, "rows.json"), JSON.stringify(results, null, 2));
+      expect.soft(result.harness, `${item.name}: the test itself`).toBeUndefined();
+      expect.soft(result.newKept, `${item.name}: the new row is there after reopening`).toBe(true);
+      expect.soft(result.editKept, `${item.name}: the edit is there after reopening`).toBe(true);
+    });
 });
 
 test("an emailed invitation opens dohc from a real browser", async () => {
