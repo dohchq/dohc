@@ -163,6 +163,51 @@ describe("WorkspaceSearchOwner", () => {
     expect(registry.starts).toEqual([]);
   });
 
+  it("cancels the daemon query of a search that is replaced, cancelled or disposed", async () => {
+    const rootPath = await makeRoot();
+    const signals = new Map<string, AbortSignal>();
+    const owner = new WorkspaceSearchOwner({
+      searchRegistry: createFakeRegistry().adapter,
+      prepareOwnedSearch: async () => ({ allowPath: () => true }),
+      engineCaptureFor: () => ({ flush: async () => undefined }),
+      queryEngine: async (_workspace, { query, signal }) => {
+        signals.set(query, signal);
+        return await new Promise<SearchResult[]>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+        });
+      },
+      logError: vi.fn(),
+    });
+    const sender = createSender(11);
+    const start = async (searchId: string) => {
+      const stopped = expectStopped(
+        owner.start(
+          sender,
+          authority({ workspaceId: "workspace-1", rootPath }),
+          searchPayload(searchId),
+        ),
+      );
+      await vi.waitFor(() => expect(signals.has(searchId)).toBe(true));
+      return { stopped };
+    };
+
+    const first = await start("first");
+    const second = await start("second");
+    await first.stopped;
+    expect(signals.get("second")?.aborted).toBe(false);
+
+    await owner.cancel(sender.id, "second");
+    await second.stopped;
+
+    const third = await start("third");
+    await owner.disposeSender(sender.id);
+    await third.stopped;
+
+    const fourth = await start("fourth");
+    await owner.dispose();
+    await fourth.stopped;
+  });
+
   it("fails closed when a workspace policy file cannot be parsed", async () => {
     const rootPath = await makeRoot();
     await writeFile(join(rootPath, ".dohc", "files.toml"), "[[files]\n");

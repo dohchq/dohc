@@ -35,6 +35,8 @@ export type WorkspaceSearchEngineInput = Omit<
 > & {
   limit: number;
   isCurrent: () => boolean;
+  /** Aborts once this search is replaced, cancelled or disposed. */
+  signal: AbortSignal;
 };
 
 export interface WorkspaceSearchAuthority<Workspace extends WorkspaceSearchWorkspace> {
@@ -67,6 +69,7 @@ export interface WorkspaceSearchOwnerDependencies<Workspace extends WorkspaceSea
 interface SearchIdentity {
   searchId: string;
   settled: boolean;
+  readonly abort: AbortController;
   execution?: SearchExecution;
 }
 
@@ -95,9 +98,10 @@ export class WorkspaceSearchOwner<
 
     const { workspace } = authority;
 
-    const identity = {
+    const identity: SearchIdentity = {
       searchId: input.searchId,
       settled: false,
+      abort: new AbortController(),
     };
     const previous = this.#latest.get(sender.id);
     this.#latest.set(sender.id, identity);
@@ -109,6 +113,7 @@ export class WorkspaceSearchOwner<
     };
 
     if (previous) {
+      previous.abort.abort();
       if (previous.execution) {
         await previous.execution.cancel();
       } else {
@@ -177,8 +182,10 @@ export class WorkspaceSearchOwner<
         ...search,
         limit: SEARCH_EVENT_MAX_ENTRIES,
         isCurrent,
+        signal: identity.abort.signal,
       });
     } catch (error) {
+      if (!isCurrent()) throw stoppedSearchError();
       if (!isInvalidSearchPatternRefusal(error)) throw error;
       // The person's own input: say so in place, not in an error toast.
       this.#sendRequired(
@@ -260,6 +267,7 @@ export class WorkspaceSearchOwner<
     const latest = this.#latest.get(senderId);
     if (latest?.searchId !== searchId) return;
     this.#latest.delete(senderId);
+    latest.abort.abort();
     if (latest.execution) {
       await latest.execution.cancel();
       return;
@@ -270,6 +278,7 @@ export class WorkspaceSearchOwner<
   async disposeSender(senderId: number): Promise<void> {
     const latest = this.#latest.get(senderId);
     this.#latest.delete(senderId);
+    latest?.abort.abort();
     if (latest?.execution) await latest.execution.cancel();
     await this.#dependencies.searchRegistry.disposeOwner(senderId);
   }
@@ -277,6 +286,7 @@ export class WorkspaceSearchOwner<
   async dispose(): Promise<void> {
     if (this.#disposed) return;
     this.#disposed = true;
+    for (const identity of this.#latest.values()) identity.abort.abort();
     const executions = [...this.#latest.values()].flatMap((identity) =>
       identity.execution ? [identity.execution] : [],
     );

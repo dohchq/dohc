@@ -472,8 +472,8 @@ fn preview_line_matches_after(
     out
 }
 
-/// Whether the version's index must be built before [`search_workspace_page`]
-/// can answer. A page that matches nothing by definition needs no index.
+/// Whether a page from [`search_indexed_page`] needs the version's index built
+/// first. A page that matches nothing by definition needs no index.
 pub(crate) fn page_needs_index(
     conn: &Connection,
     root_dir: &Path,
@@ -494,10 +494,8 @@ pub(crate) fn page_needs_index(
     )?)
 }
 
-/// Ensure the index, bind the read to a search-data generation, and
-/// return a keyset page. Chat candidates hydrate only the exact matching
-/// message; canonical message placement is derived from `(created_at_ms,
-/// message_id)` ranks without loading the rest of the thread.
+/// Ensure the index at once, then return a page from [`search_indexed_page`],
+/// for a caller that owns the connection.
 #[allow(clippy::too_many_arguments)]
 pub fn search_workspace_page(
     conn: &Connection,
@@ -507,6 +505,45 @@ pub fn search_workspace_page(
     query: &str,
     limit: Option<i64>,
     now_ms: i64,
+    expected_generation: Option<u64>,
+    after: Option<SearchResultKey>,
+    options: &SearchOptions,
+) -> Result<SearchPageBatch, SearchError> {
+    if page_needs_index(conn, root_dir, workspace_id, version_id, query, limit)? {
+        index::ensure_search_index_for_version(
+            conn,
+            root_dir,
+            workspace_id,
+            version_id,
+            now_ms,
+            &dohc_engine_storage::NoFaults,
+        )?;
+    }
+    search_indexed_page(
+        conn,
+        root_dir,
+        workspace_id,
+        version_id,
+        query,
+        limit,
+        expected_generation,
+        after,
+        options,
+    )
+}
+
+/// Bind the read to a search-data generation and return a keyset page of what
+/// the index holds. Chat candidates hydrate only the exact matching
+/// message; canonical message placement is derived from `(created_at_ms,
+/// message_id)` ranks without loading the rest of the thread.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn search_indexed_page(
+    conn: &Connection,
+    root_dir: &Path,
+    workspace_id: &str,
+    version_id: &str,
+    query: &str,
+    limit: Option<i64>,
     expected_generation: Option<u64>,
     after: Option<SearchResultKey>,
     options: &SearchOptions,
@@ -535,14 +572,6 @@ pub fn search_workspace_page(
         .unwrap_or(MAX_RESULT_LIMIT)
         .min(MAX_RESULT_LIMIT);
 
-    index::ensure_search_index_for_version(
-        conn,
-        root_dir,
-        workspace_id,
-        version_id,
-        now_ms,
-        &dohc_engine_storage::NoFaults,
-    )?;
     let generation = dohc_engine_storage::search_generation(conn)?;
     if expected_generation.is_some_and(|expected| expected != generation) {
         return Ok(SearchPageBatch {

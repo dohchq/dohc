@@ -453,6 +453,7 @@ impl Builder<'_> {
     }
 
     /// Check the fork-base fallback of each object this version has no head for.
+    /// A delete takes the head and the path but leaves the fork base.
     fn check_fork_base(
         &self,
         policy: &SearchPolicySnapshot,
@@ -461,7 +462,10 @@ impl Builder<'_> {
         let mut bases = self.conn.prepare_cached(
             "SELECT fb.object_id, fb.path, \
                     CASE WHEN fb.content_kind IS 'binary' THEN NULL ELSE b.sha256 END, \
-                    EXISTS(SELECT 1 FROM snapshots s \
+                    EXISTS(SELECT 1 FROM path_aliases a \
+                      WHERE a.workspace_id = fb.workspace_id AND a.version_id = fb.version_id \
+                        AND a.object_id = fb.object_id) \
+                    AND NOT EXISTS(SELECT 1 FROM snapshots s \
                       WHERE s.workspace_id = fb.workspace_id AND s.version_id = fb.version_id \
                         AND s.object_id = fb.object_id) \
              FROM fork_base_snapshots fb LEFT JOIN blobs b ON b.sha256 = fb.blob_sha256 \
@@ -470,8 +474,8 @@ impl Builder<'_> {
         )?;
         let mut rows = bases.query([self.workspace_id, self.version_id, object_id])?;
         while let Some(row) = rows.next()? {
-            let has_head: bool = row.get(3)?;
-            if !has_head {
+            let stands_in: bool = row.get(3)?;
+            if stands_in {
                 self.check_file(policy, row)?;
             }
             *object_id = row.get(0)?;
@@ -530,7 +534,7 @@ impl Builder<'_> {
         Ok(())
     }
 
-    /// Delete the rows of objects with neither a head nor a fork base.
+    /// Delete the rows of objects with neither a head nor a live fork base.
     fn sweep_files(&self, object_id: &mut String) -> Result<bool, SearchError> {
         let keys = self
             .conn
@@ -539,6 +543,8 @@ impl Builder<'_> {
                     EXISTS(SELECT 1 FROM snapshots \
                       WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
                     OR EXISTS(SELECT 1 FROM fork_base_snapshots \
+                      WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
+                    AND EXISTS(SELECT 1 FROM path_aliases \
                       WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
                  FROM (SELECT DISTINCT c2 FROM engine_search_files_fts_content \
                          WHERE c0 = ?1 AND c1 = ?2 AND c2 > ?3 ORDER BY c2 LIMIT ?4) k \
@@ -951,7 +957,7 @@ mod tests {
             );
         }
 
-        /// Put a head or a fork base in place without its index row.
+        /// Put a head or a fork base and its path in place without an index row.
         fn put(&self, table: &str, object: &str, path: &str, text: Option<&str>) {
             if let Some(text) = text {
                 text::insert(&self.conn, text, text.len() as i64, text, true).unwrap();
@@ -966,6 +972,13 @@ mod tests {
                          iif(?3 IS NULL, 'binary', 'text'), 1, 'm', 'test')"
                     ),
                     params![object, path, text],
+                )
+                .unwrap();
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO path_aliases (workspace_id, version_id, path, object_id) \
+                     VALUES ('w', 'main', ?1, ?2)",
+                    [path, object],
                 )
                 .unwrap();
         }
@@ -985,10 +998,16 @@ mod tests {
             .unwrap();
         }
 
+        /// Delete a file as the engine does: a fork base stays.
         fn delete(&self, object: &str) {
-            self.conn
-                .execute("DELETE FROM snapshots WHERE object_id = ?1", [object])
-                .unwrap();
+            for table in ["snapshots", "path_aliases"] {
+                self.conn
+                    .execute(
+                        &format!("DELETE FROM {table} WHERE object_id = ?1"),
+                        [object],
+                    )
+                    .unwrap();
+            }
             delete_file_search_index(&self.conn, "w", "main", object).unwrap();
         }
 
@@ -1079,7 +1098,15 @@ mod tests {
         home.put("snapshots", "binary", "f.png", None);
         home.put("fork_base_snapshots", "base", "g.md", Some("base text"));
         home.put("fork_base_snapshots", "stale", "old.md", Some("old text"));
+        home.put(
+            "fork_base_snapshots",
+            "deleted",
+            "deleted.md",
+            Some("deleted text"),
+        );
+        home.delete("deleted");
         for (object, path, text) in [
+            ("deleted", "deleted.md", "deleted text"),
             ("same", "a.md", "same text"),
             ("stale", "c.md", "old text"),
             ("moved", "old.md", "moved text"),
@@ -1136,6 +1163,9 @@ mod tests {
                 home.put("snapshots", name, &format!("{name}.md"), Some(name));
             }
             home.put("fork_base_snapshots", "base", "h.md", Some("base"));
+            for table in ["snapshots", "fork_base_snapshots"] {
+                home.put(table, "forked", "forked.md", Some("forked"));
+            }
             home.conn
                 .execute(
                     "INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, \
@@ -1151,6 +1181,7 @@ mod tests {
             home.save("g", "0.md", "g moved first");
             home.save("c", "c.md", "c edited");
             home.delete("e");
+            home.delete("forked");
             home.save("d", "d.md", "d created");
             home.save("base", "h.md", "base edited");
             home.message("t", 3, "three", "third");

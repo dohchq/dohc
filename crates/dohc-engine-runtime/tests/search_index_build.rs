@@ -4,16 +4,19 @@ use std::sync::Arc;
 
 use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::search::SearchOptions;
-use dohc_engine_runtime::{ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor};
+use dohc_engine_runtime::{
+    ActorHandle, CancellationToken, NoFaults, RuntimeError, WorkspaceSupervisor,
+};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "ws-first-search";
 const VERSION: &str = "main";
 const FILES: usize = 300;
 
-async fn save(actor: &ActorHandle, path: &str, text: String, now_ms: i64) {
+/// Saves the way the app does, which also writes the file's index row.
+async fn save(actor: &ActorHandle, root: &std::path::Path, path: &str, text: String, now_ms: i64) {
     actor
-        .capture_ingest(
+        .capture_ingest_indexed(
             CaptureIngest {
                 workspace_id: WS.to_owned(),
                 version_id: VERSION.to_owned(),
@@ -27,6 +30,7 @@ async fn save(actor: &ActorHandle, path: &str, text: String, now_ms: i64) {
                 request_id: None,
                 claim_foreign_head: true,
             },
+            root.to_path_buf(),
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
             CancellationToken::new(),
@@ -36,7 +40,18 @@ async fn save(actor: &ActorHandle, path: &str, text: String, now_ms: i64) {
 }
 
 async fn search(actor: &ActorHandle, root: &std::path::Path, query: &str) -> Vec<String> {
-    actor
+    search_until(actor, root, query, CancellationToken::new())
+        .await
+        .expect("search")
+}
+
+async fn search_until(
+    actor: &ActorHandle,
+    root: &std::path::Path,
+    query: &str,
+    token: CancellationToken,
+) -> Result<Vec<String>, RuntimeError> {
+    let page = actor
         .search_page(
             root.to_path_buf(),
             WS.to_owned(),
@@ -47,14 +62,14 @@ async fn search(actor: &ActorHandle, root: &std::path::Path, query: &str) -> Vec
             None,
             None,
             SearchOptions::default(),
-            CancellationToken::new(),
+            token,
         )
-        .await
-        .expect("search")
+        .await?;
+    Ok(page
         .results
         .into_iter()
         .map(|keyed| keyed.result.path)
-        .collect()
+        .collect())
 }
 
 /// A closed home of [`FILES`] pages, one in ten with a needle, whose index must
@@ -69,7 +84,14 @@ async fn home_without_index(scratch: &ScratchDir) -> std::path::PathBuf {
             "{needle}\n{}",
             format!("page {index} of plain words\n").repeat(200)
         );
-        save(&actor, &format!("page-{index:03}.md"), text, 10).await;
+        save(
+            &actor,
+            scratch.path(),
+            &format!("page-{index:03}.md"),
+            text,
+            10,
+        )
+        .await;
     }
     drop(actor);
     supervisor.close(&db).expect("close");
@@ -100,7 +122,7 @@ async fn saves_run_during_a_first_search_and_every_search_is_complete() {
         tokio::select! {
             biased;
             found = &mut searches => break found,
-            () = save(&actor, "live.md", format!("liveneedle {saves}"), 200 + saves) => saves += 1,
+            () = save(&actor, scratch.path(), "live.md", format!("liveneedle {saves}"), 200 + saves) => saves += 1,
         }
     };
     drop(searches);
@@ -108,9 +130,16 @@ async fn saves_run_during_a_first_search_and_every_search_is_complete() {
     assert!(saves >= 3, "only {saves} saves ran before the search ended");
     assert_eq!(first.len(), FILES / 10, "a search must not miss a file");
     assert_eq!(second.len(), FILES / 10, "a waiting search must not either");
-    save(&actor, "live.md", "liveneedle at last".to_owned(), 900).await;
+    save(
+        &actor,
+        scratch.path(),
+        "live.md",
+        "liveneedle at last".to_owned(),
+        900,
+    )
+    .await;
     assert_eq!(
-        search(&actor, scratch.path(), "liveneedle").await,
+        search(&actor, scratch.path(), "liveneedle at last").await,
         ["live.md"]
     );
     drop(actor);
@@ -118,7 +147,7 @@ async fn saves_run_during_a_first_search_and_every_search_is_complete() {
 }
 
 #[tokio::test]
-async fn a_first_search_waits_while_the_wal_is_full() {
+async fn a_first_search_waits_while_the_wal_is_full_but_a_cancelled_one_does_not() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = home_without_index(&scratch).await;
     let supervisor = WorkspaceSupervisor::new();
@@ -137,7 +166,15 @@ async fn a_first_search_waits_while_the_wal_is_full() {
         .expect("fill the WAL");
 
     let (found, ()) = tokio::join!(search(&actor, scratch.path(), "firstneedle"), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        let token = CancellationToken::new();
+        let (cancelled, ()) = tokio::join!(
+            search_until(&actor, scratch.path(), "firstneedle", token.clone()),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                token.cancel();
+            }
+        );
+        assert!(matches!(cancelled, Err(RuntimeError::Cancelled)));
         reader.execute_batch("COMMIT").expect("release the WAL");
     });
 

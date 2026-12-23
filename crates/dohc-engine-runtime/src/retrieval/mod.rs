@@ -765,6 +765,7 @@ impl ActorHandle {
                         workspace_id.clone(),
                         version_id,
                         Arc::new(NoFaults),
+                        &token,
                     )
                     .await?;
                 }

@@ -18,7 +18,7 @@ export interface WorkspaceSearchDaemonReader {
 
 export interface QueryWorkspaceSearchDaemonInput extends Omit<
   WorkspaceSearchEngineInput,
-  "isCurrent"
+  "isCurrent" | "signal"
 > {
   daemon: WorkspaceSearchDaemonReader;
   isCurrent: () => boolean;
@@ -90,7 +90,7 @@ export async function queryWorkspaceSearchDaemon(
 export function createWorkspaceSearchDaemonQuery<Workspace extends EngineWorkspace>(
   sessions: () => EngineWorkspaceSessions | null,
 ): (workspace: Workspace, input: WorkspaceSearchEngineInput) => Promise<SearchResult[] | null> {
-  return async (workspace, { isCurrent, ...search }) => {
+  return async (workspace, { isCurrent, signal, ...search }) => {
     const current = sessions();
     if (!current) {
       throw new Error("Rust engine workspace sessions are unavailable.");
@@ -104,6 +104,8 @@ export function createWorkspaceSearchDaemonQuery<Workspace extends EngineWorkspa
             queryPage: async (params) =>
               await requester.request(WORKSPACE_METHOD.searchQueryPage, params, {
                 workspace: binding.workspace,
+                // Frees the daemon's request slot for saves straight away.
+                cancelSignal: signal,
               }),
           },
           ...search,
