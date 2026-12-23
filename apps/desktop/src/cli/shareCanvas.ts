@@ -68,7 +68,9 @@ export async function shareCanvas(
     lists.push({ datasetId: list.datasetId, operationIds, revision, revisionSha256 });
   }
   // The relay names a folder that holds no list, or isn't this home's to share.
-  const collections = [...new Set(input.collections ?? [])].map((path) => path.replace(/\/+$/, ""));
+  const collections = [
+    ...new Set((input.collections ?? []).map((path) => path.replace(/\/+$/, ""))),
+  ];
   const shared = await canvasShares.create({
     canvasFolder: folder,
     channelWireId: layout.roomId,

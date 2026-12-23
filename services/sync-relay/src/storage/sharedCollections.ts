@@ -28,6 +28,8 @@ export function initializeSharedCollectionSchema(db: SqliteDb): void {
       since INTEGER NOT NULL,
       PRIMARY KEY (share_id, path)
     ) STRICT;
+    CREATE INDEX IF NOT EXISTS idx_sync_relay_canvas_share_collections_object
+      ON sync_relay_canvas_share_collections(object_id);
   `);
 }
 
@@ -43,10 +45,10 @@ export interface SharedCollections {
   currentObject(path: string): string | null;
   /**
    * Whether the share may name `path`, inside an included folder, for this
-   * object: it was in that list when the owner shared it, or later while the
-   * share still reached the list.
+   * object's `momentId`: it was in that list then and still when the owner
+   * shared it, or it was there later while the share still reached the list.
    */
-  held(objectId: string, path: string): boolean;
+  held(objectId: string, path: string, momentId: unknown): boolean;
 }
 
 interface Included {
@@ -98,11 +100,18 @@ export function sharedCollections(
       }
       return path;
     },
-    held(objectId, path) {
+    held(objectId, path, momentId) {
       const list = included.get(sharedCollectionOf(paths, path) ?? "");
       if (!list) return false;
       if (path === `${list.path}/${SHARED_COLLECTION_DEFINITION}`)
         return objectId === list.objectId;
+      const at = momentSeq(storage, workspaceId, objectId, momentId);
+      // A file that left before the share and came back since is known from its return.
+      if (
+        at === null ||
+        (at <= list.since && !stayedUntil(storage, workspaceId, objectId, list, at))
+      )
+        return false;
       const key = JSON.stringify([list.path, objectId]);
       let inList = placed.get(key);
       if (inList === undefined) {
@@ -115,6 +124,42 @@ export function sharedCollections(
       );
     },
   };
+}
+
+function momentSeq(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+  momentId: unknown,
+): number | null {
+  if (typeof momentId !== "string") return null;
+  const row = storage.db
+    .prepare(
+      `SELECT MAX(relay_seq) AS relay_seq
+         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND moment_id = ?`,
+    )
+    .get(workspaceId, objectId, momentId);
+  return row?.relay_seq == null ? null : Number(row.relay_seq);
+}
+
+// Whether the object was in the list from `relaySeq` until the owner shared it.
+function stayedUntil(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+  list: Included,
+  relaySeq: number,
+): boolean {
+  return storage.db
+    .prepare(
+      `SELECT DISTINCT path
+         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ?
+          AND relay_seq >= ? AND relay_seq <= ?`,
+    )
+    .all(workspaceId, objectId, relaySeq, list.since)
+    .every((row) => typeof row.path === "string" && sharedCollectionOf([list.path], row.path));
 }
 
 // The object's path at `relaySeq` on main: null when it was deleted or not there yet.
@@ -148,13 +193,7 @@ function endOf(
           AND path IS NOT ?`,
     )
     .get(workspaceId, list.objectId, list.since, definition);
-  if (left?.relay_seq != null) return Number(left.relay_seq);
-  if (
-    currentFileObjectId(storage, { workspaceId, versionId: "main", path: definition }) ===
-    list.objectId
-  )
-    return null;
-  // Another file took its place without the list leaving first.
+  // Another file can take its place without the list leaving first.
   const replaced = storage.db
     .prepare(
       `SELECT MIN(relay_seq) AS relay_seq
@@ -163,7 +202,16 @@ function endOf(
           AND object_id <> ?`,
     )
     .get(workspaceId, definition, list.since, list.objectId);
-  return replaced?.relay_seq == null ? list.since : Number(replaced.relay_seq);
+  const ends = [left?.relay_seq, replaced?.relay_seq].flatMap((seq) =>
+    seq == null ? [] : [Number(seq)],
+  );
+  if (ends.length) return Math.min(...ends);
+  const current = currentFileObjectId(storage, {
+    workspaceId,
+    versionId: "main",
+    path: definition,
+  });
+  return current === list.objectId ? null : list.since;
 }
 
 function wasInList(

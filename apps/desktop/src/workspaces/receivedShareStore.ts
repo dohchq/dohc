@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { isShareablePath, isValidShareVersionId } from "@dohc/security-contract/share-selector";
+import {
+  isShareablePath,
+  isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
+} from "@dohc/security-contract/share-selector";
 import {
   observationKey,
   readObservationFile,
@@ -17,6 +21,10 @@ const Selector = z.union([
       kind: z.never().optional(),
       paths: Paths,
       versionId: z.string().refine(isValidShareVersionId).nullable(),
+      collections: z
+        .array(z.string().refine(isShareablePath))
+        .max(MAX_CANVAS_SHARE_LISTS)
+        .optional(),
     })
     .refine((value) => value.paths.length > 0 || value.versionId !== null),
   z.object({

@@ -266,6 +266,17 @@ function withCollections(
   };
 }
 
+/** The folders the owner chose: the canvas's own, and every list, ended or not. */
+export function statedShareScope(selector: AnyShareSelector): object {
+  if (!("collections" in selector) || !selector.collections) return selector;
+  const { active, paths } = selector.collections;
+  return {
+    ...selector,
+    paths: selector.paths.filter((path) => !active.includes(path)),
+    collections: paths,
+  };
+}
+
 /** Whether `path` is a record, or the definition, of a list this canvas share still includes. */
 export function inSharedCollection(selector: AnyShareSelector, path: string): boolean {
   const collections = "collections" in selector ? selector.collections : undefined;
@@ -1344,7 +1355,7 @@ function collectionMomentDecision(
   const { collections } = files;
   const inList = (path: string) => sharedCollectionOf(collections.paths, path) !== null;
   if (!referencedPaths.some(inList)) return undefined;
-  const { objectId } = record;
+  const { objectId, momentId } = record;
   if (
     record.versionId !== MAIN_VERSION_ID ||
     typeof objectId !== "string" ||
@@ -1358,10 +1369,12 @@ function collectionMomentDecision(
   const after = record.operation === "delete" ? null : collectString(record.payloadAfterPath);
   const knows =
     before !== null &&
-    (inList(before)
-      ? collections.held(objectId, before) || (!active(before) && visible(before))
-      : visible(before));
-  if (after !== null && visible(after) && (!active(after) || collections.held(objectId, after))) {
+    (inList(before) ? collections.held(objectId, before, momentId) : visible(before));
+  if (
+    after !== null &&
+    visible(after) &&
+    (!active(after) || collections.held(objectId, after, momentId))
+  ) {
     const current = collections.currentPath(objectId);
     if (current !== null && visible(current)) {
       const served =

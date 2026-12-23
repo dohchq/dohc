@@ -70,7 +70,6 @@ export function canvasShareActivity(
   };
 }
 
-const MAX_LISTS = MAX_CANVAS_SHARE_LISTS;
 const KEYS = ["canvasFolder", "channelWireId", "access", "subjectName", "lists", "collections"];
 const RECIPIENT = ["recipientUserId", "recipientEmail"];
 class RecipientFenced extends Error {}
@@ -123,9 +122,9 @@ export function createCanvasShareRoutes(
     const roomSelector = { kind: "chat" as const, channelWireId: room.selector.channelWireId };
     const lists = parseLists(input.lists);
     const collections = parseSharedCollectionPaths(input.collections);
-    if (lists.length + collections.length > MAX_LISTS)
+    if (lists.length + collections.length > MAX_CANVAS_SHARE_LISTS)
       throw badRequest(
-        `A canvas share includes at most ${MAX_LISTS} lists. This one names ${lists.length + collections.length}.`,
+        `A canvas share includes at most ${MAX_CANVAS_SHARE_LISTS} lists. This one names ${lists.length + collections.length}.`,
       );
     if (lists.length && !datasetHost) throw notFound();
     // The owner already knows an account id, so naming one reveals nothing; an address stays hidden.
@@ -214,8 +213,8 @@ export function createCanvasShareRoutes(
 
 function parseLists(value: unknown) {
   if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > MAX_LISTS)
-    throw badRequest(`lists must be an array of at most ${MAX_LISTS} lists.`);
+  if (!Array.isArray(value) || value.length > MAX_CANVAS_SHARE_LISTS)
+    throw badRequest(`lists must be an array of at most ${MAX_CANVAS_SHARE_LISTS} lists.`);
   const seen = new Set<string>();
   return value.map((raw: unknown) => {
     if (!raw || typeof raw !== "object") throw badRequest("Each list is an object.");

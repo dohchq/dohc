@@ -247,6 +247,24 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
     expect(allowed({ roster, paths: [] })).toBe(false);
   });
 
+  it("stops live reload for a build that reads the records of a list a canvas share includes at Edit", () => {
+    const roster: ReachRoster = {
+      kind: "owner",
+      ownerUserId: "u-owner",
+      grants: [ownerGrant({ access: "edit", paths: ["canvas-1"], collections: ["Tasks"] })],
+    };
+    expect(allowed({ roster, paths: ["apps/shop", "Tasks/a.md"] })).toBe(false);
+    expect(allowed({ roster, paths: ["apps/shop", "Notes/a.md"] })).toBe(true);
+    const ended = {
+      status: "revoked",
+      recipientUserId: "u-ben",
+      selector: { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] },
+    } as unknown as EndedGrant;
+    const rosterListing = { ...emptyListing, endedGrants: [ended] };
+    expect(allowed({ rosterListing, paths: ["apps/shop", "Tasks/a.md"] })).toBe(false);
+    expect(allowed({ rosterListing })).toBe(true);
+  });
+
   it("stops live reload only where a former editor or ended link reached", () => {
     const former = (paths: string[]) =>
       ({

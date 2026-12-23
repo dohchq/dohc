@@ -45,7 +45,13 @@ export type Picked = Readonly<Record<string, ListPick>>;
 export type CanvasListsRead = ReturnType<typeof useCanvasShareLists>;
 
 /** A Document Collection on the canvas, by its folder, with its records' names. */
-export type DocumentList = { path: string; name: string; records: readonly string[] };
+export type DocumentList = {
+  path: string;
+  name: string;
+  records: readonly string[];
+  /** The list has automations, which a record someone changes can start. */
+  automated?: true;
+};
 
 /**
  * The lists of this home with a widget on the canvas: Data Collections, and
@@ -229,11 +235,17 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
 export function documentLists(folders: readonly string[], files: readonly string[]) {
   const records = new Map<string, string[]>();
   const defined = new Set<string>();
+  const automated = new Set<string>();
   for (const path of files) {
+    if (basenameOf(path) === "automations.yaml") automated.add(dirnameOf(path));
     const folder = sharedCollectionOf(folders, path);
     if (folder === null) continue;
     if (basenameOf(path) === SHARED_COLLECTION_DEFINITION) defined.add(folder);
-    else records.set(folder, [...(records.get(folder) ?? []), fileDisplayName(path)]);
+    else {
+      const names = records.get(folder);
+      if (names) names.push(fileDisplayName(path));
+      else records.set(folder, [fileDisplayName(path)]);
+    }
   }
   return folders
     .filter((path) => defined.has(path))
@@ -241,6 +253,7 @@ export function documentLists(folders: readonly string[], files: readonly string
       path,
       name: basenameOf(path),
       records: (records.get(path) ?? []).sort((a, b) => a.localeCompare(b)),
+      ...(automated.has(path) ? { automated: true as const } : {}),
     }));
 }
 
@@ -352,6 +365,9 @@ function DocumentListReach({ list, access }: { list: DocumentList; access: Share
       <p className="m-0">
         {RECORD_ACCESS[access]} Only you change its fields and views. Automations, images and other
         files in {list.name} stay private.
+        {access === "edit" && list.automated
+          ? " Records they change can run its automations."
+          : null}
       </p>
     </div>
   );

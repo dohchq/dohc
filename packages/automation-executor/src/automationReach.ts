@@ -7,7 +7,7 @@ import {
 } from "@dohc/workspace-core";
 import { isWorkspaceGroup } from "@dohc/security-contract/chat-wire-ids";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
-import type { ShareAccess } from "@dohc/security-contract/share-selector";
+import { sharedCollectionLevel, type ShareAccess } from "@dohc/security-contract/share-selector";
 import { canvasListsLeftOut, inCanvasFolder } from "./canvasListsLeftOut";
 import { datasetOperationLabel } from "./datasetOperationLabel";
 
@@ -57,6 +57,9 @@ export type RosterChat =
 export interface FileScope {
   paths: readonly string[];
   versionId: string | null;
+  // The Document Collections a canvas share includes and still shares. Each
+  // covers the records and definition directly in its folder, nothing else.
+  collections?: readonly string[];
   memberReach?: {
     role: "admin" | "member";
     level: ShareAccess;
@@ -220,6 +223,7 @@ export type StepReach =
 export interface ReachShare {
   paths: readonly string[];
   versionId: string | null;
+  collections?: readonly string[];
   access: ShareAccess;
   recipientEmail: string | null;
 }
@@ -317,17 +321,19 @@ function canEdit(person: Person, path: string): boolean {
       (files.memberReach
         ? memberLevel(files, path) === "edit"
         : files.access === "edit" &&
-          files.paths.some(
+          (files.paths.some(
             (granted) => within(key, looseKey(granted)) && !leavesOutBelow?.(granted, path),
-          )),
+          ) ||
+            sharedCollectionLevel((files.collections ?? []).map(looseKey), key, files.access) ===
+              "edit")),
   );
 }
 
 // Whether a person can use the Collection at `path`. The server leaves every
-// list folder inside a canvas out of a file grant, whether or not the owner
-// includes the list and even when the grant names its folder (ADR 0023), so
-// only a membership reaches one. An included list is used through its
-// Collection operation grants (`holdsDatasetGrant`).
+// list folder inside a canvas out of a file grant, even when the grant names
+// its folder (ADR 0023), so only a membership, or a canvas share that includes
+// the list, reaches one. An included Data Collection is used through its
+// operation grants (`holdsDatasetGrant`).
 function reaches(person: Person, path: string, access: "edit" | "view"): boolean {
   const inCanvas = inCanvasFolder(path);
   return person.grants.some(({ files }) => {
@@ -337,9 +343,9 @@ function reaches(person: Person, path: string, access: "edit" | "view"): boolean
       return level !== null && (access === "view" || level === "edit");
     }
     return (
-      !inCanvas &&
       (access === "view" || files.access === "edit") &&
-      files.paths.some((granted) => within(path, granted))
+      ((!inCanvas && files.paths.some((granted) => within(path, granted))) ||
+        files.collections?.includes(path) === true)
     );
   });
 }
@@ -772,6 +778,7 @@ export function shareImpactOf(
             return validated.ok ? validated.normalized : raw;
           }),
           versionId: share.versionId,
+          ...(share.collections?.length ? { collections: share.collections } : {}),
           access: share.access,
         },
         chat: null,

@@ -319,6 +319,24 @@ it("reports unreadable when a stored roster cannot establish grants", () => {
   });
 });
 
+it("names the canvas share that brings a received list's records", () => {
+  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] };
+  const inventory = parseReceivedInventory({
+    received: [{ ...grant("canvas", { selector }), createdAtMs: 1, genericChatWritable: false }],
+    removed: [],
+  })!;
+  const reached = (path: string) =>
+    createAccessQuery().answer({
+      ...input(),
+      observation: { inventory, checkedAtMs: 100, freshness: "fresh" },
+      recipientUserId: "recipient",
+      coverage: "received-own-grant",
+      ref: { ...ref, path },
+    }).rows.length;
+  expect(reached("Tasks/a.md")).toBe(1);
+  expect(reached("Tasks/automations.yaml")).toBe(0);
+});
+
 it("names who a canvas share brings a list's records to, until the list leaves its folder", () => {
   const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] };
   const { rows } = createAccessQuery().answer({

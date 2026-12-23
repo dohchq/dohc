@@ -8720,7 +8720,9 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
   return {
     assertCurrent,
     access: grant.access,
-    paths: files.map((file) => file.path).filter((path) => visibleSharePath(selector, path) === path),
+    paths: files
+      .map((file) => file.path)
+      .filter((path) => visibleSharePath(selector, path) === path),
   };
 }
 const cliOptions = (doors: AgentDoors): CliOptions => ({

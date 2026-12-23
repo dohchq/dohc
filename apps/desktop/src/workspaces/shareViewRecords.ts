@@ -190,6 +190,14 @@ export function recordedShareSelector(value: unknown): ShareViewSelector | null 
   };
 }
 
+/** A file selector as the relay states it, at `access`, or null when it can't be one. */
+export function statedShareSelector(
+  selector: Readonly<Record<string, unknown>>,
+  access: unknown,
+): ShareViewSelector | null {
+  return recordedShareSelector({ ...selector, access, collectionFolders: selector.collections });
+}
+
 export type GrantedSelector = {
   readonly paths: readonly string[];
   readonly versionId: string | null;

@@ -123,7 +123,9 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     const row = sheet.getByTestId("canvas-share-collection-Tasks");
     await expect(row).toContainText("Not shared", { timeout: 30_000 });
     await sheet.getByRole("button", { name: "Include Tasks" }).click();
-    await expect(row).toContainText("3 records, and any added later: Book van, Call hall, Print signs");
+    await expect(row).toContainText(
+      "3 records, and any added later: Book van, Call hall, Print signs",
+    );
     await sheet.getByTestId("share-access").click();
     await desk.getByTestId("share-access-edit").click();
     await expect(row).toContainText("They can add, change and delete records");
@@ -204,7 +206,9 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
         agent.callTool({ name: "dohc_read_document", arguments: { path } });
       expect(JSON.stringify(await read("Tasks/Book van.md"))).toContain("Ask about Friday.");
       expect((await read("Tasks/Old/Archive.md")).isError).toBe(true);
-      const files = JSON.stringify(await agent.callTool({ name: "dohc_list_files", arguments: {} }));
+      const files = JSON.stringify(
+        await agent.callTool({ name: "dohc_list_files", arguments: {} }),
+      );
       expect(files).toContain("Tasks/Print signs.md");
       for (const path of Object.keys(priv)) expect(files).not.toContain(path);
       const edit = (path: string, find: string, requestId: string) =>

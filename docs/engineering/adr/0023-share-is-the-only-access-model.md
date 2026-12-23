@@ -55,9 +55,9 @@ A Document Collection's records are the `.md` files directly in its folder. The 
 - Including the list includes records added later. A record that is deleted, or moves out of the folder or into a subfolder, is out of reach at once: its content, earlier versions, comments and live edits. The recipient's copy learns only that the name it had is gone.
 - The list stays shared only while the `collection.yaml` the owner included stays where it was. If it is moved, renamed or deleted, the list is no longer shared, and putting it back or making another list there doesn't share it again. The owner's Sharing page says so. To share it again, end the canvas share and make a new one.
 - The Share sheet names the records that go along, says that later ones do too, and says what stays private, before anything is sent.
-- Only the owner changes the list's fields, views and automations. A recipient at Edit can't reach `automations.yaml`, so including a list never stops its automations. An incoming webhook that writes to the list pauses, as for any shared list, and the sheet says so first.
+- Only the owner changes the list's fields, views and automations. A recipient at Edit can't reach `automations.yaml`, so its automations keep running, including when that person changes a record. If an automation runs code kept in one of the list's records, that person can change the code, so dohc stops the steps they couldn't take themselves, and the sheet says so first. An incoming webhook that writes to the list pauses, as for any shared list, and the sheet says so first.
 - Lists are chosen when the canvas is shared, at most 64 of both kinds. Changing them later means ending the share and making a new one.
-- Someone who opened a share link never reaches a list, even after they sign in. Once the owner makes that person's access independent of the link, the lists open.
+- Someone who opened a share link never reaches a list, even after they sign in. To give them the list, share the canvas with them by name.
 - A copy opened by a dohc that doesn't know these lists shows the canvas without them. After updating, remove that copy and open the share again.
 
 ## Limits

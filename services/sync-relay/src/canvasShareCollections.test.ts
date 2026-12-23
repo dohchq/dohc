@@ -1,4 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DiscussionActivityHub } from "./discussionActivity";
+import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import { collectionHasAnyActiveShareGrant } from "./storage/incomingWebhooks";
@@ -54,9 +56,12 @@ const PRIVATE: File[] = [
 type Op = { relaySeq: number; opKind: string; payload: Record<string, unknown> };
 type Ids = { shareId: string; grantId: string; roomShareId: string };
 
-async function setup(files: File[] = [DEFINITION, ...RECORDS, ...PRIVATE]) {
+async function setup(
+  files: File[] = [DEFINITION, ...RECORDS, ...PRIVATE],
+  options: Parameters<typeof testHandler>[1] = {},
+) {
   const storage = (await testStorage()) as StorageContext;
-  const h = testHandler(storage);
+  const h = testHandler(storage, options);
   await claimWorkspace(h, OWNER, WS);
   await appendLog(h, OWNER, WS, [
     ((op) => logOp(op.opKind, op.payload))(chatChannelCreate(ROOM, { folderPath: CANVAS })),
@@ -381,6 +386,75 @@ describe("a Document Collection in a canvas share", () => {
     const { text } = await log(h, await shared(h, "edit"));
     expect(text).not.toContain("Tasks/a.md");
     expect(text).not.toContain("Tasks/b.md");
+  });
+
+  for (const access of ["view", "edit"])
+    it(`knows a record that left and came back before the share only from its return, at ${access}`, async () => {
+      const secret: File = ["Tasks/secret.md", "private then", "returned"];
+      const { h } = await setup([DEFINITION, secret]);
+      await move(h, secret, "Private/x.md");
+      await edit(h, ["Private/x.md", secret[1], secret[2]], "ready to share");
+      const back: File = ["Tasks/public.md", "ready to share", secret[2]];
+      await move(h, ["Private/x.md", back[1], back[2]], back[0]);
+      const ids = await shared(h, access);
+      const { moments, text } = await log(h, ids);
+      expect(Object.fromEntries(apply(new Map(), moments))).toEqual(files(PLAN, DEFINITION, back));
+      for (const hidden of ["Tasks/secret.md", "Private/", sha256(secret[1])])
+        expect(text, hidden).not.toContain(hidden);
+      expect(await blob(h, ids, secret[1])).toBe(404);
+      expect(await blob(h, ids, back[1])).toBe(200);
+    });
+
+  it("tells a copy waiting for changes that the list ended", async () => {
+    const activity = new DiscussionActivityHub();
+    const { h } = await setup(undefined, { discussionActivity: activity });
+    const ids = await shared(h, "edit");
+    const { cursor } = await log(h, ids);
+    const held = h(request(BEN, `/sync/shares/${ids.shareId}/log?since=${cursor}&hold=30000`));
+    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
+    await move(h, DEFINITION, "Archive/collection.yaml");
+    const answer = await held;
+    expect(answer.status, await answer.clone().text()).toBe(200);
+    expect(
+      ((await json(answer)).ops as Op[]).map(({ payload }) => [payload.operation, payload.path]),
+    ).toEqual([["delete", "Tasks/collection.yaml"]]);
+  });
+
+  it("lists the canvas's own files alone on the invitation page", async () => {
+    const { storage, h } = await setup();
+    const { grantId } = await shared(h, "edit");
+    const origin = "https://share.dohc.test";
+    const key = "k".repeat(32);
+    const documents = createNamedRecipientDocuments({
+      storage,
+      resolveActor: async (_request, workspaceId) => ({ userId: BEN, workspaceId }),
+      publicOrigin: origin,
+      exchangeKey: key,
+      limits: {
+        maxSessions: 8,
+        retentionMs: 30_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 16_384,
+        maxResponseBytes: 16_384,
+        timeoutMs: 5_000,
+      },
+      // The list's records leave room for the page.
+      maxFiles: 1,
+    });
+    const listed = await documents(
+      new Request(`${origin}/sync/live/named-documents`, {
+        method: "POST",
+        headers: {
+          origin,
+          "content-type": "application/json",
+          "x-dohc-relay-exchange-key": key,
+          cookie: "session=recipient",
+        },
+        body: JSON.stringify({ grantId }),
+      }),
+    );
+    expect(listed.status, await listed.clone().text()).toBe(200);
+    expect((await json(listed)).files).toEqual([{ objectId: "plan", path: PLAN[0] }]);
   });
 
   for (const [how, end] of [

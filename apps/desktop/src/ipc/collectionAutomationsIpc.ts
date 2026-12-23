@@ -513,6 +513,7 @@ export function registerCollectionAutomationsIpc<
                   {
                     paths: input.paths,
                     versionId: null,
+                    ...(input.collections ? { collections: input.collections } : {}),
                     access: input.access,
                     recipientEmail: input.recipientEmail,
                   },

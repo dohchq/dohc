@@ -1000,10 +1000,12 @@ and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.t
 A canvas share can include lists whose records are Markdown files. Their folders aren't paths of the grant. The relay keeps each folder with the share, pinned to the object that was its `collection.yaml` when the owner shared, and checks it on every read, comment, proposal and live edit.
 
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
-- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share.
+- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return.
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
 - The list ends for good once the pinned object leaves `collection.yaml`. A different list at the same path isn't shared.
-- Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused until the owner makes their access independent.
+- Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
+- Records a person changes at Edit can run the list's automations, which act as the owner. The person can't change what those automations do. If one runs code kept in a record, that person counts as its editor, and dohc stops the steps they couldn't take themselves.
+- The browser page an invitation opens at Edit lists the canvas's own files, not a list's records.
 - The recipient's desktop keeps the folders with its copy and applies the same limits, but the relay decides. Files already delivered stay on the recipient's computer when access ends.
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
@@ -1161,7 +1163,9 @@ automations file, or code it runs. A workspace member counts only when their acc
 reaches Edit on one of those paths: members at the default Comment level or at View don't
 hold the step. Unclaimed pending invites don't hold the step until claimed, because nobody
 can edit through an unclaimed invite; claiming an Edit invite stops the step before its next
-send. See the
+send. Someone a canvas share gives a Document Collection at Edit changes its records only, so
+they hold the step only when it runs code kept in one of those records. Records they change can
+still start the owner's automations, HTTP steps included. See the
 [outbound webhook route tests](../../services/sync-relay/src/outboundWebhookRoutes.test.ts).
 
 Shared outbound HTTPS transport (`packages/service-http/src/safeOutboundHttps.ts`)
@@ -1187,7 +1191,7 @@ and [local secret store tests](../../apps/desktop/src/workspaces/localWorkspaceS
 
 An automation's `http` step sends `POST` (the default) or `GET` to a static HTTPS URL or an
 `http-url` secret, with optional `http-header` secrets. It runs only while no one else can
-edit the Collection. The owner must Allow it in Desktop (directly from Notice Center or the
+edit the Collection, except [people a canvas share gives its records](#document-collections-in-a-canvas-share). The owner must Allow it in Desktop (directly from Notice Center or the
 Automations panel). That approval is a digest of the Collection, automation, URL target,
 method, response-reading mode (`as !== null`), secret header names/secrets/prefixes, and each
 named secret's usage and creation time. Unrelated edits (renaming, step reordering, body/formula

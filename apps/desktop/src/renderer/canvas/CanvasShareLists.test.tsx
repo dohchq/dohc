@@ -147,7 +147,7 @@ describe("the lists a canvas share offers", () => {
     await waitFor(() => expect(result.current.room).toBe("room-wire"));
     expect(result.current.missed).toBe(false);
     expect(result.current.collections).toEqual([
-      { path: "Library/Notes", name: "Notes", records: ["Ant", "Zoo"] },
+      { path: "Library/Notes", name: "Notes", records: ["Ant", "Zoo"], automated: true },
     ]);
     expect(bridgeMock.dataset).toHaveBeenCalledTimes(1);
     expect(bridgeMock.dataset).toHaveBeenCalledWith({
@@ -967,6 +967,16 @@ describe("Share canvas", () => {
       lists: [],
       collections: ["Work/Leads"],
     });
+  });
+
+  it("says at Edit that a changed record can run the list's automations", async () => {
+    const u = user();
+    sheet({ collections: [{ ...leads, automated: true }] });
+    await u.click(screen.getByRole("button", { name: "Include Leads" }));
+    const list = screen.getByTestId("canvas-share-collection-Work/Leads");
+    expect(list.textContent).not.toContain("can run its automations");
+    await choose(u, "edit");
+    expect(list.textContent).toContain("Records they change can run its automations.");
   });
 
   it("leaves a list of files out again, and starts over for a new address", async () => {
