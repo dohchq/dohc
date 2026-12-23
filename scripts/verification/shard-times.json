@@ -1846,7 +1846,7 @@
   "services/sync-relay/src/replacedLineage.test.ts": 6.085,
   "services/sync-relay/src/requestInputs.test.ts": 0.661,
   "services/sync-relay/src/requestLog.test.ts": 2.915,
-  "services/sync-relay/src/retiredMembership.test.ts": 1.788,
+  "services/sync-relay/src/membershipRemoval.test.ts": 1.788,
   "services/sync-relay/src/selfHostedLiveHost.test.ts": 9.918,
   "services/sync-relay/src/selfHostLiveProfile.test.ts": 2.401,
   "services/sync-relay/src/server.test.ts": 4.262,

@@ -2,7 +2,6 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { createRelayDatasetHost } from "./datasetHost";
 import { limits } from "./datasetTestFixture";
 import {
@@ -26,6 +25,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { createMembershipTables } from "./testing/fixtures/membershipTables";
 
 afterEach(closeTestStorages);
 
@@ -82,11 +82,15 @@ async function homeWithMembers() {
     share: share("file", { paths: ["notes/plan.md"], versionId: null }),
     grant: grant("file", "named", { user: "ana" }),
   });
+  createMembershipTables(storage.db);
   storage.db.exec(`INSERT INTO sync_relay_workspace_memberships
       (workspace_id, share_id, workspace_name, created_at_ms) VALUES ('${WORKSPACE}', 'members', 'Home', 1);
     INSERT INTO sync_relay_workspace_members (member_id, workspace_id, grant_id, email, role, state, invited_at_ms)
       VALUES ('m1', '${WORKSPACE}', 'invited', '${INVITED}', 'member', 'invited', 1),
-             ('m2', '${WORKSPACE}', 'other', 'other@dohc.test', 'member', 'invited', 1);`);
+             ('m2', '${WORKSPACE}', 'other', 'other@dohc.test', 'member', 'invited', 1);
+    INSERT INTO sync_relay_folder_rules VALUES ('${WORKSPACE}', 'r1', 1, 'staff only', '${OWNER}', 1);
+    INSERT INTO sync_relay_folder_rule_bindings VALUES ('${WORKSPACE}', 'r1', 'plans');
+    INSERT INTO sync_relay_access_rules VALUES ('${WORKSPACE}', 'plans', 'staff only', 1, NULL);`);
   return storage;
 }
 
@@ -109,18 +113,45 @@ it("ends whole-workspace shares when the relay opens, and no other share", async
   expect(again.getShareGrant("invited")).toMatchObject({ status: "revoked", generation: 2 });
 });
 
-it("deletes a deleted account's address from the old invitations, and nobody else's", async () => {
-  const storage = await homeWithMembers();
-  createAccountDeletionRoute({
-    storage,
-    key: "bearer-test",
-    fenceKey: "fence-test",
-    invalidate() {},
-    deleteRuntime: async () => {},
-  }).fence("newcomer", "New@dohc.test");
-  expect(storage.db.prepare("SELECT email FROM sync_relay_workspace_members").all()).toMatchObject([
-    { email: "other@dohc.test" },
-  ]);
+const schemaOf = ({ db }: StorageContext) =>
+  db.prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name").all();
+const migrationsOf = ({ db }: StorageContext) =>
+  db.prepare("SELECT migration_id FROM sync_relay_migrations ORDER BY migration_id").all();
+
+it("drops every membership table when the relay opens, and gives their bytes back", async () => {
+  const fresh = (await testStorage()) as StorageContext;
+  const before = await homeWithMembers();
+  const used = workspaceUsageBytes(before, WORKSPACE);
+  const path = storagePath(before);
+  closeTestStorage(before);
+
+  const storage = reopenTestStorage(path) as StorageContext;
+  expect(schemaOf(storage)).toEqual(schemaOf(fresh));
+  expect(migrationsOf(storage)).toEqual(migrationsOf(fresh));
+  expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(
+    used - 2 * "staff only".length - 2 * "plans".length,
+  );
+  expect(storage.db.prepare("PRAGMA foreign_key_check").all()).toEqual([]);
+});
+
+it("removes membership again after an earlier release ran in between", async () => {
+  const before = await homeWithMembers();
+  const path = storagePath(before);
+  closeTestStorage(before);
+  const first = reopenTestStorage(path) as StorageContext;
+  // The earlier release starts, creates its empty tables and shares the workspace again.
+  createMembershipTables(first.db);
+  first.db.exec("INSERT INTO sync_relay_migrations VALUES ('workspace-membership-removed-v1', 1)");
+  insertShareGrant(first, {
+    ...first.getShareGrant("named")!,
+    grantId: "again",
+    shareId: "members",
+  });
+  closeTestStorage(first);
+
+  const storage = reopenTestStorage(path) as StorageContext;
+  expect(storage.getShareGrant("again")).toMatchObject({ status: "revoked" });
+  expect(schemaOf(storage)).toEqual(schemaOf((await testStorage()) as StorageContext));
 });
 
 it("clears where an old member's Notice led once their share ends", async () => {
@@ -196,6 +227,44 @@ it("unbinds a deleted account's app from another person's data and gives the byt
     expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used + 100);
   } finally {
     await host.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+  }
+});
+
+it("drops the old Collection defaults, and a Collection can still be deleted", async () => {
+  const storage = (await testStorage()) as StorageContext;
+  await claimWorkspace(testHandler(storage), OWNER, WORKSPACE);
+  const directory = await mkdtemp(join(tmpdir(), "relay-old-defaults-"));
+  const start = () =>
+    createRelayDatasetHost({
+      publicEditRelease: undefined,
+      storage,
+      directory,
+      blobDirectory: join(directory, "blobs"),
+      limits,
+      startupExclusive: false,
+      onShutdownError(error) {
+        throw error;
+      },
+    });
+  try {
+    await (await start()).close();
+    // As a release with membership left it: the table, and a trigger that names it.
+    storage.db.exec(`INSERT INTO sync_relay_dataset_usage VALUES ('${WORKSPACE}', 'data', 0);
+      CREATE TABLE dohc_dataset_workspace_defaults(workspace_id TEXT NOT NULL, dataset_id TEXT NOT NULL) STRICT;
+      INSERT INTO dohc_dataset_workspace_defaults VALUES ('${WORKSPACE}', 'data');
+      DROP TRIGGER sync_relay_dataset_delete;
+      CREATE TRIGGER sync_relay_dataset_delete AFTER DELETE ON sync_relay_dataset_usage BEGIN
+        DELETE FROM dohc_dataset_workspace_defaults WHERE dataset_id=OLD.dataset_id;
+      END;`);
+    await (await start()).close();
+    expect(
+      storage.db
+        .prepare("SELECT name FROM sqlite_schema WHERE sql LIKE '%workspace_defaults%'")
+        .all(),
+    ).toEqual([]);
+    storage.db.exec("DELETE FROM sync_relay_dataset_usage WHERE dataset_id = 'data'");
+  } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }
 });

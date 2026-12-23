@@ -286,19 +286,10 @@ it("opens a page for the owner's browser through share-web, whatever Show on pho
 it("answers another account, a member, a fenced owner, and a browser share-web did not send exactly as a missing workspace", async () => {
   const f = await phone();
   f.ready();
-  // member-1 is an Edit member of the workspace.
+  // member-1 holds an Edit grant on a share of the whole workspace, as members did.
   f.raw
     .prepare("UPDATE sync_relay_shares SET selector_json=? WHERE share_id=?")
     .run(JSON.stringify({ kind: "workspace" }), scope.shareId);
-  f.raw
-    .prepare(
-      "INSERT INTO sync_relay_workspace_memberships (workspace_id,share_id,member_level,workspace_name,created_at_ms) VALUES (?,?,'edit','Workspace',0)",
-    )
-    .run(scope.workspaceId, scope.shareId);
-  f.raw
-    .prepare(`INSERT INTO sync_relay_workspace_members (member_id,workspace_id,grant_id,user_id,email,role,state,invited_at_ms,joined_at_ms)
-    VALUES ('member',?,?,'member-1',NULL,'member','active',0,0)`)
-    .run(scope.workspaceId, scope.grantId);
   for (const headers of <Record<string, string>[]>[
     { cookie: "account=owner-2:browser-2:browser" },
     { cookie: "account=member-1:browser-3:browser" },

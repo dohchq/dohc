@@ -125,13 +125,6 @@ export function datasetReferenceReadContainsRecord(
   });
 }
 
-const DEFAULT_LEVELS = ["view", "comment", "edit"] as const;
-/** A Collection's workspace defaults: the operations each folder level holds, chosen under one revision of its rules. */
-export type CollectionWorkspaceDefaults = Record<(typeof DEFAULT_LEVELS)[number], string[]> & {
-  revision: number;
-  revisionSha256: string;
-};
-
 /** An owner or named upload's metadata, sent ahead of its bytes. */
 type DatasetUploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
 /** What an app's row on the server holds besides the app itself, counted as a binding's is. */
@@ -246,12 +239,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_local_dataset_app_datasets(
       workspace_id TEXT NOT NULL,app_id TEXT NOT NULL,dataset_id TEXT NOT NULL,
       PRIMARY KEY(workspace_id,app_id,dataset_id),
-      FOREIGN KEY(workspace_id,app_id) REFERENCES sync_relay_local_dataset_apps(workspace_id,app_id) ON DELETE CASCADE) STRICT;
-    CREATE TABLE IF NOT EXISTS dohc_dataset_workspace_defaults(
-      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,defaults_json TEXT NOT NULL,
-      generation INTEGER NOT NULL CHECK(generation>=1),
-      PRIMARY KEY(workspace_id,dataset_id),
-      FOREIGN KEY(workspace_id,dataset_id) REFERENCES sync_relay_dataset_usage(workspace_id,dataset_id) ON DELETE CASCADE) STRICT;`),
+      FOREIGN KEY(workspace_id,app_id) REFERENCES sync_relay_local_dataset_apps(workspace_id,app_id) ON DELETE CASCADE) STRICT;`),
   );
   // The relay's own private folder, which it keeps at the path it was given.
   await mkdir(options.directory, { recursive: true });
@@ -1281,7 +1269,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         DELETE FROM dohc_dataset_approvers WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_automation_presses WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_automation_failure_generations WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
-        DELETE FROM dohc_dataset_workspace_defaults WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-OLD.storage_bytes WHERE workspace_id=OLD.workspace_id;
       END;
       DROP TRIGGER IF EXISTS sync_relay_app_publication_unbind;
@@ -1296,7 +1283,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           SELECT coalesce(sum(length(CAST(binding_json AS BLOB))+length(CAST(app_id AS BLOB))+256),0) FROM dohc_dataset_bindings
           WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id) WHERE workspace_id=NEW.workspace_id;
         DELETE FROM dohc_dataset_bindings WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id;
-      END;`),
+      END;
+      -- Membership's operations per level. It goes after the trigger above stops naming it.
+      DROP TABLE IF EXISTS dohc_dataset_workspace_defaults;`),
     );
     storage.workReferenceDatasetAccess = async (input) => {
       try {
