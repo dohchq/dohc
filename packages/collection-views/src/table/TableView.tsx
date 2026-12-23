@@ -1328,6 +1328,12 @@ export function TableView({
   const editingRowIndex = editing === null ? -1 : rowIndexOf(editing.recordId);
   const editingRow = editingRowIndex >= 0 ? rows[editingRowIndex] : undefined;
   const editingNew = editing !== null && hasDraft && editingRowIndex === newRowIndex;
+  // An editor goes with its record. Kept, it would open again, and take focus, when the record came back.
+  const editingGone =
+    editing !== null && editing.recordId !== NEW_RECORD_ROW && editingRowIndex < 0;
+  useEffect(() => {
+    if (editingGone) setEditing(null);
+  }, [editingGone]);
   const editingField =
     editing === null ? undefined : fields.find((field) => field.name === editing.field);
   const editingValue =

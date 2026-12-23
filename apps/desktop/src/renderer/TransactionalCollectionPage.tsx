@@ -791,8 +791,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     else placement.change(shownView);
   }, [placement, shownView, temporary, automatic, props.addingDateField]);
   const [search, setSearch] = useState("");
-  // The search the page last read with. A box that still shows it has no newer letters in it.
-  const searchRead = useRef("");
+  // Letters in the box that no read has yet. `due`: they were sent while a read or a new record held the page, so they wait.
+  const unsent = useRef<{ text: string; due: boolean } | null>(null);
+  function showSearch(text: string): void {
+    unsent.current = null;
+    setSearch(text);
+  }
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
     if (!placement) return void load(next, []);
@@ -948,7 +952,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   }
   async function load(next: Query, history = previous, replaces = false): Promise<void> {
     if (!read || !alive.current) return;
-    searchRead.current = next.search;
     readActive.current?.abort();
     if (visual) {
       // A table read still in flight is stale now: it must not settle, or end a load, on the view's behalf.
@@ -1233,25 +1236,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setInvalid({});
     setEditor(kept.editor);
   }, [page, visual, visualRefresh, visualBusy]);
-  // A search sent while a read held the page. It goes out once that read ends, with the sort and filters it brought.
-  const searchWanted = useRef<string | null>(null);
   const shownViewId = useRef<string | null>(null);
   useEffect(() => {
     const view = selectedView,
       viewId = JSON.stringify([view?.viewId, view?.kind]),
       sameView = shownViewId.current === viewId,
-      next = view?.search ?? "",
-      read = searchRead.current;
+      search = view?.search ?? "";
     shownViewId.current = viewId;
     setQueryView(activeViewKey);
     // Another search, filter or sort of the same view keeps its rows until the new ones arrive, and letters typed since.
-    if (!sameView) {
-      searchWanted.current = null;
-      setPage(null);
-    }
-    setSearch((typed) => (sameView && typed !== read ? typed : next));
+    if (!sameView) setPage(null);
+    if (!sameView || !unsent.current) showSearch(search);
     void load(
-      { after: null, search: next, filters: view?.filters, sort: view?.sort ?? undefined },
+      { after: null, search, filters: view?.filters, sort: view?.sort ?? undefined },
       [],
       sameView && placement !== undefined,
     );
@@ -1877,15 +1874,22 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const paused = disabled || editor !== null;
   function submitSearch(text: string): void {
     if (paused || locked.current) {
-      searchWanted.current = text;
+      unsent.current = { text, due: true };
       return;
     }
-    searchWanted.current = null;
-    changeQuery({ ...query, after: null, search: text });
+    unsent.current = null;
+    // A placement's own filters and sort can be newer than the last read's.
+    if (placement) placement.change({ ...placement.value, search: text });
+    else changeQuery({ ...query, after: null, search: text });
   }
   useEffect(() => {
-    if (!paused && searchWanted.current !== null) submitSearch(searchWanted.current);
+    if (!paused && unsent.current?.due) submitSearch(unsent.current.text);
   }, [paused]);
+  // A box that is hidden or disabled drops its own send, so the page sends the letters left in it.
+  const searchOpen = editor === null && (!widget || toolsOpen);
+  useEffect(() => {
+    if (!searchOpen && unsent.current) submitSearch(unsent.current.text);
+  }, [searchOpen]);
   // The new record's fields wait for a read, and while its change is with the host. An upload does not hold them,
   // so the file's own editor can still stop it.
   const draftLocked = busy || visualBusy || sent !== undefined;
@@ -2000,12 +2004,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       canSortField: (field: FieldDefinition) => sortable.has(field.name),
     };
   }, [fieldKey, buttonKey]);
-  const rowsReplacing = busy && replacing;
   // The page asks again when it sends, since the rules can change while an editor is open.
   const canEditCell = useMemo(() => {
-    const editable = new Set(rowsReplacing ? [] : editableIds);
+    const editable = new Set(editableIds);
     return (_record: CollectionRecord, field: FieldDefinition) => editable.has(field.name);
-  }, [editableKey, rowsReplacing]);
+  }, [editableKey]);
   const tableMarks = useMemo(
     () =>
       new Map(
@@ -3018,7 +3021,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             {
               id: "search",
               label: `“${query.search}”`,
-              onRemove: () => changeQuery({ ...query, after: null, search: "" }),
+              onRemove: () => {
+                showSearch("");
+                changeQuery({ ...query, after: null, search: "" });
+              },
             },
           ]
         : []),
@@ -3052,7 +3058,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         : []),
     ],
     onClearAll: () => {
-      setSearch("");
+      showSearch("");
       changeQuery({ after: null, search: "" });
     },
   };
@@ -3683,7 +3689,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       search={{
         value: search,
         onChange: (text) => {
-          searchWanted.current = null;
+          unsent.current = { text, due: false };
           setSearch(text);
         },
         // A read never stops typing: what is sent during one waits for it.
@@ -3888,7 +3894,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               recordName={nameRecord}
               onCellChange={changeCell}
               onDraftAbandoned={keepDraft}
-              editingDisabled={readOnlyOffline}
+              editingDisabled={readOnlyOffline || (busy && replacing)}
               canEditCell={canEditCell}
               cellStatuses={view.statuses}
               changeMarks={transactionalChangeMarks}

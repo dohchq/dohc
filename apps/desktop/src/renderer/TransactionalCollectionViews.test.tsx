@@ -735,12 +735,66 @@ it.each(["widget", "page"])(
     expect(box.value).toBe("River");
     expect(document.activeElement).toBe(box);
 
-    // The box follows a search changed outside it.
+    // Removing the search takes letters typed just before with it.
     if (place === "page") return;
+    await user.keyboard("s");
     await user.click(screen.getByRole("button", { name: "Remove “River”" }));
     await waitFor(() => expect(box.value).toBe(""));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(box.value).toBe("");
+    expect(reads.slice(3).map((read) => read.search)).toEqual([undefined]);
   },
 );
+it("sends the letters left in a widget's search as its box is hidden", async () => {
+  const { change } = widgetList(table);
+  await screen.findByText("Rose");
+  await pick("Search and filter");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ro" } });
+  await pick("Hide search and filter");
+  await waitFor(() =>
+    expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ search: "Ro" })),
+  );
+});
+it("keeps a widget's new filter when its rules change before a held search is sent", async () => {
+  const filters = [{ fieldId: "status", value: "Todo" }];
+  let view: CollectionTableView = table;
+  const change = vi.fn((next: CollectionTableView) => {
+    view = next;
+    rerender(show());
+  });
+  const invoke = ({ input }: TransactionalInvoke) =>
+    (input as Record<string, AppBackendJson>).filters
+      ? new Promise<{ result: AppBackendJson }>(() => {})
+      : Promise.resolve({ result: { ...empty, rows: [] } as AppBackendJson });
+  let current = dataset;
+  const show = () => (
+    <WidgetFrame title="Orders" actions={[]}>
+      <TransactionalCollectionPage
+        workspaceId="w"
+        dataset={current}
+        tableId="table"
+        invoke={invoke}
+        onError={vi.fn()}
+        placementView={{ value: view, change }}
+      />
+    </WidgetFrame>
+  );
+  const { rerender } = render(show());
+  const page = () => screen.getByTestId("collection-page");
+  await screen.findByRole("grid");
+  await pick("Search and filter");
+  view = { ...view, filters };
+  rerender(show());
+  await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("true"));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ro" } });
+  fireEvent.submit(screen.getByRole("search"));
+  expect(change).not.toHaveBeenCalled();
+  current = { ...dataset, revision: dataset.revision + 1 };
+  rerender(show());
+  await waitFor(() =>
+    expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ search: "Ro", filters })),
+  );
+});
 it("takes no edit on a widget's old rows while a search reads", async () => {
   let answer = () => {};
   const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo" } }];
@@ -752,19 +806,30 @@ it("takes no edit on a widget's old rows while a search reads", async () => {
   widgetList(table, { invoke });
   await screen.findByText("Rose");
   await pick("Search and filter");
-  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ro" } });
-  fireEvent.submit(screen.getByRole("search"));
   const page = () => screen.getByTestId("collection-page");
-  await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("true"));
   const edit = () => {
     fireEvent.click(screen.getByText("Todo"));
     fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
-    return page().querySelector("[data-cell-editor]");
+    return page().querySelector<HTMLFieldSetElement>("[data-cell-editor]");
   };
+  const searching = async (text: string) => {
+    fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
+    fireEvent.submit(screen.getByRole("search"));
+    await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("true"));
+  };
+  const found = async () => {
+    answer();
+    await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("false"));
+  };
+  await searching("Ro");
   expect(edit()).toBeNull();
-  answer();
-  await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("false"));
-  expect(edit()).not.toBeNull();
+  await found();
+  expect(edit()!.disabled).toBe(false);
+  // One already open waits too, and keeps its place.
+  await searching("Ros");
+  expect(page().querySelector<HTMLFieldSetElement>("[data-cell-editor]")!.disabled).toBe(true);
+  await found();
+  expect(page().querySelector<HTMLFieldSetElement>("[data-cell-editor]")!.disabled).toBe(false);
 });
 it("offers layout changes to readers without owner view-source controls", async () => {
   const invoke = vi.fn(
