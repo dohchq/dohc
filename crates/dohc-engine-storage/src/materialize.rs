@@ -529,7 +529,12 @@ pub(crate) fn has_pending_job_for_path(
 }
 
 /// What the writes still waiting at `path` expect to replace, if they end with
-/// `content_sha256` there. A write that something newer replaced waits no more.
+/// `content_sha256` there.
+///
+/// The store can also hold waiting writes that will never run: one that a newer
+/// write replaced, or one of a version that is not active. So this starts at
+/// the write that ends with `content_sha256` and follows back only what leads
+/// to it. A write that expects no file has nothing to replace.
 pub fn pending_write_preimage(
     conn: &Connection,
     workspace_id: &str,
@@ -540,7 +545,7 @@ pub fn pending_write_preimage(
     let sql = format!(
         "SELECT {JOB_COLUMNS} FROM materialization_jobs \
          WHERE workspace_id IN (?1, '') AND target_path = ?2 \
-           AND status = 'pending' AND operation = 'write' \
+           AND status = 'pending' AND operation = 'write' AND preimage_present = 1 \
          ORDER BY created_at_ms, rowid"
     );
     let mut waiting: Vec<MaterializationJob> = conn
@@ -555,14 +560,19 @@ pub fn pending_write_preimage(
         job.job_id.starts_with("version-switch-")
             || done.is_none_or(|done| done <= job.target_generation)
     });
-    let current = waiting
-        .last()
-        .is_some_and(|job| job.content_sha256 == content_sha256);
-    Ok(waiting
-        .into_iter()
-        .next()
-        .filter(|_| current)
-        .map(|job| job.preimage))
+    let mut expected = None;
+    let mut ends_with = content_sha256.to_owned();
+    while let Some(index) = waiting
+        .iter()
+        .rposition(|job| job.content_sha256 == ends_with)
+    {
+        let job = waiting.remove(index);
+        if let Preimage::Present(sha256) = &job.preimage {
+            ends_with.clone_from(sha256);
+        }
+        expected = Some(job.preimage);
+    }
+    Ok(expected)
 }
 
 /// Change what a waiting job expects to find at its path.
@@ -1288,6 +1298,86 @@ pub(crate) fn record_retained_read(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{EngineStore, NoFaults, hex_sha256};
+
+    /// Each write is its id, the bytes it expects, the bytes it ends with, its
+    /// generation and whether it is done. `head` is what History has.
+    #[test]
+    fn a_waiting_write_expects_what_the_writes_that_lead_to_the_head_do() {
+        type Write = (&'static str, Option<&'static str>, &'static str, i64, bool);
+        let case = |head: &str, writes: &[Write]| {
+            let dir = dohc_test_scratch::ScratchDir::new_named("waiting-write").unwrap();
+            let mut store = EngineStore::open(&dir.join("engine.db"), 1).unwrap();
+            for (_, _, ends_with, _, _) in writes {
+                store.put_binary_blob(ends_with.as_bytes()).unwrap();
+            }
+            store
+                .write_with(&NoFaults, |tx| {
+                    for (now, (id, expects, ends_with, generation, done)) in (1..).zip(writes) {
+                        let spec = MaterializationJobSpec {
+                            job_id: (*id).to_owned(),
+                            workspace_id: "ws".to_owned(),
+                            target_path: "film.mov".to_owned(),
+                            content_sha256: hex_sha256(ends_with.as_bytes()),
+                            preimage: expects.map_or(Preimage::Absent, |bytes| {
+                                Preimage::Present(hex_sha256(bytes.as_bytes()))
+                            }),
+                            target_generation: *generation,
+                            now_ms: now,
+                        };
+                        if *done {
+                            record_completed_job(tx, &spec)?;
+                        } else {
+                            enqueue_job(tx, &spec)?;
+                        }
+                    }
+                    Ok::<_, StorageError>(())
+                })
+                .unwrap();
+            store
+                .read_with(|conn| {
+                    pending_write_preimage(conn, "ws", "film.mov", &hex_sha256(head.as_bytes()))
+                })
+                .unwrap()
+        };
+        let present = |bytes: &str| Some(Preimage::Present(hex_sha256(bytes.as_bytes())));
+
+        assert_eq!(
+            case("b", &[("write", Some("a"), "b", 1, false)]),
+            present("a")
+        );
+        // Two that both still wait. The disk has what the first expects.
+        let both = [
+            ("first", Some("a"), "b", 1, false),
+            ("second", Some("b"), "c", 2, false),
+        ];
+        assert_eq!(case("c", &both), present("a"));
+        // A newer save replaced the only one.
+        let replaced = [
+            ("old", Some("a"), "b", 1, false),
+            ("saved", Some("b"), "c", 2, true),
+        ];
+        assert_eq!(case("c", &replaced), None);
+        let saved_back = [replaced[0], replaced[1], ("again", Some("c"), "b", 3, true)];
+        assert_eq!(case("b", &saved_back), None);
+        // It replaced a version switch, and a newer write waits.
+        let after_a_switch = [
+            ("version-switch-mat_1", Some("a"), "b", 900, false),
+            ("saved", Some("b"), "c", 2, true),
+            ("newer", Some("c"), "d", 3, false),
+        ];
+        assert_eq!(case("d", &after_a_switch), present("c"));
+        // A version that is not active has its deleted file waiting to return,
+        // with other bytes or the same ones.
+        for bytes in ["other", "b"] {
+            let elsewhere = [
+                ("write", Some("a"), "b", 1, false),
+                ("binary-rollback-mat_1", None, bytes, 2, false),
+            ];
+            assert_eq!(case("b", &elsewhere), present("a"));
+            assert_eq!(case("b", &elsewhere[1..]), None);
+        }
+    }
 
     /// Each save replaces what was saved for the file, a reason or a DACL,
     /// and the folder it is in, and an unknown reason is refused.
