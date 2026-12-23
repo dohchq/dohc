@@ -30,13 +30,13 @@ mkdirSync(out, { recursive: true });
 if (mode === "seal") {
   const note = readFileSync(join(process.env.RUNNER_TEMP, "rc/note.json"));
   writeFileSync(join(out, "note-lane.sealed"), seal(readFileSync(new URL("./lane.pub.pem", import.meta.url)), note));
-  const missing = await until(names.map((name) => `rc-key-${name}`), 20, (name, dir) =>
+  const missing = await until(names.map((name) => `rc-key-${name}`), 10, (name, dir) =>
     writeFileSync(join(out, `note-${name.slice(7)}.sealed`), seal(readFileSync(join(dir, "key.pub.pem")), note)));
   if (missing.length) console.log(`::warning::No key from ${missing.join(", ")}`);
 } else if (mode === "wait") {
   const missing = await until(names, Number(process.env.WAIT_MINUTES), () => {});
   console.log(missing.length ? `Stopped waiting for ${missing.join(", ")}` : "Everyone finished.");
 } else if (mode === "note") {
-  const missing = await until(["rc-note"], 40, (_, dir) => writeFileSync(join(out, "note.sealed"), readFileSync(join(dir, `note-${names[0]}.sealed`))));
+  const missing = await until(["rc-note"], 60, (_, dir) => writeFileSync(join(out, "note.sealed"), readFileSync(join(dir, `note-${names[0]}.sealed`))));
   if (missing.length) throw new Error("The server's note never came.");
 }

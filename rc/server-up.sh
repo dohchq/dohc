@@ -10,28 +10,29 @@ echo "Server image $id, revision $(jq -r .revision release.json)"
 
 curl -fsSL -o "$work/cloudflared" https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
 chmod +x "$work/cloudflared"
-# A new name sometimes gets no public DNS record, so take one only once two public resolvers know it.
-for attempt in 1 2 3 4 5; do
-  nohup "$work/cloudflared" tunnel --no-autoupdate --url http://127.0.0.1:1791 > "$work/tunnel.log" 2>&1 &
-  echo $! > "$work/tunnel.pid"
-  origin=""; known=""
-  for _ in $(seq 60); do
-    origin="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$work/tunnel.log" | grep -v '//api\.' | head -1 || true)"
-    [[ -n "$origin" ]] && break; sleep 1
-  done
-  if [[ -n "$origin" ]]; then
-    host="${origin#https://}"; echo "::add-mask::$origin"; echo "::add-mask::$host"; echo "::add-mask::${host%%.*}"
-    sleep 5
-    for second in $(seq 5 5 90); do
-      if [[ -n "$(dig +short +time=3 +tries=1 @1.1.1.1 "$host" A)" && -n "$(dig +short +time=3 +tries=1 @8.8.8.8 "$host" A)" ]]; then known=1; break; fi
-      sleep 5
-    done
-  fi
-  [[ -n "$known" ]] && { echo "Attempt $attempt: the temporary address resolves after about $second s"; break; }
-  echo "Attempt $attempt: the temporary address never resolved; taking a new one"
-  cp "$work/tunnel.log" "$work/tunnel-attempt-$attempt.log"; kill "$(cat "$work/tunnel.pid")"; sleep 2
+# A new name's DNS record can take many minutes to appear (cloudflared issue 1835), and a new tunnel starts the wait
+# again. So open two, ask only the domain's own name servers, and keep the first that appears.
+declare -A name
+for n in 1 2; do
+  nohup "$work/cloudflared" tunnel --no-autoupdate --metrics "127.0.0.1:2024$n" --url http://127.0.0.1:1791 > "$work/tunnel-$n.log" 2>&1 &
+  echo $! > "$work/tunnel-$n.pid"; sleep 4
 done
-[[ -n "$known" ]] || { echo "::error::No tunnel address resolved."; exit 1; }
+picked=""; origin=""
+for second in $(seq 0 10 1800); do
+  for n in 1 2; do
+    if [[ -z "${name[$n]:-}" ]]; then
+      name[$n]="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' "$work/tunnel-$n.log" | grep -v '//api\.' | head -1 || true)"
+      [[ -n "${name[$n]}" ]] && { h="${name[$n]#https://}"; echo "::add-mask::$h"; echo "::add-mask::${h%%.*}"; }
+    fi
+    if [[ -n "${name[$n]:-}" && -n "$(dig +short +time=3 +tries=1 @kevin.ns.cloudflare.com "${name[$n]#https://}" A || true)" ]]; then picked=$n; break 2; fi
+  done
+  sleep 10
+done
+for n in 1 2; do
+  if [[ "$n" == "$picked" ]]; then cp "$work/tunnel-$n.pid" "$work/tunnel.pid"; origin="${name[$n]}"; else kill "$(cat "$work/tunnel-$n.pid")" || true; fi
+done
+[[ -n "$origin" ]] || { echo "::error::No temporary address appeared in 30 minutes."; exit 1; }
+echo "The temporary address appeared after about $second s"
 mailroute="rc-mail-$(openssl rand -hex 24)"; echo "::add-mask::$mailroute"
 password="Rc-$(openssl rand -hex 18)"; echo "::add-mask::$password"
 printf '%s' "$origin" > "$work/origin"

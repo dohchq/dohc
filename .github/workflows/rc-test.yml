@@ -66,7 +66,7 @@ jobs:
           tar -czf "$RUNNER_TEMP/logs.tgz" -C "$RUNNER_TEMP" logs
           mkdir -p "$RUNNER_TEMP/server-sealed"
           node rc/seal.mjs seal rc/lane.pub.pem "$RUNNER_TEMP/logs.tgz" "$RUNNER_TEMP/server-sealed/server-logs.sealed"
-          kill "$(cat "$work/tunnel.pid")"; sleep 3; kill -9 "$(cat "$work/tunnel.pid")" 2>/dev/null
+          pkill -x cloudflared; sleep 3; pkill -9 -x cloudflared
           docker ps -aq | xargs -r docker rm -f > /dev/null
           pgrep -x cloudflared > /dev/null && { echo "::error::The tunnel still runs."; exit 1; }
           code="$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$(cat "$work/origin")/.well-known/dohc-server")"
