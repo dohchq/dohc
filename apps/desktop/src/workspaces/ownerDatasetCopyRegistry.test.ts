@@ -164,7 +164,7 @@ it("finds only a queued list bound to this home, server and current or signed-ou
   await save("wrong", [edit]);
   expect(await check()).toBeUndefined();
   await save(binding, [edit]);
-  const found = { path, tableId: "stock", uncertain: false };
+  const found = { path, datasetId: input.datasetId, tableId: "stock", uncertain: false };
   expect(await check()).toEqual(found);
   // One the person has to settle comes first, so its list is the one that opens.
   await save(binding, [
@@ -190,7 +190,12 @@ it("finds only a queued list bound to this home, server and current or signed-ou
   );
   const both = new Map(paths).set(next.datasetId, "Orders/dataset.json");
   expect(await registry.firstWaitingList(input, ownerKey, origin, both, (p) => p !== path)).toEqual(
-    { path: "Orders/dataset.json", tableId: "orders", uncertain: false },
+    {
+      path: "Orders/dataset.json",
+      datasetId: next.datasetId,
+      tableId: "orders",
+      uncertain: false,
+    },
   );
   expect(
     await registry.firstWaitingList(input, ownerKey, origin, both, () => false),

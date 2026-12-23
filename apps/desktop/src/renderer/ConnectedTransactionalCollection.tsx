@@ -622,14 +622,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       ? (change) => save({ workspaceId, datasetId, tableId, change })
       : undefined;
   }, [keepsChanges, datasetId, workspaceId, tableId]);
-  // Without a kept copy, this computer knows no epoch to ask the server about.
-  const hasCopy = copy !== undefined;
+  // Without a kept copy, main can't ask the server, so a change that may have run waits for the person.
   const checkChanges = useMemo(
     (): TransactionalCollectionPageProps["onCheckChanges"] =>
-      keepsChanges && datasetId && hasCopy
+      keepsChanges && datasetId
         ? (keys) => checkCollectionChanges({ workspaceId, datasetId, tableId }, keys)
         : undefined,
-    [keepsChanges, hasCopy, datasetId, workspaceId, tableId],
+    [keepsChanges, datasetId, workspaceId, tableId],
   );
   useEffect(() => {
     if (approvalRead && !approvalRead.needsOwnerConfirmation) onSettled?.(approvalIdentity);

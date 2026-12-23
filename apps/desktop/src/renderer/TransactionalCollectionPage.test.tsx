@@ -652,6 +652,74 @@ describe("the changes this computer kept for the owner of a Collection on a serv
       expect(line()).toContain("1 change queued for relay.example, 1 change needs your attention"),
     );
     expect(line()).not.toContain("changes sync when");
+    // The open record says the same.
+    fireEvent.click(screen.getByRole("button", { name: "Open Alice" }));
+    const panel = await screen.findByText(/^Offline — 1 change queued.*needs your attention$/);
+    expect(panel).toBeTruthy();
+    expect(document.body.textContent).not.toContain("changes sync when");
+  });
+
+  it.each([true, false])(
+    "takes back what was typed when another account signs in, with a page that settles its notices: %s",
+    async (settles) => {
+      handleOfflineWriteSessionChange("one");
+      const left = new Map<string, string>();
+      const report = vi.fn(
+        (message: string, _error: unknown, _retry: unknown, identity?: string) => {
+          if (identity) left.set(identity, message);
+        },
+      );
+      const settle = (identity: string) => void left.delete(identity);
+      const { props, rerender } = setup({
+        ...onServer([]),
+        onError: report,
+        ...(settles ? { onSettled: settle } : {}),
+      });
+      openCollectionChangeShell("workspace-A", { onError: report, onSettled: settle });
+      await screen.findByText("Alice");
+      fireEvent.click(screen.getByRole("button", { name: "New record" }));
+      await waitFor(() => expect(editor()).not.toBeNull());
+      fireEvent.change(editorInput(), { target: { value: "Secret town" } });
+      // New records are no longer allowed, so the page hands back what the row held.
+      const rules = dataset();
+      const operations = rules.operations.filter(({ kind }) => kind !== "create");
+      rerender(
+        <TransactionalCollectionPage {...props} dataset={{ ...rules, revision: 2, operations }} />,
+      );
+      await waitFor(() => expect([...left.values()].join()).toContain("Secret town"));
+      act(() => handleOfflineWriteSessionChange("two"));
+      expect([...left.values()].join()).not.toContain("Secret town");
+    },
+  );
+
+  it("shows another account nothing of a list that moved to a server while it was open", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { invoke } = setup({ owner: true });
+    await screen.findByText("Alice");
+    invoke.mockImplementation(async (request: TransactionalInvoke) => {
+      if (request.operationId === create)
+        throw Object.assign(new Error("moved"), {
+          code: "operation_refused",
+          refusal: { code: "moved", message: "moved" },
+        });
+      return { result: { rows: [], nextCursor: null } };
+    });
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    await waitFor(() => expect(editor()).not.toBeNull());
+    fireEvent.change(editorInput(), { target: { value: "Secret town" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+    await screen.findByText(/Secret town/);
+    act(() => handleOfflineWriteSessionChange("two"));
+    await waitFor(() => expect(document.body.textContent).not.toContain("Secret town"));
+    expect(sent(invoke, create)).toHaveLength(1);
+    // The page still takes what the next account types.
+    await waitFor(() => expect(screen.getByRole("button", { name: "New record" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    await waitFor(() => expect(editor()).not.toBeNull());
+    fireEvent.change(editorInput(), { target: { value: "Porto" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(sent(invoke, create)).toHaveLength(2));
   });
 
   it("shows another account nothing of them, nor what was typed before it signed in", async () => {

@@ -625,8 +625,8 @@ function retainFailure(write: CollectionFieldWrite, message: string, recoveryOnl
 
 // The kept records of Collections on a server, by id.
 const ofAccount = new Set<number>();
-onAccountChanged(() => {
-  if (ofAccount.size === 0) return;
+onAccountChanged((_, switched) => {
+  if (!switched || ofAccount.size === 0) return;
   failures = failures.filter((failure) => !ofAccount.has(failure.id));
   ofAccount.clear();
   notify();

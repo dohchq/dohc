@@ -210,7 +210,8 @@ function outstanding(
   reviewList?: () => void,
 ) {
   if (list === "attention") return mark("attention", "Check list changes", reviewList);
-  if (!status) return;
+  // A home with no server can still have a list on one.
+  if (!status) return listWaits(list, reviewList);
   if (
     status.heldFiles?.length ||
     status.ownerAdmissionPending?.length ||
@@ -230,10 +231,14 @@ function outstanding(
     const reopen = status.collectionsWaitingForSync === "reopen";
     return mark(reopen ? "attention" : "waiting", "List updates waiting", notices);
   }
-  if (list === "waiting") return mark("waiting", "List changes waiting", reviewList);
+  if (list === "waiting") return listWaits(list, reviewList);
   if (status.notSentWhileOpen?.length || status.pendingShareWhileOpen?.length)
     return mark("waiting", "Pages waiting", undefined, "Leave the open pages to sync them.");
   if (status.ownerPendingShare?.length) return mark("waiting", "Page changes waiting");
+  return listWaits(list, reviewList);
+}
+function listWaits(list: TableDelivery, reviewList?: () => void) {
+  if (list === "waiting") return mark("waiting", "List changes waiting", reviewList);
   if (list === "pending") return mark("ring", "Saving list changes…");
 }
 

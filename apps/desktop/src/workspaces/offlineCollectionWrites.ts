@@ -293,8 +293,11 @@ export function createOfflineCollectionWriteStore(options: {
     const kept = new Map((tables[tableId] ?? []).map((entry) => [entry.key, entry]));
     const saved: OfflineCollectionWritesSaved = { notKept: [], gone: [] };
     for (const key of change.remove) kept.delete(key);
-    let bytes =
-      bytesOf({ version: VERSION, binding: options.binding, tables }) + bytesOf(tableId) + 8;
+    let bytes = bytesOf({
+      version: VERSION,
+      binding: options.binding,
+      tables: { ...tables, [tableId]: [...kept.values()] },
+    });
     for (const next of change.put) {
       if (removed.has(next.key)) {
         saved.gone.push(next.key);
@@ -334,6 +337,9 @@ export function createOfflineCollectionWriteStore(options: {
   async function flush(): Promise<void> {
     const batch = waiting;
     waiting = [];
+    const earlier = new Map(
+      batch.flatMap(({ change }) => change.put.map(({ key }) => [key, savedAt.get(key)] as const)),
+    );
     try {
       options.authorize();
       const before = await load(),
@@ -342,7 +348,9 @@ export function createOfflineCollectionWriteStore(options: {
       if (JSON.stringify(tables) !== JSON.stringify(before)) await write(tables);
       batch.forEach((request, index) => request.resolve(answers[index]!));
     } catch (error) {
-      for (const { change } of batch) for (const { key } of change.put) savedAt.delete(key);
+      for (const [key, arrival] of earlier)
+        if (arrival === undefined) savedAt.delete(key);
+        else savedAt.set(key, arrival);
       for (const request of batch) request.reject(error);
     }
   }

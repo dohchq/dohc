@@ -570,6 +570,22 @@ function UnshownChanges({
   );
 }
 
+/** What an owner's offline page says of its changes: which go by themselves, and which need the person. */
+function offlineLine(queue: ReturnType<typeof writeQueueFor>, host?: string): string {
+  const queued = queue.offlineQueuedCount(),
+    stay = queue.needPersonCount();
+  if (queued === 0 && stay === 0)
+    return `Offline — changes sync when ${host ?? "your server"} is reachable`;
+  const parts: string[] = [];
+  if (queued > 0)
+    parts.push(
+      `${queued} ${queued === 1 ? "change" : "changes"} queued${host ? ` for ${host}` : ""}`,
+    );
+  if (stay > 0)
+    parts.push(`${stay} ${stay === 1 ? "change needs" : "changes need"} your attention`);
+  return `Offline — ${parts.join(", ")}`;
+}
+
 /** Whether a field's values, read or typed under the `before` fields, may not show under the `now` ones. */
 function staleUnder(
   before: readonly TransactionalField[],
@@ -604,13 +620,17 @@ const keptEdits = new Map<string, KeptEdit>();
 export function hasKeptRecordDraft(workspaceId: string) {
   return [...keptEdits.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
 }
-// What takes back each notice that holds what someone typed in a Collection on a server.
-const typedNotices = new Set<() => void>();
-// Another account signed in, which never sees what the one before typed.
-onAccountChanged(() => {
-  for (const [key, kept] of keptEdits) if (kept.onServer) keptEdits.delete(key);
-  for (const takeBack of typedNotices) takeBack();
-  typedNotices.clear();
+// What takes back each notice that holds what someone typed, with the table it was typed in.
+const typedNotices = new Map<() => void, { scope: string; onServer: boolean }>();
+// Another account signed in, which never sees what the one before typed in a Collection on a server.
+onAccountChanged((ended, switched) => {
+  const goes = (scope: string, onServer = false) => ended.has(scope) || (switched && onServer);
+  for (const [scope, kept] of keptEdits) if (goes(scope, kept.onServer)) keptEdits.delete(scope);
+  for (const [takeBack, { scope, onServer }] of typedNotices)
+    if (goes(scope, onServer)) {
+      typedNotices.delete(takeBack);
+      takeBack();
+    }
 });
 /** Tests start without edits and changes an earlier test's page kept. */
 export function resetKeptCollectionEditsForTests(): void {
@@ -629,11 +649,12 @@ export function TransactionalCollectionPage(props: TransactionalCollectionPagePr
   });
   useLayoutEffect(
     () =>
-      onAccountChanged(() => {
-        const { onServer, offlineWrites } = now.current;
-        if (onServer) setAccount(({ number }) => ({ number: number + 1, before: offlineWrites }));
+      onAccountChanged((ended) => {
+        const { offlineWrites } = now.current;
+        if (ended.has(scope))
+          setAccount(({ number }) => ({ number: number + 1, before: offlineWrites }));
       }),
-    [],
+    [scope],
   );
   return (
     <ScopedCollectionPage
@@ -884,7 +905,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   )[0];
   // Another account signed in since this page opened, so what is typed here is not that account's.
   const openedFor = useState(accountGeneration)[0],
-    ended = () => props.onServer === true && openedFor !== accountGeneration();
+    ended = () => queue.ended || (props.onServer === true && openedFor !== accountGeneration());
+  // A page in a dialog or a shared canvas gives no way to take a notice back, so its workspace's shell does.
+  const settleNotice = (identity: string) =>
+    (props.onSettled ?? collectionChangeShell(workspaceId)?.onSettled)?.(identity);
   // This page's view of it, with the confirmed values this page's own records do not show yet.
   const view = useState(() => queue.page())[0];
   useSyncExternalStore(queue.subscribe, queue.version);
@@ -1075,7 +1099,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       checkChanges: props.onCheckChanges,
       invoke,
       onError,
-      onSettled: props.onSettled,
+      onSettled: settleNotice,
       confirmed,
       dropped,
       unconfirmed,
@@ -1239,7 +1263,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   endedNow.current = ended;
   keeping.current =
     editor && typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))
-      ? { editor: { operation: editor.operation }, draft, onServer: props.onServer }
+      ? { editor: { operation: editor.operation }, draft, onServer: queue.ofAccount() }
       : null;
   useEffect(() => {
     keptEdits.delete(keptKey);
@@ -1615,7 +1639,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const kept = keptEdits.get(keptKey) ?? {
       editor: record,
       draft: draftNow.current,
-      onServer: props.onServer,
+      onServer: queue.ofAccount(),
     };
     keptEdits.set(keptKey, {
       ...kept,
@@ -1740,17 +1764,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         .map(([field, value]) => `${field}: ${display(jsonValue(value))}`)
         .join(", ");
       const message = `${words} You typed: ${typed}`;
-      const identity = `collection-typed:${crypto.randomUUID()}`,
-        settled = props.onSettled;
+      const identity = `collection-typed:${crypto.randomUUID()}`;
       onError(message, new TextNotSavedError(message, typed), null, identity);
-      if (props.onServer && settled) typedNotices.add(() => settled(identity));
+      typedNotices.set(() => settleNotice(identity), {
+        scope: keptKey,
+        onServer: queue.ofAccount(),
+      });
     } else
       retainUnsavedCollectionRecord(
         workspaceId,
         table?.name ?? dataset.name,
         kept,
         words,
-        props.onServer,
+        queue.ofAccount(),
       );
   }
   /**
@@ -3205,7 +3231,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         }
         footer={
           canQueueOffline
-            ? `Offline — changes sync when ${props.copy?.host ?? "your server"} is reachable`
+            ? offlineLine(queue, props.copy?.host)
             : offline
               ? props.copy?.updateFailed
                 ? "Copy on this device, read-only"
@@ -3671,26 +3697,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             ) : null}
             {copyNote ? (
               <span role="status" className="truncate text-[12px] text-muted">
-                {(() => {
-                  const queued = queue.offlineQueuedCount(),
-                    stay = queue.needPersonCount(),
-                    needs = `${stay} ${stay === 1 ? "change needs" : "changes need"} your attention`;
-                  return savedPages
-                    ? "Offline, saved pages only. Saved"
-                    : copyNote.signedOut
-                      ? "Offline copy, read-only until you connect your server. Saved"
-                      : copyNote.updateFailed
-                        ? "Copy on this device, read-only until dohc can update it. Saved"
-                        : canQueueOffline
-                          ? queued > 0
-                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${copyNote.host ? ` for ${copyNote.host}` : ""}${stay > 0 ? `, ${needs}` : ""}. Saved`
-                            : stay > 0
-                              ? `Offline — ${needs}. Saved`
-                              : `Offline — changes sync when ${copyNote.host ?? "your server"} is reachable. Saved`
-                          : copyNote.offline
-                            ? `Offline copy, read-only${copyNote.host ? ` until ${copyNote.host} is reachable` : ""}. Saved`
-                            : `${copyNote.host ? `From ${copyNote.host}, saved` : "Saved"} on this device`;
-                })()}{" "}
+                {savedPages
+                  ? "Offline, saved pages only. Saved"
+                  : copyNote.signedOut
+                    ? "Offline copy, read-only until you connect your server. Saved"
+                    : copyNote.updateFailed
+                      ? "Copy on this device, read-only until dohc can update it. Saved"
+                      : canQueueOffline
+                        ? `${offlineLine(queue, copyNote.host)}. Saved`
+                        : copyNote.offline
+                          ? `Offline copy, read-only${copyNote.host ? ` until ${copyNote.host} is reachable` : ""}. Saved`
+                          : `${copyNote.host ? `From ${copyNote.host}, saved` : "Saved"} on this device`}{" "}
                 {new Date(copyNote.savedAtMs).toLocaleString()}
               </span>
             ) : null}

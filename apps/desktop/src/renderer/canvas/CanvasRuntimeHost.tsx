@@ -1284,8 +1284,9 @@ export function CanvasRuntimeHost(props: {
   const checking = ready && workspace.sync && savedList.value === undefined;
   const listCheck = savedList.error ? savedList.retry : checking ? "checking" : undefined;
   // What a table's queue in this window says of its changes is newer than their file.
-  const savedChanges =
-    savedList.value && !tables.holdsTable(savedList.value.tableId) ? savedList.value : null;
+  const saved = savedList.value,
+    savedChanges =
+      saved && !tables.holdsTable(workspaceId, saved.datasetId, saved.tableId) ? saved : null;
   const savedAttention = savedChanges?.attention === true;
   const listDelivery =
     fields === "attention" || table === "attention" || savedAttention

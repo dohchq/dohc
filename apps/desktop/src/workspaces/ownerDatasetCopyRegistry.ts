@@ -417,7 +417,8 @@ export function createOwnerDatasetCopyRegistry(options: {
       const folder = await realFolder(join(resolve(rootPath), ...COPIES));
       if (!folder || folder === "missing" || !folder.real || !owns(key)) return;
       const copies = new Set(await readdir(folder.folder));
-      let waiting: { path: string; tableId: string; uncertain: boolean } | undefined;
+      type Found = { path: string; datasetId: string; tableId: string; uncertain: boolean };
+      let waiting: Found | undefined;
       for (const [datasetId, path] of paths) {
         if (!path || !eligible(path) || !owns(key)) continue;
         const name = `${ownerTag(key)}-${hash([resolve(rootPath), workspaceId, datasetId, origin, key]).slice(0, 16)}`;
@@ -428,8 +429,9 @@ export function createOwnerDatasetCopyRegistry(options: {
         const { writes } = await offlineWritesInFolder(copy.folder, binding);
         if (!owns(key)) return;
         const uncertain = writes.find((write) => write.uncertain);
-        if (uncertain) return { path, tableId: uncertain.tableId, uncertain: true };
-        if (writes[0]) waiting ??= { path, tableId: writes[0].tableId, uncertain: false };
+        if (uncertain) return { path, datasetId, tableId: uncertain.tableId, uncertain: true };
+        const [first] = writes;
+        if (first) waiting ??= { path, datasetId, tableId: first.tableId, uncertain: false };
       }
       return waiting;
     },

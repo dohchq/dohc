@@ -1880,7 +1880,9 @@ describe("CanvasRuntimeHost", () => {
       files: [before, after].map((p) => ({
         path: p,
         kind: "file",
-        ...(p === path ? { listChangesWaiting: { tableId: "stock", attention: false } } : {}),
+        ...(p === path
+          ? { listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false } }
+          : {}),
       })),
     });
     let refuse: ((reason: Error) => void) | undefined;
@@ -1919,7 +1921,7 @@ describe("CanvasRuntimeHost", () => {
               {
                 path: "Stock/dataset.json",
                 kind: "file",
-                listChangesWaiting: { tableId: "stock", attention: false },
+                listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false },
               },
             ]
           : [],
@@ -1980,7 +1982,9 @@ describe("CanvasRuntimeHost", () => {
           {
             path: "Stock/dataset.json",
             kind: "file",
-            ...(queued ? { listChangesWaiting: { tableId: "stock", attention: false } } : {}),
+            ...(queued
+              ? { listChangesWaiting: { datasetId: "list", tableId: "stock", attention: false } }
+              : {}),
           },
         ],
       }),
@@ -2003,7 +2007,7 @@ describe("CanvasRuntimeHost", () => {
           {
             path: "Stock/dataset.json",
             kind: "file",
-            listChangesWaiting: { tableId: "stock", attention: true },
+            listChangesWaiting: { datasetId: "list", tableId: "stock", attention: true },
           },
         ],
       }),
@@ -2016,6 +2020,34 @@ describe("CanvasRuntimeHost", () => {
       "Stock/dataset.json",
     );
   });
+
+  it.each([
+    [true, "Check list changes"],
+    [false, "List changes waiting"],
+  ])(
+    "opens a list on a server from a home that has none (needs the person: %s)",
+    async (attention, label) => {
+      setupBridge({
+        cloudStatus: async () => ({ connected: true, settled: true, workspaceSynced: false }),
+        listWorkspaceFiles: async () => ({
+          files: [
+            {
+              path: "Stock/dataset.json",
+              kind: "file",
+              listChangesWaiting: { datasetId: "list", tableId: "stock", attention },
+            },
+          ],
+        }),
+      });
+      const { sync: _, ...unsynced } = WORKSPACE as typeof WORKSPACE & { sync?: string };
+      renderHost(vi.fn(), { workspace: unsynced as typeof WORKSPACE });
+      const mark = within(await screen.findByTestId("sync-status"));
+      fireEvent.click(await mark.findByRole("button", { name: label }));
+      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
+        "Stock/dataset.json",
+      );
+    },
+  );
 
   it("keeps the conflict announcement stable across later sync passes", async () => {
     setupBridge({

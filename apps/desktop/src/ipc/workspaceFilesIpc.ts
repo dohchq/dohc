@@ -97,7 +97,9 @@ export function createWorkspaceFilesIpc<
   waitingList?: (
     operation: Operation,
     visible: (path: string) => boolean,
-  ) => Promise<{ path: string; tableId: string; uncertain: boolean } | undefined>;
+  ) => Promise<
+    { path: string; datasetId: string; tableId: string; uncertain: boolean } | undefined
+  >;
   workspaceFileMutations: WorkspaceFileMutationOwner<Event>;
   listOwnedWorkspaceFilesFor(workspace: Workspace): Promise<WorkspacePathListing>;
   lookupOwnedWorkspaceFilesFor(
@@ -319,7 +321,8 @@ export function createWorkspaceFilesIpc<
         const list = await dependencies.waitingList?.(operation, visible);
         operation.assertCurrent();
         if (list) {
-          const listChangesWaiting = { tableId: list.tableId, attention: list.uncertain };
+          const { datasetId, tableId, uncertain: attention } = list;
+          const listChangesWaiting = { datasetId, tableId, attention };
           const marked = listing.files.map((file) =>
             file.path === list.path ? { ...file, listChangesWaiting } : file,
           );

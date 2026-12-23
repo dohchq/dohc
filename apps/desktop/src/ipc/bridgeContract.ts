@@ -798,7 +798,11 @@ export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
   /** A table here has changes this computer keeps for its server. `attention`: they won't go by themselves. */
   listChangesWaiting: z
-    .object({ tableId: z.string().min(1).max(200), attention: z.boolean() })
+    .object({
+      datasetId: z.string().min(1).max(200),
+      tableId: z.string().min(1).max(200),
+      attention: z.boolean(),
+    })
     .strict()
     .optional(),
   kind: z.enum(["file", "database"]),

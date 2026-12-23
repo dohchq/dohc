@@ -189,7 +189,7 @@ const waitingOffline = (host?: string) =>
 const WAITING_SIGN_IN = "Waiting for you to sign in to sync";
 const WAITING_UPDATE = "Waiting for dohc to update this Collection's copy";
 const HOST_EPOCH_RESET =
-  "The Collection's server copy was reset while you were offline. Check the records before saving again.";
+  "This Collection's server may have been reset since you made this change. Check the records before saving again.";
 /** What an offline copy says of a change it did not send. dohc keeps no change to send later. */
 const OFFLINE =
   "dohc did not save this change. This Collection is read-only until it is back online.";
@@ -292,21 +292,26 @@ type Settled = {
   status: TableCellStatus;
   refusal?: { of: TableCellStatus; status: TableCellStatus };
 };
-/** One of the queue's own confirmed changes to a record: the version it was sent with, and the version its receipt gave. */
-type Step = { sent: number; version: number; seq: number };
+/** One of the queue's own confirmed changes to a record: the version it was sent with, the version its receipt gave, and when the person made it. */
+type Step = { sent: number; version: number; seq: number; order: number };
+type Steps = ReadonlyMap<number, Pick<Step, "version" | "order">>;
 /**
  * What the queue knows of a record's version: the latest one, and each step its own confirmed changes took to
  * it, from the version a change was sent with to the version that change left.
  */
-type Known = { version: number; seq: number; steps: Map<number, number> };
-/** The version `steps` lead to from `version`: the record as the queue's own changes left it, and no further. */
-function after(steps: ReadonlyMap<number, number> | undefined, version: number): number {
+type Known = { version: number; seq: number; steps: Steps };
+/**
+ * The version `steps` lead to from `version`: the record as the queue's own changes left it, and no further.
+ * For a change made at `order`, only by changes made before it. One read late from this computer's file can
+ * be older than a change that went, and must not save over it.
+ */
+function after(steps: Steps | undefined, version: number, order = Infinity): number {
   for (
     let next = steps?.get(version);
-    next !== undefined && next > version;
+    next && next.version > version && next.order < order;
     next = steps!.get(version)
   )
-    version = next;
+    version = next.version;
   return version;
 }
 type Shown = { signature: string; status: TableCellStatus };
@@ -317,10 +322,12 @@ type Flight = {
   write?: QueuedWrite;
   /** The request left for the host. Until then the change waits for its save, and nothing ran. */
   handed: boolean;
+  /** The account signed in as it left. */
+  account?: string | null;
 };
 type Saving = { json: string; call: number; ended: Promise<void> };
-/** A record whose version no receipt reported. `lookup`: a page's read left it out, so the queue reads it by its key. `stuck`: that read can't run, or failed. */
-type Unknown = { seq: number; lookup: boolean; stuck: boolean };
+/** A record whose version no receipt reported. `order`: when the newest change that may have moved it was made. `lookup`: a page's read left it out, so the queue reads it by its key. `stuck`: that read can't run, or failed. */
+type Unknown = { seq: number; order: number; lookup: boolean; stuck: boolean };
 type Page = {
   /** The page's view, by which a change knows the page that made it. */
   view: WriteQueuePage | null;
@@ -443,14 +450,16 @@ export class WriteQueue {
   /** Each change main had no room for, as it was then. */
   private readonly unfit = new Map<string, string>();
   private saveCalls = 0;
-  private savesOut = 0;
+  private readonly savesOut = new Set<Promise<void>>();
   private saveFailed = false;
   /** The last save failed or took too long, so changes go without waiting for theirs until one works. */
   private saveSlow = false;
   private saveAsked = false;
   private saveReported = false;
+  /** The changes in this computer's file are here too. */
+  private fileRead = false;
 
-  constructor(private readonly scope: string) {}
+  constructor(readonly scope: string) {}
 
   readonly subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
@@ -485,7 +494,7 @@ export class WriteQueue {
     )
       return "attention";
     if (this.waits.size || this.offlineQueuedCount()) return "waiting";
-    return this.writes.length || this.savesOut ? "pending" : null;
+    return this.writes.length || this.savesOut.size ? "pending" : null;
   }
 
   showChanges(workspaceId: string): void {
@@ -603,7 +612,7 @@ export class WriteQueue {
         const steps = new Map(
           (page.steps.get(recordKey) ?? [])
             .filter((step) => step.seq <= token)
-            .map((step) => [step.sent, step.version]),
+            .map((step) => [step.sent, step]),
         );
         return { values, version: after(steps, shown) };
       },
@@ -625,7 +634,7 @@ export class WriteQueue {
           // The read shows the record after the change that reported no version. A read that leaves the record out says nothing of it.
           if (row) {
             this.unknown.delete(recordKey);
-            this.versions.set(recordKey, this.read(recordKey, row.version, pending.seq));
+            this.versions.set(recordKey, this.read(recordKey, row.version, pending));
           } else {
             pending.lookup = true;
             pending.stuck = false;
@@ -762,7 +771,7 @@ export class WriteQueue {
     const write = this.find(id);
     if (!write || write.state !== "unconfirmed") return;
     this.outcome();
-    if (write.record) this.forget(write.record.key);
+    this.forget(write);
     this.drop(write, DISCARDED);
     this.changed();
     this.pump();
@@ -785,8 +794,30 @@ export class WriteQueue {
   private nextOrder(): number {
     return (this.lastOrder = Math.max(Date.now() * 1000, this.lastOrder + 1));
   }
+  /** The server went out of reach, so what it answered before, or answers late, says nothing of it when it is back. */
   private uncheck(): void {
+    this.checking = null;
     for (const write of this.writes) write.checked = false;
+  }
+  /** The Collection is on a server, as far as anything here knows, so its changes belong to the account signed in there. */
+  ofAccount(): boolean {
+    return (
+      this.moved ||
+      this.rules?.onServer === true ||
+      this.rules?.allowOfflineQueue === true ||
+      [...this.pages].some((page) => page.host?.onServer)
+    );
+  }
+  /** Its changes wait to reach the server the Collection moved to, and nothing here has read it there. */
+  get onlyMoved(): boolean {
+    return this.moved && !this.rules?.onServer && !this.rules?.allowOfflineQueue;
+  }
+  get ended(): boolean {
+    return this.over;
+  }
+  /** Whether this window knows more of the table's changes than their file does. */
+  get knowsFile(): boolean {
+    return this.fileRead;
   }
   /**
    * Another account signed in. What this queue holds belongs to the one
@@ -794,7 +825,9 @@ export class WriteQueue {
    * sent or saved again, and a late answer changes nothing.
    */
   end(): void {
-    if (this.over || !(this.rules?.onServer || this.rules?.allowOfflineQueue)) return;
+    if (this.over || !this.ofAccount()) return;
+    // What the file still holds shows again when its account is back.
+    for (const key of this.wanted().keys()) if (this.kept.has(key)) settledKeys.delete(key);
     this.over = true;
     this.flight?.abort.abort();
     this.flight = null;
@@ -838,6 +871,7 @@ export class WriteQueue {
   /** Takes in the changes this computer kept, in the order they were made, before those made since dohc started. */
   hydrateOfflineWrites(entries: readonly PersistedOfflineWrite[]): void {
     if (this.over) return;
+    this.fileRead = true;
     const onDisk = new Set(entries.map((entry) => entry.key)),
       known = new Set([...this.writes.map((write) => write.key), ...this.kept.keys()]);
     // A change main answered for that is not in the file was lost there, or let go of in another window. Asking again tells which.
@@ -954,7 +988,7 @@ export class WriteQueue {
       ...(discardable ? { discard: () => this.letGo(id) } : {}),
     });
     const file =
-      this.savesOut > 0
+      this.savesOut.size > 0
         ? [
             {
               key: `tx:${this.made}:persist`,
@@ -1040,7 +1074,7 @@ export class WriteQueue {
       ...(write.name !== undefined ? { name: write.name.slice(0, 1050) } : {}),
       operationId: write.operationId,
       values: write.values,
-      baseVersion: write.sent ?? after(steps, write.read ?? write.baseVersion),
+      baseVersion: write.sent ?? after(steps, write.read ?? write.baseVersion, write.order),
       ...(write.sent !== undefined ? { sent: write.sent } : {}),
       ...(byItself ? {} : { uncertain: true as const }),
       ...(write.request ? { sentRequest: write.request } : {}),
@@ -1107,7 +1141,11 @@ export class WriteQueue {
   ): void {
     const call = ++this.saveCalls,
       sent = change.put.map((entry) => [entry.key, JSON.stringify(entry)] as const);
-    this.savesOut++;
+    const timer = setTimeout(() => {
+      if (this.over) return;
+      this.saveSlow = true;
+      this.reportSaves(new Error("Saving took too long."));
+    }, SAVE_WAIT_MS);
     const ended = Promise.resolve()
       .then(() => saveChanges(change))
       .then(
@@ -1115,16 +1153,20 @@ export class WriteQueue {
         (error: unknown) => {
           if (this.over) return;
           for (const key of change.remove) this.forgetting.delete(key);
+          // A newer save of the same changes worked.
+          if (!this.unsaved()) return;
           this.saveFailed = this.saveSlow = true;
           this.reportSaves(error);
         },
       )
       .finally(() => {
-        this.savesOut--;
+        clearTimeout(timer);
+        this.savesOut.delete(ended);
         for (const [key] of sent) if (this.saving.get(key)?.call === call) this.saving.delete(key);
         this.pruneIfEmpty();
         for (const listener of [...anyChange]) listener();
       });
+    this.savesOut.add(ended);
     for (const [key, json] of sent) {
       this.asked.add(key);
       this.saving.set(key, { json, call, ended });
@@ -1138,11 +1180,13 @@ export class WriteQueue {
     { notKept, gone }: OfflineCollectionWritesSaved,
   ): void {
     if (this.over) return;
+    const failed = this.saveFailed || this.saveSlow;
     this.saveFailed = this.saveSlow = false;
     const reasons = new Map(notKept.map(({ key, reason }) => [key, reason]));
     for (const [key, json] of sent) {
+      if ((this.saved.get(key)?.call ?? -1) > call) continue;
       if (reasons.has(key)) this.unfit.set(key, json);
-      else if ((this.saved.get(key)?.call ?? -1) < call) {
+      else {
         this.saved.set(key, { json, call });
         this.unfit.delete(key);
       }
@@ -1154,19 +1198,34 @@ export class WriteQueue {
       this.unfit.delete(key);
     }
     this.forgetGone(gone);
+    // Saving works again, so what an earlier save lost goes now.
+    if (failed) this.syncPersistence();
     // What main forgot may have made room for a change it had none for.
     if (removed.length > 0 && this.unfit.size > 0) {
       this.unfit.clear();
       this.syncPersistence();
     } else this.reportSaves(notKept[0] && new Error(notKept[0].reason));
   }
+  /** Whether the file, as main last answered, lacks a change it should hold or still holds one it should not. */
+  private unsaved(): boolean {
+    const wanted = this.wanted();
+    return (
+      [...this.asked].some((key) => !wanted.has(key)) ||
+      [...wanted].some(([key, entry]) => {
+        const json = JSON.stringify(entry);
+        return json !== this.saved.get(key)?.json && json !== this.unfit.get(key);
+      })
+    );
+  }
   /** One row in Notices while a change here isn't on this computer though it should be. */
   private reportSaves(cause: unknown): void {
     const wanted = this.wanted();
     for (const key of this.unfit.keys()) if (!wanted.has(key)) this.unfit.delete(key);
     if (!this.saveFailed && !this.saveSlow && this.unfit.size === 0) {
-      if (this.saveReported) this.reports()?.onSettled?.(this.saveIdentity());
-      this.saveReported = false;
+      if (this.saveReported && !this.unsaved()) {
+        this.reports()?.onSettled?.(this.saveIdentity());
+        this.saveReported = false;
+      }
       return;
     }
     if (!cause || this.saveReported) return;
@@ -1183,7 +1242,10 @@ export class WriteQueue {
   }
   private retrySaves(): void {
     this.unfit.clear();
-    this.saveFailed = this.saveReported = false;
+    // A save that hangs may never answer, so what it carries goes again.
+    this.saving.clear();
+    this.forgetting.clear();
+    this.saveFailed = this.saveSlow = this.saveReported = false;
     this.saveNow();
   }
   /** Changes another window settled or discarded. Nothing sends them again, and their records are read again. */
@@ -1202,7 +1264,7 @@ export class WriteQueue {
       }
       if (!read) this.outcome();
       read = true;
-      if (write.record) this.forget(write.record.key);
+      this.forget(write);
       this.remove(write);
       for (const page of this.pages) page.host?.unconfirmed(write);
     }
@@ -1214,7 +1276,7 @@ export class WriteQueue {
   async savesSettled(except: string): Promise<void> {
     if (!this.rules || this.rules.workspaceId === except) return;
     this.saveNow();
-    await Promise.all([...this.saving.values()].map((saving) => saving.ended));
+    await Promise.all(this.savesOut);
   }
 
   /**
@@ -1316,7 +1378,7 @@ export class WriteQueue {
       this.outcome();
       for (const write of stale) {
         // The change may have landed, so its record's version is unknown until a read.
-        if (write.record) this.forget(write.record.key);
+        this.forget(write);
         write.doubted = true;
         this.drop(write, RULES_CHANGED, false, false, true);
       }
@@ -1403,9 +1465,11 @@ export class WriteQueue {
 
   /** Whether the change waits for the server's epoch: it was made while the server was out of reach, or may have run. */
   private needsCheck(write: QueuedWrite, rules: WriteQueueRules): boolean {
+    return write.state === "queued" && this.unchecked(write, rules);
+  }
+  private unchecked(write: QueuedWrite, rules: WriteQueueRules): boolean {
     return (
       !!rules.checkChanges &&
-      write.state === "queued" &&
       !write.checked &&
       (write.offlineQueued === true || write.doubted === true)
     );
@@ -1437,7 +1501,7 @@ export class WriteQueue {
         if (still.some((write) => other.has(write.key))) this.outcome();
         for (const write of still)
           if (other.has(write.key)) {
-            if (write.record) this.forget(write.record.key);
+            this.forget(write);
             this.drop(write, HOST_EPOCH_RESET, true, !write.doubted, true);
           } else write.checked = true;
       }
@@ -1491,7 +1555,11 @@ export class WriteQueue {
       // with that version, and the Collection refuses it over a value the person did not see. A change that waited
       // for a read, after a receipt that gave no version, starts from the version that read gave it.
       const expectedVersion = write.record
-        ? after(this.versions.get(write.record.key)?.steps, write.read ?? write.baseVersion)
+        ? after(
+            this.versions.get(write.record.key)?.steps,
+            write.read ?? write.baseVersion,
+            write.order,
+          )
         : 0;
       write.sent = expectedVersion;
       const input: AppBackendJson =
@@ -1518,6 +1586,8 @@ export class WriteQueue {
       handed: false,
     };
     this.flight = flight;
+    // One that may have run is saved once more though nothing in it changed, since main answers whether another window let go of it.
+    if (write.doubted) this.saved.delete(write.key);
     this.changed();
     // The change goes once this computer keeps it with its request, so whatever ends dohc next, the person sees it again.
     if (rules.saveChanges) this.saveNow();
@@ -1526,12 +1596,7 @@ export class WriteQueue {
       this.hand(flight, write);
       return true;
     }
-    const timer = setTimeout(() => {
-      if (this.flight !== flight || flight.handed) return;
-      this.saveSlow = true;
-      this.reportSaves(new Error("Saving took too long."));
-      this.hand(flight, write);
-    }, SAVE_WAIT_MS);
+    const timer = setTimeout(() => this.hand(flight, write), SAVE_WAIT_MS);
     void saving.ended.then(() => {
       clearTimeout(timer);
       this.hand(flight, write);
@@ -1546,6 +1611,7 @@ export class WriteQueue {
     if (
       rules.offline ||
       this.offlineHeld ||
+      this.unchecked(write, rules) ||
       request.revision !== rules.revision ||
       request.revisionSha256 !== rules.revisionSha256 ||
       !collectionChangesAdmitted(rules.workspaceId)
@@ -1555,6 +1621,7 @@ export class WriteQueue {
       return;
     }
     flight.handed = true;
+    flight.account = lastSignedInSessionKey;
     let answer: Promise<{ result: AppBackendJson }>;
     try {
       answer = rules.invoke(request, flight.abort.signal);
@@ -1648,7 +1715,10 @@ export class WriteQueue {
           const row = rows.find((candidate) => JSON.stringify(candidate.id) === record.key);
           this.unknown.delete(record.key);
           if (row) {
-            this.versions.set(record.key, this.read(record.key, row.version, this.seq));
+            this.versions.set(
+              record.key,
+              this.read(record.key, row.version, { ...pending, seq: this.seq }),
+            );
             return;
           }
           // The record is gone, so nothing queued for it can save.
@@ -1692,10 +1762,16 @@ export class WriteQueue {
     }
   }
 
-  /** The record's version is not known until a read returns it. */
-  private forget(recordKey: string): void {
-    this.versions.delete(recordKey);
-    this.unknown.set(recordKey, { seq: this.seq, lookup: false, stuck: false });
+  /** The change may have moved its record's version, which is not known until a read returns it. */
+  private forget({ record, order }: QueuedWrite): void {
+    if (!record) return;
+    this.versions.delete(record.key);
+    this.unknown.set(record.key, {
+      seq: this.seq,
+      order: Math.max(order, this.unknown.get(record.key)?.order ?? 0),
+      lookup: false,
+      stuck: false,
+    });
   }
 
   private confirm(flight: Flight, write: QueuedWrite, receipt: AppBackendJson): void {
@@ -1712,9 +1788,9 @@ export class WriteQueue {
       if (version !== null) {
         // The receipt's version follows the one the change was sent with, and joins the steps that led there.
         const steps = new Map(this.versions.get(write.record.key)?.steps);
-        if (write.sent !== undefined) steps.set(write.sent, version);
+        if (write.sent !== undefined) steps.set(write.sent, { version, order: write.order });
         this.versions.set(write.record.key, { version, seq: this.seq, steps });
-      } else if (write.kind === "edit") this.forget(write.record.key);
+      } else if (write.kind === "edit") this.forget(write);
       else this.versions.delete(write.record.key);
       // A deleted record has no later version for a page's copy of it to move to.
       if (write.kind === "delete")
@@ -1731,7 +1807,7 @@ export class WriteQueue {
         for (const page of this.pages)
           page.steps.set(write.record.key, [
             ...(page.steps.get(write.record.key) ?? []),
-            { sent: write.sent, version, seq: this.seq },
+            { sent: write.sent, version, seq: this.seq, order: write.order },
           ]);
     }
     // An open page shows its table's change. With none open, a notice in the workspace's open shell says the change saved, and in which Collection.
@@ -1798,6 +1874,8 @@ export class WriteQueue {
       this.unsend(flight, write);
       if (write.doubted) write.state = "unconfirmed";
       this.moved = true;
+      // It went before another account signed in, which the Collection may not belong to.
+      if (flight.account && flight.account !== lastSignedInSessionKey) return endForAccount([this]);
       for (const page of this.pages) page.host?.describe();
       // With no page open, only the person can have one read it.
       if (!open) this.remind(true);
@@ -1832,7 +1910,7 @@ export class WriteQueue {
       // The host ran nothing this time: the request names rules it has replaced, so the same request can never save.
       // The host checks the rules before it looks for the request's receipt, so an earlier try with no answer may still have run.
       this.outcome();
-      if (write.record) this.forget(write.record.key);
+      this.forget(write);
       this.drop(write, RULES_CHANGED, false, !write.doubted, true);
       reports?.onError(
         open
@@ -1864,10 +1942,12 @@ export class WriteQueue {
   /**
    * A record's version as a read gave it, after a receipt that gave none. The changes that waited for that read
    * start from it, whatever version their pages showed: nothing else says what the record's version is. A change
-   * made after the read starts from what its own page showed, as any change does.
+   * made after the read starts from what its own page showed, as any change does, and so does one made before the
+   * change that gave no version, which it must not save over.
    */
-  private read(recordKey: string, version: number, seq: number): Known {
-    for (const write of this.writes) if (write.record?.key === recordKey) write.read = version;
+  private read(recordKey: string, version: number, { seq, order }: Unknown): Known {
+    for (const write of this.writes)
+      if (write.record?.key === recordKey && write.order > order) write.read = version;
     return { version, seq, steps: new Map() };
   }
 
@@ -2103,7 +2183,7 @@ export class WriteQueue {
     if (
       this.pages.size === 0 &&
       this.flight === null &&
-      this.savesOut === 0 &&
+      this.savesOut.size === 0 &&
       this.asked.size === 0 &&
       this.writes.length === 0 &&
       this.held.size === 0 &&
@@ -2156,9 +2236,9 @@ export function tableDelivery(workspaceId: string): TableDelivery {
   }
   return result;
 }
-/** Whether this window has the table's queue, which knows more of its changes than their file does. */
-export function holdsTable(tableId: string): boolean {
-  return [...queues.keys()].some((scope) => JSON.parse(scope)[2] === tableId);
+/** Whether this window knows more of the table's changes than their file does. */
+export function holdsTable(workspaceId: string, datasetId: string, tableId: string): boolean {
+  return queues.get(JSON.stringify([workspaceId, datasetId, tableId]))?.knowsFile === true;
 }
 export function showTableChanges(workspaceId: string): void {
   for (const queue of queues.values()) queue.showChanges(workspaceId);
@@ -2180,11 +2260,13 @@ export async function settleTableSaves(except: string, ms: number): Promise<void
 let lastSignedInSessionKey: string | null = null;
 let sessionChangeObserved = false;
 let accounts = 0;
-const accountListeners = new Set<() => void>();
-/** Rises when another account signs in. A page of a Collection on a server opens afresh for each. */
+/** `ended`: the tables whose queues ended, whose pages open afresh. `switched`: another account signed in just now. */
+type AccountListener = (ended: ReadonlySet<string>, switched: boolean) => void;
+const accountListeners = new Set<AccountListener>();
+/** Rises when another account signs in. */
 export const accountGeneration = (): number => accounts;
-/** Runs `listener` when another account signs in, after every queue of a server's Collection ended. */
-export function onAccountChanged(listener: () => void): () => void {
+/** Runs `listener` once the queues of the account before ended: as another signs in, or as a late answer says that a Collection was the earlier one's. */
+export function onAccountChanged(listener: AccountListener): () => void {
   accountListeners.add(listener);
   return () => accountListeners.delete(listener);
 }
@@ -2205,14 +2287,26 @@ export function handleOfflineWriteSessionChange(sessionKey: string | null): void
   sessionChangeObserved = true;
   if (sessionKey === null) return;
   if (lastSignedInSessionKey === sessionKey) return;
+  const first = lastSignedInSessionKey === null;
   lastSignedInSessionKey = sessionKey;
-  clearOfflineWriteQueues();
+  // What someone typed while nobody was signed in goes on once they sign in to the server its Collection moved to.
+  endForAccount(
+    [...queues.values()].filter((queue) => !(first && queue.onlyMoved)),
+    true,
+  );
+}
+function endForAccount(those: readonly WriteQueue[], switched = false): void {
+  const ended = new Set<string>();
+  for (const queue of those) {
+    queue.end();
+    if (queue.ended) ended.add(queue.scope);
+  }
+  if (switched) accounts++;
+  for (const listener of [...accountListeners]) listener(ended, switched);
 }
 /** Ends every queue of a Collection on a server, and opens its pages afresh. */
 export function clearOfflineWriteQueues(): void {
-  for (const queue of [...queues.values()]) queue.end();
-  accounts++;
-  for (const listener of [...accountListeners]) listener();
+  endForAccount([...queues.values()], true);
 }
 /** Whether a table has a queue, for tests of when one goes. */
 export function hasWriteQueueForTests(scope: string): boolean {

@@ -724,8 +724,10 @@ describe("keeping the owner's changes on this computer", () => {
     await show({ place });
     await waitFor(() => expect(backend.readOfflineCollectionWrites).toHaveBeenCalledOnce());
     expect(page.props).toMatchObject({ onServer: true });
-    // Without a copy, this computer knows no epoch to ask about.
-    expect(page.props!.onCheckChanges).toBeUndefined();
+    // Without a copy main can't ask the server, and a change that may have run then waits for the person.
+    await expect(page.props!.onCheckChanges!([id(9)])).resolves.toMatchObject({
+      serverOnline: false,
+    });
     await create();
     expect(sent()[0]).not.toHaveProperty("onlyHere");
     const change = { put: [], remove: [id(9)] };

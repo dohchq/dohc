@@ -242,6 +242,33 @@ describe("the limits", () => {
     expect((await open().save("t", put(write(2)))).notKept).toHaveLength(1);
   });
 
+  it("take a new one in the room of one that goes in the same save", async () => {
+    const store = open();
+    await store.save("t", put(write(1, "x".repeat(MAX_OFFLINE_WRITES_BYTES - 1_000))));
+    expect((await store.save("t", put(write(2, "y".repeat(2_000))))).notKept).toHaveLength(1);
+    const change = { ...remove(1), ...put(write(2, "y".repeat(2_000))), remove: [keyOf(1)] };
+    expect(await store.save("t", change)).toEqual({ notKept: [], gone: [] });
+    expect(await ids()).toEqual([2]);
+  });
+
+  it("keep the newer of two saves of a change after one between them failed", async () => {
+    let broken = false;
+    const store = open({
+      authorize: () => {
+        if (broken) throw new Error("disk full");
+      },
+    });
+    const [first, second, third] = [1, 2, 3].map(() => main.listChangeArrived(put()));
+    await store.save("t", put(write(1, "second")), { arrival: second! });
+    broken = true;
+    await expect(store.save("t", put(write(1, "third")), { arrival: third! })).rejects.toThrow(
+      "disk full",
+    );
+    broken = false;
+    await store.save("t", put(write(1, "first")), { arrival: first! });
+    expect((await open().read("t", signal))[0]!.values.name!.value).toBe("second");
+  });
+
   it("take nothing new while signed out, and still forget", async () => {
     await open().save("t", put(write(1), write(2)));
     const store = open();
@@ -385,17 +412,31 @@ describe("the file of an earlier dohc", () => {
     expect(await readdir(dir)).toEqual([NEW]);
   });
 
-  it("stays, and nothing else is saved, while it can't be removed", async () => {
-    await writeFile(join(dir, OLD), oldFile({ t: { hostEpoch: "epoch-a", ids: [1] } }));
-    const locked = open({
-      authorize: () => {
-        throw new Error("no write now");
+  it("brings nothing back when it couldn't be removed at first", async () => {
+    await writeFile(join(dir, OLD), oldFile({ t: { hostEpoch: "epoch-a", ids: [1, 2] } }));
+    const disk = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
+    let locked = true;
+    vi.doMock("node:fs/promises", () => ({
+      ...disk,
+      rm: async (...[path, options]: Parameters<typeof disk.rm>) => {
+        if (locked && String(path).endsWith(OLD)) throw new Error("EPERM");
+        await disk.rm(path, options);
       },
-    });
-    await expect(locked.save("t", remove(1))).rejects.toThrow("no write now");
-    expect(await readdir(dir)).toEqual([OLD]);
+    }));
+    try {
+      await restart();
+      const store = open();
+      await expect(store.save("t", remove(1))).rejects.toThrow("EPERM");
+      expect((await readdir(dir)).sort()).toEqual([NEW, OLD]);
+      expect((await main.offlineWritesInFolder(dir, "owner")).writes).toHaveLength(2);
+      locked = false;
+      await store.save("t", remove(1));
+      expect(await readdir(dir)).toEqual([NEW]);
+    } finally {
+      vi.doUnmock("node:fs/promises");
+    }
     await restart();
-    expect(await ids()).toEqual([1]);
+    expect(await ids()).toEqual([2]);
   });
 });
 
