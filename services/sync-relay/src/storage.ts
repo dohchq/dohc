@@ -475,9 +475,15 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     path: string,
     sha256: string,
     relaySeq?: number,
+    side: "before" | "after" = "after",
   ) {
     // Filtered payloads omit object IDs. Use the exact source row, or the
     // current file's producing row when reading a listing or a file by path.
+    // A file that replaced another names that file's content as its earlier side.
+    const objectId =
+      side === "before"
+        ? "coalesce(json_extract(l.payload_json, '$.beforeObjectId'), json_extract(l.payload_json, '$.objectId'))"
+        : "json_extract(l.payload_json, '$.objectId')";
     return !!this.db
       .prepare(`WITH revision(seq) AS (
       SELECT coalesce(?, (SELECT state_relay_seq FROM sync_relay_current_files
@@ -487,7 +493,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     WHERE r.workspace_id=? AND r.blob_sha256=? AND EXISTS (
       SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=(SELECT seq FROM revision)
         AND l.workspace_id=r.workspace_id AND (
-          (l.op_kind='moment.append' AND json_extract(l.payload_json, '$.objectId')=r.object_id)
+          (l.op_kind='moment.append' AND ${objectId}=r.object_id)
           OR (l.op_kind='version.create' AND EXISTS (
             SELECT 1 FROM json_each(l.payload_json, '$.forkSnapshots') file
             WHERE file.type='object' AND json_extract(file.value, '$.path')=?

@@ -760,6 +760,7 @@ export interface SyncRelayStorage {
     path: string,
     sha256: string,
     relaySeq?: number,
+    side?: "before" | "after",
   ): boolean;
   sharedLayoutHash(workspaceId: string, original: string): string | null;
   indexSharedLayouts(

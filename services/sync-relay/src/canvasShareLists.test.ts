@@ -583,6 +583,65 @@ describe("recipient canvas layouts", () => {
       expect(await reads(earlier), "history").toEqual(withheld);
   });
 
+  it("names the earlier side of a change by the layout it was, its own or a replaced file's", async () => {
+    const { h, storage } = await seedCanvas();
+    const id = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: RECIPIENT,
+      paths: [CANVAS],
+      access: "edit",
+    });
+    const moved = CANVAS + "/old.md";
+    // The relay has this text only as what a later save started from.
+    const between = example("Between");
+    const edited = example("Edited");
+    const note = "# The old shop\n";
+    for (const content of [between.raw, edited.raw, note])
+      await putBlob(h, OWNER, WORKSPACE, content);
+    await appendLog(h, OWNER, WORKSPACE, [
+      moment(moved, original, {
+        operation: "rename",
+        objectId: "object-layout",
+        beforePath: LAYOUT,
+        beforeContent: original,
+      }),
+      moment(moved, edited.raw, {
+        objectId: "object-layout",
+        beforePath: moved,
+        beforeContent: between.raw,
+      }),
+      // Another file takes its place, and says what it replaced.
+      moment(moved, note, {
+        objectId: "object-note",
+        beforePath: moved,
+        beforeContent: edited.raw,
+        payload: { beforeObjectId: "object-layout" },
+      }),
+    ]);
+    const check = async (handler: SyncRelayHandler) => {
+      const { ops, text } = await readLog(handler, id);
+      expect.soft(ops.slice(-2).map((op) => op.payload)).toMatchObject([
+        {
+          payloadBeforeBlobSha256: sha256(between.clean),
+          payloadAfterBlobSha256: sha256(edited.clean),
+        },
+        { payloadBeforeBlobSha256: sha256(edited.clean), payloadAfterBlobSha256: sha256(note) },
+      ]);
+      for (const { raw } of [between, edited]) {
+        expect.soft(text).not.toContain(sha256(raw));
+        expect.soft(await blobStatus(handler, id, raw)).toBe(404);
+      }
+    };
+    await check(h);
+    // A relay that already recorded layouts by their path alone.
+    const path = storagePath(storage);
+    closeTestStorage(storage);
+    const db = inspectDatabase(path);
+    db.exec(`DELETE FROM sync_relay_layout_revisions WHERE blob_sha256<>'${sha256(original)}';
+      DELETE FROM sync_relay_migrations WHERE migration_id='canvas-layout-revisions-v2'`);
+    db.close();
+    await check(testHandler(reopenTestStorage(path)));
+  });
+
   it("shares a copy of a layout and a file that only looks like one as they are", async () => {
     const { h } = await seedCanvas();
     const id = await createShare(h, OWNER, WORKSPACE, {

@@ -22,7 +22,7 @@ function storedLayout(db: SqliteDb, workspaceId: string, sha256: string) {
 // A rename or fork preserves the file's identity, so a layout stays one through
 // later edits at any path, until it is rewritten as something else. A separate
 // object with the same bytes, even at the same path, has its own history.
-export function recordLayout(
+function recordLayout(
   db: SqliteDb,
   workspaceId: string,
   file: {
@@ -45,6 +45,22 @@ export function recordLayout(
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
+}
+
+/** Records a change's own revision and the earlier side it names, which may have no revision of its own. */
+export function recordMomentLayouts(
+  db: SqliteDb,
+  workspaceId: string,
+  after: Parameters<typeof recordLayout>[2],
+  payloadJson: string,
+) {
+  const payload = JSON.parse(payloadJson);
+  recordLayout(db, workspaceId, {
+    path: payload.payloadBeforePath,
+    blobSha256: payload.payloadBeforeBlobSha256,
+    objectId: payload.beforeObjectId ?? payload.objectId,
+  });
+  recordLayout(db, workspaceId, after);
 }
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
@@ -103,17 +119,19 @@ function recordLayoutPaths(db: SqliteDb) {
 
 // Every file that has been a layout is known by now, so one pass is enough.
 function recordLaterRevisions(db: SqliteDb) {
-  const revisions = db.prepare(`SELECT DISTINCT path, blob_sha256 FROM sync_relay_object_moments
-    WHERE workspace_id=? AND object_id=? AND path IS NOT NULL AND blob_sha256 IS NOT NULL`);
+  const changes = db.prepare(`SELECT m.path, m.blob_sha256, l.payload_json
+    FROM sync_relay_object_moments m JOIN sync_relay_log l ON l.relay_seq=m.relay_seq
+    WHERE m.workspace_id=? AND m.object_id=?`);
   for (const file of db
     .prepare("SELECT DISTINCT workspace_id, object_id FROM sync_relay_layout_revisions")
     .all())
-    for (const row of revisions.all(String(file.workspace_id), String(file.object_id)))
-      recordLayout(db, String(file.workspace_id), {
-        path: row.path,
-        blobSha256: row.blob_sha256,
-        objectId: file.object_id,
-      });
+    for (const row of changes.all(String(file.workspace_id), String(file.object_id)))
+      recordMomentLayouts(
+        db,
+        String(file.workspace_id),
+        { path: row.path, blobSha256: row.blob_sha256, objectId: file.object_id },
+        String(row.payload_json),
+      );
   recordForkedLayouts(db);
 }
 
