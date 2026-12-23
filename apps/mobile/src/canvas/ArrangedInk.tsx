@@ -9,9 +9,6 @@ import type { CameraValues, Carry } from "./useCanvasTouch";
 
 type Elements = Parameters<typeof inkScene>[0];
 
-// The strokes the phone's pen and the desktop's draw with first. They follow the theme.
-const DEFAULT_STROKES = new Set(["#203b39", "#1e1e1e"]);
-
 // The group's native transform, which its own props leave out.
 const CameraG = Animated.createAnimatedComponent(
   G as ComponentType<GProps & { matrix?: number[] }>,
@@ -30,7 +27,7 @@ export const InkMarks = memo(function InkMarks({ marks }: { marks: readonly Mark
   return marks.map((m) => {
     const { x, y, width, height } = m.localBox;
     const color =
-      m.strokeColor && /^#[a-f0-9]{6}$/i.test(m.strokeColor) && !DEFAULT_STROKES.has(m.strokeColor)
+      m.strokeColor && /^#[a-f0-9]{6}$/i.test(m.strokeColor) && m.strokeColor !== "#203b39"
         ? m.strokeColor
         : theme.ink;
     return (
