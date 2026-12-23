@@ -486,9 +486,10 @@ export interface ShareViewDaemonHarness {
   readonly routes: RelayTransportRouteGuard;
   /**
    * The relay connection a production caller passes down to
-   * refreshSharedViewOnce / ShareViewFiles mount reconciliation. It carries NO
-   * `fetch`: the only route to the relay double is through the daemon
-   * transport, so nothing in the exercised path can quietly bypass it.
+   * refreshSharedViewOnce / ShareViewFiles mount reconciliation. Its `fetch`
+   * answers only the grant check the desktop makes itself: every other route
+   * to the relay double is through the daemon transport, so nothing in the
+   * exercised path can quietly bypass it.
    */
   readonly relay: SyncRelayConnection;
   /** A daemon-backed store for one workspace, through production wiring. */
@@ -532,6 +533,12 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
   const bound: SyncRelayConnection = {
     baseUrl: relay.baseUrl,
     token: relay.token,
+    fetch: async (input, init) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      if (!/^\/sync\/shares\/[^/]+\/access$/u.test(pathname))
+        throw new Error(`${pathname} must go through the daemon.`);
+      return relay.fetch!(input, init);
+    },
   };
   const receivedShareEngine = createReceivedShareEngineAccess({
     sessions: () => sessions,

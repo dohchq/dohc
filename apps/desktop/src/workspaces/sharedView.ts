@@ -32,7 +32,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { grantLevels } from "./shareViewReach";
 import { shareViewWriteLevel, writeScopeOfLevels } from "./shareWriteGate";
-import type { ShareViewSelector } from "./shareViewInfo";
+import { shareStillStands, type ShareViewSelector } from "./shareViewInfo";
 import {
   type WorkspaceOperationLease,
   withExclusiveWorkspaceOperation,
@@ -2626,9 +2626,8 @@ async function refreshSharedViewOnce(
       }
     : undefined;
   const preTrackedPaths = input.preTrackedPaths;
-  let pull;
-  try {
-    pull = await input.pull({
+  const readShare = () =>
+    input.pull({
       rootDir: input.rootDir,
       workspaceId: input.workspaceId,
       relay: input.relay,
@@ -2652,6 +2651,19 @@ async function refreshSharedViewOnce(
                 await recordCollisionPaths(records, input.shareId, newlyColliding);
               }
             },
+    });
+  let pull;
+  try {
+    pull = await readShare().catch(async (error: unknown) => {
+      if (!(error instanceof ShareUnavailableError) || !(await shareStillStands(input)))
+        throw error;
+      // The owner saved a file again before its download, and the next list
+      // names only the new version.
+      return readShare().catch((again: unknown) => {
+        throw again instanceof ShareUnavailableError
+          ? new Error("A shared file changed while dohc was downloading it. Try again.")
+          : again;
+      });
     });
   } catch (error) {
     if (error instanceof ShareUnavailableError) {
