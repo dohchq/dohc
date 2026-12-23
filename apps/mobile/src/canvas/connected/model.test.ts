@@ -831,6 +831,66 @@ it("pauses a mounted Room for an upload refresh, never for a reset or a stale Gr
   close();
   data.stop();
 });
+
+it.each<[string, Answer]>([
+  ["offline", "offline"],
+  ["busy", { status: 503 }],
+])("keeps an open Room usable while the server is %s, until a refusal", async (_how, down) => {
+  const { open, server } = fixture();
+  const { data, model, rows, close } = open("owner", async () => {});
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const pin = {
+    workspaceId: data.workspaceId,
+    instance: data.instance,
+    canvasId: id,
+    groupId: group.id,
+    roomId: group.channelWireId,
+    channelName: layout.channelName,
+    canvasTitle: layout.title,
+  };
+  const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
+  const mounted = () => roomBinding(pin, model.snapshot(), listings());
+  const seen = new Set<unknown>();
+  const stop = model.subscribe(() => seen.add(mounted() && "kept"));
+  const drop = () => {
+    for (const call of ["listFiles", "groupsFull", "readText"])
+      server.on("POST", prefix + call, down);
+  };
+
+  // One canvas's own read fails, then every read, then they answer one at a time.
+  server.on("POST", prefix + "readText", down);
+  await data.refresh(views.canvas(id, "a"));
+  expect(rows()[0]?.status).toBe("error");
+  expect(mounted()).toEqual(pin);
+  drop();
+  await model.refresh();
+  expect(model.snapshot().status).toBe("error");
+  expect(mounted()).toEqual(pin);
+  // A Room that isn't open yet still waits for the server.
+  expect(roomBinding(pin, model.snapshot())).toBeNull();
+  server.on("POST", prefix + "groupsFull", chats(group));
+  await data.refresh(views.chats);
+  server.on("POST", prefix + "listFiles", files());
+  await data.refresh(views.files);
+  server.on("POST", prefix + "readText", read(layout));
+  await model.refresh();
+  await expect.poll(() => model.snapshot().status).toBe("ready");
+  expect(mounted()).toEqual(pin);
+  expect([...seen]).toEqual(["kept"]);
+  stop();
+
+  // A refusal is an answer, whatever else fails.
+  drop();
+  server.on("POST", prefix + "groupsFull", { status: 403 });
+  await model.refresh();
+  expect(mounted()).toBeNull();
+  server.on("POST", prefix + "groupsFull", chats({ ...group, archived: true }));
+  await data.refresh(views.chats);
+  expect(mounted()).toBeNull();
+  close();
+  data.stop();
+});
+
 const change = (cursor: number, changed: object): Answer => ({
   status: 200,
   body: { ok: true, cursor: `0.${cursor}.0`, changed },

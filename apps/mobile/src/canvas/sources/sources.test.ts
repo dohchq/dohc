@@ -276,6 +276,50 @@ it("keeps a failed retry on its widget and opens the recovered source on a later
   close();
 });
 
+it("never lets a slow tap bring back what a newer lookup took away", async () => {
+  const s = setup();
+  const slow = deferred<Answer>();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: note }),
+    () => slow.promise,
+    reply({ [ref(1)]: null }),
+  );
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+  const tap = s.open("one");
+  await s.refresh();
+  slow.resolve(reply({ [ref(1)]: note }));
+  await tap;
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.target(ref(1))).toBeNull();
+  expect(s.held.get("widgetNames")).toEqual({});
+  expect(s.push).not.toHaveBeenCalled();
+  close();
+});
+
+it("shows what a lookup found after an earlier tap was told something else", async () => {
+  const s = setup();
+  const slow = deferred<Answer>();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: note }),
+    reply({ [ref(1)]: note }),
+    () => slow.promise,
+  );
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+  const tap = s.open("one");
+  const newer = s.refresh();
+  await tap;
+  slow.resolve(reply({ [ref(1)]: null }));
+  await newer;
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  close();
+});
+
 it("a later tap wins over a slow lookup, even before the first batch finishes", async () => {
   const s = setup([
     { id: "one", reference: ref(1) },
