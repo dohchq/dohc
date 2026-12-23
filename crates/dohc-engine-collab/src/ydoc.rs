@@ -30,6 +30,7 @@
 //!    the whole update before applying, so a truncated update is rejected with
 //!    state unchanged, and the caller persists only bytes an apply accepted.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
@@ -646,6 +647,9 @@ pub struct MarkdownSourceReference {
 /// A wire-facing durable Y.Doc.
 pub struct Ydoc {
     doc: Doc,
+    /// The last projection's blocks, so the next one renders only the blocks
+    /// that changed. See [`render_document`].
+    rendered: Cell<Option<Box<RenderedBody>>>,
 }
 
 impl std::fmt::Debug for Ydoc {
@@ -705,7 +709,10 @@ impl Ydoc {
         doc.get_or_insert_map(ROOT_SCENE_REVISIONS);
         doc.get_or_insert_map(ROOT_SCENE_APP_STATE);
         doc.get_or_insert_map(ROOT_SCENE_ASSETS);
-        Ydoc { doc }
+        Ydoc {
+            doc,
+            rendered: Cell::default(),
+        }
     }
 
     /// The rich-document schema version this note is written in: 2 for a
@@ -1632,6 +1639,24 @@ impl Ydoc {
         self.project_richdoc_with_node_budget(MAX_PROJECTION_NODES)
     }
 
+    fn body_markdown(&self, blocks: Vec<MarkdownNode>) -> ProjectionResult<String> {
+        let earlier = self.rendered.take().unwrap_or_default();
+        #[cfg(any(test, debug_assertions))]
+        let reuses = !earlier.blocks.is_empty();
+        let (markdown, texts) = render_document(&blocks, *earlier)?;
+        #[cfg(any(test, debug_assertions))]
+        if reuses {
+            let afresh = markdown_document(&blocks)?;
+            assert_eq!(
+                markdown, afresh,
+                "a reused block renders as it would afresh"
+            );
+        }
+        self.rendered
+            .set(Some(Box::new(RenderedBody { blocks, texts })));
+        Ok(markdown)
+    }
+
     fn project_richdoc_with_node_budget(
         &self,
         projection_node_budget: usize,
@@ -1686,7 +1711,7 @@ impl Ydoc {
             &mut remaining_nodes,
             &mut source_text_bytes,
         )?;
-        let body_markdown = markdown_document(&children)?;
+        let body_markdown = self.body_markdown(children)?;
         if let Some(Out::Any(Any::String(source))) = meta.get(&txn, FRONTMATTER_SOURCE_META_KEY) {
             let written = written_frontmatter_keys(&frontmatter, &meta, &txn);
             {
@@ -7289,7 +7314,7 @@ fn project_frontmatter(key: &str, value: &Value) -> ProjectionResult<String> {
     Ok(output.into_string())
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum MarkdownNode {
     Text(Vec<TextRun>),
     Element {
@@ -7639,15 +7664,58 @@ fn push_mark(
     Ok(())
 }
 
+/// The blocks of a note body and the Markdown each one rendered to.
+#[derive(Default)]
+struct RenderedBody {
+    blocks: Vec<MarkdownNode>,
+    texts: Vec<String>,
+}
+
 fn markdown_document(children: &[MarkdownNode]) -> ProjectionResult<String> {
+    let rendered = render_nodes(children, "doc", &BTreeMap::new(), "\n\n", false)?;
+    Ok(finish_document(children, &rendered))
+}
+
+/// [`markdown_document`], and each block's part of it. A block's text depends only
+/// on the block, its index and the block before it, so it is taken from
+/// `earlier` when all three are the same there.
+fn render_document(
+    children: &[MarkdownNode],
+    mut earlier: RenderedBody,
+) -> ProjectionResult<(String, Vec<String>)> {
     let attrs = BTreeMap::new();
-    let rendered = render_nodes(children, "doc", &attrs, "\n\n", false)?;
+    let mut texts = Vec::with_capacity(children.len());
+    let mut previous_is_same = true;
+    let rendered = join_nodes(children, "doc", "\n\n", |index, output| {
+        let is_same = earlier.blocks.get(index) == Some(&children[index]);
+        let text = match earlier.texts.get_mut(index) {
+            Some(text) if is_same && previous_is_same => std::mem::take(text),
+            _ => render_node(
+                &children[index],
+                RenderContext {
+                    parent_tag: "doc",
+                    parent_attrs: &attrs,
+                    previous: index.checked_sub(1).map(|previous| &children[previous]),
+                    index,
+                    table_cell: false,
+                },
+            )?,
+        };
+        previous_is_same = is_same;
+        output.push_str(&text)?;
+        texts.push(text);
+        Ok(())
+    })?;
+    Ok((finish_document(children, &rendered), texts))
+}
+
+fn finish_document(children: &[MarkdownNode], rendered: &str) -> String {
     // Blank lines are written `&nbsp;`, so output of only that is an empty
     // note, unless a sealed piece holds it as the file's own text.
-    if markdown_output_is_empty(&rendered) && !children.iter().any(holds_sealed_piece) {
-        Ok(String::new())
+    if markdown_output_is_empty(rendered) && !children.iter().any(holds_sealed_piece) {
+        String::new()
     } else {
-        Ok(trim_js_end(&rendered).to_string())
+        trim_js_end(rendered).to_string()
     }
 }
 
@@ -8621,15 +8689,9 @@ fn render_nodes(
     separator: &str,
     table_cell: bool,
 ) -> ProjectionResult<String> {
-    let mut output = ProjectionBuffer::new();
-    for (index, node) in nodes.iter().enumerate() {
-        if index != 0 && parent_tag == "doc" && joins_mixed_list(&nodes[index - 1], node) {
-            output.push('\n')?;
-        } else if index != 0 {
-            output.push_str(separator)?;
-        }
+    join_nodes(nodes, parent_tag, separator, |index, output| {
         let rendered = render_node(
-            node,
+            &nodes[index],
             RenderContext {
                 parent_tag,
                 parent_attrs,
@@ -8638,7 +8700,24 @@ fn render_nodes(
                 table_cell,
             },
         )?;
-        output.push_str(&rendered)?;
+        output.push_str(&rendered)
+    })
+}
+
+fn join_nodes(
+    nodes: &[MarkdownNode],
+    parent_tag: &str,
+    separator: &str,
+    mut write: impl FnMut(usize, &mut ProjectionBuffer) -> ProjectionResult<()>,
+) -> ProjectionResult<String> {
+    let mut output = ProjectionBuffer::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if index != 0 && parent_tag == "doc" && joins_mixed_list(&nodes[index - 1], node) {
+            output.push('\n')?;
+        } else if index != 0 {
+            output.push_str(separator)?;
+        }
+        write(index, &mut output)?;
     }
     Ok(output.into_string())
 }
@@ -10862,6 +10941,45 @@ mod projection_tests {
             .expect("test update is valid");
         remote
     }
+    #[test]
+    fn only_a_block_that_can_read_differently_renders_again() {
+        let element = |tag: &str, text: &str| MarkdownNode::Element {
+            tag: tag.to_owned(),
+            attrs: BTreeMap::new(),
+            children: (!text.is_empty())
+                .then(|| {
+                    MarkdownNode::Text(vec![TextRun {
+                        text: text.to_owned(),
+                        marks: Vec::new(),
+                    }])
+                })
+                .into_iter()
+                .collect(),
+        };
+        let block = |text: &str| match text {
+            "---" => element("horizontalRule", ""),
+            text => element("paragraph", text),
+        };
+        // Each earlier text is marked, so a text without the mark was rendered.
+        let again = |before: &[&str], after: &[&str]| {
+            let earlier = RenderedBody {
+                blocks: before.iter().map(|text| block(text)).collect(),
+                texts: before.iter().map(|text| format!("kept {text}")).collect(),
+            };
+            let after: Vec<_> = after.iter().map(|text| block(text)).collect();
+            render_document(&after, earlier).expect("renders").1
+        };
+        assert_eq!(
+            again(&["a", "b", "c", "d"], &["a", "B", "c", "d"]),
+            ["kept a", "B", "c", "kept d"]
+        );
+        // A second empty paragraph in a row is written out.
+        assert_eq!(again(&["a", ""], &["", ""]), ["", "&nbsp;"]);
+        // A rule that opens the note is written differently.
+        assert_eq!(again(&["a", "---"], &["---"]), ["***"]);
+        assert_eq!(again(&["a"], &["a", "b"]), ["kept a", "b"]);
+    }
+
     #[test]
     fn hostile_remote_nesting_refuses_before_recursive_projection() {
         let mut child = paragraph("deep");
