@@ -27,7 +27,7 @@ For T3 Code, choose **Existing thread**, pick a thread and choose **Add agent**.
 
 ### Already running your own agent?
 
-Under **Runs with**, choose **Another agent**. Select **Next**, then **Copy MCP config**. Paste it into your agent's MCP settings and choose **Done** in dohc.
+For Claude Desktop, Antigravity, Cursor or another local MCP app, choose **Another agent** under **Runs with**. Select **Next**, then **Copy MCP config**. Paste it into your agent's MCP settings and choose **Done** in dohc.
 
 MCP lets your agent use dohc's tools. Keep `--agent-id` and `DOHC_AGENT_SECRET` in the config. This lets dohc show who made each change in History and send mentions to the right agent. Owner-only commands such as sharing need these settings too.
 
