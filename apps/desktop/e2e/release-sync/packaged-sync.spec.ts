@@ -97,6 +97,9 @@ const conflictsOf = (page: Page, workspaceId: string) =>
       ).conflicts.length,
     workspaceId,
   );
+const syncIsOn = async (page: Page) =>
+  (await page.getByRole("switch", { name: "Sync this workspace" }).getAttribute("aria-checked")) ===
+  "true";
 /** The person's own files, by content. */
 function filesIn(root: string): Record<string, string> {
   const found: Record<string, string> = {};
@@ -184,6 +187,11 @@ test.afterEach(async ({}, info) => {
           })
           .catch(() => say(`no screenshot of ${pc.name}`));
       }
+    for (const pc of running) {
+      const notices = pc.page?.getByTestId("notice-toasts").innerText({ timeout: 2_000 });
+      say(`${pc.name} shows: ${(await notices?.catch(() => "no notice")) ?? "nothing"}`);
+      say(`${pc.name} logged:\n${pc.log}`);
+    }
     // Only the home itself: the other pages hold sign-in codes and addresses with keys in them.
     for (const page of chrome.contexts().flatMap((context) => context.pages()))
       if (await page.locator(".cv-root").count())
@@ -310,9 +318,10 @@ test("a home with work syncs, survives an outage, and stops after sign-out", asy
       { timeout: 60_000 },
     );
     // It appears once the server holds the home and its lists.
-    await within("the home is on the server", 240, () =>
-      one.page.getByTestId("cloud-sync-code").isVisible(),
-    );
+    await within("the home is on the server", 240, async () => {
+      if (!(await syncIsOn(one.page))) throw new Error("Sync switched itself off.");
+      return one.page.getByTestId("cloud-sync-code").isVisible();
+    });
     await closeCanvasSyncSettings(one.page);
   });
   const firstBearers = new Set(server.bearers);

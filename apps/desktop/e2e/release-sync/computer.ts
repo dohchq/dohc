@@ -16,6 +16,8 @@ export interface Computer {
   browser?: Browser;
   page: Page;
   errors: string[];
+  /** The end of what the app itself printed. */
+  log: string;
 }
 
 export function computer(name: string, app: string, folder: string): Computer {
@@ -36,6 +38,7 @@ export function computer(name: string, app: string, folder: string): Computer {
     app,
     page: undefined as unknown as Page,
     errors: [],
+    log: "",
   };
 }
 
@@ -77,9 +80,9 @@ export async function start(pc: Computer): Promise<Page> {
     ],
     { env, stdio: ["ignore", "pipe", "pipe"], cwd: pc.home },
   );
-  let log = "";
+  pc.log = "";
   for (const stream of [child.stdout, child.stderr])
-    stream.on("data", (chunk) => (log = (log + String(chunk)).slice(-8_192)));
+    stream.on("data", (chunk) => (pc.log = (pc.log + String(chunk)).slice(-64_000)));
   pc.child = child;
   const portFile = join(pc.profile, "DevToolsActivePort");
   let port = 0;
@@ -87,7 +90,7 @@ export async function start(pc: Computer): Promise<Page> {
     .poll(
       () => {
         if (child.exitCode !== null)
-          throw new Error(`${pc.name}: the app exited with ${child.exitCode}.\n${log}`);
+          throw new Error(`${pc.name}: the app exited with ${child.exitCode}.\n${pc.log}`);
         if (!existsSync(portFile) || statSync(portFile).mtimeMs < began - 1000) return 0;
         return (port = Number(readFileSync(portFile, "utf8").split("\n")[0]) || 0);
       },

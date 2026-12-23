@@ -11,8 +11,23 @@ concurrency:
   group: packaged-sync-trial-${{ github.sha }}
   cancel-in-progress: true
 jobs:
+  # The same gate several times over, to see how often it fails.
+  copies:
+    runs-on: ubuntu-24.04
+    strategy: { matrix: { copy: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with: { name: rc-desktop-Windows-x64, run-id: 51386144241, github-token: "${{ github.token }}", path: packaged }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with: { name: "copy-${{ matrix.copy }}", path: packaged, retention-days: 1, if-no-files-found: error }
+  repeat:
+    needs: copies
+    strategy: { fail-fast: false, matrix: { copy: [1, 2, 3, 4] } }
+    uses: ./.github/workflows/packaged-sync.yml
+    with: { runner: windows-2025, artifact: "copy-${{ matrix.copy }}" }
   # The gate itself, on packages another run built.
   carry:
+    if: contains(github.event.head_commit.message, 'full trial')
     runs-on: ubuntu-24.04
     strategy: { matrix: { os: [Windows, Linux] } }
     steps:
@@ -25,6 +40,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "desktop-${{ matrix.os }}-x64", path: packaged, retention-days: 1, if-no-files-found: error }
   gate:
+    if: contains(github.event.head_commit.message, 'full trial')
     needs: carry
     strategy:
       fail-fast: false
@@ -36,6 +52,7 @@ jobs:
     with: { runner: "${{ matrix.runner }}", artifact: "${{ matrix.artifact }}" }
   # The same on packages built from this commit, the way desktop-release.yml builds them, unsigned.
   build:
+    if: contains(github.event.head_commit.message, 'full trial')
     strategy:
       fail-fast: false
       matrix:
@@ -64,6 +81,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: "fresh-${{ matrix.os }}-x64", path: "apps/desktop/release/**", retention-days: 1, if-no-files-found: error }
   gate-fresh:
+    if: contains(github.event.head_commit.message, 'full trial')
     needs: build
     strategy:
       fail-fast: false
@@ -74,10 +92,12 @@ jobs:
     uses: ./.github/workflows/packaged-sync.yml
     with: { runner: "${{ matrix.runner }}", artifact: "${{ matrix.artifact }}" }
   gate-mac:
+    if: contains(github.event.head_commit.message, 'full trial')
     uses: ./.github/workflows/packaged-sync-mac.yml
     with: { version: 0.4.1-trial.1, channel: nightly }
   # The same check against a server without the list fix. Every one of these must fail.
   broken:
+    if: contains(github.event.head_commit.message, 'full trial')
     name: broken-${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 40
