@@ -563,6 +563,10 @@ async function startRealStack(
               path,
             });
             expect(doc.markdown).toContain(expectedText);
+            // documentRead answers from the live edits the server accepted. The server's copy
+            // has them once they are in the log, which is where a desktop reads them.
+            const file = await phoneOp<{ text?: string }>("readText", { path });
+            expect(file.text).toContain(expectedText);
           },
           { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
         );
