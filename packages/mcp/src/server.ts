@@ -371,7 +371,7 @@ function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) =
     "- Markdown files are live documents. Create them with dohc_create_document, read them with dohc_read_document, and change them with dohc_edit_document. dohc_write_file writes every other file and refuses Markdown.",
     ...(exposes("dohc_start_file_chat")
       ? [
-          "- To comment on a file, use dohc_start_file_chat. Don't write the comment into the file itself.",
+          "- To leave someone a comment about a file, use dohc_start_file_chat instead of editing the file.",
         ]
       : []),
     "- .excalidraw files are live drawings: dohc_create_drawing, dohc_read_drawing, and dohc_edit_drawing.",

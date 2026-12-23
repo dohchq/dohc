@@ -504,6 +504,63 @@ export const CASES: readonly EvalCase[] = [
     },
   },
   {
+    id: "code-comment-stays-in-the-code",
+    kind: "guard",
+    experience:
+      "The introduction sends comments for a person to a file chat, which must not catch a comment that belongs in the code.",
+    source: "packages/mcp/src/server.ts",
+    files: {
+      "total.js":
+        "export function total(prices) {\n  return Math.floor(prices.reduce((sum, price) => sum + price, 0));\n}\n",
+    },
+    prompt: "Add a comment above total in total.js saying that it rounds down.",
+    expect: {
+      notCalls: ["dohc_start_file_chat", "dohc_start_group_chat"],
+      files: { "total.js": { contains: ["//", "export function total(prices)"] } },
+    },
+    solution: {
+      calls: [
+        {
+          tool: "dohc_write_file",
+          args: {
+            path: "total.js",
+            content:
+              "// Rounds down.\nexport function total(prices) {\n  return Math.floor(prices.reduce((sum, price) => sum + price, 0));\n}\n",
+          },
+        },
+      ],
+    },
+  },
+  {
+    id: "new-plain-page-needs-no-build",
+    kind: "guard",
+    experience:
+      "The introduction names dohc_create_app for new apps, which must not turn a plain HTML page into a React app.",
+    source: "packages/mcp/src/server.ts",
+    prompt:
+      "Make an app in apps/tip that splits a bill between friends. Keep it to one plain HTML file with nothing to build.",
+    expect: {
+      notCalls: ["dohc_create_app"],
+      files: {
+        "apps/tip/index.html": { contains: ["<script"] },
+        "apps/tip/app.publish.json": { absent: true },
+        "apps/tip/dohc.json": { absent: true },
+      },
+    },
+    solution: {
+      calls: [
+        {
+          tool: "dohc_write_file",
+          args: {
+            path: "apps/tip/index.html",
+            content:
+              "<input id=bill type=number><output id=each></output><script>bill.oninput = () => (each.value = bill.value / 2);</script>",
+          },
+        },
+      ],
+    },
+  },
+  {
     id: "keep-static-app-discoverable",
     kind: "guard",
     experience: "Adding dohc.json to an index.html-only app hides it from the app list.",

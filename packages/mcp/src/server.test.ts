@@ -529,7 +529,7 @@ describe("share-level tool profiles", () => {
       return client.getInstructions() ?? "";
     };
     const owner = await introduction();
-    expect(owner).toContain("To comment on a file, use dohc_start_file_chat.");
+    expect(owner).toContain("To leave someone a comment about a file, use dohc_start_file_chat");
     expect(owner).toContain("Start a new app with dohc_create_app.");
     const comment = await introduction("--share-access", "comment");
     expect(comment).toContain("dohc_start_file_chat");
