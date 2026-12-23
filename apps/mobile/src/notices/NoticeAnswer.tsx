@@ -54,10 +54,13 @@ export function AnswerStatus({ answer }: { answer: NoticeAnswerView }) {
 export function NoticeAnswer({
   answer,
   stackedAs,
+  landing = false,
   questionRef,
 }: {
   answer: NoticeAnswerView;
   stackedAs?: string;
+  /** Its answer has just gone, and the next question is about to take its place, so it offers no Discard. */
+  landing?: boolean;
   /** The question's own element, for VoiceOver's focus. */
   questionRef?: Ref<ViewInstance>;
 }) {
@@ -166,7 +169,7 @@ export function NoticeAnswer({
             </Landed>
           ))
         : null}
-      {answer.marks.map((mark) => (
+      {(landing ? [] : answer.marks).map((mark) => (
         <LocalFooter
           key={mark.operationId}
           mark={mark}

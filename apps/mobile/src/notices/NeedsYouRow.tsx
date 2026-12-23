@@ -1,7 +1,7 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
 import { useMemo, useSyncExternalStore } from "react";
-import { StyleSheet, Text } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useOutboxState } from "../conversation/useOutbox";
 import { ChevronRight, CircleHelp } from "../icons";
@@ -56,29 +56,30 @@ export function NeedsYouRow() {
   if (waiting === 0) return null;
   const label = noticesWords.questionsNeedYou(waiting, truncated);
   return (
-    <RipplePressable
-      give={WIDE_GIVE}
-      radius={16}
-      clipStyle={styles.clip}
-      accessibilityRole="button"
-      accessibilityLabel={label}
-      onPress={() => router.push("/needs-you")}
-      android_ripple={ripple(theme)}
-      style={({ pressed }) => [
-        styles.row,
-        { backgroundColor: theme.raised, borderColor: theme.raisedLine },
-        pressFill(theme, pressed),
-      ]}
-    >
-      <CircleHelp size={20} color={theme.warning} strokeWidth={2} />
-      <Text style={[styles.label, { color: theme.ink }]}>{label}</Text>
-      <ChevronRight size={18} color={theme.subtle} strokeWidth={2} />
-    </RipplePressable>
+    <View style={styles.inset}>
+      <RipplePressable
+        give={WIDE_GIVE}
+        radius={16}
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        onPress={() => router.push("/needs-you")}
+        android_ripple={ripple(theme)}
+        style={({ pressed }) => [
+          styles.row,
+          { backgroundColor: theme.raised, borderColor: theme.raisedLine },
+          pressFill(theme, pressed),
+        ]}
+      >
+        <CircleHelp size={20} color={theme.warning} strokeWidth={2} />
+        <Text style={[styles.label, { color: theme.ink }]}>{label}</Text>
+        <ChevronRight size={18} color={theme.subtle} strokeWidth={2} />
+      </RipplePressable>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  clip: { marginHorizontal: 16, marginTop: 8, marginBottom: 4 },
+  inset: { marginHorizontal: 16, marginTop: 8, marginBottom: 4 },
   row: {
     flexDirection: "row",
     alignItems: "center",
