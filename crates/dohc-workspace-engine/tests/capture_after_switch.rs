@@ -21,11 +21,12 @@ pub(crate) const WS: &str = "ws-capture-after-switch";
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
 pub(crate) struct Home {
-    pub(crate) scratch: ScratchDir,
     pub(crate) transport: InProcessTransport<EngineService>,
     pub(crate) handle: WorkspaceHandle,
     id: std::sync::atomic::AtomicU64,
     relay: Option<Value>,
+    // Last, so the engine lets go of its files before the folder is deleted.
+    pub(crate) scratch: ScratchDir,
 }
 
 impl Home {
