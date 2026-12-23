@@ -136,8 +136,11 @@ export interface OwnerDatasetData {
     cursor: DatasetCursor;
     checkpointSha256: string;
   }>;
-  /** The approved rules without their source. A synced Collection's copy answers offline. */
-  approvedRevision(datasetId: string): Promise<DatasetRevision>;
+  /**
+   * The approved rules without their source. A synced Collection's copy answers with the ones it
+   * has, also offline. With `current`, its server does.
+   */
+  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
   /** With `after`, the owner's server returns the journal from there, when it fits. */
   invoke(
     input: LocalDatasetInvocation & { after?: DatasetCursor },
@@ -1169,7 +1172,8 @@ export function routeEachDataset(
     },
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
-    approvedRevision: async (datasetId) => (await target(datasetId)).approvedRevision(datasetId),
+    approvedRevision: async (datasetId, options) =>
+      (await target(datasetId)).approvedRevision(datasetId, options),
     prepareMigrationCandidate: async (value) => {
       const authority = await target(value.revision.datasetId);
       if (!authority.prepareMigrationCandidate)

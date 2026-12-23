@@ -582,7 +582,7 @@
       "owner"
     ],
     "name": "dohc_call",
-    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made the operations, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the operation code, your input reaches it unchanged and a guess may save, so read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
+    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -615,7 +615,7 @@
         "idempotencyKey": {
           "type": "string",
           "pattern": "^[A-Za-z0-9._:-]{1,128}$",
-          "description": "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and it saves once. If that is refused, read the records before you use a new key."
+          "description": "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. If that is refused, read the records before you use a new key."
         }
       },
       "required": [

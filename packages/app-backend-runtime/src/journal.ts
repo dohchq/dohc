@@ -831,10 +831,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
     )
       return corrupt("This retry's saved result does not match the Collection's history.");
     if (row.payload_sha256 !== payloadSha256)
-      throw new JournalError(
-        "conflict",
-        "This retry key was already used for different values. Start a new response.",
-      );
+      throw new JournalError("conflict", "This retry key was already used for different values.");
     return {
       revision: event.cursor.revision,
       payloadSha256: event.payloadSha256,

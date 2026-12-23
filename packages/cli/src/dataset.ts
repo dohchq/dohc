@@ -804,7 +804,7 @@ export const DatasetCallRequest = datasetAction({
     ),
   idempotencyKey: retryKey
     .describe(
-      "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and it saves once. If that is refused, read the records before you use a new key.",
+      "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. If that is refused, read the records before you use a new key.",
     )
     .optional(),
 });

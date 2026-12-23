@@ -263,7 +263,7 @@ it("saves a call by name once when its answer is lost, before and after a field 
   await approve(f, review);
   expect(await byName(...ada)).toMatchObject({ kind: "refused", code: "unknown_field" });
   await expect(byName("add", { values: { "Full name": "Ada" } }, "add-ada")).rejects.toThrow(
-    "read the records, because an earlier try may be saved",
+    `This retry key was already used for different values. To try again, send the same call with idempotencyKey "add-ada" and expectedDatasetId "${id(1)}", which never saves twice. Before you use a new key, read the records`,
   );
   expect(await names("Full name")).toEqual(["Ada"]);
   await byName("add", { values: { "Full name": "Bo" } }, "add-bo");

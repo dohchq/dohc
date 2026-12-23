@@ -5,7 +5,7 @@ import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { describe, expect, it, vi } from "vitest";
-import { isDatasetOwnerOnly, readError } from "./errorWords";
+import { CollectionServerUnreachableError, isDatasetOwnerOnly, readError } from "./errorWords";
 import { createDatasetHandler } from "./datasetIpc";
 import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspaces/localDatasetHost";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
@@ -499,6 +499,83 @@ describe("a call by name", () => {
     });
   });
 
+  describe("when the copy on this computer is behind its server", () => {
+    // Someone swapped the two names on the server, which still accepts a change made under the old rules.
+    const swapped = structuredClone(generatedDefinition);
+    const fields = swapped.tables[0]!.fields;
+    const [first, second] = [title, maker].map((fieldId) =>
+      fields.find((field) => field.fieldId === fieldId)!,
+    );
+    [first!.name, second!.name] = [second!.name, first!.name];
+    const onServer = describeDatasetRevision({
+      definition: swapped,
+      revision: 4,
+      schemaSql: files["data/schema.sql"]!,
+      operationSource: files["data/operations.js"]!,
+    });
+    function behind(server: () => Promise<typeof approved>) {
+      const made = calls(async () => ({ ...answer, result: { rows: [], nextCursor: null } }));
+      const asked = vi.fn(server);
+      made.remote.approvedRevision.mockImplementation((async (
+        _id: string,
+        options?: { current?: boolean },
+      ) => (options?.current ? asked() : approved)) as never);
+      return { ...made, asked };
+    }
+
+    it("saves a change in the field that has the name now", async () => {
+      const { remote, f, asked } = behind(async () => onServer);
+      await f.handler("agent", request);
+      expect(asked).toHaveBeenCalledOnce();
+      expect(remote.invoke.mock.calls[0]![0]).toMatchObject({
+        revision: 4,
+        revisionSha256: onServer.revisionSha256,
+        input: { values: { [maker]: "Ship" } },
+      });
+    });
+
+    it("reads from the copy, and asks the server about a name it lacks", async () => {
+      const { remote, f, asked } = behind(async () => {
+        const later = structuredClone(swapped);
+        later.tables[0]!.fields.find(({ fieldId }) => fieldId === title)!.name = "Owner";
+        return describeDatasetRevision({
+          definition: later,
+          revision: 5,
+          schemaSql: files["data/schema.sql"]!,
+          operationSource: files["data/operations.js"]!,
+        });
+      });
+      const read = (field: string) =>
+        f.handler("agent", {
+          ...request,
+          operation: "listTasks",
+          input: { sort: { field, direction: "asc" } },
+        });
+      await read("Title");
+      expect(asked).not.toHaveBeenCalled();
+      expect(remote.invoke.mock.calls[0]![0]).toMatchObject({ revision: 3 });
+      await read("Owner");
+      expect(asked).toHaveBeenCalledOnce();
+      expect(remote.invoke.mock.calls[1]![0]).toMatchObject({
+        revision: 5,
+        input: { sort: { fieldId: title, direction: "asc" } },
+      });
+    });
+
+    it("sends no change, and still explains a wrong name, while the server is out of reach", async () => {
+      const { remote, f } = behind(async () => {
+        throw new CollectionServerUnreachableError("dohc could not reach example.com.");
+      });
+      await expect(f.handler("agent", request)).rejects.toThrow(
+        /^dohc could not reach example\.com\. To try again, send the same call/,
+      );
+      expect(
+        await f.handler("agent", { ...request, input: { values: { Titel: "Ship" } } }),
+      ).toMatchObject({ kind: "refused", code: "unknown_field" });
+      expect(remote.invoke).not.toHaveBeenCalled();
+    });
+  });
+
   // A lost answer, a busy Collection and a used key can look the same here, so one text is true for all.
   it.each(["dohc could not reach example.com.", "This Collection is being updated.", "conflict"])(
     "says how to send a change again safely after: %s",
@@ -507,7 +584,7 @@ describe("a call by name", () => {
         throw new Error(problem);
       });
       await expect(f.handler("agent", request)).rejects.toThrow(
-        `${problem.replace(/\.$/, "")}. To try again, send the same call with idempotencyKey "ship-1", which never saves twice. Before you use a new key, read the records, because an earlier try may be saved.`,
+        `${problem.replace(/\.$/, "")}. To try again, send the same call with idempotencyKey "ship-1" and expectedDatasetId "${datasetId}", which never saves twice. Before you use a new key, read the records, because an earlier try may be saved.`,
       );
       const read = f.handler("agent", { ...request, operation: "listTasks", input: {} });
       await expect(read).rejects.toThrow(new Error(problem));

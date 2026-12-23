@@ -129,14 +129,14 @@ If a custom action refuses a view, update its source and review the change befor
 Use the Collection controls for permitted reads and edits, or call an approved operation by its name:
 
 ```sh
-dohc dataset call '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","operation":"OPERATION_NAME","idempotencyKey":"REQUEST_ID","input":{}}'
+dohc dataset call '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","operation":"OPERATION_NAME","idempotencyKey":"<new key>","input":{}}'
 dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","limit":50}'
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made the operations.
-An action you wrote gets `input` unchanged, so it decides what a wrong value does.
-Add `expectedDatasetId` to refuse a call, or its retry, when another Collection now has that path.
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made every operation.
+An action you wrote gets `input` unchanged, so it decides what a wrong value does. In a Collection with one, every operation takes field IDs.
+Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.

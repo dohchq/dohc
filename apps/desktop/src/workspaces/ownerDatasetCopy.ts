@@ -575,11 +575,11 @@ export async function createOwnerDatasetCopy(
         updating = null;
       }));
   };
-  /** Waits for an update, up to `limitMs`, and says whether it finished. */
-  const updatedWithin = (limitMs: number) => {
+  /** Waits for `work`, up to `limitMs`, and says whether it finished. */
+  const within = (limitMs: number, work: Promise<void>) => {
     let limit: ReturnType<typeof setTimeout> | undefined;
     return Promise.race([
-      update().then(() => true),
+      work.then(() => true),
       new Promise<false>((resolve) => {
         limit = setTimeout(() => resolve(false), limitMs);
       }),
@@ -595,7 +595,7 @@ export async function createOwnerDatasetCopy(
       return shown;
     }
     if (signedOut) throw signInFirst();
-    const answered = await updatedWithin(firstOpenMs);
+    const answered = await within(firstOpenMs, update());
     authorize(signal);
     const now = kept();
     if (now) return now;
@@ -929,7 +929,7 @@ export async function createOwnerDatasetCopy(
       const admit = async (input: { datasetId: string; operationId: string }) => {
         selected(input.datasetId);
         // A change takes its rules from the saved copy, so it needs no request first.
-        // The server refuses a change made under rules it no longer has.
+        // The server checks it against the rules it has now.
         const saved = archived ? null : replica.state();
         const savedWrite = saved
           ? describe(saved.checkpoint.definitionJson).operations.find(
@@ -1015,20 +1015,27 @@ export async function createOwnerDatasetCopy(
             throw error;
           }
         },
-        async approvedRevision(datasetId) {
+        async approvedRevision(datasetId, options) {
           selected(datasetId);
-          // Names follow the rules the server has now, so this waits for it while it answers.
-          if (!kept()) await current(signal);
-          else if (!fresh() && !signedOut && reachable !== false) await updatedWithin(slowMs);
-          authorize(signal);
+          await current(signal);
           if (archived)
             throw Error(
               "This Collection is archived. Reconnect and restore it before using its records.",
             );
           const saved = replica.state();
-          return saved
-            ? parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson))
-            : remote.approvedRevision(datasetId);
+          const known = saved && parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson));
+          // Signed out, a change is refused before it goes anywhere, so the copy's rules do.
+          if (known && (!options?.current || signedOut)) return known;
+          const approved = await remote.approvedRevision(datasetId).catch((error: unknown) => {
+            authorize(signal);
+            throw error instanceof TypeError ? unreachable() : error;
+          });
+          authorize(signal);
+          // The copy reads only under rules it has. An update already running may predate these.
+          if (approved.revisionSha256 !== known?.revisionSha256)
+            await within(firstOpenMs, (updating ?? Promise.resolve()).then(update));
+          authorize(signal);
+          return approved;
         },
         async invoke(input) {
           const admitted = await admit(input);

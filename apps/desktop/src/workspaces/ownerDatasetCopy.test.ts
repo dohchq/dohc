@@ -171,6 +171,10 @@ it("persists real owner reads across restart, catches up, refuses offline writes
   const remote = {
     invoke,
     invokeMany,
+    async approvedRevision() {
+      if (offline) throw new TypeError("fetch failed");
+      return (await host.approvedArtifacts(actor, scope)).revision;
+    },
     async describe() {
       if (denied) throw new Error("Workspace not found.");
       if (offline) throw new TypeError("fetch failed");
@@ -422,7 +426,7 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       result: kept.result,
       copy: { offline: false },
     });
-    // A call by name goes by the rules the server has now, not the ones this copy last saw.
+    // A call by name goes by the rules this copy has, and by the server's when it asks for those.
     await copy.close();
     copy = await createOwnerDatasetCopy(options);
     expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
@@ -447,16 +451,29 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       candidateId: change.candidateId,
       checkpointSha256: change.checkpointSha256,
     });
-    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
+    const rules = (options?: { current: boolean }) =>
+      copy.data(remote, source, signal).approvedRevision(id(1), options);
+    const update = Promise.withResolvers<void>();
+    held = update.promise;
+    expect(await rules()).toEqual(revision);
+    // The update already running began before the rename, so the copy waits for the next one too.
+    const asked = rules({ current: true });
+    held = undefined;
+    update.resolve();
+    expect(await asked).toEqual(next);
+    const latest = { ...read, revision: 2, revisionSha256: next.revisionSha256 };
+    expect(await copy.data(remote, source, signal).invoke(latest)).toMatchObject({
+      result: kept.result,
+    });
+    expect(await rules()).toEqual(next);
     archived = true;
-    await expect(copy.data(remote, source, signal).approvedRevision(id(1))).rejects.toThrow(
-      "This Collection is archived.",
-    );
+    await vi.waitFor(() => expect(rules()).rejects.toThrow("This Collection is archived."));
     archived = false;
-    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
+    await vi.waitFor(() => expect(rules()).resolves.toEqual(next));
     // A server out of reach leaves the rules this copy has.
     offline = true;
-    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
+    expect(await rules()).toEqual(next);
+    await expect(rules({ current: true })).rejects.toThrow("dohc could not reach relay");
   } finally {
     await copy.close();
     await host.close();

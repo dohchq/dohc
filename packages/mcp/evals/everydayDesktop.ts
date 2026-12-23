@@ -1633,7 +1633,7 @@ export async function createEverydayDesktop(
           return {
             kind: "refused",
             code: "idempotency_key_required",
-            message: `${req.operation} changes records, so send an idempotencyKey you choose for this one change.`,
+            message: `${req.operation} changes records, so send an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with the same key and it saves once.`,
           };
         const answer = (await handleDataset({
           action: "invoke",
