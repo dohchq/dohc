@@ -2688,6 +2688,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     versionId: string;
     objectId: string;
     epochLogFloor: number;
+    inPlace?: boolean;
   }): CurrentFileStateRow | null | "reset" {
     return currentFilesStorage.currentObjectFile(this, input);
   }

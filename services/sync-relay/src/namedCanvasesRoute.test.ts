@@ -311,6 +311,84 @@ it("opens the newest canvas and says where each of its widgets opens", async () 
   });
 });
 
+it("keeps showing a file after a conflicting change to it is refused", async () => {
+  const { storage, write, rewrite, open } = await fixture();
+  const plan = async () => (await open()).canvas!.references[refs.plan];
+  await rewrite("docs/plan.md", "plan", "docs/plan.md", "saved first");
+  const saved = await plan();
+  expect(saved).toMatchObject({ kind: "file", path: "docs/plan.md" });
+  const newest = () =>
+    storage.objectMoment({ workspaceId: ws, versionId: "main", objectId: "plan" })!.momentId;
+  const before = newest();
+  await write("docs/plan.md", "from a device that never saw it", { objectId: "plan" });
+  // The refused save is still the newest entry in the file's history.
+  expect(newest()).not.toBe(before);
+  expect(await plan()).toEqual(saved);
+});
+
+it("never brings back the other copy of a file two devices renamed, once it is deleted", async () => {
+  const { write, open } = await fixture();
+  const plan = async () => (await open()).canvas!.references[refs.plan];
+  for (const path of ["docs/first.md", "docs/second.md"])
+    await write(path, "docs/plan.md", {
+      objectId: "plan",
+      operation: "rename",
+      beforePath: "docs/plan.md",
+      beforeContent: "docs/plan.md",
+    });
+  expect(await plan()).toMatchObject({ path: "docs/second.md" });
+  await write("docs/second.md", "docs/plan.md", {
+    objectId: "plan",
+    operation: "delete",
+    beforePath: "docs/second.md",
+    beforeContent: "docs/plan.md",
+  });
+  expect(await plan()).toEqual({ kind: "unavailable" });
+});
+
+it("never brings back the other copy of a file two devices renamed, once another file takes its place", async () => {
+  const { write, open } = await fixture();
+  const plan = async () => (await open()).canvas!.references[refs.plan];
+  const rename = (path: string, beforePath: string) =>
+    write(path, "docs/plan.md", {
+      objectId: "plan",
+      operation: "rename",
+      beforePath,
+      beforeContent: "docs/plan.md",
+    });
+  await rename("docs/first.md", "docs/plan.md");
+  await rename("docs/second.md", "docs/plan.md");
+  // Refused, because the second name is taken.
+  await rename("docs/second.md", "docs/first.md");
+  const save = (objectId: string, beforeContent: string, content: string) =>
+    write("docs/second.md", content, { objectId, beforePath: "docs/second.md", beforeContent });
+  await save("plan", "docs/plan.md", "final");
+  expect(await plan()).toMatchObject({ path: "docs/second.md" });
+  // An offline device's save of a deleted file that had the same name and text.
+  await save("deleted-file", "final", "other");
+  expect(await plan()).toEqual({ kind: "unavailable" });
+});
+
+it("never brings back a file moved to a private name", async () => {
+  const { write, open } = await fixture();
+  const plan = async () => (await open()).canvas!.references[refs.plan];
+  const change = (path: string, operation: "rename" | "delete", beforePath: string) =>
+    write(path, "docs/plan.md", {
+      objectId: "plan",
+      operation,
+      beforePath,
+      beforeContent: "docs/plan.md",
+    });
+  for (const [path, operation, beforePath] of [
+    ["docs/.env.plan", "rename", "docs/plan.md"],
+    ["docs/again.md", "rename", "docs/.env.plan"],
+    ["docs/.env.plan", "delete", "docs/.env.plan"],
+  ] as const) {
+    await change(path, operation, beforePath);
+    expect(await plan(), `${operation} ${path}`).toEqual({ kind: "unavailable" });
+  }
+});
+
 it("opens the canvas it is asked for, and none when that one can't open", async () => {
   const { open } = await fixture();
   expect((await open({ workspaceId: ws, canvasId: ids.older })).canvas).toMatchObject({
@@ -433,12 +511,14 @@ it("opens the first widgets of a canvas with too many, and leaves the rest close
 });
 
 it("keeps the canvas when one widget's work is unusable", async () => {
-  const { storage, place, open } = await fixture();
+  const { storage, open } = await fixture();
   // Longer than a browser takes, though the server holds it.
-  const long = `${"d/".repeat(600)}collection.yaml`;
-  place(long, "long");
-  const pathOf = storage.currentObjectPath.bind(storage);
-  storage.currentObjectPath = (input) => (input.objectId === "tasks" ? long : pathOf(input));
+  const path = `${"d/".repeat(600)}collection.yaml`;
+  const fileOf = storage.currentObjectFile.bind(storage);
+  storage.currentObjectFile = (input) =>
+    input.objectId === "tasks"
+      ? { path, blobSha256: "a".repeat(64), contentKind: "text" }
+      : fileOf(input);
   const { canvas } = await open();
   expect(canvas!.references[refs.tasks]).toEqual({ kind: "unavailable" });
   expect(canvas!.references[refs.plan]).toMatchObject({ kind: "file" });

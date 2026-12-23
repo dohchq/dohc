@@ -1851,11 +1851,13 @@ export interface SyncRelayStorage {
     email: import("./accountEmails").AccountEmail | null,
     nowMs: number,
   ): void;
+  /** The object's current file. With `inPlace`, null once a later moment names another path or deletes it. */
   currentObjectFile(input: {
     workspaceId: string;
     versionId: string;
     objectId: string;
     epochLogFloor: number;
+    inPlace?: boolean;
   }): CurrentFileStateRow | null | "reset";
   currentFileBlobSha256(input: {
     workspaceId: string;

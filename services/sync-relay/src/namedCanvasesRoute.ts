@@ -179,14 +179,16 @@ export function createNamedCanvasesRoute(options: {
       const shown = fileSideOf(reach)!;
       const fileOf = (target: { versionId: string; objectId: string }) => {
         if (target.versionId !== "main") return null;
-        const path = storage.currentObjectPath({
+        // The newest entry in a file's history may be a change the server refused, which leaves the file as it was.
+        const current = storage.currentObjectFile({
           workspaceId,
           versionId: "main",
           objectId: target.objectId,
+          epochLogFloor,
+          inPlace: true,
         });
-        if (path === null || visibleSharePath(shown, path) !== path) return null;
-        const current = currentMainFile(context, workspaceId, path, epochLogFloor);
-        return current && { path, ...current };
+        if (current === null || current === "reset") return null;
+        return visibleSharePath(shown, current.path) === current.path ? current : null;
       };
       let published: Map<string, string[]> | undefined;
       const destination = (target: WorkTarget | undefined): BrowserCanvasDestination => {
