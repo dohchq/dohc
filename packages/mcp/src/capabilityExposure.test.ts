@@ -32,14 +32,15 @@ it("sends no one to the retired Live documents screen in tool descriptions", asy
 });
 
 it.each(["view", "comment", "edit"] as const)(
-  "offers canvas reads without widget changes at %s",
+  "offers canvas reads at %s, and moving a widget only at Edit",
   async (level) => {
     const names = (await advertisedCapabilityTools(level)).map((tool) => tool.name);
     expect(names).toEqual(
       expect.arrayContaining(["dohc_read_canvas", "dohc_list_canvases", "dohc_links_work"]),
     );
-    for (const tool of ["dohc_place_widget", "dohc_update_widget", "dohc_remove_widget"])
+    for (const tool of ["dohc_place_widget", "dohc_remove_widget"])
       expect(names).not.toContain(tool);
+    expect(names.includes("dohc_update_widget")).toBe(level === "edit");
   },
 );
 

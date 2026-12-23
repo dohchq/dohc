@@ -920,10 +920,12 @@ async function mcpSection(): Promise<{ text: string; version: string }> {
         ? `Available only in a shared workspace with ${shareLevels.join(" or ")} access.`
         : tool.name === "dohc_write_file" || tool.name === "dohc_edit_document"
           ? "Available on an existing file in a received canvas with Edit access."
-          : shared.has(tool.name)
-            ? ""
-            : (NOT_SHARED[tool.name] ??
-              "Changes the workspace, so a shared view does not offer it."),
+          : tool.name === "dohc_update_widget"
+            ? "Available in a received canvas with Edit access, for bounds only."
+            : shared.has(tool.name)
+              ? ""
+              : (NOT_SHARED[tool.name] ??
+                "Changes the workspace, so a shared view does not offer it."),
       args,
       returnsText,
     ]

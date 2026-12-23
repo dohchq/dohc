@@ -17,6 +17,7 @@ import {
   isKnownCard,
   isWorkCard,
   sharedSource,
+  type Layout,
   workReferences,
   type SharedList,
 } from "../../canvasLayout";
@@ -43,6 +44,7 @@ import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
 import type { Camera, Placement, Report, Source } from "./types";
 import { CanvasHistory } from "./CanvasHistory";
+import { useSharedMoves } from "./useSharedMoves";
 import "./shell.css";
 
 type Props = {
@@ -59,6 +61,10 @@ type Props = {
   refreshCauses: RefreshCauses;
   accessEnded: boolean;
   allowsFor: (path: string) => PathAllows;
+  // Whether this person has Edit on the canvas itself, so may move its widgets.
+  canArrange: boolean;
+  // Brings the owner's latest copy in now.
+  pull: () => Promise<unknown>;
   // `heading`: the section a link names, where the file opens.
   onOpenFile: (path: string, heading?: HeadingTarget) => void;
   // The Document Collections this share includes. A file widget on one's
@@ -79,11 +85,13 @@ const LATER: Record<"room" | "browser", string> = {
   browser: "Web pages don't open in shared canvases.",
 };
 
-// A received canvas as its owner arranged it. It reads the layout and looks up
-// the widgets' sources in the share's copy, and changes neither.
+// A received canvas. It reads the layout and looks up the widgets' sources in the
+// share's copy, and writes to neither. A person with Edit moves and resizes the
+// widgets open to them by asking the server, which changes the owner's layout.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { canArrange, pull } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
     (path: string) => {
@@ -93,19 +101,24 @@ export function SharedCanvas(props: Props) {
     [collectionFolders],
   );
   const session = useWorkspaceSession();
+  // The newest layout read, there before it renders.
+  const saved = useRef<Layout | null>(null);
   const canvas = useWorkspaceQuery(session, {
     key: `shared-canvas:${canvasId}`,
     manual: true,
-    load: async () => {
+    load: async (signal) => {
       const { layout } = await readLayout(workspaceId, canvasId);
       const references = workReferences(layout.cards);
       const sources = references.length
         ? await resolveCards(workspaceId, references, new Map(), sharedSource)
         : new Map<string, Source | SharedList>();
+      if (!signal.aborted) saved.current = layout;
       return { layout, sources };
     },
   });
-  const reread = canvas.retry;
+  const retry = canvas.retry;
+  const reading = useRef<Promise<void>>(Promise.resolve());
+  const reread = useCallback(() => (reading.current = retry()), [retry]);
   // A pull lists the files again, and can bring a new layout or sources.
   useEffect(() => void reread(), [reread, files, revision]);
   useEffect(() => {
@@ -126,11 +139,34 @@ export function SharedCanvas(props: Props) {
   // A granted list's changes report here, and go only while this person may make them.
   useCanvasListChanges(workspaceId, writable, changeReports);
 
+  const onScreen = useRef<readonly Placement[]>([]);
+  const { held, move } = useSharedMoves({
+    enabled: canArrange,
+    shownBounds: (id) => onScreen.current.find((card) => card.id === id)?.bounds,
+    savedBounds: (id) => saved.current?.cards.filter(isKnownCard).find((c) => c.id === id)?.bounds,
+    send: async (id, from, to) =>
+      (await bridge().moveSharedWidgets({ workspaceId, canvasId, moves: [{ id, from, to }] }))
+        .moved,
+    refresh: async () => {
+      await pull();
+      const before = saved.current;
+      void reread();
+      // A pull that changed the canvas starts its own read, which replaces this one.
+      let read;
+      do await (read = reading.current);
+      while (read !== reading.current);
+      if (saved.current === before) throw new Error("The canvas could not be read again.");
+    },
+    onChanged: () =>
+      report("This widget changed before your move was saved. Move it again if you still want to."),
+    onFailed: (error) => report("dohc could not move this widget.", error),
+  });
+
   const value = canvas.value;
-  const { placements, lists, apps } = useMemo(() => {
+  const { cards, lists, apps } = useMemo(() => {
     const lists = new Map<string, SharedList>();
     const apps = new Map<string, string>();
-    const placements = (value?.layout.cards ?? []).filter(isKnownCard).map((card) => {
+    const cards = (value?.layout.cards ?? []).filter(isKnownCard).map((card) => {
       if (isBrowserCard(card)) return placement(card, browserCardSource(card));
       if (card.reference === "room") return placement(card, { kind: "room" });
       const source = value?.sources.get(card.reference);
@@ -139,8 +175,19 @@ export function SharedCanvas(props: Props) {
       lists.set(card.id, { ...source, ...(isWorkCard(card) && { view: card.view }) });
       return placement(card, undefined);
     });
-    return { placements, lists, apps };
+    return { cards, lists, apps };
   }, [value]);
+  const placements = useMemo(
+    () =>
+      cards.map((card) => {
+        const bounds = held.get(card.id);
+        return bounds ? { ...card, bounds } : card;
+      }),
+    [cards, held],
+  );
+  useLayoutEffect(() => {
+    onScreen.current = placements;
+  }, [placements]);
   const [available, setAvailable] = useState(new Map<string, string>());
   const mark = useCallback((id: string, reference: string | null) => {
     setAvailable((previous) => {
@@ -176,6 +223,18 @@ export function SharedCanvas(props: Props) {
   const linked = useMemo(
     () => (checked && unchecked ? { ...checked, access: "read-only" as const } : checked),
     [checked, unchecked],
+  );
+  // Only what opens here moves. The server refuses the rest.
+  const canMove = useCallback(
+    (id: string) => {
+      const source = cards.find((card) => card.id === id)?.source;
+      if (source?.kind === "room") return checked != null;
+      const app = apps.get(id);
+      return (
+        source?.kind === "file" || lists.has(id) || (app !== undefined && available.get(id) === app)
+      );
+    },
+    [cards, lists, apps, available, checked],
   );
   const roomUnchecked = unchecked ? (
     <RetryRow testId="shared-room-unchecked" onRetry={() => void askRoom()}>
@@ -407,6 +466,7 @@ export function SharedCanvas(props: Props) {
           onCamera={(next) => void (camera.current = next)}
           onFocus={setActive}
           onExpand={(id) => setExpanded(expanded === id ? null : id)}
+          {...(canArrange ? { onMove: move, canMove } : {})}
           tabs={false}
           renderTitle={renderTitle}
           renderBody={renderBody}

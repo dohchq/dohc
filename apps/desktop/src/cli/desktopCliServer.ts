@@ -99,6 +99,7 @@ import type {
   StopOwnerLiveDocumentResult,
   SyncStatusResult,
 } from "../ipc/bridgeContract";
+import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
 import type { ResumeOwnerLiveDocumentResult } from "@dohc/workspace-contracts/live-note";
 import type { OwnerLiveStopAgain } from "../ipc/relaySharesIpc";
 import type {
@@ -218,6 +219,10 @@ interface DesktopCliServerDependencies<State> {
   receivedCanvas?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
   ): Promise<CliResultByVerb["canvasRead"]>;
+  moveReceivedWidgets?(
+    operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
+    moves: MoveWidgets,
+  ): Promise<boolean>;
   // Canvas web pages a Room's agent may use (cli/browser.ts).
   browser?(): CliBrowser | undefined;
   // Whether a canvas widget's app is open; undefined before the windows can say.
@@ -965,6 +970,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         : {}),
       ...(shareView && dependencies.receivedCanvas
         ? { receivedCanvas: () => withAttachment(dependencies.receivedCanvas!) }
+        : {}),
+      ...(shareId && dependencies.moveReceivedWidgets
+        ? {
+            moveReceivedWidgets: attached(async (operation, moves: MoveWidgets) => {
+              if (canvasShareId(operation.workspace) !== shareId)
+                throw new Error("Reopen this shared canvas.");
+              return dependencies.moveReceivedWidgets!(operation, moves);
+            }),
+          }
         : {}),
       canvasLink: (reference) =>
         withAttachment(async (operation) => {

@@ -31,8 +31,9 @@ type MomentAuthor = NonNullable<VersionedTextMomentSummary["authors"]>[number];
 
 // Main supplies how an author reads and looks. An agent working for this computer's
 // person reads as the configured agent name, and any other agent as
-// "Agent". This computer's person reads as their name; any other person is
-// left unnamed. A Collection automation
+// "Agent". This computer's person reads as their name. Another person is named
+// only for a change their server recorded, such as moving a widget on a canvas
+// shared with them. A Collection automation
 // reads as its name and the Collection it belongs to; null leaves any other
 // automation on the moment's origin label. Each author looks as chats draw them.
 export interface EngineMomentAuthorNames {
@@ -40,8 +41,8 @@ export interface EngineMomentAuthorNames {
   agent(author: Extract<MomentAuthor, { kind: "agent" }>): string | undefined;
   person(author: Extract<MomentAuthor, { kind: "human" }>): string | undefined;
   automation(automationId: string): { name: string; collection?: string } | null;
-  /** Who an automation ran for, or null for the workspace owner and device-local people. */
-  automationPerson(userId: string): string | null;
+  /** An account by its name here, or null for the workspace owner and device-local people. */
+  accountPerson(userId: string): string | null;
   named(author: Extract<MomentAuthor, { kind: "named" }>): string;
   presentations(authors: readonly MomentAuthor[]): ActorPresentation[];
 }
@@ -160,7 +161,12 @@ function engineMomentBaseForIpc(
       ? (shownAgentName(author.agentName) ?? names.agent(author))
       : undefined;
   const personAuthorName =
-    author?.kind === "human" && !("humanName" in author) ? names.person(author) : undefined;
+    author?.kind === "human" && !("humanName" in author)
+      ? (names.person(author) ??
+        (moment.metadata.origin === "sync"
+          ? (names.accountPerson(author.humanId) ?? undefined)
+          : undefined))
+      : undefined;
   const liveAuthorName =
     author !== undefined && isSnapshotPerson(author) ? authorLabel(author, names) : undefined;
   const automationAuthor =
@@ -206,7 +212,7 @@ function automationAuthorOf(
 ): EngineMomentRecord["automationAuthor"] {
   const automation = names.automation(author.automationId);
   if (automation === null) return undefined;
-  const person = author.onBehalfOf === undefined ? null : names.automationPerson(author.onBehalfOf);
+  const person = author.onBehalfOf === undefined ? null : names.accountPerson(author.onBehalfOf);
   return { ...automation, ...(person === null ? {} : { person }) };
 }
 

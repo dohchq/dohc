@@ -12,6 +12,15 @@ const OWNER_ONLY = {
   run: "never-a-run",
   paths: "none",
 } as const satisfies SocketAdmission;
+// A person with Edit on a shared canvas may move and size its widgets, so the
+// handler sends that to the server, which checks their access each time.
+const SHARED_MOVES = {
+  ...OWNER_ONLY,
+  receivedShare: "standalone",
+  readOnlyWorkspace: "handler-decides",
+} as const satisfies SocketAdmission;
+const SHARED =
+  "On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone.";
 const REASON =
   "Only the owning home can change a canvas layout. Shared profiles omit it; the socket refuses received shares and read-only workspaces, and the handler checks the canvas, run and widget revision each time.";
 const UNDO =
@@ -41,7 +50,7 @@ export const CANVAS_WRITE_DECLARATIONS = {
       verb: "canvasUpdate",
       input: CanvasUpdateInput,
       result: CanvasUpdateResult,
-      admission: OWNER_ONLY,
+      admission: SHARED_MOVES,
     },
     cli: {
       command: ["canvas", "update"],
@@ -55,17 +64,19 @@ export const CANVAS_WRITE_DECLARATIONS = {
       ],
       notes: [
         "Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again.",
+        SHARED,
         UNDO,
       ],
       example: [...EXAMPLE, "--bounds", '{"x":0,"y":0,"width":748,"height":470}'],
     },
     mcp: {
       tool: "dohc_update_widget",
-      levels: ["owner"],
+      levels: ["owner", "edit"],
       hints: "change",
       group: "files-and-links",
-      reason: REASON,
-      description: `Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. ${UNDO}`,
+      reason:
+        "The owning home changes any widget. A person with Edit on a shared canvas changes only bounds, and the server checks their access, the widget and its last bounds each time. The handler checks the canvas, run and widget revision.",
+      description: `Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. ${SHARED} Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. ${UNDO}`,
     },
   },
   canvasRemove: {

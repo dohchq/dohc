@@ -26,7 +26,7 @@ import { joinedByAnother } from "../ipc/joinedAccountWords";
 import type { NoticeTarget } from "../notices/noticeTarget";
 import { matchesShortcut } from "../shortcuts/shortcutRegistry";
 import { bridge } from "./bridge";
-import { markerId } from "./canvas/canvasStore";
+import { marker, markerId } from "./canvas/canvasStore";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -141,6 +141,7 @@ function View(props: SharedWorkspaceViewProps) {
   const session = useWorkspaceSession();
   const refreshRef = useRef<(trigger?: Trigger) => Promise<ShareViewRefresh>>(async () => "stale");
   const retrySharedView = useCallback(() => void refreshRef.current(), []);
+  const pullQuietly = useCallback(() => refreshRef.current("background"), []);
   const notices = useShellError(workspaceId, retrySharedView);
   const { reportShellError, reportShellFailure, showSuccessNotice, showWarningNotice } = notices;
   const { clearIdentity, clearKind } = notices;
@@ -306,6 +307,8 @@ function View(props: SharedWorkspaceViewProps) {
     let collections = false;
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
+      // This person's agent moved a widget on the owner's canvas. The next pull shows it if this fails.
+      if (event.pullShare) void pullQuietly().catch(NOOP);
       if (!event.pathSetChanged && !event.paths?.length) return;
       // A Collection added or changed after the view opened needs the list
       // that opens it as a Collection, not as its descriptor file.
@@ -321,7 +324,7 @@ function View(props: SharedWorkspaceViewProps) {
       stop();
       clearTimeout(timer);
     };
-  }, [ready, damaged, workspaceId, reloadFiles, reloadDatasets]);
+  }, [ready, damaged, workspaceId, reloadFiles, reloadDatasets, pullQuietly]);
   const filesFailed = files.error;
   useEffect(() => {
     if (filesFailed)
@@ -851,11 +854,9 @@ function View(props: SharedWorkspaceViewProps) {
     !otherAccount &&
     !accountUnverified &&
     (view.fileLevels && !learnedChangedAccess ? view.fileLevels.rootLevel === "edit" : writable);
-  const pathWritable = useCallback(
+  const editable = useCallback(
     (path: string): boolean => {
       if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
-      // Only the owner arranges a canvas.
-      if (markerId(path)) return false;
       if (sharedCollectionLevel(view.collectionFolders ?? [], path, "edit") === "view")
         return false;
       if (view.fileLevels && !learnedChangedAccess) {
@@ -875,6 +876,8 @@ function View(props: SharedWorkspaceViewProps) {
       writable,
     ],
   );
+  // A canvas's layout file changes only through the server, a widget at a time.
+  const pathWritable = useCallback((path: string) => !markerId(path) && editable(path), [editable]);
   const allowsFor = useCallback(
     (path: string) => pathAllows({ shareView: true, shareViewWritable: pathWritable(path) }, path),
     [pathWritable],
@@ -902,7 +905,7 @@ function View(props: SharedWorkspaceViewProps) {
   const selectedRefusal =
     canSendChanges && !selectedWritable
       ? selected && markerId(selected)
-        ? "Only the owner can arrange this canvas."
+        ? "To arrange this canvas, move its widgets in Canvas."
         : isIncludedList(selected)
           ? "Only the owner can change how this list is set up."
           : "This folder is view-only."
@@ -1174,6 +1177,8 @@ function View(props: SharedWorkspaceViewProps) {
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
+                canArrange={!view.savedVersion && editable(marker(canvasId))}
+                pull={pullQuietly}
                 onOpenFile={selectFile}
                 collectionFolders={view.collectionFolders ?? NO_FOLDERS}
                 renderCollection={(folder) => collectionPage(folder, true)}

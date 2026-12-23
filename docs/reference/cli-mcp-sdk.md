@@ -577,7 +577,7 @@ Returns `{ canvases: { folder, title, widgetCount, drawing? }[] }`.
 
 ### `dohc_read_canvas`
 
-Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views, revisions or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.
+Inspect a canvas in this home or the canvas shared with you. A shared canvas includes only available files and granted lists, with no saved views or occupied bounds. A private Room run reads its own canvas; other agents can pass `canvas` (from dohc_list_canvases) or omit it when the home has one canvas. Returns title, folder, optional drawing path, work references and widgets with placement IDs and bounds in canvas coordinates. In this home, each widget also has its saved view and a revision for dohc_update_widget and dohc_remove_widget, and occupied gives the bounds of the Room and web pages. With Edit on a shared canvas, each widget has a revision for moving it with dohc_update_widget. For an arrow anchor, use x + u × width and y + v × height on its widget. Resolve references with dohc_links_work. Use file tools for authorized files.
 
 - `canvas`: `string`
 
@@ -585,9 +585,9 @@ Returns `{ title, folder, references, widgets: { id, bounds, view?, reference, r
 
 ### `dohc_update_widget`
 
-Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+Change a list widget's view, or a page, app or list widget's bounds, on a canvas in this home. On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone. Pass widgetId and revision from dohc_read_canvas, with view, bounds or both. A new view replaces the old one; omit view or bounds to keep it. A calendar needs a date field and a board needs a field to group by, in field. Refused if someone changed the widget since: read the canvas again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
-Changes the workspace, so a shared view does not offer it.
+Available in a received canvas with Edit access, for bounds only.
 
 - `canvas`: `string`
 - `widgetId`: `UUID`. Required.
@@ -1531,7 +1531,7 @@ dohc canvas update <widget-id> [options]
 
 Change a widget's view or bounds.
 
-Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
+Pass --view, --bounds or both. A new --view replaces the old one; omit --view or --bounds to keep it. Refused if someone changed the widget since: run canvas show again. On a canvas someone shared with you with Edit, pass only bounds: it moves the widget for everyone. For a run dohc started, Undo run in History restores the whole canvas layout, and skips it if anyone changed that canvas since.
 
 - `--revision <revision>`: The revision canvas show gave for this widget.
 - `--view <json>`: Show a list in this view.

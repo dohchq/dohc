@@ -1,6 +1,6 @@
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   datasetPrincipalKey,
   describeDatasetRevision,
@@ -10,6 +10,7 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { appBuild, limits } from "./datasetTestFixture";
+import { relayError } from "./errors";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import { readAccountUsage, writeAccountPlan } from "./storage/accountPlans";
@@ -484,6 +485,77 @@ describe("sharing a canvas", () => {
       }),
     );
     expect(response.status).toBe(404);
+  });
+  it("lets an editor move an included list and app, only while each is open to them", async () => {
+    const { h, host, storage, publish, shareId } = await sharedApp();
+    const [appReference, listReference] = ["A".repeat(43), "L".repeat(43)];
+    const target = {
+      kind: "transactionalCollection",
+      datasetId: definition.datasetId,
+      tableId: definition.tables[0]!.tableId,
+    };
+    const at = (x: number) => ({ x, y: 0, width: 440, height: 320 });
+    const layout = JSON.stringify({
+      version: 1,
+      id: CANVAS.slice(7),
+      title: "Print fair",
+      channelName: "Print fair",
+      roomId: ROOM,
+      cards: [
+        { id: id(21), reference: appReference, z: 1, bounds: at(0) },
+        { id: id(22), reference: listReference, z: 2, bounds: at(500) },
+      ],
+    });
+    await putBlob(h, OWNER, WS, layout);
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [moment(`${CANVAS}/canvas.dohc.json`, layout, { objectId: "layout", originSeq: 0 })],
+      {
+        originId: "layout",
+        workReferences: [{ reference: listReference, target, createdAtMs: 1 }],
+      },
+    );
+    const move = async (card: string, from: number, to: number, server = h) =>
+      (
+        await post(server, BEN, `/sync/shares/${shareId}/canvas-moves`, {
+          canvasId: CANVAS.slice(7),
+          moves: [{ id: card, from: at(from), to: at(to) }],
+        })
+      ).status;
+    expect(await move(id(21), 0, 10)).toBe(409);
+    expect((await publish()).status).toBe(200);
+    expect(await move(id(21), 0, 10)).toBe(200);
+    expect(await move(id(22), 500, 510)).toBe(200);
+    // A server that no longer serves apps, and an app whose list's file is gone.
+    expect(await move(id(21), 10, 20, testHandler(storage, { datasetHost: host }))).toBe(409);
+    const missing = vi.spyOn(host, "servedPublication").mockImplementation(() => {
+      throw relayError("app_collection_missing");
+    });
+    expect(await move(id(21), 10, 20)).toBe(409);
+    missing.mockRestore();
+    host.archiveDataset(ownerAuth, scope);
+    expect(await move(id(22), 510, 520)).toBe(409);
+    // The app is still published to them, but its source is gone, so it doesn't open.
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [
+        moment("app/index.ts", "", {
+          objectId: "lib",
+          originSeq: 1,
+          operation: "delete",
+          beforePath: "app/index.ts",
+          beforeContent: "source",
+          afterPath: null,
+          afterContent: null,
+        }),
+      ],
+      { originId: "lib" },
+    );
+    expect(await move(id(21), 10, 20)).toBe(409);
   });
   it("publishes only the chosen build to one recipient and ends old launches", async () => {
     const { h, open, base, app, publish, shareId, grantId, candidate, bundle, bytes, source } =

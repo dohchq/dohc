@@ -92,6 +92,8 @@ interface Props {
   // A move that takes time to save settles its promise either way, and the
   // widget stays where it was dropped until then.
   onMove?(id: string, bounds: Bounds): void | Promise<void>;
+  // Which widgets onMove takes. Without it, onMove takes every one.
+  canMove?(id: string): boolean;
   onReuse?(id: string, canvas: string): void;
   onExpand(id: string): void;
   onRemove?(id: string): void;
@@ -394,6 +396,7 @@ function CanvasStageInner(props: Props) {
     if (measured.width > 0 && measured.height > 0) cachedRect.current = measured;
     return measured;
   };
+  const movable = (id: string) => !!props.onMove && (!props.canMove || props.canMove(id));
   const center = () => viewport(rect(), props.tabs).center;
   const local = ({ x, y }: Point) => {
     const r = rect();
@@ -741,7 +744,7 @@ function CanvasStageInner(props: Props) {
     if (!hand && event.button === 0 && p && target !== card && p.id !== activeId)
       props.onFocus(p.id);
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
-    const grip = props.onMove && target.closest<HTMLElement>(".cv-grip");
+    const grip = p && movable(p.id) ? target.closest<HTMLElement>(".cv-grip") : null;
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
     // The paper showing between a card's header and body pans like the canvas around it.
     const pan = hand || event.button === 1 || !p || target === card;
@@ -1023,7 +1026,7 @@ function CanvasStageInner(props: Props) {
       const [x, y] = dir;
       if (p) {
         const step = event.shiftKey ? 1 : 8;
-        if (props.onMove)
+        if (movable(p.id))
           move(p.id, adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step));
       } else {
         const c = shown.current;
@@ -1142,7 +1145,8 @@ function CanvasStageInner(props: Props) {
             });
           const source = p.source;
           // An unavailable widget has no kind to size to until its source opens again.
-          const { onMove, onRemove } = props;
+          const { onRemove } = props;
+          const onMove = movable(p.id) ? props.onMove : undefined;
           const size = source && widgetSize(source);
           if (!expanded && size && onMove && (b.width !== size.width || b.height !== size.height))
             actions.push({
@@ -1201,14 +1205,13 @@ function CanvasStageInner(props: Props) {
                     aria-description={
                       expanded
                         ? "Double-click or press Enter to restore"
-                        : props.onMove
+                        : onMove
                           ? "Drag or use arrow keys to move. Alt plus arrow keys to resize. Double-click or press Enter to expand."
                           : "Double-click or press Enter to expand"
                     }
                     onDoubleClick={() => {
                       // Without moving, a grip press starts no gesture, so travel is the last pan's.
-                      if (expanded || !props.onMove || travel.current <= CLICK_PX)
-                        props.onExpand(p.id);
+                      if (expanded || !onMove || travel.current <= CLICK_PX) props.onExpand(p.id);
                     }}
                   >
                     <div className="cv-title" id={`cv-title-${p.id}`}>
@@ -1221,7 +1224,7 @@ function CanvasStageInner(props: Props) {
                 <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
               </WidgetFrame>
               {!expanded &&
-                props.onMove &&
+                onMove &&
                 edges.map((edge) => (
                   <div
                     key={edge}

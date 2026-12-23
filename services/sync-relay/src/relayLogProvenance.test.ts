@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   assertChatAuthorship,
   assertClientLogProvenance,
+  CANVAS_MOVE_ORIGIN_PREFIX,
   SHARE_MEMBER_ORIGIN_PREFIX,
   COLLECTION_CREATE_ORIGIN_PREFIX,
   COLLECTION_FILE_ORIGIN_PREFIX,
@@ -25,6 +26,7 @@ import {
 afterEach(closeTestStorages);
 
 const RELAY_ORIGIN_PREFIXES = [
+  CANVAS_MOVE_ORIGIN_PREFIX,
   SHARE_MEMBER_ORIGIN_PREFIX,
   COLLECTION_CREATE_ORIGIN_PREFIX,
   COLLECTION_FILE_ORIGIN_PREFIX,

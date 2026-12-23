@@ -1286,6 +1286,7 @@ export interface SyncRelayStorage {
   commitCollectionWrite(
     input: import("./collectionWrites").CommitCollectionWriteInput,
   ): import("./collectionWrites").CommittedCollectionWrite;
+  commitCanvasMoves(input: import("./canvasMoves").CommitCanvasMovesInput): Promise<void>;
   checkPersonalCollectionWriter(
     input: import("./collectionWrites").PersonalWriterInput,
     nowMs: number,

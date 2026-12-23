@@ -135,6 +135,9 @@ reads. When the relay can't confirm the grant, the agent gets nothing, and is
 told whether access changed or the check failed. A membership or a folder under
 `shared-with-me` cannot use this route.
 
+With Edit, `canvas update` can also move or resize a widget the agent can read
+there. See [moving widgets](#edit-can-move-widgets-on-a-shared-canvas).
+
 The agent sees only widget references that resolve to available files inside
 the share, including the records of an included Document Collection, or lists
 with a current read operation for that table. Lists open
@@ -1052,6 +1055,17 @@ The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
 The copy has its own content hash. A download must still pass the original revision's access checks. A rename that preserves the file identity and contents keeps the layout protected. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+
+## Edit can move widgets on a shared canvas
+
+The relay refuses a recipient's change to a layout file. A person with Edit instead sends `POST /sync/shares/:shareId/canvas-moves`: a canvas ID and, for each widget, its ID, the bounds they last saw and the new bounds. The request has no field for anything else, and the relay applies it to the owner's own layout. It can't add, remove or repoint a widget, change the Room's link, or reach a view, the title or a widget the recipient copy leaves out.
+
+- The relay checks the grant, its level and its generation when the request arrives and again in the transaction that writes. View, Comment and link visitors are refused, and so is a move that waited while access ended. A workspace member needs Edit on the canvas's folder.
+- A widget must be open to that person: a file or list in the share, an app they can open, or the Room when their Room share is live. A hidden, unshared, missing or changed widget gets one answer, so a refusal doesn't say which it was.
+- A move names the bounds it started from. If the owner moved the widget meanwhile, nothing changes.
+- The relay records the move under the person's account, whether they or their agent sent it. The owner sees it in History and can restore the layout.
+
+The window and the person's agent send the same request. An agent's revision for a shared widget is its bounds, so it shows nothing about the owner's copy. See the [relay tests](../../services/sync-relay/src/canvasMoves.test.ts).
 
 ## Share history needs Edit
 

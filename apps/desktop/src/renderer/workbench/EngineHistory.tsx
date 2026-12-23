@@ -244,7 +244,7 @@ function isHeldChangeMoment(moment: SourcedMoment): boolean {
 
 function sourceName(moment: SourcedMoment): string | undefined {
   if (
-    (moment.origin === "restore" || isHeldChangeMoment(moment)) &&
+    (moment.origin === "restore" || moment.origin === "sync" || isHeldChangeMoment(moment)) &&
     moment.personAuthorName !== undefined
   )
     return moment.personAuthorName;

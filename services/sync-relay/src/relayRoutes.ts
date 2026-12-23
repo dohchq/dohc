@@ -25,6 +25,7 @@ import {
   PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES,
   PERSONAL_LIVE_DOCUMENT_PATH,
 } from "./personalLiveDocumentRoutes";
+import { MAX_CANVAS_MOVES_BODY_BYTES } from "./canvasMoveRoutes";
 import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
 import { MAX_BLOB_BYTES } from "./wireLimits";
@@ -246,6 +247,11 @@ export const RELAY_ROUTES = {
     tier: "signed-in",
     pattern: "/sync/shares/:shareId/collection-writes",
     streams: true,
+  },
+  "share-canvas-moves": {
+    tier: "signed-in",
+    pattern: "/sync/shares/:shareId/canvas-moves",
+    body: MAX_CANVAS_MOVES_BODY_BYTES,
   },
   "share-automation-presses": {
     tier: "signed-in",

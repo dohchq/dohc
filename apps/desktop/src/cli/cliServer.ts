@@ -718,6 +718,10 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   saveReceivedFile?(file: CliFileWrite): Promise<CliResultByVerb["fileWrite"]>;
   receivedFiles?(): Promise<{ paths: string[]; access: string }>;
   receivedCanvas?(): Promise<CliResultByVerb["canvasRead"]>;
+  // False when a widget changed since the bounds a move names.
+  moveReceivedWidgets?(
+    moves: import("@dohc/workspace-contracts/canvas").MoveWidgets,
+  ): Promise<boolean>;
   canvasLink?(
     reference: string,
   ): Promise<import("@dohc/workspace-contracts/links").WorkReferenceView | undefined>;

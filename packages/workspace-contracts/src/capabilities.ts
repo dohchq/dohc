@@ -591,7 +591,7 @@ const LISTED_CAPABILITIES = {
     },
   ),
   "canvas.widget.update": capability(
-    "Change a widget's view or bounds on a canvas in the owning home.",
+    "Change a widget's view or bounds on a canvas in the owning home, or its bounds on a canvas shared with Edit.",
   ),
   "canvas.widget.remove": capability("Remove a widget from a canvas in the owning home."),
   "browser.open": capability("Open a web page on the current private Room's canvas.", {

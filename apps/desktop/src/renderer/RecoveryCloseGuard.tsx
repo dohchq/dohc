@@ -8,6 +8,7 @@ import {
 import { useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import type { UpdateActionResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
+import { hasUnsentSharedMoves, settleSharedMoves } from "./canvas/unsentSharedMoves";
 import {
   COLLECTION_WRITE_STALL_MS,
   collectionFieldWritesAtRisk,
@@ -253,9 +254,17 @@ const DOCUMENTS = {
   settling: true,
 };
 
+const SHARED_MOVES = {
+  key: "shared-moves",
+  label: "Moved widgets",
+  reason: "dohc has not finished saving where you moved widgets on this shared canvas.",
+  settling: true,
+};
+
 function changesAtRisk(): ExitRisk[] {
   return [
     ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
+    ...(hasUnsentSharedMoves() ? [SHARED_MOVES] : []),
     ...collectionFieldWritesAtRisk(),
     ...tableChangesAtRisk(),
     ...pendingSendsAtRisk(),
@@ -291,6 +300,7 @@ async function settleWritesForExit(): Promise<void> {
     Promise.allSettled([
       settleYDocDeliveries(),
       settlePendingEditorDrafts(),
+      settleSharedMoves(COLLECTION_WRITE_STALL_MS),
       new Promise<void>((resolve) => {
         const check = () => {
           const risks = [

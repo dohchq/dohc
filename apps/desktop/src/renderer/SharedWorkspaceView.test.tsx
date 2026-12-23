@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
@@ -15,6 +15,7 @@ import type { LevelMark } from "./workbench/membershipWords";
 import type { RefreshCauses } from "./refreshCauses";
 import { reportTextSave } from "./shell/useDocumentSaveNotices";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
+import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
@@ -1030,7 +1031,9 @@ it("opens a list the canvas share includes on its widget, and leaves how it is s
   const widget = await within(canvas).findByRole("article", { name: "Tasks" });
   const list = await within(widget).findByTestId("doc-collection");
   expect(list.dataset).toMatchObject({ path: "Tasks", readonly: "false", recordsOnly: "true" });
-  expect(within(canvas).getByRole("article", { name: "Not shared" })).toBeTruthy();
+  const edges = (of: HTMLElement) => of.querySelectorAll("[data-cv-edge]").length;
+  expect(edges(widget)).toBeGreaterThan(0);
+  expect(edges(within(canvas).getByRole("article", { name: "Not shared" }))).toBe(0);
 
   // Its definition opens from Files as the same list, and its source can't be edited.
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));
@@ -1049,9 +1052,10 @@ it("opens a list the canvas share includes on its widget, and leaves how it is s
   await waitFor(() =>
     expect(within(viewed).getByTestId("doc-collection").dataset.readonly).toBe("true"),
   );
+  expect(edges(viewed)).toBe(0);
 });
 
-it("shows a received canvas as arranged, runs none of the owner's content and writes nothing", async () => {
+it("shows a received canvas as arranged, moves only its open widgets and runs none of the owner's content", async () => {
   const canvasId = crypto.randomUUID();
   const folder = `canvas-${canvasId}`;
   const ref = (letter: string) => letter.repeat(43);
@@ -1123,7 +1127,30 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   // Its changes go to the share once the view is open.
   expect(collectionChangesAdmitted(ID)).toBe(true);
   expect(widget("example.com").textContent).toContain(url);
-  expect(canvas.querySelector(".cv-edge")).toBeNull();
+  // With Edit, only what opens here moves, and only by asking the server.
+  const articles = within(canvas).getAllByRole("article");
+  const movable = articles.filter((article) => article.querySelector(".cv-edge"));
+  expect(movable).toEqual([page, widget("chart.html"), list.closest("article")]);
+  fake("moveSharedWidgets").mockImplementation(
+    async ({ moves }: { moves: { id: string; to: { x: number } }[] }) => {
+      for (const { id, to } of moves)
+        Object.assign(layout.cards.find((each) => each.id === id)!.bounds, to);
+      return { moved: true };
+    },
+  );
+  const planCard = layout.cards[1]!;
+  const from = { ...planCard.bounds };
+  fireEvent.keyDown(within(page).getByRole("group", { name: "Plan" }), { key: "ArrowRight" });
+  expect(page.style.transform).toBe("translate(508px, 0px)");
+  await waitFor(() =>
+    expect(called("moveSharedWidgets")).toEqual([
+      [{ workspaceId: ID, canvasId, moves: [{ id: planCard.id, from, to: { ...from, x: 508 } }] }],
+    ]),
+  );
+  fireEvent.keyDown(within(widget("Room")).getByRole("group", { name: "Room" }), {
+    key: "ArrowRight",
+  });
+  expect(widget("Room").style.transform).toBe("translate(0px, 0px)");
   for (const name of [
     "browserView",
     "publishOwnerApp",
@@ -1206,7 +1233,7 @@ it("shows a received canvas as arranged, runs none of the owner's content and wr
   await waitFor(() => expect(share()).toBe("1"));
 
   fireEvent.click(screen.getByRole("tab", { name: "Files" }));
-  // Only the owner arranges the canvas, so its layout stays read-only at Edit.
+  // Moves go through the server, so the layout file itself stays read-only at Edit.
   fireEvent.click(await screen.findByRole("button", { name: `${folder}/canvas.dohc.json` }));
   await waitFor(() => expect(inspector().dataset.path).toBe(`${folder}/canvas.dohc.json`));
   expect(inspector().dataset.editable).toBe("false");
@@ -1881,4 +1908,139 @@ it("offers an app the person built to the canvas's owner, and takes it back", as
     expect(screen.getByTestId("notices").textContent).toContain("accepted trip."),
   );
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+describe("moving widgets on a received canvas", () => {
+  // The window's session ends when it closes or opens another workspace.
+  let sessionEnded = false;
+  beforeEach(() => void (sessionEnded = false));
+  async function openCanvas() {
+    const canvasId = crypto.randomUUID();
+    const folder = `canvas-${canvasId}`;
+    const cards = ["Plan", "Notes"].map((name, i) => ({
+      id: crypto.randomUUID(),
+      reference: name[0]!.repeat(43),
+      z: 1,
+      bounds: { x: i * 500, y: 0, width: 400, height: 300 },
+    }));
+    const layout = {
+      version: 1,
+      id: canvasId,
+      title: "Fair",
+      channelName: "Fair",
+      roomId: "r",
+      cards,
+    };
+    files = [`${folder}/canvas.dohc.json`, `${folder}/Plan.md`, `${folder}/Notes.md`];
+    fake("readWorkspaceText").mockImplementation(async () => ({
+      text: JSON.stringify(layout),
+      truncated: false,
+      contentHash: "h1",
+    }));
+    const sources = async ({ references }: { references: string[] }) => ({
+      links: references.map((reference) => ({
+        reference,
+        open: { to: "file", path: `${folder}/${reference[0] === "P" ? "Plan" : "Notes"}.md` },
+      })),
+    });
+    fake("describeWorkReferences").mockImplementation(sources);
+    fake("moveSharedWidgets").mockImplementation(
+      async ({ moves }: { moves: { id: string; from: { x: number }; to: { x: number } }[] }) => {
+        await new Promise((done) => setTimeout(done, 20));
+        if (sessionEnded) throw new Error("This shared canvas is no longer open in this window.");
+        const [{ id, from, to }] = moves as [(typeof moves)[number]];
+        const bounds = cards.find((card) => card.id === id)!.bounds;
+        if (bounds.x !== from.x) return { moved: false };
+        Object.assign(bounds, to);
+        return { moved: true };
+      },
+    );
+    const guarded = (workspace: WorkspaceSummary) => (
+      <RecoveryCloseGuard>{show(workspace)}</RecoveryCloseGuard>
+    );
+    const view = render(guarded(withShare({ access: "edit" })));
+    const openAnother = () =>
+      view.rerender(guarded({ ...VIEW_SHARE, workspaceId: crypto.randomUUID() }));
+    await screen.findByRole("article", { name: "Notes" });
+    const widget = (name: string) => screen.getByRole("article", { name });
+    const nudge = (name: string) =>
+      fireEvent.keyDown(within(widget(name)).getByRole("group", { name }), { key: "ArrowRight" });
+    const moves = () =>
+      called("moveSharedWidgets").map(([{ moves }]) => [moves[0].from.x, moves[0].to.x]);
+    return { cards, sources, widget, nudge, moves, openAnother };
+  }
+
+  it("starts from the place on screen while the owner's newer one loads", async () => {
+    const h = await openCanvas();
+    const loading = Promise.withResolvers<void>();
+    fake("describeWorkReferences").mockImplementation(async (input: { references: string[] }) => {
+      await loading.promise;
+      return h.sources(input);
+    });
+    const before = called("describeWorkReferences").length;
+    h.cards[1]!.bounds.x = 950;
+    h.nudge("Plan");
+    await waitFor(() => expect(called("describeWorkReferences").length).toBeGreaterThan(before));
+    h.nudge("Notes");
+    loading.resolve();
+    await waitFor(() => expect(h.widget("Notes").style.transform).toBe("translate(950px, 0px)"), {
+      timeout: 3_000,
+    });
+    expect(h.moves()).toEqual([
+      [0, 8],
+      [500, 508],
+    ]);
+    expect(h.cards[1]!.bounds.x).toBe(950);
+  });
+
+  it("keeps a saved move in place when the canvas can't be read again", async () => {
+    const h = await openCanvas();
+    fake("describeWorkReferences").mockRejectedValue(new Error("busy"));
+    const before = called("describeWorkReferences").length;
+    h.nudge("Plan");
+    await waitFor(() => expect(called("describeWorkReferences").length).toBeGreaterThan(before));
+    await waitFor(() =>
+      expect(screen.getByTestId("notices").textContent).toContain(
+        "dohc could not show this canvas.",
+      ),
+    );
+    expect(h.widget("Plan").style.transform).toBe("translate(8px, 0px)");
+    h.nudge("Plan");
+    await waitFor(() => expect(h.moves()).toHaveLength(2), { timeout: 3_000 });
+    expect(h.moves()[1]).toEqual([8, 16]);
+  });
+
+  it("saves waiting moves when the person leaves the canvas", async () => {
+    const h = await openCanvas();
+    for (let i = 0; i < 3; i++) h.nudge("Plan");
+    fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+    expect(screen.queryByRole("article", { name: "Plan" })).toBeNull();
+    await waitFor(() => expect(h.cards[0]!.bounds.x).toBe(24), { timeout: 3_000 });
+  });
+
+  it("saves waiting moves before another workspace opens", async () => {
+    const h = await openCanvas();
+    for (let i = 0; i < 3; i++) h.nudge("Plan");
+    fake("openWorkspace").mockImplementation(async () => {
+      sessionEnded = true;
+      return {};
+    });
+    h.openAnother();
+    await waitFor(() => expect(sessionEnded).toBe(true), { timeout: 3_000 });
+    expect(h.cards[0]!.bounds.x).toBe(24);
+  });
+
+  it("saves waiting moves before the window closes", async () => {
+    const h = await openCanvas();
+    const close = vi.spyOn(window, "close").mockImplementation(() => void (sessionEnded = true));
+    for (let i = 0; i < 3; i++) h.nudge("Plan");
+    const unload = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(unload));
+    expect(unload.defaultPrevented).toBe(true);
+    await waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 3_000 });
+    expect(h.cards[0]!.bounds.x).toBe(24);
+    const second = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(second));
+    expect(second.defaultPrevented).toBe(false);
+  });
 });

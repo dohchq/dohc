@@ -248,7 +248,7 @@ async function createRealHostHarness() {
         person: () => "User",
         agent: () => "Agent",
         automation: () => ({ name: "Auto" }),
-        automationPerson: () => null,
+        accountPerson: () => null,
         named: () => "User",
         presentations: () => [],
       }),

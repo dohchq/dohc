@@ -17,6 +17,9 @@ const MAX_OP_KIND_CHARS = 128;
 export const COLLECTION_CREATE_ORIGIN_PREFIX = "relay:collection-create:";
 export const COLLECTION_FILE_ORIGIN_PREFIX = "relay:collection-file:";
 
+// An invited person's widget moves on a shared canvas, one origin per grant.
+export const CANVAS_MOVE_ORIGIN_PREFIX = "relay:canvas-move:";
+
 export const SHARE_MEMBER_ORIGIN_PREFIX = "relay:share-member:";
 
 // Only the service host's own feed accepts writes from these origins, so they
@@ -185,6 +188,9 @@ function assertUnreservedLogOrigin(originId: string, serviceHost: boolean): void
   }
   if (originId.startsWith(COLLECTION_FILE_ORIGIN_PREFIX)) {
     throw badRequest("originId is reserved for relay collection file writes");
+  }
+  if (originId.startsWith(CANVAS_MOVE_ORIGIN_PREFIX)) {
+    throw badRequest("originId is reserved for shared canvas moves");
   }
   if (
     originId.startsWith(PERSONAL_AGENT_ORIGIN_PREFIX) ||

@@ -369,6 +369,7 @@
     "desktop:connect-server-request",
     "desktop:shared-room",
     "desktop:send-shared-room-posts",
+    "desktop:move-shared-widgets",
     "desktop:shared-view-pull-progress",
     "desktop:start-agent-run",
     "desktop:start-channel-thread",

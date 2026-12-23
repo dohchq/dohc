@@ -1218,3 +1218,33 @@ it("pans a focused grip into view from the glide's goal, without a jump", () => 
   frame(12);
   expect(camera()).toEqual(saved());
 });
+
+it("offers a move only on the widgets that can move", () => {
+  const move = vi.fn();
+  render(
+    <CanvasStage
+      placements={placements}
+      camera={initial}
+      activeId={null}
+      expandedId={null}
+      onCamera={vi.fn()}
+      onFocus={vi.fn()}
+      onExpand={vi.fn()}
+      onMove={move}
+      canMove={(id) => id === "stock"}
+      renderTitle={(p) => p.id}
+      renderBody={() => null}
+    />,
+  );
+  const card = (id: string) => screen.getByRole("article", { name: id });
+  const grip = (id: string) => within(card(id)).getByRole("group", { name: id });
+  expect(card("stock").querySelectorAll("[data-cv-edge]")).not.toHaveLength(0);
+  expect(card("room").querySelectorAll("[data-cv-edge]")).toHaveLength(0);
+  expect(grip("room").title).not.toContain("move");
+  fireEvent.keyDown(grip("room"), { key: "ArrowRight" });
+  fireEvent.pointerDown(grip("room"), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
+  fireEvent.pointerUp(grip("room"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
+  expect(move).not.toHaveBeenCalled();
+  fireEvent.keyDown(grip("stock"), { key: "ArrowRight" });
+  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: stock.x + 8 });
+});

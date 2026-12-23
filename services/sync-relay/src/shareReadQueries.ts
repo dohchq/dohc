@@ -8,7 +8,18 @@ import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import { createHash, createHmac } from "node:crypto";
 import { asRecord } from "@dohc/workspace-core";
 import { readAuthorized } from "./shareAuthorization";
-import { COLLECTION_CREATE_ORIGIN_PREFIX, COLLECTION_FILE_ORIGIN_PREFIX } from "./relayLogInputs";
+import {
+  CANVAS_MOVE_ORIGIN_PREFIX,
+  COLLECTION_CREATE_ORIGIN_PREFIX,
+  COLLECTION_FILE_ORIGIN_PREFIX,
+} from "./relayLogInputs";
+
+// These origins end in another person's grant or app, which a recipient gets only as a hash.
+const PRIVATE_ORIGIN_PREFIXES = [
+  CANVAS_MOVE_ORIGIN_PREFIX,
+  COLLECTION_CREATE_ORIGIN_PREFIX,
+  COLLECTION_FILE_ORIGIN_PREFIX,
+];
 import {
   boundaryMove,
   filterOpForShare,
@@ -446,18 +457,16 @@ export function createShareReadQueries(
               }
             }
           }
-          const collectionOriginPrefix = row.originId.startsWith(COLLECTION_FILE_ORIGIN_PREFIX)
-            ? COLLECTION_FILE_ORIGIN_PREFIX
-            : row.originId.startsWith(COLLECTION_CREATE_ORIGIN_PREFIX)
-              ? COLLECTION_CREATE_ORIGIN_PREFIX
-              : undefined;
+          const privatePrefix = PRIVATE_ORIGIN_PREFIXES.find((prefix) =>
+            row.originId.startsWith(prefix),
+          );
           return {
             relaySeq: row.relaySeq,
             ...(audience === "authenticated"
               ? {
                   originId:
-                    collectionOriginPrefix !== undefined
-                      ? `${collectionOriginPrefix}${createHmac("sha256", shareId).update(row.originId).digest("hex")}`
+                    privatePrefix !== undefined
+                      ? `${privatePrefix}${createHmac("sha256", shareId).update(row.originId).digest("hex")}`
                       : row.originId,
                 }
               : {}),

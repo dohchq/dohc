@@ -615,6 +615,37 @@ describe("workspace engine IPC registrations", () => {
     expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["Ice", "Restore"]);
   });
 
+  it("names the person who moved a widget on a canvas shared with them", async () => {
+    const h = await harness();
+    h.capture.listMoments.mockResolvedValue({
+      moments: [
+        {
+          id: "move",
+          versionId: "main",
+          path: "canvas-1/canvas.dohc.json",
+          recordedAtMs: 1,
+          operation: "write" as const,
+          metadata: { origin: "sync" as const },
+          protected: false as const,
+          momentOrder: 0,
+          authors: [{ kind: "human" as const, humanId: "ana" }],
+        },
+      ],
+      nextCursor: null,
+      latestMomentOrder: 1,
+      activeVersionId: "main",
+      ...historyPageFields,
+    });
+    const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
+      moments: EngineMomentRecord[];
+    };
+    expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["ana"]);
+    expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["ana"]);
+    expect(h.prepareRecordHistoryPeople.mock.calls.map(([, userIds]) => userIds)).toEqual([
+      ["ana"],
+    ]);
+  });
+
   it("looks up and names who an automation ran for", async () => {
     const h = await harness();
     const press = (id: string, onBehalfOf: string) => ({

@@ -146,6 +146,7 @@ export async function createSharedViewsIpcHarness(
   const fetchAccess = vi.fn<Dependencies["fetchShareViewAccess"]>(async () => ({ access: "edit" }));
   const readRoom = vi.fn<Dependencies["readLinkedRoom"]>(async () => null);
   const sendRoomPosts = vi.fn<Dependencies["sendLinkedRoomPosts"]>(async () => undefined);
+  const moveWidgets = vi.fn<Dependencies["moveReceivedWidgets"]>(async () => true);
   const fetchReach = vi.fn<Dependencies["fetchShareViewReach"]>(async () => {
     steps.push("reach");
     return {
@@ -298,6 +299,7 @@ export async function createSharedViewsIpcHarness(
     fetchShareViewAccess: fetchAccess,
     readLinkedRoom: readRoom,
     sendLinkedRoomPosts: sendRoomPosts,
+    moveReceivedWidgets: moveWidgets,
     fetchShareViewReach: fetchReach,
     usableRoot: roots.usableRoot,
     readdir: readDir,
@@ -372,6 +374,7 @@ export async function createSharedViewsIpcHarness(
     fetchAccess,
     readRoom,
     sendRoomPosts,
+    moveWidgets,
     fetchReach,
     closed,
     recordRefusal,

@@ -37,8 +37,8 @@ const OWNER_WS = "shared-canvas-owner";
 // its two lists. The recipient opens it in the isolated shared view and sees
 // the canvas as the owner arranged it: the page, the granted list, whose
 // records they can change, and placeholders for the other list and the Room,
-// with nothing to rearrange.
-test("@canvas-cutover-shares a received canvas shows its widgets in the shared view, read-only in arrangement", async () => {
+// which stay where the owner put them.
+test("@canvas-cutover-shares a received canvas shows its widgets in the shared view and arranges only the open ones", async () => {
   test.setTimeout(300_000);
   await withReceivedCanvas(
     async ({
@@ -155,12 +155,15 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         ),
       ).toContain("dataset.json path");
 
-      // Nothing rearranges the owner's canvas: no resize edges, and no Remove
-      // or Reset size in a note's menu.
-      await expect(page.locator(".cv-edge")).toHaveCount(0);
+      // With Edit, the open page and list can be moved and resized. The unshared
+      // list and the closed Room can't, and a note's menu offers no Remove.
+      for (const name of ["Plan", "Stock"])
+        await expect(canvasWidget(page, name).locator(".cv-edge")).not.toHaveCount(0);
+      for (const name of ["Room", "Not shared"])
+        await expect(canvasWidget(page, name).locator(".cv-edge")).toHaveCount(0);
       await plan.getByRole("button", { name: "Widget settings", exact: true }).click();
       await expect(page.getByRole("menuitem", { name: "Export", exact: true })).toBeVisible();
-      await expect(page.getByRole("menuitem", { name: /^(Remove|Reset)/ })).toHaveCount(0);
+      await expect(page.getByRole("menuitem", { name: /^Remove/ })).toHaveCount(0);
       await page.keyboard.press("Escape");
 
       await page.getByRole("tab", { name: "Files", exact: true }).click();
@@ -183,6 +186,7 @@ test("@canvas-cutover-shares a received canvas shows its widgets in the shared v
         runDohcCli({ homeDir: config.home, rootPath: config.workspacePath }, ["--json", ...args]);
       try {
         const tools = (await agent.listTools()).tools.map((tool) => tool.name);
+        expect(tools).toContain("dohc_update_widget");
         expect(tools).not.toContain("dohc_place_widget");
         expect(tools).not.toContain("dohc_share_canvas");
         const listed = await call("dohc_list_canvases");
