@@ -846,6 +846,25 @@ describe("shared view refresh", () => {
     expect(await readFile(join(rootDir, "docs/a.md"), "utf8")).toBe("second save");
   });
 
+  it("keeps the files of earlier pages when a later page's file is saved again", async () => {
+    const rootDir = await createTestScratch("dohc-shared-view-later-page-");
+    const relay = new FakeShareRelay();
+    const harness = daemonHarness(relay);
+    relay.pageSize = 1;
+    relay.addWrite("docs/a.md", "a");
+    relay.addWrite("docs/b.md", "first save");
+    let downloads = 0;
+    relay.beforeBlob = () => {
+      downloads += 1;
+      if (downloads === 2) relay.replaceWrite("docs/b.md", "first save", "second save");
+    };
+    await expect(
+      refreshSharedViewOnce(harness, { rootDir, workspaceId: WORKSPACE, shareId: SHARE_ID }),
+    ).resolves.toMatchObject({ status: "updated", changedPaths: 2 });
+    expect(await readFile(join(rootDir, "docs/a.md"), "utf8")).toBe("a");
+    expect(await readFile(join(rootDir, "docs/b.md"), "utf8")).toBe("second save");
+  });
+
   it("fails the refresh, and ends nothing, while every download is overtaken", async () => {
     const rootDir = await createTestScratch("dohc-shared-view-overtaken-");
     const relay = new FakeShareRelay();

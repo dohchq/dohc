@@ -504,6 +504,7 @@ export interface ShareViewDaemonHarness {
     };
     recordRefusals?: (refusals: ShareViewRefusal[]) => Promise<void>;
     recordCollisions?: (paths: readonly string[]) => Promise<void>;
+    shareStands?: () => Promise<boolean>;
   }) => Promise<PullShareViewResult>;
   closeAll(): Promise<void>;
 }
@@ -568,12 +569,13 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
         rootPath: target.rootPath,
         relay: bound,
       });
-      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions }) =>
+      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions, shareStands }) =>
         await client.pullShareView({
           shareId,
           grantedSelector,
           recordRefusals,
           recordCollisions,
+          shareStands,
         });
     },
     async closeAll() {

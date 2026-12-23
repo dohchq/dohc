@@ -657,6 +657,11 @@ export interface EngineRelayWorkspaceClient {
     // advance. A received-share projection can therefore persist recovery
     // debt for every applied page, even if fetching a later page fails.
     recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
+    // Asked when the relay refuses a page. Every refused read is the same 404,
+    // and below Edit so is a file the owner saved again before its download.
+    // While the share stands, that page is read once more: its new list names
+    // only the new version. Without this, a refusal ends the share.
+    shareStands?: () => Promise<boolean>;
   }): Promise<PullShareViewResult>;
   // Give an Edit share view the sync identity its proposal lane needs. Run at
   // open and on refresh. The engine writes the row once and later calls answer
@@ -1252,6 +1257,7 @@ export class EngineRelayClient {
         recordRefusals,
         recordCollisions,
         recordChangedPaths,
+        shareStands,
       }) => {
         let fetched = 0;
         let applied = 0;
@@ -1276,19 +1282,26 @@ export class EngineRelayClient {
             contentKind: "text" | "binary";
           }
         >();
+        const requestPage = () =>
+          request("share.view.pull", {
+            workspaceId: workspace.workspaceId,
+            shareId,
+            // Every dimension, always. Dropping the paths leaves a grant
+            // that selects everything under a version; dropping the version
+            // leaves one the engine refuses outright; dropping the level
+            // leaves one the engine cannot read and refuses too.
+            grantedSelector: engineGrantedSelector(grantedSelector, reach),
+          });
         for (;;) {
-          const result = resultRecord(
-            await request("share.view.pull", {
-              workspaceId: workspace.workspaceId,
-              shareId,
-              // Every dimension, always. Dropping the paths leaves a grant
-              // that selects everything under a version; dropping the version
-              // leaves one the engine refuses outright; dropping the level
-              // leaves one the engine cannot read and refuses too.
-              grantedSelector: engineGrantedSelector(grantedSelector, reach),
-            }),
-            "share.view.pull",
-          );
+          const page = await requestPage().catch(async (error: unknown) => {
+            if (!(error instanceof ShareUnavailableError) || !(await shareStands?.())) throw error;
+            return requestPage().catch((again: unknown) => {
+              throw again instanceof ShareUnavailableError
+                ? new Error("A shared file changed while dohc was downloading it. Try again.")
+                : again;
+            });
+          });
+          const result = resultRecord(page, "share.view.pull");
           // The engine closed the copy: the visibility changed, and the old
           // store answers only its rebuild now. Nothing applied and no cursor
           // commits.

@@ -2585,6 +2585,7 @@ async function refreshSharedViewOnce(
       recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
       recordCollisions?: (paths: readonly string[]) => Promise<void>;
       recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
+      shareStands?: () => Promise<boolean>;
     }) => Promise<PullShareViewResult>;
     store: CaptureVersionedTextStore;
     // The scope this refresh enforces, exactly as the share record holds it.
@@ -2626,8 +2627,9 @@ async function refreshSharedViewOnce(
       }
     : undefined;
   const preTrackedPaths = input.preTrackedPaths;
-  const readShare = () =>
-    input.pull({
+  let pull;
+  try {
+    pull = await input.pull({
       rootDir: input.rootDir,
       workspaceId: input.workspaceId,
       relay: input.relay,
@@ -2651,19 +2653,7 @@ async function refreshSharedViewOnce(
                 await recordCollisionPaths(records, input.shareId, newlyColliding);
               }
             },
-    });
-  let pull;
-  try {
-    pull = await readShare().catch(async (error: unknown) => {
-      if (!(error instanceof ShareUnavailableError) || !(await shareStillStands(input)))
-        throw error;
-      // The owner saved a file again before its download, and the next list
-      // names only the new version.
-      return readShare().catch((again: unknown) => {
-        throw again instanceof ShareUnavailableError
-          ? new Error("A shared file changed while dohc was downloading it. Try again.")
-          : again;
-      });
+      shareStands: () => shareStillStands(input),
     });
   } catch (error) {
     if (error instanceof ShareUnavailableError) {
