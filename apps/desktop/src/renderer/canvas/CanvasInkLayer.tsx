@@ -231,7 +231,7 @@ export function CanvasInk(props: Props) {
   });
   const session = useMemo(() => engine.doc && liveInk(engine.doc, folder), [engine.doc, folder]);
   // From here on it is a drawing like any other, and can close and open again.
-  if (session && creation === "created") setCreation("opened");
+  if (session && (creation === "created" || creation === "failed")) setCreation("opened");
   const scene = useSyncExternalStore(session?.subscribe ?? empty, session?.current ?? noScene);
   const drafted = (creation !== "opened" && first) || NONE;
   const inkCards = useStableInkPlacements(placements);
@@ -283,12 +283,15 @@ export function CanvasInk(props: Props) {
       if (creations.isCurrent(token)) setCreation("created");
       return true;
     } catch (error) {
-      if (creations.isCurrent(token)) {
+      // Once the canvas has closed, trying again can't help if it has another drawing.
+      const replaced = closed.current && isPathTaken(error);
+      if (replaced)
+        ctx.report("The first marks weren’t saved. Their canvas has another drawing now.", error);
+      else if (creations.isCurrent(token)) {
         setCreation("failed");
         ctx.report("Couldn’t save the first mark. Try again.", error);
       }
-      // A closed canvas has another drawing by now, so trying again can't help.
-      return closed.current && isPathTaken(error);
+      return replaced;
     } finally {
       doc.destroy();
       if (creations.isCurrent(token)) ctx.refresh();

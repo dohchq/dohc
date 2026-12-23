@@ -647,6 +647,33 @@ it("lets an exit go once a closed canvas has another drawing", async () => {
   expect(hasPendingEditorDrafts()).toBe(false);
 });
 
+it("says so when a canvas closes while another drawing takes its place", async () => {
+  const made = Promise.withResolvers<void>();
+  files.create.mockReturnValueOnce(made.promise);
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box], true));
+  await act(async () => unmount());
+  await act(async () =>
+    made.reject(Object.assign(Error("EEXIST: file already exists"), { code: "EEXIST" })),
+  );
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("doesn't bring back a deleted drawing whose first save had failed", async () => {
+  files.create.mockRejectedValueOnce(Error("The disk is full."));
+  const { rerender, unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  rerender(<Stage placements={[stock]} exists active />);
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  rerender(<Stage placements={[stock]} exists={false} active />);
+  expect(hasPendingEditorDrafts()).toBe(false);
+  await act(async () => unmount());
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
 it("holds an exit when a file found for the first marks can't open", async () => {
   files.create.mockRejectedValue(Error("The disk is full."));
   const { rerender } = render(<Stage placements={[]} exists={false} active />);
