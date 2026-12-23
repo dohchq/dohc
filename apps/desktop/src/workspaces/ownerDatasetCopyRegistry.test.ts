@@ -23,6 +23,7 @@ const files = vi.hoisted(() => ({
   removed: [] as string[],
   busy: new Set<string>(),
   unreadable: new Set<string>(),
+  unlistable: new Set<string>(),
   // Holds the next read of a file whose name ends so, until the test lets it go.
   hold: null as { name: string; reached(): void; until: Promise<void> } | null,
   // Holds the next folder made inside this one, until the test lets it go.
@@ -53,6 +54,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.mkdir(...args);
     }) as typeof actual.mkdir,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      if (files.unlistable.has(String(args[0])))
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
     rm: async (...args: Parameters<typeof actual.rm>) => {
       if (files.busy.has(String(args[0]))) {
         throw Object.assign(
@@ -69,6 +75,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   files.busy.clear();
   files.unreadable.clear();
+  files.unlistable.clear();
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.clearAllMocks();
 });
@@ -354,9 +361,29 @@ it("names an earlier account's copy that ending this session removes, even as th
     workspaces: [f.input.rootPath],
     unchecked: false,
   });
+  // The account signed in now, signing in again, removes it too, so a failed look still asks.
+  files.unlistable.add(dirname(await realpath(directory)));
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual({ workspaces: [], unchecked: true });
+  files.unlistable.clear();
   await f.registry.credentialsChanged(null);
   await f.registry.credentialsChanged(f.input.ownerKey, "https://relay");
   expect(await kept()).not.toContain(basename(directory));
+});
+it("doesn't name a returning account's own copy that didn't close, which it takes back", async () => {
+  const f = await fixture();
+  mocks.open.mockImplementationOnce(async () => ({
+    close: vi.fn(async () => {
+      throw Error("The copy didn't close.");
+    }),
+  }));
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null).catch(() => undefined);
+  expect(JSON.parse(await readFile(f.record, "utf8")).folders).toEqual([directory]);
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual(nothingToAsk);
+  await f.registry.credentialsChanged(f.input.ownerKey, "https://relay").catch(() => undefined);
+  expect(await kept()).toEqual([basename(directory)]);
+  // Quitting raises the failed close once.
+  await expect(f.registry.closeAll()).rejects.toThrow("The copy didn't close.");
 });
 it("doesn't name a workspace forgotten while signed in, whose copy a sign-in keeps", async () => {
   const f = await fixture({ workspaces: () => [] });

@@ -24,7 +24,9 @@ it("says which copies go and that they may be the last ones", () => {
 it("adds the changes that never reached their server", () => {
   const { detail } = warn(["Shop", "Home"], { queued: 1 })!;
   expect(detail).toContain("The workspaces Shop and Home have");
-  expect(detail).toContain("1 queued offline Collection change can be removed for good too");
+  expect(detail).toContain(
+    "1 queued offline Collection change from another sign-in can be removed for good too",
+  );
 });
 
 it("names three workspaces and counts the rest", () => {

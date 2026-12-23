@@ -496,6 +496,8 @@ export function createOwnerDatasetCopyRegistry(options: {
               const owner = tagOf(basename(folder));
               // dohc opens no copy without a tag, so no one can read those now.
               if (owner === null) continue;
+              // A returning account takes back its own folders recorded for removal.
+              if (owner === tag && !sweep.gone.has(tag)) continue;
               if (departed.has(owner) && (owed || left.has(path) || left.has(folder))) continue;
               const found = await realFolder(folder);
               if (!found || found === "missing" || !found.real) continue;
@@ -507,7 +509,8 @@ export function createOwnerDatasetCopyRegistry(options: {
             unchecked = true;
           }
         }
-      return { workspaces: [...workspaces], unchecked: unchecked && !!(leaving || keep) };
+      const removes = leaving !== null || keep !== null || departed.size > 0;
+      return { workspaces: [...workspaces], unchecked: unchecked && removes };
     },
     // The workspaces where dohc could not remove a folder, and whether it
     // could not read its record of them.

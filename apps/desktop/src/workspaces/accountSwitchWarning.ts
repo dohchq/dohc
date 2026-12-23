@@ -29,12 +29,12 @@ export function accountSwitchWarning({
 }): { title: string; detail: string; confirm: string } | null {
   const changes = `${queued} queued offline Collection ${queued === 1 ? "change" : "changes"}`,
     them = queued === 1 ? "it" : "them",
-    sync = `To try to sync ${them} first, cancel and sign back in with the account that made ${them}.`;
+    sync = `To try to sync ${them} first, cancel and sign in with the account that made ${queued === 1 ? "it" : "each one"}.`;
   if (workspaces.length === 0 && !unchecked) {
     if (queued === 0) return null;
     return {
       title: "Discard queued offline Collection changes?",
-      detail: `Another account has ${changes} on this computer. Signing in with this account can remove ${them} for good. ${sync}`,
+      detail: `This computer has ${changes} from another sign-in. Signing in with this account can remove ${them} for good. ${sync}`,
       confirm: "Sign in and discard",
     };
   }
@@ -47,7 +47,9 @@ export function accountSwitchWarning({
     detail: [
       copies,
       "dohc can download them again only if the server they came from still has them. If that server lost its data, these may be the last copies. Cancel to keep them.",
-      ...(queued > 0 ? [`Another account's ${changes} can be removed for good too. ${sync}`] : []),
+      ...(queued > 0
+        ? [`${changes} from another sign-in can be removed for good too. ${sync}`]
+        : []),
       "Your files stay where they are.",
     ].join("\n\n"),
     confirm: "Sign in and remove",
