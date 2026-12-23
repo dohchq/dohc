@@ -327,6 +327,9 @@ fn moment_is_of_large_file_in_tx(
     workspace_id: &str,
     moment_id: &str,
 ) -> Result<bool, SyncError> {
+    if !dohc_engine_storage::has_large_file_tables(tx)? {
+        return Ok(false);
+    }
     let object_id: Option<String> = tx
         .query_row(
             "SELECT object_id FROM moments WHERE workspace_id=?1 AND moment_id=?2",
@@ -776,14 +779,12 @@ pub fn journal_version_create_in_tx(
             .is_some_and(crate::path_policy::floor_ignores)
     });
     // A large file stays local in every version.
-    let mut sent = Vec::with_capacity(fork_snapshots.len());
-    for row in fork_snapshots {
-        let object_id = row["objectId"].as_str().unwrap_or_default();
-        if !dohc_engine_storage::is_large_file(tx, &record.workspace_id, object_id)? {
-            sent.push(row);
-        }
-    }
-    let fork_snapshots = sent;
+    let large = dohc_engine_storage::large_file_ids(tx, &record.workspace_id)?;
+    fork_snapshots.retain(|row| {
+        !row["objectId"]
+            .as_str()
+            .is_some_and(|object_id| large.contains(object_id))
+    });
     let fork_moment_id =
         sent_fork_moment_in_tx(tx, &record.workspace_id, record.fork_moment_id.as_deref())?;
     let header = serde_json::json!({

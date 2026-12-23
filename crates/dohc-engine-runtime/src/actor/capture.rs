@@ -1777,6 +1777,7 @@ fn capture_ingest_in_tx(
     let (pinned, held) = pinned_capture_input(tx, input)?;
     let input = pinned.as_ref();
     if !held {
+        ensure_no_pending_large_file_move(tx, &input.workspace_id, &input.path)?;
         ensure_no_pending_switch_placement(
             tx,
             &input.workspace_id,
@@ -2280,6 +2281,7 @@ fn capture_ingest_binary_on_store(
         let input = pinned.as_ref();
         let mut admitted = false;
         if hold.is_none() {
+            ensure_no_pending_large_file_move(tx, &input.workspace_id, &input.path)?;
             ensure_no_pending_switch_placement(tx, &input.workspace_id, &input.path, &input.bytes)?;
             ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)?;
         }
@@ -2347,6 +2349,38 @@ fn capture_ingest_binary_on_store(
         TxnOutcome::Committed(result) => Ok(result),
         TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
     }
+}
+
+/// Another device's file took a large file's name, and the large file is
+/// still on disk there. What capture sees at the name is not the new file.
+fn ensure_no_pending_large_file_move(
+    conn: &Connection,
+    workspace: &str,
+    path: &str,
+) -> Result<(), RuntimeError> {
+    if !dohc_engine_storage::has_large_file_tables(conn)? {
+        return Ok(());
+    }
+    let mut moves = conn
+        .prepare_cached(
+            "SELECT target_path FROM materialization_jobs WHERE workspace_id=?1 AND status='pending'
+             AND job_id GLOB 'binary-rename-1-delete-mat_large-file-moved_*'",
+        )
+        .map_err(StorageError::corrupt_public)?;
+    let mut moves = moves
+        .query([workspace])
+        .map_err(StorageError::corrupt_public)?;
+    while let Some(row) = moves.next().map_err(StorageError::corrupt_public)? {
+        let from: String = row.get(0).map_err(StorageError::corrupt_public)?;
+        if dohc_engine_files::path_is_held(&from, path) {
+            return Err(RuntimeError::Sync(
+                dohc_engine_sync::SyncError::RetryableState {
+                    reason: "large-file-move-pending",
+                },
+            ));
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn ensure_no_pending_undo_placement(
@@ -2775,9 +2809,13 @@ fn capture_retire_on_store(
     let outcome = store.write_with(faults, |tx| {
         let hold = capture_file_holds::pin_in(tx, &input.workspace_id, &input.path)?;
         let placement_admission = if hold.is_none() {
-            ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path).and_then(|()| {
-                ensure_no_pending_head_placement(tx, &input.workspace_id, &input.path)
-            })
+            ensure_no_pending_large_file_move(tx, &input.workspace_id, &input.path)
+                .and_then(|()| {
+                    ensure_no_pending_undo_placement(tx, &input.workspace_id, &input.path)
+                })
+                .and_then(|()| {
+                    ensure_no_pending_head_placement(tx, &input.workspace_id, &input.path)
+                })
         } else {
             Ok(())
         };

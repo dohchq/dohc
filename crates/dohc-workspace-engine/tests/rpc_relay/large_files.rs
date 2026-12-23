@@ -247,3 +247,105 @@ async fn a_large_file_moves_beside_a_name_in_another_case() {
 async fn a_large_file_moves_beside_another_devices_folder() {
     another_device_takes_the_name("film.mov/scene.txt").await;
 }
+
+const BESIDE: &str = "film (this computer).mov";
+
+/// This device has the film, and another has sent files with these names.
+async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
+    let mut here = device(relay).await;
+    let there = device(relay).await;
+    claim(&here).await;
+    claim(&there).await;
+    track_film(&mut here).await;
+    for path in theirs {
+        if let Some((folder, _)) = path.split_once('/') {
+            std::fs::create_dir(there.root().join(folder)).unwrap();
+        }
+        save(&there, path, path.as_bytes()).await;
+    }
+    push(&there, relay).await;
+    here
+}
+
+/// The film has `bytes` under its new name, and the edit is recorded only there.
+async fn assert_edit_stayed_with_the_film(here: &Home, relay: &FakeRelay, bytes: &[u8]) {
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(here.disk(BESIDE).as_deref(), Some(bytes));
+    assert_eq!(head(here, "main", BESIDE), Some(sha(bytes)));
+    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
+    assert_eq!(head(here, "main", FILM), Some(sha(FILM.as_bytes())));
+    push(here, relay).await;
+    let sent = serde_json::to_string(&relay.state.lock().unwrap().workspace_ops).unwrap();
+    assert!(!sent.contains(&sha(bytes)), "{sent}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsaved_edit_stays_with_a_large_file_that_moves() {
+    let relay = FakeRelay::start(RelayState::default());
+    let here = film_and_their_files(&relay, &[FILM]).await;
+    // Small enough to sync, and dohc has not looked at it yet.
+    let edit = b"\xffcut down";
+    std::fs::write(here.root().join(FILM), edit).unwrap();
+    pull(&here).await;
+    assert_edit_stayed_with_the_film(&here, &relay, edit).await;
+}
+
+/// Windows refuses to move a file another program has open.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_in_use_moves_once_it_is_free() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ_AND_WRITE: u32 = 3;
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    let edit = b"\xffcut down";
+    std::fs::write(here.root().join(FILM), edit).unwrap();
+    here.settle(&[FILM]);
+    let in_use = std::fs::File::options()
+        .read(true)
+        .share_mode(SHARE_READ_AND_WRITE)
+        .open(here.root().join(FILM))
+        .unwrap();
+    call(
+        &here.transport,
+        &here.handle,
+        &mut 10_000,
+        "sync.applyPull",
+        json!({"workspaceId": WS}),
+    )
+    .await;
+    for _ in 0..3 {
+        here.call("capture.reconcile", json!({})).await;
+        assert_eq!(here.listing(), [FILM]);
+        assert_eq!(head(&here, "main", FILM), Some(sha(FILM.as_bytes())));
+        assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(1))));
+    }
+    drop(in_use);
+    here.close().await;
+    here.reopen().await;
+    pull(&here).await;
+    assert_edit_stayed_with_the_film(&here, &relay, edit).await;
+}
+
+/// The other device's files take the film's name and then its new one, with
+/// times that say the opposite.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_that_moves_twice_ends_at_its_last_name() {
+    let relay = FakeRelay::start(RelayState::default());
+    let inside = format!("{BESIDE}/scene.txt");
+    let here = film_and_their_files(&relay, &[FILM, &inside]).await;
+    {
+        let mut state = relay.state.lock().unwrap();
+        let count = i64::try_from(state.workspace_ops.len()).unwrap();
+        for (at, op) in (0..).zip(&mut state.workspace_ops) {
+            op["recordedAtMs"] = json!(1_000 + count - at);
+        }
+    }
+    pull(&here).await;
+    let last = "film (this computer) (this computer).mov";
+    assert_eq!(here.listing(), [last, BESIDE, FILM]);
+    assert_eq!(here.disk(last), Some(content(1)));
+    assert_eq!(head(&here, "main", last), Some(sha(&content(1))));
+    assert_eq!(here.disk(&inside), Some(inside.clone().into_bytes()));
+    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
+}

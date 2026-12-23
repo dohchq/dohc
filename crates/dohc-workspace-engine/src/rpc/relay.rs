@@ -1609,7 +1609,18 @@ impl EngineService {
         };
         let outcome = self
             .relay_execute(ctx, open, configuration, operation, "sync.applyPull")
-            .await?;
+            .await;
+        // A pull that stopped may have applied part of its page.
+        let moved = open
+            .actor
+            .move_renamed_large_files(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                Arc::new(self.self_writes.scoped(&open.root)),
+                now_ms()?,
+            )
+            .await;
+        let outcome = outcome?;
         if matches!(&outcome, RelayOperationOutcome::PullRetry) {
             drop(pulling);
             open.pull_repair_retries.fetch_add(1, Ordering::SeqCst);
@@ -1618,16 +1629,8 @@ impl EngineService {
             return Ok(json!({"status": "retry"}));
         }
         open.pull_repair_retries.store(0, Ordering::SeqCst);
+        moved.map_err(map_runtime)?;
         let passive = open.mode == super::workspace::WorkspaceOpenMode::Passive;
-        open.actor
-            .move_renamed_large_files(
-                open.root.clone(),
-                open.workspace_id.clone(),
-                Arc::new(self.self_writes.scoped(&open.root)),
-                now_ms()?,
-            )
-            .await
-            .map_err(map_runtime)?;
         // Reconcile only once the terminal page's cursor commits, which ends
         // the pull's token. A relation target may be on a later page, and
         // dangling-link cleanup must not observe the pull's partial state. The

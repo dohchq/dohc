@@ -21,7 +21,7 @@ pub(crate) fn free_claimed_name_in_tx(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
 ) -> Result<(), SyncError> {
-    let Some((claimed, version_id)) = crate::hosted::claimed_path(op) else {
+    let Some((claimed, version_id)) = taken_path(op) else {
         return Ok(());
     };
     let workspace_id = &op.workspace_id;
@@ -88,8 +88,26 @@ pub(crate) fn free_claimed_name_in_tx(
     Ok(())
 }
 
+/// The path and version `op` puts a file at.
+fn taken_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
+    if op.op_kind != "conflict.resolve" {
+        return crate::hosted::claimed_path(op);
+    }
+    // A resolve can leave the file at another path than the conflict's.
+    let result = &op.payload["transition"]["result"];
+    if result["present"] != true {
+        return None;
+    }
+    let path = usize::try_from(result["pathRef"].as_u64()?).ok()?;
+    Some((
+        op.payload["paths"][path].as_str()?,
+        op.payload["targetVersionId"].as_str()?,
+    ))
+}
+
 /// `film (this computer).mov` for `film.mov`, or the first numbered one that
-/// no path in `taken` uses, holds or is inside of.
+/// no path in `taken` uses, holds or is inside of. A path that holds the
+/// file's own folder, as `A` holds `a/film.mov`, holds every name beside it.
 fn free_name_beside(path: &str, taken: &[String]) -> String {
     let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
     let stem_end = path[name_start..]
@@ -97,6 +115,11 @@ fn free_name_beside(path: &str, taken: &[String]) -> String {
         .filter(|dot| *dot > 0)
         .map_or(path.len(), |dot| name_start + dot);
     let (stem, extension) = path.split_at(stem_end);
+    let folder = path[..name_start].trim_end_matches('/');
+    let taken: Vec<&String> = taken
+        .iter()
+        .filter(|path| folder.is_empty() || !dohc_engine_files::path_is_held(path, folder))
+        .collect();
     let mut number = 1_u32;
     loop {
         let candidate = if number == 1 {
@@ -111,5 +134,46 @@ fn free_name_beside(path: &str, taken: &[String]) -> String {
             return candidate;
         }
         number += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_file_the_folder_name_belongs_to_does_not_block_every_name() {
+        let taken = ["A.mov", "a.mov/film.mov", "a.mov/film (this computer).mov"];
+        assert_eq!(
+            free_name_beside("a.mov/film.mov", &taken.map(str::to_owned)),
+            "a.mov/film (this computer 2).mov"
+        );
+    }
+
+    #[test]
+    fn a_resolved_conflict_takes_the_path_it_leaves_the_file_at() {
+        let resolve = |result: serde_json::Value| ReplicationEnvelope {
+            settlement_admission: None,
+            admitted_author_snapshot: None,
+            relay_seq: Some(1),
+            workspace_id: "ws".into(),
+            origin_id: "origin".into(),
+            origin_seq: 1,
+            op_kind: "conflict.resolve".into(),
+            payload: json!({
+                "paths": ["a.md", "film/b.md"], "targetVersionId": "main",
+                "transition": {"result": result},
+            }),
+            recorded_at_ms: 1,
+        };
+        assert_eq!(
+            taken_path(&resolve(json!({"present": true, "pathRef": 1}))),
+            Some(("film/b.md", "main"))
+        );
+        assert_eq!(
+            taken_path(&resolve(json!({"present": false, "pathRef": 1}))),
+            None
+        );
     }
 }

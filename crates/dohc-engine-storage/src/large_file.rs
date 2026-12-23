@@ -109,30 +109,57 @@ pub fn large_file_paths(
     .map_err(StorageError::corrupt)
 }
 
-/// The names tracked large files had when they were last deleted from a
-/// version. A program that saves by replacing a file deletes it first.
-pub fn deleted_large_file_paths(
+/// The tracked large files of a workspace.
+pub fn large_file_ids(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<std::collections::HashSet<String>, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(Default::default());
+    }
+    conn.prepare_cached("SELECT object_id FROM large_files WHERE workspace_id = ?1")
+        .and_then(|mut select| {
+            select
+                .query_map([workspace_id], |row| row.get(0))?
+                .collect()
+        })
+        .map_err(StorageError::corrupt)
+}
+
+/// Whether a version's last file at `path` was a tracked large file, now
+/// deleted. A program that saves by replacing a file deletes it first.
+/// `ignores_case` matches the plain letters of a name in any case.
+pub fn is_deleted_large_file(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
-) -> Result<Vec<String>, StorageError> {
+    path: &str,
+    ignores_case: bool,
+) -> Result<bool, StorageError> {
     if !has_large_file_tables(conn)? {
-        return Ok(Vec::new());
+        return Ok(false);
     }
     conn.prepare_cached(
-        "SELECT m.path FROM large_files l \
+        "SELECT EXISTS(SELECT 1 FROM large_files l \
          JOIN moments m ON m.workspace_id = l.workspace_id AND m.object_id = l.object_id \
          WHERE l.workspace_id = ?1 AND m.version_id = ?2 AND m.operation = 'delete' \
+           AND (m.path = ?3 OR ?4 AND m.path = ?3 COLLATE NOCASE) \
            AND m.moment_order = (SELECT MAX(last.moment_order) FROM moments last \
              WHERE last.workspace_id = ?1 AND last.version_id = ?2 \
                AND last.object_id = l.object_id) \
            AND NOT EXISTS (SELECT 1 FROM path_aliases a WHERE a.workspace_id = ?1 \
-             AND a.version_id = ?2 AND a.object_id = l.object_id)",
+             AND a.version_id = ?2 AND a.object_id = l.object_id) \
+           AND NOT EXISTS (SELECT 1 FROM moments later WHERE later.workspace_id = ?1 \
+             AND later.version_id = ?2 AND later.moment_order > m.moment_order \
+             AND (later.path = ?3 OR ?4 AND later.path = ?3 COLLATE NOCASE) \
+             AND later.object_id NOT IN (SELECT object_id FROM large_files \
+               WHERE workspace_id = ?1)))",
     )
     .and_then(|mut select| {
-        select
-            .query_map([workspace_id, version_id], |row| row.get(0))?
-            .collect()
+        select.query_row(
+            rusqlite::params![workspace_id, version_id, path, ignores_case],
+            |row| row.get(0),
+        )
     })
     .map_err(StorageError::corrupt)
 }

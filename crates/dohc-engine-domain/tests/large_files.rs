@@ -377,6 +377,36 @@ fn a_name_deleted_here_stays_tracked_when_the_file_lives_elsewhere() {
     assert_eq!(head(&mut store, "draft", PATH).1, content(LARGE, 1));
 }
 
+/// A file from another device can take a deleted file's name, and a program
+/// can then save it by replacing it.
+#[test]
+fn a_file_that_took_a_deleted_name_is_not_tracked_when_it_is_replaced() {
+    for name in [PATH, "Film.mov"] {
+        let (_scratch, mut store) = enabled_store();
+        track(&mut store, &content(LARGE, 1));
+        delete(&mut store, PATH, 20);
+        store
+            .write_with(&NoFaults, |tx| {
+                write_published_binary_in_tx(
+                    tx,
+                    &writing(name, b"\xfftheirs", "in"),
+                    None,
+                    None,
+                    true,
+                )
+            })
+            .unwrap();
+        delete(&mut store, name, 100);
+        let replaced = capture(&mut store, name, b"\xffnewer", 101).unwrap();
+        assert!(!is_tracked(&store, &replaced.object_id));
+
+        // Nor once it has moved on to another name.
+        rename(&mut store, name, "theirs.mov", 110);
+        let another = capture(&mut store, name, b"\xffanother", 111).unwrap();
+        assert!(!is_tracked(&store, &another.object_id));
+    }
+}
+
 /// Capture sees a name that changed only in case as a deletion and a new file.
 #[test]
 fn a_name_that_changed_in_case_stays_tracked_where_disks_ignore_case() {

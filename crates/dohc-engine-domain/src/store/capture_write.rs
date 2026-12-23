@@ -3000,20 +3000,25 @@ pub fn captures_large_file(
     version_id: &str,
     path: &str,
 ) -> Result<bool, DomainError> {
-    use dohc_engine_storage::{deleted_large_file_paths, has_large_file_tables, is_large_file};
+    use dohc_engine_storage::{has_large_file_tables, is_deleted_large_file, is_large_file};
     if !has_large_file_tables(conn)? {
         return Ok(false);
     }
     if let Some(object_id) = alias_object_id(conn, workspace_id, version_id, path)? {
         return Ok(is_large_file(conn, workspace_id, &object_id)?);
     }
-    // A deleted file that came back. Where disks ignore case, a name that changed only in case is the same
-    // file, and capture deletes the old spelling first. Disks disagree about
-    // other letters, and a wrong match would take in another file.
+    // A deleted file that came back. Where disks ignore case, a name that
+    // changed only in case is the same file, and capture deletes the old
+    // spelling first. Disks disagree about other letters, and a wrong match
+    // would take in another file.
     let ignores_case = cfg!(any(windows, target_os = "macos"));
-    Ok(deleted_large_file_paths(conn, workspace_id, version_id)?
-        .iter()
-        .any(|deleted| deleted == path || ignores_case && deleted.eq_ignore_ascii_case(path)))
+    Ok(is_deleted_large_file(
+        conn,
+        workspace_id,
+        version_id,
+        path,
+        ignores_case,
+    )?)
 }
 
 /// Refuse to track a file that History already has untracked. Sync may have

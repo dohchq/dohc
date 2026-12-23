@@ -240,8 +240,8 @@ impl ActorHandle {
     }
 
     /// Move each large file a pull renamed to its new name on disk, before the
-    /// page's own files take the old names. A move that fails stays pending or
-    /// in conflict like any other, and History keeps the file's bytes.
+    /// page's own files take the old names. A move that fails stays pending,
+    /// and capture leaves the old name alone until it is done.
     pub async fn move_renamed_large_files(
         &self,
         root_dir: PathBuf,
@@ -254,9 +254,10 @@ impl ActorHandle {
                 store,
                 &root_dir,
                 &workspace_id,
-                self_writes.as_ref(),
+                Some(self_writes.as_ref()),
                 now_ms,
             )
+            .map(|_| ())
         })
         .await
     }
@@ -1023,7 +1024,19 @@ pub(super) fn replay_pending_materializations(
     selected: Option<&HashSet<String>>,
     superseded_after_projection_is_drained: bool,
 ) -> Result<MaterializationReplaySummary, RuntimeError> {
-    replay_materializations(
+    super::store_root::check_root()?;
+    let unmoved = if selected.is_none() {
+        move_renamed_large_files_on_store(
+            store,
+            root_dir,
+            scope.workspace_id,
+            scope.self_writes,
+            now_ms,
+        )?
+    } else {
+        0
+    };
+    let mut summary = replay_materializations(
         store,
         root_dir,
         scope,
@@ -1032,58 +1045,183 @@ pub(super) fn replay_pending_materializations(
         selected,
         superseded_after_projection_is_drained,
         true,
-    )
+    )?;
+    summary.failed += unmoved;
+    Ok(summary)
 }
 
-/// [`ActorHandle::move_renamed_large_files`] on the writer's store.
+/// The moment of the rename `job` belongs to, when a pull renamed a large file
+/// to make room. Only [`move_renamed_large_files_on_store`] runs these jobs.
+fn large_file_move(job: &MaterializationJob) -> Option<&str> {
+    job.job_id
+        .strip_prefix("binary-rename-0-write-mat_")
+        .or_else(|| job.job_id.strip_prefix("binary-rename-1-delete-mat_"))
+        .filter(|moment| moment.starts_with(dohc_engine_sync::LARGE_FILE_MOVED_PREFIX))
+}
+
+/// [`ActorHandle::move_renamed_large_files`] on the writer's store. Returns
+/// how many moves did not finish.
+///
+/// The file itself moves, so an edit capture has not seen yet stays with it.
+/// History's copy is written only when the file is no longer at the old name.
 fn move_renamed_large_files_on_store(
     store: &mut EngineStore,
     root_dir: &std::path::Path,
     workspace_id: &str,
-    self_writes: &dyn SelfWriteRecorder,
+    self_writes: Option<&dyn SelfWriteRecorder>,
     now_ms: i64,
-) -> Result<(), RuntimeError> {
-    if store.is_passive()
-        || !store.read_with(|conn| dohc_engine_storage::has_large_file_tables(conn))?
-    {
-        return Ok(());
+) -> Result<usize, RuntimeError> {
+    if store.is_passive() || !store.read_with(dohc_engine_storage::has_large_file_tables)? {
+        return Ok(0);
     }
-    let prefix = dohc_engine_sync::LARGE_FILE_MOVED_PREFIX;
-    let prefixes = [
-        binary_rename_write_job_id(prefix),
-        binary_rename_delete_job_id(prefix),
-    ];
-    let moves: HashSet<String> = store
+    // One file can move twice, and job times come from the other devices.
+    let moments: std::collections::BTreeSet<(i64, String)> = store
         .list_pending_materialization_jobs()?
-        .into_iter()
-        .map(|job| job.job_id)
-        .filter(|id| prefixes.iter().any(|prefix| id.starts_with(prefix)))
+        .iter()
+        .filter(|job| job.workspace_id == workspace_id)
+        .filter_map(|job| Some((job.target_generation, large_file_move(job)?.to_owned())))
         .collect();
-    if moves.is_empty() {
-        return Ok(());
+    if moments.is_empty() {
+        return Ok(0);
     }
-    let replay = replay_pending_materializations(
-        store,
-        root_dir,
-        MaterializationReplayScope {
-            holds: None,
-            workspace_id,
-            self_writes: Some(self_writes),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
-            // The old name's head is the file about to take it.
-            planned_against_active_heads: true,
-        },
-        now_ms,
-        &NoFaults,
-        Some(&moves),
-        false,
-    )?;
-    if replay.failed > 0 {
-        eprintln!("engine: {} large file moves did not finish", replay.failed);
+    let mut moves = Vec::with_capacity(moments.len());
+    for (_, moment) in moments {
+        if let (Some(write), Some(delete)) = (
+            store.load_materialization_job(&binary_rename_write_job_id(&moment))?,
+            store.load_materialization_job(&binary_rename_delete_job_id(&moment))?,
+        ) {
+            moves.push((write, delete));
+        }
     }
-    Ok(())
+    let holds = dohc_engine_files::PlacementHolds::load(store, workspace_id)?;
+    let mut failed = 0;
+    // New names whose file is still at its old one.
+    let mut waiting: Vec<&String> = Vec::new();
+    for (at, (write, delete)) in moves.iter().enumerate() {
+        let (from, to) = (&delete.target_path, &write.target_path);
+        if holds.blocks(from) || holds.blocks(to) || waiting.contains(&from) {
+            waiting.push(to);
+            continue;
+        }
+        // A second move cancels the first one's write, and starts from the
+        // name the first one gives. Any other cancelled write means that the
+        // file was deleted or renamed since.
+        let still_moves = write.status == JobStatus::Pending
+            || moves[at + 1..]
+                .iter()
+                .any(|(_, later)| later.target_path == *to);
+        if delete.status == JobStatus::Pending && still_moves {
+            match move_large_file(store, root_dir, workspace_id, from, to)? {
+                LargeFileMove::Moved => {
+                    store.mark_materialization_complete(&delete.job_id, now_ms)?;
+                    store.mark_materialization_complete(&write.job_id, now_ms)?;
+                    continue;
+                }
+                LargeFileMove::Gone => {
+                    store.mark_materialization_complete(&delete.job_id, now_ms)?;
+                }
+                LargeFileMove::NameInUse => {}
+                LargeFileMove::Failed(error) => {
+                    eprintln!("engine: a large file could not move: {error}");
+                    failed += 1;
+                    waiting.push(to);
+                    continue;
+                }
+            }
+        }
+        failed += replay_pending_materializations(
+            store,
+            root_dir,
+            MaterializationReplayScope {
+                holds: None,
+                workspace_id,
+                self_writes,
+                progress: None,
+                file_outcomes_settled: false,
+                released_hold_paths: None,
+                // The old name's head is the file about to take it.
+                planned_against_active_heads: true,
+            },
+            now_ms,
+            &NoFaults,
+            Some(&HashSet::from([
+                write.job_id.clone(),
+                delete.job_id.clone(),
+            ])),
+            false,
+        )?
+        .failed;
+    }
+    Ok(failed)
+}
+
+enum LargeFileMove {
+    Moved,
+    /// The large file is not at the old name: it was removed, or the other
+    /// device's file is there already.
+    Gone,
+    /// An unrecorded file has the new name.
+    NameInUse,
+    Failed(std::io::Error),
+}
+
+fn move_large_file(
+    store: &mut EngineStore,
+    root_dir: &std::path::Path,
+    workspace_id: &str,
+    from_path: &str,
+    to_path: &str,
+) -> Result<LargeFileMove, RuntimeError> {
+    use std::io::ErrorKind;
+    let (from, to) = (root_dir.join(from_path), root_dir.join(to_path));
+    let in_workspace = from.parent().is_some_and(|parent| {
+        std::fs::canonicalize(parent).is_ok_and(|parent| {
+            std::fs::canonicalize(root_dir).is_ok_and(|root| parent.starts_with(root))
+        })
+    });
+    let Ok(file) = std::fs::symlink_metadata(&from) else {
+        return Ok(LargeFileMove::Gone);
+    };
+    if !in_workspace || !file.is_file() {
+        return Ok(LargeFileMove::Gone);
+    }
+    let can_be_a_head = file.len() <= dohc_engine_storage::MAX_MATERIALIZE_BYTES as u64;
+    // An earlier try may have failed, and the other device's file landed since.
+    let key = dohc_engine_files::floor::path_collision_key(from_path);
+    let mut on_disk = None;
+    for path in active_projection_paths(store, workspace_id, Some(&key))? {
+        if !can_be_a_head || dohc_engine_files::floor::path_collision_key(&path) != key {
+            continue;
+        }
+        let Some(head) = active_head_sha(store, workspace_id, &path)? else {
+            continue;
+        };
+        if on_disk.is_none() {
+            on_disk = match std::fs::read(&from) {
+                Ok(bytes) => Some(hex_sha256(&bytes)),
+                Err(error) => return Ok(LargeFileMove::Failed(error)),
+            };
+        }
+        if on_disk.as_ref() == Some(&head) {
+            return Ok(LargeFileMove::Gone);
+        }
+    }
+    let moved = match dohc_engine_files::move_file_no_replace(&from, &to) {
+        // Some network folders have no rename that refuses to replace.
+        Err(error) if error.kind() == ErrorKind::Unsupported => {
+            match std::fs::symlink_metadata(&to) {
+                Ok(_) => Err(ErrorKind::AlreadyExists.into()),
+                Err(_) => std::fs::rename(&from, &to),
+            }
+        }
+        moved => moved,
+    };
+    Ok(match moved {
+        Ok(()) => LargeFileMove::Moved,
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => LargeFileMove::NameInUse,
+        Err(error) if error.kind() == ErrorKind::NotFound => LargeFileMove::Gone,
+        Err(error) => LargeFileMove::Failed(error),
+    })
 }
 
 /// Where an in-order replay stopped.
@@ -1276,7 +1414,10 @@ fn replay_materializations(
             && (job.workspace_id.is_empty() || job.workspace_id == scope.workspace_id)
             && match selected {
                 Some(selected) => selected.contains(&job.job_id),
-                None => !job.job_id.starts_with(super::rebuild::REBUILD_JOB_PREFIX),
+                None => {
+                    !job.job_id.starts_with(super::rebuild::REBUILD_JOB_PREFIX)
+                        && large_file_move(job).is_none()
+                }
             }
     });
     let jobs = secret_alias_deletes_first(switch_parent_deletes_first(
