@@ -197,6 +197,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     const requestId = request ?? newFileRequestId();
     setRequest(requestId);
     pending.current = true;
+    // Saving turns the field off, and Android then has nothing to close the keyboard by.
+    Keyboard.dismiss();
     setSaving(true);
     setError(null);
     try {

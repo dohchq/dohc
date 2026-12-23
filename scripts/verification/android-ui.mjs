@@ -471,6 +471,24 @@ async function jumpToLatest(shot) {
 // What the launcher starts for the icon's shortcut, with the flags Android adds to a static shortcut: a new, cleared task.
 const captureShortcut = `am start -W -f 0x10008000 -n ${app}/app.dohc.captureshortcut.CaptureShortcutActivity > /dev/null`;
 const noteField = 'content-desc="Note"';
+// What the system's own dump says of the keyboard. Its words differ between Android versions.
+const keyboardLines = () =>
+  shell("dumpsys input_method")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => /m(?:InputShown|IsInputViewShown|ImeWindowVis|WindowVisible)\b/u.test(line));
+const keyboardUp = () =>
+  keyboardLines().some((line) =>
+    /m(?:InputShown|IsInputViewShown)=true|mImeWindowVis=(?:0x)?3\b/u.test(line),
+  );
+async function waitForKeyboard(up, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (keyboardUp() === up) return "";
+    await sleep(500);
+  }
+  return `the keyboard ${up ? "never came up" : "stayed up"}: ${keyboardLines().join(", ") || "the dump says nothing of it"}`;
+}
 
 async function waitGone(label, ms = 10_000) {
   const until = Date.now() + ms;
@@ -491,6 +509,9 @@ async function saveCapture(shot) {
   if (!shell("dumpsys shortcut").includes("CaptureShortcutActivity"))
     return "the app icon has no capture shortcut";
   if (screenNow().includes('text="Title"')) return "Title was not folded away";
+  // This also shows that the check below can tell.
+  const ready = await waitForKeyboard(true);
+  if (ready) return ready;
   shell("input text Paper%sbags");
   const typed = await waitFor("Paper bags", 10_000);
   if (typed) return typed;
@@ -499,12 +520,9 @@ async function saveCapture(shot) {
   const kept = await waitFor("Paper bags", 10_000);
   if (kept) return `after the shortcut again, ${kept}`;
   tap('text="Add"');
-  const saved = (await waitFor("Saved to Incoming", 10_000)) || (await waitGone(noteField));
+  const saved = (await waitFor("Saved to Incoming", 10_000)) || (await waitForKeyboard(false));
   shot();
-  if (saved) return saved;
-  return shell("dumpsys input_method").includes("mInputShown=true")
-    ? "the keyboard stayed up over the canvas"
-    : "";
+  return saved || waitGone(noteField);
 }
 
 const [apk, out] = process.argv.slice(2);
