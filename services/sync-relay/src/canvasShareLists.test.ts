@@ -591,13 +591,29 @@ describe("recipient canvas layouts", () => {
       access: "edit",
     });
     const moved = CANVAS + "/old.md";
-    // The relay has this text only as what a later save started from.
+    // The relay has two of these texts only as what a later save started from.
     const between = example("Between");
     const edited = example("Edited");
+    const last = example("Last");
     const note = "# The old shop\n";
-    for (const content of [between.raw, edited.raw, note])
+    const other = example("Other");
+    const otherEdited = example("Other, edited");
+    const layouts = [between, edited, last, other, otherEdited];
+    for (const content of [...layouts.map(({ raw }) => raw), note])
       await putBlob(h, OWNER, WORKSPACE, content);
     await appendLog(h, OWNER, WORKSPACE, [
+      // The relay first hears of this layout as it leaves its canvas.
+      moment(CANVAS + "/other.md", other.raw, {
+        operation: "rename",
+        objectId: "object-other",
+        beforePath: "canvas-22222222-2222-4333-8444-555555555555/canvas.dohc.json",
+        beforeContent: other.raw,
+      }),
+      moment(CANVAS + "/other.md", otherEdited.raw, {
+        objectId: "object-other",
+        beforePath: CANVAS + "/other.md",
+        beforeContent: other.raw,
+      }),
       moment(moved, original, {
         operation: "rename",
         objectId: "object-layout",
@@ -613,7 +629,7 @@ describe("recipient canvas layouts", () => {
       moment(moved, note, {
         objectId: "object-note",
         beforePath: moved,
-        beforeContent: edited.raw,
+        beforeContent: last.raw,
         payload: { beforeObjectId: "object-layout" },
       }),
     ]);
@@ -624,9 +640,9 @@ describe("recipient canvas layouts", () => {
           payloadBeforeBlobSha256: sha256(between.clean),
           payloadAfterBlobSha256: sha256(edited.clean),
         },
-        { payloadBeforeBlobSha256: sha256(edited.clean), payloadAfterBlobSha256: sha256(note) },
+        { payloadBeforeBlobSha256: sha256(last.clean), payloadAfterBlobSha256: sha256(note) },
       ]);
-      for (const { raw } of [between, edited]) {
+      for (const { raw } of layouts) {
         expect.soft(text).not.toContain(sha256(raw));
         expect.soft(await blobStatus(handler, id, raw)).toBe(404);
       }

@@ -1,5 +1,6 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
 import { readsAsLayout, type BlobSource } from "../sharedLayout";
+import { objectMomentFromMomentPayload } from "./currentFiles";
 import { reusePreparedStatements } from "./preparedStatements";
 import type { SqliteDb } from "./types";
 
@@ -91,7 +92,7 @@ export function initializeLayoutRevisions(raw: SqliteDb) {
   CREATE INDEX IF NOT EXISTS idx_sync_relay_layout_revisions_object
     ON sync_relay_layout_revisions(workspace_id, object_id);`);
   once(db, "canvas-layout-revisions-v1", () => recordLayoutPaths(db));
-  once(db, "canvas-layout-revisions-v2", () => recordLaterRevisions(db));
+  once(db, "canvas-layout-revisions-v2", () => replayLog(db));
 }
 
 function once(db: SqliteDb, migration: string, run: () => void) {
@@ -114,31 +115,24 @@ function recordLayoutPaths(db: SqliteDb) {
       objectId: row.object_id,
     });
   }
-  recordForkedLayouts(db);
-}
-
-// Every file that has been a layout is known by now, so one pass is enough.
-function recordLaterRevisions(db: SqliteDb) {
-  const changes = db.prepare(`SELECT m.path, m.blob_sha256, l.payload_json
-    FROM sync_relay_object_moments m JOIN sync_relay_log l ON l.relay_seq=m.relay_seq
-    WHERE m.workspace_id=? AND m.object_id=?`);
-  for (const file of db
-    .prepare("SELECT DISTINCT workspace_id, object_id FROM sync_relay_layout_revisions")
-    .all())
-    for (const row of changes.all(String(file.workspace_id), String(file.object_id)))
-      recordMomentLayouts(
-        db,
-        String(file.workspace_id),
-        { path: row.path, blobSha256: row.blob_sha256, objectId: file.object_id },
-        String(row.payload_json),
-      );
-  recordForkedLayouts(db);
-}
-
-function recordForkedLayouts(db: SqliteDb) {
   for (const row of db
     .prepare("SELECT workspace_id, payload_json FROM sync_relay_log WHERE op_kind='version.create'")
     .iterate()) {
     recordLayoutSnapshots(db, String(row.workspace_id), String(row.payload_json));
+  }
+}
+
+// Records what appending each row records now, in the same order.
+function replayLog(db: SqliteDb) {
+  for (const row of db
+    .prepare(`SELECT workspace_id, op_kind, payload_json FROM sync_relay_log
+      WHERE op_kind IN ('moment.append', 'version.create') ORDER BY relay_seq`)
+    .iterate()) {
+    const workspaceId = String(row.workspace_id);
+    const payloadJson = String(row.payload_json);
+    const moment =
+      row.op_kind === "moment.append" ? objectMomentFromMomentPayload(payloadJson) : null;
+    if (moment) recordMomentLayouts(db, workspaceId, moment, payloadJson);
+    if (row.op_kind === "version.create") recordLayoutSnapshots(db, workspaceId, payloadJson);
   }
 }
