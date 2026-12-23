@@ -127,15 +127,18 @@ async function stop(pc: Computer): Promise<void> {
   const child = pc.child;
   if (!child || child.exitCode !== null) return;
   const exited = new Promise<boolean>((resolve) => child.once("exit", () => resolve(true)));
-  const session = await pc.browser!.newBrowserCDPSession().catch(() => null);
-  await session?.send("Browser.close").catch(() => undefined);
+  // The connection can drop before it answers, and then the answer never comes. So only the exit is awaited.
+  void pc.browser!
+    .newBrowserCDPSession()
+    .then((session) => session.send("Browser.close"))
+    .catch(() => undefined);
   if (!(await Promise.race([exited, delay(20_000, false)]))) {
     say(`${pc.name}: did not quit in 20 s, so the test ended it`);
-    if (mac || process.platform === "linux") child.kill("SIGTERM");
+    if (process.platform !== "win32") child.kill("SIGTERM");
     else execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
     await Promise.race([exited, delay(15_000)]);
   } else say(`${pc.name}: quit cleanly`);
-  await pc.browser?.close().catch(() => undefined);
+  await Promise.race([pc.browser!.close().catch(() => undefined), delay(5_000)]);
 }
 
 let shots = 0;
@@ -308,7 +311,7 @@ const launch = async (pc: Computer) => {
 };
 
 test.describe.configure({ mode: "default" });
-test.setTimeout(20 * 60_000);
+test.setTimeout(14 * 60_000);
 test.beforeAll(async () => {
   mkdirSync(out, { recursive: true });
   chrome = await chromium.launch({ channel: "chrome", headless: process.env.RC_HEADED !== "1" });
@@ -431,14 +434,16 @@ test("a home made with 0.4.0 updates to this version", async () => {
   await dialog.getByLabel("Collection name").fill("Volunteers");
   await dialog.getByTestId("new-collection-create").click();
   const list = old.getByRole("region", { name: "Volunteers", exact: true });
+  await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+  // Enter saves the record and opens the next empty row.
   for (const name of ["Linh", "Zoe"]) {
-    await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
     const input = list.locator("[data-cell-editor] input");
+    await expect(input).toHaveValue("");
     await input.fill(name);
     await input.press("Enter");
     await expect(list.getByRole("grid")).toContainText(name);
-    await old.keyboard.press("Escape");
   }
+  await old.keyboard.press("Escape");
   await delay(5_000);
   await shoot(old, "old-list");
   const before = await historyKeys(old, home.workspaceId);

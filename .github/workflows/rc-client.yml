@@ -57,6 +57,9 @@ jobs:
         run: bash rc/client-install.sh old
       - name: Get the server's address
         run: |
+          if [[ "${{ matrix.server }}" == false ]]; then
+            mkdir -p "$RUNNER_TEMP/note"; echo '{"origin":"https://no-server.invalid","mail":"","password":""}' > "$RUNNER_TEMP/note/note.json"; exit 0
+          fi
           node rc/share-note.mjs pushed "$RUNNER_TEMP/note" "${{ matrix.name }}"
           node rc/seal.mjs open "$RUNNER_TEMP/key/key.pem" "$RUNNER_TEMP/note/note.sealed" "$RUNNER_TEMP/note/note.json"
           node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const h=new URL(n.origin).host;for(const v of [n.origin,h,h.split(".")[0],n.mail.split("/").pop(),n.password])console.log("::add-mask::"+v)' "$RUNNER_TEMP/note/note.json"
