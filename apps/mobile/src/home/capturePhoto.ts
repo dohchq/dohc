@@ -27,28 +27,27 @@ export async function pickCapturePhoto(source: PhotoSource): Promise<PickedPhoto
       return { kind: "camera-off" };
     const result = await (source === "camera"
       ? ImagePicker.launchCameraAsync({ mediaTypes: ["images"] })
-      : ImagePicker.launchImageLibraryAsync({
-          mediaTypes: ["images"],
-          preferredAssetRepresentationMode:
-            ImagePicker.UIImagePickerPreferredAssetRepresentationMode.Compatible,
-        }));
+      : ImagePicker.launchImageLibraryAsync({ mediaTypes: ["images"] }));
     const uri = result.canceled ? undefined : result.assets[0]?.uri;
     if (!uri) return { kind: "cancelled" };
     try {
       const base64 = await fitPhoto(async (width) => {
         const context = ImageManipulator.manipulate(uri);
-        if (width !== null) context.resize({ width });
-        const image = await context.renderAsync();
         try {
-          const saved = await image.saveAsync({
-            base64: true,
-            compress: 0.8,
-            format: SaveFormat.JPEG,
-          });
-          forget(saved.uri);
-          return { base64: saved.base64 ?? "", width: saved.width };
+          if (width !== null) context.resize({ width });
+          const image = await context.renderAsync();
+          try {
+            const saved = await image.saveAsync({
+              base64: true,
+              compress: 0.8,
+              format: SaveFormat.JPEG,
+            });
+            forget(saved.uri);
+            return { base64: saved.base64 ?? "", width: saved.width };
+          } finally {
+            image.release();
+          }
         } finally {
-          image.release();
           context.release();
         }
       });

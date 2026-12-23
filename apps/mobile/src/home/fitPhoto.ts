@@ -1,4 +1,5 @@
-import { CAPTURE_PHOTO_MAX_CHARS } from "../server/captureQueue";
+import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
+import { photoFits } from "../server/captureQueue";
 
 const TRIES = 4;
 
@@ -9,12 +10,13 @@ export async function fitPhoto(
 ): Promise<string | null> {
   let width: number | null = null;
   for (let tries = 0; tries < TRIES; tries += 1) {
+    if (width !== null && width < 1) return null;
     const drawn = await draw(width);
     if (!drawn.base64) throw new Error("The photo couldn't be drawn.");
-    if (drawn.base64.length <= CAPTURE_PHOTO_MAX_CHARS) return drawn.base64;
+    if (photoFits(drawn.base64)) return drawn.base64;
     // A JPEG's size follows its area. A little less than that, since a smaller picture keeps more detail per pixel.
     width = Math.floor(
-      drawn.width * Math.sqrt(CAPTURE_PHOTO_MAX_CHARS / drawn.base64.length) * 0.9,
+      drawn.width * Math.sqrt(MAX_INBOX_IMAGE_BYTES / ((drawn.base64.length * 3) / 4)) * 0.9,
     );
   }
   return null;

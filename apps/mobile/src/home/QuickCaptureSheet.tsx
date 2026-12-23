@@ -5,6 +5,7 @@ import { useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -131,6 +132,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [photo, setPhoto] = useState<string | null>(null);
   const [firstPhoto, setFirstPhoto] = useState<string | null>(null);
   const [preparing, setPreparing] = useState(false);
+  // A draft's photo that couldn't be read. Add waits until it is added again or removed, so it never goes unnoticed.
+  const [unread, setUnread] = useState(false);
+  const picture = useMemo(() => photo && { uri: `data:image/jpeg;base64,${photo}` }, [photo]);
   const dirty =
     note !== (draft?.body ?? "") ||
     title !== (draft?.title ?? "") ||
@@ -150,7 +154,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     !chosen &&
     !(shared?.unclaimed && !home) &&
     current.workspaceId !== home?.id &&
-    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
+    (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request || preparing))
   )
     setHome({ id: current.workspaceId, name: workspaceName(current) });
   const homes =
@@ -202,7 +206,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     setLink(start.link);
     setPhoto(start.photo);
     setFirstPhoto(null);
-    setPreparing(false);
+    // Set before the form first shows, so Add can't go without a draft's photo.
+    setPreparing(open && !!draft?.photo);
+    setUnread(false);
     setDetails(!!(start.title || start.link));
     setSaving(false);
     setHome(start.home);
@@ -225,14 +231,16 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   useEffect(() => {
     if (!open || !draft?.photo) return;
     let stopped = false;
-    setPreparing(true);
-    void captureQueue.readPhoto(draft.requestId).then((read) => {
-      if (stopped) return;
-      setPhoto(read);
-      setFirstPhoto(read);
-      setPreparing(false);
-      if (read === null) setError(workspaceWords.capturePhotoLost);
-    });
+    void captureQueue
+      .readPhoto(draft.requestId)
+      .catch(() => null)
+      .then((read) => {
+        if (stopped) return;
+        setPhoto(read);
+        setFirstPhoto(read);
+        setPreparing(false);
+        setUnread(read === null);
+      });
     return () => {
       stopped = true;
     };
@@ -257,6 +265,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     const stillOpen = showing();
     if (!stillOpen()) return;
     if (preparing) return;
+    if (unread) return fail(workspaceWords.capturePhotoLost);
     if (photo && takesPhotos === false) return fail(workspaceWords.capturePhotoUnsupported);
     const fields = captureFields({ note, title, link }) ?? (photo ? { kind: "note" } : null);
     if (!fields) return fail(workspaceWords.captureEmptyError);
@@ -304,6 +313,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   const addPhoto = async () => {
+    if (choosing.current || preparing) return;
     const stillOpen = showing();
     choosing.current = true;
     const picked = hasCamera
@@ -317,7 +327,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         })
       : 1;
     choosing.current = false;
-    if (picked === null || !stillOpen() || pending.current) return;
+    if (picked === null || !stillOpen() || pending.current || !signIn?.isCurrent()) return;
     setPreparing(true);
     const got = await pickCapturePhoto(picked === 0 ? "camera" : "library");
     // The picker covers the form for as long as the person likes, and the session can end meanwhile.
@@ -325,6 +335,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     setPreparing(false);
     if (got.kind === "photo") {
       setPhoto(got.base64);
+      setUnread(false);
       setError(null);
     } else if (got.kind === "camera-off") fail(workspaceWords.captureCameraOff);
     else if (got.kind === "too-large") fail(workspaceWords.capturePhotoTooLarge);
@@ -404,17 +415,25 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
           accessibilityLabel={workspaceWords.captureNoteLabel}
           style={[inputStyle, styles.multiline]}
         />
-        {photo ? (
+        {unread && !error ? (
+          <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
+            {workspaceWords.capturePhotoLost}
+          </Text>
+        ) : null}
+        {picture || unread ? (
           <View style={styles.photo}>
-            <Image
-              source={{ uri: `data:image/jpeg;base64,${photo}` }}
-              style={[styles.picture, { backgroundColor: theme.panel }]}
-              resizeMode="cover"
-              accessibilityLabel={workspaceWords.capturePhoto}
-            />
+            {picture ? (
+              <Image
+                source={picture}
+                style={[styles.picture, { backgroundColor: theme.panel }]}
+                resizeMode="cover"
+                accessibilityLabel={workspaceWords.capturePhoto}
+              />
+            ) : null}
             <SpringPressable
               onPress={() => {
                 setPhoto(null);
+                setUnread(false);
                 setError(null);
               }}
               disabled={saving}
@@ -490,7 +509,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
             </Text>
           </SpringPressable>
         )}
-        {photo && takesPhotos === undefined && home && !error ? (
+        {photo && takesPhotos === undefined && home && !error && !unavailable ? (
           <Text style={[styles.to, { color: theme.muted }]}>
             {workspaceWords.capturePhotoWaiting}
           </Text>

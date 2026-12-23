@@ -8,12 +8,14 @@ import { FILE_WRITE_TIMEOUT_MS, newFileRequestId } from "./fileWrites";
 import { StoreError, type KeptStore, type Row, type SqlValue } from "./keptStore";
 
 export const CAPTURE_MAX_BODY_BYTES = 256 * 1024;
-/** Incoming's image limit, as base64. */
-export const CAPTURE_PHOTO_MAX_CHARS = 4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3);
+/** Whether Incoming takes a photo this large, given as base64. */
+export const photoFits = (base64: string) =>
+  (base64.length / 4) * 3 - (base64.endsWith("==") ? 2 : base64.endsWith("=") ? 1 : 0) <=
+  MAX_INBOX_IMAGE_BYTES;
 /** The server gives a photo 60 s to arrive, and then has it to save. */
 const PHOTO_TIMEOUT_MS = 90_000;
 /** Every photo's lane: one sends at a time, and text goes past it. */
-const PHOTOS = "photos";
+const PHOTOS = "\0photos";
 
 /** What the queue knows of a photo without reading it. Its base64 is in kept.db, and is checked against this. */
 export interface QueuedPhoto {
@@ -43,7 +45,8 @@ export interface QueuedCapture extends CaptureDraft {
 
 /** What became of a capture. `path` and `objectId` are where the server saved it. */
 type CaptureOutcome =
-  | { readonly kind: "queued" }
+  /** `forPhotos`: its home's server hasn't said it takes photos, so being online isn't enough. */
+  | { readonly kind: "queued"; readonly forPhotos?: boolean }
   | {
       readonly kind: "saved";
       readonly title: string;
@@ -77,7 +80,7 @@ export interface CaptureQueue {
       readonly photo?: string;
     },
   ): Promise<QueuedCapture>;
-  /** A capture's photo as base64, or null when it has none that can be read. */
+  /** The signed-in account's capture's photo as base64, or null when it is gone. Rejects when it can't be read now. */
   readPhoto(requestId: string): Promise<string | null>;
   discard(requestId: string): Promise<void>;
   signOutCount(): number | null;
@@ -161,7 +164,9 @@ function decodeRow(row: Row): QueuedCapture | null {
     return null;
   try {
     const d = JSON.parse(row.payload) as Record<string, unknown>;
-    const photo = readPhotoFields(d.photo);
+    // Details that can't be read match no photo, so the capture is refused rather than sent without it.
+    const photo =
+      d.photo === undefined ? undefined : (readPhotoFields(d.photo) ?? { chars: 0, sha256: "" });
     return {
       sequence: row.sequence,
       origin: row.origin,
@@ -193,7 +198,7 @@ export function createCaptureQueue(options: {
   readonly store: KeptStore;
   readonly held?: () => boolean;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
-  readonly retryMs?: (failures: number) => number;
+  readonly retryMs?: (failures: number, photo: boolean) => number;
   readonly onSaved?: (workspaceId: string) => void;
   /** SHA-256 of a string's UTF-8, in hex. The phone's native one is quicker over a whole photo. */
   readonly digest?: (text: string) => Promise<string>;
@@ -202,7 +207,9 @@ export function createCaptureQueue(options: {
   const held = options.held ?? (() => false);
   const sleep = options.sleep ?? timerSleep;
   const digest = options.digest ?? sha256;
-  const retryMs = options.retryMs ?? ((n) => Math.min(1000 * 2 ** (n - 1), 60_000));
+  // A photo takes a person's data each time it is tried, so it is tried less often.
+  const retryMs =
+    options.retryMs ?? ((n, photo) => Math.min(1000 * 2 ** (n - 1), photo ? 15 * 60_000 : 60_000));
 
   let status: CaptureQueueState["status"] = "loading";
   let loading = false;
@@ -220,6 +227,9 @@ export function createCaptureQueue(options: {
   const active = new Map<string, { readonly requestId: string; readonly abort: AbortController }>();
   const parked = new Set<string>();
   let photoHomes: ReadonlySet<string> = new Set();
+  /** Failed tries of each capture this run, and the photos resting before another. */
+  const failures = new Map<string, number>();
+  const resting = new Set<string>();
   const notified = new Set<string>();
   const listeners = new Set<() => void>();
 
@@ -308,7 +318,8 @@ export function createCaptureQueue(options: {
       )
         continue;
       // A photo its home can't take yet leaves the lane to another home's.
-      if (item.photo && !photoHomes.has(item.workspaceId)) continue;
+      if (item.photo && (resting.has(item.requestId) || !photoHomes.has(item.workspaceId)))
+        continue;
       const lane = item.photo ? PHOTOS : item.workspaceId;
       if (seen.has(lane) || parked.has(scope(item.origin, item.accountId, item.workspaceId)))
         continue;
@@ -332,16 +343,21 @@ export function createCaptureQueue(options: {
   /** The photo's base64, or null when what kept.db holds isn't what was kept. Rejects when it can't be read now. */
   async function photoOf(item: QueuedCapture): Promise<string | null> {
     if (!item.photo) return null;
-    const [row] = await store.read(
-      "SELECT bytes FROM capture_photos WHERE request_id = ? AND origin = ? AND account_id = ? AND workspace_id = ?",
-      [item.requestId, item.origin, item.accountId, item.workspaceId],
-    );
-    const bytes = row?.bytes;
-    return typeof bytes === "string" &&
-      bytes.length === item.photo.chars &&
-      (await digest(bytes)) === item.photo.sha256
-      ? bytes
-      : null;
+    // A replacement whose commit failed left the photo with the draft it was to replace.
+    for (const requestId of [item.requestId, ...(item.replaces ?? [])]) {
+      const [row] = await store.read(
+        "SELECT bytes FROM capture_photos WHERE request_id = ? AND origin = ? AND account_id = ? AND workspace_id = ?",
+        [requestId, item.origin, item.accountId, item.workspaceId],
+      );
+      const bytes = row?.bytes;
+      if (
+        typeof bytes === "string" &&
+        bytes.length === item.photo.chars &&
+        (await digest(bytes)) === item.photo.sha256
+      )
+        return bytes;
+    }
+    return null;
   }
 
   async function sendItem(requestId: string, lane: string, workspaceId: string, signIn: SignIn) {
@@ -367,21 +383,35 @@ export function createCaptureQueue(options: {
       }
       return true;
     };
-    let failures = 0;
+    /** Waits before another try. False for a photo, which rests without the lane, so another can go meanwhile. */
+    const again = async (): Promise<boolean> => {
+      const failed = (failures.get(requestId) ?? 0) + 1;
+      failures.set(requestId, failed);
+      const photo = lane === PHOTOS;
+      const wait = pause(retryMs(failed, photo), abort.signal);
+      if (!photo) return wait.then(() => true);
+      resting.add(requestId);
+      void wait.then(() => {
+        resting.delete(requestId);
+        pump();
+      });
+      return false;
+    };
     try {
       while (live()) {
         const cur = items.get(requestId);
         if (!cur || cur.stage === "refused" || cur.stage === "withheld") return;
+        if (cur.photo && !photoHomes.has(workspaceId)) return;
         items.set(requestId, { ...cur, stage: "sending" });
         changed();
         let reply: CaptureReply;
         try {
           const photo = await photoOf(cur);
-          if (!live()) return;
+          // Its home's server can say meanwhile that it no longer takes photos.
+          if (!live() || (cur.photo && !photoHomes.has(workspaceId))) return;
           // It is never sent as its text alone.
           if (cur.photo && photo === null) {
-            if (await failRefused(workspaceWords.capturePhotoLost)) return;
-            await pause(retryMs(++failures), abort.signal);
+            if ((await failRefused(workspaceWords.capturePhotoLost)) || !(await again())) return;
             continue;
           }
           reply = await signIn.client.send(
@@ -397,9 +427,13 @@ export function createCaptureQueue(options: {
         } catch (error) {
           if (!live()) return;
           if (isTerminal(error)) {
-            if (await failRefused(error instanceof Error ? error.message : "Could not send."))
-              return;
-            await pause(retryMs(++failures), abort.signal);
+            const reason =
+              cur.photo && error instanceof ServerError && error.status === 413
+                ? workspaceWords.capturePhotoOverServerLimit
+                : error instanceof Error
+                  ? error.message
+                  : "Could not send.";
+            if ((await failRefused(reason)) || !(await again())) return;
             continue;
           }
           const reset = items.get(requestId);
@@ -415,25 +449,24 @@ export function createCaptureQueue(options: {
             parked.add(scope(cur.origin, cur.accountId, cur.workspaceId));
             return;
           }
-          await pause(retryMs(++failures), abort.signal);
+          if (!(await again())) return;
           continue;
         }
         if (!live()) return;
         if (!reply.ok) {
-          if (await failRefused(reply.reason)) return;
-          await pause(retryMs(++failures), abort.signal);
+          if ((await failRefused(reply.reason)) || !(await again())) return;
           continue;
         }
-        const deleted = await mutateDb(
-          at,
-          ...rowDeletes(requestId, cur.origin, cur.accountId),
-        ).catch(() => false);
-        if (!deleted) {
-          await pause(retryMs(++failures), abort.signal);
-          continue;
+        // Saved. Only its rows are left, and they can have gone in a commit that reported a failure, so nothing is sent
+        // or read again to be rid of them.
+        const deletes = rowDeletes(requestId, cur.origin, cur.accountId);
+        for (let tries = 1; !(await mutateDb(at, ...deletes).catch(() => false)); tries += 1) {
+          if (!live()) return;
+          await pause(retryMs(tries, false), abort.signal);
         }
         items.delete(requestId);
         notified.delete(requestId);
+        failures.delete(requestId);
         onSaved?.(cur.workspaceId);
         emit({
           workspaceId,
@@ -479,10 +512,7 @@ export function createCaptureQueue(options: {
       };
       const { photo } = input;
       // The JPEG signature, in base64.
-      if (
-        photo !== undefined &&
-        (!photo.startsWith("/9j/") || photo.length > CAPTURE_PHOTO_MAX_CHARS)
-      )
+      if (photo !== undefined && (!photo.startsWith("/9j/") || !photoFits(photo)))
         return Promise.reject(new Error("The photo isn't a JPEG within Incoming's limit."));
       return serial(async () => {
         const kept = photo && { chars: photo.length, sha256: await digest(photo) };
@@ -545,7 +575,10 @@ export function createCaptureQueue(options: {
             for (const id of replaced)
               for (const [sqlText, params] of rowDeletes(id, signIn.origin, signIn.userId))
                 await sql.run(sqlText, params);
-            await sql.run("DELETE FROM capture_photos WHERE request_id = ?", [requestId]);
+            await sql.run(
+              "DELETE FROM capture_photos WHERE request_id = ? AND origin = ? AND account_id = ?",
+              [requestId, signIn.origin, signIn.userId],
+            );
             if (photo)
               await sql.run(
                 "INSERT INTO capture_photos (request_id, origin, account_id, workspace_id, bytes) VALUES (?, ?, ?, ?, ?)",
@@ -589,16 +622,21 @@ export function createCaptureQueue(options: {
           // Nothing tries to send it yet, so nothing else says it waits.
           if (photo && !photoHomes.has(input.workspaceId)) {
             notified.add(requestId);
-            emit({ workspaceId: input.workspaceId, kind: "queued" });
+            emit({ workspaceId: input.workspaceId, kind: "queued", forPhotos: true });
           } else changed();
           pump();
         }
         return item;
       });
     },
-    readPhoto(requestId) {
+    async readPhoto(requestId) {
       const item = items.get(requestId);
-      return item ? photoOf(item).catch(() => null) : Promise.resolve(null);
+      const signIn = session;
+      if (!item || item.origin !== signIn?.origin || item.accountId !== signIn.userId) return null;
+      const photo = await photoOf(item);
+      if (session !== signIn || !signIn.isCurrent() || isHeld())
+        throw new Error("The sign-in ended.");
+      return photo;
     },
     async discard(requestId) {
       const at = epoch;
@@ -610,6 +648,7 @@ export function createCaptureQueue(options: {
       if (await mutateDb(at, ...ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId)))) {
         items.delete(requestId);
         notified.delete(requestId);
+        failures.delete(requestId);
         changed();
         pump();
       }
@@ -660,6 +699,7 @@ export function createCaptureQueue(options: {
         if (next === session) return;
         session = next;
         photoHomes = new Set();
+        changed();
         if (next) lastAccount = { origin: next.origin, userId: next.userId };
         if (!next) abortAll();
         else if (status === "loading" || status === "failed") void load();

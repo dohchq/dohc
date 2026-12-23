@@ -72,7 +72,7 @@ export const accountWords = {
     pages: number | null,
   ): string => {
     if (counts === null || captures === null || sketches === null || pages === null)
-      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
+      return "dohc could not check this phone for unsent messages, notes or photos for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1

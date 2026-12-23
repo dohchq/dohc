@@ -77,9 +77,13 @@ export const workspaceWords = {
   capturePhotoTooLarge:
     "This photo is over 5 MB even after dohc made it smaller. Choose another one.",
   captureCameraOff: "dohc can't use the camera. Allow it in Settings.",
-  capturePhotoLost: "dohc can no longer read this photo on this phone. Add it again.",
+  capturePhotoLost: "dohc can't read this note's photo. Add it again, or remove it.",
+  capturePhotoOverServerLimit:
+    "This home's server doesn't take photos this large. Remove it, or add a smaller one.",
   capturePhotoUnsupported: "This home's server can't take photos yet.",
   capturePhotoWaiting: "Photos wait on this phone until this home's server can take them.",
+  capturePhotoWaitingFor: (title: string) =>
+    `"${title}" waits on this phone until this home's server can take photos.`,
   captureTitleLabel: "Title",
   captureTitlePlaceholder: "Optional",
   captureNoteLabel: "Note",

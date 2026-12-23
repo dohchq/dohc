@@ -112,12 +112,16 @@ function SettingsScreen() {
       pageDrafts.count(signIn).catch(() => null),
     ]);
     const counts = outbox.signOutCounts();
-    const message = accountWords.signOutBody(
-      counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
-      captureQueue.signOutCount(),
-      sketches,
-      pages,
-    );
+    // A damaged file goes whole, with what every account left in it.
+    const message =
+      outbox.state().status === "damaged"
+        ? chatWords.deleteDamagedBody
+        : accountWords.signOutBody(
+            counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
+            captureQueue.signOutCount(),
+            sketches,
+            pages,
+          );
     if (
       await confirm({
         title: accountWords.signOutTitle(server),

@@ -1,6 +1,8 @@
+import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import { expect, it, vi } from "vitest";
-import { CAPTURE_PHOTO_MAX_CHARS } from "../server/captureQueue";
 import { fitPhoto } from "./fitPhoto";
+
+const CAPTURE_PHOTO_MAX_CHARS = 4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3);
 
 /** A photo whose JPEG takes `perPixel` characters for each pixel of a 4:3 picture. */
 const photo = (own: number, perPixel: number) =>

@@ -336,14 +336,13 @@ function Files({
       ),
     [captureState.items, signIn.origin, signIn.userId, workspaceId],
   );
-  const pendingCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "queued" || i.stage === "sending"),
-    [workspaceCaptures],
-  );
-  const refusedCaptures = useMemo(
-    () => workspaceCaptures.filter((i) => i.stage === "refused" || i.stage === "withheld"),
-    [workspaceCaptures],
-  );
+  // A photo this home's server can't take could wait for good, so it has a row with Discard.
+  const takesPhotos = captureState.photoHomes.has(workspaceId);
+  const [pendingCaptures, refusedCaptures] = useMemo(() => {
+    const goes = (item: QueuedCapture) =>
+      item.stage === "sending" || (item.stage === "queued" && (!item.photo || takesPhotos));
+    return [workspaceCaptures.filter(goes), workspaceCaptures.filter((item) => !goes(item))];
+  }, [workspaceCaptures, takesPhotos]);
   const { state: docCollectionsState, retry: retryDocCollections } = useView(
     views.documentCollections,
   );
@@ -600,13 +599,22 @@ function Files({
             <View
               style={[styles.captureRow, { backgroundColor: theme.panel, borderColor: theme.line }]}
             >
-              <Text style={[styles.captureText, { color: theme.danger }]} numberOfLines={2}>
-                {workspaceWords.captureFailed(captureTitle(capture))}{" "}
-                {capture.stage === "withheld"
-                  ? workspaceWords.captureCouldntKeep
-                  : (capture.reason ?? "")}
+              <Text
+                style={[
+                  styles.captureText,
+                  { color: capture.stage === "queued" ? theme.muted : theme.danger },
+                ]}
+                numberOfLines={2}
+              >
+                {capture.stage === "queued"
+                  ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
+                  : `${workspaceWords.captureFailed(captureTitle(capture))} ${
+                      capture.stage === "withheld"
+                        ? workspaceWords.captureCouldntKeep
+                        : (capture.reason ?? "")
+                    }`}
               </Text>
-              {canEditFiles ? (
+              {canEditFiles && capture.stage !== "queued" ? (
                 <SpringPressable
                   onPress={() => onEditCapture(capture)}
                   android_ripple={ripple(theme, true)}

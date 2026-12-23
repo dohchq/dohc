@@ -275,9 +275,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const workspaces = useSyncExternalStore((list ?? noList).subscribe, (list ?? noList).state);
   useEffect(() => {
     if (workspaces.status !== "ready") return;
+    const shown = workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen);
     captureQueue.workspaces(
-      workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
-      workspaces.workspaces.filter((w) => w.photoCaptureAvailable).map((w) => w.workspaceId),
+      shown.map((w) => w.workspaceId),
+      shown.filter((w) => w.photoCaptureAvailable).map((w) => w.workspaceId),
     );
   }, [captureQueue, workspaces]);
   useEffect(() => list?.reload(), [list]);

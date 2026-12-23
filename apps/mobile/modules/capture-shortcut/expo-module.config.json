@@ -1,19 +1,10 @@
 {
-  "platforms": [
-    "apple",
-    "android"
-  ],
+  "platforms": ["apple", "android"],
   "apple": {
-    "appDelegateSubscribers": [
-      "CaptureShortcutSubscriber"
-    ],
-    "modules": [
-      "CaptureCameraModule"
-    ]
+    "appDelegateSubscribers": ["CaptureShortcutSubscriber"],
+    "modules": ["CaptureCameraModule"]
   },
   "android": {
-    "modules": [
-      "app.dohc.captureshortcut.SharedTextModule"
-    ]
+    "modules": ["app.dohc.captureshortcut.SharedTextModule"]
   }
 }
