@@ -742,10 +742,7 @@ test("@two-client a computer the server has no room for still gets the other's c
     const big = `${randomBytes(200_000).toString("hex")}\n`;
     await writeWorkspaceFiles(first, [{ path: "big.txt", contents: big }]);
     const full = left.page.getByTestId("sync-status").getByRole("button");
-    await expect(full).toHaveAccessibleName(
-      "Server limit reached. New changes aren't being sent.",
-      { timeout: 60_000 },
-    );
+    await expect(full).toHaveAccessibleName("Server limit reached", { timeout: 60_000 });
 
     // Each computer starts the page's live document itself, and only the
     // second one's reaches the server.
@@ -763,7 +760,7 @@ test("@two-client a computer the server has no room for still gets the other's c
     await openLiveDocument(left.page);
     for (const text of ["Left with no room.", "Right with room."])
       await expect(left.page.getByTestId("markdown-editor")).toContainText(text);
-    await expect(full).toHaveAccessibleName("Server limit reached. New changes aren't being sent.");
+    await expect(full).toHaveAccessibleName("Server limit reached");
     const waiting = (await syncState(left.page, workspaceId)).sync;
     expect(waiting.syncFailure?.cause).toBe("limit-reached");
     expect(waiting.pendingChangeCount).toBeGreaterThan(0);
