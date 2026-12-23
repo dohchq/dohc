@@ -448,9 +448,9 @@ it("only reads a copy left from a membership, and says why, before any check", a
 
 const RECIPIENT = { connected: true, email: "me@dohc.test", joinedBySignedInAccount: true };
 const ANOTHER = { connected: true, email: "other@dohc.test", joinedBySignedInAccount: false };
-const sessionChanged = () =>
+const sessionChanged = (phase: "changing" | "ready" = "ready") =>
   act(() => {
-    for (const listener of cloudListeners) listener({ phase: "ready" });
+    for (const listener of cloudListeners) listener({ phase });
   });
 const banner = () => screen.getByTestId("shared-view-banner").textContent;
 
@@ -483,13 +483,21 @@ it("reads a received share only while another account is signed in, and edits ag
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
 });
 
-it("opens a list again once the account the share came to is back", async () => {
+it.each([
+  ["another account was signed in", async () => ANOTHER],
+  ["the first account check failed", async () => Promise.reject(new Error("unreadable"))],
+])("opens a list once the account the share came to is back, after %s", async (_why, first) => {
   files = [...files, "Volunteers/dataset.json"];
-  fake("cloudStatus").mockResolvedValue(ANOTHER);
+  fake("cloudStatus").mockImplementation(first);
   fake("dataset").mockRejectedValue(new Error("another account"));
   render(show(withShare({ access: "edit" })));
   fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
-  await waitFor(() => expect(banner()).toContain("other@dohc.test"));
+  await waitFor(() => expect(called("cloudStatus").length).toBe(1));
+
+  // The new sign-in is saved, but main can't read lists with it yet.
+  fake("cloudStatus").mockResolvedValue(RECIPIENT);
+  sessionChanged("changing");
+  await act(async () => undefined);
   expect(screen.queryByTestId("collection")).toBeNull();
 
   fake("dataset").mockResolvedValue({
@@ -503,7 +511,6 @@ it("opens a list again once the account the share came to is back", async () => 
     ],
     nextCursor: null,
   });
-  fake("cloudStatus").mockResolvedValue(RECIPIENT);
   sessionChanged();
   expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
 });

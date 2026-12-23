@@ -191,13 +191,6 @@ function View(props: SharedWorkspaceViewProps) {
   useEffect(() => {
     if (ready) void reloadCloud();
   }, [ready, reloadCloud]);
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(() => {
-        if (ready) void reloadCloud();
-      }),
-    [ready, reloadCloud],
-  );
   useEffect(() => {
     if (membership || damaged || ended || !cloud.error) return;
     reportShellError("dohc could not check which account is signed in.", cloud.error, () => {
@@ -343,17 +336,20 @@ function View(props: SharedWorkspaceViewProps) {
   const [editVerified, setEditVerified] = useState(0);
   // Each manual Refresh, changed or not: a canvas's lists read their grants again.
   const [refreshed, setRefreshed] = useState(0);
-  // Another account's window reads no lists, so read them again once the share's own is back.
-  const recipientSignedIn =
-    cloud.value && cloud.value.connected && cloud.value.joinedBySignedInAccount === true;
-  const recipientWasSignedIn = useRef(recipientSignedIn);
-  useEffect(() => {
-    const returned = recipientWasSignedIn.current === false && recipientSignedIn === true;
-    recipientWasSignedIn.current = recipientSignedIn;
-    if (!returned || !ready || damaged) return;
-    void reloadDatasets();
-    setRefreshed((n) => n + 1);
-  }, [recipientSignedIn, ready, damaged, reloadDatasets]);
+  // Lists open only for the account the share came to, so every settled sign-in
+  // reads them again. Main has no sign-in to read them with before "ready".
+  const [signIns, setSignIns] = useState(0);
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(({ phase }) => {
+        if (!ready || phase !== "ready") return;
+        void reloadCloud();
+        if (damaged) return;
+        void reloadDatasets();
+        setSignIns((n) => n + 1);
+      }),
+    [ready, damaged, reloadCloud, reloadDatasets],
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
@@ -1201,7 +1197,7 @@ function View(props: SharedWorkspaceViewProps) {
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
-                listRevision={reopenKey + epoch + refreshed}
+                listRevision={reopenKey + epoch + refreshed + signIns}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}
