@@ -84,6 +84,8 @@ export const sharingWords = {
     "This change may have saved. Try again to check without making the same change twice.",
   discardListChange: "Stop checking this change?",
   discardListBody: "It may have saved. Check the list before making the change again.",
+  /** Under a change the server refused because someone else changed the record first. */
+  valueNow: (value: string) => `It now says: ${value}`,
   olderMessages: "Older messages",
   longPost: (bytes: number) =>
     `A message can have up to 65,536 bytes. This one has ${bytes.toLocaleString("en-US")}.`,

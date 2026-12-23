@@ -88,7 +88,7 @@ function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
             const preview = await readReceivedFile(signIn.client, answer, file, signal);
             if (signal.aborted || !signIn.isCurrent()) return;
             revision = file.revision;
-            setResult({ name: file.path, preview });
+            setResult({ name: file.path.slice(file.path.lastIndexOf("/") + 1), preview });
           }
         } else setResult(answer);
         if (shareId) timer = setTimeout(read, 30_000);
@@ -128,22 +128,23 @@ function Reader({ shareId, fileId }: { shareId?: string; fileId?: string }) {
   if (typeof result === "string") return <ScreenFailure text={result} onRetry={refresh} />;
   if ("preview" in result) {
     const { name, preview } = result;
-    if (preview.kind === "unavailable") return <ScreenFailure text={preview.reason} />;
-    if (preview.kind === "picture")
-      return (
-        <ZoomableImage
-          uri={preview.uri}
-          title={name}
-          onError={() => setResult(workspaceWords.filePreviewUnavailable)}
-        />
-      );
     return (
-      <ScrollView contentInsetAdjustmentBehavior="automatic">
-        <Text accessibilityRole="header" style={[styles.row, styles.title, { color: theme.ink }]}>
-          {name}
-        </Text>
-        <Text style={[styles.row, { fontSize: 17, color: theme.ink }]}>{preview.text}</Text>
-      </ScrollView>
+      <>
+        <Stack.Screen options={{ title: name }} />
+        {preview.kind === "unavailable" ? (
+          <ScreenFailure text={preview.reason} />
+        ) : preview.kind === "picture" ? (
+          <ZoomableImage
+            uri={preview.uri}
+            title={name}
+            onError={() => setResult(workspaceWords.filePreviewUnavailable)}
+          />
+        ) : (
+          <ScrollView contentInsetAdjustmentBehavior="automatic">
+            <Text style={[styles.row, { fontSize: 17, color: theme.ink }]}>{preview.text}</Text>
+          </ScrollView>
+        )}
+      </>
     );
   }
   const footer = (

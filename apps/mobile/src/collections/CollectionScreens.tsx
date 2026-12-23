@@ -51,6 +51,7 @@ import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import {
   editorKind,
+  leadField,
   fieldEditorRoute,
   recordName,
   rowText,
@@ -123,10 +124,6 @@ export function CollectionScreen() {
     />
   );
 }
-
-/** The field that names a record in its row and its title: the table's primary field, or its first. */
-const leadField = (table: CollectionTable) =>
-  table.fields.find((field) => field.fieldId === table.primaryFieldId) ?? table.fields[0];
 
 function widgetSummary(target: TableTarget, table: CollectionTable, view: CollectionView) {
   const field = (id?: string) => table.fields.find((f) => f.fieldId === id);
