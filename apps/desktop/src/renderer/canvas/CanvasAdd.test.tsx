@@ -1601,7 +1601,11 @@ it("finds a table's record, and says so when a table can't answer", async () => 
   api.dataset.mockImplementation(async (input) => {
     if (input.action !== "invoke") return listed(input);
     const { search } = (input as unknown as { input: { search: string } }).input;
-    const rows = [{ id: "r1", version: 1, values: { status: "Open", due: "2026-12-24" } }];
+    // The second matches by an id the table doesn't show.
+    const rows = [
+      { id: "r1", version: 1, values: { status: "Open", due: "2026-12-24" } },
+      { id: "Ope-2", version: 1, values: { status: "Done", due: "2026-12-25" } },
+    ];
     return {
       kind: "invoked",
       result: { rows: rows.filter(() => "Open".includes(search)), nextCursor: null },
@@ -1617,6 +1621,7 @@ it("finds a table's record, and says so when a table can't answer", async () => 
     fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
     const found = await screen.findByRole("button", { name: /^Preview Open/ });
     expect(found.textContent).toContain("Items");
+    expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
 
     // A table that can't answer never reads as an empty one.
     api.dataset.mockImplementation(async (input) => {

@@ -113,6 +113,8 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
 }
 
 const RECORDS_PER_TABLE = 5;
+// A table also matches text it doesn't show, such as a record's generated id. Read past those.
+const READ_PER_TABLE = 25;
 const TABLES_AT_ONCE = 8;
 
 /** The longest search a table's own read takes. */
@@ -146,24 +148,26 @@ export async function findRecords(
       revision: read.revision,
       revisionSha256: read.revisionSha256,
       operationId: read.operationId,
-      input: { limit: RECORDS_PER_TABLE, search: query },
+      input: { limit: READ_PER_TABLE, search: query },
       idempotencyKey: crypto.randomUUID(),
     });
     if (reply.kind !== "invoked") throw Error("Could not search this table.");
-    return parsePage(reply.result, read.fieldIds, RECORDS_PER_TABLE).rows.map((row) => {
+    const found = parsePage(reply.result, read.fieldIds, READ_PER_TABLE).rows.flatMap((row) => {
       const shown = (table.fields ?? [])
         .map((field) => ({ name: field.name, value: display(row.values[field.fieldId]) }))
         .filter((field) => field.value);
-      const [first] = shown;
       const match = shown.find((field) => foldCase(field.value).includes(needle));
+      if (!match) return [];
+      const first = shown[0]!;
       return {
-        title: first?.value ?? table.title,
+        title: first.value,
         detail: table.title,
-        ...(match && match !== first ? { excerpt: match.name + " · " + match.value } : {}),
+        ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
         source,
         recordId: String(row.id),
       };
     });
+    return found.slice(0, RECORDS_PER_TABLE);
   };
   for (let at = 0; at < tables.length && !signal.aborted; at += TABLES_AT_ONCE) {
     const found = await Promise.allSettled(tables.slice(at, at + TABLES_AT_ONCE).map(search));
