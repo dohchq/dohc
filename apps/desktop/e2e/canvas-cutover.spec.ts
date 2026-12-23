@@ -216,6 +216,7 @@ type Bridge = Pick<
   | "readShareProposalFileContent"
   | "settleShareProposal"
   | "openSharedView"
+  | "refreshSharedView"
   | "mountShare"
   | "getSyncStatus"
   | "getWorkspaceRegistry"
@@ -1340,7 +1341,7 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
   }
 });
 
-test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable for its account and locks out another account", async () => {
+test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable for its account and takes nothing new for another account", async () => {
   test.setTimeout(240_000);
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
@@ -1441,7 +1442,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
       .click();
     await expect(recipient.page.getByRole("textbox").first()).toBeEditable({ timeout: 15_000 });
 
-    // Signing in as another account locks out editing on reopen with the account mismatch notice.
+    // Under another account the copy still opens, and a refresh is refused rather than sent as that account.
     await recipient.close();
     recipient = null;
     await seedCloudCredentials(recipientTemp, {
@@ -1457,17 +1458,19 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
       "true",
       { timeout: 60_000 },
     );
-    await expect(recipient.page.getByTestId("shared-view-banner")).toContainText(
-      `${OTHER}@dohc.test`,
-      {
-        timeout: 20_000,
-      },
-    );
-    await recipient.page
-      .getByRole("navigation", { name: "Shared files" })
-      .getByRole("button", { name: "notes/team.txt", exact: true })
-      .click();
-    await expect(recipient.page.getByRole("textbox")).toHaveCount(0);
+    expect(
+      await recipient.page.evaluate(async () => {
+        const { dohcDesktop } = window as unknown as { dohcDesktop: Bridge };
+        const { workspaceId } = (await dohcDesktop.getWorkspaceRegistry()).workspaces.find(
+          (workspace) => workspace.shareView,
+        )!;
+        return await dohcDesktop.refreshSharedView({ workspaceId, trigger: "manual" });
+      }),
+    ).toMatchObject({
+      ok: false,
+      errorKind: "unauthorized",
+      errorMessage: "Sign in to the account that received this share.",
+    });
   } finally {
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
