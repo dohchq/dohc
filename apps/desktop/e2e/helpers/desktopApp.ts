@@ -246,6 +246,8 @@ export async function launchDesktopApp(input: {
   env?: NodeJS.ProcessEnv;
   /** Extra Chromium switches for this launch. */
   switches?: string[];
+  /** A dohc:// link this launch opens. */
+  link?: string;
   /** A program that runs Electron with the arguments it receives. */
   executablePath?: string;
 }): Promise<LaunchedDesktopApp> {
@@ -288,7 +290,12 @@ export async function launchDesktopApp(input: {
   try {
     app = await electron.launch({
       executablePath: input.executablePath ?? electronExecutable,
-      args: electronLaunchArgs({ mainEntry, userDataDir, switches: input.switches }),
+      args: electronLaunchArgs({
+        mainEntry,
+        userDataDir,
+        switches: input.switches,
+        link: input.link,
+      }),
       cwd: desktopRoot,
       env: launchEnv(input),
       artifactsDir: artifacts,

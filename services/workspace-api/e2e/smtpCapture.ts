@@ -63,10 +63,26 @@ export async function startSmtpCapture() {
   };
 }
 
+/** The text part of a captured email, decoded. */
+export function mailText(message: string): string {
+  return decodePart(mailParts(message).text);
+}
+
 // The links in an account email's text. Its HTML part must link each one
 // twice, from the button and from the fallback line, so neither can point
 // somewhere else.
 export function mailLinks(message: string): string[] {
+  const { text, html } = mailParts(message);
+  const links = [...decodePart(text).matchAll(/https?:\/\/[^\s<>"']+/g)].map((match) => match[0]!);
+  if (!html) throw new Error("Captured message has no HTML part.");
+  const page = decodePart(html).replaceAll("&amp;", "&");
+  for (const link of links)
+    if (page.split(`href="${link}"`).length !== 3)
+      throw new Error(`The HTML button and fallback do not both link ${link}.`);
+  return links;
+}
+
+function mailParts(message: string) {
   const { headers, body } = splitPart(message);
   const boundary = /boundary="?([^";\r\n]+)"?/i.exec(headers)?.[1];
   const parts = boundary
@@ -77,14 +93,8 @@ export function mailLinks(message: string): string[] {
     : [{ headers, body }];
   const text = parts.find((part) => !/content-type:\s*text\/html/i.test(part.headers));
   if (!text) throw new Error("Captured message has no text part.");
-  const links = [...decodePart(text).matchAll(/https?:\/\/[^\s<>"']+/g)].map((match) => match[0]!);
   const html = parts.find((part) => /content-type:\s*text\/html/i.test(part.headers));
-  if (!html) throw new Error("Captured message has no HTML part.");
-  const page = decodePart(html).replaceAll("&amp;", "&");
-  for (const link of links)
-    if (page.split(`href="${link}"`).length !== 3)
-      throw new Error(`The HTML button and fallback do not both link ${link}.`);
-  return links;
+  return { text, html };
 }
 
 function splitPart(part: string): { headers: string; body: string } {

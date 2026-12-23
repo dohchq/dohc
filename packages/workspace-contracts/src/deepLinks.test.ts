@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCanvasInvitationUrl,
   buildConnectServerUrl,
   buildShareHandoffUrl,
   buildWorkLinkHandoffUrl,
+  canvasInvitationPageUrl,
+  canvasInvitationPathShareId,
+  parseCanvasInvitationUrl,
   parseConnectServerUrl,
   parseShareHandoffUrl,
   parseWorkLinkHandoffUrl,
@@ -171,5 +175,52 @@ describe("connect server deep links", () => {
 
   it("refuses to build a link for an address that is not an origin", () => {
     expect(() => buildConnectServerUrl("https://drive.dohc.computer/account")).toThrow();
+  });
+});
+
+describe("canvas invitations", () => {
+  const shareId = "3f0c1b9e-6a44-4a57-9a53-0f1c5f0d2b11";
+  const serverUrl = "https://drive.example";
+  const url = `dohc://canvas/${shareId}?server=https%3A%2F%2Fdrive.example`;
+
+  it("names the share and its server, and nothing that grants access", () => {
+    expect(buildCanvasInvitationUrl({ shareId, serverUrl })).toBe(url);
+    expect(parseCanvasInvitationUrl(url)).toEqual({ shareId, serverUrl });
+    expect(parseCanvasInvitationUrl(url.replace("dohc://canvas", "DOHC://Canvas"))).toEqual({
+      shareId,
+      serverUrl,
+    });
+  });
+
+  it("refuses anything but a share and a plain server address", () => {
+    for (const bad of [
+      `${url}&next=x`,
+      `${url}#x`,
+      `${url}\n`,
+      `dohc://canvas/${shareId}`,
+      "dohc://canvas/?server=https%3A%2F%2Fdrive.example",
+      "dohc://canvas/UPPER?server=https%3A%2F%2Fdrive.example",
+      `dohc://canvas/${"a".repeat(129)}?server=https%3A%2F%2Fdrive.example`,
+      `dohc://canvas/${shareId}/x?server=https%3A%2F%2Fdrive.example`,
+      `dohc://canvas/${shareId}?server=https://drive.example`,
+      `dohc://canvas/${shareId}?server=https%3A%2F%2Fu%3Ap%40drive.example`,
+      `dohc://canvas/${shareId}?server=https%3A%2F%2Fdrive.example%2Fpath`,
+      `dohc://canvas/${shareId}?server=javascript%3Aalert(1)`,
+      `dohc://canvas/${shareId}?server=%E0%A4%A`,
+      `other://canvas/${shareId}?server=https%3A%2F%2Fdrive.example`,
+      `dohc://open/${shareId}?server=https%3A%2F%2Fdrive.example`,
+    ])
+      expect(parseCanvasInvitationUrl(bad), bad).toBeNull();
+    expect(() => buildCanvasInvitationUrl({ shareId: "../x", serverUrl })).toThrow();
+  });
+
+  it("gives the page at the server that holds the share", () => {
+    const page = `${serverUrl}/s/canvas/${shareId}`;
+    expect(canvasInvitationPageUrl({ shareId, serverUrl })).toBe(page);
+    expect(canvasInvitationPathShareId(new URL(page).pathname)).toBe(shareId);
+    expect(canvasInvitationPageUrl({ shareId: "../x", serverUrl })).toBeNull();
+    expect(canvasInvitationPageUrl({ shareId, serverUrl: `${serverUrl}/base` })).toBeNull();
+    for (const path of [`/s/canvas/${shareId}/`, "/s/canvas/", `/s/${shareId}`])
+      expect(canvasInvitationPathShareId(path), path).toBeNull();
   });
 });

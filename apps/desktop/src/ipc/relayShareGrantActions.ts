@@ -141,6 +141,7 @@ export function createRelayShareGrantActions<
             shareId: string;
             grantId: string;
             browserInvitationUrl?: string;
+            canvasInvitationUrl?: string;
             invitationEmail?: unknown;
             invitationEmailLimit?: unknown;
             collections?: unknown;
@@ -177,6 +178,7 @@ export function createRelayShareGrantActions<
           shareId: created.shareId,
           grantId: created.grantId,
           browserInvitationUrl: created.browserInvitationUrl,
+          canvasInvitationUrl: created.canvasInvitationUrl,
           shareCode: buildShareCode({ shareId: created.shareId, relayUrl: credentials.relayUrl! }),
           recipientEmail: input.recipientEmail,
           invitationEmail,

@@ -171,7 +171,8 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     return DefaultWorkspaceRootResult.parse(root);
   });
 
-  // A share opened as its own view defaults to <default root>/shared/<id>.
+  // A share opened as its own view defaults to <default root>/shared/<id>, or
+  // with `unused` the first free `<id> 2` when an earlier copy left files there.
   // The id is already restricted to [a-z0-9-] by the share code parser, so
   // it is a safe single segment. A membership names its workspace, and opens
   // in <default root>/<name>, or the first free `<name> 2`. Approving the
@@ -186,8 +187,11 @@ export function registerWorkspaceRegistryIpcHandlers<Event>(dependencies: {
     const base = defaultWorkspaceRoot(effectiveHome());
     const segment = input.name === undefined ? null : folderSegment(input.name);
     const root =
-      (segment === null ? null : await freeFolder(base, segment)) ??
-      `${base}/shared/${input.shareId}`;
+      (segment !== null
+        ? await freeFolder(base, segment)
+        : input.unused
+          ? await freeFolder(`${base}/shared`, input.shareId)
+          : null) ?? `${base}/shared/${input.shareId}`;
     approveRoot(root);
     return DefaultShareRootResult.parse(root);
   });

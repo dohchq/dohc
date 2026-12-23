@@ -3,7 +3,7 @@ import {
   type ShareHandoffIntent,
 } from "@dohc/workspace-contracts/deep-links";
 import { describe, expect, it, vi } from "vitest";
-import { createShareHandoffIntentSlot } from "./shareHandoffIngress";
+import { createShareHandoffIntentSlot, type PendingShareIntent } from "./shareHandoffIngress";
 
 import { deferred } from "./testing/deferred";
 const CODE_A = "A".repeat(43);
@@ -55,9 +55,9 @@ async function harness(options?: { credentials?: TestCredentials | null; fetch?:
   const settledCodes: string[] = [];
   const intent = {
     ...intentSlot,
-    settle(value: ShareHandoffIntent) {
+    settle(value: PendingShareIntent) {
       const settled = intentSlot.settle(value);
-      if (settled) settledCodes.push(value.code);
+      if (settled && "code" in value) settledCodes.push(value.code);
       return settled;
     },
   };
@@ -102,10 +102,14 @@ async function harness(options?: { credentials?: TestCredentials | null; fetch?:
       intent.offer(intentFor(value, relayUrl));
       coordinator.pendingCodeChanged();
     },
-    setCredentials(next: TestCredentials | null) {
+    invite(shareId: string, serverUrl = RELAY_A) {
+      intent.offer({ shareId, serverUrl });
+      coordinator.pendingCodeChanged();
+    },
+    setCredentials(next: TestCredentials | null, settled = true) {
       credentials = next;
       credentialGeneration += 1;
-      coordinator.credentialsChanged();
+      coordinator.credentialsChanged(settled);
     },
     credentials: () => credentials,
   };
@@ -259,5 +263,69 @@ describe("share handoff redemption coordinator", () => {
     expect(serialized).not.toContain("secret-token");
     expect(serialized).not.toContain("secret-relay");
     expect(serialized).not.toContain("raw response detail");
+  });
+});
+
+describe("a canvas invitation", () => {
+  const invitation = { serverUrl: RELAY_A };
+
+  it("waits through signing in, the wrong server and the wrong account, asking the relay nothing", async () => {
+    const h = await harness();
+    h.invite("share-1");
+    expect(h.coordinator.status()).toEqual({
+      status: "waiting-for-sign-in",
+      statusId: "status-1",
+      invitation,
+    });
+    h.setCredentials(CREDENTIALS_B);
+    expect(h.coordinator.status()).toEqual({
+      status: "failed-wrong-server",
+      statusId: "status-1",
+      linkRelayUrl: RELAY_A,
+      invitation,
+    });
+    h.setCredentials(CREDENTIALS_A);
+    expect(h.coordinator.status()).toEqual({
+      status: "done",
+      statusId: "status-1",
+      shareId: "share-1",
+      invitation: { ...invitation, email: "account-a@dohc.test" },
+    });
+    h.setCredentials(null);
+    expect(h.coordinator.status().status).toBe("waiting-for-sign-in");
+    h.setCredentials(CREDENTIALS_SAME_RELAY_B);
+    expect(h.coordinator.status()).toMatchObject({
+      status: "done",
+      invitation: { email: "account-b@dohc.test" },
+    });
+    h.coordinator.accept("status-1");
+    h.coordinator.retry();
+    expect(h.fetchImpl).not.toHaveBeenCalled();
+    expect(h.intent.pending()).not.toBeNull();
+  });
+
+  it("stays put while a session is read again, and ends when the person dismisses it", async () => {
+    const h = await harness({ credentials: CREDENTIALS_A });
+    h.invite("share-1");
+    const shown = h.statuses.length;
+    h.setCredentials(null, false);
+    h.setCredentials({ ...CREDENTIALS_A });
+    expect(h.statuses).toHaveLength(shown);
+    h.coordinator.dismiss("status-1");
+    expect(h.coordinator.status()).toEqual({ status: "idle" });
+    expect(h.intent.pending()).toBeNull();
+    h.setCredentials({ ...CREDENTIALS_A });
+    expect(h.coordinator.status()).toEqual({ status: "idle" });
+  });
+
+  it("gives way to the next invitation or share link", async () => {
+    const h = await harness({ credentials: CREDENTIALS_A });
+    h.invite("share-1");
+    h.invite("share-2");
+    expect(h.coordinator.status()).toMatchObject({ statusId: "status-2", shareId: "share-2" });
+    h.coordinator.dismiss("status-1");
+    expect(h.coordinator.status()).toMatchObject({ shareId: "share-2" });
+    h.offer(CODE_A);
+    expect(h.coordinator.status()).toMatchObject({ status: "waiting-for-acceptance" });
   });
 });

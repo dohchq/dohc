@@ -92,6 +92,8 @@ import { createPersonalLiveClient } from "./personalLiveClient";
 import { COLLECTION_WRITES_PATH, MAX_COLLECTION_WRITE_ENVELOPE_BYTES } from "./collectionWrites";
 import { JOIN_PATH, viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
 import { WORKSPACES_API } from "../viewer/src/joinWire";
+import { canvasInvitationPathShareId } from "@dohc/workspace-contracts/deep-links";
+import { serveCanvasInvitationPage } from "./canvasInvitationPage";
 import { serveWorkLinkPage } from "./workLinkPage";
 import { SHARE_WEB_API_VERSIONS, mcpApiVersions, shareWebApiVersionRefusal } from "./apiVersion";
 import { fromThisOrigin, fromThisSite } from "./fetchSite";
@@ -2565,6 +2567,8 @@ export function createShareWebApplication({
             ? "/s/assets/*"
             : "/s/*",
       );
+      const invitedShareId = canvasInvitationPathShareId(pathname);
+      if (invitedShareId !== null) return serveCanvasInvitationPage(invitedShareId, agentOrigin);
       const viewer = await serveViewer(pathname, request);
       if (!pathname.startsWith("/s/assets/"))
         viewer.headers.set("link", '</api/mcp>; rel="service-desc"; type="application/json"');

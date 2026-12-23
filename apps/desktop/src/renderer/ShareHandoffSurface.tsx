@@ -1,4 +1,6 @@
-import type { RelayShareReceivedRow } from "../ipc/bridgeContract";
+import { shareSenderLabel } from "@dohc/security-contract/share-labels";
+import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
+import type { RelayShareReceivedRow, ShareAccess } from "../ipc/bridgeContract";
 import { useMouseBackButton } from "./useMouseBackButton";
 import { useRequestSequence } from "./useRequestSequence";
 import { ArrowLeft } from "lucide-react";
@@ -23,6 +25,11 @@ const MISSING_COPY =
   "dohc could not find this share in your account. The person who shared it may have ended it.";
 // A Group invitation or message request is opened on the web or phone.
 const CHATS_COPY = CHATS_INVITATION_NOTE;
+const CANVAS_ACCESS_COPY: Record<ShareAccess, string> = {
+  view: "You can view it.",
+  comment: "You can comment on it.",
+  edit: "You can edit it.",
+};
 const NO_OWN_WORKSPACE_COPY = CHATS_COPY;
 // Why Chats has not shown the invitation. With chats off there is nothing to
 // read again, so `copy` stands alone, without Try again.
@@ -41,7 +48,7 @@ const CHATS_OUTCOME_COPY = {
 type ReceivedShareState =
   | { kind: "idle" }
   | { kind: "loading"; shareId: string }
-  | { kind: "missing"; shareId: string }
+  | { kind: "missing"; shareId: string; removed: string | null }
   | { kind: "failed"; shareId: string }
   // `inputs` counts input before the lookup, so a click elsewhere during it
   // keeps Join from taking focus.
@@ -81,6 +88,88 @@ function OpeningCard(props: { onBack: () => void }) {
   );
 }
 
+// A canvas someone shared with this account. Any website can open a dohc link,
+// so nothing downloads or changes on screen until the person presses Open
+// canvas. When they already have a copy, that shows it.
+function CanvasInvitationCard(props: {
+  shareCode: string;
+  share: RelayShareReceivedRow & { access: ShareAccess };
+  onWorkspaceReady: (workspace: Workspace) => void;
+  onBack: () => void;
+  onOpened: () => void;
+}) {
+  const { share } = props;
+  const errorId = useId();
+  const requests = useRequestSequence();
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [readFiles, setReadFiles] = useState<number | null>(null);
+  useEffect(() => {
+    if (!opening) return;
+    return bridge().onSharedViewPullProgress?.((event) => {
+      if (event.shareId === share.shareId) setReadFiles(event.files);
+    });
+  }, [opening, share.shareId]);
+
+  async function open() {
+    const request = requests.next();
+    setOpening(true);
+    setError(null);
+    setReadFiles(null);
+    try {
+      const rootPath = await bridge().getDefaultShareRoot({
+        shareId: share.shareId,
+        unused: true,
+      });
+      if (!requests.isCurrent(request)) return;
+      const { workspace } = await bridge().openSharedView({
+        shareCode: props.shareCode,
+        rootPath,
+        reopen: true,
+      });
+      if (!requests.isCurrent(request)) return;
+      props.onOpened();
+      props.onWorkspaceReady(workspace);
+    } catch (cause) {
+      if (!requests.isCurrent(request) || isCloudSyncFolderCancelled(cause)) return;
+      setError(ipcErrorMessage(cause, "dohc could not open this canvas."));
+    } finally {
+      if (requests.isCurrent(request)) setOpening(false);
+    }
+  }
+
+  const sender = shareSenderLabel(share.sharerName, share.granterEmail);
+  return (
+    <HandoffCard title="Open a canvas" onBack={props.onBack}>
+      <p
+        data-testid="canvas-invitation"
+        className="m-0 text-[13px] leading-relaxed text-ink [overflow-wrap:anywhere]"
+      >
+        <strong>{sender === "the owner" ? "The owner" : sender}</strong> shared{" "}
+        {share.subjectName ? <strong>{share.subjectName}</strong> : "a canvas"} with you.{" "}
+        {CANVAS_ACCESS_COPY[share.access]}
+      </p>
+      {error ? <FieldError id={errorId}>{error}</FieldError> : null}
+      <PrimaryButton
+        type="button"
+        data-testid="canvas-invitation-open"
+        disabled={opening}
+        aria-describedby={error ? errorId : undefined}
+        onClick={() => void open()}
+      >
+        {opening ? "Opening canvas…" : "Open canvas"}
+      </PrimaryButton>
+      {opening ? (
+        <p role="status" className="m-0 text-xs tabular-nums text-muted">
+          {readFiles === null
+            ? "If you go back, dohc keeps opening the canvas."
+            : `Copied ${readFiles} ${readFiles === 1 ? "file" : "files"} so far. If you go back, dohc keeps opening the canvas.`}
+        </p>
+      ) : null}
+    </HandoffCard>
+  );
+}
+
 export function ShareHandoffSurface(
   props: {
     status: ShareHandoffStatus;
@@ -102,6 +191,17 @@ export function ShareHandoffSurface(
   } & ConnectionNoticeHost,
 ) {
   const shareId = props.status.status === "done" ? props.status.shareId : null;
+  const invitation = "invitation" in props.status ? props.status.invitation : undefined;
+  const signIn = (key: string) => (
+    <CloudLogin
+      key={key}
+      onConnected={() => undefined}
+      embedded
+      untitled
+      onConnectionError={props.onConnectionError}
+      initialServerUrl={invitation?.serverUrl ?? props.initialServerUrl}
+    />
+  );
   const [lookupAttempt, setLookupAttempt] = useState(0);
   const [receivedShare, setReceivedShare] = useState<ReceivedShareState>({
     kind: "idle",
@@ -140,7 +240,7 @@ export function ShareHandoffSurface(
         if (!lookupRequest.isCurrent(request)) return;
         setReceivedShare(
           !result.found
-            ? { kind: "missing", shareId }
+            ? { kind: "missing", shareId, removed: result.removed?.message ?? null }
             : "chats" in result
               ? { kind: "chats", shareId, inputs }
               : {
@@ -159,7 +259,8 @@ export function ShareHandoffSurface(
     return () => {
       lookupRequest.next();
     };
-  }, [lookupAttempt, shareId]);
+    // The same invitation is looked up again for each account that signs in.
+  }, [lookupAttempt, shareId, invitation?.email]);
 
   const chatsInvitation =
     receivedShare.kind === "chats" &&
@@ -179,17 +280,13 @@ export function ShareHandoffSurface(
 
   if (props.status.status === "waiting-for-sign-in") {
     return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p className="m-0 text-xs leading-relaxed text-muted">
-          Connect your server to open the share from your browser.
+          {invitation
+            ? "Sign in with the email address the invitation was sent to."
+            : "Connect your server to open the share from your browser."}
         </p>
-        <CloudLogin
-          onConnected={() => undefined}
-          embedded
-          untitled
-          onConnectionError={props.onConnectionError}
-          initialServerUrl={props.initialServerUrl}
-        />
+        {signIn("sign-in")}
       </HandoffCard>
     );
   }
@@ -222,6 +319,18 @@ export function ShareHandoffSurface(
 
   if (props.status.status === "redeeming") {
     return <OpeningCard onBack={props.onBack} />;
+  }
+
+  if (props.status.status === "failed-wrong-server" && invitation) {
+    return (
+      <HandoffCard title="Open a canvas" onBack={props.onBack}>
+        <p role="alert" className="m-0 text-xs leading-relaxed text-ink [overflow-wrap:anywhere]">
+          This invitation is on {invitation.serverUrl}. Disconnect from the server below, then sign
+          in there. The invitation waits here.
+        </p>
+        {signIn("other-server")}
+      </HandoffCard>
+    );
   }
 
   if (props.status.status === "failed-wrong-server") {
@@ -262,6 +371,19 @@ export function ShareHandoffSurface(
   }
 
   if (receivedShare.kind === "ready" && receivedShare.shareId === shareId) {
+    const { share, shareCode } = receivedShare;
+    if (invitation && share.roomShareId !== undefined && !share.damaged) {
+      return (
+        <CanvasInvitationCard
+          key={`${shareId} ${invitation.email ?? ""}`}
+          shareCode={shareCode}
+          share={share}
+          onWorkspaceReady={props.onWorkspaceReady}
+          onBack={props.onBack}
+          onOpened={props.onOpened}
+        />
+      );
+    }
     return (
       <OpenSharedView
         key={receivedShare.shareId}
@@ -283,13 +405,28 @@ export function ShareHandoffSurface(
 
   if (receivedShare.kind === "missing" && receivedShare.shareId === shareId) {
     return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
-        <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
-          {MISSING_COPY}
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
+        <p
+          role="alert"
+          className="m-0 text-xs leading-relaxed text-danger [overflow-wrap:anywhere]"
+        >
+          {receivedShare.removed ??
+            (invitation
+              ? `This invitation isn’t for ${invitation.email ?? "this account"}, or it has ended.`
+              : MISSING_COPY)}
         </p>
         <SecondaryButton type="button" onClick={() => setLookupAttempt((attempt) => attempt + 1)}>
           Check again
         </SecondaryButton>
+        {invitation && receivedShare.removed === null ? (
+          <>
+            <p className="m-0 text-xs leading-relaxed text-muted">
+              Sent to another address? Disconnect, then sign in with that one. The invitation waits
+              here.
+            </p>
+            {signIn("other-account")}
+          </>
+        ) : null}
       </HandoffCard>
     );
   }
@@ -336,7 +473,7 @@ export function ShareHandoffSurface(
 
   if (receivedShare.kind === "failed" && receivedShare.shareId === shareId) {
     return (
-      <HandoffCard title="Open a share" onBack={props.onBack}>
+      <HandoffCard title={invitation ? "Open a canvas" : "Open a share"} onBack={props.onBack}>
         <p role="alert" className="m-0 text-xs leading-relaxed text-danger">
           {NETWORK_COPY}
         </p>

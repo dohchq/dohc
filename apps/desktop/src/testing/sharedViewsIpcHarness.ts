@@ -131,9 +131,12 @@ export async function createSharedViewsIpcHarness(
   });
   const cache = new CredentialSessionCache<CloudCredentials>();
   cache.set(credentials);
-  const load = vi.fn<() => Promise<CloudCredentials | null>>(
-    async () => cache.snapshot().credentials,
-  );
+  // As main loads them: each load starts a new credential generation.
+  const load = vi.fn<() => Promise<CloudCredentials | null>>(async () => {
+    const loaded = await cache.adoptCurrent(async () => cache.snapshot().credentials);
+    if (!loaded.current) throw new Error("Your server session changed. Try again.");
+    return loaded.credentials;
+  });
   const warm = vi.fn<() => Promise<void>>(async () => undefined);
   const startup = vi.fn<() => Promise<void>>(async () => undefined);
   const fetchInfo = vi.fn<Dependencies["fetchShareViewInfo"]>(async () => {

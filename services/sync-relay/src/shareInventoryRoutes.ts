@@ -103,6 +103,7 @@ export function createShareInventoryRoutes(
   shareWebOrigin?: string,
   lookupUserDisplayName?: LookupUserDisplayName,
   readNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>,
+  canvasInvitation: (shareId: string) => { canvasInvitationUrl?: string } = () => ({}),
 ) {
   async function pageEmails(ids: readonly (string | null)[], bestEffort = false) {
     const unique = [...new Set(ids.filter((id): id is string => !!id))];
@@ -225,7 +226,15 @@ export function createShareInventoryRoutes(
             ...coordinates,
             status: "active" as const,
             ...(selector && grant.parentGrantId === null
-              ? namedBrowserInvitation(share.workspaceId, grant.grantId, selector, grant.access)
+              ? {
+                  ...namedBrowserInvitation(
+                    share.workspaceId,
+                    grant.grantId,
+                    selector,
+                    grant.access,
+                  ),
+                  ...canvasInvitation(share.shareId),
+                }
               : {}),
           };
       return jsonResponse(RelayShareCopyResult.parse(result), 200, {

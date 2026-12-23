@@ -1,4 +1,5 @@
 import {
+  InvitationCopyResult,
   RelayShareCopyResult,
   ShareCopyResult,
   type ShareCopyInput,
@@ -21,7 +22,7 @@ interface CopyDependencies<Workspace> {
   relayJson(credentials: CloudCredentials, path: string): Promise<unknown>;
 }
 
-export function createShareCopyReader<Workspace extends CopyWorkspace>(
+function createInvitationReader<Workspace extends CopyWorkspace>(
   dependencies: CopyDependencies<Workspace>,
 ) {
   const read = createOwnerRelayShareOperation<
@@ -32,7 +33,10 @@ export function createShareCopyReader<Workspace extends CopyWorkspace>(
     remoteForWorkspace: dependencies.remoteForWorkspace,
     credentialGeneration: dependencies.currentCredentialGeneration,
   });
-  return (operation: CopyOperation<Workspace>, input: ShareCopyInput): Promise<ShareCopyResult> =>
+  return (
+    operation: CopyOperation<Workspace>,
+    input: ShareCopyInput,
+  ): Promise<InvitationCopyResult> =>
     read(
       operation,
       async (operation, credentials, session) => {
@@ -52,7 +56,7 @@ export function createShareCopyReader<Workspace extends CopyWorkspace>(
         ) {
           throw new Error("The share changed. Refresh Sharing and try again.");
         }
-        return ShareCopyResult.parse(
+        return InvitationCopyResult.parse(
           result.status === "ended"
             ? { status: "ended" }
             : {
@@ -64,11 +68,33 @@ export function createShareCopyReader<Workspace extends CopyWorkspace>(
                 ...(result.browserInvitationUrl
                   ? { browserInvitationUrl: result.browserInvitationUrl }
                   : {}),
+                ...(result.canvasInvitationUrl
+                  ? { canvasInvitationUrl: result.canvasInvitationUrl }
+                  : {}),
               },
         );
       },
       assertOriginalWorkspace,
     );
+}
+
+/**
+ * The CLI and MCP answer. An agent's older dohc refuses fields it doesn't know,
+ * so this leaves out the canvas address.
+ */
+export function createShareCopyReader<Workspace extends CopyWorkspace>(
+  dependencies: CopyDependencies<Workspace>,
+) {
+  const read = createInvitationReader(dependencies);
+  return async (
+    operation: CopyOperation<Workspace>,
+    input: ShareCopyInput,
+  ): Promise<ShareCopyResult> => {
+    const result = await read(operation, input);
+    if (result.status === "ended") return result;
+    const { canvasInvitationUrl: _address, ...answer } = result;
+    return answer;
+  };
 }
 
 export function createShareCopyHandler<
@@ -86,8 +112,8 @@ export function createShareCopyHandler<
     ): Promise<Result>;
   },
 ) {
-  const read = createShareCopyReader(dependencies);
-  return async (sender: Sender, input: ShareCopyInput): Promise<ShareCopyResult> => {
+  const read = createInvitationReader(dependencies);
+  return async (sender: Sender, input: ShareCopyInput): Promise<InvitationCopyResult> => {
     const workspaceId = dependencies.currentSession(sender)?.workspaceId;
     if (!workspaceId) throw new Error(OWNER_RELAY_SHARE_INACTIVE_MESSAGE);
     return dependencies.withRendererWorkspaceOperation(

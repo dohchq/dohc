@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailShareForm } from "./EmailShareForm";
 
 const SHARE_CODE = "dohc-share:share-1:http://relay.test";
+const CANVAS_ADDRESS = "https://share.dohc.test/s/canvas/share-1";
 
 const bridgeMock = {
   automationShareImpact: vi.fn(),
@@ -112,13 +113,17 @@ describe("EmailShareForm", () => {
     expect(await screen.findByRole("button", { name: "Invitation copied" })).toBe(copy);
   });
 
-  it("copies a canvas invitation as its share code, even when the relay gave a browser link", async () => {
+  it.each([
+    ["the address that opens it", { canvasInvitationUrl: CANVAS_ADDRESS }, CANVAS_ADDRESS],
+    ["its share code from an older server", {}, SHARE_CODE],
+  ])("copies a canvas invitation as %s, never the browser link", async (_what, given, copied) => {
     const user = userEvent.setup();
     bridgeMock.createRelayShare.mockResolvedValue({
       shareId: "share-1",
       grantId: "grant-1",
       shareCode: SHARE_CODE,
       browserInvitationUrl: "https://share.dohc.test/s/edit/grant-1",
+      ...given,
       recipientEmail: "friend@dohc.test",
       invitationEmail: "unavailable",
     });
@@ -149,6 +154,6 @@ describe("EmailShareForm", () => {
     await user.type(screen.getByTestId("share-email"), "friend@dohc.test");
     await user.click(screen.getByTestId("share-create"));
     await user.click(await screen.findByRole("button", { name: "Copy invitation" }));
-    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(SHARE_CODE));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(copied));
   });
 });

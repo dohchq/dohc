@@ -1,25 +1,29 @@
 import { isAbsolute, resolve } from "node:path";
 import {
   DOHC_DEEP_LINK_SCHEME,
+  parseCanvasInvitationUrl,
   parseShareHandoffUrl,
+  type CanvasInvitationLink,
   type ShareHandoffIntent,
 } from "@dohc/workspace-contracts/deep-links";
 
 const SHARE_HANDOFF_PROTOCOL_PATTERN = /^dohc:/iu;
 
+/** What a link asks dohc to open: a share link's one-time code, or a named canvas invitation. */
+export type PendingShareIntent = ShareHandoffIntent | CanvasInvitationLink;
 export type ShareHandoffOfferResult = "stored" | "duplicate" | "replaced";
 export type ShareHandoffArgumentIntent = "plain" | "accepted" | "rejected";
 
 export interface ShareHandoffIntentSnapshot {
-  intent: ShareHandoffIntent | null;
+  intent: PendingShareIntent | null;
   generation: number;
 }
 
 export interface ShareHandoffIntentSlot {
-  offer(intent: ShareHandoffIntent): ShareHandoffOfferResult;
-  pending(): ShareHandoffIntent | null;
+  offer(intent: PendingShareIntent): ShareHandoffOfferResult;
+  pending(): PendingShareIntent | null;
   snapshot(): ShareHandoffIntentSnapshot;
-  settle(intent: ShareHandoffIntent): boolean;
+  settle(intent: PendingShareIntent): boolean;
 }
 
 export interface ShareHandoffWindow {
@@ -44,12 +48,23 @@ export interface ProtocolRuntime {
   argv: string[];
 }
 
+function parsePendingShareUrl(rawArgument: string): PendingShareIntent | null {
+  return parseShareHandoffUrl(rawArgument) ?? parseCanvasInvitationUrl(rawArgument);
+}
+
+function sameIntent(left: PendingShareIntent | null, right: PendingShareIntent): boolean {
+  if (left === null) return false;
+  if ("code" in left)
+    return "code" in right && left.code === right.code && left.relayUrl === right.relayUrl;
+  return "shareId" in right && left.shareId === right.shareId && left.serverUrl === right.serverUrl;
+}
+
 export function classifyShareHandoffArguments(
   rawArguments: readonly string[],
 ): ShareHandoffArgumentIntent {
   let sawRejectedProtocolArgument = false;
   for (const rawArgument of rawArguments) {
-    if (parseShareHandoffUrl(rawArgument) !== null) return "accepted";
+    if (parsePendingShareUrl(rawArgument) !== null) return "accepted";
     if (SHARE_HANDOFF_PROTOCOL_PATTERN.test(rawArgument)) {
       sawRejectedProtocolArgument = true;
     }
@@ -58,15 +73,13 @@ export function classifyShareHandoffArguments(
 }
 
 export function createShareHandoffIntentSlot(): ShareHandoffIntentSlot {
-  let pendingIntent: ShareHandoffIntent | null = null;
+  let pendingIntent: PendingShareIntent | null = null;
   let generation = 0;
   return {
     offer(intent) {
-      if (pendingIntent?.code === intent.code && pendingIntent.relayUrl === intent.relayUrl) {
-        return "duplicate";
-      }
+      if (sameIntent(pendingIntent, intent)) return "duplicate";
       const result = pendingIntent === null ? "stored" : "replaced";
-      pendingIntent = { code: intent.code, relayUrl: intent.relayUrl };
+      pendingIntent = { ...intent };
       generation += 1;
       return result;
     },
@@ -77,9 +90,7 @@ export function createShareHandoffIntentSlot(): ShareHandoffIntentSlot {
       return { intent: pendingIntent, generation };
     },
     settle(intent) {
-      if (pendingIntent?.code !== intent.code || pendingIntent.relayUrl !== intent.relayUrl) {
-        return false;
-      }
+      if (!sameIntent(pendingIntent, intent)) return false;
       pendingIntent = null;
       generation += 1;
       return true;
@@ -93,7 +104,7 @@ export function receiveShareHandoffArguments(
 ): boolean {
   let accepted = false;
   for (const rawArgument of rawArguments) {
-    const intent = parseShareHandoffUrl(rawArgument);
+    const intent = parsePendingShareUrl(rawArgument);
     if (intent === null) continue;
     slot.offer(intent);
     accepted = true;

@@ -514,6 +514,8 @@ export const DefaultShareRootPayload = z.object({
   shareId: z.string().min(1).max(128),
   // A membership's workspace name, which names its folder.
   name: z.string().min(1).max(320).optional(),
+  // Another folder when an earlier copy left files in the share's own.
+  unused: z.literal(true).optional(),
 });
 export type DefaultShareRootPayload = z.infer<typeof DefaultShareRootPayload>;
 export const DefaultShareRootResult = PATH_STRING;
@@ -4736,12 +4738,22 @@ export const CloudAccountUsageResult = z.discriminatedUnion("status", [
 ]);
 export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
 
+// Set while the handoff is a canvas invitation rather than a share link.
+const CanvasInvitationHandoff = z
+  .object({
+    serverUrl: z.string().min(1).max(2048),
+    // The signed-in account it was looked up for.
+    email: z.string().min(1).max(320).optional(),
+  })
+  .strict();
+
 export const ShareHandoffStatus = z.discriminatedUnion("status", [
   z.object({ status: z.literal("idle") }).strict(),
   z
     .object({
       status: z.literal("waiting-for-sign-in"),
       statusId: OPAQUE_ID,
+      invitation: CanvasInvitationHandoff.optional(),
     })
     .strict(),
   z
@@ -4757,6 +4769,7 @@ export const ShareHandoffStatus = z.discriminatedUnion("status", [
       status: z.literal("failed-wrong-server"),
       statusId: OPAQUE_ID,
       linkRelayUrl: z.string().min(1).max(2048),
+      invitation: CanvasInvitationHandoff.optional(),
     })
     .strict(),
   z
@@ -4782,6 +4795,7 @@ export const ShareHandoffStatus = z.discriminatedUnion("status", [
       status: z.literal("done"),
       statusId: OPAQUE_ID,
       shareId: OPAQUE_ID,
+      invitation: CanvasInvitationHandoff.optional(),
     })
     .strict(),
 ]);
@@ -4918,6 +4932,8 @@ const RelayShareReceivedRowBase = z.object({
   shareId: OPAQUE_ID,
   granterEmail: EMAIL_STRING.nullable(),
   genericChatWritable: z.boolean(),
+  // The share of the canvas's Room. Present only when the share is a canvas.
+  roomShareId: OPAQUE_ID.optional(),
   grantId: OPAQUE_ID,
   generation: z.number().int().min(1),
   createdAtMs: z.number().int().nonnegative(),
@@ -5040,6 +5056,7 @@ export const CreateRelayShareResult = z.object({
   shareId: OPAQUE_ID,
   grantId: OPAQUE_ID,
   browserInvitationUrl: z.string().url().max(4096).optional(),
+  canvasInvitationUrl: z.string().url().max(4096).optional(),
   shareCode: z.string().min(1).max(4096),
   recipientEmail: EMAIL_STRING,
   invitationEmail: InvitationEmail,
@@ -6283,6 +6300,8 @@ export type LeaveSharedChannelPayload = z.infer<typeof LeaveSharedChannelPayload
 export const OpenSharedViewPayload = z.object({
   shareCode: z.string().min(1).max(4096),
   rootPath: PATH_STRING,
+  // Answers with the copy this account already has instead of making another.
+  reopen: z.literal(true).optional(),
 });
 export type OpenSharedViewPayload = z.infer<typeof OpenSharedViewPayload>;
 

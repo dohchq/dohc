@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 import {
+  canvasInvitationUrlFor,
   inviterDisplayName,
   shareCodeForRelay,
   shareInvitationMessage,
@@ -73,3 +74,44 @@ it("builds the share code apps/desktop/src/workspaces/syncCode.ts parseShareCode
     "dohc-share:share-0:http://127.0.0.1:1788",
   );
 });
+
+it("gives a canvas its own address only where the browser and the relay are one server", () => {
+  const at = (relay?: string, browser?: string) =>
+    canvasInvitationUrlFor("share-0", { relay, browser });
+  expect(at("https://drive.example.test/", "https://drive.example.test")).toBe(
+    "https://drive.example.test/s/canvas/share-0",
+  );
+  expect(at("https://drive.example.test", "HTTPS://Drive.example.test:443/")).toBe(
+    "https://drive.example.test/s/canvas/share-0",
+  );
+  expect(at("https://relay.example.test", "https://share.example.test")).toBeNull();
+  expect(at("https://drive.example.test")).toBeNull();
+  expect(at(undefined, "https://drive.example.test")).toBeNull();
+});
+
+it.each(["view", "comment", "edit"])(
+  "gives a canvas invitation at %s one button that opens the canvas",
+  (access) => {
+    const canvasInvitationUrl = "https://drive.example.test/s/canvas/share-0";
+    const { text, html } = shareInvitationMessage({
+      ...invitation,
+      access,
+      canvas: true,
+      canvasInvitationUrl,
+    });
+    expect(text.split("\n").slice(2, 8)).toEqual([
+      "Open canvas:",
+      canvasInvitationUrl,
+      "Sign in with friend@example.test.",
+      "",
+      "Share code, if the link does not open dohc:",
+      invitation.shareCode,
+    ]);
+    expect(html!.match(/class="btn-a"/gu)).toHaveLength(1);
+    expect(html).toContain(">Open canvas</a>");
+    for (const body of [text, html!]) {
+      expect(body).not.toContain(invitation.browserInvitationUrl);
+      expect(body).not.toContain("Shared with me");
+    }
+  },
+);

@@ -529,3 +529,27 @@ describe("sharing a canvas", () => {
     expect(h.request).not.toHaveBeenCalled();
   });
 });
+
+describe("looking up a canvas invitation", () => {
+  const channel = relayShareOperations.getRelayReceivedShare.channel;
+  const row = {
+    shareId: "share",
+    granterEmail: "ana@dohc.test",
+    genericChatWritable: true,
+    grantId: "grant",
+    generation: 1,
+    createdAtMs: 1,
+    selector: { paths: ["canvases/launch"], versionId: null },
+    access: "view",
+    roomShareId: "room-share",
+  };
+
+  it("says the share is a canvas", async () => {
+    const h = harness();
+    h.request.mockResolvedValue({ kind: "found", body: row });
+    expect(await h.invoke(channel, { shareId: "share" })).toMatchObject({
+      found: true,
+      share: { roomShareId: "room-share" },
+    });
+  });
+});

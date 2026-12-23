@@ -2170,7 +2170,7 @@ const credentialSessionCache = new CredentialSessionCache<CloudSessionCredential
         .credentialsChanged(nextOwnerKey)
         .catch((error) => console.error("Saved Collection page cleanup failed", error));
     }
-    shareHandoffRedemption.credentialsChanged();
+    shareHandoffRedemption.credentialsChanged(settled);
     // The notice list shows the signed-in account's notices.
     notifyNoticesChanged();
     if (snapshot.credentials) void noticeStore().sync();

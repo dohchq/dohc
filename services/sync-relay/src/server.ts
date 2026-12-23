@@ -171,6 +171,7 @@ import { canvasShareActivity, createCanvasShareRoutes } from "./canvasShareRoute
 import { canvasAppFor } from "./storage/canvasApps";
 import type { StorageContext } from "./storage/context";
 import { createShareInvitationEmailer } from "./shareInvitationEmail";
+import { canvasInvitationUrlFor } from "./shareInvitationMessage";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
   hashRelayExchangeKey,
@@ -1173,7 +1174,16 @@ export function createSyncRelayHandler({
     lookupVerifiedUserEmail,
     lookupUserDisplayName: lookupAccountDisplayName,
     relayPublicOrigin,
+    shareWebOrigin,
   });
+  /** A canvas share's own address, for Copy invitation; nothing for any other share. */
+  const canvasInvitation = (shareId: string): { canvasInvitationUrl?: string } => {
+    const url =
+      storage.canvasRoomShareId(shareId) === null
+        ? null
+        : canvasInvitationUrlFor(shareId, { relay: relayPublicOrigin, browser: shareWebOrigin });
+    return url === null ? {} : { canvasInvitationUrl: url };
+  };
   const respondToWorkspaceMembers = createWorkspaceMemberRoutes({
     storage,
     nowMs,
@@ -1324,6 +1334,7 @@ export function createSyncRelayHandler({
       shareWebOrigin,
       lookupUserDisplayName,
       lookupRecordedUserDisplayNames,
+      canvasInvitation,
     );
   const { respondToShareInventory, respondToWorkspaceLinkInventory } =
     shareInventoryRoutes(claimPendingShares);
@@ -1365,6 +1376,7 @@ export function createSyncRelayHandler({
     lookupUserEmail,
     namedBrowserInvitation,
     emailShareInvitation: emailInvitation,
+    canvasInvitation,
   });
 
   const requireLinkCapability = (request: Request) => {

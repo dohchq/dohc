@@ -23,6 +23,7 @@ import {
   credentialScopedOperation,
   requireCredentials,
 } from "../workspaces/credentialScopedOperation";
+import { openShareCopy } from "../workspaces/openShareCopy";
 import { parseShareCode, relayUrlsMatch } from "../workspaces/syncCode";
 import {
   RelayUnauthorizedError,
@@ -80,6 +81,10 @@ import type { ShareViewRebuildOutcome } from "../workspaces/shareViewRebuild";
 
 // How long a held pull waits at the relay, under its 30 s limit.
 const SHARE_VIEW_HOLD_MS = 25_000;
+
+const ENDED_BEFORE_OPENING =
+  "This share ended before it could be opened. Ask the owner to share again.";
+const COULD_NOT_OPEN = "dohc could not open the share. Try again.";
 
 export function registerSharedViewsIpcHandlers<
   Sender,
@@ -456,12 +461,25 @@ export function registerSharedViewsIpcHandlers<
   // before local state exists, the token only ever goes to the signed-in
   // relay, and a failed first pull rolls the whole thing back. A membership
   // keeps what its first pull brought instead, unless it ended.
+  //
+  // A copy is listed before its first pull ends, so pressing an invitation
+  // again waits for this account's open in progress, however it started.
+  const opens = new Set<{
+    key: string;
+    reopen: boolean;
+    done: ReturnType<typeof openShareAsView>;
+  }>();
   async function openSharedView(input: OpenSharedViewPayload, context?: { event: Event }) {
     const parsed = parseShareCode(input.shareCode);
     if (!parsed) {
       throw new Error("That doesn't look like a share code. Copy it again and retry.");
     }
-    const credentials = requireCredentials(await loadAndCacheCurrentCredentials());
+    // Loading credentials starts a new session, which would stop the open this
+    // press waits for. An invitation was looked up with the current ones.
+    if (input.reopen) await warmCredentialCache();
+    const credentials = requireCredentials(
+      input.reopen ? currentCredentials() : await loadAndCacheCurrentCredentials(),
+    );
     if (!credentials.relayUrl || !relayUrlsMatch(credentials.relayUrl, parsed.relayUrl)) {
       // Security gate, not cosmetics: the session token is only ever sent to
       // the relay this machine signed in with — never to a URL that arrived
@@ -471,6 +489,38 @@ export function registerSharedViewsIpcHandlers<
           "Connect to the server that hosts this share, then try again.",
       );
     }
+    const key = JSON.stringify([parsed.shareId, parsed.relayUrl, credentials.userId]);
+    const running = input.reopen ? [...opens].find((open) => open.key === key) : undefined;
+    if (running) {
+      return await running.done.catch((error: unknown) => {
+        // A pasted code's error can name a code or a folder the card never showed.
+        throw running.reopen ? error : new Error(COULD_NOT_OPEN);
+      });
+    }
+    const open = {
+      key,
+      reopen: input.reopen === true,
+      done: openShareAsView(
+        input,
+        parsed.shareId,
+        { ...credentials, relayUrl: credentials.relayUrl },
+        context,
+      ),
+    };
+    opens.add(open);
+    try {
+      return await open.done;
+    } finally {
+      opens.delete(open);
+    }
+  }
+
+  async function openShareAsView(
+    input: OpenSharedViewPayload,
+    shareId: string,
+    credentials: { relayUrl: string; token: string; userId: string },
+    context?: { event: Event },
+  ) {
     const openGeneration = dependencies.currentCredentialGeneration();
     const assertOpenIdentity = () => {
       if (openGeneration !== dependencies.currentCredentialGeneration())
@@ -483,14 +533,16 @@ export function registerSharedViewsIpcHandlers<
     // A membership's levels, which its first pull already gates by.
     let reach: ListedReach | null = null;
     try {
-      info = await fetchShareViewInfo({ relay, shareId: parsed.shareId });
+      info = await fetchShareViewInfo({ relay, shareId });
       if (info.selector?.wholeWorkspace === true) {
-        reach = await dependencies.fetchShareViewReach({ relay, shareId: parsed.shareId });
+        reach = await dependencies.fetchShareViewReach({ relay, shareId });
       }
     } catch (error) {
       if (error instanceof ShareUnavailableError) {
         throw new Error(
-          "No share matches that code for your account. Check the code and that you are signed in with the account it was shared with.",
+          input.reopen
+            ? ENDED_BEFORE_OPENING
+            : "No share matches that code for your account. Check the code and that you are signed in with the account it was shared with.",
         );
       }
       if (error instanceof RelayUnauthorizedError) {
@@ -516,6 +568,14 @@ export function registerSharedViewsIpcHandlers<
       throw new Error("This code is for a shared group. Join it from Chats instead of opening it.");
     }
     const grantedSelector = info.selector;
+    const copy = input.reopen
+      ? openShareCopy(listWorkspaces(), {
+          shareId,
+          relayUrl: credentials.relayUrl,
+          userId: credentials.userId,
+        })
+      : undefined;
+    if (copy) return { workspace: workspaceSummaryFor(copy) };
     const rootPath = usableRoot(input.rootPath);
     // A membership's first pull can be long. One that failed kept what arrived
     // in this folder, and opening the same folder again continues it.
@@ -534,7 +594,7 @@ export function registerSharedViewsIpcHandlers<
           (entry) =>
             normalizeRootPath(entry.rootPath, process.platform) ===
               normalizeRootPath(rootPath, process.platform) &&
-            entry.shareView?.shareId === parsed.shareId &&
+            entry.shareView?.shareId === shareId &&
             entry.shareView.recipientUserId === credentials.userId &&
             entry.shareView.ended !== true &&
             (entry.shareView.grantedSelector as { wholeWorkspace?: unknown } | undefined)
@@ -572,7 +632,11 @@ export function registerSharedViewsIpcHandlers<
       throw error;
     });
     if (existingEntries.length > 0) {
-      throw new Error("Choose an empty folder. The shared files will be placed inside it.");
+      throw new Error(
+        input.reopen
+          ? COULD_NOT_OPEN
+          : "Choose an empty folder. The shared files will be placed inside it.",
+      );
     }
     if (confirmNewWorkspaceFolder && !(await confirmNewWorkspaceFolder(rootPath, context?.event))) {
       throw cloudSyncFolderCancelledError();
@@ -595,7 +659,7 @@ export function registerSharedViewsIpcHandlers<
           statedEdit ||
           membershipWaitsToSend(null, { grantedSelector, ...(reach ? { reach } : {}) });
         const shareView: ShareViewIdentity = {
-          shareId: parsed.shareId,
+          shareId,
           ...(info.granterUserId ? { granterUserId: info.granterUserId } : {}),
           granterEmail: info.granterEmail,
           subjectName: info.subjectName,
@@ -640,7 +704,7 @@ export function registerSharedViewsIpcHandlers<
           const written = requireWorkspace(created.workspaceId).shareView;
           if (
             recorded &&
-            written?.shareId === parsed.shareId &&
+            written?.shareId === shareId &&
             !written.ended &&
             recordedShareSelector(written.grantedSelector)?.access === "view"
           ) {
@@ -660,15 +724,19 @@ export function registerSharedViewsIpcHandlers<
         }
       },
       rollbackLabel: "open-share",
-      cleanupFailureMessage: `dohc could not close the failed share download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before opening the share again. Its folder stays. Then choose another empty folder.`,
+      cleanupFailureMessage: `dohc could not close the failed share download. Files stay in ${rootPath}. Restart dohc. If this folder appears in the workspace list, choose Remove from list on its row in Manage workspaces before opening the share again. Its folder stays.${input.reopen ? "" : " Then choose another empty folder."}`,
       failure: (error) => {
         if (error instanceof ShareUnavailableError) {
           return new Error(
-            `This share ended before it could be opened. Files stay in ${rootPath}. Ask the owner to share again, then choose another empty folder.`,
+            input.reopen
+              ? ENDED_BEFORE_OPENING
+              : `This share ended before it could be opened. Files stay in ${rootPath}. Ask the owner to share again, then choose another empty folder.`,
           );
         }
         return new Error(
-          `dohc could not open the share. Files stay in ${rootPath}. Check your connection, then choose another empty folder.`,
+          input.reopen
+            ? "dohc could not open the share. Check your connection, then try again."
+            : `dohc could not open the share. Files stay in ${rootPath}. Check your connection, then choose another empty folder.`,
         );
       },
     });

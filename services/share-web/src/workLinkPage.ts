@@ -4,7 +4,7 @@ import { opaqueLinkRefusal } from "./linkRefusal";
 import { SHARE_WEB_SECURITY_HEADERS } from "./securityHeaders";
 
 /** The launch page's paper and ink in both themes, with nothing fetched. */
-const PAGE_STYLE =
+export const PAGE_STYLE =
   ":root{color-scheme:light dark;--bg:#faf9f5;--ink:#1c1b18;--mark:#2d342e;--line:#d8d4c8}" +
   "@media (prefers-color-scheme:dark){:root{--bg:#131211;--ink:#f6f4ee;--mark:#e4e1d8;--line:#3a3833}}" +
   'body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Segoe UI",sans-serif}' +
@@ -13,10 +13,10 @@ const PAGE_STYLE =
   "a:hover{background:color-mix(in srgb,var(--ink) 6%,transparent)}a:focus-visible{outline:2px solid var(--ink);outline-offset:2px}";
 /** DohcMark from packages/brand/src/DohcLogo.tsx at 48px, inlined as apps/site's pages inline it. The sign-in pages size it with CSS. */
 export const DOHC_MARK = `<svg width="48" height="52" viewBox="0 0 96 104" role="img" aria-label="dohc"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-width="9"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>`;
-const PAGE_CSP =
+export const PAGE_CSP =
   "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
-function escapeAttribute(value: string): string {
+export function escapeAttribute(value: string): string {
   return value
     .replaceAll("&", "&amp;")
     .replaceAll('"', "&quot;")

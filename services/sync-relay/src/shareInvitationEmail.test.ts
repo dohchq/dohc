@@ -16,6 +16,7 @@ import {
   jsonBody,
   logOp,
   request,
+  resetOpSeq,
   testHandler,
   testStorage,
   RELAY_EXCHANGE_KEY,
@@ -49,6 +50,7 @@ function attempts(storage: SyncRelayStorage, inviter: string): number {
 }
 
 async function fixture(overrides: HandlerOverrides = {}) {
+  resetOpSeq();
   const storage = await testStorage();
   const sent: EmailMessage[] = [];
   const clock = { nowMs: 1_000_000 };
@@ -289,4 +291,40 @@ it("leads a canvas invitation with the dohc app, and gives its browser link seco
   expect(atView.text).toContain("Open in the dohc app:");
   expect(atView.text).not.toContain(link);
   expect(atView.html).not.toContain("Open files in browser");
+});
+
+it("sends the canvas's own address when the server has one, and answers Copy invitation with it", async () => {
+  const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
+  const { handler, sent } = await fixture({ relayPublicOrigin: SHARE_WEB_ORIGIN });
+  await appendLog(
+    handler,
+    "owner",
+    "workspace",
+    [chatChannelCreate("room-wire", { folderPath: CANVAS })].map((op) =>
+      logOp(op.opKind, op.payload),
+    ),
+  );
+  const shared = await json(
+    await handler(
+      request(
+        "owner",
+        "/sync/workspace/canvas-shares",
+        jsonBody({
+          canvasFolder: CANVAS,
+          channelWireId: "room-wire",
+          recipientEmail: "friend@dohc.test",
+          subjectName: "Print fair",
+          access: "view",
+        }),
+      ),
+    ),
+  );
+  const { shareId, grantId } = shared as { shareId: string; grantId: string };
+  const address = `${SHARE_WEB_ORIGIN}/s/canvas/${shareId}`;
+  expect(shared).toMatchObject({ invitationEmail: "sent", canvasInvitationUrl: address });
+  expect(sent[0]!.text).toContain(`Open canvas:\n${address}\n`);
+  const copied = await handler(
+    request("owner", `/sync/workspace/shares/${shareId}/grants/${grantId}/copy`),
+  );
+  expect(await json(copied)).toMatchObject({ canvasInvitationUrl: address });
 });
