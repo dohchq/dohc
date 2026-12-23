@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement as h, useReducer, type ReactNode } from "react";
+import { act, createElement as h, useLayoutEffect, useReducer, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
 import { ServerError } from "../server/client";
@@ -7,12 +7,24 @@ import { FileViewerScreen } from "./FileViewer";
 
 const world = vi.hoisted(() => ({
   open: vi.fn(),
-  isOpen: true,
+  data: null as ReturnType<typeof opened> | null,
   signIn: { isCurrent: () => true },
   retry: undefined as (() => void) | undefined,
-  stopped: () => {},
+  /** Every picture that reached the screen, even for one commit. */
+  drawn: [] as string[],
+  listeners: new Set<() => void>(),
 }));
-const data = vi.hoisted(() => ({ workspaceId: "home", instance: 1, retry: vi.fn() }));
+/** The open workspace's store: a new one each time it opens. */
+const opened = vi.hoisted(() => (instance: number) => {
+  const store = {
+    workspaceId: "home",
+    instance,
+    open: true,
+    isOpen: () => store.open,
+    retry: vi.fn(),
+  };
+  return store;
+});
 
 vi.mock("react-native", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
@@ -32,8 +44,18 @@ vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useLocalSearchParams: () => ({ path: "Trip/photo.jpg", objectId: "photo" }),
 }));
+const useChanges = () => {
+  const [, again] = useReducer((n: number) => n + 1, 0);
+  useLayoutEffect(() => {
+    world.listeners.add(again);
+    return () => void world.listeners.delete(again);
+  }, []);
+};
 vi.mock("../account/AccountProvider", () => ({
-  useAccountStores: () => ({ data: Object.assign(data, { isOpen: () => world.isOpen }) }),
+  useAccountStores: () => {
+    useChanges();
+    return { data: world.data };
+  },
   useSignIn: () => world.signIn,
 }));
 vi.mock("../icons", () => ({}));
@@ -58,16 +80,16 @@ vi.mock("../workspace/ListStates", () => ({
   },
 }));
 vi.mock("../workspace/useView", () => ({
-  useFeed: () => {
-    const [, again] = useReducer((n: number) => n + 1, 0);
-    world.stopped = again;
-  },
+  useFeed: () => useChanges(),
   useProblemText: () => () => "",
   useView: () => ({ state: { value: null, loading: false, problem: null, failures: 0 } }),
 }));
 vi.mock("./CsvTable", () => ({}));
 vi.mock("./ZoomableImage", () => ({
-  ZoomableImage: ({ uri }: { uri: string }) => h("p", null, uri),
+  ZoomableImage: ({ uri }: { uri: string }) => {
+    useLayoutEffect(() => void world.drawn.push(uri));
+    return h("p", null, uri);
+  },
 }));
 
 let close = async () => {};
@@ -75,11 +97,12 @@ afterEach(async () => {
   await close();
   vi.unstubAllGlobals();
   world.open.mockReset();
-  world.isOpen = true;
+  world.drawn = [];
 });
 
 async function openViewer() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  world.data = opened(1);
   const screen = document.createElement("div");
   const root = createRoot(screen);
   close = () => act(async () => root.unmount());
@@ -104,10 +127,20 @@ it("shows nothing of a workspace that stopped, and opens it again at Try again",
   world.open.mockResolvedValue({ uri: "photo.jpg", size: 1, release() {} });
   const screen = await openViewer();
   expect(screen.textContent).toBe("photo.jpg");
-  world.isOpen = false;
-  await act(async () => world.stopped());
+  const stopped = world.data!;
+  stopped.open = false;
+  await act(async () => world.listeners.forEach((run) => run()));
   expect(screen.textContent).toBe("failed");
+  // The workspace opens again, and the server no longer has the picture for this person.
+  world.drawn = [];
+  world.open.mockRejectedValue(new ServerError("not-found"));
+  stopped.retry.mockImplementationOnce(() => {
+    world.data = opened(2);
+    world.listeners.forEach((run) => run());
+  });
   await press();
-  expect(data.retry).toHaveBeenCalledOnce();
-  expect(world.open).toHaveBeenCalledOnce();
+  expect(stopped.retry).toHaveBeenCalledOnce();
+  expect(world.open).toHaveBeenCalledTimes(2);
+  expect(world.drawn).toEqual([]);
+  expect(screen.textContent).toBe("failed");
 });

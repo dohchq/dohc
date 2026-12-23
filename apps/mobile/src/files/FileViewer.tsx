@@ -58,7 +58,13 @@ type State =
   | { status: "missing" }
   | { status: "failed"; cause: ReturnType<typeof shownProblem> };
 
+/** Starts afresh with each opened workspace, so nothing read in the last one shows before the server answers again. */
 export function FileViewerScreen() {
+  const { data } = useAccountStores();
+  return <FileViewer key={data?.instance ?? "none"} />;
+}
+
+function FileViewer() {
   const params = useLocalSearchParams<{
     path?: string | string[];
     workspace?: string | string[];
