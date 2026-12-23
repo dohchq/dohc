@@ -119,3 +119,21 @@ it("stops in the background, reads on return, and lands nothing after the sign-i
   await asked[1]!.answer(listed([]));
   expect(store.state()).toMatchObject({ questions: [question], confirmed: false });
 });
+
+it("reads again after a moment in the background, whichever goes first, the app or its screen", async () => {
+  for (const screenFirst of [false, true]) {
+    const { store, asked } = harness();
+    const release = store.want();
+    await asked[0]!.answer(listed([question]));
+    const away = [() => store.pause(), release];
+    for (const step of screenFirst ? [...away].reverse() : away) step();
+    await vi.advanceTimersByTimeAsync(300);
+    const back = [() => store.resume(), () => void store.want()];
+    for (const step of back) step();
+    expect(asked).toHaveLength(2);
+    await asked[1]!.answer(listed([]));
+    expect(store.state()).toMatchObject({ questions: [], confirmed: true });
+    await vi.advanceTimersByTimeAsync(OPEN_QUESTIONS_RECHECK_MS);
+    expect(asked).toHaveLength(3);
+  }
+});

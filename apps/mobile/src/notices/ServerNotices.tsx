@@ -65,12 +65,12 @@ export function ServerNotices() {
   const needs = useNeedsYou();
   // A server too old to list questions can't say none waits, and neither can an answer still on this phone.
   const asked =
-    needs.unsupported || needs.outstanding || needs.questions.length > 0 || needs.truncated
-      ? "some"
-      : needs.confirmed
-        ? "none"
-        : needs.problem !== null
-          ? "failed"
+    needs.problem !== null
+      ? "failed"
+      : needs.unsupported || needs.outstanding || needs.questions.length > 0 || needs.truncated
+        ? "some"
+        : needs.confirmed
+          ? "none"
           : "reading";
   // Keyed on the server's records, not the rows, so a wake, a read or an answer changing a row scans nothing again.
   const relayNotices = useSyncExternalStore(

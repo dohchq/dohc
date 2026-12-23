@@ -80,6 +80,14 @@ export function createOpenQuestions(options: {
     state = next;
     for (const listener of listeners) listener();
   };
+  /** Nothing wants the list any more, so it holds nothing that could be old when something does. */
+  const drop = () => {
+    if (leaving !== null) clearTimeout(leaving);
+    leaving = null;
+    idle();
+    reads.abort();
+    if (state !== NO_QUESTIONS) set(NO_QUESTIONS);
+  };
   const idle = () => {
     if (timer !== null) clearTimeout(timer);
     timer = null;
@@ -139,17 +147,15 @@ export function createOpenQuestions(options: {
         wanted = false;
         wants -= 1;
         if (wants > 0 || stopped) return;
-        leaving = setTimeout(() => {
-          leaving = null;
-          idle();
-          reads.abort();
-          if (state !== NO_QUESTIONS) set(NO_QUESTIONS);
-        }, LINGERS_MS);
+        // Paused, it has no read under way to hand on, and the next screen to want it starts one.
+        if (paused) drop();
+        else leaving = setTimeout(drop, LINGERS_MS);
       };
     },
     reread: read,
     pause() {
       paused = true;
+      if (leaving !== null) return drop();
       idle();
       reads.abort();
       if (state.confirmed) set({ ...state, confirmed: false });

@@ -82,6 +82,10 @@ export type StackView =
       readonly shown: ShownQuestion | null;
       readonly verified: VerifiedQuestion | null;
       readonly answers: readonly OutboxRecord[];
+      /** Its thread's latest read failed, or lacks it. */
+      readonly unreadable: boolean;
+      /** The phone shows its workspace, so its chat opens. */
+      readonly placed: boolean;
       /** Its answer has just gone, so it takes nothing more. */
       readonly landing: boolean;
       /** Another waits under it. */
@@ -124,10 +128,12 @@ export function createDecisionStack(options: {
   readonly outbox: { subscribe(listener: () => void): () => void };
   /** This phone's answers to the question, from the outbox now. */
   answers(target: MessageTarget): readonly OutboxRecord[];
-  /** The questions the account's outstanding answers name, in any workspace. */
-  outstanding(): readonly MessageTarget[];
+  /** The questions the account's unsettled answers name, in any workspace, or why the outbox can't say. */
+  outstanding(): readonly MessageTarget[] | "loading" | "failed";
   /** Whether the phone shows and can open the workspace now. */
   shows(workspaceId: string): boolean;
+  /** The person asked for the lists again, so whatever else failed is tried too. */
+  onRetry(): void;
   /** A list names a question in a workspace the phone doesn't show: one of the two is old. */
   onUnplaced(): void;
   readonly editor: () => Pick<NoticeEditor, "open" | "close" | "state">;
@@ -148,6 +154,7 @@ export function createDecisionStack(options: {
   const old = new Map<string, TargetRead>();
   const counted = new Set<string>();
   let listed: ReadonlySet<string> = new Set();
+  let held: "known" | "loading" | "failed" = "loading";
   let top: string | null = null;
   let landing: { readonly id: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
   /** The list read that holds every answer saved here. */
@@ -191,14 +198,17 @@ export function createDecisionStack(options: {
   /** Reads the list and the outbox into `met` and `done`. */
   function follow() {
     const now = list.state();
-    for (const target of options.outstanding()) meet(target, null);
+    const unsettled = options.outstanding();
+    held = typeof unsettled === "string" ? unsettled : "known";
+    if (typeof unsettled !== "string") for (const target of unsettled) meet(target, null);
     if (now.asOf > 0) {
       const names = new Set<string>();
       let strange = false;
-      for (const question of now.questions)
-        if (shows(question.workspaceId))
-          names.add(meet({ ...question, answer: true }, question.askedAtMs));
+      for (const question of now.questions) {
+        names.add(questionId(question));
+        if (shows(question.workspaceId)) meet({ ...question, answer: true }, question.askedAtMs);
         else strange = true;
+      }
       listed = names;
       if (!strange) unplaced = null;
       else if (unplaced?.latest !== now.asOf) {
@@ -263,13 +273,13 @@ export function createDecisionStack(options: {
       if (done.has(question.id) || skipped.has(question.id) || standing === "sending") return false;
       return standing === "unsent" || shows(question.workspaceId);
     });
-    const held = landing ? met.get(landing.id) : undefined;
-    if (!held && !waiting.some(({ id }) => id === top)) {
+    const landed = landing ? met.get(landing.id) : undefined;
+    if (!landed && !waiting.some(({ id }) => id === top)) {
       const order = [...met.keys()];
       const from = top === null ? -1 : order.indexOf(top);
       top = (waiting.find(({ id }) => order.indexOf(id) > from) ?? waiting[0])?.id ?? null;
     }
-    const question = held ?? (top === null ? undefined : met.get(top));
+    const question = landed ?? (top === null ? undefined : met.get(top));
     const next = waiting[waiting.findIndex(({ id }) => id === question?.id) + 1] ?? waiting[0];
     const under = next && next.id !== question?.id ? next : undefined;
     // A saved answer's thread is read once more, so the outbox can hand it off.
@@ -288,9 +298,9 @@ export function createDecisionStack(options: {
       const read = readOf(question);
       const standing = judge(question);
       const open = editor.state()?.noticeId === question.id;
-      if (standing === "open" && !held && !open) editor.open(question.id);
+      if (standing === "open" && !landed && !open) editor.open(question.id);
       // The field stays only for text whose question is being read again, or was answered elsewhere.
-      else if (open && !held && standing === "unsent") editor.close();
+      else if (open && !landed && standing === "unsent") editor.close();
       view = {
         kind: "question",
         question,
@@ -298,7 +308,10 @@ export function createDecisionStack(options: {
         shown: shownQuestion(question, read),
         verified: verifiedQuestion(question, read),
         answers: answers(question),
-        landing: held !== undefined,
+        unreadable:
+          read?.kind === "failed" || (read?.kind === "read" && !shownQuestion(question, read)),
+        placed: shows(question.workspaceId),
+        landing: landed !== undefined,
         more: under !== undefined,
       };
     } else {
@@ -310,9 +323,12 @@ export function createDecisionStack(options: {
         skipped: left.filter(({ id }) => skipped.has(id) && !done.has(id)).length,
         sending: left.filter((each) => judge(each) === "sending").length,
         list:
-          now.problem !== null || now.unsupported || (unplaced && unplaced.latest > unplaced.first)
+          now.problem !== null ||
+          now.unsupported ||
+          held === "failed" ||
+          (unplaced && unplaced.latest > unplaced.first)
             ? "failed"
-            : !now.confirmed || now.asOf < needs || unplaced
+            : !now.confirmed || now.asOf < needs || unplaced || held === "loading"
               ? "checking"
               : now.truncated
                 ? "cut"
@@ -358,6 +374,7 @@ export function createDecisionStack(options: {
       if (view.kind === "question") targets.retry(view.question);
       else {
         unplaced = null;
+        options.onRetry();
         needs = list.reread();
       }
       update();

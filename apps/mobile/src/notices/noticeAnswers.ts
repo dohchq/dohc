@@ -51,18 +51,20 @@ export function answerLookup(state: OutboxState | null, scope: OutboxScope) {
   };
 }
 
-/** The questions the account's answers name while the outbox holds them unsettled, in any workspace. */
+/**
+ * The questions the account's answers name while the outbox holds them unsettled, in any workspace: on their way, or
+ * waiting for the person, one that lost to another answer among them. Without its records, the outbox can't say.
+ */
 export function outstandingQuestions(
   state: OutboxState | null,
   scope: OutboxScope,
-): readonly MessageTarget[] {
-  return (state?.records ?? []).flatMap((record) => {
-    const { origin, accountId, workspaceId, write, stage, result } = record;
+): readonly MessageTarget[] | "loading" | "failed" {
+  if (state === null || state.status === "loading") return "loading";
+  if (state.status !== "ready") return "failed";
+  return state.records.flatMap(({ origin, accountId, workspaceId, write, stage }) => {
     if (origin !== scope.origin || accountId !== scope.accountId || stage === "saved") return [];
     if (write.operation !== "reply" || !write.args.resolves || write.args.threadId === null)
       return [];
-    // Another answer won: the question is settled, and this one only waits to be discarded.
-    if (result?.kind === "refused" && result.reason === "already answered") return [];
     const { messageId } = write.args.resolves;
     return [{ workspaceId, threadId: write.args.threadId, messageId, answer: true as const }];
   });
