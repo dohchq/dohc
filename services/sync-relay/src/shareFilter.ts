@@ -1842,9 +1842,8 @@ function shareReadDecision(
     if (claimedVersionId !== targetVersionId(selector)) return { allowed: false };
     if (referencedPaths.length === 0) return { allowed: false };
     // All referenced paths must be visible. A rename across the share boundary
-    // is excluded rather than leaking the outside path. The accountless server
-    // may reconstruct only its visible half as a create or delete; authenticated
-    // recipients keep this raw filter behavior.
+    // is excluded rather than leaking the outside path. The share reads
+    // reconstruct only the half its reader sees, as a write or a delete.
     if (!referencedPaths.every((path) => pathVisibleThroughShare(selector, path))) {
       return { allowed: false };
     }
