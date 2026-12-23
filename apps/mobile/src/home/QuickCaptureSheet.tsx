@@ -22,6 +22,7 @@ import {
 } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { hasCamera } from "../../modules/capture-shortcut";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
 import { captureShown } from "../captureLink";
 import { workspaceName } from "../chats/workspaceName";
@@ -305,14 +306,16 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const addPhoto = async () => {
     const stillOpen = showing();
     choosing.current = true;
-    const picked = await choose({
-      title: workspaceWords.captureAddPhoto,
-      options: [
-        { label: workspaceWords.captureTakePhoto },
-        { label: workspaceWords.captureChoosePhoto },
-      ],
-      menu: true,
-    });
+    const picked = hasCamera
+      ? await choose({
+          title: workspaceWords.captureAddPhoto,
+          options: [
+            { label: workspaceWords.captureTakePhoto },
+            { label: workspaceWords.captureChoosePhoto },
+          ],
+          menu: true,
+        })
+      : 1;
     choosing.current = false;
     if (picked === null || !stillOpen() || pending.current) return;
     setPreparing(true);
@@ -416,7 +419,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
               }}
               disabled={saving}
               android_ripple={ripple(theme)}
-              style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+              style={({ pressed }) => [styles.more, styles.remove, pressOpacity(pressed)]}
               accessibilityRole="button"
             >
               <Text style={[styles.moreText, { color: theme.danger }]}>
@@ -506,6 +509,7 @@ const styles = StyleSheet.create({
   form: { padding: 16, gap: 10, paddingBottom: 48 },
   details: { gap: 10 },
   photo: { flexDirection: "row", alignItems: "center", gap: 12 },
+  remove: { alignSelf: "center" },
   picture: { width: 96, height: 96, borderRadius: 10 },
   preparing: { alignSelf: "flex-start", height: TOUCH },
   more: {
