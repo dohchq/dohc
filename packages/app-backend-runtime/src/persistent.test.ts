@@ -941,6 +941,124 @@ it("checks only tables with deferred foreign keys after a write and still refuse
   });
 });
 
+it("reads only changed rows to check foreign keys after a small change, and still refuses a broken key", async () => {
+  await fixture(async ({ root, open }) => {
+    // Reports each foreign-key scan a worker starts.
+    const report = `data:text/javascript,${encodeURIComponent(`
+      import { DatabaseSync } from "node:sqlite";
+      const prepare = DatabaseSync.prototype.prepare;
+      DatabaseSync.prototype.prepare = function (sql) {
+        if (/foreign_key_check/.test(sql)) process.send({ scan: sql });
+        return prepare.call(this, sql);
+      };`)}`;
+    const scans: string[] = [];
+    const launch: AppRuntimeLauncher = (options) => {
+      const child = spawn(process.execPath, ["--import", report, options.entryPath], {
+        cwd: options.cwd,
+        env: options.env,
+        stdio: ["ignore", "ignore", "ignore", "ipc"],
+        serialization: "advanced",
+        windowsHide: true,
+      });
+      child.on("message", (message: { scan?: string }) => {
+        if (message?.scan) scans.push(message.scan);
+        else options.onMessage(message);
+      });
+      child.on("error", options.onError);
+      child.on("close", options.onExit);
+      return {
+        postMessage: (message) => child.send(message as object),
+        kill: () => child.kill("SIGKILL"),
+      };
+    };
+    for (const deferred of ["", " DEFERRABLE INITIALLY DEFERRED"]) {
+      const sql = `CREATE TABLE parents(id INTEGER PRIMARY KEY) STRICT;
+        CREATE TABLE items(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES parents(id)${deferred}) STRICT;
+        CREATE INDEX items_parent ON items(parent);
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5000) INSERT INTO parents SELECT i FROM n;
+        INSERT INTO items SELECT id,id FROM parents WHERE id<=4000;`;
+      const input = { schemaSql: sql, tables: ["parents", "items"] };
+      const writer = await open(input, launch);
+      const single = await open(input, launch);
+      const batched = await open(input, launch);
+      // Opening still reads every row.
+      expect(scans).toHaveLength(3);
+      scans.length = 0;
+      const write = (cursor: typeof initial, statement: string) =>
+        writer.prepare({
+          ...operation(cursor),
+          tables: input.tables,
+          source: `globalThis.operations={run(ctx){${statement};return 1;}}`,
+        });
+      const events: ReturnType<typeof event>[] = [];
+      let cursor = initial;
+      for (const statement of [
+        "ctx.db.execute('INSERT INTO parents VALUES(9001)');ctx.db.execute('INSERT INTO items VALUES(9001,9001)')",
+        "ctx.db.execute('UPDATE items SET parent=7 WHERE id=9001');ctx.db.execute('DELETE FROM parents WHERE id=9001')",
+      ]) {
+        const next = event(await write(cursor, statement), cursor);
+        await writer.finalize(next);
+        await single.apply(next);
+        events.push(next);
+        cursor = next;
+      }
+      await batched.applyBatch(events);
+      expect(scans).toEqual([]);
+
+      const raw = new DatabaseSync(join(root, `raw${deferred.length}.sqlite`), {
+        enableForeignKeyConstraints: false,
+      });
+      raw.exec(sql);
+      const session = raw.createSession();
+      raw.exec("DELETE FROM parents WHERE id=3");
+      const changeset = session.changeset();
+      session.close();
+      raw.close();
+      const broken = {
+        previousDigest: cursor.digest,
+        revision: 3,
+        digest: hash("broken"),
+        changeset,
+        changesetSha256: hash(changeset),
+      };
+      if (deferred)
+        await expect(
+          write(cursor, "ctx.db.execute('DELETE FROM parents WHERE id=3')"),
+        ).rejects.toMatchObject({
+          code: "invalid_changeset",
+          message: "This change breaks a foreign key between records.",
+        });
+      await expect(single.apply(broken)).rejects.toMatchObject({
+        code: "invalid_changeset",
+        message: "dohc cannot apply this saved change to the Collection.",
+      });
+      await expect(batched.applyBatch([broken])).rejects.toMatchObject({
+        code: "invalid_changeset",
+        message: "The saved changes break a foreign key between records.",
+      });
+      expect(scans).toEqual([]);
+
+      // A write leaves immediate keys to SQLite, so the next change applied here checks every row once.
+      const { proposalId: _, ...own } = events[0]!;
+      const mixed = await open(input, launch);
+      const first = event(
+        await mixed.prepare({
+          ...operation(),
+          tables: input.tables,
+          source:
+            "globalThis.operations={run(ctx){ctx.db.execute('INSERT INTO parents VALUES(9001)');ctx.db.execute('INSERT INTO items VALUES(9001,9001)');return 1;}}",
+        }),
+      );
+      expect(first.changesetSha256).toBe(own.changesetSha256);
+      await mixed.finalize(first);
+      scans.length = 0;
+      await mixed.apply(events[1]!);
+      expect(scans.length).toBeGreaterThan(0);
+      scans.length = 0;
+    }
+  });
+});
+
 it("elides unchanged source on IPC without desyncing when a queued operation expires", async () => {
   await fixture(async ({ open }) => {
     const sentSources: Array<string | undefined> = [];
