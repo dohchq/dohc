@@ -206,9 +206,9 @@ const withShare = (shareView: Partial<NonNullable<WorkspaceSummary["shareView"]>
 const NO_EDIT = "This share does not have Edit access.";
 
 const fakes = new Map<string, ReturnType<typeof vi.fn>>();
-const cloudListeners = new Set<(event: { phase: "settled" | "starting" }) => void>();
+const cloudListeners = new Set<(event: { phase: "changing" | "ready" }) => void>();
 let files = ["Notes.md", "Plan/Board.excalidraw"];
-let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
+const UNCHANGED = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
   ok: true,
   status: "unchanged",
   changedPaths: 0,
@@ -217,6 +217,7 @@ let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResul
   refusedOps: 0,
   refusedDetail: null,
 });
+let refreshResult = UNCHANGED;
 const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
   listWorkspaceFiles: async () => ({
@@ -228,7 +229,7 @@ const known: Record<string, (...args: never[]) => unknown> = {
   checkSharedViewAccess: async () => ({ status: "unverified" }),
   sharedRoom: async () => ({ room: null }),
   refreshSharedView: async (payload: RefreshSharedViewPayload) => refreshResult(payload),
-  onCloudSessionChanged: (listener: (event: { phase: "settled" | "starting" }) => void) => {
+  onCloudSessionChanged: (listener: (event: { phase: "changing" | "ready" }) => void) => {
     cloudListeners.add(listener);
     return () => cloudListeners.delete(listener);
   },
@@ -271,6 +272,7 @@ beforeEach(() => {
   mocks.collectionProps = null;
   cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
+  refreshResult = UNCHANGED;
   mocks.writeAccess.mockClear();
   window.dohcDesktop = new Proxy(
     {},
@@ -448,7 +450,7 @@ const RECIPIENT = { connected: true, email: "me@dohc.test", joinedBySignedInAcco
 const ANOTHER = { connected: true, email: "other@dohc.test", joinedBySignedInAccount: false };
 const sessionChanged = () =>
   act(() => {
-    for (const listener of cloudListeners) listener({ phase: "settled" });
+    for (const listener of cloudListeners) listener({ phase: "ready" });
   });
 const banner = () => screen.getByTestId("shared-view-banner").textContent;
 
@@ -479,6 +481,31 @@ it("reads a received share only while another account is signed in, and edits ag
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
   expect(banner()).not.toContain("other@dohc.test");
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+});
+
+it("opens a list again once the account the share came to is back", async () => {
+  files = [...files, "Volunteers/dataset.json"];
+  fake("cloudStatus").mockResolvedValue(ANOTHER);
+  fake("dataset").mockRejectedValue(new Error("another account"));
+  render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
+  await waitFor(() => expect(banner()).toContain("other@dohc.test"));
+  expect(screen.queryByTestId("collection")).toBeNull();
+
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [
+      {
+        datasetId: "ds",
+        datasetPath: "Volunteers/dataset.json",
+        tables: [{ tableId: "people", name: "Volunteers" }],
+      },
+    ],
+    nextCursor: null,
+  });
+  fake("cloudStatus").mockResolvedValue(RECIPIENT);
+  sessionChanged();
+  expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
 });
 
 it("keeps the last answer when a later account check is slow or fails", async () => {
@@ -522,6 +549,13 @@ it("lets the person who received a share edit when the first account check fails
   render(show(withShare({ access: "edit" })));
   fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  // Trying again doesn't take editing back while it waits.
+  let retried!: (value: unknown) => void;
+  fake("cloudStatus").mockImplementationOnce(() => new Promise((resolve) => (retried = resolve)));
+  sessionChanged();
+  expect(inspector().dataset.editable).toBe("true");
+  await act(async () => retried(ANOTHER));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
 });
 
 it("surfaces skippedOutsideShare and morePending when sending share changes", async () => {

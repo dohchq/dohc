@@ -788,6 +788,7 @@ import {
 } from "./workspaces/shareViewMarker";
 import {
   joinedByAccount,
+  receivedShareSignIn,
   shareViewTakesPosts,
   writableLocalHome,
   shareViewWriteLevel,
@@ -12797,6 +12798,10 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     stateDir,
+    receivedByAnotherAccount: async (workspace) => {
+      await warmCredentialCache();
+      return sharedViewOf(workspace.workspaceId)?.writer === "other";
+    },
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
@@ -13756,7 +13761,12 @@ function registerIpcHandlers(): AgentDoors {
     relayPress: async (operation, input) => {
       await warmCredentialCache();
       operation.assertCurrent();
-      const credentials = cachedCredentials;
+      const marker = operation.workspace.shareView;
+      // The account can have changed since the button was checked.
+      const credentials = receivedShareSignIn(
+        isRecordValue(marker) ? marker : {},
+        cachedCredentials,
+      );
       const generation = credentialCacheGeneration;
       const session =
         "session" in operation
@@ -13766,17 +13776,10 @@ function registerIpcHandlers(): AgentDoors {
         operation.workspace.workspaceId,
         operation.workspace.attachmentId,
       );
-      const marker = operation.workspace.shareView;
       const shareId =
         isRecordValue(marker) && typeof marker.shareId === "string" ? marker.shareId : null;
-      const shareRelayUrl =
-        isRecordValue(marker) && typeof marker.relayUrl === "string" ? marker.relayUrl : null;
-      if (!credentials?.relayUrl) throw new Error("Sign in to your server first.");
       if (shareId === null)
         throw new Error("This shared view has lost its share. Open it again with its share code.");
-      if (shareRelayUrl !== null && !relayUrlsMatch(credentials.relayUrl, shareRelayUrl)) {
-        throw new Error("Sign in to the server this share came from.");
-      }
       await automationPressRelay({
         baseUrl: normalizeServerUrl(credentials.relayUrl),
         token: credentials.token,
@@ -13795,12 +13798,11 @@ function registerIpcHandlers(): AgentDoors {
       const credentials = cachedCredentials;
       const shareId =
         isRecordValue(marker) && typeof marker.shareId === "string" ? marker.shareId : null;
-      const relayUrl =
-        isRecordValue(marker) && typeof marker.relayUrl === "string" ? marker.relayUrl : null;
       if (
         !credentials?.relayUrl ||
+        !isRecordValue(marker) ||
         shareId === null ||
-        (relayUrl !== null && !relayUrlsMatch(credentials.relayUrl, relayUrl))
+        shareViewWriterOf(marker, credentials) === "other"
       ) {
         return input.map(() => ({ kind: "unchecked", reason: SHARED_BUTTON_UNCHECKED }));
       }
@@ -14028,7 +14030,6 @@ function registerIpcHandlers(): AgentDoors {
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles,
     receivedShareEngine,
-    joinedByAnotherAccount: (workspaceId) => sharedViewOf(workspaceId)?.writer === "other",
   });
   shareDirectWrites = shareProposalsIpc;
   registerOperations(operationBoundary, shareProposalOperations, shareProposalsIpc.handlers);

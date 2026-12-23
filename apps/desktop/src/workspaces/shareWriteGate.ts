@@ -1,6 +1,7 @@
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { isRecord } from "@dohc/workspace-core/records";
 import { relayUrlsMatch } from "@dohc/workspace-contracts/relay-values";
+import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import {
   shareViewGranterEmail,
   shareViewIdentityIsIntact,
@@ -106,6 +107,26 @@ export function shareViewWriterOf(
   return joinedByAccount({ ...view, relayUrl: view.relayUrl || credentials.relayUrl }, credentials)
     ? "joined"
     : "other";
+}
+
+/** A relay action on a received share asked for while another account is signed in. */
+export class ReceivedByAnotherAccountError extends Error {}
+
+/**
+ * The sign-in a relay action on a received share goes as: the account that
+ * received it, or a refusal. Ask in the same step that takes the token, after
+ * every wait, since the account can change during one.
+ */
+export function receivedShareSignIn<Credentials extends { userId: string; relayUrl?: string }>(
+  view: { relayUrl?: unknown; recipientUserId?: unknown },
+  credentials: Credentials | null,
+): Credentials & { relayUrl: string } {
+  if (!credentials?.relayUrl) throw new Error("Sign in to your server first.");
+  if (typeof view.relayUrl === "string" && !relayUrlsMatch(credentials.relayUrl, view.relayUrl))
+    throw new ReceivedByAnotherAccountError("Sign in to the server this share came from.");
+  if (shareViewWriterOf(view, credentials) === "other")
+    throw new ReceivedByAnotherAccountError(JOINED_BY_ANOTHER_ACCOUNT);
+  return { ...credentials, relayUrl: credentials.relayUrl };
 }
 
 export const SHARE_VIEW_EMPTY_FOLDER_REFUSAL =

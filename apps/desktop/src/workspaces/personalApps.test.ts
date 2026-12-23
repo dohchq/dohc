@@ -299,8 +299,10 @@ async function memberWorkspace() {
     proposalId: "proposal-1",
     state: "open",
   }));
+  const account = { other: false };
   const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
     stateDir: () => directory,
+    receivedByAnotherAccount: async () => account.other,
     hostFor: async () => ({ apps, launcher }),
     data: async () => data(),
     withAdapter: async (_workspace, work) => work(adapter),
@@ -394,6 +396,7 @@ async function memberWorkspace() {
     approve,
     localPublication,
     openFolder,
+    account,
     personal,
     operation,
     sharedVerifyFrontend,
@@ -633,6 +636,38 @@ it("builds a Personal app in a canvas share on a list the share includes, named 
   m.shareView.ended = true;
   await expect(read()).rejects.toThrow("Your access to this share ended");
   expect(m.runBrowser).not.toHaveBeenCalled();
+}, 60_000);
+
+it("keeps the receiving account's Personal apps from another account signed in here", async () => {
+  const m = await memberWorkspace();
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "edit",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  const { publicationId } = await m.approve("trip");
+  const refusal =
+    "This computer is signed in to a different account than the one the owner invited.";
+  m.account.other = true;
+  reads.length = 0;
+  for (const request of [
+    { action: "personalFolder" },
+    { action: "prepareLocal", appRoot: "trip" },
+    { action: "withdraw", publicationId, expectedAuthorityRevision: 1 },
+    { action: "launchLocal", publicationId },
+    { action: "offer", appRoot: "trip", operationId: crypto.randomUUID() },
+  ])
+    await expect(m.invoke(request), request.action).rejects.toThrow(refusal);
+  expect(reads.filter((path) => path.includes("trip"))).toEqual([]);
+  expect(m.propose).not.toHaveBeenCalled();
+  m.account.other = false;
+  expect(m.apps.has(publicationId)).toBe(true);
+  await expect(m.invoke({ action: "personalFolder" })).resolves.toMatchObject({
+    kind: "personalFolder",
+  });
 }, 60_000);
 
 it("looks up a Collection's folder for its edit level only in a joined workspace", async () => {

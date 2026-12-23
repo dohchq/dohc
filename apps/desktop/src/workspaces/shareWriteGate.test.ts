@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import {
   joinedByAccount,
+  ReceivedByAnotherAccountError,
+  receivedShareSignIn,
   shareViewTakesPosts,
   shareViewWriteLevel,
   shareViewWriteScopeOf,
@@ -19,6 +21,21 @@ function marker(access: ShareAccess | "unreadable", ended = false) {
       access === "unreadable" ? { paths: ["docs"] } : { paths: ["docs"], versionId: null, access },
   };
 }
+
+it("gives a relay action only the sign-in of the account that received the share", () => {
+  const view = { relayUrl: "https://relay.test", recipientUserId: "user-1" };
+  const mine = { userId: "user-1", relayUrl: "https://relay.test/", token: "mine" };
+  expect(receivedShareSignIn(view, mine)).toEqual(mine);
+  for (const none of [null, { userId: "user-1", token: "mine" }])
+    expect(() => receivedShareSignIn(view, none)).toThrow("Sign in to your server first.");
+  for (const [other, words] of [
+    [{ ...mine, userId: "user-2" }, "signed in to a different account"],
+    [{ ...mine, relayUrl: "https://other.test" }, "Sign in to the server this share came from."],
+  ] as const) {
+    expect(() => receivedShareSignIn(view, other)).toThrow(words);
+    expect(() => receivedShareSignIn(view, other)).toThrow(ReceivedByAnotherAccountError);
+  }
+});
 
 // The rule every local write gate asks: file changes, capture, sending,
 // Collection buttons, chat and the CLI. Each fails in a direction that costs

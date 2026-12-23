@@ -574,6 +574,28 @@ describe("chat writes", () => {
       },
     );
 
+    // The level is read again where the row is written.
+    it.each([
+      ["leaves this copy", null],
+      ["moves beside a list the share includes", "lists/private/day-1.md"],
+    ])("takes no comment on a file that %s while the comment waits", async (_why, movedTo) => {
+      const test = canvas("comment");
+      test.row.shareView!.grantedSelector = {
+        paths: ["plans"],
+        versionId: null,
+        access: "comment",
+        collectionFolders: ["lists"],
+      };
+      onFile(test);
+      const hold = test.holdAt("attachments");
+      const sent = test.writeEach.send();
+      await hold.entered.promise;
+      test.currentPathOf.mockResolvedValue(movedTo);
+      hold.held.resolve();
+      await expect(sent).rejects.toThrow(FILES_ONLY);
+      expectNothingWritten(test);
+    });
+
     it("takes no post in a channel, whatever its level", async () => {
       const test = canvas("edit");
       // A thread start names its channel, so it refuses before any store read.

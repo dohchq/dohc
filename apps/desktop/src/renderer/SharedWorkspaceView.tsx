@@ -208,7 +208,9 @@ function View(props: SharedWorkspaceViewProps) {
   // writes itself, so this waits only for its first answer. A failed or newer
   // check keeps the last answer: the right person is not locked out offline.
   const live = !damaged && !ended && !membership;
-  const accountUnverified = live && cloud.value === undefined && cloud.error === null;
+  const accountAnswered = useRef(false);
+  if (cloud.value !== undefined || cloud.error !== null) accountAnswered.current = true;
+  const accountUnverified = live && !accountAnswered.current;
   const otherAccount =
     live && cloud.value?.connected === true && cloud.value.joinedBySignedInAccount === false;
   const levelWritable = live && access === "edit";
@@ -341,6 +343,17 @@ function View(props: SharedWorkspaceViewProps) {
   const [editVerified, setEditVerified] = useState(0);
   // Each manual Refresh, changed or not: a canvas's lists read their grants again.
   const [refreshed, setRefreshed] = useState(0);
+  // Another account's window reads no lists, so read them again once the share's own is back.
+  const recipientSignedIn =
+    cloud.value && cloud.value.connected && cloud.value.joinedBySignedInAccount === true;
+  const recipientWasSignedIn = useRef(recipientSignedIn);
+  useEffect(() => {
+    const returned = recipientWasSignedIn.current === false && recipientSignedIn === true;
+    recipientWasSignedIn.current = recipientSignedIn;
+    if (!returned || !ready || damaged) return;
+    void reloadDatasets();
+    setRefreshed((n) => n + 1);
+  }, [recipientSignedIn, ready, damaged, reloadDatasets]);
   const [refreshing, setRefreshing] = useState(false);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
@@ -650,12 +663,7 @@ function View(props: SharedWorkspaceViewProps) {
       const result = await checkShareAccess();
       if (result.status === "unverified" || result.status === "needs-reopen") return "stale";
       if (result.status !== "current") return result.status;
-      if (result.access === "edit") return "current";
-      // A membership with folder-level Edit rules keeps edit reach while the
-      // member level itself stays unchanged; main still enforces per-path reach.
-      return membership && view.canSendChanges === true && result.access === view.access
-        ? "current"
-        : "changed";
+      return result.access === "edit" ? "current" : "changed";
     },
     sendShareChanges,
     showNotice: notices.showDirectWriteNotice,
