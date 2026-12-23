@@ -146,6 +146,7 @@ The worker checks consecutive revisions and matching previous digests. The host 
 It aborts the entire transaction for conflicts or undeclared tables, including internal metadata.
 Replay temporarily removes triggers and disables foreign-key actions because the changeset already contains their effects.
 It restores triggers and checks foreign keys before committing, then enables foreign-key enforcement for subsequent operations.
+After opening, foreign-key checks look up only the rows a change touched. They read the whole child table when those rows can't settle a key, such as when no index finds the children of a removed parent, or when the change is a large part of the data.
 If intermediate unique constraints reject an otherwise valid net changeset, recovery applies it to a disposable shadow without secondary constraints.
 It then copies the final rows into the unchanged approved schema in one transaction, checking structural constraints and recomputing generated columns.
 This fallback runs only during replay and leaves ordinary writes unchanged. It uses additional temporary disk space up to the dataset reservation.

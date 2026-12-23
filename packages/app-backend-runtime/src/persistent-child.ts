@@ -42,6 +42,7 @@ import {
 } from "./persistent-protocol.js";
 import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from "./migration.js";
 import { replayThroughShadow } from "./replay.js";
+import { createForeignKeyCheck } from "./foreign-key-check.js";
 import { sqliteFilePath } from "./sqlite-path.js";
 import { createMigrationPreviewReport, recoverColumn } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
@@ -81,6 +82,9 @@ let cursor: DatasetCursor;
 let columns: Record<string, string[]>;
 // Approved tables whose SQL names DEFERRABLE. Only a deferred key can outlive the statement that broke it.
 let deferredKeyTables: string[];
+let foreignKeys: ReturnType<typeof createForeignKeyCheck>;
+// Whether every foreign key was checked at the current cursor. A write here leaves its immediate keys to SQLite.
+let allKeysChecked = false;
 let pending: { id: string; changesetSha256: string; changeset: Uint8Array } | undefined;
 let sidecar: ReturnType<typeof createSearchSidecar> | undefined;
 let transaction = false;
@@ -300,26 +304,16 @@ const budgets: CpuBudgets = {
     ),
 };
 const { appCode, datasetCheck } = budgets;
-const foreignKeysHold = (database: DatabaseSync) =>
-  datasetCheck(
-    databaseBytes(database),
-    () => database.prepare("PRAGMA foreign_key_check").iterate().next().done === true,
+/** Whether every foreign key holds after these events, reading only the rows they changed where that settles it. */
+const foreignKeysHoldAfter = (events: readonly Uint8Array[]) =>
+  datasetCheck(databaseBytes(db!), () =>
+    allKeysChecked ? foreignKeys.holdsAfter(events) : foreignKeys.scan(),
   );
 // With foreign keys on, SQLite refuses an immediate key's violation at the end of its statement.
-// Apply, applyBatch, and replay run with foreign keys off, so they keep the full check.
-const writeKeysHold = (database: DatabaseSync) =>
-  database.prepare("PRAGMA foreign_keys").get()?.foreign_keys !== 1
-    ? foreignKeysHold(database)
-    : !deferredKeyTables.length ||
-      datasetCheck(databaseBytes(database), () =>
-        deferredKeyTables.every(
-          (table) =>
-            database
-              .prepare(`PRAGMA foreign_key_check("${table.replaceAll('"', '""')}")`)
-              .iterate()
-              .next().done === true,
-        ),
-      );
+// Apply, applyBatch, and replay run with foreign keys off, so they check every key.
+const writeKeysHold = (changeset: Uint8Array) =>
+  !deferredKeyTables.length ||
+  datasetCheck(databaseBytes(db!), () => foreignKeys.holdsAfter([changeset], deferredKeyTables));
 
 function initialize(input: OpenRequest): DatasetCursor {
   if (db) reject("invalid_state", "The worker is already open.");
@@ -444,6 +438,8 @@ function initialize(input: OpenRequest): DatasetCursor {
       (token) => !token.quoted && token.value === "deferrable",
     ),
   );
+  foreignKeys = createForeignKeyCheck(opened, config.tables, columns);
+  allKeysChecked = true;
   cursor = { ...config.cursor };
   sidecar = createSearchSidecar({
     directory: config.directory,
@@ -501,12 +497,13 @@ function applyEvent(
           },
         }),
       );
-    if (!applied || forbidden || (!batching && !foreignKeysHold(db)))
+    if (!applied || forbidden || (!batching && !foreignKeysHoldAfter([changeset])))
       reject("invalid_changeset", "dohc cannot apply this saved change to the Collection.");
     for (const trigger of triggers) db.exec(String(trigger.sql));
     writeMarker(event);
     db.exec("COMMIT");
     transaction = false;
+    if (!batching) allKeysChecked = true;
     sidecar!.record(changeset);
     cursor = { revision: event.revision, digest: event.digest };
     return cursor;
@@ -525,6 +522,8 @@ function applyEvent(
       () => writeMarker(event),
       { progress, datasetCheck },
     );
+    // The replay rewrote whole tables. On its own it checked every key; a batch does that at its end.
+    allKeysChecked = !batching;
     sidecar!.record(changeset);
     cursor = { revision: event.revision, digest: event.digest };
     return cursor;
@@ -566,6 +565,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     writeMarker(command.input);
     db.exec("COMMIT");
     transaction = false;
+    allKeysChecked = false;
     sidecar!.record(pending.changeset);
     pending = undefined;
     cursor = { revision: command.input.revision, digest: command.input.digest };
@@ -606,9 +606,11 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     }
     // Each event commits its rows and cursor. Return a complete prefix before
     // costly replay consumes the command cap, so the supervisor can save it.
+    const applied: Uint8Array[] = [];
     for (const [index, event] of command.input.entries()) {
       progress(`reapplying saved change ${index + 1} of ${command.input.length}`);
       applyEvent(event, true);
+      applied.push(event.changeset);
       if (command.chunkMs !== undefined && performance.now() - started >= command.chunkMs) break;
     }
     if (triggers.length) {
@@ -621,8 +623,9 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     // Only the batch's final state is ever served or copied, and a failed batch
     // closes this disposable copy, so one foreign-key check covers every event.
     progress("checking foreign keys after reapplying changes");
-    if (!foreignKeysHold(db))
+    if (!foreignKeysHoldAfter(applied))
       reject("invalid_changeset", "The saved changes break a foreign key between records.");
+    allKeysChecked = true;
     return { ...cursor };
   }
   if (command.kind === "prepare") {
@@ -690,7 +693,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
       rollback();
     } else {
       progress("checking the action's foreign keys");
-      if (!writeKeysHold(db))
+      if (!writeKeysHold(changeset))
         reject("invalid_changeset", "This change breaks a foreign key between records.");
       if (changeset.byteLength > config.limits.databaseBytes)
         throw new AppBackendLimitError(
