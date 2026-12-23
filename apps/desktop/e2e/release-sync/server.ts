@@ -47,6 +47,22 @@ export async function startReleaseServer(input: {
   const children: Array<{ name: string; child: ChildProcess; exited: Promise<void> }> = [];
   let output = "";
   const refused = new Map<string, { count: number; first: string; last: string }>();
+  const refuse = (what: string, at: string) => {
+    const seen = refused.get(what) ?? { count: 0, first: at, last: at };
+    refused.set(what, { count: seen.count + 1, first: seen.first, last: at });
+  };
+  // The services never see these. Only plain words of the path are kept, so no id or link reaches the log.
+  const lost = (incoming: IncomingMessage, error: NodeJS.ErrnoException) => {
+    const route = new URL(incoming.url ?? "/", origin).pathname
+      .split("/")
+      .map((part) => (/^[a-z-]{0,24}$/u.test(part) ? part : ":id"))
+      .join("/");
+    const why = error.code ?? error.name;
+    refuse(
+      `${incoming.method} ${route} lost between front and service (${why})`,
+      new Date().toISOString(),
+    );
+  };
 
   const upgraded = new Set<Duplex>();
   const target = (path: string) => {
@@ -83,12 +99,19 @@ export async function startReleaseServer(input: {
       if (!onward) return void outgoing.writeHead(404).end();
       onward.on("response", (response) => {
         outgoing.writeHead(response.statusCode ?? 502, response.headers);
-        response.on("error", () => outgoing.destroy());
+        response.on("error", (error) => {
+          if (!outgoing.destroyed) lost(incoming, error);
+          outgoing.destroy();
+        });
         response.pipe(outgoing);
       });
-      onward.on("error", () =>
-        outgoing.headersSent ? outgoing.destroy() : outgoing.writeHead(502).end(),
-      );
+      onward.on("error", (error) => {
+        // A computer that hung up first lost nothing.
+        if (outgoing.destroyed) return;
+        lost(incoming, error);
+        if (outgoing.headersSent) outgoing.destroy();
+        else outgoing.writeHead(502).end();
+      });
       incoming.on("error", () => onward.destroy());
       outgoing.once("close", () => onward.destroy());
       incoming.pipe(onward);
@@ -101,7 +124,10 @@ export async function startReleaseServer(input: {
     const onward = upstream(incoming);
     if (!onward) return void socket.destroy();
     socket.once("close", () => onward.destroy());
-    onward.on("error", () => socket.destroy());
+    onward.on("error", (error) => {
+      if (!socket.destroyed) lost(incoming, error);
+      socket.destroy();
+    });
     const answer = (response: IncomingMessage) => {
       const lines = [`HTTP/1.1 ${response.statusCode} ${response.statusMessage}`];
       for (let index = 0; index < response.rawHeaders.length; index += 2)
@@ -179,8 +205,7 @@ export async function startReleaseServer(input: {
         if (!request) return void (output = `${output}[${name}] ${line}\n`.slice(-32_768));
         const [, at, what, kind] = request as unknown as [string, string, string, string];
         if (Number(kind) < 4) return;
-        const seen = refused.get(what) ?? { count: 0, first: at, last: at };
-        refused.set(what, { count: seen.count + 1, first: seen.first, last: at });
+        refuse(what, at);
       });
     children.push({
       name,
