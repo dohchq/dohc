@@ -1,5 +1,5 @@
 import type { Fetch } from "./client";
-import type { SignInStore, StoredSignIn } from "./account";
+import type { EndedSignIn, SignInStore, StoredSignIn } from "./account";
 
 // Tests only: a server whose answers each test scripts, and a token store in memory.
 
@@ -87,6 +87,7 @@ export function deferred<T>() {
 export function memoryStore(initial: StoredSignIn | null = null) {
   const log: string[] = [];
   let value = initial;
+  let ended: EndedSignIn | null = null;
   let saving: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
   let failingClears = 0;
@@ -107,6 +108,10 @@ export function memoryStore(initial: StoredSignIn | null = null) {
         throw new Error("keychain refused the delete");
       }
       value = null;
+    },
+    loadEnded: async () => ended,
+    async saveEnded(next) {
+      ended = next;
     },
   };
   const hold = () => {

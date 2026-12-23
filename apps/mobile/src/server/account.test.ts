@@ -197,6 +197,40 @@ describe("signing in", () => {
     },
   );
 
+  it("offers the ended sign-in again after a relaunch, until someone signs in or out", async () => {
+    const server = testServer();
+    const { store } = memoryStore(SAVED);
+    const launch = async () => {
+      const account = createAccount({
+        store,
+        fetch: server.fetch,
+        sleep: async () => {},
+        currentOwnerHome: () => "home-b",
+      });
+      await account.restore();
+      return account;
+    };
+    const end = async (account: Account) => {
+      server.on("GET", "/sync/account/workspaces", { status: 401 });
+      await expect(listWorkspaces(signedIn(account).client)).rejects.toMatchObject({
+        problem: "signed-out",
+      });
+      await vi.waitFor(async () => expect(await store.load()).toBeNull());
+    };
+    await end(await launch());
+    const relaunched = await launch();
+    expect(relaunched.state()).toMatchObject({ origin: SAVED.origin, ended: true });
+
+    serveSignIn(server, { status: 200, body: { user: { id: "u-1", email: SAVED.email } } });
+    await relaunched.signIn(SAVED.origin, vi.fn());
+    expect(signedIn(relaunched).resumeHome).toBe("home-b");
+    expect(await store.loadEnded()).toBeNull();
+
+    await end(relaunched);
+    await (await launch()).signOut();
+    expect((await launch()).state()).toMatchObject({ origin: null, ended: false });
+  });
+
   it("saves the token with its server and account, then signs in", async () => {
     const { server, tokens, account } = setup(null);
     await account.restore();

@@ -26,10 +26,20 @@ export interface StoredSignIn {
   readonly email: string;
 }
 
+/** A sign-in whose session the server ended, without its token: what the phone needs to offer it again. */
+export interface EndedSignIn {
+  readonly origin: string;
+  readonly userId: string;
+  /** The owner home that was open. */
+  readonly home: string | null;
+}
+
 export interface SignInStore {
   load(): Promise<StoredSignIn | null>;
   save(signIn: StoredSignIn): Promise<void>;
   clear(): Promise<void>;
+  loadEnded(): Promise<EndedSignIn | null>;
+  saveEnded(ended: EndedSignIn | null): Promise<void>;
 }
 
 export interface SignIn {
@@ -125,7 +135,7 @@ export function createAccount(options: {
   let controller = new AbortController();
   let state: AccountState = { status: "loading" };
   let saved: StoredSignIn | null = null;
-  let previous: { origin: string; userId: string; home: string } | null = null;
+  let previous: EndedSignIn | null = null;
   const listeners = new Set<() => void>();
   let writes: Promise<unknown> = Promise.resolve();
   /** Tokens this phone ended whose delete failed, with their servers. */
@@ -171,6 +181,12 @@ export function createAccount(options: {
     const next = writes.then(run, run);
     writes = next.catch(() => undefined);
     return next;
+  }
+
+  /** Keeps `ended` for a relaunch. Without it, the person only has to enter the server again. */
+  function keepEnded(ended: EndedSignIn | null) {
+    previous = ended;
+    void write(() => store.saveEnded(ended)).catch(() => undefined);
   }
 
   /** Deletes the stored token, unless a newer sign-in has replaced it. Records a failed delete. */
@@ -224,7 +240,7 @@ export function createAccount(options: {
     saved = stored;
     const resumeHome =
       previous?.origin === stored.origin && previous.userId === stored.userId
-        ? previous.home
+        ? (previous.home ?? undefined)
         : undefined;
     previous = null;
     let named: Promise<string | null> | null = name === undefined ? null : Promise.resolve(name);
@@ -236,9 +252,12 @@ export function createAccount(options: {
       // The server ended the session, so there is nothing to revoke.
       onSignedOut: () => {
         if (current.id !== generation) return;
-        const home = options.currentOwnerHome?.();
-        if (home && signingOut?.ending !== stored)
-          previous = { origin: stored.origin, userId: stored.userId, home };
+        if (signingOut?.ending !== stored)
+          keepEnded({
+            origin: stored.origin,
+            userId: stored.userId,
+            home: options.currentOwnerHome?.() ?? null,
+          });
         advance();
         saved = null;
         setState(signedOut(stored.origin, true));
@@ -270,7 +289,7 @@ export function createAccount(options: {
   let signingOut: { readonly ending: StoredSignIn | null; readonly done: Promise<void> } | null =
     null;
   function signOut(): Promise<void> {
-    previous = null;
+    keepEnded(null);
     const ending = saved ?? unrevoked;
     if (signingOut !== null && signingOut.ending === ending) return signingOut.done;
     const done: Promise<void> = endSignIn().finally(() => {
@@ -359,9 +378,11 @@ export function createAccount(options: {
       void signOut().catch(() => undefined);
       return;
     }
-    setState(
-      stored ? { status: "signed-in", signIn: signedIn(stored, current) } : signedOut(null, false),
-    );
+    if (stored) return setState({ status: "signed-in", signIn: signedIn(stored, current) });
+    const ended = await write(() => store.loadEnded()).catch(() => null);
+    if (current.id !== generation) return;
+    previous = ended;
+    setState(signedOut(ended?.origin ?? null, ended !== null));
   }
 
   return {
@@ -418,7 +439,9 @@ export function createAccount(options: {
         };
         await options.pendingSignOuts?.end(stored).catch(() => undefined);
         await write(async () => {
-          if (isCurrent()) await store.save(stored);
+          if (!isCurrent()) return;
+          await store.save(stored);
+          await store.saveEnded(null).catch(() => undefined);
         });
         if (!isCurrent()) throw new ServerError("cancelled");
         setState({ status: "signed-in", signIn: signedIn(stored, attempt, account.name) });

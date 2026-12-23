@@ -840,8 +840,7 @@ describe("signing out with the account's token store", () => {
     const tokens = memoryStore(SIGNED_IN);
     let atClear: number[] | null = null;
     const store: SignInStore = {
-      load: () => tokens.store.load(),
-      save: (next) => tokens.store.save(next),
+      ...tokens.store,
       clear: async () => {
         atClear = records(disk);
         await tokens.store.clear();
