@@ -471,6 +471,13 @@ test("canvas Undo brings back a removed table beside another table of the same l
     await place(page, "Board", "Stock");
     const stock = widget(page, "Stock");
     await expect(stock).toHaveCount(2);
+    // A board saves the field it groups by when it opens. That isn't a change that keeps Undo from it.
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await stock.nth(1).locator(".cv-grip").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(stock).toHaveCount(1);
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await expect(stock).toHaveCount(2);
     await settings(stock.nth(1), "Table", "menuitemradio");
     await expect(await fieldCells(stock.nth(1), "Name")).toHaveText(["Blue shirt", "Red shirt"]);
     await expect(page.locator(".cv-saving")).toBeEmpty();
