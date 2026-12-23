@@ -465,38 +465,48 @@ export function createOwnerDatasetCopyRegistry(options: {
         gone = new Set(departed);
       if (leaving) gone.add(leaving);
       gone.delete(tag);
-      const roots = [...requested];
-      let unchecked = false;
-      if (leaving || keep || owed) {
+      let listed: string[] = [],
+        unchecked = false;
+      if (leaving || keep) {
         try {
-          roots.push(...options.workspaces());
+          listed = options.workspaces();
         } catch {
           unchecked = true;
         }
       }
+      const copiesIn = (roots: Iterable<string>) =>
+        [...roots].map((root) => join(resolve(root), ...COPIES));
+      const known = [...left.keys(), ...copiesIn(requested)];
+      // Signed in, the session ends first, which looks in the known folders for
+      // accounts that left before, even the one signing in, and forgets them.
+      const sweeps =
+        ownerKey === null
+          ? [{ paths: [...known, ...copiesIn(listed)], gone, keep }]
+          : [
+              { paths: known, gone: departed, keep: null },
+              { paths: copiesIn(listed), gone, keep },
+            ];
       const workspaces = new Set<string>();
-      for (const path of new Set([
-        ...left.keys(),
-        ...roots.map((root) => join(resolve(root), ...COPIES)),
-      ])) {
-        try {
-          const folders = await foldersOf(path, gone, keep);
-          if (folders === "missing") continue;
-          for (const folder of folders) {
-            const owner = tagOf(basename(folder));
-            // dohc opens no copy without a tag, so no one can read those now.
-            if (owner === null || owner === tag) continue;
-            if (departed.has(owner) && (owed || left.has(path) || left.has(folder))) continue;
-            const found = await realFolder(folder);
-            if (!found || found === "missing" || !found.real) continue;
-            // A folder with no database holds no records, such as the saved list's.
-            if (await orMissing(lstat(join(found.folder, "replica.sqlite"))))
-              workspaces.add(placeOf(path)!.root);
+      for (const sweep of sweeps)
+        for (const path of new Set(sweep.paths)) {
+          try {
+            const folders = await foldersOf(path, sweep.gone, sweep.keep);
+            if (folders === "missing") continue;
+            for (const folder of folders) {
+              const owner = tagOf(basename(folder));
+              // dohc opens no copy without a tag, so no one can read those now.
+              if (owner === null) continue;
+              if (departed.has(owner) && (owed || left.has(path) || left.has(folder))) continue;
+              const found = await realFolder(folder);
+              if (!found || found === "missing" || !found.real) continue;
+              // A folder with no database holds no records, such as the saved list's.
+              if (await orMissing(lstat(join(found.folder, "replica.sqlite"))))
+                workspaces.add(placeOf(path)!.root);
+            }
+          } catch {
+            unchecked = true;
           }
-        } catch {
-          unchecked = true;
         }
-      }
       return { workspaces: [...workspaces], unchecked: unchecked && !!(leaving || keep) };
     },
     // The workspaces where dohc could not remove a folder, and whether it

@@ -16,19 +16,19 @@ it("asks nothing when the sign-in removes nothing", () => {
 it("says which copies go and that they may be the last ones", () => {
   const { confirm, detail } = warn(["Shop"])!;
   expect(confirm).toBe("Sign in and remove");
-  expect(detail).toContain("Collection copies in the workspace Shop.");
+  expect(detail).toContain("The workspace Shop has Collection copies");
   expect(detail).toContain("these may be the last copies");
   expect(detail).not.toMatch(/queued|every workspace/);
 });
 
 it("adds the changes that never reached their server", () => {
   const { detail } = warn(["Shop", "Home"], { queued: 1 })!;
-  expect(detail).toContain("in the workspaces Shop and Home.");
-  expect(detail).toContain("1 queued offline Collection change would be removed too");
+  expect(detail).toContain("The workspaces Shop and Home have");
+  expect(detail).toContain("1 queued offline Collection change can be removed for good too");
 });
 
 it("names three workspaces and counts the rest", () => {
-  expect(warn(["A", "B", "C", "D", "E"])!.detail).toContain("workspaces A, B, C, and 2 more.");
+  expect(warn(["A", "B", "C", "D", "E"])!.detail).toContain("workspaces A, B, C, and 2 more have");
 });
 
 it("still asks when dohc couldn't look everywhere", () => {

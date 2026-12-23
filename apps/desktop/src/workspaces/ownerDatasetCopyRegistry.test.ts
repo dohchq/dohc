@@ -337,6 +337,35 @@ it("names a workspace that was away at the sign-out and is no longer listed", as
   await f.registry.credentialsChanged(other, "https://relay");
   expect(await kept()).toEqual([]);
 });
+it("names an earlier account's copy that ending this session removes, even as that account returns", async () => {
+  const roots: string[] = [];
+  const f = await fixture({ workspaces: () => roots });
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(other, "https://relay");
+  roots.push(f.input.rootPath);
+  // The account signed in now looks at its own list there, which keeps no records.
+  await f.registry
+    .savedList({ ...f.input, ownerKey: other })
+    .read()
+    .catch(() => undefined);
+  expect(await kept()).toContain(basename(directory));
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual({
+    workspaces: [f.input.rootPath],
+    unchecked: false,
+  });
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(f.input.ownerKey, "https://relay");
+  expect(await kept()).not.toContain(basename(directory));
+});
+it("doesn't name a workspace forgotten while signed in, whose copy a sign-in keeps", async () => {
+  const f = await fixture({ workspaces: () => [] });
+  const { directory, kept } = await withRecords(f);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([basename(directory)]);
+});
 it("doesn't name a copy swapped for a link, which a sign-in leaves alone", async () => {
   const f = await fixture();
   const { directory } = await withRecords(f);
