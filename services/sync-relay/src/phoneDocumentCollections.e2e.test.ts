@@ -664,9 +664,12 @@ describe.skipIf(engine.missing)(
         expect(stack.storage.currentFileObjectId(at(photoPath))).toBe(photoId);
         expect(await send("photo-1", jpeg(2))).toMatchObject({ refusal: "photo-changed" });
 
-        // A text capture's ID never answers for a photo that isn't there.
+        // An ID answers only for the kind of capture it was first sent with.
         await stack.phoneOp("captureInboxItem", { body: "Words", requestId: "text-1" });
-        expect(await send("text-1", jpeg(3))).toMatchObject({ refusal: "photo-changed" });
+        expect(await send("text-1", jpeg(3))).toMatchObject({ refusal: "id-reused" });
+        expect(
+          await stack.phoneOp("captureInboxItem", { body: "Words", requestId: "photo-1" }),
+        ).toMatchObject({ refusal: "id-reused" });
 
         // A photo alone is a capture.
         const alone = await send("photo-2", jpeg(4));
@@ -704,6 +707,9 @@ describe.skipIf(engine.missing)(
         await expect(send("half")).rejects.toThrow();
         await expect(send("moved")).rejects.toThrow();
         failing = false;
+        expect(
+          await stack.phoneOp("captureInboxItem", { body: "Words", requestId: "half" }),
+        ).toMatchObject({ refusal: "id-reused" });
         const finished = await send("half");
         expect(finished).toMatchObject({ ok: true });
 
@@ -724,10 +730,29 @@ describe.skipIf(engine.missing)(
           },
         );
         await desktop.push();
+        // Nor does the refusal bring back an Incoming the person has since removed.
+        await desktop.desktop.sessions.run(
+          desktop.desktop.workspace,
+          async ({ client, workspace }) => {
+            const files = new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE });
+            await files.deleteTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path: "Incoming/collection.yaml",
+              metadata: { origin: "api" },
+            });
+          },
+        );
+        await desktop.push();
         expect(await send("moved")).toMatchObject({ ok: false, refusal: "photo-changed" });
-        expect(
-          stack.storage.currentFileObjectId({ workspaceId: WORKSPACE, versionId: "main", path }),
-        ).toBeNull();
+        for (const gone of [path, "Incoming/collection.yaml"])
+          expect(
+            stack.storage.currentFileObjectId({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path: gone,
+            }),
+          ).toBeNull();
       },
       REAL_DAEMON_DEADLINE_MS * 3,
     );

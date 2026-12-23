@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
@@ -532,9 +532,16 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const large = await send(Buffer.concat([jpeg, Buffer.alloc(MAX_INBOX_IMAGE_BYTES)]));
     expect(large.status).toBe(413);
     expect(JSON.stringify(await large.json())).toContain("5 MiB");
-    expect(started).toBe(0);
+    // The largest photo and the largest text a phone sends fit together.
+    const full = Buffer.concat([jpeg, Buffer.alloc(MAX_INBOX_IMAGE_BYTES - jpeg.byteLength)]);
+    const most = { requestId: "x".repeat(36), kind: "note", body: "" };
+    const room = 256 * 1024 - JSON.stringify(most).length;
+    const photo = { bytesBase64: full.toString("base64") };
+    void h(
+      postOp("cap", "captureInboxPhoto", "ana", { ...most, body: "w".repeat(room), photo }),
+    ).then((answer) => expect(answer.status).toBe(200));
+    await vi.waitFor(() => expect(started).toBe(1));
 
-    const first = send(jpeg, "a");
     const second = send(jpeg, "b");
     await vi.waitFor(() => expect(started).toBe(2));
     const third = await send(jpeg, "c");
@@ -543,10 +550,33 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const text = h(postOp("cap", "captureInboxItem", "ana", { body: "Words", requestId: "d" }));
     await vi.waitFor(() => expect(started).toBe(3));
     finish();
-    expect((await Promise.all([first, second, text])).map((answer) => answer.status)).toEqual([
-      200, 200, 200,
-    ]);
+    expect((await Promise.all([second, text])).map((answer) => answer.status)).toEqual([200, 200]);
     expect((await send(jpeg, "c")).status).toBe(200);
+  });
+
+  it("asks a phone to try again when its request arrives too slowly", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolveAccountSession,
+      serverCopies: () => ({ hold() {}, endHold() {} }) as never,
+    });
+    await claimWorkspace(h, "ana", "cap");
+    const late = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(late.signal);
+    onTestFinished(() => timeout.mockRestore());
+    const slow = h(
+      new Request("http://relay.test/sync/cap/ops/captureInboxPhoto", {
+        method: "POST",
+        headers: { authorization: "Bearer session:ana:phone" },
+        body: new ReadableStream({
+          start: (body) => body.enqueue(new TextEncoder().encode('{"requestId":')),
+        }),
+        duplex: "half",
+      } as RequestInit),
+    );
+    await vi.waitFor(() => expect(timeout).toHaveBeenCalled());
+    late.abort();
+    expect((await slow).status).toBe(503);
   });
 
   it("refuses a phone capture when a person's own folder is named Incoming", async () => {

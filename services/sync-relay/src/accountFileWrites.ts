@@ -402,6 +402,56 @@ export function parseAccountFileWrite(operation: AccountFileWriteOperation, args
   } as const;
 }
 
+/** Writes a new file, or finds the one an earlier try wrote. Null when another file holds its path. */
+export async function createIdempotentBinaryFile(
+  files: VersionedLiveAdapter,
+  input: {
+    readonly workspaceId: string;
+    readonly path: string;
+    readonly bytes: Uint8Array;
+    readonly requestId: string;
+    readonly correlationId: string;
+    readonly author: WriteAuthor;
+  },
+): Promise<{ readonly objectId: string; readonly replayed: boolean } | null> {
+  const { workspaceId, path, bytes, requestId, correlationId, author } = input;
+  try {
+    const written = await files.writeBinaryFile({
+      workspaceId,
+      versionId: "main",
+      path,
+      bytes,
+      createOnly: true,
+      requestId,
+      metadata: { origin: "api", correlationId },
+      author,
+    });
+    return { objectId: written.object.id, replayed: false };
+  } catch (error) {
+    if (!(error instanceof DaemonRefusalError)) throw error;
+    const hit = (await files.resolveFiles({ workspaceId, targets: [{ path }] })).results[0];
+    if (hit?.status !== "found") {
+      if (error.message === "target-path-exists") return null;
+      throw error;
+    }
+    const { moments } = await files.listMoments({
+      workspaceId,
+      versionId: "main",
+      objectId: hit.objectId,
+      limit: 10,
+      metadataOnly: true,
+    });
+    return moments.some(
+      (moment) =>
+        moment.path === path &&
+        moment.operation === "write" &&
+        moment.metadataCorrelationId === correlationId,
+    )
+      ? { objectId: hit.objectId, replayed: true }
+      : null;
+  }
+}
+
 const isDrained = (storage: SyncRelayStorage, workspaceId: string, objectId: string) => {
   const row = storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId);
   return (
@@ -664,55 +714,28 @@ export async function runAccountFileWrite(
         await files.ensureMainVersion({ workspaceId });
         await assertOutsideCollection(files, workspaceId, parsed.path);
         const correlationId = `phone-upload:${parsed.requestId}`;
-        const expectedSha256 = createHash("sha256").update(parsed.bytes).digest("hex");
-        let objectId: string;
-        try {
-          objectId = (
-            await files.writeBinaryFile({
-              workspaceId,
-              versionId: "main",
-              path: parsed.path,
-              bytes: parsed.bytes,
-              createOnly: true,
-              requestId: parsed.requestId,
-              metadata: { origin: "api", correlationId },
-              author,
-            })
-          ).object.id;
-        } catch (error) {
-          if (!(error instanceof DaemonRefusalError)) throw error;
-          const hit = (await files.resolveFiles({ workspaceId, targets: [{ path: parsed.path }] }))
-            .results[0];
-          if (hit?.status !== "found") {
-            if (error.message === "target-path-exists")
-              return refuse("path-exists", "A file with this name already exists.");
-            throw error;
-          }
-          const { moments } = await files.listMoments({
-            workspaceId,
-            versionId: "main",
-            objectId: hit.objectId,
-            limit: 10,
-            metadataOnly: true,
-          });
-          const replayed = moments.some(
-            (m) =>
-              m.path === parsed.path &&
-              m.operation === "write" &&
-              m.metadataCorrelationId === correlationId,
-          );
-          if (!replayed) return refuse("path-exists", "A file with this name already exists.");
+        const created = await createIdempotentBinaryFile(files, {
+          workspaceId,
+          path: parsed.path,
+          bytes: parsed.bytes,
+          requestId: parsed.requestId,
+          correlationId,
+          author,
+        });
+        if (!created) return refuse("path-exists", "A file with this name already exists.");
+        const { objectId } = created;
+        if (created.replayed) {
           const existing = await files.readBinaryFile({
             workspaceId,
             versionId: "main",
             path: parsed.path,
           });
-          if (!existing || createHash("sha256").update(existing).digest("hex") !== expectedSha256)
+          const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+          if (!existing || sha256(existing) !== sha256(parsed.bytes))
             throw relayError(
               "conflict",
               "This requestId was already used for different file content.",
             );
-          objectId = hit.objectId;
         }
         await replica.sync(signal);
         if (objectAt(parsed.path) !== objectId) throw unconfirmed("the uploaded file");

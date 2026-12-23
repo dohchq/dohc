@@ -77,9 +77,9 @@ export type AccountOperationRoute = {
 };
 
 const ACCOUNT_OPERATION_MAX_BODY_BYTES = 256 * 1024;
-/** Incoming's image limit as base64, and the text that a capture without one can hold. */
+/** Incoming's image limit as base64, the text that a capture without one can hold, and the JSON around them. */
 const CAPTURE_PHOTO_MAX_BODY_BYTES =
-  4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3) + ACCOUNT_OPERATION_MAX_BODY_BYTES;
+  4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3) + ACCOUNT_OPERATION_MAX_BODY_BYTES + 1024;
 /**
  * How many photo captures this server takes in at once, in all and for one account. Each counts as its whole body limit,
  * about 7 MiB, from before its body is read until its answer. A phone sends one at a time.
@@ -771,17 +771,17 @@ export function createAccountOperationRoute(options: {
     request: Request,
     route: AccountOperationRoute,
   ): Promise<Response> {
-    if (
-      request.method === "POST" &&
-      (isAccountOperation(route.operation) ||
-        route.operation === "searchWorkspace" ||
-        route.operation === PHONE_WORK_REFERENCES)
-    )
-      return await withAccountReadDeadline(request.signal, (signal) =>
-        respond(request, route, signal, []),
-      );
     const done: (() => void)[] = [];
     try {
+      if (
+        request.method === "POST" &&
+        (isAccountOperation(route.operation) ||
+          route.operation === "searchWorkspace" ||
+          route.operation === PHONE_WORK_REFERENCES)
+      )
+        return await withAccountReadDeadline(request.signal, (signal) =>
+          respond(request, route, signal, done),
+        );
       return await respond(request, route, undefined, done);
     } finally {
       for (const end of done) end();
