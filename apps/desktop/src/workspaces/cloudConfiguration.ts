@@ -9,6 +9,10 @@ export function serverDisplayName(origin: string): string | null {
 
 export const DRIVE_CONNECTION_FAILED = "Could not connect to dohc Drive.";
 
+// The sign-in is saved, but main failed while changing over to it.
+export const SIGN_IN_UNFINISHED =
+  "You signed in, but dohc couldn't finish switching to this sign-in. Try again.";
+
 // Copy details can name the step and status without an address, body or device code.
 export function driveConnectionError(
   stage: "discovery" | "code" | "token" | "session",

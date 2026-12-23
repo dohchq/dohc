@@ -24,6 +24,7 @@ import {
   runCloudLogoutTransition,
   type CloudLogin,
 } from "../workspaces/cloudLogin";
+import { SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import {
   assertSyncEnrollmentCredentials,
@@ -284,6 +285,9 @@ export function registerCloudIpcHandlers<
           reconcileCloud();
         },
         ...cloudSessionChange(() => incomingKey),
+      }).catch((error: unknown) => {
+        console.error(`[desktop] sign-in saved, change to it failed: ${failureCode(error)}`);
+        throw new Error(SIGN_IN_UNFINISHED, { cause: error });
       });
     }
     return CloudLoginPollResult.parse(result);
@@ -388,6 +392,7 @@ export function registerCloudIpcHandlers<
     // What the log says setup was doing when it stopped.
     let step = "sign-in";
     let host = "";
+    let alreadySyncs = false;
     const status = () => SyncStatusResult.parse(activity.getStatus(input.workspaceId));
     const afterSaving = (error: unknown) =>
       console.error(
@@ -461,6 +466,7 @@ export function registerCloudIpcHandlers<
             workspace.remote !== undefined &&
             workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
             activity.isCloudActive?.(workspace.workspaceId) === true;
+          alreadySyncs = keyOnlyUpdate;
           if (!keyOnlyUpdate) {
             step = "forms";
             await dependencies.assertCanStartSync(workspace, operation.signal, retry);
@@ -540,11 +546,13 @@ export function registerCloudIpcHandlers<
             await assertExpectedSession();
             operation.assertCurrent();
             step = "save";
+            // Read first, so nothing can fail between saving and knowing it.
+            const before = status();
             await setWorkspaceRemote(workspace.workspaceId, {
               serverUrl: credentials.serverUrl,
               ownerUserId: credentials.userId,
             });
-            saved = status();
+            saved = before;
             // A Collection made here while the others went up stayed here. New ones go to the server from now on.
             sendCollectionsUpLater(workspace);
             await activity.enableCloud(workspace).catch(afterSaving);
@@ -559,7 +567,7 @@ export function registerCloudIpcHandlers<
     ).catch((error: unknown) => {
       if (!saved) {
         console.error(`[desktop] sync setup stopped: step=${step} ${failureCode(error)}`);
-        throw setupStopped(error, { host }) ?? error;
+        throw setupStopped(error, { host, alreadySyncs }) ?? error;
       }
       afterSaving(error);
       try {

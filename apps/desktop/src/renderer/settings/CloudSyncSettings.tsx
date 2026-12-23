@@ -20,6 +20,7 @@ import { listAgents, type DesktopUserSettings } from "../../settings/userSetting
 import {
   canonicalCloudOrigin,
   DRIVE_CONNECTION_FAILED,
+  SIGN_IN_UNFINISHED,
   DRIVE_SERVER_ORIGIN,
 } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
@@ -331,7 +332,7 @@ export function CloudSyncSettings(props: {
     const syncsNext = !props.sharedView && !sync.workspaceSynced;
     // The sign-in finished, but this page couldn't go on to sync. Closing the
     // page leaves setup, so sync never starts by itself afterwards.
-    const signedInOnly = (attempt: number, cause?: unknown) => {
+    const signedInOnly = (loginAttempt: number, cause?: unknown) => {
       cloud.onChanged();
       cloud.onError({
         message: `You're signed in to dohc Drive, but ${home} isn't syncing yet.`,
@@ -339,16 +340,16 @@ export function CloudSyncSettings(props: {
         serverUrl: null,
         retry: () => {
           if (!here()) return false;
-          void enableSync({ loginAttempt: attempt });
+          void enableSync({ loginAttempt });
           return true;
         },
       });
     };
-    // The sign-in whose answer this page last asked for.
-    let asked: number | null = null;
+    let attempt: number | null = null;
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
+      attempt = started.attempt;
       if (!here()) return;
       if (connected.current) return stop();
       setDrive({
@@ -361,9 +362,7 @@ export function CloudSyncSettings(props: {
         await new Promise((resolve) => setTimeout(resolve, DRIVE_POLL_MS));
         if (!here()) return;
         if (connected.current) return stop();
-        asked = started.attempt;
         const result = await bridge().cloudLoginPoll({ attempt: started.attempt });
-        asked = null;
         if (!here()) {
           if (result.status === "complete" && syncsNext) signedInOnly(started.attempt);
           return;
@@ -385,21 +384,15 @@ export function CloudSyncSettings(props: {
       cloud.onChanged();
       if (syncsNext) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
-      // Main can save the sign-in and then fail to finish the change to it.
-      if (asked !== null && syncsNext) {
-        const now = await bridge()
-          .cloudStatus({})
-          .catch(() => null);
-        if (now?.connected && now.serverUrl === DRIVE_SERVER_ORIGIN) {
-          if (here()) setDrive({ kind: "idle" });
-          signedInOnly(asked, cause);
-          return;
-        }
+      const message = ipcErrorMessage(cause, "dohc could not reach dohc Drive.");
+      if (attempt !== null && syncsNext && message === SIGN_IN_UNFINISHED) {
+        if (here()) setDrive({ kind: "idle" });
+        signedInOnly(attempt, cause);
+        return;
       }
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
       if (connected.current) return stop();
-      const message = ipcErrorMessage(cause, "dohc could not reach dohc Drive.");
       setDrive({ kind: message === DRIVE_CONNECTION_FAILED ? "failed" : "idle" });
       cloud.onError({
         message,

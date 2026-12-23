@@ -7,7 +7,11 @@ import type {
   SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { ipcWireError, readError } from "../../ipc/errorWords";
-import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
+import {
+  driveConnectionError,
+  DRIVE_SERVER_ORIGIN,
+  SIGN_IN_UNFINISHED,
+} from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
@@ -684,7 +688,6 @@ describe("Turn on dohc Drive", () => {
     const onDrive = { ...SIGNED_IN, serverUrl: DRIVE_SERVER_ORIGIN };
     beforeEach(() => {
       vi.useFakeTimers();
-      bridgeMock.cloudStatus.mockReset().mockResolvedValue(onDrive);
     });
 
     it("says so when the page closed during the last check, and never starts sync itself", async () => {
@@ -716,7 +719,9 @@ describe("Turn on dohc Drive", () => {
             rerender(
               <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status: onDrive }} />,
             );
-          throw new Error("could not read the saved session");
+          throw new Error(
+            `Error invoking remote method 'desktop:cloud-login-poll': Error: ${SIGN_IN_UNFINISHED}`,
+          );
         });
         await act(async () => {
           await vi.advanceTimersByTimeAsync(3000);
@@ -735,7 +740,6 @@ describe("Turn on dohc Drive", () => {
     );
 
     it("says nothing about it when another server's sign-in took over", async () => {
-      bridgeMock.cloudStatus.mockResolvedValue(SIGNED_IN);
       const settings = cloud(SIGNED_OUT);
       await startDrive(settings);
       bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));

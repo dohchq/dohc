@@ -8,6 +8,7 @@ import { CHANNELS } from "./channels";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { syncPauseFor } from "../workspaces/syncPauseFor";
 import { createWorkspaceSyncStop } from "../workspaces/stopWorkspaceSync";
+import { SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
 import { registerCloudIpcHandlers } from "./cloudIpc";
 import { usageEventFor } from "../telemetry/telemetry";
 import { workspaceSyncOperations, type SyncStatusResult } from "./bridgeContract";
@@ -660,7 +661,13 @@ describe("registered cloud handlers", () => {
     h.login.poll.mockResolvedValue({ status: "complete", email: credentials.email });
     const locked = new Error("The keychain is locked.");
     h.login.credentials.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
-    await expect(h.invoke(CHANNELS.cloudLoginPoll, { attempt: 1 })).rejects.toThrow("keychain");
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(h.invoke(CHANNELS.cloudLoginPoll, { attempt: 1 })).rejects.toMatchObject({
+      message: SIGN_IN_UNFINISHED,
+      cause: locked,
+    });
+    expect(log).toHaveBeenCalledOnce();
+    log.mockRestore();
     expect(h.steps).not.toContain("reconcile");
     await h.invoke(CHANNELS.cloudStatus, {});
     expect(h.steps.filter((step) => step === "reconcile")).toHaveLength(1);
@@ -751,6 +758,21 @@ describe("registered cloud handlers", () => {
         );
       },
     );
+
+    it("says what failed when a home that already syncs only changes its passphrase", async () => {
+      const h = await failing("key upload", busy, 20);
+      h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };
+      h.setCloudActive(true);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" }),
+      ).rejects.toThrow(
+        "dohc couldn't update your protected files because relay.example.test is busy. Wait a minute, then try again.",
+      );
+      await vi.runAllTimersAsync();
+      await result;
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.workspace.remote).toBeDefined();
+    });
 
     it.each([
       [

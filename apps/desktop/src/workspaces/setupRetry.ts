@@ -132,10 +132,11 @@ function waitWords(milliseconds: number | undefined): string {
  * What the person reads when a failure that may pass outlasted the tries, or
  * null when the failure's own words say it. `readOnly` names a Collection whose
  * move has started: this computer can't change it until the move finishes.
+ * `alreadySyncs`: only the key copy for protected files was being changed.
  */
 export function setupStopped(
   error: unknown,
-  input: { host: string; readOnly?: string },
+  input: { host: string; readOnly?: string; alreadySyncs?: boolean },
 ): SyncSetupStoppedError | null {
   if (error instanceof SyncSetupStoppedError) return error;
   const kind = passing(error);
@@ -151,7 +152,9 @@ export function setupStopped(
   const readOnly =
     input.readOnly === undefined ? "" : ` “${input.readOnly}” is read-only until then.`;
   return new SyncSetupStoppedError(
-    `dohc couldn't turn on sync because ${what}. ${next}, then turn on sync again.${readOnly}`,
+    input.alreadySyncs
+      ? `dohc couldn't update your protected files because ${what}. ${next}, then try again.`
+      : `dohc couldn't turn on sync because ${what}. ${next}, then turn on sync again.${readOnly}`,
     { cause: error },
   );
 }
