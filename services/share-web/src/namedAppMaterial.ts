@@ -1,7 +1,9 @@
 import type { AppNamedBrowserMaterial } from "./appLaunch";
 import { createHash } from "node:crypto";
 import {
+  APP_BACKEND_CHANGES_HEADER,
   APP_BACKEND_PAGE_ROWS_HEADER,
+  appBackendChanges,
   appBackendPageRows,
 } from "@dohc/security-contract/app-backend";
 import { namedAccountCookie } from "./namedAccountCookie";
@@ -109,6 +111,8 @@ function relayFetcher(
       headers.set("content-type", "application/json");
       const pageRows = path.endsWith("/invoke") ? appBackendPageRows(request.headers) : undefined;
       if (pageRows !== undefined) headers.set(APP_BACKEND_PAGE_ROWS_HEADER, String(pageRows));
+      const changes = path.endsWith("/invoke") ? appBackendChanges(request.headers) : undefined;
+      if (changes !== undefined) headers.set(APP_BACKEND_CHANGES_HEADER, changes);
       body = await request.text();
     }
     request.signal.throwIfAborted();

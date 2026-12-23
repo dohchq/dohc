@@ -280,3 +280,48 @@ it("asks the relay for a long page of a read alone", async () => {
   await ask(invoke, "900");
   expect(sent).toEqual(["900", null, null, null, null]);
 });
+
+it("carries what changed in a list both ways, for a read that asks", async () => {
+  const token = "a".repeat(64);
+  const sent: Array<string | null> = [];
+  const ask = async (body: object, asked: string, told?: unknown) => {
+    const response = await forwardAppBackend({
+      request: new Request("https://app.example.net/backend", {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-dohc-app-changes": asked },
+      }),
+      relayUrl: "https://relay.example.org",
+      publicationId: "a".repeat(64),
+      authorityRevision: 3,
+      capability: "capability",
+      profileSecret: "secret",
+      fileRoute: false,
+      signal: new AbortController().signal,
+      fetchRelay: async (request) => {
+        sent.push(request.headers.get("x-dohc-app-changes"));
+        return Response.json({
+          result: { rows: [], nextCursor: null },
+          revision: 9,
+          replayed: false,
+          ...(told === undefined ? {} : { changes: told }),
+        });
+      },
+    });
+    return response.ok ? ((await response.json()) as { changes?: unknown }).changes : "refused";
+  };
+  const read = { ...invoke, readOnly: true };
+  expect(await ask(read, "0", { token })).toEqual({ token });
+  expect(await ask(read, `8.${token}`, { token, ids: ["a", 2] })).toEqual({
+    token,
+    ids: ["a", 2],
+  });
+  // An older relay says nothing.
+  expect(await ask(read, "0")).toBeUndefined();
+  for (const told of [null, { token: "b" }, { token, ids: [{}] }, { token, rows: [] }])
+    expect(await ask(read, "0", told)).toBe("refused");
+  sent.length = 0;
+  for (const asked of ["1", `x.${token}`, `8.${token}0`]) await ask(read, asked);
+  expect(await ask(invoke, "0", { token })).toBe("refused");
+  expect(sent).toEqual([null, null, null, null]);
+});

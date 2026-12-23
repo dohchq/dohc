@@ -375,6 +375,12 @@ export interface DatasetJournal {
    * nothing and throws when the transaction itself fails.
    */
   commitDrafts(drafts: readonly OperationDraft[]): { saved: number; error?: unknown };
+  /** The cursor the Collection had at `revision`, or null when its history no longer reaches back to it. */
+  cursorAt(input: {
+    scope: DatasetScope;
+    revision: number;
+    authorize: Authorize;
+  }): DatasetCursor | null;
   events(input: {
     scope: DatasetScope;
     after: DatasetCursor;
@@ -1885,6 +1891,23 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         }
       }
       return error === undefined ? { saved: 0 } : { saved: 0, error };
+    },
+    cursorAt(input) {
+      const key = scope(input.scope),
+        revision = integer(input.revision),
+        authorize = input.authorize;
+      return read(() => {
+        callback(authorize);
+        const { cursor: head, checkpointCursor } = storedHead(key);
+        if (revision === head.revision) return head;
+        if (revision === checkpointCursor.revision) return checkpointCursor;
+        if (revision < checkpointCursor.revision || revision > head.revision) return null;
+        const row = stmt(
+          "SELECT digest FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=? AND revision=?",
+        ).get(key.workspaceId, key.datasetId, revision);
+        // `events` checks this cursor against the whole event before anything is read after it.
+        return row ? { ...head, revision, digest: digest(String(row.digest)) } : null;
+      });
     },
     events(input) {
       const key = scope(input.scope),

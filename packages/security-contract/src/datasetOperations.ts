@@ -38,7 +38,8 @@ export function hasGeneratedDatasetOperations(
 }
 
 /**
- * The generated operations a host runs itself to answer a list page longer than an app may ask for, or one row alone.
+ * The generated operations a host runs itself to answer a list page longer than an app may ask for, one row alone, or
+ * only the rows named in `ids`.
  * Stored and approved rules are always the text above.
  */
 export function longPageDatasetOperations(definition: DatasetDefinition): string {
@@ -52,6 +53,14 @@ export function longPageDatasetOperations(definition: DatasetDefinition): string
 
 const LONG_PAGES: Array<[anchor: string, replacement: string]> = [
   ["limit > 100)", `limit > ${APP_BACKEND_LONG_PAGE_ROWS})`],
+  [
+    "'group','groupBy','groupAfter'].includes(key)",
+    "'group','groupBy','groupAfter','ids'].includes(key)",
+  ],
+  [
+    "    const selected = [",
+    "    if (input.ids !== undefined) { terms.push(pk + ' IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(input.ids)); }\n    const selected = [",
+  ],
   // One row is read without the next, which may be too large beside it. The page after the last row is then empty.
   [
     "    params.push(limit + 1);\n    const rows",
