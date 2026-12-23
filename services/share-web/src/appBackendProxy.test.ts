@@ -321,7 +321,8 @@ it("carries what changed in a list both ways, for a read that asks", async () =>
   for (const told of [null, { token: "b" }, { token, ids: [{}] }, { token, rows: [] }])
     expect(await ask(read, "0", told)).toBe("refused");
   sent.length = 0;
-  for (const asked of ["1", `x.${token}`, `8.${token}0`]) await ask(read, asked);
+  for (const asked of ["1", `x.${token}`, `8.${token}0`, `9999999999999999.${token}`])
+    await ask(read, asked);
   expect(await ask(invoke, "0", { token })).toBe("refused");
-  expect(sent).toEqual([null, null, null, null]);
+  expect(sent).toEqual([null, null, null, null, null]);
 });

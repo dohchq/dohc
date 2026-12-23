@@ -1038,7 +1038,7 @@ and approved rules stay as they are, and hand-written reads ignore the header. A
 long page counts as one call against every limit, as a hand-written read of the
 same size does.
 
-The page also keeps a copy of a list the app read whole, up to 8 MiB in all,
+The page also keeps a copy of the lists the app reads, up to 8 MiB in all,
 and sends `x-dohc-app-changes` when the app reads the list again. It names the
 state it holds by revision and token. The token is a hash over the Collection's
 history up to that revision, the approved rules, the caller and their access,
@@ -1048,8 +1048,8 @@ in the Collection's history, and runs its copy of the read for those records
 alone. The answer holds the ones the caller may list now, and the ids of
 changed records that were there at the named revision. A record added and
 removed since is not named. The page puts the rows in place, and serves the
-app's next pages from its copy for 5 seconds. After that each page is checked by
-the relay again. The app never sees the header, token or ids.
+app's next pages from its copy for 5 seconds, or until it hears of a newer
+revision. After that each page is checked by the relay again. The app never sees the header, token or ids.
 
 The relay answers an ordinary page instead when a read is hand-written, when an
 operation has a row rule (`rowFilter`), when dohc did not generate the tables

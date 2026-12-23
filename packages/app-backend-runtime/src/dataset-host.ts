@@ -3029,6 +3029,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             raw.changes !== undefined &&
             (list.input.after ?? null) === null &&
             operation.rowFilter === undefined &&
+            // The changed rows are named through SQLite's own json_each, which a table of that name hides.
+            !permitted.revision.definition.tables.some(
+              ({ sqlName }) => sqlName.toLowerCase() === "json_each",
+            ) &&
             generatedSchema(key, permitted.revision);
           // The rows changed since the state the caller holds, or undefined when only a whole read can tell.
           const changedRows = async (): Promise<
@@ -3077,7 +3081,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           };
           const changes = tracked ? await changedRows() : undefined;
           let long: DatasetInvocationResult | undefined;
-          if (raw.pageRows !== undefined && raw.pageRows > list.limit)
+          if (!changes && raw.pageRows !== undefined && raw.pageRows > list.limit)
             try {
               const answer = await upTo(raw.pageRows);
               if (canFollow(list.input, answer.result, profile)) long = answer;

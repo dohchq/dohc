@@ -41,7 +41,7 @@ export interface AppBackendChanges {
 }
 export function appBackendChanges(headers: Headers): string | undefined {
   const value = headers.get(APP_BACKEND_CHANGES_HEADER);
-  return value !== null && /^(?:0|(?:0|[1-9]\d{0,15})\.[0-9a-f]{64})$/.test(value)
+  return value !== null && /^(?:0|(?:0|[1-9]\d{0,14})\.[0-9a-f]{64})$/.test(value)
     ? value
     : undefined;
 }

@@ -188,6 +188,11 @@ function attachBroker(
     checkedAt: number;
   }
   const lists = new Map<string, ListCopy>();
+  // The newest revision heard of for each Collection. An older copy is brought up to date before it answers again.
+  const newest = new Map<string, number>();
+  const heard = (dataset: string, revision: number) => {
+    if (revision > (newest.get(dataset) ?? -1)) newest.set(dataset, revision);
+  };
   const keepList = (list: string, copy: ListCopy) => {
     lists.delete(list);
     lists.set(list, copy);
@@ -310,19 +315,26 @@ function attachBroker(
       revision: reply.revision,
       token: changes.token,
       rest: page.rest,
-      bytes: copy.bytes + size,
+      bytes: Math.ceil((copy.bytes * kept.length) / (copy.rows.length || 1)) + size,
       checkedAt: Date.now(),
     };
   };
+  /** Up to `count` rows of the copy, as many as one answer has room for, and their size. */
   const pageFrom = (
     copy: ListCopy,
     input: Record<string, unknown>,
     from: number,
     count: number,
   ) => {
-    const to = from + count,
-      rows = copy.rows.slice(from, to);
-    return {
+    let to = from,
+      size = 0;
+    for (; to < copy.rows.length && to < from + count; to++) {
+      const row = encoder.encode(JSON.stringify(copy.rows[to])).byteLength + 1;
+      if (to > from && size + row > pageBytes) break;
+      size += row;
+    }
+    const rows = copy.rows.slice(from, to);
+    const page = {
       result: {
         rows,
         nextCursor: to < copy.rows.length ? listOrder(input).keyOf(rows.at(-1)!) : copy.end,
@@ -331,6 +343,7 @@ function attachBroker(
       revision: copy.revision,
       replayed: false,
     };
+    return { page, size };
   };
   // Remember where a page ended, to see the app follow it, and how many rows like its own one answer has room for.
   const notePage = (
@@ -764,7 +777,12 @@ function attachBroker(
       if (after === null)
         // The first page alone is no longer to read than what changed.
         changes = copy && copy.pages > 1 ? `${copy.revision}.${copy.token}` : "0";
-      else if (copy && record(after) && Date.now() - copy.checkedAt < listServeMs) {
+      else if (
+        copy &&
+        record(after) &&
+        Date.now() - copy.checkedAt < listServeMs &&
+        copy.revision >= (newest.get(String(body.dataset ?? "")) ?? 0)
+      ) {
         // The host has just said this list is current, so the pages after the first cost no call.
         const order = listOrder(rest),
           from = order.upTo(copy.rows, { id: after.id, value: after.value }),
@@ -774,8 +792,7 @@ function attachBroker(
           (from < copy.rows.length || !copy.end) &&
           JSON.stringify(order.keyOf(before)) === JSON.stringify(after)
         ) {
-          const page = pageFrom(copy, rest, from, pageRows || shortRows),
-            size = Math.ceil((copy.bytes * page.result.rows.length) / copy.rows.length);
+          const { page, size } = pageFrom(copy, rest, from, pageRows || shortRows);
           emit({ kind: "started", id, op, ...opMeta });
           notePage(list, page.result, size, quick, pageRows);
           channel.port1.postMessage({ id, ok: true, value: page });
@@ -874,9 +891,8 @@ function attachBroker(
         response.status === 200 &&
         response.headers.get("x-dohc-app-refusal") === "1" &&
         response.headers.get("content-type")?.split(";", 1)[0] === "application/json";
-      // Too fast or briefly unavailable says nothing about the list. Any other refusal ends its copy.
-      if (list && (refusal || (!response.ok && ![429, 503].includes(response.status))))
-        lists.delete(list);
+      // Too fast says nothing about the list. After anything else it is read whole, so a copy cannot keep failing.
+      if (list && (refusal || (!response.ok && response.status !== 429))) lists.delete(list);
       if (!response.ok) {
         const status = [400, 404, 409, 413, 429].includes(response.status) ? response.status : 503;
         if (status === 429) {
@@ -1052,6 +1068,8 @@ function attachBroker(
         return finish(200, true);
       }
       let value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (body.op === "backend.invoke" && record(value) && typeof value.revision === "number")
+        heard(String(body.dataset ?? ""), value.revision);
       if (!refusal && list && record(value)) {
         // The app never sees what the host says about its list.
         const { changes: told, ...reply } = value;
@@ -1071,9 +1089,9 @@ function attachBroker(
           }
           if (!current || current === copy || next.revision >= current.revision)
             keepList(list, next);
-          const page = pageFrom(next, rest, 0, shortRows);
-          shownBytes = Math.ceil((next.bytes * page.result.rows.length) / (next.rows.length || 1));
-          value = page;
+          const shown = pageFrom(next, rest, 0, shortRows);
+          shownBytes = shown.size;
+          value = shown.page;
         } else if (after === null) {
           const page = typeof state.token === "string" && listPage(rest, reply.result, null),
             revision = Number(reply.revision);
@@ -1138,7 +1156,7 @@ function attachBroker(
       reject(503);
       finish(503, false);
     } finally {
-      if (!finished) emit({ kind: "aborted", id, op, ...opMeta });
+      if (!finished && !again) emit({ kind: "aborted", id, op, ...opMeta });
       pending--;
       ids.delete(id);
       if (again) void receive(event);
@@ -1157,6 +1175,7 @@ function attachBroker(
         revision < 0
       )
         return;
+      heard(dataset, revision);
       channel.port1.postMessage({ kind: "dataset.changed", dataset, revision });
     },
   };

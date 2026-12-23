@@ -90,7 +90,7 @@ type Row = { id: string; version: number; values: Record<string, unknown> };
 type Page = { rows: Row[]; nextCursor: JsonValue };
 type Reply = { result: Page; revision: number; changes?: { token: string; ids?: string[] } };
 
-async function fixture(schemaSql = generateDatasetSchema(definition)) {
+async function fixture(used = definition, schemaSql = generateDatasetSchema(used)) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-list-changes-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
   const transaction = <T>(run: () => T): T => {
@@ -133,9 +133,9 @@ async function fixture(schemaSql = generateDatasetSchema(definition)) {
     },
     accountCreation() {},
   });
-  const operationSource = generateDatasetOperations(definition);
+  const operationSource = generateDatasetOperations(used);
   const revision = describeDatasetRevision({
-    definition,
+    definition: used,
     revision: 1,
     schemaSql,
     operationSource,
@@ -260,7 +260,7 @@ function app(f: Fixture) {
     },
   });
   const lifetime = new AbortController();
-  attachAppCollectionBroker(
+  const { notifyDatasetChanged } = attachAppCollectionBroker(
     frame as never,
     async (body, _signal, { pageRows, changes }) => {
       const { input } = body as { input: { after?: unknown } };
@@ -326,7 +326,7 @@ function app(f: Fixture) {
       if (!moved) return { rows, revision: revision! };
     }
   };
-  return { calls, hooks, page, list };
+  return { calls, hooks, page, list, notifyDatasetChanged };
 }
 
 function random(seed: number) {
@@ -547,8 +547,106 @@ it("tells what changed only to the caller, rules and history its state came from
 
 it("reads a table whole when dohc did not write its schema", async () => {
   const f = await fixture(
+    definition,
     generateDatasetSchema(definition).replace('"title" TEXT', '"title" TEXT COLLATE NOCASE'),
   );
   await f.write.addMany(rows(60));
   expect((await f.read({}, "0")).changes).toBeUndefined();
+});
+
+it("brings a list up to date before a later page shows it, once a newer revision is known", async () => {
+  const f = await fixture();
+  await f.write.addMany(rows(60));
+  const { list, page, calls, notifyDatasetChanged } = app(f);
+  const second = { limit: 20, after: { id: "r00019", value: "r00019" } };
+  await list({ limit: 20 });
+  await page({ limit: 20 });
+  calls.length = 0;
+  await page(second);
+  expect(calls).toHaveLength(0);
+  await f.write.edit("r00030", { [TITLE]: "new" });
+  const { revision } = await f.whole({});
+  notifyDatasetChanged("", revision);
+  const shown = await page(second);
+  expect(shown.revision).toBe(revision);
+  expect(shown.result.rows[10]!.values[TITLE]).toBe("new");
+  // The copy is still good for what changed since.
+  calls.length = 0;
+  expect(await list({ limit: 20 })).toEqual(await f.whole({}));
+  expect(calls).toHaveLength(1);
+});
+
+it("answers from its copy with no more than the host puts in one page", async () => {
+  const f = await fixture();
+  for (let index = 10; index < 40; index++)
+    await f.write.add(`r${index}`, { [TITLE]: "é".repeat(12_000) });
+  const { list, page, calls } = app(f);
+  await list({});
+  await f.write.edit("r39", { [AMOUNT]: 1 });
+  calls.length = 0;
+  const first = await page({});
+  expect(calls[0]!.ids).toEqual(["r39"]);
+  expect(Buffer.byteLength(JSON.stringify(first.result))).toBeLessThan(256 * 1024);
+  expect(first.result.rows.length).toBeGreaterThan(1);
+  expect(await list({})).toEqual(await f.whole({}));
+});
+
+it("reads on when every record it held is gone", async () => {
+  const f = await fixture();
+  await f.write.addMany(rows(60));
+  const { list, page } = app(f);
+  await page({ limit: 10 });
+  await page({ limit: 10, after: { id: "r00009", value: "r00009" } });
+  await f.write.removeMany([...rows(20).keys()]);
+  expect(await list({ limit: 10 })).toEqual(await f.whole({}));
+});
+
+it("orders records named by number as the host does", async () => {
+  const f = await fixture({
+    ...definition,
+    tables: definition.tables.map((table, index) =>
+      index
+        ? table
+        : {
+            ...table,
+            fields: table.fields.map((entry) =>
+              entry.fieldId === id(3) ? { ...entry, type: "number" } : entry,
+            ),
+          },
+    ),
+  } as DatasetDefinition);
+  const invoke = (operationId: string, input: unknown) => f.invoke("owner", operationId, input);
+  const add = (value: number, title: string) =>
+    invoke(ADD, { values: { [id(3)]: value, [TITLE]: title } });
+  for (const value of [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER]) await add(value, "edge");
+  for (let value = -30; value < 30; value++) await add(value, value % 2 ? "odd" : "even");
+  const { list, calls } = app(f);
+  const lists = [
+    { limit: 9 },
+    { limit: 9, sort: { fieldId: id(3), direction: "desc" } },
+    { limit: 9, sort: { fieldId: TITLE, direction: "desc" } },
+  ];
+  for (const input of lists) await list(input);
+  await add(100, "odd");
+  await invoke(EDIT, { id: -9, expectedVersion: 1, values: { [TITLE]: "even" } });
+  await invoke(REMOVE, { id: Number.MIN_SAFE_INTEGER, expectedVersion: 1 });
+  for (const input of lists) {
+    calls.length = 0;
+    expect(await list(input)).toEqual(await f.whole(input));
+    expect(calls).toHaveLength(1);
+  }
+});
+
+it("reads a Collection whole when a table hides what the host names rows with", async () => {
+  const f = await fixture({
+    ...definition,
+    tables: definition.tables.map((table, index) =>
+      index ? { ...table, sqlName: "json_each" } : table,
+    ),
+  });
+  await f.write.addMany(rows(60));
+  const { list } = app(f);
+  await list({ limit: 20 });
+  await f.write.edit("r00001", { [TITLE]: "new" });
+  expect(await list({ limit: 20 })).toEqual(await f.whole({}));
 });
