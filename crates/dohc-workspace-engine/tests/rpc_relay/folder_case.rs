@@ -512,30 +512,28 @@ async fn a_file_that_arrives_beside_a_protected_one_is_listed_once() {
     }
     write_file(here.root(), "docs/config/.env", b"KEY=here\n");
     look(&here).await;
+    // The person has unlocked protected files on the other device.
+    let key = ".dohc/engine/secret.key";
+    std::fs::copy(here.root().join(key), there.root().join(key)).expect("share the key");
     write_file(there.root(), "docs/config/peer.md", b"peer\n");
     look(&there).await;
     push(&there, &relay).await;
     rename_in_app(&here, "main", &pairs()).await;
     pull(&here).await;
-    let mut shared = RENAMED.to_vec();
-    shared.push("docs/config/peer.md");
-    let mut all = shared.clone();
-    all.insert(RENAMED.len(), "docs/config/.env");
+    let mut all = RENAMED.to_vec();
+    all.extend(["docs/config/.env", "docs/config/peer.md"]);
     assert_history(&here, "main", &all);
 
     sync(&relay, &here, &there).await;
-    for (home, recorded) in [(&here, &all), (&there, &shared)] {
-        assert_history(home, "main", recorded);
-        let mut on_disk: Vec<_> = recorded
-            .iter()
-            .map(|path| path.replace("docs", "Docs"))
-            .collect();
-        on_disk.sort();
-        let on_disk: Vec<_> = on_disk.iter().map(String::as_str).collect();
+    let mut on_disk = RENAMED.to_vec();
+    on_disk.extend(["Docs/config/.env", "Docs/config/peer.md"]);
+    on_disk.sort();
+    for home in [&here, &there] {
+        assert_history(home, "main", &all);
         wait_for_files(home, &on_disk).await;
         assert_eq!(text(home, "Docs/config/peer.md"), "peer\n");
+        assert_eq!(text(home, "Docs/config/.env"), "KEY=here\n");
     }
-    assert_eq!(text(&here, "Docs/config/.env"), "KEY=here\n");
     here.close().await;
     there.close().await;
 }
