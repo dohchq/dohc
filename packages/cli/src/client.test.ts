@@ -1,4 +1,6 @@
+import { randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -239,4 +241,42 @@ describe("sendCliRequest", () => {
     }
     expect(transport).not.toHaveBeenCalled();
   });
+
+  it.each(["closes", "breaks"] as const)(
+    "says a sent change may have happened when the desktop app %s the connection before it answers",
+    async (how) => {
+      const stateDir = await tempStateDir();
+      const name = `dohc-cli-${randomBytes(16).toString("hex")}`;
+      const socketPath =
+        process.platform === "win32" ? `\\\\.\\pipe\\${name}` : join(stateDir, "dohc-cli.sock");
+      if (process.platform === "win32") await describeEndpoint(stateDir, socketPath);
+      let received = 0;
+      const server = createServer((socket) => {
+        socket.on("error", () => undefined);
+        socket.once("data", () => {
+          received += 1;
+          if (how === "closes") socket.end();
+          else socket.destroy();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(socketPath, resolve));
+      try {
+        await expect(
+          sendCliRequest(
+            {
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb: "groups",
+              args: { cwd: "/workspace", actor: "agent" },
+            },
+            { stateDir },
+          ),
+        ).rejects.toThrow(
+          "desktop app closed the connection before it answered. If you asked for a change, check whether it happened before you try again.",
+        );
+        expect(received).toBe(1);
+      } finally {
+        await new Promise((resolve) => server.close(resolve));
+      }
+    },
+  );
 });

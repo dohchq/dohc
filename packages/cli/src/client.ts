@@ -281,6 +281,17 @@ function readResponseLine(
   const { verb } = request;
   const upload = verb === "dataset" && request.args.request.action === "upload";
   const retry = "The upload may still be finishing. Retry with the same idempotencyKey.";
+  // What to do once the app has the request but gave no answer.
+  const next = upload
+    ? retry
+    : verb === "historyUndo"
+      ? "Undo may still be finishing. Run the same command again to get its result."
+      : VERSION_CHANGE_VERBS.has(verb)
+        ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
+        : verb === "shareCanvas"
+          ? "The share may still be finishing. Check Sharing in dohc before you share it again."
+          : "If you asked for a change, check whether it happened before you try again.";
+  const closed = upload ? retry : `desktop app closed the connection before it answered. ${next}`;
   const cancelled = upload
     ? "Upload cancelled. Retry with the same idempotencyKey."
     : verb === "browser"
@@ -336,25 +347,15 @@ function readResponseLine(
       }
     });
     socket.once("timeout", () => {
-      const next = upload
-        ? retry
-        : verb === "historyUndo"
-          ? "Undo may still be finishing. Run the same command again to get its result."
-          : VERSION_CHANGE_VERBS.has(verb)
-            ? "The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again."
-            : verb === "shareCanvas"
-              ? "The share may still be finishing. Check Sharing in dohc before you share it again."
-              : "If you asked for a change, check whether it happened before you try again.";
       rejectOnce(
         new DohcCliError(`desktop app did not respond within ${waitWords(timeoutMs!)}. ${next}`),
       );
     });
     socket.once("error", () => {
-      rejectOnce(new DohcCliError(upload && connected ? retry : "desktop app not running"));
+      rejectOnce(new DohcCliError(connected ? closed : "desktop app not running"));
     });
     socket.once("end", () => {
-      if (!settled)
-        rejectOnce(new DohcCliError(upload ? retry : "desktop app closed the connection"));
+      rejectOnce(new DohcCliError(closed));
     });
   });
 }
