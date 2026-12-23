@@ -161,7 +161,7 @@ After the first start, every start and upgrade refuses to run in these cases:
 
 - With `DOHC_DATA_DIRECTORY` set, the disk does not hold the relay deployment.
 - With only `DOHC_POSTGRES_HOST` set, the relay's Docker volumes do not hold the relay deployment, for example on a new host.
-- With `DOHC_POSTGRES_HOST` set, the external database is unreachable or holds no dohc accounts.
+- With `DOHC_POSTGRES_HOST` set, the external database is unreachable, holds no dohc accounts, or [can lose changes it has confirmed](#keep-accounts-in-an-external-postgres).
 - With only `DOHC_DATA_DIRECTORY` set, the accounts volume on the host holds no accounts database.
 
 A start also refuses when Docker cannot complete these checks.
@@ -324,6 +324,17 @@ Relay data stays on the host or its attached disk either way.
 The database must accept TLS connections.
 Every service verifies the database's certificate and host name against your provider's CA certificate.
 The setup has no option to turn this check off.
+
+The database must also store an account change before it confirms it. Otherwise a crash can bring back a session that someone ended.
+
+- **`synchronous_commit`:** If it is `off`, each service uses `local` for its own connections, which waits for the database's disk.
+  The services keep any other value.
+  `local` protects against a crash of that database server. It does not protect against losing the server, or failing over to a standby that is behind. An ended session can then come back.
+  To wait for your synchronous standby too, set `on` for the database user.
+- **`fsync`:** It must be `on`. The migrations and services refuse a database with `fsync` off, except Neon, which waits for its own replicated log instead.
+  After you turn it on, run `sync` on the database's host.
+- **Connection pooler:** Use the provider's direct endpoint or a session-mode pooler. In transaction mode, these connection settings can be lost, and the services cannot detect it.
+- **Changes:** The services check these settings when they open a connection. Stop them before you change a setting, and start them again afterward.
 
 1. Create a database for this deployment only, and a user that owns it.
    If your provider limits which addresses can connect, allow the server's address.

@@ -469,6 +469,10 @@ async function checkNoAccounts(options, settings, config, host) {
     database = `${settings.POSTGRES_DB} on ${settings.DOHC_POSTGRES_HOST}`;
   if (result.stdout?.trim() === "mismatch" || state === "paired")
     throw new Error("The account store is paired with an existing deployment. Keep it stopped.");
+  if (result.stdout?.trim() === "unsafe")
+    throw new Error(
+      `Database ${database} can lose account changes it has confirmed. Compare its fsync and synchronous_standby_names settings with "Accounts in Neon" in docs/engineering/drive.md.`,
+    );
   if (state === "present") {
     throw new Error(
       `Database ${database} already holds dohc accounts, so this is not the deployment's first start. ` +
