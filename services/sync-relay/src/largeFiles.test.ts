@@ -331,6 +331,7 @@ describe("access", () => {
         payloadBeforeContentKind: "binary",
         payloadAfterBlobSha256: after,
         payloadAfterContentKind: "binary",
+        ...(before && { beforePresent: "present", beforeObjectId: objectId, beforePath: from }),
       };
       const response = await f.now.append([{ ...op, payload }]);
       expect(response.status, await response.clone().text()).toBe(200);
@@ -366,7 +367,7 @@ describe("access", () => {
       ]);
     };
     /** A request through a link to one of the shares. */
-    const linked = async (access: "view" | "edit") => {
+    const linked = async (access: "view" | "edit", reader: SyncRelayHandler = f.h) => {
       const links = `/sync/${HOME}/shares/${shares[access]}/links`;
       const link = await json(await f.h(request(OWNER, links, jsonBody({ access }))));
       const exchange = await json(
@@ -381,7 +382,7 @@ describe("access", () => {
         ),
       );
       return (path: string) =>
-        f.h(linkRequest(String(exchange.capabilityToken), `/sync/link${path}`));
+        reader(linkRequest(String(exchange.capabilityToken), `/sync/link${path}`));
     };
     await write("docs/clip.mov", null, sha256Hex("first"));
     return { ...f, shares, write, remove, log, linked };
@@ -448,6 +449,52 @@ describe("access", () => {
       ["write", clip, first, last],
     ]);
     expect(await log("view")).toEqual([["write", clip, null, last]]);
+
+    // What happens to the file later doesn't make that edit count.
+    await write("docs/note.mov", last, sha256Hex("note"), "clip", clip);
+    expect(await log("edit")).toEqual([
+      ["write", clip, null, first],
+      ["write", clip, first, last],
+      ["rename", "docs/note.mov", last, sha256Hex("note")],
+    ]);
+  });
+
+  it("serves no outdated small edit in place of a large file", async () => {
+    const { write, remove, log } = await shared();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    const clip = "docs/clip.mov";
+    await write(clip, first, file.sha256);
+    // Another computer of the owner still had the first one.
+    await write(clip, first, last);
+    await write("docs/note.mov", first, last, "clip", clip);
+    await remove(clip, first, "clip");
+    const wrote = ["write", clip, null, first];
+    const gone = ["delete", clip, null, undefined];
+    expect(await log("edit")).toEqual([wrote, gone]);
+    expect(await log("view")).toEqual([gone]);
+
+    await write(clip, file.sha256, last);
+    const next = ["write", clip, null, last];
+    expect(await log("edit")).toEqual([wrote, gone, next]);
+    expect(await log("view")).toEqual([gone, next]);
+  });
+
+  it("tells a phone to list the files again when a file starts or stops being large", async () => {
+    const { storage, write } = await shared();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    const clip = "docs/clip.mov";
+    await write(clip, first, last);
+    await write(clip, last, file.sha256);
+    await write(clip, file.sha256, first);
+    await write(clip, first, last);
+    const input = { workspaceId: HOME, after: 0, through: 1_000, limit: 1_000 };
+    expect(storage.accountFeedLogRows(input).map((row) => row.moment?.contentOnly)).toEqual([
+      false,
+      true,
+      false,
+      false,
+      true,
+    ]);
   });
 
   it("serves nobody else a large file that is also here whole", async () => {
@@ -466,10 +513,11 @@ describe("access", () => {
     expect((await now.call(`/blobs/${file.sha256}`)).status).toBe(200);
   });
 
-  it("refuses a proposed change to a large file its sender can't see, or to its name", async () => {
-    const { h, write, shares } = await shared();
-    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
-    await write("docs/note.md", null, sha256Hex("note"), "note");
+  /** Sends changes through the Edit share, and accepts them as the owner. */
+  async function proposing() {
+    const f = await shared();
+    const { h, shares } = f;
+    const last = sha256Hex("last");
     const root = `/sync/shares/${shares.edit}`;
     await h(request("edit", `${root}/blobs/${last}`, { method: "PUT", body: "last" }));
     let sent = 0;
@@ -489,7 +537,6 @@ describe("access", () => {
       return h(request("edit", `${root}/proposals`, body));
     };
     const content = { afterBlobSha256: last, afterContentKind: "binary", afterByteLength: 4 };
-    const create = { afterPath: "docs/Clip.MOV", ...content };
     const accept = async (proposal: Response) => {
       expect(proposal.status, await proposal.clone().text()).toBe(200);
       const { proposalId } = await json(proposal);
@@ -497,12 +544,23 @@ describe("access", () => {
         request(OWNER, `/sync/${HOME}/proposals/${String(proposalId)}/accept`, { method: "POST" }),
       );
     };
+    return { ...f, propose, accept, content };
+  }
+
+  it("refuses a proposed change to a large file its sender can't see, or to its name", async () => {
+    const { write, propose, accept, content } = await proposing();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    await write("docs/note.md", null, sha256Hex("note"), "note");
+    const create = { afterPath: "docs/Clip.MOV", ...content };
     // Sent while the name was free, and accepted once a large file had it.
     const early = await propose({ ...create, afterPath: "docs/film.mov" });
     await write("docs/film.mov", null, file.sha256, "film");
     const taken = await accept(early);
     expect(taken.status).toBe(409);
     expect((await json(taken)).error).toContain("docs/film.mov is already taken");
+    const inside = await propose({ ...create, afterPath: "docs/reel/film.mov/notes.md" });
+    await write("docs/reel", null, file.sha256, "reel");
+    expect((await accept(inside)).status).toBe(409);
 
     const clip = { basedOnPath: "docs/clip.mov", basedOnBlobSha256: first };
     const edit = { ...clip, afterPath: "docs/clip.mov", ...content };
@@ -510,6 +568,8 @@ describe("access", () => {
     await write("docs/clip.mov", last, file.sha256);
     for (const [op, status] of [
       [create, 409],
+      [{ ...create, afterPath: "docs/Clip.mov/notes.md" }, 409],
+      [{ ...create, afterPath: "docs/clip.mov.md" }, 200],
       [
         {
           basedOnPath: "docs/note.md",
@@ -527,6 +587,46 @@ describe("access", () => {
       expect(response.status, await response.clone().text()).toBe(status);
       expect(await response.text()).not.toContain(file.sha256);
     }
+  });
+
+  it("refuses a proposed file where the folder of a large one is", async () => {
+    const { write, propose, content } = await proposing();
+    await write("docs/reel/film.mov", null, file.sha256, "film");
+    expect((await propose({ ...content, afterPath: "docs/Reel" })).status).toBe(409);
+    expect((await propose({ ...content, afterPath: "docs/reel.md" })).status).toBe(200);
+  });
+
+  it("takes a change to the file it shares now, whatever an outdated edit said", async () => {
+    const { write, propose, accept, content } = await proposing();
+    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
+      string,
+      string,
+      string,
+    ];
+    const path = "docs/clip.mov";
+    const change = (sha256: string) => ({
+      basedOnPath: path,
+      basedOnBlobSha256: sha256,
+      afterPath: path,
+      ...content,
+    });
+    await write(path, first, note);
+    await write(path, first, file.sha256);
+    expect((await propose(change(file.sha256))).status).toBe(400);
+    expect((await accept(await propose(change(note)))).status).toBe(200);
+
+    await write(path, last, file.sha256);
+    await write(path, last, note);
+    expect((await propose(change(note))).status).toBe(400);
+  });
+
+  it("counts no large file toward how many files a link lists", async () => {
+    const { storage, write, linked } = await shared();
+    for (let i = 0; i < 10; i++) await write(`docs/a${i}.mov`, null, file.sha256, `a${i}`);
+    const link = await linked("view", handler(storage, { linkCurrentFileLimit: 1 }));
+    const list = await link("/current");
+    expect(list.status, await list.clone().text()).toBe(200);
+    expect((await json(list)).files).toHaveLength(1);
   });
 
   it("leaves a large file out of a shared version, and of a link's list and feed", async () => {

@@ -109,7 +109,10 @@ export async function salvageRelayContent(
       if (blob.byte_length !== blob.content.byteLength) throw new DamagedContent();
       return blob.content;
     };
-    /** A whole file, or its parts in order, each read only when its turn comes. */
+    /**
+     * A whole file, already checked, in an array. Or its parts in order, each read
+     * only when its turn comes, for the caller to check.
+     */
     const chunks = (workspaceId: string, digest: string): Iterable<Uint8Array> | null => {
       let damaged: DamagedContent | undefined;
       try {
@@ -162,7 +165,7 @@ export async function salvageRelayContent(
         try {
           body = chunks(workspaceId, String(row.blob_sha256));
           if (!body) reason = "missing-blob";
-          else {
+          else if (!Array.isArray(body)) {
             const hash = createHash("sha256");
             for (const chunk of body) hash.update(chunk);
             if (hash.digest("hex") !== row.blob_sha256) throw new DamagedContent();

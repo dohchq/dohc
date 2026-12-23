@@ -69,6 +69,9 @@ export function createLargeFileTables(db: SqliteDb): void {
       object_id TEXT NOT NULL,
       PRIMARY KEY(workspace_id,object_id)
     ) STRICT, WITHOUT ROWID;
+    CREATE TABLE sync_relay_large_file_outdated_ops (
+      relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
+    ) STRICT;
   `);
 }
 

@@ -272,7 +272,7 @@ export function createShareReadQueries(
 
   // A share carries no file kept in parts. An op that leaves one becomes a delete
   // of the path it started from, so a recipient never keeps an outdated copy there.
-  // An outdated op that the relay only logged takes nothing from them.
+  // An outdated op that the relay only logged changes nothing for them.
   const withoutLargeFiles = (
     workspaceId: string,
     row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
@@ -280,14 +280,6 @@ export function createShareReadQueries(
   ): Record<string, unknown> | null => {
     const isLarge = (sha256: unknown) =>
       typeof sha256 === "string" && storage.largeFiles.holds(workspaceId, sha256);
-    const taken = () => {
-      const { payloadBeforePath: path, versionId } = served;
-      return typeof path === "string" &&
-        typeof versionId === "string" &&
-        storage.largeFiles.leftSmaller({ workspaceId, versionId, path, relaySeq: row.relaySeq })
-        ? null
-        : removedBefore(served);
-    };
     if (row.opKind === "version.create") {
       if (Array.isArray(served.forkSnapshots))
         served.forkSnapshots = served.forkSnapshots.filter(
@@ -296,15 +288,16 @@ export function createShareReadQueries(
       return served;
     }
     if (row.opKind !== "moment.append") return served;
+    if (storage.largeFiles.outdated(row.relaySeq)) return null;
     if (served.operation !== "delete")
       return isLarge(served.payloadAfterBlobSha256)
-        ? taken()
+        ? removedBefore(served)
         : isLarge(served.payloadBeforeBlobSha256)
           ? { ...served, payloadBeforeBlobSha256: null }
           : served;
     // The engine records the deleted content as a delete's after-hash.
     return isLarge(served.payloadBeforeBlobSha256) || isLarge(served.payloadAfterBlobSha256)
-      ? taken()
+      ? removedBefore(served)
       : served;
   };
 

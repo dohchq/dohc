@@ -31,7 +31,10 @@ import {
   referencedBlobShas,
   versionIdFromVersionCreatePayload,
 } from "./blobReferences";
-import { recordNamedLargeFilesInTransaction } from "./largeFiles";
+import {
+  recordNamedLargeFilesInTransaction,
+  recordOutdatedLargeFileOpInTransaction,
+} from "./largeFiles";
 import {
   OBJECT_PATH_UPSERT_SQL,
   OBJECT_MOMENT_INSERT_SQL,
@@ -646,6 +649,13 @@ export function appendLogBatchInTransaction(
       accessRulesChanged = true;
       pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
     }
+    if (op.opKind === "moment.append")
+      recordOutdatedLargeFileOpInTransaction(
+        storage,
+        input.workspaceId,
+        op.payloadJson,
+        Number(result.lastInsertRowid),
+      );
     if (landed !== null)
       endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
   }

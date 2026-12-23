@@ -17,6 +17,7 @@ import { proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { folderNameTaken, pathsUnder } from "./collectionWrites";
+import { currentFileBlobSha256 } from "./currentFiles";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 
 export function insertShareProposal(
@@ -166,9 +167,10 @@ function assertBasedOnSharedFiles(
   ops: readonly ShareProposalOpRow[],
 ): void {
   if (!storage.largeFiles.present) return;
-  for (const { basedOnObjectId: objectId, basedOnBlobSha256, basedOnPath } of ops) {
-    if (objectId === null) continue;
-    const now = storage.objectMoment({ workspaceId, objectId, versionId })?.blobSha256;
+  for (const { basedOnBlobSha256, basedOnPath } of ops) {
+    if (basedOnPath === null) continue;
+    // Not the object's latest moment: an outdated edit is logged but changes nothing.
+    const now = currentFileBlobSha256(storage, { workspaceId, versionId, path: basedOnPath });
     if (
       [now, basedOnBlobSha256].some(
         (sha256) => sha256 && storage.largeFiles.holds(workspaceId, sha256),
@@ -182,8 +184,9 @@ function assertBasedOnSharedFiles(
 }
 
 /**
- * The first name a change would give a file that a file kept in parts has, in any
- * spelling a disk may take for the same. The sender can't see that file.
+ * The first name a change would give a file that a file kept in parts has, or that
+ * needs a folder where one is, in any spelling a disk may take for the same. The
+ * sender can't see that file.
  */
 function nameTakenByLargeFile(
   storage: StorageContext,
@@ -192,18 +195,27 @@ function nameTakenByLargeFile(
   ops: readonly ShareProposalOpRow[],
 ): string | null {
   if (!storage.largeFiles.present) return null;
-  const holders = storage.db.prepare(
-    `SELECT f.blob_sha256 FROM sync_relay_current_file_keys k
-       JOIN sync_relay_current_files f
-         ON f.workspace_id=k.workspace_id AND f.version_id=k.version_id AND f.path=k.path
-      WHERE k.workspace_id=? AND k.version_id=? AND k.collision_key=?`,
-  );
+  const held = (where: string, ...keys: string[]) =>
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_current_file_keys k
+           JOIN sync_relay_current_files f
+             ON f.workspace_id=k.workspace_id AND f.version_id=k.version_id AND f.path=k.path
+           JOIN sync_relay_file_layouts l
+             ON l.workspace_id=f.workspace_id AND l.sha256=f.blob_sha256
+          WHERE k.workspace_id=? AND k.version_id=? AND ${where} LIMIT 1`,
+      )
+      .get(workspaceId, versionId, ...keys) !== undefined;
   for (const { afterPath, basedOnPath } of ops) {
     if (afterPath === null || afterPath === basedOnPath) continue;
-    const held = holders
-      .all(workspaceId, versionId, pathCollisionKey(afterPath))
-      .some((row) => storage.largeFiles.holds(workspaceId, String(row.blob_sha256)));
-    if (held) return afterPath;
+    const key = pathCollisionKey(afterPath);
+    const parts = key.split("/");
+    // "/" sorts just before "0", so this range is everything under the name.
+    if (
+      parts.some((_, i) => held("k.collision_key=?", parts.slice(0, i + 1).join("/"))) ||
+      held("k.collision_key>=? AND k.collision_key<?", `${key}/`, `${key}0`)
+    )
+      return afterPath;
   }
   return null;
 }

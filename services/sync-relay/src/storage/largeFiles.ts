@@ -62,15 +62,10 @@ export interface LargeFiles {
   /** Whether this file is stored here in parts. Then only the home's owner may read it. */
   holds(workspaceId: string, sha256: string): boolean;
   /**
-   * Whether the operation at `relaySeq` left the path to a smaller file that was
-   * there before it. The relay logs an outdated edit without making it current.
+   * Whether the operation at `relaySeq` was outdated when it came, and it or the
+   * file that stayed in its place is kept in parts. It changed no current file.
    */
-  leftSmaller(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-    relaySeq: number;
-  }): boolean;
+  outdated(relaySeq: number): boolean;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -203,14 +198,13 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     holds(workspaceId, sha256) {
       return this.stored(workspaceId, [sha256]).size > 0;
     },
-    leftSmaller({ workspaceId, versionId, path, relaySeq }) {
-      const current = db
-        .prepare(
-          `SELECT blob_sha256 FROM sync_relay_current_files
-            WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<?`,
-        )
-        .get(workspaceId, versionId, path, relaySeq);
-      return current !== undefined && !this.holds(workspaceId, String(current.blob_sha256));
+    outdated(relaySeq) {
+      return (
+        present &&
+        db
+          .prepare("SELECT 1 FROM sync_relay_large_file_outdated_ops WHERE relay_seq=?")
+          .get(relaySeq) !== undefined
+      );
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
@@ -266,6 +260,34 @@ export function recordNamedLargeFilesInTransaction(
     end.run(workspaceId, sha256);
     for (const objectId of objectIds) mark.run(workspaceId, objectId);
   }
+}
+
+/**
+ * Keeps what `outdated` answers, once the current files have taken in this
+ * `moment.append`. Later operations can change them, so it can't be asked then.
+ */
+export function recordOutdatedLargeFileOpInTransaction(
+  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
+  workspaceId: string,
+  payloadJson: string,
+  relaySeq: number,
+): void {
+  if (!largeFiles.present) return;
+  const op = JSON.parse(payloadJson) as Record<string, unknown>;
+  const isLarge = (sha256: unknown) =>
+    typeof sha256 === "string" && largeFiles.holds(workspaceId, sha256);
+  const current = db.prepare(`SELECT blob_sha256 FROM sync_relay_current_files
+    WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<>?`);
+  const stayed = (path: unknown) =>
+    typeof path === "string" && typeof op.versionId === "string"
+      ? current.get(workspaceId, op.versionId, path, relaySeq)?.blob_sha256
+      : undefined;
+  const { payloadBeforePath: from, payloadAfterPath: to } = op;
+  const large =
+    isLarge(op.payloadAfterBlobSha256) ||
+    (op.operation === "delete" && isLarge(op.payloadBeforeBlobSha256));
+  if (large ? stayed(from) !== undefined : [from, to].some((path) => isLarge(stayed(path))))
+    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
 }
 
 /** Not charged to the account: at most 1,000 short rows, gone within a day. */

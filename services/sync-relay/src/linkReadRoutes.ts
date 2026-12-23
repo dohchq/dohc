@@ -234,6 +234,10 @@ export function createLinkReadRoutes(
           versionId: targetVersionId(capability.effectiveSelector),
           selectorPaths: capability.effectiveSelector.paths,
           limit: linkCurrentFileLimit * CURRENT_SCAN_FACTOR,
+          // Only the owner's own list names files kept in parts. A share doesn't carry them.
+          ...(storage.largeFiles.present && !owner
+            ? { visible: (_, sha256) => !storage.largeFiles.holds(share.workspaceId, sha256) }
+            : {}),
         });
         // A member's refusal stays generic, so it can't hint at hidden work. Nothing is hidden from the owner.
         if (snapshot.tooMany) {
@@ -256,16 +260,9 @@ export function createLinkReadRoutes(
               observed.push({ recipient, workspaceId, objectId, objectToken, sourceHandle });
           },
         );
-        // Only the owner's own list names files kept in parts. A share doesn't carry them.
-        const large = storage.largeFiles.stored(
-          share.workspaceId,
-          owner ? [] : snapshot.files.map((file) => file.blobSha256),
-        );
         // The listing selects by path prefix; a folder marker under it stays hidden.
         const visible = snapshot.files.filter(
-          (file) =>
-            visibleSharePath(fresh.effectiveSelector, file.path) !== null &&
-            !large.has(file.blobSha256),
+          (file) => visibleSharePath(fresh.effectiveSelector, file.path) !== null,
         );
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
         const files = visible.map((file) => {

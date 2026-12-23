@@ -901,12 +901,13 @@ async function serverFileList(
   const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
   const listed = new Set(list.files.map((file) => file.path));
   // A file kept in parts is in the log, but never in a Member's list.
-  const leftOut = (objectId: string) => {
-    const moment = member && storage.objectMoment({ workspaceId, objectId, versionId: "main" });
-    return !!moment?.blobSha256 && storage.largeFiles.holds(workspaceId, moment.blobSha256);
+  const leftOut = (path: string) => {
+    const sha256 =
+      member && storage.currentFileBlobSha256({ workspaceId, versionId: "main", path });
+    return !!sha256 && storage.largeFiles.holds(workspaceId, sha256);
   };
   return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&
-    logged.every((file) => listed.has(file.path) || leftOut(file.objectId))
+    logged.every((file) => listed.has(file.path) || leftOut(file.path))
     ? { ...list, settled: true }
     : list;
 }

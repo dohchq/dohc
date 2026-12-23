@@ -451,6 +451,10 @@ it("lists a file kept in parts as no record, and still refuses a damaged one", (
   f.raw
     .prepare("UPDATE sync_relay_current_files SET content_kind='binary' WHERE path=?")
     .run("responses/film.md");
+  expect(read).toThrow();
+  vi.spyOn(f.storage.largeFiles, "holds").mockImplementation(
+    (_, sha256) => sha256 === hash("film"),
+  );
   expect(read()).toMatchObject([{ fields: { destination: "Tokyo" } }]);
 });
 

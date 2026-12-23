@@ -54,7 +54,10 @@ export interface AccountFeedLogRow {
     versionId: string;
     path: string | null;
     previousPath: string | null;
-    /** Whether the moment says it only wrote new content to the file already at its path. */
+    /**
+     * Whether the moment says it only wrote new content to the file already at its path.
+     * Never for a file kept in parts, which a Member's list leaves out.
+     */
     contentOnly: boolean;
   } | null;
 }
@@ -71,7 +74,8 @@ export function accountFeedLogRows(
        CASE WHEN l.op_kind GLOB 'chat.*' AND json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.threadId') END AS thread_id,
        CASE WHEN l.op_kind GLOB 'chat.*' AND json_valid(l.payload_json) THEN json_extract(l.payload_json,
          CASE l.op_kind WHEN 'chat.channel.create' THEN '$.wireId' ELSE '$.channelWireId' END) END AS channel_wire_id,
-       m.object_id, m.version_id, m.path,
+       m.object_id, m.version_id, m.path, m.blob_sha256,
+       CASE WHEN m.path IS NOT NULL THEN json_extract(l.payload_json, '$.payloadBeforeBlobSha256') END AS before_sha256,
        (SELECT p.path FROM sync_relay_object_moments p WHERE p.workspace_id = m.workspace_id AND p.object_id = m.object_id
           AND p.version_id = m.version_id AND p.relay_seq < m.relay_seq AND p.path IS NOT NULL
           ORDER BY p.relay_seq DESC LIMIT 1) AS previous_path,
@@ -107,7 +111,12 @@ export function accountFeedLogRows(
                 versionId: String(row.version_id),
                 path: typeof row.path === "string" ? row.path : null,
                 previousPath: typeof row.previous_path === "string" ? row.previous_path : null,
-                contentOnly: Number(row.content_only ?? 0) === 1,
+                contentOnly:
+                  Number(row.content_only ?? 0) === 1 &&
+                  storage.largeFiles.stored(input.workspaceId, [
+                    String(row.before_sha256),
+                    String(row.blob_sha256),
+                  ]).size === 0,
               }
             : null,
       })),
