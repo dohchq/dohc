@@ -336,9 +336,15 @@ function SketchCanvas() {
     };
     host.__dohcSketchCollect = (token) => {
       if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-      requestAnimationFrame(() => {
+      let answered = false;
+      const answer = () => {
+        if (answered) return;
+        answered = true;
         post("collected", { token, ...currentDraft(canvasElements()) });
-      });
+      };
+      requestAnimationFrame(answer);
+      // A canvas another screen covers draws no frames.
+      setTimeout(answer, 100);
     };
     post("started");
   }, []);

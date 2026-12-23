@@ -691,19 +691,81 @@ it("shows what the one above it saved", async () => {
   expect(world.guard.on).toBe(false);
 });
 
-it("shows its own strokes again when the one above it closed before they were handed over", async () => {
+/** Holds back what the page answers when its canvas is collected. Returns its answers, to send later. */
+function holdAnswers(on: Page) {
+  const say = on.say.bind(on);
+  const held: Record<string, unknown>[] = [];
+  vi.spyOn(on, "say").mockImplementation((message) =>
+    message.kind === "collected" ? void held.push(message) : say(message),
+  );
+  return () => {
+    vi.mocked(on.say).mockRestore();
+    for (const message of held) on.say(message);
+  };
+}
+
+it("keeps its canvas when the one above it closes before its strokes are handed over", async () => {
   const lower = await launch();
   await draw(lower, "stroke");
-  const say = vi.spyOn(lower, "say").mockImplementation(() => {});
+  const answer = holdAnswers(lower);
   const { back } = await openAbove(false);
   await back();
-  const [asked] = say.mock.calls.filter(([message]) => message.kind === "collected");
-  say.mockRestore();
-  await act(async () => lower.say(asked![0]));
-  const again = await page();
-  expect(again.ids()).toEqual(["stroke"]);
-  await draw(again, "later");
+  await act(async () => answer());
+  await settle();
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([lower.id]);
+  await draw(lower, "later");
   expect(kept()).toEqual([["sketch", ["stroke", "later"]]]);
+});
+
+it("saves what it shows when Save is tapped before its strokes are handed over", async () => {
+  const lower = await launch();
+  lower.strokes = [{ ...STROKE, id: "stroke" }];
+  await act(async () => lower.say({ kind: "dirty", dirty: true }));
+  const answer = holdAnswers(lower);
+  const { back } = await openAbove(false);
+  await back();
+  await live(() => world.save?.());
+  await act(async () => answer());
+  await settle();
+  expect(server.saved).toEqual([["stroke"]]);
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([lower.id]);
+});
+
+it("waits for a handover under way when the web view above is replaced", async () => {
+  const lower = await launch();
+  lower.strokes = [{ ...STROKE, id: "stroke" }];
+  await act(async () => lower.say({ kind: "dirty", dirty: true }));
+  const answer = holdAnswers(lower);
+  const { upper, back } = await openAbove();
+  await act(async () => sketchPool.lost(upper.id));
+  await act(async () => world.retry?.());
+  const again = await page();
+  expect(again.handed).toBeNull();
+  await act(async () => answer());
+  await settle();
+  expect(again.ids()).toEqual(["stroke"]);
+  await draw(again, "newer");
+  await act(async () => sketchPool.lost(again.id));
+  await back();
+  expect((await page()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it("keeps its canvas and its draft when it never answers", async () => {
+  const lower = await launch();
+  lower.strokes = [{ ...STROKE, id: "stroke" }];
+  await act(async () => lower.say({ kind: "dirty", dirty: true }));
+  holdAnswers(lower);
+  const { upper, back } = await openAbove();
+  await settle(5_000);
+  await draw(upper, "other");
+  expect(kept()).toEqual([]);
+  await save();
+  expect(server.saved).toEqual([["other"]]);
+  await back();
+  await act(async () => lower.postDraft(lower.handed!.turn));
+  await settle();
+  expect(lower.ids()).toEqual(["stroke"]);
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
 });
 
 it("keeps its canvas when what it shows can't be kept", async () => {

@@ -164,13 +164,15 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     setSavedScene(null);
     setGaveUp(false);
   }, [activeScene, data, focused, gaveUp, sketchView]);
-  const giveUp = useRef(async () => {});
   const readsDraft = writable && !conflictReadOnly;
   const [readDraft, setReadDraft] = useState<
     (typeof NOT_KEPT & { readonly id: number; readonly objectId: string }) | null
   >(null);
+  const giveUp = useRef(async () => {});
+  // A covered screen never asks the one in front for the draft: it waits until it's in front itself.
+  const asks = focused || readDraft !== null;
   useEffect(() => {
-    if (!readsDraft || activeObjectId === null || shownId === null || !data) return;
+    if (!readsDraft || activeObjectId === null || shownId === null || !data || !asks) return;
     let active = true;
     const settle = (read: typeof NOT_KEPT) => {
       if (!active) return;
@@ -187,14 +189,18 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       .then(() => sketchDrafts.read(signIn, workspaceId, activeObjectId))
       .then(
         (draft) => settle({ draft, keeps: true }),
-        () => settle(NOT_KEPT),
+        () => {
+          // It keeps nothing, so it has nothing to hand over.
+          turn.end();
+          settle(NOT_KEPT);
+        },
       );
     return () => {
       active = false;
       turn.end();
       setReadDraft(null);
     };
-  }, [activeObjectId, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
+  }, [activeObjectId, asks, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
   const kept = !readsDraft
     ? NOT_KEPT
     : readDraft?.id === shownId && readDraft?.objectId === activeObjectId
@@ -472,14 +478,19 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     }
   }, [collectFromWeb, data, editable, keepDraft, keepsDraft, path, problemText, sendScene, signIn]);
 
+  const inFront = useLatest(focused);
+  // Rejects while this canvas goes on: in front again, or not answering, when only it has its last strokes.
   giveUp.current = async () => {
     if (sceneRef.current !== null) {
-      // Changes this canvas can't keep stay on it.
-      if (!keepsDraft) return;
-      saveAbortRef.current?.abort();
-      // Without an answer, the last draft it posted is kept already.
-      await collectFromWeb().then(keepDraft, () => undefined);
+      const draft = await collectFromWeb().catch((e: unknown) => {
+        // Its web view has gone, and the last draft it posted is kept.
+        if (sceneRef.current === null) return null;
+        throw e;
+      });
+      if (inFront.current) throw new Error("in-front");
+      if (draft) keepDraft(draft);
     }
+    saveAbortRef.current?.abort();
     // Nothing it posts from here is kept.
     turnRef.current += 1;
     setGaveUp(true);

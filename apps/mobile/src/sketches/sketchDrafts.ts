@@ -13,7 +13,8 @@ const AGAIN_MS = 5_000;
 export interface SketchDrafts {
   /**
    * One canvas at a time changes a sketch's draft. This asks the canvas that has it to keep what it shows and stop, by
-   * the `give` it passed here, and settles once it has. Returns the end of this one's turn.
+   * the `give` it passed here. `given` settles once it has, after any handover already under way, and rejects when that
+   * canvas goes on. `end` ends this one's turn.
    */
   take(
     signIn: SignIn,
@@ -27,6 +28,12 @@ export interface SketchDrafts {
   write(signIn: SignIn, workspaceId: string, objectId: string, draft: SketchDraft | null): void;
   /** How many sketches Sign out would delete changes to. */
   count(signIn: SignIn): Promise<number>;
+}
+
+interface Holder {
+  readonly give: () => Promise<void>;
+  readonly before: Holder | undefined;
+  done: boolean;
 }
 
 function parse(row: unknown): SketchDraft {
@@ -66,8 +73,16 @@ export function createSketchDrafts({
     { readonly signIn: SignIn; readonly key: readonly string[]; readonly draft: SketchDraft | null }
   >();
   let again: ReturnType<typeof setTimeout> | undefined;
-  /** What asks the canvas that has each sketch's draft to stop. */
-  const holders = new Map<string, () => Promise<void>>();
+  /** The canvas that last asked for each sketch's draft, over those before it, and the handover to it. */
+  const holders = new Map<string, Holder>();
+  const handing = new Map<string, Promise<void>>();
+
+  async function ask(holder: Holder | undefined) {
+    while (holder?.done) holder = holder.before;
+    if (!holder) return;
+    await holder.give();
+    holder.done = true;
+  }
 
   /** Writes the sketch's newest, whichever call asks, so a slow disk skips the ones before it. */
   async function save(id: string) {
@@ -104,15 +119,23 @@ export function createSketchDrafts({
   return {
     take(signIn, workspaceId, objectId, give) {
       const id = JSON.stringify([signIn.origin, signIn.userId, workspaceId, objectId]);
-      const before = holders.get(id);
-      const mine = () => give();
+      const mine: Holder = { give, before: holders.get(id), done: false };
       holders.set(id, mine);
-      return {
-        given: Promise.resolve(before?.()).catch(() => undefined),
-        end() {
-          if (holders.get(id) === mine) holders.delete(id);
-        },
+      const end = () => {
+        mine.done = true;
+        let last = holders.get(id);
+        while (last?.done) last = last.before;
+        if (last) holders.set(id, last);
+        else holders.delete(id);
       };
+      const given = (handing.get(id) ?? Promise.resolve()).then(() =>
+        mine.done ? undefined : ask(mine.before),
+      );
+      const settled = given.catch(end).finally(() => {
+        if (handing.get(id) === settled) handing.delete(id);
+      });
+      handing.set(id, settled);
+      return { given, end };
     },
     async read(signIn, workspaceId, objectId) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
