@@ -95,6 +95,10 @@ function useDecisionStack() {
         return entry?.showOnPhone === true && entry.canOpen;
       },
       onUnplaced: reloadWorkspaces,
+      onRetry: () => {
+        reloadWorkspaces();
+        outbox.wake();
+      },
       editor: () => editor,
       drafts,
       onDone: answered,
@@ -200,7 +204,7 @@ function Card({
   const router = useRouter();
   const { workspaces, currentWorkspaceId, chooseWorkspace } = useAccount();
   const actions = useLocalActions(editor.recovery, blocked);
-  const { question, standing, landing } = view;
+  const { question, landing } = view;
   const { id, workspaceId, threadId, messageId, askedAtMs } = question;
   // A swipe would fight the caret, and an answer on its way can't be put aside.
   const typing = useKeyboardState((state) => state.isVisible);
@@ -278,10 +282,10 @@ function Card({
         <View style={[styles.card, surface]}>
           {answer ? (
             <NoticeAnswer answer={answer} stackedAs={id} questionRef={asked} />
-          ) : standing === "unread" ? null : (
+          ) : view.unreadable ? null : (
             <HoldRow />
           )}
-          {standing === "unread" || (!ready && standing === "unsent") ? (
+          {view.unreadable ? (
             <Text style={[styles.line, { color: theme.ink }]}>
               {noticesWords.questionReadFailed}
             </Text>
@@ -296,11 +300,11 @@ function Card({
           ) : null}
           {landing ? null : (
             <View style={styles.actions}>
-              {standing === "unread" || (!ready && standing === "unsent") ? (
+              {view.unreadable ? (
                 <ActionPill label={noticesWords.tryAgain} onPress={onRetry} />
               ) : null}
               <ActionPill label={noticesWords.skip} onPress={() => swipe.current?.dismiss()} />
-              <ActionPill label={noticesWords.open} onPress={open} />
+              {view.placed ? <ActionPill label={noticesWords.open} onPress={open} /> : null}
             </View>
           )}
         </View>

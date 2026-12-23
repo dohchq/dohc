@@ -109,7 +109,8 @@ export function NoticeAnswer({
   const stacked = stackedAs !== undefined;
   const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
   // Text left when another answer won, or before its question was read again.
-  const left = stacked && !open && answer.marks.length === 0 ? answer.draft().trim() : "";
+  const fieldless = !open || (polls && choices.blocked);
+  const left = stacked && fieldless && answer.marks.length === 0 ? answer.draft().trim() : "";
   const cancelPoll = () => {
     if (pollDraftKey) drafts?.clear(pollDraftKey);
     void KeyboardController.dismiss();
@@ -142,7 +143,7 @@ export function NoticeAnswer({
           <Text selectable style={[styles.body, { color: theme.ink }]}>
             {left}
           </Text>
-          {answer.current ? (
+          {answer.current && decision.state.kind !== "open" ? (
             <Text style={[styles.body, { color: theme.danger }]} accessibilityRole="alert">
               {chatWords.answerClosed}
             </Text>

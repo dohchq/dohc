@@ -6,6 +6,7 @@ import {
   type OpenQuestionList,
   type OpenQuestionStore,
 } from "../server/openQuestions";
+import type { OutboxState } from "../server/outbox";
 import type { ChatMessage, ChatThread, MissingChat } from "../server/workspaceReads";
 import { allClear, createDecisionStack, LANDS_MS, questionId } from "./decisionStack";
 import {
@@ -92,6 +93,7 @@ function harness(first: readonly number[]) {
   const flush = () => vi.advanceTimersByTimeAsync(0);
 
   let records: OutboxRecord[] = [];
+  let outboxStatus: OutboxState["status"] = "ready";
   const outboxListening = new Set<() => void>();
   const setRecords = async (next: OutboxRecord[]) => {
     records = next;
@@ -100,7 +102,13 @@ function harness(first: readonly number[]) {
   };
   let kept = 0;
   const outbox: WriteOutbox = {
-    state: () => ({ status: "ready", records, unreadable: [], deletion: "none", unconfirmed: [] }),
+    state: () => ({
+      status: outboxStatus,
+      records: outboxStatus === "ready" ? records : [],
+      unreadable: [],
+      deletion: "none",
+      unconfirmed: [],
+    }),
     subscribe: (listener) => {
       outboxListening.add(listener);
       return () => void outboxListening.delete(listener);
@@ -185,6 +193,7 @@ function harness(first: readonly number[]) {
     outstanding: () => outstandingQuestions(outbox.state(), SCOPE),
     shows: (workspaceId) => !hidden.has(workspaceId),
     onUnplaced: () => void (unplaced += 1),
+    onRetry: () => undefined,
     editor: () => editor,
     drafts,
     onDone: (target) => done.push(target.messageId),
@@ -228,6 +237,10 @@ function harness(first: readonly number[]) {
     setRecords,
     rereads: () => rereads,
     records: () => records,
+    async outboxIs(status: OutboxState["status"]) {
+      outboxStatus = status;
+      await setRecords(records);
+    },
     unplaced: () => unplaced,
     skip() {
       const view = stack.state();
@@ -450,6 +463,52 @@ it("isn't clear while a listed question's workspace isn't one the phone shows", 
   h.stack.refresh();
   await h.flush();
   expect(h.top()).toBe("q1 open");
+});
+
+it("keeps a skip when the list lands before the workspaces do", async () => {
+  const h = harness([1]);
+  await h.lists([1]);
+  h.skip();
+  h.leaveAndReturn();
+  h.hidden.add("w1");
+  await h.lists([1]);
+  expect(h.clear()).toBe(false);
+  h.hidden.clear();
+  h.stack.refresh();
+  await h.flush();
+  expect(h.top()).toMatchObject({ kind: "rest", skipped: 1 });
+  expect(h.clear()).toBe(false);
+});
+
+it("isn't clear until the phone can read the answers it holds", async () => {
+  const before = harness([1]);
+  await before.lists([1]);
+  await before.answer();
+  const h = harness([]);
+  await h.outboxIs("loading");
+  await h.setRecords(before.records().map((record) => ({ ...record, withheld: true })));
+  await h.lists([]);
+  expect(h.top()).toMatchObject({ list: "checking" });
+  await h.outboxIs("failed");
+  expect(h.top()).toMatchObject({ list: "failed" });
+  await h.outboxIs("ready");
+  expect(h.top()).toBe("q1 unsent");
+  expect(h.stack.state()).toMatchObject({ placed: true, unreadable: true });
+});
+
+it("says an unsent answer's question can't be read only once a read failed", async () => {
+  const h = harness([1]);
+  h.threads.set("t1", "fails");
+  const before = harness([1]);
+  await before.lists([1]);
+  await before.answer();
+  void h.setRecords(before.records().map((record) => ({ ...record, withheld: true })));
+  expect(h.stack.state()).toMatchObject({ standing: "unsent", unreadable: false });
+  await h.flush();
+  expect(h.stack.state()).toMatchObject({ standing: "unsent", unreadable: true });
+  h.hidden.add("w1");
+  h.stack.refresh();
+  expect(h.stack.state()).toMatchObject({ unreadable: false, placed: false });
 });
 
 it("closes the answer when the screen stops, and takes no skip while an answer lands", async () => {

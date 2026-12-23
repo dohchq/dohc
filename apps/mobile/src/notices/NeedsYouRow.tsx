@@ -10,16 +10,19 @@ import { RipplePressable } from "../RipplePressable";
 import { WIDE_GIVE } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
-import { answersStand } from "./decisionStack";
+import { answersStand, questionId } from "./decisionStack";
 import { answerLookup, outstandingQuestions } from "./noticeAnswers";
 
 const noSubscribe = () => () => undefined;
 const none = () => NO_QUESTIONS;
 
 export interface NeedsYou extends OpenQuestionList {
-  /** How many listed questions still wait for the person: none of their answers is on its way or saved. */
+  /**
+   * How many questions wait for the person: those the list names that no answer of theirs is settling, and those whose
+   * answer on this phone wasn't sent, whatever the list says.
+   */
   readonly waiting: number;
-  /** The phone holds an answer that isn't settled, whatever the list says. */
+  /** The phone holds an answer that isn't settled, or can't read whether it does. */
   readonly outstanding: boolean;
 }
 
@@ -32,21 +35,25 @@ export function useNeedsYou(): NeedsYou {
   return useMemo(() => {
     const scope = { origin: signIn.origin, accountId: signIn.userId };
     const answers = answerLookup(outboxState, scope);
-    const waiting = list.questions.filter(({ workspaceId, messageId }) => {
-      const stand = answersStand(answers(workspaceId, messageId));
-      return stand === null || stand === "unsent";
-    }).length;
-    return { ...list, waiting, outstanding: outstandingQuestions(outboxState, scope).length > 0 };
+    const unsettled = outstandingQuestions(outboxState, scope);
+    // After a failed read, the list says nothing certain, but the phone still knows its own answers.
+    const named = list.problem === null ? list.questions : [];
+    const waiting = new Set(
+      [...named, ...(typeof unsettled === "string" ? [] : unsettled)].flatMap((question) => {
+        const stand = answersStand(answers(question.workspaceId, question.messageId));
+        return stand === null || stand === "unsent" ? [questionId(question)] : [];
+      }),
+    );
+    return { ...list, waiting: waiting.size, outstanding: unsettled.length > 0 };
   }, [list, outboxState, signIn]);
 }
 
-/** Opens the questions that wait for the person, over Notices' rows, while the server's last list has any. */
+/** Opens the questions that wait for the person, over Notices' rows, while any do. */
 export function NeedsYouRow() {
   const theme = useTheme();
   const router = useRouter();
-  const { problem, waiting, truncated } = useNeedsYou();
-  // It stays while the list is read again, and goes once a read fails.
-  if (problem !== null || waiting === 0) return null;
+  const { waiting, truncated } = useNeedsYou();
+  if (waiting === 0) return null;
   const label = noticesWords.questionsNeedYou(waiting, truncated);
   return (
     <RipplePressable
