@@ -53,157 +53,38 @@ async function channel(adapter: ChatsLiveAdapter, name: string): Promise<string>
   return (await adapter.createChannel({ workspaceId: "workspace", name })).channelId;
 }
 
-// The reader scenarios mirror the engine's tests in chats_agent_state.rs.
-function unnamed(requesters: string[], unattributedCounts: boolean) {
-  return { kind: "unnamed" as const, requesters, unattributedCounts };
-}
-
-function terminal(requesters: string[], unattributedCounts: boolean) {
-  return {
-    kind: "connected" as const,
-    agentId: "terminal",
-    handle: "terminal",
-    requesters,
-    unattributedCounts,
-  };
-}
-
-type PostOptions = {
-  kind?: "human" | "agent";
-  agentId?: string;
-  userId?: string | null;
-  origin?: "cli";
-};
-
-async function readerFixture() {
-  const adapter = await engineAdapter();
-  const started = new Set<string>();
-  const post = async (
-    channelId: string,
-    threadId: string,
-    messageId: string,
-    options: PostOptions = {},
-  ) => {
-    const kind = options.kind ?? "human";
-    const userId =
-      options.userId === undefined
-        ? kind === "human"
-          ? "ada"
-          : undefined
-        : (options.userId ?? undefined);
-    const input = {
-      workspaceId: "workspace",
-      threadId,
-      messageId,
-      authorActorKey: null,
-      body: messageId,
-      author: { kind, displayName: kind === "human" ? "Ada" : "Terminal" },
-      ...(userId === undefined ? {} : { authorUserId: userId }),
-      ...(options.agentId === undefined ? {} : { authorAgentId: options.agentId }),
-      ...(options.origin === undefined ? {} : { origin: options.origin }),
-    };
-    if (started.has(threadId)) return await adapter.sendMessage(input);
-    started.add(threadId);
-    return (await adapter.startChannelThread({ ...input, channelId })).message;
-  };
-  return { adapter, post };
-}
-
-async function agentChats(adapter: ChatsLiveAdapter) {
-  const channel = await adapter.createChannel({ workspaceId: "workspace", name: "Channel" });
-  const chat = await adapter.ensureAgentChannel({
-    workspaceId: "workspace",
-    agentId: "terminal",
-    name: "Terminal",
-  });
-  const research = await adapter.ensureAgentChannel({
-    workspaceId: "workspace",
-    agentId: "research",
-    name: "Research",
-  });
-  return { channel: channel.channelId, terminal: chat.channelId, research: research.channelId };
-}
-
-// Sorted: posts in the same millisecond tie, and these tests check which
-// requests an agent sees, not their order.
-async function requestIds(
-  adapter: ChatsLiveAdapter,
-  reader: ReturnType<typeof unnamed> | ReturnType<typeof terminal>,
-) {
-  return (await adapter.listAgentUnreadRequests("workspace", reader))
-    .map((row) => row.messageId)
-    .sort();
-}
-
 describe("ChatsLiveAdapter", () => {
-  engineIt(
-    "reads an agent you run's chat, mentions, and threads it posted in, for its person only",
-    async () => {
-      const { adapter, post } = await readerFixture();
-      const { channel, terminal: chat, research } = await agentChats(adapter);
-      await post(chat, "dm", "dm-ask");
-      await post(channel, "group", "ask @terminal");
-      await post(channel, "posted", "opening");
-      await post(channel, "posted", "terminal-post", { kind: "agent", agentId: "terminal" });
-      await post(channel, "posted", "reply");
-      await post(research, "other", "other-ask");
-      await post(research, "other", "other @terminal");
-      await post(chat, "dm", "terminal-reply", { kind: "agent", agentId: "terminal" });
-      await post(chat, "dm", "from-cli", { origin: "cli" });
-      await post(chat, "dm", "bob-ask", { userId: "bob" });
-      await post(channel, "group", "plain");
+  // Which posts ask an agent is checked in testing/conformance/chats.json.
+  engineIt("sends an unnamed reader with its person", async () => {
+    const adapter = await engineAdapter();
+    await adapter.startChannelThread({
+      workspaceId: "workspace",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Ada" },
+      channelId: await channel(adapter, "Plans"),
+      threadId: "asks",
+      messageId: "mine",
+      authorUserId: "me",
+      body: "@agent mine",
+    });
+    const mine = { kind: "unnamed" as const, requesters: ["me"], unattributedCounts: false };
+    const theirs = { ...mine, requesters: ["other"] };
 
-      expect(await requestIds(adapter, terminal(["ada"], false))).toEqual([
-        "ask @terminal",
-        "dm-ask",
-        "other @terminal",
-        "reply",
-      ]);
-      expect(await requestIds(adapter, unnamed(["ada"], true))).toEqual([]);
-    },
-  );
-
-  engineIt("asks an agent you run only with its person's posts", async () => {
-    const { adapter, post } = await readerFixture();
-    const { terminal: chat } = await agentChats(adapter);
-    await post(chat, "dm", "mine", { userId: "me" });
-    await post(chat, "dm", "owners", { userId: "owner" });
-    await post(chat, "dm", "no-account", { userId: null });
-
-    expect(await requestIds(adapter, terminal(["me"], false))).toEqual(["mine"]);
-    expect(await requestIds(adapter, terminal(["me"], true))).toEqual(["mine", "no-account"]);
-    expect(await requestIds(adapter, terminal([], false))).toEqual([]);
-    expect(await requestIds(adapter, terminal(["me", "owner", "me"], false))).toEqual([
-      "mine",
-      "owners",
-    ]);
-  });
-
-  engineIt("asks an unnamed agent only with its person's posts", async () => {
-    const { adapter, post } = await readerFixture();
-    const { channel } = await agentChats(adapter);
-    await post(channel, "asks", "@agent mine", { userId: "me" });
-    await post(channel, "asks", "@agent theirs", { userId: "other" });
-    await post(channel, "asks", "@agent no-account", { userId: null });
-    await post(channel, "asks", "@agent from-cli", { userId: "me", origin: "cli" });
-    await post(channel, "posted", "hello", { kind: "agent" });
-    await post(channel, "posted", "their-reply", { userId: "other" });
-    await post(channel, "posted", "my-reply", { userId: "me" });
-
-    expect(await requestIds(adapter, unnamed(["me"], false))).toEqual(["@agent mine", "my-reply"]);
-    expect(await requestIds(adapter, unnamed(["me"], true))).toEqual([
-      "@agent mine",
-      "@agent no-account",
-      "my-reply",
-    ]);
-    // A thread is unread for it while its latest post is its person's.
-    const unread = await adapter.listAgentUnreadThreads("workspace", unnamed(["me"], false));
-    expect(unread.map((thread) => thread.id)).toEqual(["posted"]);
+    const asked = await adapter.listAgentUnreadRequests("workspace", mine);
+    expect(asked.map((row) => row.messageId)).toEqual(["mine"]);
+    expect(await adapter.listAgentUnreadRequests("workspace", theirs)).toEqual([]);
+    const unread = await adapter.listAgentUnreadThreads("workspace", mine);
+    expect(unread.map((thread) => thread.id)).toEqual(["asks"]);
+    expect(await adapter.listAgentUnreadThreads("workspace", theirs)).toEqual([]);
   });
 
   engineIt("cuts a requests page at the engine's 256 KiB and continues after it", async () => {
-    const { adapter } = await readerFixture();
-    const { terminal: chat } = await agentChats(adapter);
+    const adapter = await engineAdapter();
+    const { channelId: chat } = await adapter.ensureAgentChannel({
+      workspaceId: "workspace",
+      agentId: "terminal",
+      name: "Terminal",
+    });
     const body = "x".repeat(64 * 1024);
     const author = { kind: "human" as const, displayName: "Ada" };
     const started = await adapter.startChannelThread({
@@ -227,7 +108,13 @@ describe("ChatsLiveAdapter", () => {
         body,
       });
     }
-    const reader = terminal(["ada"], false);
+    const reader = {
+      kind: "connected" as const,
+      agentId: "terminal",
+      handle: "terminal",
+      requesters: ["ada"],
+      unattributedCounts: false,
+    };
     const first = await adapter.listAgentRequestsPage({ workspaceId: "workspace", reader });
     expect(first.requests.map((row) => row.messageId)).toEqual(["ask-1", "ask-2", "ask-3"]);
     expect(first.more).toBe(true);

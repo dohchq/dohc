@@ -23,6 +23,32 @@
           "body": "Hello"
         }
       }
+    ],
+    "agent-chats": [
+      {
+        "method": "chats.channels.create",
+        "params": {
+          "channelId": "channel-1",
+          "name": "Plans",
+          "kind": "channel"
+        }
+      },
+      {
+        "method": "chats.channels.ensureAgent",
+        "save": "terminalChat",
+        "params": {
+          "agentId": "terminal",
+          "name": "Terminal"
+        }
+      },
+      {
+        "method": "chats.channels.ensureAgent",
+        "save": "researchChat",
+        "params": {
+          "agentId": "research",
+          "name": "Research"
+        }
+      }
     ]
   },
   "cases": [
@@ -694,6 +720,604 @@
           },
           "expect": {
             "error": "unknown chat actor kind"
+          }
+        }
+      ]
+    },
+    {
+      "name": "an agent you run is asked in its chat, by its mentions and by replies where it posted",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": {
+              "$ref": "terminalChat.channelId"
+            },
+            "threadId": "dm",
+            "messageId": "dm-ask",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "Look at this",
+            "nowMs": 1
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "group",
+            "messageId": "group-mention",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "ask @terminal",
+            "nowMs": 2
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "posted",
+            "messageId": "opening",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "Opening",
+            "nowMs": 3
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "posted",
+            "messageId": "terminal-post",
+            "authorKind": "agent",
+            "authorDisplayName": "Terminal",
+            "authorAgentId": "terminal",
+            "body": "On it",
+            "nowMs": 4
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "posted",
+            "messageId": "reply",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "Thanks",
+            "nowMs": 5
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": {
+              "$ref": "researchChat.channelId"
+            },
+            "threadId": "other",
+            "messageId": "other-ask",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "@agent for research",
+            "nowMs": 6
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "other",
+            "messageId": "other-mention",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "and @terminal",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "dm",
+            "messageId": "terminal-reply",
+            "authorKind": "agent",
+            "authorDisplayName": "Terminal",
+            "authorAgentId": "terminal",
+            "body": "Done",
+            "nowMs": 8
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "dm",
+            "messageId": "from-cli",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "origin": "cli",
+            "body": "Sent by a command",
+            "nowMs": 9
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "dm",
+            "messageId": "bob-ask",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "bob",
+            "body": "Mine too",
+            "nowMs": 10
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "group",
+            "messageId": "plain",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "Nobody named",
+            "nowMs": 11
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "connected",
+              "agentId": "terminal",
+              "handle": "terminal",
+              "requesters": [
+                "ada"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "dm-ask"
+                },
+                {
+                  "messageId": "group-mention"
+                },
+                {
+                  "messageId": "reply"
+                },
+                {
+                  "messageId": "other-mention"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "ada"
+              ],
+              "unattributedCounts": true
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": []
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an agent you run is asked only by its person",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": {
+              "$ref": "terminalChat.channelId"
+            },
+            "threadId": "dm",
+            "messageId": "mine",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "Mine",
+            "nowMs": 1
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "dm",
+            "messageId": "owners",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "owner",
+            "body": "The owner's",
+            "nowMs": 2
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "dm",
+            "messageId": "no-account",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "No account",
+            "nowMs": 3
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "connected",
+              "agentId": "terminal",
+              "handle": "terminal",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "mine"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "connected",
+              "agentId": "terminal",
+              "handle": "terminal",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": true
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "mine"
+                },
+                {
+                  "messageId": "no-account"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "connected",
+              "agentId": "terminal",
+              "handle": "terminal",
+              "requesters": [],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": []
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "connected",
+              "agentId": "terminal",
+              "handle": "terminal",
+              "requesters": [
+                "me",
+                "owner",
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "mine"
+                },
+                {
+                  "messageId": "owners"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "an unnamed agent is asked only by its person",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "asks",
+            "messageId": "mine",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "@agent mine",
+            "nowMs": 1
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "theirs",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "other",
+            "body": "@agent theirs",
+            "nowMs": 2
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "no-account",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "body": "@agent no account",
+            "nowMs": 3
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "from-cli",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "origin": "cli",
+            "body": "@agent from a command",
+            "nowMs": 4
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "posted",
+            "messageId": "hello",
+            "authorKind": "agent",
+            "authorDisplayName": "Terminal",
+            "body": "Hello",
+            "nowMs": 5
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "posted",
+            "messageId": "their-reply",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "other",
+            "body": "Theirs",
+            "nowMs": 6
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "posted",
+            "messageId": "my-reply",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "me",
+            "body": "Mine",
+            "nowMs": 7
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "mine"
+                },
+                {
+                  "messageId": "my-reply"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": true
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "mine"
+                },
+                {
+                  "messageId": "no-account"
+                },
+                {
+                  "messageId": "my-reply"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadThreads",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "me"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "threads": [
+                {
+                  "id": "posted"
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "name": "a mention a dohc agent was woken for does not ask an unnamed agent",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "asks",
+            "messageId": "taken",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "@agent first",
+            "nowMs": 1
+          }
+        },
+        {
+          "method": "chats.messages.send",
+          "params": {
+            "threadId": "asks",
+            "messageId": "open",
+            "authorKind": "human",
+            "authorDisplayName": "Ada",
+            "authorUserId": "ada",
+            "body": "@agent second",
+            "nowMs": 2
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "ada"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "taken"
+                },
+                {
+                  "messageId": "open"
+                }
+              ]
+            }
+          }
+        },
+        {
+          "method": "chats.dispatch.enqueue",
+          "params": {
+            "triggerMessageId": "taken",
+            "agentId": "research",
+            "threadId": "asks",
+            "nowMs": 3
+          },
+          "expect": {
+            "result": {
+              "enqueued": true
+            }
+          }
+        },
+        {
+          "method": "chats.agentReadState.listUnreadRequests",
+          "params": {
+            "reader": {
+              "kind": "unnamed",
+              "requesters": [
+                "ada"
+              ],
+              "unattributedCounts": false
+            },
+            "pageLimit": 500
+          },
+          "expect": {
+            "result": {
+              "requests": [
+                {
+                  "messageId": "open"
+                }
+              ]
+            }
           }
         }
       ]
