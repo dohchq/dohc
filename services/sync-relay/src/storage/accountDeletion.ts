@@ -374,6 +374,13 @@ export function purgeAccountRows(
       }
     }
     storage.db.prepare("DELETE FROM sync_relay_ended_shares WHERE recipient_user_id=?").run(userId);
+    // Someone who published in another person's workspace leaves that workspace behind.
+    // Ending the app first unbinds its datasets there and gives their bytes back.
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_app_publications SET active=0,authority_revision=authority_revision+1 WHERE owner_user_id=? AND active=1",
+      )
+      .run(userId);
     // The feed and pending-activation rows name publications by ID only, so the sweep below misses them.
     deletePublicationEvents(storage, manifest.publicationIds);
     deletePendingSharedPublications(storage, manifest.publicationIds);

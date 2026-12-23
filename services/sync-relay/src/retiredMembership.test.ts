@@ -1,12 +1,25 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
+import { createRelayDatasetHost } from "./datasetHost";
+import { limits } from "./datasetTestFixture";
+import {
+  fenceAccount,
+  initializeAccountDeletion,
+  purgeAccountRows,
+} from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { insertShareGrant } from "./storage/shares";
+import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   appendLog,
   chatChannelCreate,
   claimWorkspace,
   closeTestStorage,
   closeTestStorages,
+  putBlob,
   reopenTestStorage,
   sequenced,
   storagePath,
@@ -108,4 +121,81 @@ it("deletes a deleted account's address from the old invitations, and nobody els
   expect(storage.db.prepare("SELECT email FROM sync_relay_workspace_members").all()).toMatchObject([
     { email: "other@dohc.test" },
   ]);
+});
+
+it("clears where an old member's Notice led once their share ends", async () => {
+  const before = await homeWithMembers();
+  insertShareGrant(before, {
+    ...before.getShareGrant("named")!,
+    grantId: "joined",
+    shareId: "members",
+  });
+  before.postNotice({
+    noticeId: "ready",
+    recipientUserId: "ana",
+    reach: { shareId: "file" },
+    kind: "mention",
+    title: "Budget 2027",
+    body: "",
+    target: { share: "file" },
+    originInstallId: "laptop",
+    senderUserId: "ana",
+    senderLabel: "Ana",
+    nowMs: 2,
+  });
+  before.db.exec(`UPDATE sync_relay_notices
+    SET recipient_share_id = 'members', target_json = '{"share":"members"}'`);
+  const read = (storage: StorageContext) =>
+    storage.readNoticeChanges({ recipientUserId: "ana", cursor: null, limit: 10, nowMs: 3 })
+      .notices;
+  expect(read(before)).toMatchObject([{ title: "Budget 2027", target: { share: "members" } }]);
+  const path = storagePath(before);
+  closeTestStorage(before);
+
+  expect(read(reopenTestStorage(path) as StorageContext)).toMatchObject([
+    { title: "No longer available", target: null },
+  ]);
+});
+
+it("unbinds a deleted account's app from another person's data and gives the bytes back", async () => {
+  const storage = await homeWithMembers();
+  const directory = await mkdtemp(join(tmpdir(), "relay-retired-app-"));
+  const host = await createRelayDatasetHost({
+    publicEditRelease: undefined,
+    storage,
+    directory,
+    blobDirectory: join(directory, "blobs"),
+    limits,
+    startupExclusive: false,
+    onShutdownError(error) {
+      throw error;
+    },
+  });
+  try {
+    const manifest = await putBlob(testHandler(storage), OWNER, WORKSPACE, "{}");
+    const used = workspaceUsageBytes(storage, WORKSPACE);
+    const app = "a".repeat(64);
+    const charge = "{}".length + app.length + 256;
+    storage.db
+      .exec(`INSERT INTO sync_relay_app_publications (publication_id, workspace_id, share_id, owner_user_id,
+        manifest_sha256, created_at_ms, active, authority_revision, audience)
+        VALUES ('${app}', '${WORKSPACE}', 'members', 'ana', '${manifest}', 1, 1, 1, 'workspace');
+      INSERT INTO sync_relay_dataset_usage VALUES ('${WORKSPACE}', 'data', ${100 + charge});
+      INSERT INTO dohc_dataset_bindings VALUES ('${WORKSPACE}', 'data', '${app}', '{}', 'token');
+      UPDATE sync_relay_workspace_usage SET usage_bytes = usage_bytes + ${100 + charge}
+        WHERE workspace_id = '${WORKSPACE}';`);
+
+    initializeAccountDeletion(storage, "fence-test");
+    const { manifest: fenced } = fenceAccount(storage, "fence-test", "ana", "ana@dohc.test");
+    purgeAccountRows(storage, "ana", "ana@dohc.test", fenced!);
+
+    expect(storage.db.prepare("SELECT 1 FROM dohc_dataset_bindings").all()).toEqual([]);
+    expect(
+      storage.db.prepare("SELECT storage_bytes FROM sync_relay_dataset_usage").get(),
+    ).toMatchObject({ storage_bytes: 100 });
+    expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used + 100);
+  } finally {
+    await host.close();
+    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+  }
 });
