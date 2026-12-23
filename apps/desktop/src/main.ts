@@ -3929,7 +3929,11 @@ function recoverOutageTyping(
       },
     );
     // Every file could be read this time, so an earlier failure to read one ends.
-    if (!unread && typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:"))
+    if (
+      !unread &&
+      current() &&
+      typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:")
+    )
       notifyRenderer({ workspaceId: workspace.workspaceId });
   })()
     .catch((error) => {
