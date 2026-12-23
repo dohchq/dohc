@@ -2372,11 +2372,11 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
   call: {
     summary: "Run an approved operation by its name, with fields by their names.",
     notes: [
-      'For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"ship-it-1"}.',
-      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation, field, or value answers with what the Collection takes.",
-      "A change needs an idempotencyKey. When no answer comes, send the same call with the same key and it saves once.",
-      "An operation you wrote yourself gets input as it is, and its answer comes back as it is.",
-      "Pass expectedDatasetId to refuse the call when another Collection now has this path.",
+      'For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}.',
+      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made the operations.",
+      "Where someone wrote the operation code, input and answer stay as they are, and a guess may save. Read that code first.",
+      "Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing.",
+      "Pass expectedDatasetId to refuse the call, or its retry, when another Collection now has this path.",
     ],
   },
   invoke: {

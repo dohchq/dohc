@@ -575,6 +575,16 @@ export async function createOwnerDatasetCopy(
         updating = null;
       }));
   };
+  /** Waits for an update, up to `limitMs`, and says whether it finished. */
+  const updatedWithin = (limitMs: number) => {
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      update().then(() => true),
+      new Promise<false>((resolve) => {
+        limit = setTimeout(() => resolve(false), limitMs);
+      }),
+    ]).finally(() => clearTimeout(limit));
+  };
   // What a read shows: the copy at once, while an update runs. Only a computer
   // with no copy yet waits for the server, once, up to `firstOpenMs`.
   const current = async (signal: AbortSignal) => {
@@ -585,13 +595,7 @@ export async function createOwnerDatasetCopy(
       return shown;
     }
     if (signedOut) throw signInFirst();
-    let limit: ReturnType<typeof setTimeout> | undefined;
-    const answered = await Promise.race([
-      update().then(() => true),
-      new Promise<false>((resolve) => {
-        limit = setTimeout(() => resolve(false), firstOpenMs);
-      }),
-    ]).finally(() => clearTimeout(limit));
+    const answered = await updatedWithin(firstOpenMs);
     authorize(signal);
     const now = kept();
     if (now) return now;
@@ -1013,7 +1017,14 @@ export async function createOwnerDatasetCopy(
         },
         async approvedRevision(datasetId) {
           selected(datasetId);
-          await current(signal);
+          // Names follow the rules the server has now, so this waits for it while it answers.
+          if (!kept()) await current(signal);
+          else if (!fresh() && !signedOut && reachable !== false) await updatedWithin(slowMs);
+          authorize(signal);
+          if (archived)
+            throw Error(
+              "This Collection is archived. Reconnect and restore it before using its records.",
+            );
           const saved = replica.state();
           return saved
             ? parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson))

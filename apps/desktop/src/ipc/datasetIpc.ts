@@ -44,7 +44,6 @@ import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { datasetOwnerOnlyError, FieldReviewRequiredError } from "./errorWords";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
-import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
@@ -1897,7 +1896,7 @@ export function createDatasetHandler<
               return {
                 kind: "refused" as const,
                 code: "idempotency_key_required",
-                message: `${input.operation} changes records, so send an idempotencyKey you choose for this one change, such as "add-task-1". If no answer comes, send the same call with the same key and it saves once.`,
+                message: `${input.operation} changes records, so send an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with the same key and it saves once.`,
               };
             const idempotencyKey = input.idempotencyKey ?? randomUUID();
             try {
@@ -1928,13 +1927,10 @@ export function createDatasetHandler<
               if (isAppBackendRuntimeError(error))
                 return { kind: "refused" as const, ...call.refusal(error.refusal) };
               if (call.readOnly) throw error;
-              if (error instanceof JournalError && error.code === "conflict")
-                throw new Error(
-                  `idempotencyKey "${idempotencyKey}" was already used, with other values or under earlier rules, so this change may already be saved. Read the records before you send it with a new key.`,
-                  { cause: error },
-                );
+              // A lost answer, a busy Collection and a used key can't be told apart here, so this holds for each.
+              const problem = error instanceof Error ? error.message : "This change did not finish";
               throw new Error(
-                `${error instanceof Error ? error.message : "This change did not finish."} Send the same call again with idempotencyKey "${idempotencyKey}". It saves once, even if an earlier try was saved. If that fails too, read the records before you use a new key.`,
+                `${problem.replace(/\.?$/, ".")} To try again, send the same call with idempotencyKey "${idempotencyKey}", which never saves twice. Before you use a new key, read the records, because an earlier try may be saved.`,
                 { cause: error },
               );
             }

@@ -800,11 +800,11 @@ export const DatasetCallRequest = datasetAction({
   input: inputJson("bulk")
     .default({})
     .describe(
-      "Create takes { values: { <field name>: value } }, edit { id, expectedVersion, values }, delete { id, expectedVersion }. Read takes { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional.",
+      "Create takes { values: { <field name>: value } }, edit { id, expectedVersion, values }, delete { id, expectedVersion }. Read takes { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. limit is 1 to 100, and after is the nextCursor of the page before.",
     ),
   idempotencyKey: retryKey
     .describe(
-      "Required to change records: a text you choose for this one change. Send the same call with the same key when no answer comes, and it saves once.",
+      "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and it saves once. If that is refused, read the records before you use a new key.",
     )
     .optional(),
 });

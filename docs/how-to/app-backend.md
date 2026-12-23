@@ -134,7 +134,9 @@ dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/da
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-A wrong operation, field or value changes nothing and answers with what the Collection takes.
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made the operations.
+An action you wrote gets `input` unchanged, so it decides what a wrong value does.
+Add `expectedDatasetId` to refuse a call, or its retry, when another Collection now has that path.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.

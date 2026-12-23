@@ -99,7 +99,7 @@ describe("a generated operation called by name", () => {
         search: "ship",
         filters: [
           { field: "Status", value: "Done" },
-          { field: id(4), value: "Ship" },
+          { field: "Title", value: "Ship" },
         ],
         sort: { field: "Title", direction: "asc" },
         range: { field: "Due", start: "2026-01-01", end: "2026-02-01" },
@@ -159,11 +159,12 @@ describe("a generated operation called by name", () => {
       expect(refused(call("listTasks", input)).message).toMatch(/^listTasks has no field "Owner"/);
   });
 
-  it("refuses a field sent both by name and by id", () => {
-    expect(refused(call("addTask", { values: { Title: "a", [id(4)]: "b" } }))).toEqual({
-      code: "invalid_input",
-      message: '"Title" is given twice, by name and by id. Send it once.',
-    });
+  it("reads every field by its name, even one named like another field's id", () => {
+    const definition = tasks([field(7, id(4), "odd")]);
+    expect(
+      resolved(call("addTask", { values: { Title: "a", [id(4)]: "b" } }, { definition })).input,
+    ).toEqual({ values: { [id(4)]: "a", [id(7)]: "b" } });
+    expect(refused(call("addTask", { values: { [id(4)]: "a" } })).code).toBe("unknown_field");
   });
 
   it("says what the operation takes when it refuses the input, and keeps every other refusal", () => {
@@ -190,6 +191,15 @@ describe("a generated operation called by name", () => {
       call("addTask", { values: { [`${"é".repeat(200)}`]: 1 } }, { definition }),
     );
     expect(message).toMatch(/, and \d+ more\.$/);
+    // Even the first field may not fit.
+    const options = Array.from({ length: 9 }, (_, n) => `${"長".repeat(30)}${n}`);
+    const first = tasks([field(100, "Long", "long", { type: "select", options })]);
+    first.tables[0]!.fields.reverse();
+    const list = (first.operations[1]!.name = "list".repeat(16));
+    const sort = { field: "\u0001".repeat(64), direction: "asc" };
+    expect(refused(call(list, { sort }, { definition: first })).message).toMatch(
+      /Fields: 5 more\.$/,
+    );
   });
 });
 

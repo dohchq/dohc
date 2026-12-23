@@ -683,7 +683,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_call",
     {
       description:
-        "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation, field, or value changes nothing and answers with what the Collection takes. Edits and deletes need the record's id, and its version as expectedVersion, from a read. A change needs an idempotencyKey you choose. For many records at once, use dohc_dataset action invokeMany.",
+        "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made the operations, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the operation code, your input reaches it unchanged and a guess may save, so read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
       inputSchema: CALL_INPUT,
       annotations: CHANGE_SERVER,
     },

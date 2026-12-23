@@ -232,6 +232,43 @@ async function fixture(
     },
   };
 }
+it("saves a call by name once when its answer is lost, before and after a field is renamed", async () => {
+  const f = await fixture();
+  const byName = (operation: string, input: object, idempotencyKey?: string) =>
+    f.handler("owner", {
+      action: "call",
+      workspaceId: "w",
+      datasetPath: "people/dataset.json",
+      operation,
+      input: input as never,
+      ...(idempotencyKey ? { idempotencyKey } : {}),
+    });
+  const names = async (field: string) => {
+    const read = await byName("list", { sort: { field, direction: "asc" } });
+    if (read.kind !== "invoked") throw new Error(JSON.stringify(read));
+    const { rows } = read.result as { rows: { values: Record<string, string> }[] };
+    return rows.map(({ values }) => values[field]);
+  };
+  const ada = ["add", { values: { Name: "Ada" } }, "add-ada"] as const;
+  const first = await byName(...ada);
+  expect(await byName(...ada)).toEqual({ ...first, replayed: true });
+  expect(await names("Name")).toEqual(["Ada"]);
+
+  const review = await f.prepare({
+    kind: "renameField",
+    tableId: id(2),
+    fieldId: id(4),
+    name: "Full name",
+  });
+  await approve(f, review);
+  expect(await byName(...ada)).toMatchObject({ kind: "refused", code: "unknown_field" });
+  await expect(byName("add", { values: { "Full name": "Ada" } }, "add-ada")).rejects.toThrow(
+    "read the records, because an earlier try may be saved",
+  );
+  expect(await names("Full name")).toEqual(["Ada"]);
+  await byName("add", { values: { "Full name": "Bo" } }, "add-bo");
+  expect(await names("Full name")).toEqual(["Ada", "Bo"]);
+});
 const call = (revision: DatasetRevision, operationId: string, input = {}, key = "read") => ({
   datasetId: id(1),
   revision: revision.revision,

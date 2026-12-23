@@ -15,7 +15,6 @@ import type { OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
-import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
@@ -500,20 +499,20 @@ describe("a call by name", () => {
     });
   });
 
-  it("says how to send a change again when its answer is lost or its key was used", async () => {
-    const { f, remote } = calls(async () => {
-      throw new Error("dohc could not reach example.com.");
-    });
-    await expect(f.handler("agent", request)).rejects.toThrow(
-      /^dohc could not reach example\.com\. Send the same call again with idempotencyKey "ship-1"\./,
-    );
-    remote.invoke.mockRejectedValueOnce(
-      new JournalError("conflict", "This retry key was already used. Start a new response."),
-    );
-    const reused = await f.handler("agent", request).catch((error: Error) => error.message);
-    expect(reused).toContain("may already be saved");
-    expect(reused).not.toContain("Start a new response");
-  });
+  // A lost answer, a busy Collection and a used key can look the same here, so one text is true for all.
+  it.each(["dohc could not reach example.com.", "This Collection is being updated.", "conflict"])(
+    "says how to send a change again safely after: %s",
+    async (problem) => {
+      const { f } = calls(async () => {
+        throw new Error(problem);
+      });
+      await expect(f.handler("agent", request)).rejects.toThrow(
+        `${problem.replace(/\.$/, "")}. To try again, send the same call with idempotencyKey "ship-1", which never saves twice. Before you use a new key, read the records, because an earlier try may be saved.`,
+      );
+      const read = f.handler("agent", { ...request, operation: "listTasks", input: {} });
+      await expect(read).rejects.toThrow(new Error(problem));
+    },
+  );
 
   it("takes no authority, and runs nothing in a received share", async () => {
     const { f, remote } = calls(async () => answer);

@@ -422,6 +422,41 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       result: kept.result,
       copy: { offline: false },
     });
+    // A call by name goes by the rules the server has now, not the ones this copy last saw.
+    await copy.close();
+    copy = await createOwnerDatasetCopy(options);
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
+    const renamed = structuredClone(definition);
+    renamed.tables[0]!.name = "People";
+    const next = describeDatasetRevision({
+      definition: renamed,
+      revision: 2,
+      schemaSql,
+      operationSource,
+    });
+    const change = await host.prepareMigration(actor, {
+      workspaceId: "w",
+      revision: next,
+      schemaSql,
+      operationSource,
+      expected: (await host.replicaCapture(actor, scope)).head,
+      migrationSql: "SELECT 1;",
+    });
+    await host.approveMigration(actor, {
+      ...scope,
+      candidateId: change.candidateId,
+      checkpointSha256: change.checkpointSha256,
+    });
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
+    archived = true;
+    await expect(copy.data(remote, source, signal).approvedRevision(id(1))).rejects.toThrow(
+      "This Collection is archived.",
+    );
+    archived = false;
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
+    // A server out of reach leaves the rules this copy has.
+    offline = true;
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(next);
   } finally {
     await copy.close();
     await host.close();

@@ -44,7 +44,7 @@ function listed(before: string, items: readonly string[]): string {
     const rest = items.length - index - 1;
     // Room for ", and 200 more.".
     if (encoder.encode(next).byteLength > REFUSAL_BYTES - 24)
-      return `${message}, and ${rest + 1} more.`;
+      return `${message}${index ? ", and " : ""}${rest + 1} more.`;
     message = next;
   }
   return `${message}.`;
@@ -99,7 +99,7 @@ function expected(
       return `${start} { id, expectedVersion }.`;
     default:
       return listed(
-        `${start} { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. Fields: `,
+        `${start} { limit (1 to 100), after (the last nextCursor), search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. Fields: `,
         wanted,
       );
   }
@@ -142,10 +142,7 @@ export function resolveNamedDatasetCall(
   const fields = datasetColumnFields(table).filter((field) =>
     operation.fieldIds.includes(field.fieldId),
   );
-  const ids = new Map([
-    ...fields.map((field) => [field.fieldId, field.fieldId] as const),
-    ...fields.map((field) => [field.name, field.fieldId] as const),
-  ]);
+  const ids = new Map(fields.map((field) => [field.name, field.fieldId]));
   const names = new Map(fields.map((field) => [field.fieldId, field.name]));
   const fieldId = (name: string) => {
     const id = ids.get(name);
@@ -181,20 +178,10 @@ export function resolveNamedDatasetCall(
       if (Array.isArray(input.filters)) input.filters = input.filters.map(named);
       if (input.sort !== undefined) input.sort = named(input.sort);
       if (input.range !== undefined) input.range = named(input.range);
-    } else if (isRow(input) && isRow(input.values)) {
-      const values = Object.entries(input.values).map(
-        ([name, value]) => [fieldId(name), value] as const,
+    } else if (isRow(input) && isRow(input.values))
+      input.values = Object.fromEntries(
+        Object.entries(input.values).map(([name, value]) => [fieldId(name), value]),
       );
-      const twice = values.find(
-        ([id], index) => values.findIndex(([other]) => other === id) < index,
-      );
-      if (twice)
-        throw new CallRefused({
-          code: "invalid_input",
-          message: `${quoted(names.get(twice[0])!)} is given twice, by name and by id. Send it once.`,
-        });
-      input.values = Object.fromEntries(values);
-    }
   } catch (error) {
     if (error instanceof CallRefused) return { refused: error.refusal };
     throw error;
