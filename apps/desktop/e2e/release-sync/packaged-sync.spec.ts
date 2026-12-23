@@ -1,6 +1,6 @@
 // The packaged app, on two computers and in a browser, against the server this commit builds.
 // tools/release-sync/setup.sh prepares the machine. docs/engineering/desktop-release.md says what this shows.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
@@ -9,9 +9,12 @@ import {
   readFileSync,
   writeFileSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
 import { request } from "node:https";
 import { join } from "node:path";
+import {
+  RELAY_API_VERSION,
+  RELAY_API_VERSION_HEADER,
+} from "@dohc/workspace-contracts/relay-values";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
@@ -212,14 +215,19 @@ test.afterAll(async () => {
 });
 
 /** Asks the server with this credential and nothing else, unlike a browser's request, which adds its cookies. */
-const ask = (url: string, method: "GET" | "POST", bearer: string) =>
+const ask = (url: string, method: "GET" | "POST" | "PUT", bearer: string, content?: Buffer) =>
   new Promise<{ status: number; body: string }>((resolve, reject) => {
     const sent = request(
       url,
       {
         method,
         ca: readFileSync(join(folder, "ca.pem")),
-        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        headers: {
+          authorization: `Bearer ${bearer}`,
+          "content-type": content ? "application/octet-stream" : "application/json",
+          // Without it, the server refuses a request before it looks at the credential.
+          [RELAY_API_VERSION_HEADER]: String(RELAY_API_VERSION),
+        },
         timeout: 30_000,
       },
       (answer) => {
@@ -231,7 +239,7 @@ const ask = (url: string, method: "GET" | "POST", bearer: string) =>
     );
     sent.on("timeout", () => sent.destroy(new Error(`${method} got no answer in 30 s.`)));
     sent.on("error", reject);
-    sent.end(method === "POST" ? "{}" : undefined);
+    sent.end(content ?? (method === "POST" ? "{}" : undefined));
   });
 /** The sign-in a credential belongs to. */
 async function signInOf(bearer: string): Promise<string> {
@@ -342,10 +350,13 @@ test("a home synced by the previous release still syncs after the update", async
   const two = computer("beside-updated", appTwo, folder);
   const person = await (await chrome.newContext()).newPage();
 
+  let theirs: string[] = [];
   const home = await test.step("the previous release syncs a home", async () => {
     const home = await syncFromPrevious(updated, person, account);
     // The new release on another computer shows the work reached the server before the update.
+    const before = new Set(server.bearers);
     const joined = await joinHome(two, person, account);
+    theirs = server.bearers.filter((bearer) => !before.has(bearer));
     expect(joined.workspaceId).toBe(home.workspaceId);
     await within("the previous release's work on the second computer", 180, () =>
       ["Trip.md", "Costs.csv"].every(
@@ -386,6 +397,10 @@ test("a home synced by the previous release still syncs after the update", async
   await two.page.getByTestId("cloud-disconnect").click();
   await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
   await closeCanvasSyncSettings(two.page);
+  for (const bearer of theirs) {
+    const { status } = await ask(`${server.origin}/sync/account/sessions`, "GET", bearer);
+    say(`trial: after Disconnect, the server answers its old credential with ${status}`);
+  }
   writeFileSync(join(home.other, "After disconnect.md"), "Never sent.\n");
   writeFileSync(join(home.rootPath, "Still syncing.md"), "Never received.\n");
   await page.waitForTimeout(15_000);
@@ -584,10 +599,16 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
   });
 
   await test.step("a removed computer can no longer read or write", async () => {
-    const log = `${server.origin}/sync/${encodeURIComponent(home.workspaceId)}/log`;
-    const accepted = async (bearer: string) => {
-      const [read, write] = await Promise.all([ask(log, "GET", bearer), ask(log, "POST", bearer)]);
-      return [read.status !== 401, write.status !== 401];
+    const block = (bytes: Buffer) =>
+      `${server.origin}/sync/${encodeURIComponent(home.workspaceId)}/blobs/${createHash("sha256").update(bytes).digest("hex")}`;
+    const stored = randomBytes(64);
+    // The server's answers when a credential reads a file's content, and when it uploads some.
+    const answers = async (bearer: string) => {
+      const added = randomBytes(64);
+      return [
+        (await ask(block(stored), "GET", bearer)).status,
+        (await ask(block(added), "PUT", bearer, added)).status,
+      ];
     };
     // Every credential belongs to one computer's sign-in, and works until that sign-in is removed.
     const bearers = await Promise.all(
@@ -598,7 +619,8 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     const kept = bearers.find(({ bearer }) => firstBearers.has(bearer))!;
     const removed = bearers.filter(({ signIn }) => signIn !== kept.signIn);
     expect(new Set(removed.map(({ signIn }) => signIn)).size).toBe(1);
-    for (const { bearer } of bearers) expect(await accepted(bearer)).toEqual([true, true]);
+    expect((await ask(block(stored), "PUT", kept.bearer, stored)).status).toBe(200);
+    for (const { bearer } of bearers) expect(await answers(bearer)).toEqual([200, 200]);
     // The request the phone app sends for "Sign out" beside another device.
     const { status } = await ask(
       `${server.origin}/sync/account/sessions/${encodeURIComponent(removed[0]!.signIn)}/revoke`,
@@ -606,8 +628,8 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
       kept.bearer,
     );
     expect(status).toBe(200);
-    for (const { bearer } of removed) expect(await accepted(bearer)).toEqual([false, false]);
-    expect(await accepted(kept.bearer)).toEqual([true, true]);
+    for (const { bearer } of removed) expect(await answers(bearer)).toEqual([401, 401]);
+    expect(await answers(kept.bearer)).toEqual([200, 200]);
     writeFileSync(join(other.rootPath, "After removal.md"), "Never sent.\n");
     writeFileSync(join(home.rootPath, "Still here.md"), "Never received.\n");
     await typeAtEnd(one.page, "Lisbon plan.md", " Still syncing.");
