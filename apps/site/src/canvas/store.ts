@@ -51,10 +51,12 @@ export function repaint(element: Element, html: string) {
   const again = [...element.querySelectorAll<HTMLElement>("[data-key]")].find(
     (control) => control.dataset.key === key,
   );
-  // Selling the last print turns its button off, so focus moves to the nearest one still on.
-  const next = again?.matches(":disabled")
-    ? (again.parentElement!.querySelector<HTMLElement>("button:enabled") ??
-      element.querySelector<HTMLElement>("button:enabled"))
-    : again;
+  // A change can turn off or remove its own button, so focus moves to the nearest one still on.
+  const next =
+    again && !again.matches(":disabled")
+      ? again
+      : (again?.parentElement!.querySelector<HTMLElement>("button:enabled") ??
+        element.querySelector<HTMLElement>("button:enabled") ??
+        element.closest(".cx-card")?.querySelector<HTMLElement>(".cx-grip"));
   next?.focus({ preventScroll: true });
 }

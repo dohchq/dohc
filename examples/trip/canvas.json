@@ -31,7 +31,7 @@
         "bounds": {
           "x": 450,
           "y": 0,
-          "width": 690,
+          "width": 700,
           "height": 350
         }
       }
@@ -47,9 +47,9 @@
           "kind": "table"
         },
         "bounds": {
-          "x": 1170,
+          "x": 1180,
           "y": 0,
-          "width": 540,
+          "width": 620,
           "height": 350
         }
       }
@@ -68,7 +68,7 @@
         "bounds": {
           "x": 450,
           "y": 380,
-          "width": 690,
+          "width": 700,
           "height": 520
         }
       }
@@ -80,7 +80,7 @@
       },
       "place": {
         "bounds": {
-          "x": 1170,
+          "x": 1180,
           "y": 380,
           "width": 340,
           "height": 420

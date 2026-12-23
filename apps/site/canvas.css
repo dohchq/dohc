@@ -214,7 +214,7 @@
 .cx-note :is(p, ul) + p, .cx-note p + ul { margin-top: 6px; }
 .cx-note img { display: block; width: calc(100% + 40px); height: 120px; margin: -18px -20px 16px; object-fit: cover; image-rendering: pixelated; }
 .cx-shot { display: block; width: 100%; height: 100%; object-fit: cover; object-position: 0 0; }
-[data-theme='dark'] .cx-shot[data-only='light'], [data-theme='light'] .cx-shot[data-only='dark'] { display: none; }
+[data-theme='dark'] .cx-shot[data-only='light'], :root:not([data-theme='dark']) .cx-shot[data-only='dark'] { display: none; }
 .cx-about { position: absolute; right: 12px; bottom: 12px; padding: 7px 13px; border-radius: 12px; background: var(--cx-ink); color: var(--cx-card); font-size: 13.5px; font-weight: 600; text-decoration: none; }
 .cx-photo { display: block; width: 100%; height: 100%; object-fit: cover; image-rendering: pixelated; }
 

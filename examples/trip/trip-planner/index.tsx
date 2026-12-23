@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, useDatasetMutation, useDatasetQuery } from "dohc/app";
-import { settleUp } from "./settle";
+import { AppProvider, useDatasetMutation, useDatasetPages } from "dohc/app";
+import { euros, settleUp } from "./settle";
 import "./styles.css";
 
 // Each value in a row is stored under its field's ID. Run `dohc dataset describe`
@@ -22,15 +22,9 @@ interface Page<Field extends string> {
 type GuestField = (typeof GUEST)[keyof typeof GUEST];
 type ExpenseField = (typeof EXPENSE)[keyof typeof EXPENSE];
 
-const euros = new Intl.NumberFormat("en-IE", {
-  style: "currency",
-  currency: "EUR",
-  maximumFractionDigits: 0,
-});
-
 function TripPlanner() {
-  const guests = useDatasetQuery<Page<GuestField>>("listGuests", { limit: 100 });
-  const expenses = useDatasetQuery<Page<ExpenseField>>("listExpenses", { limit: 100 });
+  const guests = useDatasetPages<Page<GuestField>>("listGuests");
+  const expenses = useDatasetPages<Page<ExpenseField>>("listExpenses");
   const edit = useDatasetMutation<
     { id: string; expectedVersion: number; values: Partial<Record<GuestField, boolean>> },
     unknown
@@ -55,7 +49,8 @@ function TripPlanner() {
     );
   if (!guests.data || !expenses.data) return <main aria-busy="true" />;
 
-  const going = guests.data.rows
+  const going = guests.data
+    .flatMap((page) => page.rows)
     .filter((row) => row.values[GUEST.status] === "Going")
     .map((row) => ({
       id: row.id,
@@ -64,12 +59,17 @@ function TripPlanner() {
       paid: row.values[GUEST.paid] === true,
     }));
   const paid = going.filter((guest) => guest.paid).length;
+  const spent = expenses.data
+    .flatMap((page) => page.rows)
+    .map((row) => ({
+      by: String(row.values[EXPENSE.paidBy] ?? "").trim(),
+      amount: Number(row.values[EXPENSE.amount] ?? 0),
+    }));
+  const shared = spent.filter(({ by }) => by);
+  const leftOut = spent.length - shared.length;
   const { total, each, payments } = settleUp(
     going.map((guest) => guest.name),
-    expenses.data.rows.map((row) => ({
-      by: String(row.values[EXPENSE.paidBy] ?? ""),
-      amount: Number(row.values[EXPENSE.amount] ?? 0),
-    })),
+    shared,
   );
 
   async function mark(guest: (typeof going)[number], value: boolean) {
@@ -112,7 +112,12 @@ function TripPlanner() {
       </section>
       <section>
         <p>
-          <strong>{euros.format(each)}</strong> each, {euros.format(total)} in all
+          {going.length ? (
+            <>
+              <strong>{euros.format(each)}</strong> each,{" "}
+            </>
+          ) : null}
+          {euros.format(total)} in all
         </p>
         <ul>
           {payments.map(({ from, to, amount }) => (
@@ -121,6 +126,12 @@ function TripPlanner() {
             </li>
           ))}
         </ul>
+        {leftOut ? (
+          <p>
+            {leftOut === 1 ? "1 expense is" : `${leftOut} expenses are`} left out of the split. Fill
+            in <b>Paid by</b> in <b>Expenses</b> to include {leftOut === 1 ? "it" : "them"}.
+          </p>
+        ) : null}
       </section>
     </main>
   );

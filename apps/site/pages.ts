@@ -564,7 +564,7 @@ function canvasLayout(page: GeneratedPageDef, body: string, { slug, seed }: Kit)
   <div class="kit-top">${breadcrumbs(page)}${searchButton}</div>
   <header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a><a class="btn btn-ghost" download href="/downloads/${slug}.zip">↓ Download ${slug}.zip</a></p></header>
   <svg class="os-symbols" aria-hidden="true"><symbol id="dohc-mark" viewBox="0 0 96 104">${MARK_SHAPE}</symbol></svg>
-  <section class="kit-canvas" data-demo aria-label="${escapeHtml(seed.canvases[0]!.name)} canvas">${liveHtml(seed)}</section>
+  <section class="kit-canvas" data-demo aria-label="${escapeHtml(seed.canvases[0]!.name)} canvas"><h2 class="visually-hidden">Interactive canvas preview</h2>${liveHtml(seed)}</section>
   <script type="application/json" id="canvas-seed">${data}</script>
   <div class="kit-guide" id="guide-content" tabindex="-1"><section class="doc-prose">${about}</section><section class="doc-prose">${rest.join("")}</section></div>
   ${docPager(
