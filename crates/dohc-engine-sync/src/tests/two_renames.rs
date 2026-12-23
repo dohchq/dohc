@@ -830,6 +830,31 @@ fn the_same_bytes_as_text_before_the_answer() {
     assert_eq!(kept, "text", "C records it");
 }
 
+/// A edits its note and B only renames it, then B takes A's name too. The third
+/// device keeps B's version, and A's entry still shows the edit A made.
+#[test]
+fn an_edit_turned_down_after_the_names_match() {
+    let mut d = devices(Kind::Note);
+    d.renames(A, "order", "left", 100);
+    d.edits(A, "left", "Print 20.", "a-edit", 110);
+    d.renames(B, "order", "right", 100);
+    d.sends(A);
+    d.sends(B);
+    d.syncs();
+    let edit = d.sides(A)[0].1.clone();
+    d.renames(B, "right", "left", 2_410);
+    d.sends(B);
+    d.pulls(C, &NoLiveLeases);
+    let kept = d.sides(C)[1].clone();
+    assert_ne!(kept.1, edit, "C is asked about A's edit");
+    d.answers(C, ApplyIncoming, "answer");
+    d.syncs();
+    assert_eq!(d.settled("after C answers"), kept);
+    let shown = d.answered(A).map(|side| side.1);
+    assert!(shown.contains(&edit), "A's entry shows its edit");
+    assert_eq!(decisions(&d.stores[A]).pop(), Some(kept), "A records it");
+}
+
 /// A gives its note another name and then its own again. The question left on
 /// the third device can still be answered.
 #[test]

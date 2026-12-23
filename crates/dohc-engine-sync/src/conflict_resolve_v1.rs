@@ -3593,8 +3593,8 @@ fn close_imported_conflict(
 }
 
 /// The side of a question that holds the version that was kept. It takes the
-/// kept name if it was renamed since. A question that missed that version shows
-/// the two versions the answer was about instead.
+/// kept name if it was renamed since. A question that missed that version, or
+/// shows only that version, shows the two versions the answer was about instead.
 fn show_the_kept_side(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
@@ -3636,39 +3636,43 @@ fn show_the_kept_side(
         )
     };
     let (current, incoming) = (shows(&row.current), shows(&row.incoming));
+    let rejected = if payload.resolution == ResolutionV1::AppliedIncoming {
+        &payload.current
+    } else {
+        &payload.incoming
+    };
+    let turned_down = |side| {
+        rejected
+            .present()
+            .is_some_and(|head| side_holds(side, head))
+    };
     let (kept, shown) = match current.cmp(&incoming) {
         Ordering::Greater if current.0 => (ConflictRole::Current, current),
         Ordering::Less if incoming.0 => (ConflictRole::Incoming, incoming),
         _ if current.0 => (answered, current),
         _ => {
-            let rejected = if payload.resolution == ResolutionV1::AppliedIncoming {
-                &payload.current
-            } else {
-                &payload.incoming
-            };
-            let turned_down = |side| {
-                rejected
-                    .present()
-                    .is_some_and(|head| side_holds(side, head))
-            };
             let kept = match (turned_down(&row.current), turned_down(&row.incoming)) {
                 (true, false) => ConflictRole::Incoming,
                 (false, true) => ConflictRole::Current,
                 _ => answered,
             };
-            if rejected
-                .present()
-                .is_some_and(|head| head.object_id == result.object_id)
-            {
-                let other = match kept {
-                    ConflictRole::Current => ConflictRole::Incoming,
-                    ConflictRole::Incoming => ConflictRole::Current,
-                };
-                show_side(tx, &asked, other, rejected)?;
-            }
             (kept, (false, false))
         }
     };
+    // With the kept version on neither side, or on both, the other side shows
+    // the version that was turned down.
+    if current.0 == incoming.0
+        && !(current.0 && turned_down(&row.current))
+        && rejected
+            .present()
+            .is_some_and(|head| head.object_id == result.object_id)
+    {
+        let other = match kept {
+            ConflictRole::Current => ConflictRole::Incoming,
+            ConflictRole::Incoming => ConflictRole::Current,
+        };
+        show_side(tx, &asked, other, rejected)?;
+    }
     if shown != (true, true) {
         show_side(tx, &asked, kept, &payload.result)?;
     }
