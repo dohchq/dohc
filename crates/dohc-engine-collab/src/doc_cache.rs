@@ -221,9 +221,6 @@ impl QueuedNote {
         if let Some(rebuilt) = validation.rebuilt_scratch.take() {
             self.gate_scratch = Some(rebuilt);
         }
-        if let Some(scratch) = &self.gate_scratch {
-            scratch.check_format_two_roots()?;
-        }
         let mut candidate = validation.candidate;
         candidate.stored(crate::sound_note::apply(&self.doc, bytes)?);
         if let Some(rebuilt) = validation.rebuilt_frontier.take() {

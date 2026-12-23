@@ -1079,6 +1079,14 @@ pub fn with_armed_scratch_apply_error_for_test<T>(f: impl FnOnce() -> T) -> T {
 /// scratches are dropped on failure. A cached persistent scratch is
 /// marked before mutation so its caller can evict it after the transaction
 /// rolls back. The writer base and durable store remain untouched.
+///
+/// This answers for replay alone. The forms that hand back the note after the
+/// candidate, or advance a kept copy of it, also refuse a candidate that
+/// leaves content outside a format-two note's roots:
+/// [`validate_replay_parity_with_scratch`],
+/// `validate_replay_parity_seeing_deletions` and
+/// `validate_replay_parity_for_cached_gate`. A batch and the owner's draft
+/// ask about the roots themselves.
 pub fn validate_replay_parity(base: &Ydoc, candidate: &[u8]) -> Result<(), CollabError> {
     validate_replay_parity_contained(base, candidate, None, None, None, true, false).map(drop)
 }
@@ -1205,13 +1213,11 @@ pub fn validate_replay_parity_with_scratch(
     base: &Ydoc,
     candidate: &[u8],
 ) -> Result<Ydoc, CollabError> {
-    validate_replay_parity_contained(base, candidate, None, None, None, true, false).map(
-        |validation| {
-            validation
-                .scratch
-                .expect("a cold gate always builds a fresh scratch")
-        },
-    )
+    let after = validate_replay_parity_contained(base, candidate, None, None, None, true, false)?
+        .scratch
+        .expect("a cold gate always builds a fresh scratch");
+    after.check_format_two_roots()?;
+    Ok(after)
 }
 
 /// What applying a candidate deleted in the gate's scratch, and what it named.
@@ -1231,18 +1237,16 @@ pub(crate) fn validate_replay_parity_seeing_deletions(
     base: &Ydoc,
     candidate: &[u8],
 ) -> Result<(Ydoc, MergeDeletions), CollabError> {
-    validate_replay_parity_contained(base, candidate, None, None, None, true, true).map(
-        |validation| {
-            (
-                validation
-                    .scratch
-                    .expect("a cold gate always builds a fresh scratch"),
-                validation
-                    .deletions
-                    .expect("a cold gate seeing deletions always reports them"),
-            )
-        },
-    )
+    let validation =
+        validate_replay_parity_contained(base, candidate, None, None, None, true, true)?;
+    let after = validation
+        .scratch
+        .expect("a cold gate always builds a fresh scratch");
+    after.check_format_two_roots()?;
+    let deletions = validation
+        .deletions
+        .expect("a cold gate seeing deletions always reports them");
+    Ok((after, deletions))
 }
 
 pub(crate) struct CachedGateValidation {
@@ -1255,8 +1259,8 @@ pub(crate) struct CachedGateValidation {
 
 /// Cached append gate form. `Some(frontier)` substitutes checks 1-3's base
 /// contribution. `Some(scratch)` serves only check 4's merge-insensitive
-/// state-vector and pending-maxima facts. The scratch is never returned as
-/// content or used for durable bytes.
+/// state-vector and pending-maxima facts, and the format-two roots. The
+/// scratch is never returned as content or used for durable bytes.
 pub(crate) fn validate_replay_parity_for_cached_gate(
     base: &Ydoc,
     frontier: Option<&IntegratedFrontier>,
@@ -1264,7 +1268,19 @@ pub(crate) fn validate_replay_parity_for_cached_gate(
     scratch_mutated: &mut bool,
     candidate: &[u8],
 ) -> Result<CachedGateValidation, CollabError> {
-    validate_replay_parity_for_burst(base, frontier, scratch, scratch_mutated, candidate, true)
+    let validation = validate_replay_parity_for_burst(
+        base,
+        frontier,
+        scratch,
+        scratch_mutated,
+        candidate,
+        true,
+    )?;
+    let after = validation.rebuilt_scratch.as_ref().or(scratch);
+    after
+        .expect("a gate without a resident scratch builds one")
+        .check_format_two_roots()?;
+    Ok(validation)
 }
 
 fn validate_replay_parity_for_burst(
@@ -2750,6 +2766,50 @@ mod tests {
         wide.extend_from_slice(&widened(bytes[place]));
         wide.extend_from_slice(&bytes[place + 1..]);
         wide
+    }
+
+    #[test]
+    fn every_form_a_write_uses_refuses_content_outside_the_format_two_roots() {
+        let note = crate::ydoc::format_two_note_for_test("Text\n");
+        // One letter straight under the old body.
+        let mut stray = vec![1, 1, 6, 0, 0x04, 1, 4];
+        stray.extend_from_slice(b"body");
+        stray.extend_from_slice(&[1, b'a', 0]);
+        let state = note.encode_full_state();
+        let frontier = IntegratedFrontier::from_full_state_bytes(&state).expect("frontier");
+        let kept = rebuild_persistent_gate_scratch(&state, None).expect("kept copy");
+        let mut kept_took_it = false;
+        let answers = [
+            validate_replay_parity_with_scratch(&note, &stray).map(drop),
+            validate_replay_parity_seeing_deletions(&note, &stray).map(drop),
+            validate_replay_parity_for_cached_gate(&note, None, None, &mut false, &stray).map(drop),
+            validate_replay_parity_for_cached_gate(
+                &note,
+                Some(&frontier),
+                None,
+                &mut false,
+                &stray,
+            )
+            .map(drop),
+            validate_replay_parity_for_cached_gate(
+                &note,
+                Some(&frontier),
+                Some(&kept),
+                &mut kept_took_it,
+                &stray,
+            )
+            .map(drop),
+        ];
+        for (form, answer) in answers.iter().enumerate() {
+            assert!(
+                matches!(answer, Err(CollabError::OutsideFormatTwoRoots)),
+                "form {form}: {answer:?}"
+            );
+        }
+        // The caller still learns that its kept copy holds the update.
+        assert!(kept_took_it);
+        // It does replay, which is all the plain question asks.
+        assert!(validate_replay_parity(&note, &stray).is_ok());
     }
 
     fn refuses_a_wide_number<T>(result: Result<T, CollabError>) -> bool {
