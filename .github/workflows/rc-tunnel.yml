@@ -9,21 +9,24 @@ jobs:
   address:
     runs-on: ubuntu-24.04
     timeout-minutes: 6
-    strategy: { fail-fast: false, matrix: { mode: [quic, http2, quic-early-server] } }
+    strategy: { fail-fast: false, matrix: { mode: [quic-early-server, http2-early-server] } }
     steps:
       - run: |
           curl -fsSL -o c https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x c; ./c --version
           mkdir w; echo ok > w/index.html
-          [[ "${{ matrix.mode }}" == quic-early-server ]] && { (cd w && python3 -m http.server 1791 --bind 127.0.0.1 > /dev/null 2>&1 &) ; sleep 1; }
+          [[ "${{ matrix.mode }}" == *early-server ]] && { (cd w && python3 -m http.server 1791 --bind 127.0.0.1 > /dev/null 2>&1 &) ; sleep 1; }
           p="${{ matrix.mode }}"; p="${p%%-*}"
           ./c tunnel --no-autoupdate --protocol "$p" --url http://127.0.0.1:1791 > log 2>&1 &
           for _ in $(seq 40); do n="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' log | grep -v //api | head -1)"; [[ -n "$n" ]] && break; sleep 1; done
           h="${n#https://}"; echo "::add-mask::$h"; echo "::add-mask::${h%%.*}"
           echo "distinct names in the log: $(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' log | sort -u | wc -l), length ${#h}"
-          for s in $(seq 0 5 90); do
+          for s in $(seq 0 5 20); do
             a="$(dig +short +time=2 +tries=1 @kevin.ns.cloudflare.com "$h" A | wc -l)"; b="$(dig +noall +comments +time=2 +tries=1 @marjory.ns.cloudflare.com "$h" A | grep -oE 'status: [A-Z]+')"
             echo "$s s: first $a records, second $b"; [[ "$a" -gt 0 ]] && break; sleep 5
           done
           sed -E "s#[a-z0-9-]+\.trycloudflare\.com#[address]#g" log | grep -vE 'precheck|---|\|' | cut -c1-200 | tail -15
+          for ip in $(dig +short @1.1.1.1 trycloudflare.com A | head -2) $(dig +short @1.1.1.1 www.cloudflare.com A | head -1); do
+            curl -s -m 15 --resolve "$h:443:$ip" -w ' edge answer %{http_code} tls %{ssl_verify_result}\n' "$n/" | tail -c 80
+          done
           sleep 3; curl -s -o /dev/null -m 15 -w 'answer %{http_code}\n' "$n" || true
           kill %1 2>/dev/null || pkill -f './c tunnel' || true
