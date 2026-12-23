@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createPhysicalWorkspaceRemoval, createWorkspaceForget } from "./physicalWorkspaceRemoval";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createJoinedWorkspaceRunner } from "./createJoinedWorkspace";
+import type { ShareStanding } from "./endedCopy";
 import type { ForgottenShareViews } from "./forgottenShareViews";
 import type { RegistryEntry } from "./registryStore";
 
@@ -16,9 +17,10 @@ function harness(
     mode: "local-first",
   };
   let registered: RegistryEntry | null = registeredInitially ? workspace : null;
+  const canonicalizeRoot = vi.fn((path: string) => path);
   const owner = createWorkspaceAuthorityOwner({
     findWorkspace: () => registered,
-    canonicalizeRoot: (path) => path,
+    canonicalizeRoot,
     createState: () => ({}),
   });
   const removeWorkspace = vi.fn(() => {
@@ -38,18 +40,22 @@ function harness(
     onError,
     confirmRemoval,
   });
-  const remember = vi.fn<ForgottenShareViews["remember"]>(async () => {});
+  const remember = vi.fn<ForgottenShareViews["remember"]>(async () => true);
+  const shareStanding = vi.fn(async (): Promise<ShareStanding> => "removed");
   const forget = createWorkspaceForget({
     currentBinding: (workspaceId) => owner.currentBinding(workspaceId),
     findWorkspace: () => registered,
     removePhysicalWorkspace: remove,
     forgottenShareViews: { remember },
+    shareStanding,
+    removeSecrets,
     clearNotices,
     notifyRenderer,
   });
   return {
     workspace,
     owner,
+    canonicalizeRoot,
     remove,
     forget,
     removeWorkspace,
@@ -57,6 +63,7 @@ function harness(
     removeSecrets,
     onError,
     remember,
+    shareStanding,
     clearNotices,
     notifyRenderer,
     current: () => registered,
@@ -159,4 +166,71 @@ it("saves a share view's record after it closes and before its row goes, and sav
   await plain.forget("workspace");
   expect(plain.remember).not.toHaveBeenCalled();
   expect(plain.current()).toBeNull();
+});
+
+it("removes a listed workspace whose folder is gone, and leaves one whose folder came back meanwhile", async () => {
+  const confirm = vi.fn(async (_workspaceId: string) => true);
+  const h = harness(true, confirm);
+  const missing = Object.assign(new Error("no such folder"), { code: "ENOENT" });
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw missing;
+  });
+  confirm.mockImplementationOnce(async () => {
+    h.canonicalizeRoot.mockImplementation((path) => path);
+    return true;
+  });
+  await expect(h.forget("workspace")).rejects.toThrow("This workspace changed while this ran.");
+  expect(h.current()).toBe(h.workspace);
+
+  await h.owner.invalidate("workspace");
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw missing;
+  });
+  // A drive that comes back must still open as the share.
+  h.setRegistered({ ...h.workspace, shareView });
+  await expect(h.forget("workspace")).rejects.toThrow("can't find this copy's folder");
+  // The row can still say it ended after its owner shared it again.
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true } });
+  h.shareStanding.mockResolvedValueOnce("open");
+  await expect(h.forget("workspace")).rejects.toThrow("Put it back or connect its drive");
+  h.shareStanding.mockResolvedValueOnce("unknown");
+  await expect(h.forget("workspace")).rejects.toThrow("confirm that its share ended");
+  // It is shared again while the person reads the warning.
+  confirm.mockImplementationOnce(async () => {
+    h.shareStanding.mockResolvedValueOnce("open");
+    return true;
+  });
+  await expect(h.forget("workspace")).rejects.toThrow("Put it back or connect its drive");
+  expect(h.current()).not.toBeNull();
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
+  expect(h.removeDrafts).toHaveBeenCalledExactlyOnceWith("workspace");
+  expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
+});
+
+it.each(["trash", "keep"] as const)(
+  "finishes a copy marked %s: its secrets go before its row, and its record stays as it is",
+  async (detached) => {
+    const h = harness();
+    h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached } });
+    const busy = new Error("vault is busy");
+    h.removeSecrets.mockRejectedValueOnce(busy);
+    await expect(h.forget("workspace")).rejects.toBe(busy);
+    expect(h.current()).not.toBeNull();
+
+    await h.forget("workspace");
+    expect(h.current()).toBeNull();
+    expect(h.remember).not.toHaveBeenCalled();
+  },
+);
+
+it("removes a marked copy whose folder is gone, whatever the server says", async () => {
+  const h = harness();
+  h.canonicalizeRoot.mockImplementation(() => {
+    throw Object.assign(new Error("no such folder"), { code: "ENOENT" });
+  });
+  h.shareStanding.mockResolvedValue("open");
+  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "trash" } });
+  await h.forget("workspace");
+  expect(h.current()).toBeNull();
 });

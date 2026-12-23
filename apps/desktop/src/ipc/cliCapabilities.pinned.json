@@ -469,6 +469,15 @@
     ],
     "canvasRemove": [
       "canvas.widget.remove"
+      ],
+    "endedCopyPreview": [
+      "device.ended.copy.preview"
+    ],
+    "endedCopyTrash": [
+      "device.ended.copy.trash"
+    ],
+    "endedCopyKeep": [
+      "device.ended.copy.keep"
     ]
   },
   "public": {
@@ -674,6 +683,9 @@
     "browser wait": "browser.wait",
     "browser close": "browser.close",
     "canvas update": "canvas.widget.update",
-    "canvas remove": "canvas.widget.remove"
+    "canvas remove": "canvas.widget.remove",
+    "ended-copy preview": "device.ended.copy.preview",
+    "ended-copy trash": "device.ended.copy.trash",
+    "ended-copy keep": "device.ended.copy.keep"
   }
 }

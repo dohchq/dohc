@@ -79,6 +79,45 @@ function renderAccountDeletionPreview(preview: CliResultByVerb["accountDeletePre
   ].join("\n");
 }
 
+function renderEndedCopyPreview(
+  preview: Extract<CliResultByVerb["endedCopyPreview"], { ok: true }>,
+): string {
+  const more = preview.unsentTotal - preview.unsent.length;
+  const ended = preview.membership ? "Your membership ended" : "The share ended";
+  return [
+    `${lineSafe(preview.name)} in ${lineSafe(preview.folder)}`,
+    `${ended}.`,
+    ...(preview.unsentTotal > 0
+      ? [
+          `${counted(preview.unsentTotal, "file", "files")} may exist only here:`,
+          ...preview.unsent.map((path) => `  ${lineSafe(path)}`),
+          ...(more > 0 ? [`  and ${more} more`] : []),
+        ]
+      : []),
+    ...(preview.recoveryCopies > 0
+      ? [
+          `${counted(preview.recoveryCopies, "recovery copy", "recovery copies")} may hold edits the owner never got. Both commands move them to the trash. Look first in:`,
+          ...preview.recoveryFolders.map((folder) => `  ${lineSafe(folder)}`),
+        ]
+      : []),
+    ...(preview.unsentComplete
+      ? preview.unsentTotal === 0 && preview.recoveryCopies === 0
+        ? ["Every file here matches what the share last sent."]
+        : []
+      : ["dohc couldn't check every file. Others may exist only here too."]),
+    ...(preview.typing ? ["Typing waiting to recover stays in Notices."] : []),
+    ...(preview.secrets
+      ? ["The secrets saved for it on this computer are deleted. That can't be undone."]
+      : []),
+    "",
+    "Within ten minutes, run one of these:",
+    `  dohc ended-copy trash ${preview.copyId} --preview-token ${preview.previewToken}`,
+    "    moves the whole folder to the trash",
+    `  dohc ended-copy keep ${preview.copyId} --preview-token ${preview.previewToken}`,
+    "    keeps the files as yours, and moves the copy's History, chats and recovery copies to the trash",
+  ].join("\n");
+}
+
 function dateTime(atMs: number): string {
   return new Date(atMs).toISOString();
 }
@@ -673,6 +712,20 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       return moved.outcome === "moved"
         ? "The server runs this workspace's automations now."
         : "The server already runs this workspace's automations.";
+    }
+    case "endedCopyPreview":
+      return renderEndedCopyPreview(
+        result as Extract<CliResultByVerb["endedCopyPreview"], { ok: true }>,
+      );
+    case "endedCopyTrash":
+    case "endedCopyKeep": {
+      const done = result as Extract<CliResultByVerb["endedCopyTrash"], { ok: true }>;
+      return [
+        verb === "endedCopyTrash"
+          ? `Moved ${lineSafe(done.name)} to the trash. To undo it, restore ${lineSafe(done.folder)} from the trash and open it with Open folder.`
+          : `The files in ${lineSafe(done.folder)} are yours now. To use them in dohc, choose that folder in Open folder.`,
+        ...(done.warning ? [lineSafe(done.warning)] : []),
+      ].join("\n");
     }
     case "updateCheck":
     case "updateDownload":

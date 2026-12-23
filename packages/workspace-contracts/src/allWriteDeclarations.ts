@@ -3,6 +3,7 @@ import { AGENT_SETUP_WRITE_DECLARATIONS } from "./agentSetupWriteDeclarations";
 import { AUTOMATION_CHANGE_WRITE_DECLARATIONS } from "./automationChangeWriteDeclarations";
 import { CANVAS_WRITE_DECLARATIONS } from "./canvasWriteDeclarations";
 import { DRAWING_WRITE_DECLARATIONS } from "./drawingWriteDeclarations";
+import { ENDED_COPY_WRITE_DECLARATIONS } from "./endedCopyWriteDeclarations";
 import { INBOX_WRITE_DECLARATIONS } from "./inboxWriteDeclarations";
 import { LIVE_NOTE_WRITE_DECLARATIONS } from "./liveNoteWriteDeclarations";
 import { MEMBER_APPS_WRITE_DECLARATIONS } from "./memberAppsWriteDeclarations";
@@ -26,6 +27,7 @@ export const WRITE_DECLARATION_FAMILIES = {
   canvas: CANVAS_WRITE_DECLARATIONS,
   agentSetup: AGENT_SETUP_WRITE_DECLARATIONS,
   update: UPDATE_WRITE_DECLARATIONS,
+  endedCopy: ENDED_COPY_WRITE_DECLARATIONS,
   automationChange: AUTOMATION_CHANGE_WRITE_DECLARATIONS,
 } as const;
 

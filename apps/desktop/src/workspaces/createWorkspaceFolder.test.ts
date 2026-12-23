@@ -17,6 +17,7 @@ import {
   canonicalWorkspaceRoot,
   createWorkspaceFolder,
   joinFolderIdentity,
+  movableWorkspaceFolder,
   DOHC_FOLDER_REFUSAL,
 } from "./createWorkspaceFolder";
 import {
@@ -430,6 +431,63 @@ describe("createWorkspaceFolder", () => {
       createWorkspaceFolder({ rootPath: mounted, homeDir, stateDir, computer, kind: "personal" }),
     ).rejects.toMatchObject(refusal(DISK_ROOT_REFUSAL));
     expect(await readdir(mounted)).toEqual([]);
+  });
+});
+
+describe("movableWorkspaceFolder", () => {
+  const look = (rootPath: string, workspaceId = "copy") =>
+    movableWorkspaceFolder({ workspaceId, rootPath, homeDir, stateDir });
+
+  async function copyAt(root: string) {
+    await mkdir(root, { recursive: true });
+    await createWorkspaceFolder({
+      ...{ rootPath: root, homeDir, stateDir, computer },
+      ...{ kind: "personal", workspaceId: "copy" },
+    });
+    return canonicalWorkspaceRoot(root);
+  }
+
+  it("names one folder, and another once it is replaced by a copy of itself", async () => {
+    const root = await copyAt(join(base, "copy"));
+    const first = await look(root);
+    expect(first).not.toBeNull();
+    expect(await look(root)).toBe(first);
+    await rename(root, join(base, "moved"));
+    await copyAt(root);
+    expect(await look(root)).not.toBe(first);
+  });
+
+  it("refuses another workspace's folder, one with no records, and one reached through a link", async () => {
+    const root = await copyAt(join(base, "copy"));
+    expect(await look(root, "another")).toBeNull();
+    await mkdir(join(base, "plain"));
+    expect(await look(canonicalWorkspaceRoot(join(base, "plain")))).toBeNull();
+    await symlink(root, join(base, "linked"), linkType);
+    expect(await look(join(base, "linked"))).toBeNull();
+    await rename(join(root, ".dohc"), join(base, "records"));
+    await symlink(join(base, "records"), join(root, ".dohc"), linkType);
+    expect(await look(root).catch(() => null)).toBeNull();
+  });
+
+  it("refuses the home folder and one that holds dohc's own state", async () => {
+    const root = await copyAt(join(base, "copy"));
+    await expect(
+      movableWorkspaceFolder({ workspaceId: "copy", rootPath: root, homeDir: root, stateDir }),
+    ).rejects.toMatchObject({ name: "WorkspaceFolderRefusalError" });
+    // Another spelling of the home folder is the home folder.
+    await expect(
+      movableWorkspaceFolder({
+        ...{ workspaceId: "copy", rootPath: root, stateDir },
+        homeDir: join(base, "COPY"),
+      }),
+    ).rejects.toMatchObject({ name: "WorkspaceFolderRefusalError" });
+    await mkdir(join(root, "state"));
+    await expect(
+      movableWorkspaceFolder({
+        ...{ workspaceId: "copy", rootPath: root, homeDir },
+        stateDir: join(root, "state"),
+      }),
+    ).rejects.toMatchObject({ name: "WorkspaceFolderRefusalError" });
   });
 });
 

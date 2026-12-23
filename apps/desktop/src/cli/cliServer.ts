@@ -220,7 +220,9 @@ import {
   cliPathRejected,
   heldChangesUnavailable,
   isSecretPath,
+  isEndedCopyRequest,
   isUpdateRequest,
+  type EndedCopyRequest,
   keptCopiesUnavailable,
   keptEditsUnavailable,
   liveDocumentsUnavailable,
@@ -851,6 +853,8 @@ export interface CliServerOptions {
     import("../workspaces/serverAccountDeletion").ServerAccountDeletion,
     "preview" | "delete"
   >;
+  // Copies of ended shares. Its verbs act on this computer's list and folders.
+  endedCopies?: Pick<import("../workspaces/endedCopy").EndedCopies, "preview" | "trash" | "keep">;
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
   openWorkspace(
@@ -2413,7 +2417,10 @@ async function makeLink(
   }
 }
 
-type WorkspaceWriteVerb = Exclude<DeclaredWriteVerb, UpdateRequest["verb"]>;
+type WorkspaceWriteVerb = Exclude<
+  DeclaredWriteVerb,
+  UpdateRequest["verb"] | EndedCopyRequest["verb"]
+>;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 // The relay decides each Member app change by the signed-in account's role.
@@ -2432,7 +2439,29 @@ async function memberAppWrite<Result extends Record<string, unknown>>(
 }
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
-  return isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request);
+  return (
+    isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request) && !isEndedCopyRequest(request)
+  );
+}
+
+// `workspace` is the caller's registry entry, or null outside every workspace.
+async function dispatchEndedCopy(
+  request: EndedCopyRequest,
+  workspace: CliRegistryWorkspace | null,
+  options: CliServerOptions,
+): Promise<unknown> {
+  const failed = (reason: string) => ({ ok: false as const, code: "failed" as const, reason });
+  if (!options.endedCopies) return failed("Copies of ended shares are unavailable here.");
+  // A command run from inside a copy would hold the folder it moves, and an
+  // agent working in someone's share is not the person who keeps the list.
+  if (workspace?.readOnly)
+    return failed("Run this from a folder outside every share, such as your own workspace.");
+  const { copyId } = request.args;
+  if (request.verb === "endedCopyPreview") return options.endedCopies.preview({ copyId });
+  const input = { copyId, previewToken: request.args.previewToken };
+  return request.verb === "endedCopyTrash"
+    ? options.endedCopies.trash(input)
+    : options.endedCopies.keep(input);
 }
 
 // `workspace` is the caller's registry entry, or null outside every workspace.
@@ -5565,6 +5594,8 @@ async function dispatchAdmitted(
       const { request } = admitted;
       if (isUpdateRequest(request))
         return dispatchUpdate(request, admitted.workspace, options, runSecret);
+      if (isEndedCopyRequest(request))
+        return dispatchEndedCopy(request, admitted.workspace, options);
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }

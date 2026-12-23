@@ -21,6 +21,8 @@ type ConfirmDialogProps = {
   children: ReactNode;
   /** Lists and controls under the sentences, left out of what is read. */
   details?: ReactNode;
+  /** `Close` once there is nothing left to cancel. */
+  cancelLabel?: string;
   confirmLabel: string;
   onCancel: () => void;
   onConfirm: () => void;
@@ -147,7 +149,7 @@ export function ConfirmDialogCard(
           className={FOCUS_RING}
           onClick={props.onCancel}
         >
-          Cancel
+          {props.cancelLabel ?? "Cancel"}
         </SecondaryButton>
         <Confirm
           ref={props.confirmRef}

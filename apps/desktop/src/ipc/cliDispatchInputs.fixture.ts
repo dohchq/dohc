@@ -245,6 +245,9 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
     "--revision",
     "0000000000000000000000000000000000000000000000000000000000000000",
   ],
+  "ended-copy preview": ["ws-7f3a"],
+  "ended-copy trash": ["ws-7f3a", "--preview-token", "preview"],
+  "ended-copy keep": ["ws-7f3a", "--preview-token", "preview"],
   // JSON verb parsers declare their socket dispatch after validating these request fields.
   ...Object.fromEntries(
     Object.entries(CLI_COMMANDS).flatMap(([group, command]) =>

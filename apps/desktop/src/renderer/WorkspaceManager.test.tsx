@@ -10,8 +10,34 @@ import type {
   ReadDiagnosticsResult,
   ReportKinds,
   UpdateCheckResult,
+  WorkspaceSummary,
 } from "../ipc/bridgeContract";
+import type {
+  EndedCopyActionResult,
+  EndedCopyPreviewResult,
+} from "@dohc/workspace-contracts/ended-copy";
 import { WorkspaceManager } from "./WorkspaceManager";
+
+const ENDED_PREVIEW: EndedCopyPreviewResult = {
+  ok: true,
+  copyId: "ws-ended",
+  name: "Trip",
+  folder: "/home/sam/dohc/trip",
+  membership: false,
+  unsent: ["notes/mine.md"],
+  unsentTotal: 1,
+  unsentComplete: true,
+  recoveryCopies: 1,
+  recoveryFolders: [".dohc/local/recovery"],
+  typing: false,
+  secrets: true,
+  previewToken: "token-1",
+};
+const ENDED_DONE: EndedCopyActionResult = {
+  ok: true,
+  name: "Trip",
+  folder: "/home/sam/dohc/trip",
+};
 
 let menuListener: ((command: MenuCommand) => void) | null = null;
 
@@ -52,6 +78,9 @@ const bridge = {
   retryShareHandoff: vi.fn(async () => undefined),
   dismissShareHandoff: vi.fn(async () => undefined),
   forgetWorkspace: vi.fn(async () => undefined),
+  previewEndedCopy: vi.fn(async (): Promise<EndedCopyPreviewResult> => ENDED_PREVIEW),
+  trashEndedCopy: vi.fn(async (): Promise<EndedCopyActionResult> => ENDED_DONE),
+  keepEndedCopy: vi.fn(async (): Promise<EndedCopyActionResult> => ENDED_DONE),
   revealWorkspaceFolder: vi.fn(async () => undefined),
   openWorkspaceWindow: vi.fn(async () => undefined),
   openWorkspaceManager: vi.fn(async () => undefined),
@@ -258,5 +287,97 @@ describe("workspace manager with registered workspaces", () => {
     await user.keyboard("{Enter}");
     expect(screen.queryByTestId("workspace-remove-confirm")).toBeNull();
     expect(bridge.forgetWorkspace).not.toHaveBeenCalled();
+  });
+});
+
+describe("a copy whose share ended", () => {
+  const shareView = {
+    shareId: "share-1",
+    granterEmail: "alex@example.com",
+    subjectName: "Trip",
+    genericChatWritable: false,
+    grantedSelector: { paths: ["itinerary.md"], versionId: null, access: "view" as const },
+  };
+  const copy = (view: object = {}) =>
+    ({
+      ...KNOWN[1],
+      workspaceId: "ws-ended",
+      rootPath: "/home/sam/dohc/trip",
+      shareView: { ...shareView, ended: true, ...view },
+    }) as WorkspaceSummary;
+
+  async function openMenu(row: WorkspaceSummary) {
+    const user = userEvent.setup();
+    const onForgot = vi.fn(async () => []);
+    render(
+      <WorkspaceManager
+        workspaces={[row]}
+        current={null}
+        onForgot={onForgot}
+        onOpenWorkspace={() => {}}
+      />,
+    );
+    await user.click(await screen.findByRole("button", { name: /^More for/ }));
+    return { user, onForgot };
+  }
+
+  it("shows what exists only here before moving it to the trash", async () => {
+    const { user, onForgot } = await openMenu(copy());
+    await user.click(screen.getByRole("menuitem", { name: "Move to trash…" }));
+    expect((await screen.findByTestId("ended-copy-unsent")).textContent).toBe("mine.md in notes");
+    const dialog = screen.getByTestId("ended-copy-dialog");
+    expect(dialog.textContent).toContain("1 file may exist only on this computer:");
+    expect(dialog.textContent).toContain("1 recovery copy inside it may hold edits");
+    expect(dialog.textContent).toContain("Look in .dohc/local/recovery first.");
+    expect(dialog.textContent).toContain("restore trip from the trash");
+    expect(dialog.textContent).toContain("secrets saved for it on this computer are deleted");
+    expect(bridge.trashEndedCopy).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("ended-copy-confirm"));
+    await waitFor(() => expect(screen.queryByTestId("ended-copy-dialog")).toBeNull());
+    expect(bridge.trashEndedCopy).toHaveBeenCalledExactlyOnceWith({
+      copyId: "ws-ended",
+      previewToken: "token-1",
+    });
+    expect(bridge.keepEndedCopy).not.toHaveBeenCalled();
+    expect(onForgot).toHaveBeenCalled();
+  });
+
+  it("offers nothing to confirm when it can't tell that the share ended", async () => {
+    bridge.previewEndedCopy.mockResolvedValueOnce({
+      ok: false,
+      code: "unverified",
+      reason: "dohc can't confirm that this share ended.",
+    });
+    const { user } = await openMenu(copy());
+    await user.click(screen.getByRole("menuitem", { name: "Keep as my own files…" }));
+    expect((await screen.findByTestId("ended-copy-problem")).textContent).toContain(
+      "can't confirm",
+    );
+    expect(screen.getByTestId<HTMLButtonElement>("ended-copy-confirm").disabled).toBe(true);
+    await user.click(screen.getByTestId("ended-copy-cancel"));
+    expect(bridge.keepEndedCopy).not.toHaveBeenCalled();
+  });
+
+  it("keeps a warning on screen, and the list updates once it is read", async () => {
+    bridge.trashEndedCopy.mockResolvedValueOnce({
+      ...ENDED_DONE,
+      warning: "It stayed in the list.",
+    });
+    const { user, onForgot } = await openMenu(copy());
+    await user.click(screen.getByRole("menuitem", { name: "Move to trash…" }));
+    await screen.findByTestId("ended-copy-unsent");
+    await user.click(screen.getByTestId("ended-copy-confirm"));
+    expect((await screen.findByTestId("ended-copy-problem")).textContent).toBe(
+      "It stayed in the list.",
+    );
+    expect(onForgot).not.toHaveBeenCalled();
+    await user.click(screen.getByTestId("ended-copy-cancel"));
+    await waitFor(() => expect(onForgot).toHaveBeenCalled());
+  });
+
+  it("isn't offered for a share that hasn't ended", async () => {
+    await openMenu(copy({ ended: false }));
+    expect(screen.getByRole("menuitem", { name: "Remove from list" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: /trash|my own files/ })).toBeNull();
   });
 });

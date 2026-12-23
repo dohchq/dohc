@@ -230,12 +230,13 @@ export function createForgottenShareViews(dependencies: {
      * drops any older record for the same workspace or folder. A share view
      * dohc can't read, one without its account or server, or a folder that
      * is gone leaves no record. Throws when the profile file can't be read or
-     * written, so Forget can fail and keep the workspace listed.
+     * written, so Forget can fail and keep the workspace listed. Says whether
+     * it left a record.
      */
     async remember(
       workspace: { workspaceId: string; rootPath: string },
       shareView: ShareViewIdentity,
-    ): Promise<void> {
+    ): Promise<boolean> {
       const record = await recordOf(workspace, shareView);
       const rootPath = spelling(workspace.rootPath);
       await serial(async () => {
@@ -245,6 +246,15 @@ export function createForgottenShareViews(dependencies: {
         );
         if (record) await save([...kept, record]);
         else if (kept.length < records.length) await save(kept);
+      });
+      return record !== null;
+    },
+    /** Drops the record for this workspace, so its folder opens as an ordinary one. */
+    async drop(workspaceId: string): Promise<void> {
+      await serial(async () => {
+        const records = await load();
+        const kept = records.filter((each) => each.workspaceId !== workspaceId);
+        if (kept.length < records.length) await save(kept);
       });
     },
     /**

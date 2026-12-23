@@ -33,6 +33,12 @@ import { useWindowNotices } from "./shell/useWindowNotices";
 import { useMenuCommandsWithoutWorkspace } from "./appMenuCommands";
 import { JoinedWorkspaceMark, Titlebar, workspaceName } from "./Titlebar";
 import { TitlebarUpdateButton } from "./UpdateButton";
+import {
+  ENDED_COPY_LABELS,
+  EndedCopyDialog,
+  isEndedCopy,
+  type EndedCopyAction,
+} from "./EndedCopyDialog";
 import { ipcErrorMessage } from "./ipcError";
 import { REMOVE_FAILED, RemoveFromListDialog } from "./RemoveFromListDialog";
 import { GhostButton, IconButton, ROW_PRESS } from "./ui/controls";
@@ -160,6 +166,7 @@ function WorkspaceRow(props: {
   onOpen: () => void;
   onReveal: () => void;
   onRemove: () => void;
+  onEndedCopy: (action: EndedCopyAction) => void;
 }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const label = `More for ${workspaceName(props.workspace)}`;
@@ -241,6 +248,13 @@ function WorkspaceRow(props: {
               onSelect: props.onReveal,
             },
             { id: "remove", label: "Remove from list", onSelect: props.onRemove },
+            ...(isEndedCopy(props.workspace)
+              ? (["keep", "trash"] as const).map((action) => ({
+                  id: action,
+                  label: `${ENDED_COPY_LABELS[action]}…`,
+                  onSelect: () => props.onEndedCopy(action),
+                }))
+              : []),
           ]}
         />
       </div>
@@ -269,6 +283,10 @@ export function WorkspaceManager(props: {
   const [privacyOpen, setPrivacyOpen] = useState(false);
   const [pendingPrivacy, setPendingPrivacy] = useState<Partial<PrivacySettings>>({});
   const [removing, setRemovingState] = useState<RemovalDialog | null>(null);
+  const [endedCopy, setEndedCopy] = useState<{
+    workspace: Workspace;
+    action: EndedCopyAction;
+  } | null>(null);
   const [opening, setOpening] = useState<readonly string[]>([]);
   // Written only with the state, so two requests in one turn see each other
   // whenever React renders.
@@ -472,7 +490,8 @@ export function WorkspaceManager(props: {
       openingShare ||
       privacyOpen ||
       handoffStatus.status !== "idle" ||
-      removing !== null
+      removing !== null ||
+      endedCopy !== null
     )
       return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -491,7 +510,15 @@ export function WorkspaceManager(props: {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [currentWorkspace, handoffStatus.status, joining, openingShare, privacyOpen, removing]);
+  }, [
+    currentWorkspace,
+    handoffStatus.status,
+    joining,
+    openingShare,
+    privacyOpen,
+    removing,
+    endedCopy,
+  ]);
 
   // A failed row action is a toast and a Notices row with Try again: the list
   // stays as it was, so the row is still there to act on. Each failure has an
@@ -737,6 +764,7 @@ export function WorkspaceManager(props: {
                   onOpen={() => void open(workspace)}
                   onReveal={() => void reveal(workspace)}
                   onRemove={() => requestRemoval(workspace)}
+                  onEndedCopy={(action) => setEndedCopy({ workspace, action })}
                 />
               ))}
             </ul>
@@ -820,6 +848,17 @@ export function WorkspaceManager(props: {
           error={removing.error}
           onCancel={() => setRemoving(null)}
           onConfirm={() => void confirmRemoval(removing.workspace)}
+        />
+      ) : null}
+      {endedCopy ? (
+        <EndedCopyDialog
+          {...endedCopy}
+          onClose={() => setEndedCopy(null)}
+          onDone={async () => {
+            clearRow(endedCopy.workspace.workspaceId);
+            setEndedCopy(null);
+            await refreshAfterRemoval();
+          }}
         />
       ) : null}
       {privacyOpen && effectivePrivacy ? (

@@ -385,6 +385,14 @@ import {
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "./ipc/joinedAccountWords";
 import { createJoinedGroup } from "./workspaces/joinedGroupCreate";
+import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
+import { isInsideOrUnknown } from "./security/pathContainment";
+import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
+import {
+  findUnsentFiles,
+  type StoredCopyFile,
+  type UnsentFiles,
+} from "./workspaces/endedCopyFiles";
 import { sharedViewHistory } from "./workspaces/sharedViewHistory";
 import { memberOperations } from "./ipc/memberOperations";
 import { createMemberAppsActions } from "./ipc/memberAppsActions";
@@ -609,6 +617,7 @@ import {
   createWorkspaceFolder,
   createWorkspaceFolderWithFreshness,
   joinFolderIdentity,
+  movableWorkspaceFolder,
   type CreatedWorkspace,
 } from "./workspaces/createWorkspaceFolder";
 import { createFolder } from "./workspaces/workspaceFiles";
@@ -842,6 +851,7 @@ import {
 } from "./workspaces/cloudLogin";
 import { createServerAccountDeletion } from "./workspaces/serverAccountDeletion";
 import { registerServerAccountIpc } from "./ipc/serverAccountIpc";
+import { registerEndedCopyIpc } from "./ipc/endedCopyIpc";
 import {
   canonicalCloudOrigin,
   insecureLoopbackServersForTests,
@@ -887,6 +897,7 @@ import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
   RelayUnauthorizedError,
+  ShareUnavailableError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { type ShareAccess, visibleSharePath } from "@dohc/security-contract/share-selector";
@@ -3200,16 +3211,18 @@ function registerReservedPhysicalWorkspace(
   return binding;
 }
 
+async function removeWorkspaceSecrets(workspaceId: string): Promise<void> {
+  const [secrets, approvals] = await Promise.allSettled([
+    localWorkspaceSecrets().clearWorkspace(workspaceId),
+    localHttpApprovals().clearWorkspace(workspaceId),
+  ]);
+  if (secrets.status === "rejected") throw secrets.reason;
+  if (approvals.status === "rejected") throw approvals.reason;
+}
+
 const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
   retireBinding: (binding, retirement) => workspaceAuthorities.retireBinding(binding, retirement),
-  removeSecrets: async (workspaceId) => {
-    const [secrets, approvals] = await Promise.allSettled([
-      localWorkspaceSecrets().clearWorkspace(workspaceId),
-      localHttpApprovals().clearWorkspace(workspaceId),
-    ]);
-    if (secrets.status === "rejected") throw secrets.reason;
-    if (approvals.status === "rejected") throw approvals.reason;
-  },
+  removeSecrets: removeWorkspaceSecrets,
   findWorkspace,
   removeWorkspace: (workspaceId) => {
     removeWorkspace(workspaceId);
@@ -3252,6 +3265,32 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     ),
 });
 
+// What the server says now about a copy that looks ended. Only the grant's own
+// route proves an end: it answers a removed grant with its own code, so a
+// proxy's 404 or another account's refusal never reads as one.
+async function endedShareStanding(
+  workspaceId: string,
+  view: ShareViewIdentity,
+): Promise<ShareStanding> {
+  await warmCredentialCache().catch(() => undefined);
+  const credentials = cachedCredentials;
+  if (!joinedByAccount(view, credentials)) return "unknown";
+  try {
+    await fetchShareViewAccess({
+      relay: { baseUrl: credentials.relayUrl, token: credentials.token },
+      shareId: view.shareId,
+      signal: AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS),
+    });
+  } catch (error) {
+    return error instanceof ShareUnavailableError ? "removed" : "unknown";
+  }
+  // The copy still says it ended, so let it find the share again.
+  void recheckRemovedShares(workspaceId).catch((error: unknown) =>
+    console.warn(`[desktop] share removal recheck for ${workspaceId}:`, error),
+  );
+  return "open";
+}
+
 // Forget: close every handle the app holds on the workspace and drop its
 // registry row. The folder is untouched; opening it again re-adopts the
 // manifest and its identity, and a share view's folder opens as that share.
@@ -3260,9 +3299,80 @@ const forgetWorkspace = createWorkspaceForget({
   findWorkspace,
   removePhysicalWorkspace,
   forgottenShareViews,
+  shareStanding: endedShareStanding,
+  removeSecrets: removeWorkspaceSecrets,
   clearNotices: (workspaceId) => chatDispatchNotices.clearWorkspace(workspaceId),
   notifyRenderer,
 });
+
+// A copy whose share or membership ended. Its window and the CLI share these.
+const endedCopies = createEndedCopies({
+  findWorkspace,
+  listWorkspaces,
+  shareStanding: endedShareStanding,
+  folderIdentity: (workspace) =>
+    movableWorkspaceFolder({ ...workspace, homeDir: effectiveHome(), stateDir: stateDir() }),
+  isInside: isInsideOrUnknown,
+  unsentFiles: (workspace) => endedCopyUnsentFiles(workspace),
+  hasTyping: async (workspaceId) => {
+    await flushTypingCheckpoints(workspaceId);
+    return hasWorkspaceLiveDrafts(join(stateDir(), "live-draft-recovery"), workspaceId);
+  },
+  hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
+  removeSecrets: removeWorkspaceSecrets,
+  setShareView: setWorkspaceShareView,
+  currentBinding: (workspaceId) => workspaceAuthorities.currentBinding(workspaceId),
+  removePhysicalWorkspace,
+  forgottenShareViews,
+  trashItem: (path) => shell.trashItem(path),
+  removed: (workspaceId) => {
+    chatDispatchNotices.clearWorkspace(workspaceId);
+    notifyNoticesChanged();
+    refreshNativeWorkspaceSurfaces();
+    notifyRenderer();
+  },
+  logError: (message, error) => console.warn(message, error),
+});
+
+// The files of an ended copy its share may not hold: deliveries the server
+// never confirmed, what earlier steps recorded, and files on disk that differ
+// from the copy's store. Every read leaves the copy as it is.
+async function endedCopyUnsentFiles(listed: RegistryEntry): Promise<UnsentFiles> {
+  const view = listed.shareView!;
+  const reported = [...(view.unsavedPaths ?? []), ...(view.unconfirmedChanges?.paths ?? [])];
+  let complete = view.unsavedPaths !== null && view.unconfirmedChanges?.unchecked !== true;
+  let stored: StoredCopyFile[] | null = null;
+  try {
+    await desktopEngine.startup;
+    await withPhysicalWorkspaceOperation(listed.workspaceId, async ({ workspace }) => {
+      const grantedSelector = recordedShareSelector(view.grantedSelector);
+      if (!grantedSelector) throw new Error("This copy's share record is damaged.");
+      const { workspaceId, rootPath, attachmentId } = workspace;
+      const store = receivedShareEngine.storeFor({
+        engineWorkspaceId: workspaceId,
+        rootPath,
+        attachmentId,
+      });
+      // A copy keeps its files on main, even when the share was of a saved version.
+      stored = await store.listTextFileMetadata({ workspaceId, versionId: "main" });
+      const [unconfirmed, debt] = await Promise.all([
+        store.listUnconfirmedSharePaths({
+          workspaceId,
+          shareId: view.shareId,
+          grantedSelector: { ...grantedSelector, versionId: null },
+        }),
+        readSharedViewProjectionDebt(rootPath, view.shareId),
+      ]);
+      reported.push(...unconfirmed.paths, ...debt.pendingPaths, ...debt.collisionPaths);
+      if (unconfirmed.unchecked || debt.pullInFlight) complete = false;
+    });
+  } catch (error) {
+    console.warn("[desktop] could not read an ended copy's records", error);
+    complete = false;
+  }
+  const files = await findUnsentFiles({ rootPath: listed.rootPath, stored, reported });
+  return { ...files, complete: complete && files.complete };
+}
 
 const createJoinedWorkspace = createJoinedWorkspaceRunner({
   canonicalizeRoot: canonicalWorkspaceRoot,
@@ -8852,6 +8962,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     telemetry.markActive();
   },
   serverAccount: serverAccountDeletion,
+  endedCopies,
   dataset: doors.dataset,
   ownerAppPublication: doors.ownerAppPublication,
   ownerAppResponses: doors.ownerAppResponses,
@@ -10232,6 +10343,11 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         powerMonitor.on("resume", () => activity.reconnectCloudSyncs("all"));
         powerMonitor.on("resume", finalizeOpenWorkSummaries);
         powerMonitor.on("unlock-screen", finalizeOpenWorkSummaries);
+        void endedCopies
+          .restoreInterrupted()
+          .catch((error: unknown) =>
+            console.warn("[desktop] Could not check interrupted moves of ended copies:", error),
+          );
         for (const workspace of listWorkspaces()) {
           if (workspace.remote === undefined && workspace.shareView === undefined) continue;
           if (overlapsStateFolder(workspace.rootPath, stateDir())) continue;
@@ -11052,6 +11168,9 @@ function registerIpcHandlers(): AgentDoors {
   registerSystemPrivacySettingsIpc(operationBoundary, process.platform, (url) =>
     shell.openExternal(url),
   );
+  registerEndedCopyIpc(operationBoundary, endedCopies, (path) =>
+    shell.showItemInFolder(resolve(path)),
+  );
   registerServerAccountIpc(
     operationBoundary,
     serverAccountDeletion,
@@ -11287,7 +11406,8 @@ function registerIpcHandlers(): AgentDoors {
       prioritizePreferredWorkspace(workspaces, event.sender),
     thisComputer,
     createWorkspaceFolder: createWorkspaceFolderWithFreshness,
-    forgetWorkspace,
+    forgetWorkspace: (workspaceId) =>
+      endedCopies.removeFromList(workspaceId, () => forgetWorkspace(workspaceId)),
     showItemInFolder: (path) => shell.showItemInFolder(path),
     forgetAccessSaved: async (workspaceId) => {
       const view = findWorkspace(workspaceId)?.shareView;

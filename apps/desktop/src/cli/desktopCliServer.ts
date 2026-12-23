@@ -319,6 +319,7 @@ interface DesktopCliServerDependencies<State> {
   recordSuccess?: CliServerOptions["recordSuccess"];
   onToolInvoked?: CliServerOptions["onToolInvoked"];
   serverAccount?: CliServerOptions["serverAccount"];
+  endedCopies?: CliServerOptions["endedCopies"];
   // Collections, app responses and app publication run in the operation the
   // call was admitted to.
   dataset?(
@@ -1839,6 +1840,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       recordSuccess: dependencies.recordSuccess,
       onToolInvoked: dependencies.onToolInvoked,
       serverAccount: dependencies.serverAccount,
+      endedCopies: dependencies.endedCopies,
       stateDir: stateDir(),
       listWorkspaces: () =>
         listWorkspaces().map(({ workspaceId, rootPath, shareView }) => ({

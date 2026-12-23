@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCliArguments } from "./args";
+import { renderCliResult } from "./render";
 
 it("parses Access refresh without operands", () => {
   expect(parseCliArguments(["access", "refresh"], {})).toMatchObject({ verb: "accessRefresh" });
@@ -818,4 +819,38 @@ it("parses browser verbs from JSON or stdin and rejects invalid action or profil
     ],
   ])
     expect(() => parseCliArguments(args, {})).toThrow();
+});
+
+it("needs a preview's token to trash or keep an ended share's copy, and prints what only it holds", () => {
+  expect(parseCliArguments(["ended-copy", "preview", "ws-1"], {})).toMatchObject({
+    verb: "endedCopyPreview",
+    copyId: "ws-1",
+  });
+  for (const [action, verb] of [
+    ["trash", "endedCopyTrash"],
+    ["keep", "endedCopyKeep"],
+  ] as const) {
+    expect(() => parseCliArguments(["ended-copy", action, "ws-1"], {})).toThrow("--preview-token");
+    expect(() => parseCliArguments(["ended-copy", action], {})).toThrow("workspace id");
+    expect(
+      parseCliArguments(["ended-copy", action, "ws-1", "--preview-token", "t1"], {}),
+    ).toMatchObject({ verb, copyId: "ws-1", previewToken: "t1" });
+  }
+  const text = renderCliResult("endedCopyPreview", {
+    ...{ ok: true, copyId: "ws-1", name: "Trip", folder: "/files/Trip", membership: true },
+    ...{ unsent: ["a.md"], unsentTotal: 3, unsentComplete: false },
+    ...{ recoveryCopies: 2, recoveryFolders: [".dohc/local/recovery"] },
+    ...{ typing: true, secrets: true, previewToken: "t1" },
+  } as const);
+  for (const part of [
+    "Your membership ended.",
+    "2 recovery copies may hold edits the owner never got.",
+    "  .dohc/local/recovery",
+    "3 files may exist only here:\n  a.md\n  and 2 more",
+    "couldn't check every file",
+    "That can't be undone.",
+    "dohc ended-copy trash ws-1 --preview-token t1",
+    "dohc ended-copy keep ws-1 --preview-token t1",
+  ])
+    expect(text).toContain(part);
 });

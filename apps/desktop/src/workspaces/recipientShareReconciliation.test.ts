@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import {
   exactReceivedShareIsActive,
+  recipientShareNeedsRecheck,
   reconcileRecipientSharesAfterLookup,
   readReceivedShareListing,
   reconcileRecipientShares,
@@ -230,6 +231,24 @@ describe("reconcileRecipientShares", () => {
       }),
     );
     expect(after?.shareMounts?.[0]?.grantedSelector).toBe(selector);
+  });
+
+  it("never resumes a copy the person moved to the trash or kept", () => {
+    const left = entry({
+      shareView: {
+        shareId: "view",
+        granterEmail: null,
+        genericChatWritable: false,
+        grantedSelector: selector,
+        ended: true,
+        detached: "trash",
+        relayUrl: credentials.relayUrl!,
+      },
+    });
+    expect(
+      reconcileRecipientShares(left, listing(["view"]), credentials, new Set(["view"])),
+    ).toBeNull();
+    expect(recipientShareNeedsRecheck(left)).toBe(false);
   });
 
   it("does not speak for records pinned to another relay or account", () => {

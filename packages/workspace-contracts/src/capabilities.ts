@@ -1127,6 +1127,15 @@ const LISTED_CAPABILITIES = {
   "device.update.check": capability("Check for a dohc update."),
   "device.update.download": capability("Download the dohc update the last check found."),
   "device.update.install": capability("Restart dohc into the downloaded update."),
+  "device.ended.copy.preview": capability(
+    "Check that a received copy's share or membership ended, and list its files that may exist only on this computer.",
+  ),
+  "device.ended.copy.trash": capability(
+    "Move a received copy whose share or membership ended to this computer's trash.",
+  ),
+  "device.ended.copy.keep": capability(
+    "Keep the files of a received copy whose share or membership ended as the person's own folder.",
+  ),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders."),
   "account.delete.preview": capability(
     "Review what deleting the connected server account removes.",

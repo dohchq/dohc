@@ -126,6 +126,12 @@ export function isUpdateRequest(request: CliRequest): request is UpdateRequest {
   return (UPDATE_VERBS as readonly string[]).includes(request.verb);
 }
 
+const ENDED_COPY_VERBS = ["endedCopyPreview", "endedCopyTrash", "endedCopyKeep"] as const;
+export type EndedCopyRequest = Extract<CliRequest, { verb: (typeof ENDED_COPY_VERBS)[number] }>;
+export function isEndedCopyRequest(request: CliRequest): request is EndedCopyRequest {
+  return (ENDED_COPY_VERBS as readonly string[]).includes(request.verb);
+}
+
 type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
 function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
   return isDeclaredVerb(request.verb);
@@ -133,10 +139,12 @@ function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
 
 type DeviceRequest =
   | UpdateRequest
+  | EndedCopyRequest
   | Extract<CliRequest, { verb: "accountDeletePreview" | "accountDelete" | "workspaceStatus" }>;
 function isDeviceRequest(request: CliRequest): request is DeviceRequest {
   return (
     isUpdateRequest(request) ||
+    isEndedCopyRequest(request) ||
     request.verb === "accountDeletePreview" ||
     request.verb === "accountDelete" ||
     request.verb === "workspaceStatus"

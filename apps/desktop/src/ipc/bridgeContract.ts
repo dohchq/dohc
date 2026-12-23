@@ -141,6 +141,12 @@ import {
   UpdateCheckResult,
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
+import {
+  EndedCopyActionInput,
+  EndedCopyActionResult,
+  EndedCopyInput,
+  EndedCopyPreviewResult,
+} from "@dohc/workspace-contracts/ended-copy";
 export {
   UpdateActionResult,
   UpdateCheckResult,
@@ -9801,6 +9807,36 @@ export const serverAccountOperations = {
     channel: "desktop:retry-server-account-disconnect",
     payload: z.object({}).strict(),
     result: z.null(),
+    guard: "trusted-sender",
+  },
+} as const satisfies OperationTable;
+
+// A copy whose share or membership ended: what it still holds, then moving it
+// to the trash or keeping its files. Both need the preview's token. Manage
+// workspaces names a copy no window has open, so main finds and checks it.
+export const endedCopyOperations = {
+  previewEndedCopy: {
+    capabilityId: "device.ended.copy.preview",
+    scope: "device",
+    channel: "desktop:preview-ended-copy",
+    payload: EndedCopyInput,
+    result: EndedCopyPreviewResult,
+    guard: "trusted-sender",
+  },
+  trashEndedCopy: {
+    capabilityId: "device.ended.copy.trash",
+    scope: "device",
+    channel: "desktop:trash-ended-copy",
+    payload: EndedCopyActionInput,
+    result: EndedCopyActionResult,
+    guard: "trusted-sender",
+  },
+  keepEndedCopy: {
+    capabilityId: "device.ended.copy.keep",
+    scope: "device",
+    channel: "desktop:keep-ended-copy",
+    payload: EndedCopyActionInput,
+    result: EndedCopyActionResult,
     guard: "trusted-sender",
   },
 } as const satisfies OperationTable;
