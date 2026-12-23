@@ -6036,7 +6036,11 @@ async function watchRecordedSchedules(): Promise<void> {
   for (const { workspaceId, record } of await scheduleRecords.readAll()) {
     const workspace = findWorkspace(workspaceId);
     if (workspace === null || workspace.shareView !== undefined)
-      await scheduleRecords.save(workspaceId, null);
+      await scheduleRecords
+        .save(workspaceId, null)
+        .catch((error: unknown) =>
+          console.warn(`[desktop] Schedules: remove the record of "${workspaceId}":`, error),
+        );
     else automationScheduler.watch(workspaceId, record);
   }
   await refreshDispatchTray();
