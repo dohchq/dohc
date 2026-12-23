@@ -13,7 +13,7 @@ export function artifact(name) {
   const dir = join(process.env.RUNNER_TEMP, `artifact-${name}`);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "a.zip"), gh(`${api}/artifacts/${found[0].id}/zip`));
-  execFileSync(process.platform === "win32" ? "tar" : "unzip", process.platform === "win32" ? ["-xf", "a.zip"] : ["-qo", "a.zip"], { cwd: dir });
+  execFileSync(process.platform === "win32" ? "C:\\Windows\\System32\\tar.exe" : "unzip", process.platform === "win32" ? ["-xf", "a.zip"] : ["-qo", "a.zip"], { cwd: dir });
   return dir;
 }
 const until = async (names, minutes, each) => {

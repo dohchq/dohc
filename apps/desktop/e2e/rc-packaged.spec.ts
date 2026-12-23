@@ -4,8 +4,8 @@
 // The app is started the way its packaged checks start it: its own profile, --dohc-isolated-test and a
 // debugging port. No DOHC_ test setting reaches it. Every address, code and link stays out of the output.
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
-import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -19,6 +19,7 @@ import {
   createCanvasList,
   openCanvasSyncSettings,
   openHomeFile,
+  openHomeHistory,
   placeCanvasFile,
 } from "./helpers/workspace";
 
@@ -54,6 +55,8 @@ interface Computer {
   browser?: Browser;
   page: Page;
   errors: string[];
+  /** The installed app as a person starts it: its default profile, and it handles dohc links. */
+  installed?: true;
 }
 
 function computer(name: string, app = APP): Computer {
@@ -75,16 +78,21 @@ async function start(pc: Computer): Promise<Page> {
         !/^(DOHC_|RC_|ELECTRON_|NODE_|GITHUB_|ACTIONS_|RUNNER_|GH_|PLAYWRIGHT|CLAUDE|CODEX|XDG_|HOMEDRIVE|HOMEPATH|CI$)/iu.test(key),
     ),
   ) as Record<string, string>;
-  Object.assign(env, {
-    HOME: pc.home,
-    USERPROFILE: pc.home,
-    APPDATA: join(pc.home, "AppData", "Roaming"),
-    LOCALAPPDATA: join(pc.home, "AppData", "Local"),
-  });
+  if (!pc.installed)
+    Object.assign(env, {
+      HOME: pc.home,
+      USERPROFILE: pc.home,
+      APPDATA: join(pc.home, "AppData", "Roaming"),
+      LOCALAPPDATA: join(pc.home, "AppData", "Local"),
+    });
   const began = Date.now();
   const child = spawn(
     pc.app,
-    [`--user-data-dir=${pc.profile}`, "--dohc-isolated-test", "--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1"],
+    [
+      ...(pc.installed ? [] : [`--user-data-dir=${pc.profile}`, "--dohc-isolated-test"]),
+      "--remote-debugging-port=0",
+      "--remote-debugging-address=127.0.0.1",
+    ],
     { env, stdio: ["ignore", "pipe", "pipe"], cwd: pc.home },
   );
   let log = "";
@@ -340,6 +348,142 @@ async function secondComputer(pc: Computer, who: ReturnType<typeof person>, web:
   return homeOf(pc);
 }
 
+// --- A home from 0.4.0 ---------------------------------------------------------
+const historyKeys = (page: Page, workspaceId: string) =>
+  page.evaluate(async (id) => {
+    const keys: string[] = [];
+    let cursor: unknown;
+    for (let turn = 0; turn < 20; turn += 1) {
+      const result = await (window as unknown as Api).dohcDesktop.listHistory({
+        workspaceId: id,
+        limit: 50,
+        ...(cursor ? { cursor: cursor as never } : {}),
+      });
+      if (result.status !== "ready") throw new Error(`History answered ${result.status}.`);
+      for (const entry of result.entries)
+        if (entry.kind === "file") keys.push(`file ${JSON.stringify(entry.moment.id)} ${entry.moment.path}`);
+        else if (entry.kind === "collection") keys.push(`list ${entry.name} ${JSON.stringify(entry.change)}`);
+      if (!result.nextCursor) break;
+      cursor = result.nextCursor;
+    }
+    return keys;
+  }, workspaceId);
+function filesIn(root: string): Record<string, string> {
+  const found: Record<string, string> = {};
+  for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue;
+    const path = join(entry.parentPath, entry.name);
+    const name = path.slice(root.length + 1).replaceAll("\\", "/");
+    if (!name.startsWith(".dohc/")) found[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
+  }
+  return found;
+}
+function installNew() {
+  const from = need("RC_NEW");
+  if (process.platform === "win32") execFileSync(from, ["/S"], { stdio: "ignore", timeout: 180_000 });
+  else {
+    execFileSync("rm", ["-rf", "/Applications/dohc.app"]);
+    execFileSync("ditto", [from, "/Applications/dohc.app"]);
+  }
+}
+
+test("a home made with 0.4.0 updates to this version", async () => {
+  test.skip(process.env.RC_OLD !== "1", "0.4.0 is not installed here.");
+  const pc = computer("upgrade");
+  const old = await launch(pc);
+  await expect(old.getByRole("heading", { name: "Create a workspace" })).toBeVisible({ timeout: 60_000 });
+  await old.getByLabel("Workspace name").fill("Old home");
+  const make = old.getByRole("button", { name: /^Create (workspace|and play)$/u });
+  await expect(make).toBeEnabled();
+  if ((await make.innerText()).includes("play"))
+    await old.getByTestId("workshop-island").locator('[role="switch"],[role="checkbox"],input').first().click();
+  await old.getByRole("button", { name: "Create workspace", exact: true }).click();
+  await ready(old);
+  const home = await homeOf(pc);
+  const trip = join(home.rootPath, "Trip.md");
+  for (const text of ["First plan.", "Second plan.", "Third plan."]) {
+    writeFileSync(trip, `# Trip\n\n${text}\n`);
+    await delay(7_000);
+  }
+  mkdirSync(join(home.rootPath, "Drawings"), { recursive: true });
+  const shape = {
+    id: "one", type: "rectangle", x: 80, y: 80, width: 240, height: 120, angle: 0, strokeColor: "#1e1e1e",
+    backgroundColor: "#ffc9c9", fillStyle: "solid", strokeWidth: 2, strokeStyle: "solid", roughness: 1, opacity: 100,
+    groupIds: [], frameId: null, roundness: null, seed: 1, version: 1, versionNonce: 1, isDeleted: false,
+    boundElements: null, updated: 1, link: null, locked: false,
+  };
+  writeFileSync(
+    join(home.rootPath, "Drawings", "Map.excalidraw"),
+    JSON.stringify({ type: "excalidraw", version: 2, source: "rc", elements: [shape], appState: {}, files: {} }),
+  );
+  await old.keyboard.press("ControlOrMeta+k");
+  await old.getByTestId("command-palette").getByRole("option", { name: "New Collection", exact: true }).click();
+  const dialog = old.getByTestId("new-collection-dialog");
+  await dialog.getByLabel("Collection name").fill("Volunteers");
+  await dialog.getByTestId("new-collection-create").click();
+  const list = old.getByRole("region", { name: "Volunteers", exact: true });
+  for (const name of ["Linh", "Zoe"]) {
+    await list.getByRole("grid").getByRole("button", { name: "Add record", exact: true }).click();
+    const input = list.locator("[data-cell-editor] input");
+    await input.fill(name);
+    await input.press("Enter");
+    await expect(list.getByRole("grid")).toContainText(name);
+    await old.keyboard.press("Escape");
+  }
+  await delay(5_000);
+  await shoot(old, "old-list");
+  const before = await historyKeys(old, home.workspaceId);
+  say(`0.4.0 recorded ${before.length} history entries`);
+  expect(before.filter((key) => key.startsWith("file") && key.endsWith(" Trip.md")).length).toBeGreaterThanOrEqual(3);
+  await stop(pc);
+  const files = filesIn(home.rootPath);
+  say(`files: ${Object.keys(files).join(", ")}`);
+
+  installNew();
+  const page = await launch(pc);
+  await ready(page);
+  await shoot(page, "updated-first-open");
+  expect((await homeOf(pc)).workspaceId).toBe(home.workspaceId);
+  const now = filesIn(home.rootPath);
+  for (const [name, hash] of Object.entries(files)) expect(now[name], name).toBe(hash);
+  say(`files added by the update: ${Object.keys(now).filter((name) => !files[name]).join(", ") || "none"}`);
+  const after = await historyKeys(page, home.workspaceId);
+  const part = (key: string) => (key.startsWith("file") ? key : key.slice(0, 40));
+  const kept = new Set(after.map(part));
+  expect(before.filter((key) => !kept.has(part(key)))).toEqual([]);
+  say(`history after the update: ${after.length} entries, none lost`);
+
+  await createCanvas(page);
+  await placeCanvasFile(page, "Trip.md");
+  await expect(page.getByText("Third plan.").first()).toBeVisible();
+  await typeInto(pc, "Trip.md", " Typed after the update.");
+  await within("an edit after the update is on disk", 60, () => read(home.rootPath, "Trip.md").includes("Typed after the update."));
+  await closeHomeFile(page);
+  await openHomeFile(page, "Drawings/Map.excalidraw");
+  await expect(page.getByTestId("canvas-file-modal").locator("canvas").first()).toBeVisible({ timeout: 60_000 });
+  await shoot(page, "updated-drawing");
+  await closeHomeFile(page);
+  await page.getByRole("button", { name: "Add", exact: true }).click();
+  const picker = page.getByRole("dialog", { name: "Add to canvas" });
+  await picker.getByRole("button", { name: "Table", exact: true }).click();
+  await shoot(page, "updated-add-table");
+  await picker.getByText("Volunteers", { exact: true }).first().click();
+  const widget = page.getByRole("article", { name: "Volunteers", exact: true });
+  await expect(widget).toContainText("Linh", { timeout: 60_000 });
+  await expect(widget).toContainText("Zoe");
+  await shoot(page, "updated-canvas");
+  await openHomeHistory(page);
+  await shoot(page, "updated-history");
+  await page.keyboard.press("Escape");
+
+  await stop(pc);
+  await launch(pc);
+  await ready(pc.page);
+  await expect(pc.page.getByRole("article", { name: "Volunteers", exact: true })).toContainText("Linh", { timeout: 60_000 });
+  expect(read(home.rootPath, "Trip.md")).toContain("Typed after the update.");
+  expect(pc.errors).toEqual([]);
+});
+
 test("two computers and a browser", async () => {
   const ana = person("Ana");
   const one = computer("ana-one");
@@ -513,7 +657,87 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   const mail = await mailTo(ben.email);
   const url = /^Open canvas:\r?\n(\S+)/mu.exec(mail.text)?.[1];
   if (!url) throw new Error("The invitation email holds no canvas address.");
-  // The second half needs the operating system's own browser, dialogs and link handler. link.mjs reads this file.
-  writeFileSync(join(out, "invitation.json"), JSON.stringify({ url, email: ben.email, name: ben.name, title, owner: ana.email }));
   say("the invitation email arrived with a canvas address");
+  await stop(owner);
+
+  // The guest has dohc installed and has opened it once. macOS could hand the link to a second copy of the app.
+  if (mac) rmSync(APP_B, { recursive: true, force: true });
+  const guest: Computer = { ...computer("ben-guest"), installed: true };
+  guest.profile = mac
+    ? join(homedir(), "Library", "Application Support", "dohc")
+    : join(process.env.APPDATA!, "dohc");
+  await launch(guest);
+  await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
+  await stop(guest);
+
+  const visitor = await (await browserFor({ viewport: null })).newPage();
+  await visitor.goto(url);
+  const open = visitor.getByRole("link", { name: "Open in dohc", exact: true });
+  await expect(open).toBeVisible();
+  await expect(visitor.locator("body")).not.toContainText(ana.email);
+  await shoot(visitor, "invitation-page");
+
+  await test.step("with dohc closed, the link starts it", async () => {
+    expect(runningApps()).toBe(0);
+    await open.click();
+    await within("dohc started from the link", 60, () => runningApps() > 0);
+    await delay(20_000);
+    screenshotDesktop("link-cold-start");
+    if (mac) execFileSync("pkill", ["-f", "/Applications/dohc.app/Contents/MacOS/dohc"]);
+    else execFileSync("taskkill", ["/IM", "dohc.exe", "/T", "/F"], { stdio: "ignore" });
+    await within("dohc closed", 30, () => runningApps() === 0);
+  });
+
+  await test.step("with dohc open, the link brings the invitation, and signing in opens the canvas", async () => {
+    await launch(guest);
+    await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
+    await visitor.bringToFront();
+    await open.click();
+    const card = guest.page.getByTestId("share-handoff-surface");
+    await expect(card).toContainText("Sign in with the email address the invitation was sent to.", { timeout: 60_000 });
+    await shoot(guest.page, "guest-invitation");
+    await guest.page.getByTestId("cloud-connect-start").click();
+    const code = guest.page.getByTestId("cloud-user-code");
+    await expect(code).toBeVisible({ timeout: 60_000 });
+    const account = await (await browserFor()).newPage();
+    await account.goto(`${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`);
+    await signUp(account, ben);
+    const approve = account.getByRole("button", { name: /^approve|allow/i });
+    await expect(approve).toBeVisible();
+    await approve.click();
+    const invitation = guest.page.getByTestId("canvas-invitation");
+    await expect(invitation).toContainText(ana.email, { timeout: 60_000 });
+    await expect(invitation).toContainText(title);
+    await shoot(guest.page, "guest-card");
+    await guest.page.getByTestId("canvas-invitation-open").click();
+    await expect(guest.page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", { timeout: 120_000 });
+    await shoot(guest.page, "guest-canvas");
+  });
+  expect([...owner.errors, ...guest.errors]).toEqual([]);
 });
+
+function runningApps(): number {
+  if (process.platform === "win32") {
+    const list = execFileSync("tasklist", ["/FI", "IMAGENAME eq dohc.exe", "/FO", "CSV", "/NH"], { encoding: "utf8" });
+    return count(list, '"dohc.exe"');
+  }
+  try {
+    return execFileSync("pgrep", ["-f", "/Applications/dohc.app/Contents/MacOS/dohc"], { encoding: "utf8" }).trim().split("\n").length;
+  } catch {
+    return 0;
+  }
+}
+function screenshotDesktop(name: string) {
+  const path = join(out, `${String(++shots).padStart(2, "0")}-${name}.png`);
+  try {
+    if (mac) execFileSync("screencapture", ["-x", path]);
+    else
+      execFileSync("powershell", [
+        "-NoProfile",
+        "-Command",
+        `Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $b=[Windows.Forms.SystemInformation]::VirtualScreen; $i=New-Object Drawing.Bitmap $b.Width,$b.Height; $g=[Drawing.Graphics]::FromImage($i); $g.CopyFromScreen($b.Location,[Drawing.Point]::Empty,$b.Size); $i.Save('${path}')`,
+      ]);
+  } catch (error) {
+    say(`no desktop screenshot: ${String(error).slice(0, 120)}`);
+  }
+}

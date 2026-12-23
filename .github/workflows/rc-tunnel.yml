@@ -1,0 +1,29 @@
+# Measures how soon a temporary address gets a DNS record. Prints no address. Never merges.
+name: Release candidate address check
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-tunnel.yml']
+permissions: {}
+jobs:
+  address:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy: { fail-fast: false, matrix: { mode: [quic, http2, quic-early-server] } }
+    steps:
+      - run: |
+          curl -fsSL -o c https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64; chmod +x c; ./c --version
+          mkdir w; echo ok > w/index.html
+          [[ "${{ matrix.mode }}" == quic-early-server ]] && { (cd w && python3 -m http.server 1791 --bind 127.0.0.1 > /dev/null 2>&1 &) ; sleep 1; }
+          p="${{ matrix.mode }}"; p="${p%%-*}"
+          ./c tunnel --no-autoupdate --protocol "$p" --url http://127.0.0.1:1791 > log 2>&1 &
+          for _ in $(seq 40); do n="$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' log | grep -v //api | head -1)"; [[ -n "$n" ]] && break; sleep 1; done
+          h="${n#https://}"; echo "::add-mask::$h"; echo "::add-mask::${h%%.*}"
+          echo "distinct names in the log: $(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' log | sort -u | wc -l), length ${#h}"
+          for s in $(seq 0 5 90); do
+            a="$(dig +short +time=2 +tries=1 @kevin.ns.cloudflare.com "$h" A | wc -l)"; b="$(dig +noall +comments +time=2 +tries=1 @marjory.ns.cloudflare.com "$h" A | grep -oE 'status: [A-Z]+')"
+            echo "$s s: first $a records, second $b"; [[ "$a" -gt 0 ]] && break; sleep 5
+          done
+          sed -E "s#[a-z0-9-]+\.trycloudflare\.com#[address]#g" log | grep -vE 'precheck|---|\|' | cut -c1-200 | tail -15
+          sleep 3; curl -s -o /dev/null -m 15 -w 'answer %{http_code}\n' "$n" || true
+          kill %1 2>/dev/null || pkill -f './c tunnel' || true
