@@ -47,6 +47,8 @@ export interface RecordChange {
     | { readonly kind: "saving" }
     | ChangeAnswer
     | { readonly kind: "failed"; readonly problem: ReadProblem };
+  /** Reload has read the record since, so entering this again replaces what the record holds now. */
+  readonly reread?: true;
 }
 
 /** A field of the open record as its editor opened: its value then, and the version and rules a change names. */
@@ -201,13 +203,16 @@ export interface WorkspaceCollections {
   changes(): ReadonlyMap<string, RecordChange>;
   /** A field of the open record as its editor starts, or null when the phone can't change it. */
   edit(fieldId: string): FieldEdit | null;
-  /** Sends `value` as `edit` opened it, unless the record's last change blocks it (`changeBlocks`). */
+  /**
+   * Sends `value` as `edit` opened it. False when it took nothing: the home closed since, or the record's last change
+   * blocks this one (`changeBlocks`).
+   */
   change(
     edit: FieldEdit,
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): void;
+  ): boolean;
   uploadAttachment(
     input: Omit<AttachmentUpload, "datasetId" | "revision" | "revisionSha256"> & {
       readonly revision?: number;
@@ -220,8 +225,13 @@ export interface WorkspaceCollections {
   /** Drops a change that isn't saving. */
   discard(key: string): void;
   undo(key: string): void;
-  /** Reads the Collection's rules and the open record again, and drops its change. False when that failed. */
+  /** Reads the Collection's rules and the open record again. False when that failed. A change that didn't save stays. */
   reloadRecord(): Promise<boolean>;
+  /**
+   * After Reload, lets a change that didn't save be entered again over the record as it is now. False when it's no
+   * longer the record's last change, or its field takes no change any more.
+   */
+  reopen(change: RecordChange): boolean;
   actions(): ReadonlyMap<string, RecordAction>;
   /** Adds a record to the table on screen and lists it first; true if it opened, as no other record did meanwhile. */
   create(values?: Readonly<Record<string, RecordValue>>): Promise<boolean>;
@@ -336,10 +346,12 @@ export function createWorkspaceCollections(
     });
     if (now.tableId === tableId && queriedRows(now)) void read("refresh", false);
   };
+  const takes = (key: string, fieldId: string) =>
+    isLive() && !busy(key) && !changeBlocks(changes.get(key), fieldId);
   // An answer lands only while its change is still the record's, so one Discard dropped, or a store cleared, never
   // comes back.
   async function send(key: string, entry: Omit<RecordChange, "state">) {
-    if (!isLive() || busy(key) || changeBlocks(changes.get(key), entry.change.fieldId)) return;
+    if (!takes(key, entry.change.fieldId)) return;
     const sent: RecordChange = { ...entry, state: { kind: "saving" } };
     setChange(key, sent);
     const lands = () => isLive() && changes.get(key) === sent;
@@ -802,12 +814,15 @@ export function createWorkspaceCollections(
       };
     },
     change({ field, from }, value, relationLabels, fileNames) {
-      void send(recordKey(from.datasetId, from.tableId, from.recordId), {
+      const key = recordKey(from.datasetId, from.tableId, from.recordId);
+      if (!takes(key, from.fieldId)) return false;
+      void send(key, {
         change: { ...from, value, idempotencyKey: crypto.randomUUID() },
         reversible: field.reversible,
         ...(relationLabels ? { relationLabels } : {}),
         ...(fileNames ? { fileNames } : {}),
       });
+      return true;
     },
     uploadAttachment(input, signal) {
       const description = view?.description;
@@ -841,9 +856,6 @@ export function createWorkspaceCollections(
       const { datasetId } = now;
       const { tableId } = opened;
       const id = opened.record.id;
-      const key = recordKey(datasetId, tableId, id);
-      // Reload clears the change it was asked for, never one made while it read.
-      const asked = changes.get(key);
       nextRead(datasetId);
       const request = recordReads.next();
       const lands = () =>
@@ -884,7 +896,6 @@ export function createWorkspaceCollections(
               }
             : null,
         });
-        if (asked && changes.get(key) === asked) setChange(key, null);
         if (recheck) void read("refresh", false);
         return record !== null;
       } catch (error) {
@@ -892,6 +903,19 @@ export function createWorkspaceCollections(
         if (lands() && cause) update(datasetId, { problem: { cause, more: false } });
         return false;
       }
+    },
+    reopen(last) {
+      const from = this.edit(last.change.fieldId)?.from;
+      const version = view?.opened?.record.version;
+      if (!from || version == null) return false;
+      const key = recordKey(from.datasetId, from.tableId, from.recordId);
+      if (changes.get(key) !== last) return false;
+      setChange(key, {
+        ...last,
+        reread: true,
+        change: { ...last.change, expectedVersion: version },
+      });
+      return true;
     },
     actions: () => actions,
     create(values) {
