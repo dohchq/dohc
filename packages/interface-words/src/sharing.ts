@@ -71,6 +71,14 @@ export function namesOf(names: readonly string[], none: string): string {
 
 export const sharingWords = {
   heading: "Sharing",
+  receivedCanvases: "Shared canvases",
+  noCanvases: "No one has shared a canvas with this account yet.",
+  canvasUnavailable: "You no longer have access to this canvas.",
+  receivedUnavailable: "This server can’t show shared canvases on a phone.",
+  checkAccess: "Connect to the server to check your access and see shared work.",
+  tooManyFiles: "This canvas has too many files to show on a phone.",
+  noCanvasFiles: "No files in this canvas.",
+  canvasFiles: "Files in this canvas",
   lane: {
     granted: {
       label: "Shared by me",

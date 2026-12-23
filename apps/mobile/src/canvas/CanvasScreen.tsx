@@ -1,6 +1,7 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { documentWords } from "@dohc/interface-words/documents";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { useIsFocused, useRouter } from "expo-router";
@@ -98,6 +99,7 @@ function Menu() {
         ? []
         : [
             { label: workspaceWords.allWork, href: "/home" } as const,
+            { label: sharingWords.receivedCanvases, href: "/received" } as const,
             ...(data ? [{ label: workspaceWords.search, href: "/search" } as const] : []),
             { label: chatWords.messagesOnPhone, href: "/outbox" } as const,
             { label: accountWords.settings, href: "/settings" } as const,
@@ -501,6 +503,12 @@ function Overview() {
             ) : null}
             {!sampleBuild && data ? (
               <ActionPill label={workspaceWords.allWork} onPress={allWork} />
+            ) : null}
+            {!sampleBuild && (!data || data.joined) ? (
+              <ActionPill
+                label={sharingWords.receivedCanvases}
+                onPress={() => router.push("/received")}
+              />
             ) : null}
             <ActionPill label={words.chats} onPress={() => router.push("/chats")} />
             {waitingForHome ? (

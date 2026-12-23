@@ -2094,6 +2094,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return sharesStorage.claimPendingSharesForEmail(this, email, userId);
   }
 
+  claimPendingCanvasesForEmail(email: string, userId: string): number {
+    return sharesStorage.claimPendingCanvasesForEmail(this, email, userId);
+  }
+
+  receivedCanvasIds(userId: string, after: string, limit: number) {
+    return sharesStorage.receivedCanvasIds(this, userId, after, limit);
+  }
+
   hasPendingInvite(email: string): boolean {
     return sharesStorage.hasPendingInvite(this, email);
   }
@@ -2519,8 +2527,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     versionId: string;
     selectorPaths: readonly string[];
     limit: number;
-    /** Lists only files at a path this passes, paging past the rest. */
-    visible?: (path: string) => boolean;
+    /** Lists only files this passes, paging past the rest. */
+    visible?: (path: string, blobSha256: string) => boolean;
   }): CurrentFileStateSnapshot {
     return currentFilesStorage.readCurrentFileState(this, input);
   }

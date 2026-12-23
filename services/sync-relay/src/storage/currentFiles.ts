@@ -774,8 +774,8 @@ export function readCurrentFileState(
     versionId: string;
     selectorPaths: readonly string[];
     limit: number;
-    /** Lists only files at a path this passes, paging past the rest. */
-    visible?: (path: string) => boolean;
+    /** Lists only files this passes, paging past the rest. */
+    visible?: (path: string, blobSha256: string) => boolean;
   },
 ): CurrentFileStateSnapshot {
   if (!Number.isSafeInteger(input.limit) || input.limit <= 0) {
@@ -816,7 +816,7 @@ export function readCurrentFileState(
           input.limit + 1,
         );
       for (const row of rows) {
-        if (input.visible && !input.visible(String(row.path))) continue;
+        if (input.visible && !input.visible(String(row.path), String(row.blob_sha256))) continue;
         if (files.length === input.limit) {
           tooMany = true;
           break;

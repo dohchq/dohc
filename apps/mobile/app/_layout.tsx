@@ -203,6 +203,7 @@ export default function RootLayout() {
           <Stack.Screen name="notices" options={utility} />
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
+          <Stack.Screen name="received" options={utility} />
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}

@@ -20,6 +20,7 @@ import {
   chatChannelCreate,
   claimWorkspace,
   closeTestStorages,
+  createShare,
   json,
   jsonBody,
   logOp,
@@ -267,6 +268,197 @@ const dataGrantCount = (storage: StorageContext) =>
   Number(storage.db.prepare("SELECT count(*) AS n FROM dohc_dataset_data_grants").get()!.n);
 
 describe("sharing a canvas", () => {
+  it("opens only the named canvas on a phone without joining another workspace", async () => {
+    const f = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      resolveUserIdByEmail: () => null,
+    });
+    const ids = await shared(f.h, {});
+    const other = await createShare(f.h, OWNER, WS, {
+      paths: ["unrelated"],
+      recipientEmail: `${BEN}@dohc.test`,
+    });
+    expect(
+      f.storage.members.invite({
+        workspaceId: WS,
+        actorUserId: OWNER,
+        workspaceName: "Shop",
+        email: `${BEN}@dohc.test`,
+        recipientUserId: null,
+        newMemberId: () => "member-ben",
+        newGrantId: () => "grant-member-ben",
+        newShareId: () => "share-member-ben",
+        nowMs: 1,
+      }),
+    ).toMatchObject({ ok: true });
+    const paths = ["notes.md", "canvas.dohc.json", "stock/dataset.json", "stock/private.md"];
+    for (const path of paths) await putBlob(f.h, OWNER, WS, path);
+    await appendLog(
+      f.h,
+      OWNER,
+      WS,
+      paths.map((path) => moment(`${CANVAS}/${path}`, path)),
+    );
+    const root = "/sync/account/received-canvases";
+    const phone = (suffix = "", user = BEN) =>
+      f.h(request(null, root + suffix, { headers: { authorization: `Bearer phone:${user}` } }));
+    const listed = await phone();
+    expect(listed.status).toBe(200);
+    expect(listed.headers.get("cache-control")).toContain("no-store");
+    expect((await json(listed)).canvases).toEqual([
+      { shareId: ids.shareId, title: "Print fair", access: "comment", sender: expect.any(String) },
+    ]);
+    expect(f.storage.members.roleOf(WS, BEN)).toBeNull();
+    expect(f.storage.claimPendingCanvasesForEmail(`${BEN}@dohc.test`, BEN)).toBe(0);
+    expect(
+      f.storage.db
+        .prepare("SELECT principal_email FROM sync_relay_share_grants WHERE share_id=?")
+        .get(other)?.principal_email,
+    ).toBe(`${BEN}@dohc.test`);
+    expect(f.storage.getShareGrant(ids.roomGrantId)?.principalUserId).toBe(BEN);
+    expect(
+      f.storage.db.prepare("SELECT principal_key FROM dohc_dataset_data_grants").get()
+        ?.principal_key,
+    ).toBe(datasetPrincipalKey(WS, ids.grantId, BEN));
+    const canvas = "/" + ids.shareId;
+    expect((await json(await phone(canvas))).files).toEqual([
+      { path: "notes.md", contentKind: "text" },
+    ]);
+    expect((await phone("/" + ids.roomShareId)).status).toBe(404);
+    expect((await phone(canvas, OWNER)).status).toBe(404);
+    expect((await phone(canvas, "cara")).status).toBe(404);
+    expect((await f.h(request(BEN, root))).status).toBe(404);
+    expect(
+      (
+        await f.h(
+          request(null, root, {
+            headers: { authorization: "Bearer phone:ben", cookie: "session=ignored" },
+          }),
+        )
+      ).status,
+    ).toBe(404);
+    expect(
+      (
+        await post(f.h, OWNER, `/sync/shares/${ids.shareId}/grants/${ids.grantId}/retune`, {
+          workspaceId: WS,
+          access: "view",
+        })
+      ).status,
+    ).toBe(200);
+    expect((await json(await phone(canvas))).access).toBe("view");
+    // A grant that came through another grant, as a link's copy does, is not a named invitation.
+    const parent = f.storage.db.prepare(
+      "UPDATE sync_relay_share_grants SET parent_grant_id=? WHERE grant_id=?",
+    );
+    parent.run(ids.roomGrantId, ids.grantId);
+    expect((await phone(canvas)).status).toBe(404);
+    parent.run(null, ids.grantId);
+    expect((await phone(canvas)).status).toBe(200);
+    await post(f.h, OWNER, `/sync/shares/${ids.shareId}/revoke`);
+    expect((await phone(canvas)).status).toBe(404);
+    expect((await json(await phone())).canvases).toEqual([]);
+  });
+
+  it("keeps a renamed layout off the phone but lists a separate file with the same bytes", async () => {
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      linkCurrentFileLimit: 1,
+    });
+    const { shareId } = await shared(h, {});
+    const files = async () => {
+      const response = await h(
+        request(null, "/sync/account/received-canvases/" + shareId, {
+          headers: { authorization: "Bearer phone:" + BEN },
+        }),
+      );
+      expect(response.status).toBe(200);
+      return (await json(response)).files as { path: string }[];
+    };
+    const layout = "x".repeat(150000);
+    const layoutPath = CANVAS + "/canvas.dohc.json";
+    await putBlob(h, OWNER, WS, layout);
+    await appendLog(h, OWNER, WS, [
+      moment(layoutPath, layout, { objectId: "layout" }),
+      moment(CANVAS + "/copy.json", layout, { objectId: "copy" }),
+    ]);
+    expect((await files()).map((file) => file.path)).toEqual(["copy.json"]);
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/backup.json", layout, {
+        objectId: "layout",
+        operation: "rename",
+        beforePath: layoutPath,
+        beforeContent: layout,
+      }),
+    ]);
+    expect((await files()).map((file) => file.path)).toEqual(["copy.json"]);
+  });
+
+  it("leaves a revoked canvas and Room unclaimed", async () => {
+    const { h, storage } = await setup({ resolveUserIdByEmail: () => null });
+    const ids = await shared(h, {});
+    expect((await post(h, OWNER, `/sync/shares/${ids.shareId}/revoke`)).status).toBe(200);
+    expect(storage.claimPendingCanvasesForEmail(`${BEN}@dohc.test`, BEN)).toBe(0);
+    for (const id of [ids.grantId, ids.roomGrantId])
+      expect(storage.getShareGrant(id)).toMatchObject({ principalUserId: null, status: "revoked" });
+  });
+
+  it("does not claim a canvas with an unverified address or after changing phone sessions", async () => {
+    let verified = false;
+    let changed = false;
+    const { h, storage } = await setup({
+      resolveUserIdByEmail: () => null,
+      lookupVerifiedUserEmail: (userId) => {
+        if (userId === BEN && verified) changed = true;
+        return verified ? `${userId}@dohc.test` : null;
+      },
+      resolvePhoneCapableAccountSession: async (request) => {
+        const session = await resolveTestAccountSession(request);
+        return changed ? { ...session, sessionId: "replacement" } : session;
+      },
+    });
+    const ids = await shared(h, {});
+    const list = () =>
+      h(
+        request(null, "/sync/account/received-canvases", {
+          headers: { authorization: "Bearer phone:ben" },
+        }),
+      );
+    expect((await json(await list())).canvases).toEqual([]);
+    verified = true;
+    expect((await list()).status).toBe(404);
+    expect(storage.getShareGrant(ids.grantId)?.principalUserId).toBeNull();
+    expect(storage.getShareGrant(ids.roomGrantId)?.principalUserId).toBeNull();
+  });
+
+  it("drops the phone index if access ends during its final session check", async () => {
+    let checks = 0;
+    const started = Promise.withResolvers<void>();
+    const finish = Promise.withResolvers<void>();
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: async (request) => {
+        const session = await resolveTestAccountSession(request);
+        if (session.clientKind === "phone" && ++checks === 2) {
+          started.resolve();
+          await finish.promise;
+        }
+        return session;
+      },
+    });
+    const { shareId } = await shared(h, {});
+    const pending = h(
+      request(null, `/sync/account/received-canvases/${shareId}`, {
+        headers: { authorization: "Bearer phone:ben" },
+      }),
+    );
+    await started.promise;
+    try {
+      expect((await post(h, OWNER, `/sync/shares/${shareId}/revoke`)).status).toBe(200);
+    } finally {
+      finish.resolve();
+    }
+    expect((await pending).status).toBe(404);
+  });
+
   async function sharedApp(resolveAccountSession = resolveTestAccountSession) {
     const { h, host, storage } = await setup({
       appPublicationLimits: limits,

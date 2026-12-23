@@ -1811,8 +1811,8 @@ export interface SyncRelayStorage {
     versionId: string;
     selectorPaths: readonly string[];
     limit: number;
-    /** Lists only files at a path this passes, paging past the rest. */
-    visible?: (path: string) => boolean;
+    /** Lists only files this passes, paging past the rest. */
+    visible?: (path: string, blobSha256: string) => boolean;
   }): CurrentFileStateSnapshot;
   currentFileBlobByteLength(input: {
     workspaceId: string;
@@ -2039,6 +2039,8 @@ export interface SyncRelayStorage {
   // match is exact on the normalized (lowercased) address. Returns the number
   // of grants claimed.
   claimPendingSharesForEmail(email: string, userId: string): number;
+  claimPendingCanvasesForEmail(email: string, userId: string): number;
+  receivedCanvasIds(userId: string, after: string, limit: number): string[];
   // Whether a current pending invite is addressed to `email`, matched on the
   // same normalized address a claim uses.
   hasPendingInvite(email: string): boolean;
