@@ -39,6 +39,7 @@ function Room({ shareId }: { shareId: string }) {
   const [pending, setPending] = useState<RoomPost | null>(null);
   const size = new TextEncoder().encode(text).byteLength;
   const tooLong = size > 65536;
+  // A message on its way. Hiding the Room ends its reads, never this: the server answers it, or it times out.
   const sending = useRef(false);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const discard = () =>
@@ -83,7 +84,6 @@ function Room({ shareId }: { shareId: string }) {
     return () => {
       requests.abort();
       clearTimeout(timer);
-      sending.current = false;
       setPage(null);
     };
   }, [signIn, shareId, before, attempt, visible, requests]);
@@ -94,19 +94,17 @@ function Room({ shareId }: { shareId: string }) {
     sending.current = true;
     setPending(draft);
     setPage(null);
-    const { id, signal } = requests.nextAbortable();
+    requests.abort();
     try {
-      await postRoom(signIn.client, shareId, draft, signal);
-      if (!requests.isLatest(id) || !signIn.isCurrent()) return;
+      await postRoom(signIn.client, shareId, draft);
+      if (!signIn.isCurrent()) return;
       setPending(null);
       setText("");
     } catch {
       // Only an explicit retry may resubmit the same text and receipt ID.
     } finally {
-      if (requests.isLatest(id) && signIn.isCurrent()) {
-        sending.current = false;
-        refresh(null);
-      }
+      sending.current = false;
+      refresh(null);
     }
   }
   if (!visible) return null;

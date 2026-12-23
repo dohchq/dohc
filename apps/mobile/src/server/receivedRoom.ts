@@ -51,12 +51,12 @@ export function readRoom(
   );
 }
 
-export function postRoom(client: ServerClient, id: string, draft: RoomPost, signal: AbortSignal) {
+/** Takes no signal: only its sign-in's end cancels a message on its way. */
+export function postRoom(client: ServerClient, id: string, draft: RoomPost) {
   return client.send(
     "POST",
     receivedCanvasPath(id) + "/room",
     (body) => parse(receipt, body),
     draft,
-    { signal },
   );
 }

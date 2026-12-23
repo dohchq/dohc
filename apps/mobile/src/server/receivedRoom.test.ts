@@ -36,7 +36,7 @@ describe("named Room on a phone", () => {
     expect((await readRoom(client, "share-a", null, signal)).canPost).toBe(false);
   });
   it("sends no author, retries the exact draft on request and treats removal separately from sign-out", async () => {
-    const { server, client, signal, onSignedOut } = setup();
+    const { server, client, onSignedOut } = setup();
     server.on(
       "POST",
       path,
@@ -45,7 +45,7 @@ describe("named Room on a phone", () => {
       { status: 404 },
     );
     const draft = { id: "one", body: "Got it" };
-    const send = () => postRoom(client, "share-a", draft, signal);
+    const send = () => postRoom(client, "share-a", draft);
     await expect(send()).rejects.toMatchObject({ problem: "offline" });
     expect(server.calls).toHaveLength(1);
     await expect(send()).resolves.toMatchObject({ messageId: "saved" });

@@ -80,7 +80,8 @@ export function useListChanges(
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const scroll = useRef<KeyboardAwareScrollViewRef>(null);
-  const active = useRef<AbortController | null>(null);
+  // This showing of the screen, or null while it's hidden.
+  const showing = useRef<object | null>(null);
   const tableResult =
     typeof result === "object" && result?.kind === "records" && result.page?.status === "ready"
       ? result
@@ -89,16 +90,13 @@ export function useListChanges(
   const editing = !!(form || pending || problem);
   useLayoutEffect(() => {
     if (!visible) return;
-    const controller = new AbortController();
-    active.current = controller;
+    showing.current = {};
     return () => {
-      controller.abort();
-      active.current = null;
-      setBusy(false);
+      showing.current = null;
     };
   }, [visible, signIn]);
   function close() {
-    if (active.current && !busy) {
+    if (showing.current && !busy) {
       setForm(null);
       setPending(null);
       setProblem(null);
@@ -121,10 +119,15 @@ export function useListChanges(
   useBackCloses(editing, () => void discard());
   usePreventRemove(editing, () => void discard());
 
+  // A change on its way outlasts the screen being hidden: the server answers it, or it times out.
   const sending = useRef(false);
   async function send(write: ListWrite, reversible = false) {
-    const controller = active.current;
-    if (!controller || sending.current || write.writeRevision !== revision || !signIn.isCurrent())
+    if (
+      !showing.current ||
+      sending.current ||
+      write.writeRevision !== revision ||
+      !signIn.isCurrent()
+    )
       return;
     const sizeProblem = listWriteProblem(write);
     if (sizeProblem) return setProblem(sizeProblem);
@@ -134,8 +137,8 @@ export function useListChanges(
     setUndo(null);
     setProblem(null);
     try {
-      const answer = await writeList(signIn.client, shareId, write, controller.signal);
-      if (controller.signal.aborted || !signIn.isCurrent()) return;
+      const answer = await writeList(signIn.client, shareId, write);
+      if (!signIn.isCurrent()) return;
       if (answer.kind === "rulesChanged" && pending) return;
       setPending(null);
       if (answer.kind === "saved") {
@@ -154,10 +157,8 @@ export function useListChanges(
       // Even a 404 can follow a commit. Only an explicit retry can resubmit this request.
     } finally {
       sending.current = false;
-      if (!controller.signal.aborted && signIn.isCurrent()) {
-        setBusy(false);
-        reload();
-      }
+      setBusy(false);
+      reload();
     }
   }
   const draft = form || pending;
@@ -367,7 +368,7 @@ export function useListChanges(
         const expectedVersion = row.version;
         if (!table.canDelete || expectedVersion === null) return undefined;
         return async () => {
-          const controller = active.current;
+          const at = showing.current;
           if (
             (await confirm({
               title: fields.deleteRecordTitle,
@@ -375,7 +376,7 @@ export function useListChanges(
               confirm: fields.deleteRecord,
               destructive: true,
             })) &&
-            controller === active.current
+            at === showing.current
           )
             void send({
               operation: "collectionDelete",
