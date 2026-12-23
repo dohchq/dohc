@@ -1,9 +1,13 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { createServer, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { sharedViewAccessOperations } from "./bridgeContract";
 import { requireShareViewProposalScope } from "../workspaces/shareProposals";
+import { fetchShareViewInfo } from "../workspaces/shareViewInfo";
 import { workspaceSummaryFor } from "../workspaces/workspaceSummaryProjection";
 import { buildShareCode } from "../workspaces/syncCode";
+import { ipcErrorMessage } from "../renderer/ipcError";
 import { personalAppsAllowed } from "../workspaces/shareViewMarker";
 import {
   createSharedViewsIpcHarness as harness,
@@ -283,6 +287,12 @@ describe("registered received-view handlers", () => {
 
   describe("opening an invitation again", () => {
     const channel = sharedViewAccessOperations.openSharedView.channel;
+    // What the card shows for a press that failed.
+    const wordsOf = (press: unknown) =>
+      Promise.resolve(press).then(
+        () => "opened",
+        (error: unknown) => ipcErrorMessage(error, "dohc could not open this canvas."),
+      );
 
     it("answers with this account's copy, and makes no other", async () => {
       const h = await harness();
@@ -403,17 +413,76 @@ describe("registered received-view handlers", () => {
       expect(h.createFolder).toHaveBeenCalledOnce();
     });
 
-    it("gives every waiting press the same failure, and starts no other open", async () => {
+    it("shows every waiting press the same words, and starts no other open", async () => {
       const h = await harness();
       h.registry.clear();
       h.createFolder.mockRejectedValueOnce(new Error("disk"));
       const payload = { ...h.openPayload, reopen: true };
-      const results = await Promise.allSettled([
-        h.invoke(channel, payload),
-        h.invoke(channel, payload),
-      ]);
-      expect(results.map((result) => result.status)).toEqual(["rejected", "rejected"]);
+      const presses = [1, 2, 3].map(() => wordsOf(h.invoke(channel, payload)));
+      const words = "dohc could not open the share. Check your connection, then try again.";
+      expect(await Promise.all(presses)).toEqual([words, words, words]);
       expect(h.createFolder).toHaveBeenCalledOnce();
+    });
+
+    it("stops waiting for a server that never finishes its answer, and opens on the next press", async () => {
+      const answers: ServerResponse[] = [];
+      const server = createServer((_request, response) => {
+        response.writeHead(200, { "content-type": "application/json" });
+        // The first answer starts, and stays unfinished.
+        if (answers.push(response) === 1) response.write(" ");
+        else response.end(JSON.stringify({ ...info, access: info.selector!.access }));
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      onTestFinished(() => {
+        server.closeAllConnections();
+        server.close();
+      });
+      const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+      const limit = new AbortController();
+      const limits = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(limit.signal);
+      const h = await harness();
+      h.registry.clear();
+      const begun = vi.fn();
+      const request: typeof fetch = async (...args) => {
+        const response = await fetch(...args);
+        begun();
+        return response;
+      };
+      h.fetchInfo.mockImplementation((input) =>
+        fetchShareViewInfo({ ...input, relay: { ...input.relay, baseUrl, fetch: request } }),
+      );
+      const payload = { ...h.openPayload, reopen: true };
+      const presses = [1, 2].map(() => wordsOf(h.invoke(channel, payload)));
+      await vi.waitFor(() => expect(begun).toHaveBeenCalledOnce());
+      limit.abort(new DOMException("The operation timed out.", "TimeoutError"));
+      const words = "The server did not answer in time. Try again.";
+      expect(await Promise.all(presses)).toEqual([words, words]);
+      expect(limits).toHaveBeenCalledExactlyOnceWith(15_000);
+      expect(h.createFolder).not.toHaveBeenCalled();
+
+      const opened = h.invoke(channel, payload);
+      // The first answer finishes late, during the next press.
+      answers[0]!.end(JSON.stringify({ ...info, access: info.selector!.access }));
+      await expect(opened).resolves.toMatchObject({ workspace: { shareView: {} } });
+      expect(answers).toHaveLength(2);
+      expect(h.createFolder).toHaveBeenCalledOnce();
+      expect(h.registry.size).toBe(1);
+    });
+
+    it("asks to try again when the server session changed during the lookup", async () => {
+      const h = await harness();
+      h.registry.clear();
+      h.fetchInfo.mockImplementationOnce(async () => {
+        await h.load();
+        return info;
+      });
+      const payload = { ...h.openPayload, reopen: true };
+      expect(await wordsOf(h.invoke(channel, payload))).toBe(
+        "Your server session changed. Try again.",
+      );
+      expect(h.createFolder).not.toHaveBeenCalled();
+      await h.invoke(channel, payload);
+      expect(h.registry.size).toBe(1);
     });
 
     it("asks to press again, not for a folder, when files took its folder meanwhile", async () => {
