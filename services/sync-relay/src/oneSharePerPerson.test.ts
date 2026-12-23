@@ -1,6 +1,7 @@
 import { afterEach, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
 import {
   appendLog,
   chatChannelCreate,
@@ -33,7 +34,7 @@ afterEach(closeTestStorages);
 async function setup(signedUp = true) {
   const account = { signedUp };
   let now = 1_000;
-  const storage = await testStorage();
+  const storage = (await testStorage()) as StorageContext;
   const h = testHandler(storage, {
     nowMs: () => (now += 1),
     resolveUserIdByEmail: (email) => (email === EMAIL && account.signedUp ? BEN : null),
