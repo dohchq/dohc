@@ -944,6 +944,7 @@ async fn switch_right_after(
 }
 
 async fn reopen_with_probe(home: &mut Home) -> CaptureApplyProbe {
+    home.close().await;
     let probe = CaptureApplyProbe::default();
     home.reopen_on(EngineService::with_capture_apply_probe_for_harness(
         probe.clone(),
@@ -959,7 +960,6 @@ async fn a_switch_first_records_what_running_capture_had_not_yet() {
     let mut home = Home::new().await;
     save_through_dohc(&home, "main", "Older").await;
     save_through_dohc(&home, "main", "Main").await;
-    home.close().await;
     let probe = reopen_with_probe(&mut home).await;
     // Too new for the look capture saves, however slowly the test runs, so
     // only the running one has it.
@@ -998,34 +998,155 @@ async fn a_switch_first_records_what_running_capture_had_not_yet() {
     home.close().await;
 }
 
-/// Renaming only the case of a folder, or of a file along with new text, leaves
-/// the old name reaching the file, so nothing proves it gone. A version change
-/// goes ahead, and the version being left keeps the new text.
+/// A name that changed only in case still reaches its file. When History can't
+/// follow it, a version change goes ahead and an inherited file stays: a
+/// renamed folder, content capture can't take in or scan, and a new name that
+/// History already has.
 #[cfg(any(windows, target_os = "macos"))]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_name_that_only_changed_case_does_not_refuse_a_switch() {
     let mut home = Home::new().await;
     let probe = reopen_with_probe(&mut home).await;
-    for path in ["docs/a.md", "readme.md"] {
+    let inherited = ["big.md", "docs/a.md", "huge.md", "two.md"];
+    let large = [("Big.md", (10 << 20) + 1), ("Huge.md", (64 << 20) + 1)];
+    for path in inherited {
         home.write_text("main", path, "Main text\n", "api").await;
     }
     home.look().await;
     let draft = home.create_version("Draft").await;
+    write_file(home.root(), "other.md", b"Draft text\n");
     home.look().await;
 
     switch_right_after(&home, &probe, "main", |root| {
-        std::fs::rename(root.join("docs"), root.join("Docs")).expect("rename the folder");
-        std::fs::remove_file(root.join("readme.md")).expect("remove the old name");
-        write_file(root, "README.md", b"Draft text\n");
+        for (from, to) in [
+            ("docs", "Docs"),
+            ("big.md", "Big.md"),
+            ("huge.md", "Huge.md"),
+        ] {
+            std::fs::rename(root.join(from), root.join(to)).expect("rename");
+        }
+        for (path, size) in large {
+            let file = std::fs::File::options().write(true).open(root.join(path));
+            file.and_then(|file| file.set_len(size)).expect("grow");
+        }
+        // As an earlier dohc left it, with the new name as a second file.
+        std::fs::remove_file(root.join("two.md")).expect("remove the old name");
+        std::fs::rename(root.join("other.md"), root.join("Two.md")).expect("rename");
+        store(&home)
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF; \
+                 UPDATE path_aliases SET path = 'Two.md' WHERE path = 'other.md'; \
+                 UPDATE snapshots SET path = 'Two.md' WHERE path = 'other.md'",
+            )
+            .expect("record the second file");
     })
     .await
     .expect("switch to main");
-    assert_eq!(home.head(&draft, "README.md"), captured(b"Draft text\n"));
-    for path in ["docs/a.md", "readme.md"] {
-        assert_eq!(home.disk(path).as_deref(), Some(&b"Main text\n"[..]));
+    assert_eq!(home.head(&draft, "Two.md"), captured(b"Draft text\n"));
+    for path in inherited {
+        assert_eq!(home.head(&draft, path), saved(b"Main text\n", "api"));
         assert_eq!(home.head("main", path), saved(b"Main text\n", "api"));
     }
+    for path in ["docs/a.md", "two.md"] {
+        assert_eq!(home.disk(path).as_deref(), Some(&b"Main text\n"[..]));
+    }
+    for (path, size) in large {
+        let on_disk = std::fs::metadata(home.root().join(path)).expect("large file");
+        assert_eq!(on_disk.len(), size, "{path}");
+    }
     home.close().await;
+}
+
+/// Every file `version` has: its path, its object, and whether a step of its
+/// History is a deletion.
+#[cfg(any(windows, target_os = "macos"))]
+fn files(home: &Home, version: &str) -> Vec<(String, String, bool)> {
+    store(home)
+        .prepare(
+            "SELECT path, object_id, EXISTS (SELECT 1 FROM moments m \
+               WHERE m.workspace_id = a.workspace_id AND m.version_id = a.version_id \
+                 AND m.object_id = a.object_id AND m.operation = 'delete') \
+             FROM path_aliases a WHERE workspace_id = ?1 AND version_id = ?2 ORDER BY path",
+        )
+        .expect("files")
+        .query_map([WS, version], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .expect("files")
+        .collect::<Result<_, _>>()
+        .expect("files")
+}
+
+/// A file renamed only in case outside dohc stays one file with its History,
+/// also with new text, whether running capture sees that first or a version
+/// change does. Versions can still change, and each keeps its own name.
+#[cfg(any(windows, target_os = "macos"))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_renamed_only_in_case_stays_one_file() {
+    for captured_first in [true, false] {
+        let mut home = Home::new().await;
+        let probe = reopen_with_probe(&mut home).await;
+        home.write_text("main", "inherited.md", "Old text\n", "api")
+            .await;
+        let draft = home.create_version("Draft").await;
+        for path in ["captured.md", "same.md"] {
+            write_file(home.root(), path, b"Old text\n");
+        }
+        home.write_text(&draft, "placed.md", "Old text\n", "api")
+            .await;
+        home.settle(&["captured.md", "inherited.md", "placed.md", "same.md"]);
+        home.look().await;
+        let before = files(&home, &draft);
+        assert_eq!(before.len(), 4);
+        let rename = |root: &std::path::Path| {
+            for (from, to) in [
+                ("captured.md", "Captured.md"),
+                ("inherited.md", "Inherited.md"),
+                ("placed.md", "Placed.md"),
+                ("same.md", "Same.md"),
+            ] {
+                std::fs::rename(root.join(from), root.join(to)).expect("rename");
+                if to != "Same.md" {
+                    write_file(root, to, b"New text\n");
+                }
+            }
+        };
+
+        if captured_first {
+            rename(home.root());
+            home.look().await;
+            home.switch("main").await
+        } else {
+            switch_right_after(&home, &probe, "main", rename).await
+        }
+        .expect("switch to main");
+
+        let renamed = ["Captured.md", "Inherited.md", "Placed.md", "Same.md"];
+        let expected: Vec<_> = renamed
+            .iter()
+            .zip(before)
+            .map(|(path, (_, object, _))| ((*path).to_owned(), object, false))
+            .collect();
+        for _ in 0..2 {
+            assert_eq!(home.listing(), ["inherited.md"]);
+            assert_eq!(
+                home.disk("inherited.md").as_deref(),
+                Some(&b"Old text\n"[..])
+            );
+            home.look().await;
+            home.switch(&draft).await.expect("switch to the draft");
+            assert_eq!(home.listing(), renamed);
+            for path in &renamed[..3] {
+                assert_eq!(home.disk(path).as_deref(), Some(&b"New text\n"[..]));
+                assert_eq!(home.head(&draft, path), captured(b"New text\n"));
+            }
+            home.look().await;
+            home.switch("main").await.expect("switch to main again");
+        }
+        assert_eq!(files(&home, &draft), expected);
+        assert_eq!(files(&home, "main").len(), 1);
+        home.close().await;
+    }
 }
 
 pub(crate) async fn write_secret(home: &mut Home, version: &str, text: &str) {

@@ -2831,14 +2831,25 @@ fn capture_retire_on_store(
             ])
             .map_err(StorageError::persist_public)?;
         }
-        let mut result = match respelled_to {
+        let retired = match respelled_to {
             Some((to, to_sha256)) => capture_retire_respelled_in_tx(tx, input, to, to_sha256),
             None => match seen_sha256 {
                 Some(seen) if confirm_absent => capture_retire_absent_in_tx(tx, input, seen),
                 _ => capture_retire_in_tx(tx, input),
-            },
+            }
+            .map(Some),
         }
         .map_err(RuntimeError::from)?;
+        // The file is still there, so whatever waits for it keeps waiting.
+        let Some(mut result) = retired else {
+            let stays = CaptureRetireResult {
+                pending_placement: false,
+                released_capture_hold: false,
+                retired: None,
+                deduped: false,
+            };
+            return Ok((stays, Vec::new()));
+        };
         if result.retired.is_some() {
             placement_admission?;
         }

@@ -407,7 +407,7 @@ fn a_file_that_took_a_deleted_name_is_not_tracked_when_it_is_replaced() {
     }
 }
 
-/// Capture sees a name that changed only in case as a deletion and a new file.
+/// Capture can see a name that changed only in case as a deletion and a new file.
 #[test]
 fn a_name_that_changed_in_case_stays_tracked_where_disks_ignore_case() {
     let (_scratch, mut store) = enabled_store();

@@ -8,7 +8,7 @@ use crate::error::RuntimeError;
 use crate::search::{delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_domain::{
-    CaptureMove, CaptureMoveOutcome, CaptureMoveRefusal, capture_move_admit_in_tx,
+    CaptureMove, CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, capture_move_admit_in_tx,
     capture_moves_unrecorded_in, derive_capture_object_id, rename_text_in_tx,
 };
 use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
@@ -49,7 +49,8 @@ impl ActorHandle {
     /// paths as it does any other change. Only a failure to read or write the
     /// store is an error. The old path is checked again on the actor's thread,
     /// where materialization runs, so a replace caught between its two
-    /// renames is not taken for a move.
+    /// renames is not taken for a move, and a new spelling is the one the disk
+    /// stores now.
     pub fn capture_move_blocking_guarded(
         &self,
         input: CaptureMove,
@@ -85,12 +86,21 @@ fn capture_move_on_store(
     super::store_root::check_root()?;
     root_guard.validate(root_dir)?;
     let (ws, ver) = (input.workspace_id.as_str(), input.version_id.as_str());
-    match confirm_absent_on_disk(store, root_dir, ws, &input.from_path, input.now_ms) {
-        Ok(()) => {}
-        Err(RuntimeError::Sync(SyncError::RetryableState { .. })) => {
-            return Ok(CaptureMoveOutcome::NotPaired(Refusal::FromPresent));
+    let left = match input.kind {
+        CaptureMoveKind::Moved { .. } => {
+            match confirm_absent_on_disk(store, root_dir, ws, &input.from_path, input.now_ms) {
+                Ok(()) => true,
+                Err(RuntimeError::Sync(SyncError::RetryableState { .. })) => false,
+                Err(error) => return Err(error),
+            }
         }
-        Err(error) => return Err(error),
+        CaptureMoveKind::Respelled => {
+            dohc_engine_files::stored_spelling(root_dir, &input.from_path).as_ref()
+                == Some(&input.to_path)
+        }
+    };
+    if !left {
+        return Ok(CaptureMoveOutcome::NotPaired(Refusal::FromPresent));
     }
     let refused = Cell::new(None);
     let refuse = |refusal| {
