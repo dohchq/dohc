@@ -1181,6 +1181,76 @@ it("gives back no more than was counted, and leaves an unfinished import to its 
   expect(other).toBeGreaterThan(0);
 }, 60_000);
 
+it("counts a Collection that moved here, with its earlier rules, as the bytes the server keeps", async () => {
+  const source = await fixture();
+  // Rules long enough that counting them twice would show.
+  const long = `${schemaSql.replace(/;$/, "")} /* ${"x".repeat(50_000)} */;`;
+  const first = describeDatasetRevision({
+    definition,
+    revision: 1,
+    schemaSql: long,
+    operationSource,
+  });
+  await createCollection(source, { revision: first, schemaSql: long, operationSource });
+  await source.host.invoke(owner, {
+    ...scope,
+    revision: 1,
+    revisionSha256: first.revisionSha256,
+    operationId: id(5),
+    input: { name: "Saved" },
+    idempotencyKey: "first",
+  });
+  const preview = await previewNote(source);
+  await source.host.approveMigration(owner, {
+    ...scope,
+    candidateId: preview.candidateId,
+    checkpointSha256: preview.checkpointSha256,
+  });
+  const journal = createDatasetJournal({
+    db: source.storage.db,
+    transaction: (run) => source.storage.tx(run),
+  });
+  const sourceCursor = journal.head(scope, () => {}).cursor;
+  journal.fence({ expected: sourceCursor, authorize() {} });
+  const archive = await source.host.exportRecovery(owner, scope);
+  try {
+    const f = await fixture();
+    const empty = workspaceUsageBytes(f.storage, "w");
+    const move = (activate: boolean) =>
+      f.host.importRecovery(owner, {
+        ...scope,
+        transferId: "moved",
+        manifestSha256: createHash("sha256")
+          .update(
+            encodeRecoveryManifest(archive.manifest, {
+              maxTotalBytes: f.storage.options.workspaceQuotaBytes,
+            }),
+          )
+          .digest("hex"),
+        sourceCursor,
+        activate,
+        stream: archive.stream(),
+      });
+    // The ceiling an earlier release counted goes back whether or not the move had finished.
+    for (const activate of [false, true]) {
+      await move(activate);
+      const moved = usageOf(f);
+      expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
+      chargeCeilings(f, [scope.datasetId]);
+      await f.reopen();
+      expect(usageOf(f)).toBe(moved);
+      expect(workspaceUsageBytes(f.storage, "w")).toBe(empty + moved);
+    }
+    // The move's own record stays too, so a retry is recognized.
+    expect(usageOf(f)).toBeGreaterThanOrEqual(keptBytes(f));
+    expect(usageOf(f) - keptBytes(f)).toBeLessThan(5 * 1024);
+    await deleteCollection(f);
+    expect(workspaceUsageBytes(f.storage, "w")).toBe(empty);
+  } finally {
+    await archive.dispose();
+  }
+}, 60_000);
+
 it("leaves correct totals when a Collection is deleted before or after its ceiling is given back", async () => {
   const f = await fixture();
   const empty = workspaceUsageBytes(f.storage, "w");

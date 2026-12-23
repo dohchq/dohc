@@ -741,7 +741,7 @@ export class CollectionServerUnreachableError extends Error {
 /**
  * A Collection's move to a server that stopped after this computer stopped
  * changing it. `waited`: the request only waited for a move another request
- * started, which reports the stop itself. A server with no room for it says
+ * started, which reports the stop itself. A server that refused its size says
  * which limit it reached.
  */
 export class CollectionMoveUnfinishedError extends Error {
@@ -751,7 +751,7 @@ export class CollectionMoveUnfinishedError extends Error {
     const { cause } = options;
     const full =
       cause instanceof Error && "status" in cause && cause.status === 413
-        ? ` ${host} has no room for it: ${cause.message}`
+        ? ` ${host} refused it: ${cause.message}`
         : "";
     super(
       `This Collection did not finish moving to ${host}. Its records are kept on this computer.${full}`,

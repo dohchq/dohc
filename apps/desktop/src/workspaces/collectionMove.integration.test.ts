@@ -12,7 +12,6 @@ import { compileDatasetOperations } from "../../../../services/sync-relay/src/da
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { workspaceUsageBytes } from "../../../../services/sync-relay/src/storage/workspaces";
 import { createDatasetHandler } from "../ipc/datasetIpc";
-import { readDatasetResponse } from "../ipc/readDatasetResponse";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -24,6 +23,8 @@ import {
   sendCollectionsUp,
 } from "./collectionMove";
 import { createLocalDatasetHost } from "./localDatasetHost";
+import { createRelayShareJson } from "./relayShareJson";
+import type { RelayShareCredentials } from "./relayShareResponses";
 import { createDatasetAuthorityRouter, createRemoteDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -96,7 +97,7 @@ afterEach(async () => {
 /**
  * The owner's Collection on this computer, with one record, and the owner's server with the folder shared with a teammate who accepted it.
  * `relay` sees each request of the owner's move before it is sent. `restart` closes this computer's Collections and opens them again.
- * `changed` hears what this computer's Collections tell the automation runner.
+ * `changed` hears what this computer's Collections tell the automation runner. `serverLimitBytes`: what the server stores for the folder.
  */
 async function collectionOnThisComputer(
   options: {
@@ -106,6 +107,7 @@ async function collectionOnThisComputer(
       send: (init: RequestInit) => Promise<unknown>,
     ): Promise<unknown>;
     changed?(): void;
+    serverLimitBytes?: number;
   } = {},
 ) {
   const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-collection-move-"));
@@ -163,6 +165,8 @@ async function collectionOnThisComputer(
       parentGrantId: null,
     },
   });
+  if (options.serverLimitBytes)
+    Object.assign(relay.storage.options, { workspaceQuotaBytes: options.serverLimitBytes });
   const relayHost = await relay.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory: relayDirectory,
@@ -187,22 +191,20 @@ async function collectionOnThisComputer(
     },
   });
   const controller = new AbortController();
-  const transport = async (_credentials: unknown, path: string, init: RequestInit) => {
-    const response = await handler(
-      new Request(`https://relay.test${path}`, {
-        ...init,
-        ...(init.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
-      }),
-    );
-    const value = path.includes("/imports/")
-      ? await response.json()
-      : await readDatasetResponse(response, path.split("/").at(-1)!, controller.signal);
-    if (!response.ok)
-      throw Object.assign(new Error(`Relay ${response.status}: ${JSON.stringify(value)}`), {
-        status: response.status,
-      });
-    return value;
-  };
+  const relayJson = createRelayShareJson({
+    fetch: async (url, init) =>
+      handler(
+        new Request(url, {
+          method: init?.method,
+          headers: init?.headers,
+          body: init?.body,
+          signal: init?.signal,
+          ...(init?.body instanceof ReadableStream ? { duplex: "half" as const } : {}),
+        }),
+      ),
+    unauthorized: async () => false,
+    sessionEnded: () => false,
+  });
   const credentials = (user: string) => ({
     serverUrl: "https://account.test",
     relayUrl: "https://relay.test",
@@ -216,17 +218,8 @@ async function collectionOnThisComputer(
     signal: controller.signal,
     assertCurrent() {},
   };
-  const authorized =
-    (user: string) => async (credentials: { token: string }, path: string, init: RequestInit) =>
-      transport(credentials, path, {
-        ...init,
-        headers: {
-          ...Object.fromEntries(new Headers(init.headers)),
-          authorization: `Bearer ${user}-token`,
-        },
-      });
-  const relayStream = (credentials: { token: string }, path: string, init: RequestInit) => {
-    const send = (next: RequestInit) => authorized("owner")(credentials, path, next);
+  const relayStream = (session: RelayShareCredentials, path: string, init: RequestInit) => {
+    const send = (next: RequestInit) => relayJson(session, path, next);
     return options.relay ? options.relay(path, init, send) : send(init);
   };
   const move = {
@@ -257,14 +250,14 @@ async function collectionOnThisComputer(
     workspaceId: "w",
     credentials: credentials("owner"),
     ...session,
-    relayJson: authorized("owner"),
+    relayJson,
   });
   const teammate = createRemoteDatasetData({
     workspaceId: "w",
     shareId: "team",
     credentials: credentials("teammate"),
     ...session,
-    relayJson: authorized("teammate"),
+    relayJson,
   });
   const workspace = { workspaceId: "w" };
   const collection = createDatasetHandler({
@@ -525,6 +518,15 @@ it("reports a Collection the server already has, and overwrites neither copy", a
   controller.abort();
 });
 
+it("says how much a server can store when one Collection is larger than that", async () => {
+  const f = await collectionOnThisComputer({ serverLimitBytes: 4096 });
+  expect(String((await f.sendUp()).get(id(1)))).toContain(
+    "relay.test refused it: This Collection is larger than the 4096 bytes this host can store.",
+  );
+  expect(f.transferStatus(id(1))?.state).toBe("ready");
+  f.controller.abort();
+});
+
 it("sends the Collections a full server refused on the next try, and none of them twice", async () => {
   const f = await collectionOnThisComputer();
   const added = [await f.addCollection(2), await f.addCollection(3), await f.addCollection(4)];
@@ -551,7 +553,7 @@ it("sends the Collections a full server refused on the next try, and none of the
   expect(used()).toBe(total(arrived));
   for (const error of unsent.values()) {
     expect(String(error)).toContain(
-      "Its records are kept on this computer. relay.test has no room",
+      "Its records are kept on this computer. relay.test refused it: workspace storage quota exceeded",
     );
     expect(String(error)).toContain(`exceed quota ${empty + 100 * 1024}`);
   }
