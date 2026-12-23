@@ -678,6 +678,10 @@ pub(crate) enum SwitchReconcileError {
 /// the watcher's debounce means sub-interval changes coalesce anyway.
 const DRIVE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(500);
 
+/// How long after dohc's last delete or move the Collections are checked for
+/// a record that went unseen. The watcher settles and a pass runs within it.
+const RECORD_DEPARTURE_SETTLE: std::time::Duration = std::time::Duration::from_millis(1_000);
+
 /// The restart backoff schedule after a failed files-layer start or a
 /// permanently lost watch. Doubling from [`DRIVE_INTERVAL`] and capped, so a
 /// root that cannot be watched at all (deleted, permissions, handle
@@ -889,6 +893,9 @@ impl ScanGauge {
 pub(crate) struct DriverStatus {
     bits: std::sync::atomic::AtomicU8,
     deferred_writes: std::sync::Mutex<DeferredWrites>,
+    /// When dohc last deleted or moved a file that can be a record. See
+    /// [`DriverStatus::record_file_left`].
+    record_file_left_at: std::sync::Mutex<Option<std::time::Instant>>,
     collection_lease_held: std::sync::atomic::AtomicBool,
     collection_release_generation: std::sync::atomic::AtomicU64,
     lease_offer_seen: std::sync::atomic::AtomicU64,
@@ -1123,6 +1130,18 @@ impl DriverStatus {
     }
     pub(crate) fn request_collection_reconcile(&self) {
         self.update(|bits| bits | STATUS_COLLECTION_RECONCILE_PENDING);
+    }
+    /// dohc deleted or moved a file that can be a record. A pass that has seen
+    /// the file finds it gone, but one deleted right after its creation was
+    /// never seen, so its record needs a reconcile of its own. It waits until
+    /// the deletes stop, so a run of them asks for one and not one each.
+    pub(crate) fn record_file_left(&self) {
+        *crate::lock(&self.record_file_left_at) = Some(std::time::Instant::now());
+    }
+    fn take_settled_record_departure(&self) -> bool {
+        crate::lock(&self.record_file_left_at)
+            .take_if(|at| at.elapsed() >= RECORD_DEPARTURE_SETTLE)
+            .is_some()
     }
     fn record_collection_reconciliation(&self, lease_held: bool, release_generation: u64) {
         self.collection_release_generation
@@ -1890,33 +1909,27 @@ fn is_collection_record_path(root: &Path, path: &str) -> bool {
     }
 }
 
-/// Whether a settled file plan can change collection detection or membership.
+/// Whether a settled file plan changes a schema or removes a record, which
+/// always needs a collection reconciliation.
 fn collection_reconcile_required(root: &Path, plan: &ReconcilePlan) -> bool {
     plan.ops.iter().any(|op| {
         let path = op.path();
         path.rsplit('/').next() == Some(COLLECTION_SCHEMA_FILENAME)
-            || matches!(
-                op,
-                CaptureOp::Ingest {
-                    reason: IngestReason::Added,
-                    ..
-                } | CaptureOp::Retire { .. }
-            ) && is_collection_record_path(root, path)
+            || matches!(op, CaptureOp::Retire { .. }) && is_collection_record_path(root, path)
     })
 }
 
-/// Changed collection records whose canonical id needs comparison with the
-/// durable binding after capture. Body and ordinary field edits do not by
-/// themselves schedule the more expensive collection reconciliation.
-fn changed_collection_record_paths(root: &Path, plan: &ReconcilePlan) -> Vec<String> {
+/// Written collection records whose canonical id needs comparison with the
+/// durable binding after capture. A record dohc created is bound already, and
+/// body and ordinary field edits keep their binding, so neither schedules the
+/// more expensive collection reconciliation by itself.
+fn written_collection_record_paths(root: &Path, plan: &ReconcilePlan) -> Vec<String> {
     plan.ops
         .iter()
         .filter_map(|op| match op {
-            CaptureOp::Ingest {
-                path,
-                reason: IngestReason::Changed,
-                ..
-            } if is_collection_record_path(root, path) => Some(path.clone()),
+            CaptureOp::Ingest { path, .. } if is_collection_record_path(root, path) => {
+                Some(path.clone())
+            }
             _ => None,
         })
         .collect()
@@ -3692,7 +3705,7 @@ fn estimated_json_path_bytes(path: &str) -> usize {
 /// Bounded `capture.momentRecorded` payload: the renderer needs the ping and
 /// enough context to scope a refresh; a huge baseline pass must never blow
 /// the wire frame budget.
-fn moment_recorded_payload(
+pub(crate) fn moment_recorded_payload(
     workspace_id: &str,
     applied_paths: &[String],
     not_owned_paths: &[String],
@@ -3840,6 +3853,9 @@ async fn apply_bound_run_with_handle(
     let now_ms = wall_now_ms();
     let RootBoundRun { captured_root, run } = run;
     status.offer_collection_reconcile_after_release(leases, workspace_id);
+    if status.take_settled_record_departure() {
+        status.request_collection_reconcile();
+    }
     let (mut plan, collection_reconcile_requested) = match run {
         ReconcileRun::Completed(plan) => {
             let requested = status.take_collection_reconcile_request()
@@ -4042,7 +4058,8 @@ async fn apply_bound_run_with_handle(
     let apply_leases = leases.clone();
     let apply_self_writes = self_writes.clone();
     let version_for_retire = version_id.clone();
-    let changed_collection_paths = changed_collection_record_paths(root, &plan);
+    let written_collection_paths = written_collection_record_paths(root, &plan);
+    let writes_collection_records = !written_collection_paths.is_empty();
     // A dedicated plain thread, not spawn_blocking: the sink's blocking actor
     // calls assert they run outside any tokio runtime context, and
     // spawn_blocking threads carry the runtime handle. Each accepted operation
@@ -4127,10 +4144,10 @@ async fn apply_bound_run_with_handle(
                 if result.failed_applies.is_empty() && !result.degraded && result.completed() {
                     let reconcile = if collection_reconcile_requested {
                         Ok(true)
-                    } else if changed_collection_paths.is_empty() {
+                    } else if written_collection_paths.is_empty() {
                         Ok(false)
                     } else {
-                        sink.collection_record_id_mismatch(changed_collection_paths)
+                        sink.collection_record_id_mismatch(written_collection_paths)
                     };
                     match reconcile {
                         Ok(true) => {
@@ -4191,7 +4208,7 @@ async fn apply_bound_run_with_handle(
     }) = applied
     else {
         // Spawn failure or apply-thread panic: the plan must still resolve.
-        if collection_reconcile_requested {
+        if collection_reconcile_requested || writes_collection_records {
             status.request_collection_reconcile();
         }
         status.mark_degraded();
@@ -4215,7 +4232,9 @@ async fn apply_bound_run_with_handle(
             status.mark_degraded();
         }
         None => {
-            if collection_reconcile_requested {
+            let settled =
+                result.failed_applies.is_empty() && !result.degraded && result.completed();
+            if !settled && (collection_reconcile_requested || writes_collection_records) {
                 // The file apply did not settle, so the relevant transition
                 // has not reached collection reconciliation yet.
                 status.request_collection_reconcile();

@@ -1084,6 +1084,29 @@ pub(super) fn versioned_text_write_with_publication_on_store(
                 input.now_ms,
             )?;
         }
+        // A record dohc creates is in its Collection when the write answers.
+        // Everything else a new file can mean is the next reconcile's, and so
+        // is all of it while a pull is between pages.
+        if !result.deduped
+            && conditions.is_some()
+            && restore_before_moment_id.is_none()
+            && input.metadata_origin != "restore"
+            && !result.moment.before_present
+            && !dohc_engine_sync::ordinary_pull_unfinished_in(tx, &input.workspace_id)?
+            && let Some(added) =
+                dohc_engine_domain::collections::add_created_record_in_tx(tx, &result.snapshot)?
+        {
+            result.added_record = true;
+            result
+                .automation_claims
+                .extend(dohc_engine_domain::claim_record_lifecycle_in_tx(
+                    tx,
+                    &input.workspace_id,
+                    &input.version_id,
+                    &[added],
+                    input.now_ms,
+                )?);
+        }
         if !result.deduped
             && let Some(root_dir) = root_dir
         {

@@ -155,26 +155,64 @@ fn collection_reconcile_predicate_tracks_only_detection_and_membership_changes()
     ));
     assert!(collection_reconcile_required(
         scratch.path(),
-        &plan_with(ingest("tasks/alpha.md", IngestReason::Added)),
-    ));
-    assert!(collection_reconcile_required(
-        scratch.path(),
         &plan_with(CaptureOp::Retire {
             path: "tasks/alpha.md".to_owned(),
         }),
     ));
-    assert!(!collection_reconcile_required(
-        scratch.path(),
-        &plan_with(ingest("tasks/alpha.md", IngestReason::Changed)),
-    ));
-    assert!(!collection_reconcile_required(
-        scratch.path(),
-        &plan_with(ingest("notes/alpha.md", IngestReason::Added)),
-    ));
-    assert!(!collection_reconcile_required(
-        scratch.path(),
-        &plan_with(ingest("root.md", IngestReason::Added)),
-    ));
+    for reason in [IngestReason::Added, IngestReason::Changed] {
+        for path in ["tasks/alpha.md", "notes/alpha.md", "root.md"] {
+            let plan = plan_with(ingest(path, reason));
+            assert!(
+                !collection_reconcile_required(scratch.path(), &plan),
+                "{path}"
+            );
+            let compared = written_collection_record_paths(scratch.path(), &plan);
+            assert_eq!(!compared.is_empty(), path == "tasks/alpha.md", "{path}");
+        }
+    }
+}
+
+/// A pass that stops before it compares its new records may already have
+/// saved some of them, and no later pass sees those files as new.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_pass_that_stops_early_leaves_its_new_records_to_the_next_reconcile() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let collection_dir = scratch.path().join("tasks");
+    std::fs::create_dir_all(&collection_dir).expect("collection directory");
+    std::fs::write(collection_dir.join("collection.yaml"), b"name: Tasks\n")
+        .expect("collection schema");
+    std::fs::write(collection_dir.join("alpha.md"), b"Alpha task\n").expect("new record");
+    let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine database path");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    seed_collection_capture(&actor, scratch.path(), &["tasks/collection.yaml"]);
+    let files = FilesActor::spawn_async(scratch.path().to_path_buf(), ScanBounds::default())
+        .await
+        .expect("files actor");
+    let files = FilesActorCloseGuard::new(files);
+    let status = Arc::new(DriverStatus::default());
+    let cancelled = CancellationToken::new();
+    cancelled.cancel();
+    apply_bound_run_with_handle(
+        collection_apply_context(
+            scratch.path(),
+            &actor,
+            &LeaseRegistry::new(),
+            &status,
+            &SelfWriteSuppression::default(),
+        ),
+        &files.handle(),
+        RootBoundRun {
+            captured_root: bind_capture_root(scratch.path()).expect("bind run root"),
+            run: ReconcileRun::Completed(Box::new(plan_with(ingest(
+                "tasks/alpha.md",
+                IngestReason::Added,
+            )))),
+        },
+        &cancelled,
+    )
+    .await;
+    assert!(status.take_collection_reconcile_request());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
