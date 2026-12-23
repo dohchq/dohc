@@ -1768,6 +1768,7 @@ mod tests {
             "capture.updateAuthor",
             "ydoc.open",
             "ydoc.recordUpdate",
+            "ydoc.putSceneAsset",
             "ydoc.settle",
             "ydoc.project",
             "secrets.write",

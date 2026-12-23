@@ -14,7 +14,10 @@ import {
 } from "@dohc/ydoc-projection";
 
 import { type WorkspaceEngineYDocOpenedSession } from "./workspaceEngineCapture";
-import { type WorkspaceEngineYDocProviderSession } from "./restartSafeYDocSession";
+import {
+  YDocSessionClosedError,
+  type WorkspaceEngineYDocProviderSession,
+} from "./restartSafeYDocSession";
 import {
   createEngineYDocSessionIpc,
   DOCUMENT_EDIT_SHARED_WARNING,
@@ -92,6 +95,17 @@ function providerSession(
     }),
     applyLocalUpdate: vi.fn((_update, onArmed) => onArmed?.()),
     applyDecidedLocalUpdate: vi.fn(async () => false),
+    putSceneAsset: vi.fn(async (file) => ({
+      status: "stored" as const,
+      asset: {
+        id: file.id,
+        mimeType: file.mimeType,
+        created: file.created,
+        ref: "assets/excalidraw/added.png",
+        sha256: "c".repeat(64),
+      },
+    })),
+    refreshArtifactAssets: vi.fn(async () => []),
     readArtifactAsset: vi.fn(async (descriptor) => ({
       descriptor,
       bytes: new Uint8Array([1, 2, 3]),
@@ -652,6 +666,84 @@ describe("engine Y.Doc IPC adapter", () => {
         descriptor: pinned,
       }),
     ).rejects.toThrow("no longer available");
+  });
+
+  it("stores an image for the open sketch, and reads it back", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    const image = {
+      workspaceId: openPayload.workspaceId,
+      sessionId: openPayload.sessionId,
+      id: "added",
+      mimeType: "image/png",
+      created: 4,
+      bytes: new Uint8Array([1, 2, 3]),
+      reservedBytes: 9,
+    };
+    const added = await h.ipc.addImage(sender, image);
+    if (added.status !== "stored") throw new Error(added.status);
+    const { workspaceId: _workspaceId, sessionId, ...file } = image;
+    expect(h.session.putSceneAsset).toHaveBeenCalledExactlyOnceWith(file);
+    await expect(
+      h.ipc.readArtifactAsset(sender, { sessionId, descriptor: added.asset }),
+    ).resolves.toMatchObject({ descriptor: added.asset });
+    expect(h.session.refreshArtifactAssets).not.toHaveBeenCalled();
+
+    vi.mocked(h.session.putSceneAsset).mockResolvedValueOnce({
+      status: "tooLarge",
+      actualBytes: 12,
+      limitBytes: 10,
+    });
+    expect(await h.ipc.addImage(sender, image)).toEqual({
+      status: "too-large",
+      actualBytes: 12,
+      limitBytes: 10,
+    });
+  });
+
+  it("stores no image for another window, another workspace, or a closed or deleted sketch", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    const image = {
+      workspaceId: openPayload.workspaceId,
+      sessionId: openPayload.sessionId,
+      id: "added",
+      mimeType: "image/png",
+      created: 4,
+      bytes: new Uint8Array([1]),
+      reservedBytes: 0,
+    };
+    const unavailable = { status: "unavailable" };
+    vi.mocked(h.session.putSceneAsset).mockRejectedValueOnce(
+      new YDocSessionClosedError(openPayload.path),
+    );
+    expect(await h.ipc.addImage(sender, image)).toEqual(unavailable);
+    vi.mocked(h.session.putSceneAsset).mockClear();
+    expect(await h.ipc.addImage(new FakeSender(7), image)).toEqual(unavailable);
+    expect(await h.ipc.addImage(sender, { ...image, workspaceId: "workspace-2" })).toEqual(
+      unavailable,
+    );
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(await h.ipc.addImage(sender, image)).toEqual(unavailable);
+    h.setGeneration(2);
+    expect(await h.ipc.addImage(sender, image)).toEqual(unavailable);
+    expect(h.session.putSceneAsset).not.toHaveBeenCalled();
+  });
+
+  it("reads an image another device added after the sketch opened here", async () => {
+    const late = asset("late");
+    const refreshArtifactAssets = vi.fn(async () => [late]);
+    const h = harness(providerSession({ refreshArtifactAssets }));
+    const sender = new FakeSender(7);
+    await h.ipc.open(sender, openPayload);
+    const read = { sessionId: openPayload.sessionId, descriptor: late };
+    await expect(h.ipc.readArtifactAsset(sender, read)).resolves.toMatchObject({
+      descriptor: late,
+    });
+    await h.ipc.readArtifactAsset(sender, read);
+    expect(refreshArtifactAssets).toHaveBeenCalledOnce();
   });
 
   it("keeps duplicate document opens read-only until the owner releases them", async () => {

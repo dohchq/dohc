@@ -138,6 +138,22 @@ macro_rules! received_ydoc_test {
 
 received_ydoc_test!(received_ydoc_open, "ydoc.open");
 received_ydoc_test!(received_ydoc_record_update, "ydoc.recordUpdate");
+
+#[tokio::test]
+async fn received_ydoc_put_scene_asset() {
+    let scratch = ScratchDir::new().unwrap();
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open(&transport, &scratch, true).await;
+    let error = transport
+        .call(
+            RequestContext::unbounded(),
+            request(2, "ydoc.putSceneAsset", Some(handle), json!({})),
+        )
+        .await
+        .expect_err("a received share must refuse an image");
+    assert_eq!(error.code, ErrorCode::Forbidden);
+}
+
 #[tokio::test]
 async fn received_ydoc_guard_keeps_snapshot_reads() {
     let scratch = ScratchDir::new().unwrap();

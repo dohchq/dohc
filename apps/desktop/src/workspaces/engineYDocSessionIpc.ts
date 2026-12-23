@@ -47,6 +47,8 @@ import {
   ReadEngineYDocArtifactAssetPayload,
   ReadEngineYDocArtifactAssetResult,
   RetryEngineYDocSavePayload,
+  type AddEngineYDocImagePayload,
+  type AddEngineYDocImageResult,
   type AcknowledgeEngineYDocLineageReplacementPayload as AcknowledgePayload,
   type AcknowledgeEngineYDocLineageReplacementResult as AcknowledgeResult,
   type ApplyEngineYDocUpdatePayload as ApplyUpdatePayload,
@@ -1108,21 +1110,74 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
     payload: ReadArtifactPayload,
   ): Promise<ReadArtifactResult> {
     const input = ReadEngineYDocArtifactAssetPayload.parse(payload);
-    const access = this.#owner.accessSession(this.#caller(sender, input.sessionId), (owned) => {
-      const requested = input.descriptor;
-      const descriptor = [
-        owned.artifactAssetsById.get(requested.id),
-        ...owned.retiredArtifactAssets,
-      ].find((candidate) => candidate !== undefined && sameArtifactAsset(candidate, requested));
-      if (!descriptor) {
-        throw new Error(`The live document does not reference artifact asset ${requested.id}.`);
-      }
-      return owned.provider.readArtifactAsset(descriptor);
-    });
+    const access = this.#owner.accessSession(
+      this.#caller(sender, input.sessionId),
+      async (owned) => {
+        const requested = input.descriptor;
+        const pinned = () =>
+          [owned.artifactAssetsById.get(requested.id), ...owned.retiredArtifactAssets].find(
+            (candidate) => candidate !== undefined && sameArtifactAsset(candidate, requested),
+          );
+        let descriptor = pinned();
+        if (!descriptor) {
+          // Another device added this image after the document opened here. The
+          // engine says which images the document names now.
+          for (const asset of await owned.provider.refreshArtifactAssets()) {
+            owned.artifactAssetsById.set(asset.id, asset);
+          }
+          descriptor = pinned();
+        }
+        if (!descriptor) {
+          throw new Error(`The live document does not reference artifact asset ${requested.id}.`);
+        }
+        return owned.provider.readArtifactAsset(descriptor);
+      },
+    );
     if (access.kind === "refused") {
       throw new Error("The live document session is no longer available. Open the file again.");
     }
     return ReadEngineYDocArtifactAssetResult.parse(await access.value);
+  }
+
+  /**
+   * Store an image for a Sketch this window edits. The Sketch itself does not
+   * change here: the editor adds the image once its bytes are stored.
+   */
+  async addImage(
+    sender: EngineYDocIpcSender,
+    payload: AddEngineYDocImagePayload,
+  ): Promise<AddEngineYDocImageResult> {
+    const { sessionId, workspaceId, ...file } = payload;
+    const access = this.#owner.accessSession(
+      this.#caller(sender, sessionId),
+      async (owned): Promise<AddEngineYDocImageResult> => {
+        if (
+          owned.workspace.workspaceId !== workspaceId ||
+          owned.objectChanged ||
+          owned.deleted ||
+          this.#isSharedView(owned.workspace)
+        ) {
+          return { status: "unavailable" };
+        }
+        let put: Awaited<ReturnType<typeof owned.provider.putSceneAsset>>;
+        try {
+          put = await owned.provider.putSceneAsset(file);
+        } catch (error) {
+          if (error instanceof YDocSessionClosedError) return { status: "unavailable" };
+          throw error;
+        }
+        if (put.status === "tooLarge") {
+          return {
+            status: "too-large",
+            actualBytes: put.actualBytes,
+            limitBytes: put.limitBytes,
+          };
+        }
+        owned.artifactAssetsById.set(put.asset.id, put.asset);
+        return { status: "stored", asset: put.asset };
+      },
+    );
+    return access.kind === "refused" ? { status: "unavailable" } : access.value;
   }
 
   // Try again on a document that couldn't save: settle the session this
