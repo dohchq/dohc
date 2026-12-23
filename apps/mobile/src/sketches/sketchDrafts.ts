@@ -11,6 +11,16 @@ import type { SketchDraft } from "./sketchDelta";
 const AGAIN_MS = 5_000;
 
 export interface SketchDrafts {
+  /**
+   * One canvas at a time changes a sketch's draft. This asks the canvas that has it to keep what it shows and stop, by
+   * the `give` it passed here, and settles once it has. Returns the end of this one's turn.
+   */
+  take(
+    signIn: SignIn,
+    workspaceId: string,
+    objectId: string,
+    give: () => Promise<void>,
+  ): { readonly given: Promise<void>; end(): void };
   /** The sketch's unsaved changes, or null. Rejects when they can't be read, so nothing replaces them unread. */
   read(signIn: SignIn, workspaceId: string, objectId: string): Promise<SketchDraft | null>;
   /** Replaces the sketch's unsaved changes, trying again until it can. Null, or a draft with no elements, deletes them. */
@@ -56,6 +66,8 @@ export function createSketchDrafts({
     { readonly signIn: SignIn; readonly key: readonly string[]; readonly draft: SketchDraft | null }
   >();
   let again: ReturnType<typeof setTimeout> | undefined;
+  /** What asks the canvas that has each sketch's draft to stop. */
+  const holders = new Map<string, () => Promise<void>>();
 
   /** Writes the sketch's newest, whichever call asks, so a slow disk skips the ones before it. */
   async function save(id: string) {
@@ -90,6 +102,18 @@ export function createSketchDrafts({
   }
 
   return {
+    take(signIn, workspaceId, objectId, give) {
+      const id = JSON.stringify([signIn.origin, signIn.userId, workspaceId, objectId]);
+      const before = holders.get(id);
+      const mine = () => give();
+      holders.set(id, mine);
+      return {
+        given: Promise.resolve(before?.()).catch(() => undefined),
+        end() {
+          if (holders.get(id) === mine) holders.delete(id);
+        },
+      };
+    },
     async read(signIn, workspaceId, objectId) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
       const newest = waiting.get(JSON.stringify(key));

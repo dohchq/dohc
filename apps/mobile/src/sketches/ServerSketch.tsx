@@ -7,7 +7,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
 import {
   Stack,
-  useFocusEffect,
+  useIsFocused,
   useLocalSearchParams,
   usePreventRemove,
   useRouter,
@@ -152,6 +152,19 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   // What this sketch kept unsaved on the phone, read once for each web view. A scene waits for it, so nothing is posted
   // over a draft not yet read. A sketch that can't be edited here leaves its draft for when it can.
   const activeObjectId = activeScene?.objectId ?? null;
+  // The same file opened again above this screen has its draft now. This one has no web view until it's in front again,
+  // and then starts from what the phone kept and what the server has, which the other may have changed.
+  const [gaveUp, setGaveUp] = useState(false);
+  const focused = useIsFocused();
+  useEffect(() => {
+    if (!gaveUp || !focused) return;
+    if (data && !data.state(sketchView).loading) void data.refresh(sketchView);
+    setFresh(false);
+    setLatchedScene(activeScene);
+    setSavedScene(null);
+    setGaveUp(false);
+  }, [activeScene, data, focused, gaveUp, sketchView]);
+  const giveUp = useRef(async () => {});
   const readsDraft = writable && !conflictReadOnly;
   const [readDraft, setReadDraft] = useState<
     (typeof NOT_KEPT & { readonly id: number; readonly objectId: string }) | null
@@ -168,12 +181,17 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       }
       setReadDraft({ ...read, id: shownId, objectId: activeObjectId });
     };
-    sketchDrafts.read(signIn, data.workspaceId, activeObjectId).then(
-      (draft) => settle({ draft, keeps: true }),
-      () => settle(NOT_KEPT),
-    );
+    const { workspaceId } = data;
+    const turn = sketchDrafts.take(signIn, workspaceId, activeObjectId, () => giveUp.current());
+    turn.given
+      .then(() => sketchDrafts.read(signIn, workspaceId, activeObjectId))
+      .then(
+        (draft) => settle({ draft, keeps: true }),
+        () => settle(NOT_KEPT),
+      );
     return () => {
       active = false;
+      turn.end();
       setReadDraft(null);
     };
   }, [activeObjectId, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
@@ -247,8 +265,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     },
     [signIn, sketchDrafts, workspaceId],
   );
-  // The same sketch opened again above this one may have saved or discarded its row. This canvas still shows its own.
-  useFocusEffect(useCallback(() => keepDraft(draftRef.current), [keepDraft]));
 
   const scenePayload = useCallback(
     (scene: SketchScene, fresh: boolean, { draft, keeps }: typeof NOT_KEPT) =>
@@ -371,7 +387,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     if (
       !data ||
       !editable ||
-      edit.saving ||
+      // Not `edit.saving`: a second tap can come before the first one has rendered.
+      saveAbortRef.current?.signal.aborted === false ||
       mutatingRef.current ||
       !sceneRef.current ||
       !web.current
@@ -447,21 +464,26 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       }));
       return false;
     } finally {
-      if (saveAbortRef.current === controller) saveAbortRef.current = null;
-      setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
+      // Aborted, it may have made way for another, which is still saving.
+      if (saveAbortRef.current === controller) {
+        saveAbortRef.current = null;
+        setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
+      }
     }
-  }, [
-    collectFromWeb,
-    data,
-    edit.saving,
-    editable,
-    keepDraft,
-    keepsDraft,
-    path,
-    problemText,
-    sendScene,
-    signIn,
-  ]);
+  }, [collectFromWeb, data, editable, keepDraft, keepsDraft, path, problemText, sendScene, signIn]);
+
+  giveUp.current = async () => {
+    if (sceneRef.current !== null) {
+      // Changes this canvas can't keep stay on it.
+      if (!keepsDraft) return;
+      saveAbortRef.current?.abort();
+      // Without an answer, the last draft it posted is kept already.
+      await collectFromWeb().then(keepDraft, () => undefined);
+    }
+    // Nothing it posts from here is kept.
+    turnRef.current += 1;
+    setGaveUp(true);
+  };
 
   const discardDraft = useCallback(() => {
     turnRef.current += 1;
@@ -510,7 +532,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     />
   ) : null;
 
-  const webShown = failure === null && uri !== null;
+  const webShown = failure === null && uri !== null && !gaveUp;
   const heard = useLatest((raw: string) => handleMessage(raw));
   // Each showing takes its own web view and gives it up when it ends. The next reads the draft and is given the scene
   // from the start.

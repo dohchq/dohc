@@ -2,10 +2,13 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
   act,
+  createContext,
   createElement as h,
   useCallback,
+  useContext,
   useLayoutEffect,
   useSyncExternalStore,
+  type Context,
   type ReactNode,
 } from "react";
 import { createRoot } from "react-dom/client";
@@ -29,7 +32,10 @@ interface Handed {
   readonly fresh: boolean;
   readonly draft: SketchDraft | null;
   readonly turn: number | null;
+  readonly elements: readonly Stroke[];
 }
+
+const STROKE = { type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
 
 /** The page inside the web view: what the screen handed it, what was drawn, and what it says back. */
 class Page {
@@ -61,8 +67,7 @@ class Page {
     };
   }
   draw(id: string) {
-    const stroke = { id, type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
-    this.strokes = [...this.strokes, stroke];
+    this.strokes = [...this.strokes, { ...STROKE, id }];
     this.say({ kind: "dirty", dirty: true });
     this.postDraft(this.handed?.turn ?? null);
   }
@@ -85,7 +90,10 @@ const world = vi.hoisted(() => ({
   pages: [] as unknown[],
   prompts: [] as { text: string; onPress?: () => void }[][],
   guard: { on: false, ask: (_event: { repeat(): void }) => {} },
-  focus: () => {},
+  path: "",
+  /** The screen in front, and what hears of a change. */
+  front: { place: 0, runs: new Set<() => void>() },
+  Place: null as unknown,
   save: null as (() => void) | null,
   retry: null as (() => void) | null,
 }));
@@ -100,7 +108,8 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   StyleSheet: { create: (styles: unknown) => styles },
   useColorScheme: () => "light",
-  View: ({ children }: { children?: ReactNode }) => h("div", null, children),
+  View: ({ children, pointerEvents }: { children?: ReactNode; pointerEvents?: string }) =>
+    h("div", { "data-touches": pointerEvents }, children),
 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: {} }));
 // Stands in for the web view the pool mounts and shows here (src/pages/PageEditors.tsx).
@@ -124,9 +133,15 @@ vi.mock("expo-router", () => {
   const Menu = Object.assign(() => null, {});
   return {
     Stack: { Screen: () => null, Toolbar: Object.assign(Pass, { Button, Menu, View: Pass }) },
-    useFocusEffect: (effect: () => void) => (world.focus = effect),
+    useIsFocused: () => {
+      const place = useContext(world.Place as Context<number>);
+      return useSyncExternalStore(
+        (run) => (world.front.runs.add(run), () => void world.front.runs.delete(run)),
+        () => world.front.place === place,
+      );
+    },
     useLocalSearchParams: () => ({
-      path: "Plan.excalidraw",
+      path: world.path,
       workspace: "home",
       objectId: world.objectId,
     }),
@@ -188,8 +203,10 @@ let server: {
   readOnly?: true;
   slow?: Promise<void>;
   down?: boolean;
+  elements: Stroke[];
   lost: string[];
   saved: string[][];
+  saving?: Promise<void>;
 };
 let shown: boolean;
 let screen: HTMLElement;
@@ -213,10 +230,11 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", lost: [], saved: [] };
+  server = { objectId: "sketch", elements: [], lost: [], saved: [] };
   world.objectId = undefined;
   world.pages = [];
   world.prompts = [];
+  world.path = "Plan.excalidraw";
 });
 afterEach(async () => {
   await unmount?.();
@@ -238,7 +256,7 @@ async function launch(load = true): Promise<Page> {
         ok: true,
         path: "Plan.excalidraw",
         objectId: server.objectId,
-        elements: [],
+        elements: server.elements,
         appState: {},
         files: {},
         missingAssets: 0,
@@ -247,6 +265,7 @@ async function launch(load = true): Promise<Page> {
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
         server.saved.push(elements.map((each) => each.id));
+        await server.saving;
         return read({ ok: true, result: { ...scene, lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
@@ -286,11 +305,24 @@ async function launch(load = true): Promise<Page> {
   return world.pages.at(-1) as Page;
 }
 
+const PLACE = createContext(0);
+world.Place = PLACE;
+/** Puts a screen in front, as the navigator does. */
+function inFront(place: number) {
+  world.front.place = place;
+  for (const run of world.front.runs) run();
+}
+
+/** Opens the sketch in front of what is open. */
 async function mount() {
   screen = document.createElement("div");
   const root = createRoot(screen);
   unmount = () => act(async () => root.unmount());
-  await act(async () => root.render(h(ServerSketch)));
+  const place = world.front.place + 1;
+  await act(async () => {
+    inFront(place);
+    root.render(h(PLACE.Provider, { value: place }, h(ServerSketch)));
+  });
 }
 
 /** A widget opens the sketch the server just found at the path, over what the phone saved for it in an earlier run. */
@@ -375,6 +407,24 @@ it("keeps only what a Save didn't take", async () => {
   await save();
   expect(kept()).toEqual([["sketch", ["theirs"]]]);
   expect(first.ids()).toEqual(["theirs"]);
+});
+
+it("saves once when Save is tapped twice, and takes no stroke until it's done", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  let answer = () => {};
+  server.saving = new Promise((resolve) => (answer = resolve));
+  await live(() => {
+    world.save?.();
+    world.save?.();
+  });
+  expect(server.saved).toEqual([["stroke"]]);
+  expect(screen.querySelector("[data-touches]")!.getAttribute("data-touches")).toBe("none");
+  answer();
+  await settle();
+  expect(screen.querySelector("[data-touches]")!.getAttribute("data-touches")).toBe("auto");
+  expect(screen.textContent).not.toContain(workspaceWords.sketchSaveFailed);
+  expect(kept()).toEqual([]);
 });
 
 it("lets discarded changes go, even when the page posts them late", async () => {
@@ -576,14 +626,99 @@ it("discards them for good even if the phone couldn't write at that moment", asy
   expect(kept()).toEqual([]);
 });
 
-it("keeps what it shows again when the same sketch, opened above it, let its row go", async () => {
-  await draw(await launch(), "stroke");
-  (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null);
+/** The same file opened again above the sketch on screen. Returns its page and the way back. */
+async function openAbove(load = true) {
+  const below = { unmount: unmount!, screen, place: world.front.place };
+  await mount();
+  const above = unmount!;
+  const back = async () => {
+    await above();
+    ({ unmount, screen } = below);
+    await act(async () => inFront(below.place));
+    await settle();
+  };
+  return { upper: load ? await page() : (world.pages.at(-1) as Page), back };
+}
+
+it("hands its strokes to the same file opened above it, and takes them back with the newer ones", async () => {
+  const lower = await launch();
+  // Drawn as the other one opened: the page hasn't posted it yet.
+  lower.strokes = [{ ...STROKE, id: "stroke" }];
+  await act(async () => lower.say({ kind: "dirty", dirty: true }));
+  // Renamed on another device since.
+  world.path = "Renamed.excalidraw";
+  const { upper, back } = await openAbove();
+  expect(upper.ids()).toEqual(["stroke"]);
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([upper.id]);
+  await act(async () => lower.postDraft(lower.handed!.turn));
+  await draw(upper, "newer");
+  await act(async () => sketchPool.lost(upper.id));
+  await back();
+  const again = await page();
+  expect(again.id).not.toBe(lower.id);
+  expect(again.ids()).toEqual(["stroke", "newer"]);
+  expect(kept()).toEqual([["sketch", ["stroke", "newer"]]]);
+});
+
+it("keeps what was drawn above a Save that was under way", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  let answer = () => {};
+  server.saving = new Promise((resolve) => (answer = resolve));
+  await live(() => world.save?.());
+  const { upper, back } = await openAbove();
+  await draw(upper, "newer");
+  answer();
   await settle();
+  expect(kept()).toEqual([["sketch", ["stroke", "newer"]]]);
+  await act(async () => sketchPool.lost(upper.id));
+  await back();
+  expect((await page()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it("shows what the one above it saved", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  const { upper, back } = await openAbove();
+  expect(upper.ids()).toEqual(["stroke"]);
+  server.elements = [...upper.strokes];
+  await save();
   expect(kept()).toEqual([]);
-  await act(async () => world.focus());
-  await settle();
-  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  await back();
+  const again = await page();
+  expect((again.refreshed ?? again.handed)!.elements.map(({ id }) => id)).toEqual(["stroke"]);
+  expect(again.ids()).toEqual([]);
+  expect(world.guard.on).toBe(false);
+});
+
+it("shows its own strokes again when the one above it closed before they were handed over", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  const say = vi.spyOn(lower, "say").mockImplementation(() => {});
+  const { back } = await openAbove(false);
+  await back();
+  const [asked] = say.mock.calls.filter(([message]) => message.kind === "collected");
+  say.mockRestore();
+  await act(async () => lower.say(asked![0]));
+  const again = await page();
+  expect(again.ids()).toEqual(["stroke"]);
+  await draw(again, "later");
+  expect(kept()).toEqual([["sketch", ["stroke", "later"]]]);
+});
+
+it("keeps its canvas when what it shows can't be kept", async () => {
+  disk.failReads = /sketch_drafts/;
+  const lower = await launch();
+  await draw(lower, "stroke");
+  disk.failReads = null;
+  const { upper, back } = await openAbove();
+  expect(upper.ids()).toEqual([]);
+  await draw(upper, "other");
+  await act(async () => sketchPool.lost(upper.id));
+  await back();
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([lower.id]);
+  expect(lower.ids()).toEqual(["stroke"]);
+  expect(kept()).toEqual([["sketch", ["other"]]]);
 });
 
 it.each(["missing", "too-large", "invalid"] as const)(
