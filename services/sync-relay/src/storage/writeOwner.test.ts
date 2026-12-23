@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
-import { RelayWriteOwner, type RelayContinuity } from "./writeOwner";
+import { RelayHistoryChangedError, RelayWriteOwner, type RelayContinuity } from "./writeOwner";
 import type { SqliteDb } from "./types";
 
 function fixture() {
@@ -83,6 +83,50 @@ describe("relay write confirmation", () => {
       }
     },
   );
+
+  it.each(["COMMIT", "ROLLBACK"])("keeps the first error when %s fails", (failing) => {
+    const { raw, db } = fixture();
+    const owner = new RelayWriteOwner(
+      {
+        ...db,
+        exec(sql) {
+          if (sql === failing) throw new Error(`${sql} failed`);
+          raw.exec(sql);
+        },
+      },
+      undefined,
+    );
+    try {
+      expect(() =>
+        owner.write(() => {
+          if (failing === "ROLLBACK") throw new Error("disk full");
+        }),
+      ).toThrow();
+      expect(owner.unavailable.aborted).toBe(true);
+      expect(owner.failure).toMatchObject({
+        message: failing === "ROLLBACK" ? "disk full" : "COMMIT failed",
+      });
+    } finally {
+      owner.close();
+    }
+  });
+
+  it("tells a changed marker from a failed write, and a close from both", () => {
+    const { raw, db } = fixture();
+    const owner = new RelayWriteOwner(db, { confirm() {}, close() {} }, 0, "initial");
+    raw.exec("UPDATE sync_relay_continuity SET nonce='another writer'");
+    expect(() => owner.write(() => raw.exec("INSERT INTO work VALUES(7)"))).toThrow(
+      RelayHistoryChangedError,
+    );
+    expect(owner.failure).toBeInstanceOf(RelayHistoryChangedError);
+    expect(raw.prepare("SELECT * FROM work").all()).toEqual([]);
+    owner.close();
+
+    const closed = new RelayWriteOwner(fixture().db);
+    closed.close();
+    expect(closed.unavailable.aborted).toBe(true);
+    expect(closed.failure).toBeUndefined();
+  });
 
   it("does not update the record before a transaction commits", () => {
     const { raw, db } = fixture();

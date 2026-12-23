@@ -197,8 +197,17 @@ syncBuiltinESMExports();
         : []),
       "--input-type=module",
       "--eval",
-      `process.on("message", (message) => {
+      `const { DatabaseSync } = await import("node:sqlite");
+    const exec = DatabaseSync.prototype.exec;
+    let failRecord = false;
+    DatabaseSync.prototype.exec = function (sql) {
+      if (failRecord && sql === "COMMIT" && this.prepare("SELECT 1 FROM sqlite_schema WHERE name='continuity'").get())
+        throw Object.assign(new Error("injected record failure"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
+      return exec.call(this, sql);
+    };
+    process.on("message", (message) => {
       if (message === "SIGTERM") process.emit("SIGTERM");
+      if (message === "FAIL_RECORD") failRecord = true;
       if (message === "DOUBLE_SIGTERM") {
         process.emit("SIGTERM");
         process.emit("SIGTERM");

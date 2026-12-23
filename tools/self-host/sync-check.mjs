@@ -45,8 +45,8 @@ const checkFirst = {
   address:
     "that the server is on, then its DNS record, its certificate and anything in front of it, such as Cloudflare",
   account: "the workspace-api service and its log, then the accounts database",
-  // After a write fails for lack of space, the relay refuses everything until it restarts.
-  sync: "the sync-relay service and its log, then free disk space and the accounts database. After a full disk, make room and restart sync-relay",
+  // After a write fails for lack of space, the relay refuses everything and restarts once its disk has room.
+  sync: "the sync-relay service and its log, then free disk space and the accounts database. After a full disk, make room, and sync-relay then restarts by itself",
   signIn:
     "whether someone ended the test account's sign-ins or changed its password. Run sign-out, then sign-in again",
   checker: "for a newer sync-check.mjs in the server's release bundle",

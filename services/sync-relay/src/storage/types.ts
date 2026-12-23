@@ -1399,6 +1399,8 @@ export interface SyncRelayStorage {
     bytes: Uint8Array;
   };
   readonly unavailable: AbortSignal;
+  /** The failed write that made storage unavailable. Undefined after a normal close. */
+  readonly failure: unknown;
   captureStanding(): () => void;
   createLiveCommittedDeliveryStore(
     history: LiveJournalHistoryAuthority,

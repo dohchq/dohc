@@ -211,6 +211,7 @@ async function main(action) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch((error) => {
     console.error(error.message);
-    process.exitCode = 1;
+    // What the failed start opened can keep the process alive, and then nothing restarts the service.
+    process.exit(1);
   });
 }

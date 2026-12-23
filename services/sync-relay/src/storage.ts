@@ -604,6 +604,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   get unavailable(): AbortSignal {
     return this.owner.unavailable;
   }
+  get failure(): unknown {
+    return this.owner.failure;
+  }
   captureStanding(): () => void {
     return this.owner.captureStanding();
   }
