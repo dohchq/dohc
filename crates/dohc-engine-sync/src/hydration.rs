@@ -3,7 +3,7 @@ use dohc_engine_domain::{MAX_CAPTURE_BINARY_FILE_BYTES, MAX_TEXT_BYTES};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     EngineStore, FaultInjector, FaultPoint, StorageError, TxnOutcome, hex_sha256,
-    is_stored_in_parts, put_file_blob,
+    is_stored_in_parts, put_binary_blob_with_sha, put_file_blob,
 };
 use rusqlite::{OptionalExtension, params};
 
@@ -84,13 +84,14 @@ pub fn hydrate_blob_content(
         BlobContent::Text(text) => text.as_bytes(),
         BlobContent::Binary(bytes) | BlobContent::Ydoc(bytes) => bytes.as_slice(),
     };
-    check_ceiling(blob.content.kind(), bytes.len())?;
+    let kind = blob.content.kind();
+    check_ceiling(kind, bytes.len())?;
     let verified = VerifiedBlob::verify(&blob.sha256, bytes)?;
     let text = match &blob.content {
         BlobContent::Text(text) => Some(text.as_str()),
         BlobContent::Binary(_) | BlobContent::Ydoc(_) => None,
     };
-    verified.persist(store, text, faults)
+    verified.persist(store, text, kind == BlobKind::Binary, faults)
 }
 
 fn check_ceiling(kind: BlobKind, observed_bytes: usize) -> Result<(), SyncError> {
@@ -119,10 +120,12 @@ impl<'a> VerifiedBlob<'a> {
         Ok(Self { sha256, bytes })
     }
 
+    /// `file` is whether this is only a file's own content.
     pub(crate) fn hydrate(
         &self,
         store: &mut EngineStore,
         kind: BlobKind,
+        file: bool,
         faults: &dyn FaultInjector,
     ) -> Result<TxnOutcome<()>, SyncError> {
         // Relay text decoding precedes the per-kind ceiling, as in owned ingestion.
@@ -133,13 +136,14 @@ impl<'a> VerifiedBlob<'a> {
             BlobKind::Binary | BlobKind::Ydoc => None,
         };
         check_ceiling(kind, self.bytes.len())?;
-        self.persist(store, text, faults)
+        self.persist(store, text, file, faults)
     }
 
     fn persist(
         &self,
         store: &mut EngineStore,
         text: Option<&str>,
+        file: bool,
         faults: &dyn FaultInjector,
     ) -> Result<TxnOutcome<()>, SyncError> {
         let sha256 = self.sha256;
@@ -165,14 +169,19 @@ impl<'a> VerifiedBlob<'a> {
                 // table is content-addressed and kind-free. Only the CEILING is
                 // per-kind, and that was already applied above.
                 // The same content can be here in parts, as an earlier size of a
-                // large file. It keeps that form.
+                // large file. A file's readers take either form, others don't.
                 None if is_stored_in_parts(tx, sha256)? => {
-                    put_file_blob(tx, sha256, bytes.len() as u64, &mut &bytes[..]).map_err(
-                        |error| match error {
+                    put_file_blob(tx, sha256, bytes.len() as u64, &mut &bytes[..])
+                        .and_then(|()| {
+                            if file {
+                                return Ok(());
+                            }
+                            put_binary_blob_with_sha(tx, bytes, sha256).map(drop)
+                        })
+                        .map_err(|error| match error {
                             StorageError::BlobIntegrity { .. } => SyncError::BlobInvalid,
                             error => error.into(),
-                        },
-                    )?;
+                        })?;
                 }
                 None => {
                     let existing: Option<(i64, Vec<u8>)> = tx
@@ -239,7 +248,7 @@ mod tests {
                     .expect("seed poisoned row");
                 let blob = VerifiedBlob::verify(&sha256, bytes).expect("valid digest");
                 assert!(matches!(
-                    blob.hydrate(&mut store, kind, &NoFaults),
+                    blob.hydrate(&mut store, kind, kind == BlobKind::Binary, &NoFaults),
                     Err(SyncError::BlobInvalid)
                 ));
                 store

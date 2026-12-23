@@ -1529,18 +1529,19 @@ impl EngineService {
             Ok(json!({ "pageToken": token }))
         }
         .await;
-        if answer.is_err() {
-            if let Some(page) = fetched_page {
+        if let Some(page) = fetched_page {
+            if answer.is_err() {
                 self.abandon_fetched_pull(&open, &page).await?;
-            } else if matches!(
-                open.actor
-                    .ordinary_pull_unfinished(open.workspace_id.clone())
-                    .await,
-                Ok(false)
-            ) {
-                self.collections_changed(&RequestContext::unbounded(), &open)
-                    .await;
             }
+        } else if matches!(
+            open.actor
+                .ordinary_pull_unfinished(open.workspace_id.clone())
+                .await,
+            Ok(false)
+        ) {
+            // The fetch ended without a page, and may have held an update back.
+            self.collections_changed(&RequestContext::unbounded(), &open)
+                .await;
         }
         answer
     }

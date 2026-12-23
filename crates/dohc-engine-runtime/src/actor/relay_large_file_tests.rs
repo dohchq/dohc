@@ -374,6 +374,13 @@ async fn a_fetch_never_stops_before_it_stored_a_part() {
 
 #[tokio::test(start_paused = true)]
 async fn a_file_whose_parts_keep_going_missing_fails() {
+    // The slower one stops after each part.
+    for (delay, lost) in [(6, 3), (8, 3), (8, 0)] {
+        parts_keep_going_missing(Duration::from_secs(delay), lost).await;
+    }
+}
+
+async fn parts_keep_going_missing(delay: Duration, lost: usize) {
     let (_scratch, path) = home();
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&path, 1_100).unwrap().actor;
@@ -381,7 +388,7 @@ async fn a_file_whose_parts_keep_going_missing_fails() {
         .run(|store, _cache| Ok(store.enable_large_files(1_100)?))
         .await
         .unwrap();
-    let lost = hex_sha256(film(0).chunks(FILE_PART_BYTES).nth(3).unwrap());
+    let lost = hex_sha256(film(0).chunks(FILE_PART_BYTES).nth(lost).unwrap());
     write(
         &actor,
         format!(
@@ -391,9 +398,9 @@ async fn a_file_whose_parts_keep_going_missing_fails() {
         ),
     )
     .await;
-    let relay = Relay::new(Duration::from_secs(6));
+    let relay = Relay::new(delay);
     let mut fetched = run(&actor, &relay, fetch()).await;
-    for _ in 0..PARTS {
+    for _ in 0..PARTS + 3 {
         if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
             break;
         }
@@ -527,6 +534,19 @@ async fn a_page_never_replaces_or_deletes_large_content_only_the_disk_has() {
         )
     };
     assert!(approve(hex_sha256(&only_here)).await.is_err());
+    assert!(std::fs::read(&disk).unwrap() == only_here);
+
+    // Nor for a copy in the store that is damaged.
+    write(
+        &actor,
+        format!(
+            "INSERT INTO binary_blobs (sha256, byte_length, bytes) VALUES ('{}', {1}, zeroblob({1}))",
+            hex_sha256(&only_here),
+            only_here.len()
+        ),
+    )
+    .await;
+    assert!(write_page(&actor, root, "write").await.is_err());
     assert!(std::fs::read(&disk).unwrap() == only_here);
 
     pull(&actor, &films, true).await;

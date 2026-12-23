@@ -123,7 +123,8 @@ fn names_beside(
 /// Whether other devices know the file at `path`: `op` is about that file, or
 /// the log has a change to it or a version that began with it, from this
 /// computer or another one. A version's own record here is not enough, because
-/// what is sent of a version leaves out the large files no server has.
+/// what is sent of a version leaves out the large files no server has. A
+/// refused op counts for nothing, and can hold anything.
 fn is_known_elsewhere(
     conn: &Connection,
     op: &ReplicationEnvelope,
@@ -132,19 +133,21 @@ fn is_known_elsewhere(
 ) -> Result<bool, SyncError> {
     let known: bool = conn
         .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
+            "SELECT EXISTS(SELECT 1 FROM path_aliases a \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 AND a.object_id=?4) \
+             OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
                ON r.workspace_id=a.workspace_id AND r.op_kind='moment.append' \
+               AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.versionId')=a.version_id \
                AND json_extract(r.payload_json,'$.objectId')=a.object_id \
              WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
              OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
                ON r.workspace_id=a.workspace_id AND r.op_kind='version.create' \
+               AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.versionId')=a.version_id \
                JOIN json_each(r.payload_json,'$.forkSnapshots') f \
-               ON json_extract(f.value,'$.objectId')=a.object_id \
-             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
-             OR EXISTS(SELECT 1 FROM path_aliases a \
-             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 AND a.object_id=?4)",
+               ON CASE f.type WHEN 'object' THEN json_extract(f.value,'$.objectId') END=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)",
         )
         .and_then(|mut select| {
             select.query_row(

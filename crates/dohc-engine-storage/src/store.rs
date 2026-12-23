@@ -1155,10 +1155,10 @@ impl EngineStore {
         materialize::holds_content(&self.conn, sha256)
     }
 
-    /// [`Self::holds_content`], and content in parts reads back whole. For a
-    /// caller about to remove what may be the only other copy.
+    /// [`Self::holds_content`], and a large file reads back whole. For a caller
+    /// about to remove what may be the only other copy.
     pub fn holds_whole_content(&self, sha256: &str) -> Result<bool, StorageError> {
-        if !crate::is_stored_in_parts(&self.conn, sha256)? {
+        if !crate::large_file::is_large_content(&self.conn, sha256)? {
             return self.holds_content(sha256);
         }
         match crate::copy_binary_blob(&self.conn, sha256, &mut std::io::sink()) {

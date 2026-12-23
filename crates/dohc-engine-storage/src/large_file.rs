@@ -218,6 +218,23 @@ pub fn is_stored_in_parts(conn: &Connection, sha256: &str) -> Result<bool, Stora
     .map_err(StorageError::corrupt)
 }
 
+/// Whether the content stored under `sha256` is in parts, or longer than the
+/// 10 MB up to which every file is recorded.
+pub(crate) fn is_large_content(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {
+    let over_the_cap: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256 = ?1 AND byte_length > ?2)",
+        )
+        .and_then(|mut select| {
+            select.query_row(
+                rusqlite::params![sha256, 10 * FILE_PART_BYTES as i64],
+                |row| row.get(0),
+            )
+        })
+        .map_err(StorageError::corrupt)?;
+    Ok(over_the_cap || is_stored_in_parts(conn, sha256)?)
+}
+
 fn damaged(sha256: &str) -> StorageError {
     StorageError::BlobIntegrity {
         sha256: sha256.to_owned(),

@@ -401,6 +401,8 @@ pub(super) struct PagedRelay {
     /// Served in parts, and what each part's download answers instead, once.
     large_files: BTreeMap<String, Vec<u8>>,
     part_faults: Mutex<BTreeMap<usize, Result<Vec<u8>, RelayError>>>,
+    /// What another process does to a store while a part downloads, once.
+    outside: Mutex<Option<(usize, std::path::PathBuf, String)>>,
     coordinates: Mutex<BTreeMap<(String, i64), LogCoordinateResponse>>,
     pulls: Mutex<Vec<(i64, usize)>>,
     reference_pulls: Mutex<Vec<(Option<String>, bool)>>,
@@ -426,6 +428,7 @@ impl PagedRelay {
             blobs: BTreeMap::new(),
             large_files: BTreeMap::new(),
             part_faults: Mutex::new(BTreeMap::new()),
+            outside: Mutex::default(),
             coordinates: Mutex::new(BTreeMap::new()),
             pulls: Mutex::new(Vec::new()),
             reference_pulls: Mutex::new(Vec::new()),
@@ -466,6 +469,15 @@ impl PagedRelay {
                 }),
             });
         };
+        let outside = self
+            .outside
+            .lock()
+            .unwrap()
+            .take_if(|(at, _, _)| *at == part);
+        if let Some((_, path, sql)) = outside {
+            let store = rusqlite::Connection::open(path).unwrap();
+            store.execute_batch(&sql).unwrap();
+        }
         let fault = self.part_faults.lock().unwrap().remove(&part);
         let bytes = fault.unwrap_or_else(|| Ok(parts.nth(part).unwrap().to_vec()))?;
         Ok(BlobDownloadResponse { bytes, parts: None })

@@ -209,6 +209,31 @@ fn a_cut_off_download_goes_on_from_the_parts_it_has() {
 }
 
 #[test]
+fn content_removed_during_the_last_download_is_downloaded_again() {
+    let versions = [film(&[]), film(&[(1, 1)])];
+    let (_scratch, path, mut engine) = home();
+    let first = RelaySyncClient::new(relay_with(&versions[..1]));
+    let page = fetch(&first, &mut engine).unwrap();
+    apply(&first, &mut engine, &page, 1);
+
+    // The second version's change names the first one too.
+    let client = RelaySyncClient::new(relay_with(&versions));
+    let removed = hex_sha256(&versions[0]);
+    *client.transport().outside.lock().unwrap() = Some((
+        1,
+        path,
+        format!(
+            "PRAGMA foreign_keys=OFF;
+             DELETE FROM file_part_order WHERE file_sha256='{removed}';
+             DELETE FROM binary_blobs WHERE sha256='{removed}';"
+        ),
+    ));
+    let page = fetch(&client, &mut engine).unwrap();
+    assert!(read(&engine, &versions[0]) == versions[0]);
+    apply(&client, &mut engine, &page, 1);
+}
+
+#[test]
 fn a_wrong_part_is_never_kept() {
     let versions = [film(&[])];
     let (_scratch, _path, mut engine) = home();
@@ -403,22 +428,117 @@ fn a_damaged_file_in_parts_that_a_relay_sends_whole_is_downloaded_again() {
 #[test]
 fn parts_are_refused_for_anything_but_a_files_own_content() {
     let versions = [film(&[])];
+    let sha256 = hex_sha256(&versions[0]);
+    for (op_kind, payload) in [
+        ("secret.file.put", json!({"ciphertextSha256": sha256})),
+        (
+            "ydoc.update",
+            json!({"updateBlobSha256": sha256, "isBaseState": false}),
+        ),
+    ] {
+        let (_scratch, _path, mut engine) = home();
+        let mut relay = relay_with(&versions);
+        let page = relay.pages.get_mut(&0).unwrap();
+        page.ops.push(envelope("film-peer", 1, op_kind, payload));
+        page.next_cursor = 2;
+        assign_fixture_relay_sequences(page);
+        let client = RelaySyncClient::new(relay);
+        let fetched = fetch(&client, &mut engine).map(drop);
+        assert!(
+            matches!(fetched, Err(RelayError::InvalidResponse)),
+            "{op_kind}: {fetched:?}"
+        );
+        assert!(parts_asked(&client).is_empty());
+    }
+}
+
+#[test]
+fn content_here_in_parts_is_whole_again_for_a_reader_that_needs_that() {
+    for length in [9 * FILE_PART_BYTES, 11 * FILE_PART_BYTES] {
+        let bytes = film(&[])[..length].to_vec();
+        let sha256 = hex_sha256(&bytes);
+        let (_scratch, _path, mut engine) = home();
+        engine.enable_large_files(1_000).unwrap();
+        engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_file_blob(tx, &sha256, length as u64, &mut &bytes[..])
+            })
+            .unwrap();
+        let mut relay = relay_with(std::slice::from_ref(&bytes));
+        relay.blobs = std::mem::take(&mut relay.large_files);
+        let op = &mut relay.pages.get_mut(&0).unwrap().ops[0];
+        op.op_kind = "secret.file.put".into();
+        op.payload = json!({"ciphertextSha256": sha256});
+        let client = RelaySyncClient::new(relay);
+        let fetched = fetch(&client, &mut engine).map(drop);
+        let in_parts = engine
+            .read_with(|conn| is_stored_in_parts(conn, &sha256))
+            .unwrap();
+        if length < 10 * FILE_PART_BYTES {
+            fetched.unwrap();
+            assert!(!in_parts);
+            assert!(engine.get_binary_blob(&sha256).unwrap() == Some(bytes));
+        } else {
+            assert!(
+                matches!(fetched, Err(RelayError::BlobTooLarge { .. })),
+                "{fetched:?}"
+            );
+            assert!(in_parts);
+        }
+    }
+}
+
+#[test]
+fn a_refused_change_does_not_make_a_file_known_elsewhere() {
+    let versions = [film(&[]), film(&[]), film(&[])];
     let (_scratch, _path, mut engine) = home();
+    let first = RelaySyncClient::new(relay_with(&versions[..1]));
+    let page = fetch(&first, &mut engine).unwrap();
+    apply(&first, &mut engine, &page, 1);
+    // As if this computer had added the film itself, which no server has.
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute("DELETE FROM replication_log", [])
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+        })
+        .unwrap();
+
+    let photo = b"\xff a photo".to_vec();
     let mut relay = relay_with(&versions);
-    let secret = envelope(
-        "film-peer",
-        1,
-        "secret.file.put",
-        json!({"ciphertextSha256": hex_sha256(&versions[0])}),
-    );
-    let page = relay.pages.get_mut(&0).unwrap();
-    page.ops.push(secret);
-    page.next_cursor = 2;
-    assign_fixture_relay_sequences(page);
+    let mut written = relay.pages[&0].ops[0].payload.clone();
+    written["momentId"] = json!("photo");
+    written["objectId"] = json!("photo");
+    written["payloadAfterBlobSha256"] = json!(hex_sha256(&photo));
+    relay.blobs.insert(hex_sha256(&photo), photo);
+    let op = &mut relay.pages.get_mut(&1).unwrap().ops[0];
+    op.origin_id = "broken-peer".into();
+    op.origin_seq = 0;
+    op.op_kind = "version.create".into();
+    op.payload = json!({
+        "versionId": "main", "name": "main", "kind": "main", "createdAtMs": 1_000,
+        "forkSnapshots": ["broken", {"objectId": "film"}],
+    });
+    let op = &mut relay.pages.get_mut(&2).unwrap().ops[0];
+    op.origin_id = "photo-peer".into();
+    op.origin_seq = 0;
+    op.payload = written;
+
     let client = RelaySyncClient::new(relay);
-    assert!(matches!(
-        fetch(&client, &mut engine),
-        Err(RelayError::InvalidResponse)
-    ));
-    assert!(parts_asked(&client).is_empty());
+    let page = fetch(&client, &mut engine).unwrap();
+    apply(&client, &mut engine, &page, 1);
+    let refused: i64 = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM replication_log WHERE apply_disposition='refused'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(refused, 1);
+    let (files, conflicts) = files_and_conflicts(&engine);
+    let files = files.unwrap();
+    assert!(files.contains("photo film.mov"), "{files}");
+    assert!(!files.contains("film film.mov"), "{files}");
+    assert_eq!(conflicts, None);
 }
