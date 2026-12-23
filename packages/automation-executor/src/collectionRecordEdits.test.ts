@@ -608,7 +608,7 @@ describe("setCollectionRecordFields", () => {
 });
 
 describe("createCollectionRecord", () => {
-  it("writes the file with a new record id, finishes on the engine's announcement without polling, and seeds fields", async () => {
+  it("writes the file with a new record id, finishes on the engine's announcement, and seeds fields", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const root = await createTestScratch("dohc-collection-edits-");
     const { session, log } = fakeSession();
@@ -621,11 +621,9 @@ describe("createCollectionRecord", () => {
       author: AGENT,
     });
 
-    // One lookup when the wait starts. The only timer is the adoption
-    // ceiling, and time short of it looks nothing up again.
+    // One lookup when the wait starts. Another record's announcement looks
+    // nothing up, and this record's needs no timer to pass.
     await engine.lookupsReached(1);
-    expect(vi.getTimerCount()).toBe(1);
-    await vi.advanceTimersByTimeAsync(14_999);
     engine.announce(["tasks/other.md"]);
     expect(engine.lookups).toHaveLength(1);
 
@@ -643,6 +641,52 @@ describe("createCollectionRecord", () => {
       },
     ]);
     expect(log.doc.getMap("frontmatter").get("status")).toBe("open");
+  });
+
+  it("finishes soon after the engine adopts a record it never announces", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = await createTestScratch("dohc-collection-edits-");
+    const { session } = fakeSession();
+    const engine = fakeEngine();
+
+    const created = createCollectionRecord(contextFor(root, session, engine.overrides), {
+      collectionPath: "tasks",
+      name: "two",
+      author: AGENT,
+    });
+    await engine.lookupsReached(1);
+    const recordId = await engine.adopt(root, "tasks/two.md");
+
+    // The wait holds two timers: its deadline and the next look.
+    while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+    await vi.advanceTimersByTimeAsync(500);
+    await engine.lookupsReached(2);
+    await expect(created).resolves.toEqual({ path: "tasks/two.md", recordId });
+    expect(engine.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("gives up at the deadline on a record the engine never adopts", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const root = await createTestScratch("dohc-collection-edits-");
+    const { session } = fakeSession();
+    const engine = fakeEngine();
+    const settled = vi.fn();
+
+    const created = createCollectionRecord(contextFor(root, session, engine.overrides), {
+      collectionPath: "tasks",
+      name: "two",
+      author: AGENT,
+    });
+    created.then(settled, settled);
+    for (let elapsed = 0; elapsed < 15_000; elapsed += 500) {
+      expect(settled).not.toHaveBeenCalled();
+      while (vi.getTimerCount() < 2) await new Promise((resolve) => setImmediate(resolve));
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    await expect(created).resolves.toMatchObject({ kind: "partial", failedStage: "index" });
+    expect(engine.listeners.size).toBe(0);
+    expect(vi.getTimerCount()).toBe(0);
   });
 
   it("refuses a taken name and never writes into the other record", async () => {
