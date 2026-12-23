@@ -1,7 +1,7 @@
 <a href="https://dohc.computer">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/valley-dark.png">
-    <img src="social-assets/readme/valley-light.png" width="100%" alt="dohc. A canvas for you and your agents.">
+    <img src="social-assets/readme/valley-light.png" width="100%" alt="dohc. A home for your agentic work.">
   </picture>
 </a>
 
