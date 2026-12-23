@@ -134,6 +134,7 @@ function attachBroker(
     maxPageRows = 900,
     pageBytes = 230_000,
     maxListBytes = 8 * 1024 * 1024,
+    maxKeyLength = 1000,
     listServeMs = 5000,
     copyCooldownMs = 1000,
     printCooldownMs = 5500,
@@ -187,6 +188,7 @@ function attachBroker(
     /** When the host last said what changed. Pages come from the copy only straight after that. */
     checkedAt: number;
   }
+  const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
   const lists = new Map<string, ListCopy>();
   // The newest revision heard of for each Collection. An older copy is brought up to date before it answers again.
   const newest = new Map<string, number>();
@@ -197,11 +199,11 @@ function attachBroker(
     lists.delete(list);
     lists.set(list, copy);
     let total = 0;
-    for (const { bytes } of lists.values()) total += bytes;
+    for (const [key, { bytes }] of lists) total += key.length + bytes;
     for (const [key, { bytes }] of lists) {
       if (total <= maxListBytes) break;
       lists.delete(key);
-      total -= bytes;
+      total -= key.length + bytes;
     }
   };
   // The order SQLite keeps: text by its UTF-8 bytes, which is by code point. NaN for values it does not order alike.
@@ -241,13 +243,22 @@ function attachBroker(
     return {
       keyOf,
       compare,
-      /** Whether `rows` are rows, each after the one before and the first after `from`. */
+      /**
+       * Whether `rows` are rows, each after the one before and the first after `from`. Any row of a copy can end a page,
+       * so each must also make a cursor short enough to send.
+       */
       ordered: (rows: unknown, from: ListKey | null): rows is ListRow[] => {
         if (!Array.isArray(rows)) return false;
         let last = from;
         for (const row of rows) {
           if (!record(row) || !record(row.values)) return false;
           const key = keyOf(row as ListRow);
+          if (
+            [key.id, key.value].some(
+              (part) => typeof part === "string" && part.length > maxKeyLength,
+            )
+          )
+            return false;
           if (last ? !(compare(last, key) < 0) : compare(key, key) !== 0) return false;
           last = key;
         }
@@ -284,7 +295,6 @@ function attachBroker(
     input: Record<string, unknown>,
     reply: Record<string, unknown>,
     changes: Record<string, unknown>,
-    size: number,
   ): ListCopy | null => {
     const page = listPage(input, reply.result, null);
     if (
@@ -299,8 +309,14 @@ function attachBroker(
       gone = new Set<unknown>(changes.ids),
       // The rest of the list is still to be read, and rows past the end come with it.
       added = copy.end ? page.rows.slice(0, order.upTo(page.rows, copy.end)) : page.rows;
-    const kept = copy.rows.filter((row) => !gone.has(row.id)),
-      rows: ListRow[] = [];
+    let bytes = copy.bytes + jsonBytes(page.rest) - jsonBytes(copy.rest);
+    const kept = copy.rows.filter((row) => {
+      if (!gone.has(row.id)) return true;
+      bytes -= jsonBytes(row) + 1;
+      return false;
+    });
+    for (const row of added) bytes += jsonBytes(row) + 1;
+    const rows: ListRow[] = [];
     let from = 0;
     for (const row of added) {
       const to = order.upTo(kept, order.keyOf(row));
@@ -315,7 +331,7 @@ function attachBroker(
       revision: reply.revision,
       token: changes.token,
       rest: page.rest,
-      bytes: Math.ceil((copy.bytes * kept.length) / (copy.rows.length || 1)) + size,
+      bytes,
       checkedAt: Date.now(),
     };
   };
@@ -327,9 +343,9 @@ function attachBroker(
     count: number,
   ) => {
     let to = from,
-      size = 0;
+      size = jsonBytes(copy.rest);
     for (; to < copy.rows.length && to < from + count; to++) {
-      const row = encoder.encode(JSON.stringify(copy.rows[to])).byteLength + 1;
+      const row = jsonBytes(copy.rows[to]) + 1;
       if (to > from && size + row > pageBytes) break;
       size += row;
     }
@@ -1078,7 +1094,7 @@ function attachBroker(
         let shownBytes = size;
         value = reply;
         if (state.ids !== undefined) {
-          const next = copy && changes !== "0" && applyChanges(copy, rest, reply, state, size);
+          const next = copy && changes !== "0" && applyChanges(copy, rest, reply, state);
           if (!next) {
             // Read it whole, as if there had been no copy.
             if (current === copy) lists.delete(list);
@@ -1156,7 +1172,7 @@ function attachBroker(
       reject(503);
       finish(503, false);
     } finally {
-      if (!finished && !again) emit({ kind: "aborted", id, op, ...opMeta });
+      if (!finished) emit({ kind: "aborted", id, op, ...opMeta });
       pending--;
       ids.delete(id);
       if (again) void receive(event);

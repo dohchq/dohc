@@ -591,6 +591,36 @@ it("answers from its copy with no more than the host puts in one page", async ()
   expect(await list({})).toEqual(await f.whole({}));
 });
 
+it("keeps no copy whose cursors would be too long to send back", async () => {
+  const f = await fixture();
+  for (let index = 0; index < 10; index++)
+    if (index === 4) await f.write.add("r4".padEnd(35_000, "x"), { [TITLE]: "" });
+    else await f.write.add(`r${index}`, { [TITLE]: "x".repeat(38_000) });
+  const { list, page } = app(f);
+  await list({});
+  await f.write.edit("r9", { [AMOUNT]: 1 });
+  const first = await page({});
+  expect(Buffer.byteLength(JSON.stringify(first.result))).toBeLessThan(256 * 1024);
+  expect(await list({})).toEqual(await f.whole({}));
+});
+
+it("counts the bytes of the rows it keeps, however uneven they are", async () => {
+  const f = await fixture();
+  for (let index = 100; index < 200; index++)
+    await f.write.add(`s${index}`, { [TITLE]: "x".repeat(44_000) });
+  await f.write.addMany(rows(250));
+  const { list, calls } = app(f);
+  await list({});
+  await f.write.removeMany([...rows(250).keys()]);
+  await list({});
+  expect(calls.at(-1)!.ids).toHaveLength(250);
+  // Another copy of the same 4.4 MB leaves no room for the first.
+  await list({ limit: 100 });
+  calls.length = 0;
+  await list({});
+  expect(calls[0]!.changes).toBe("0");
+});
+
 it("reads on when every record it held is gone", async () => {
   const f = await fixture();
   await f.write.addMany(rows(60));
