@@ -13,7 +13,8 @@ import type { SqliteDb } from "./types";
 
 // The Document Collections a canvas share includes (ADR 0023). Each row pins
 // the list the owner chose: the object that was `<path>/collection.yaml` when
-// they shared it, and the log position they shared it at. They live beside the
+// they shared it, the log position they shared it at, and the position where
+// another object first took its place, if one did. They live beside the
 // share's selector, which keeps naming the canvas alone, so code that reads
 // only the selector never reaches a list.
 
@@ -26,6 +27,7 @@ export function initializeSharedCollectionSchema(db: SqliteDb): void {
       path TEXT NOT NULL,
       object_id TEXT NOT NULL,
       since INTEGER NOT NULL,
+      replaced INTEGER,
       PRIMARY KEY (share_id, path)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS idx_sync_relay_canvas_share_collections_object
@@ -66,7 +68,7 @@ export function sharedCollections(
 ): SharedCollections | null {
   const rows = storage.db
     .prepare(
-      `SELECT s.workspace_id, c.path, c.object_id, c.since
+      `SELECT s.workspace_id, c.path, c.object_id, c.since, c.replaced
          FROM sync_relay_canvas_share_collections c JOIN sync_relay_shares s ON s.share_id = c.share_id
         WHERE c.share_id = ? ORDER BY c.path`,
     )
@@ -80,7 +82,8 @@ export function sharedCollections(
       objectId: String(row.object_id),
       since: Number(row.since),
     };
-    included.set(list.path, { ...list, ended: endOf(storage, workspaceId, list) });
+    const replaced = row.replaced === null ? null : Number(row.replaced);
+    included.set(list.path, { ...list, ended: endOf(storage, workspaceId, list, replaced) });
   }
   const paths = [...included.keys()];
   const currentPaths = new Map<string, string | null>();
@@ -193,6 +196,7 @@ function endOf(
   storage: StorageContext,
   workspaceId: string,
   list: Omit<Included, "ended">,
+  replaced: number | null,
 ): number | null {
   const definition = `${list.path}/${SHARED_COLLECTION_DEFINITION}`;
   const left = storage.db
@@ -203,26 +207,41 @@ function endOf(
           AND path IS NOT ?`,
     )
     .get(workspaceId, list.objectId, list.since, definition);
-  // Another computer can log its own file at this path without taking the
-  // list's place, so only the file there now says whether one did.
-  if (
-    left?.relay_seq == null &&
-    currentFileObjectId(storage, { workspaceId, versionId: "main", path: definition }) ===
-      list.objectId
-  )
-    return null;
-  const replaced = storage.db
+  const ends = [left?.relay_seq, replaced].flatMap((seq) => (seq == null ? [] : [Number(seq)]));
+  if (ends.length) return Math.min(...ends);
+  const current = currentFileObjectId(storage, {
+    workspaceId,
+    versionId: "main",
+    path: definition,
+  });
+  return current === list.objectId ? null : list.since;
+}
+
+/**
+ * Ends the lists whose definition another object just became, for good, even if
+ * the first one returns. Called once a file landed at `path` on main: a
+ * conflicting file that the current one outlasts ends nothing.
+ */
+export function endReplacedCollections(
+  storage: StorageContext,
+  workspaceId: string,
+  path: string,
+  relaySeq: number,
+): void {
+  const suffix = `/${SHARED_COLLECTION_DEFINITION}`;
+  if (!path.endsWith(suffix)) return;
+  storage.db
     .prepare(
-      `SELECT MIN(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_path
-        WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq > ?
-          AND object_id <> ?`,
+      `UPDATE sync_relay_canvas_share_collections SET replaced = ?
+        WHERE path = ? AND replaced IS NULL AND object_id <> ?
+          AND share_id IN (SELECT share_id FROM sync_relay_shares WHERE workspace_id = ?)`,
     )
-    .get(workspaceId, definition, list.since, list.objectId);
-  const ends = [left?.relay_seq, replaced?.relay_seq].flatMap((seq) =>
-    seq == null ? [] : [Number(seq)],
-  );
-  return ends.length ? Math.min(...ends) : list.since;
+    .run(
+      relaySeq,
+      path.slice(0, -suffix.length),
+      currentFileObjectId(storage, { workspaceId, versionId: "main", path }) ?? "",
+      workspaceId,
+    );
 }
 
 function wasInList(
@@ -330,7 +349,7 @@ export function insertSharedCollections(
   if (!paths.length) return;
   const since = storage.shareLogHead(share.workspaceId);
   const insert = storage.db.prepare(
-    "INSERT INTO sync_relay_canvas_share_collections VALUES (?, ?, ?, ?)",
+    "INSERT INTO sync_relay_canvas_share_collections (share_id, path, object_id, since) VALUES (?, ?, ?, ?)",
   );
   for (const path of paths) {
     const objectId = currentFileObjectId(storage, {

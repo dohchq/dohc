@@ -351,3 +351,16 @@ it("names who a canvas share brings a list's records to, until the list leaves i
   for (const path of ["Tasks/automations.yaml", "Tasks/photo.png", "Contacts/a.md", "Notes/a.md"])
     expect(reached(path), path).toBe(0);
 });
+
+it("counts an ended list inside the canvas's own folder as out of reach", () => {
+  const selector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    collections: ["canvas-1/Log", "canvas-1/Log/Open"],
+  };
+  const index = createAccessIndex([row("g", { selector, endedCollections: ["canvas-1/Log"] })]);
+  const reached = (path: string) => index.forPath({ ...ref, path }).length;
+  expect(reached("canvas-1/Log/a.md")).toBe(0);
+  expect(reached("canvas-1/Log/Open/a.md")).toBe(1);
+  expect(reached("canvas-1/Logbook.md")).toBe(1);
+});

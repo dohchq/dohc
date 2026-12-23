@@ -67,7 +67,7 @@ async function fixture(grant: { access?: string; parent?: string } = {}) {
     .run(scope.workspaceId, JSON.stringify({ paths: [CANVAS], versionId: null }));
   raw
     .prepare(
-      "INSERT INTO sync_relay_canvas_share_collections VALUES ('canvas-share','docs','list',?)",
+      "INSERT INTO sync_relay_canvas_share_collections VALUES ('canvas-share','docs','list',?,NULL)",
     )
     .run(storage.shareLogHead(scope.workspaceId));
   const addGrant = (id: string, user: string | null, access: string, parent: string | null) =>

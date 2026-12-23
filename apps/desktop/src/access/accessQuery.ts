@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { sharedCollectionFolders, visibleSharePath } from "@dohc/security-contract/share-selector";
+import {
+  sharedCollectionFolders,
+  sharedCollectionOf,
+  visibleSharePath,
+} from "@dohc/security-contract/share-selector";
 import {
   AccessShareRow,
   type AccessAnswer,
@@ -147,14 +151,14 @@ export function createAccessIndex(
       const collect = (bucket: readonly AccessShareRow[] | undefined) => {
         for (const row of bucket ?? []) {
           const selector = row.selector;
+          if (!selector || selector.kind === "chat" || selector.kind === "workspace") continue;
+          const collectionFolders = sharedCollectionFolders(row);
+          // An ended list inside the canvas's own folder isn't part of the canvas either.
+          const ended = row.endedCollections?.some((folder) => input.path.startsWith(`${folder}/`));
           if (
-            selector &&
-            selector.kind !== "chat" &&
-            selector.kind !== "workspace" &&
-            visibleSharePath(
-              { ...selector, collectionFolders: sharedCollectionFolders(row) },
-              input.path,
-            ) !== null
+            (ended
+              ? sharedCollectionOf(collectionFolders, input.path)
+              : visibleSharePath({ ...selector, collectionFolders }, input.path)) !== null
           )
             found.set(key(row), row);
         }

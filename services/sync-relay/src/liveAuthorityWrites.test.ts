@@ -98,7 +98,9 @@ async function community() {
 
 const includeList = (storage: StorageContext) =>
   storage.db
-    .prepare("INSERT INTO sync_relay_canvas_share_collections VALUES (?, 'Tasks', 'tasks', 0)")
+    .prepare(
+      "INSERT INTO sync_relay_canvas_share_collections VALUES (?, 'Tasks', 'tasks', 0, NULL)",
+    )
     .run(scope.shareId);
 
 // Guard: a table a live check reads that this list misses would let a chat

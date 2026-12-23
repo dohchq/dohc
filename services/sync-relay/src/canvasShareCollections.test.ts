@@ -418,6 +418,21 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "record a")).toBe(404);
   });
 
+  it("ends the list for good once another file takes the definition's place, even if the first one returns", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    const [path, text] = DEFINITION;
+    const other: File = [path, text, "other-definition"];
+    await add(h, [other]);
+    expect(await blob(h, ids, "record a")).toBe(200);
+    await edit(h, other, "name: Other\n");
+    expect(await blob(h, ids, "record a")).toBe(404);
+    await edit(h, [path, "name: Other\n", other[2]], text);
+    await edit(h, DEFINITION, "name: Tasks again\n");
+    expect(await blob(h, ids, "record a")).toBe(404);
+    expect(await blob(h, ids, "name: Tasks again\n")).toBe(404);
+  });
+
   it("tells a copy waiting for changes that the list ended", async () => {
     const activity = new DiscussionActivityHub();
     const { h } = await setup(undefined, { discussionActivity: activity });
