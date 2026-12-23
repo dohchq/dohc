@@ -1,40 +1,58 @@
 //! A home's first search builds its index while saves and other searches go on.
 
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::search::SearchOptions;
-use dohc_engine_runtime::{ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor};
+use dohc_engine_runtime::{
+    ActorHandle, CancellationToken, NoFaults, RuntimeError, WorkspaceSupervisor,
+};
+use dohc_engine_storage::StorageError;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "ws-first-search";
 const VERSION: &str = "main";
 const FILES: usize = 300;
 
-/// Saves the way the app does, which also writes the file's index row.
+/// Saves the way the app does, which also writes the file's index row. Saves
+/// this fast can fill the WAL, so a refused one is tried again, as the engine
+/// asks of its callers.
 async fn save(actor: &ActorHandle, root: &std::path::Path, path: &str, text: String, now_ms: i64) {
-    actor
-        .capture_ingest_indexed(
-            CaptureIngest {
-                workspace_id: WS.to_owned(),
-                version_id: VERSION.to_owned(),
-                path: path.to_owned(),
-                text,
-                metadata_origin: "capture".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms,
-                request_id: None,
-                claim_foreign_head: true,
-            },
-            root.to_path_buf(),
-            dohc_engine_collab::LeaseRegistry::new(),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("save");
+    let input = CaptureIngest {
+        workspace_id: WS.to_owned(),
+        version_id: VERSION.to_owned(),
+        path: path.to_owned(),
+        text,
+        metadata_origin: "capture".to_owned(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms,
+        request_id: None,
+        claim_foreign_head: true,
+    };
+    let give_up = Instant::now() + Duration::from_secs(10);
+    loop {
+        let saved = actor
+            .capture_ingest_indexed(
+                input.clone(),
+                root.to_path_buf(),
+                dohc_engine_collab::LeaseRegistry::new(),
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            )
+            .await;
+        match saved {
+            Err(RuntimeError::Storage(StorageError::FileLocked)) if Instant::now() < give_up => {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            saved => {
+                saved.expect("save");
+                return;
+            }
+        }
+    }
 }
 
 async fn search(actor: &ActorHandle, root: &std::path::Path, query: &str) -> Vec<String> {
@@ -153,7 +171,7 @@ async fn a_first_search_waits_while_the_wal_is_full() {
         .expect("fill the WAL");
 
     let (found, ()) = tokio::join!(search(&actor, scratch.path(), "firstneedle"), async {
-        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         reader.execute_batch("COMMIT").expect("release the WAL");
     });
 
