@@ -152,6 +152,7 @@ import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { createFile } from "./workspaceFiles";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 import { type ActiveAgentRun } from "../agents/activeAgentRun";
+import { combineLayouts } from "@dohc/workspace-contracts/canvas";
 import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
@@ -716,6 +717,9 @@ export interface WorkspaceEngineCapture {
     pair?: { sourceVersionId: string; targetVersionId: string },
   ): Promise<WorkspaceVersionConflictPage>;
   countOpenConflicts(): Promise<number>;
+  // Combines canvas layouts that two computers or people changed apart, and
+  // answers how many. A widget both changed stays open for the person.
+  combineCanvasLayouts(): Promise<number>;
   // Open conflicts a merge left, per version they came from, read from at most
   // `pageLimit` pages without any conflict's text. `more` says the list ran on.
   countOpenMergeConflicts(
@@ -7977,6 +7981,81 @@ export function createWorkspaceEngineCapture(
 
     async deleteRetainedCopies(copies) {
       return await (await engineStore()).deleteRetainedCopies(copies);
+    },
+
+    combineCanvasLayouts() {
+      return enqueueResult("combine canvas layouts", async () => {
+        const engine = await engineStore();
+        const isLayout = ({ path, metadata, base }: VersionedTextConflictRecord) =>
+          metadata.origin === "sync" &&
+          isCanvasLayoutPath(path) &&
+          // The engine opens this kind when another computer's resolution differs from this one's
+          // file. Its base is that computer's copy, so a change missing here would look undone here.
+          // A save the server made is "sync" too, but says what it did.
+          !(base.metadata?.origin === "sync" && !base.metadata.summary);
+        const open: VersionedTextConflictRecord[] = [];
+        let afterConflictId: string | undefined;
+        do {
+          const input = {
+            workspaceId,
+            status: "open" as const,
+            ...(afterConflictId !== undefined ? { afterConflictId } : {}),
+          };
+          let page = await engine.listTextConflicts({ ...input, bodies: "withheld" });
+          // A page with bodies can end sooner, so continue from the page that was read.
+          if (page.conflicts.some(isLayout)) page = await engine.listTextConflicts(input);
+          open.push(...page.conflicts.filter(({ path }) => isCanvasLayoutPath(path)));
+          afterConflictId = page.nextAfterConflictId ?? undefined;
+        } while (afterConflictId !== undefined);
+        const combinable = open
+          .filter(isLayout)
+          .flatMap(({ id, path, targetVersionId, base, current, incoming }) => {
+            // Settling one of several leaves the others out of date, so the person chooses.
+            const alone = !open.some(
+              (other) =>
+                other.id !== id && other.path === path && other.targetVersionId === targetVersionId,
+            );
+            if (
+              !alone ||
+              base.text === undefined ||
+              current.text === undefined ||
+              incoming.text === undefined ||
+              incoming.path !== current.path
+            )
+              return [];
+            try {
+              return [{ id, path, text: combineLayouts(base.text, current.text, incoming.text) }];
+            } catch {
+              // Both changed one widget, so the person chooses.
+              return [];
+            }
+          });
+        if (combinable.length === 0) return 0;
+        await engine.flushCapture?.();
+        let combined = 0;
+        for (const { id, path, text } of combinable) {
+          try {
+            const result = await engine.resolveTextConflict({
+              workspaceId,
+              conflictId: id,
+              resolution: { kind: "apply-merged", text },
+              metadata: {
+                origin: "api",
+                summary: "Combined canvas changes made apart",
+                correlationId: `conflict-${id}`,
+              },
+            });
+            combined += 1;
+            if (!result.placed) throw new Error("The combined layout is not in the folder.");
+          } catch (error) {
+            // The canvas changed again after the conflict opened, so the person chooses.
+            if (isConflictStaleTargetCause(error)) continue;
+            onError(`combine canvas layout ${path}`, error);
+          }
+        }
+        if (combined > 0) await engine.reconcileCapture?.();
+        return combined;
+      });
     },
 
     resolveConflict(conflictId, resolution, pair) {
