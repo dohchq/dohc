@@ -104,7 +104,6 @@ import {
   createWorkspaceForget,
 } from "./workspaces/physicalWorkspaceRemoval";
 import { createNamedDesktopLiveCapture } from "./workspaces/namedDesktopLive";
-import { writeSharedCollectionRules } from "./workspaces/sharedCollectionRules";
 import {
   createDesktopWorkspaceCallbacks,
   type DesktopWorkspaceCallbacksDependencies,
@@ -1392,13 +1391,6 @@ function sharedViewOf(workspaceId: string): ReturnType<typeof shareViewWriteScop
   return entry ? shareViewWriteScopeOf(entry.shareView, cachedCredentials) : null;
 }
 
-// The role the relay last named for a joined workspace, which its view keeps.
-function memberRoleOf(workspaceId: string): "admin" | "member" | undefined {
-  return sharedViewOf(workspaceId)?.membership === true
-    ? findWorkspace(workspaceId)?.shareView?.role
-    : undefined;
-}
-
 // The workspace write boundary, over the rule in `shareWriteGate.ts`. It
 // refuses on the PRESENCE of a share view at every level, which is what the
 // 27 handlers behind it need: they write the workspace FOLDER, and a share
@@ -1757,7 +1749,7 @@ const desktopWindows = createDesktopWindows({
   focusedWebContents: () => webContents.getFocusedWebContents(),
   // The same rule the Explorer menu and the write handlers ask.
   createOffersFor: (workspaceId) =>
-    workspaceCreateOffers(sharedViewOf(workspaceId), memberRoleOf(workspaceId)),
+    workspaceCreateOffers(sharedViewOf(workspaceId)),
   preloadArguments,
   afterRendererCrashLoop,
   get rendererWorkspaceSessions(): Pick<
@@ -8999,7 +8991,6 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   currentDaemon: () => desktopEngine.daemon,
   agentDispatchStoreHandleFor,
   sharedViewOf,
-  memberRoleOf,
   sharedViewHistory: (workspace) =>
     sharedViewHistory(
       receivedShareEngine.storeFor({
@@ -9009,33 +9000,6 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
       }),
       workspace.workspaceId,
     ),
-  joinedPages: {
-    role: memberRoleOf,
-    folderHoldsFile: async (workspaceId, folder) =>
-      (
-        await shareViewFiles.list(
-          { kind: "standalone", workspaceId },
-          { under: folder, includeIcons: false },
-        )
-      ).files.length > 0,
-    create: (workspace, path, markdown) =>
-      workspaceFileMutations.createShareViewPage(workspace, path, markdown),
-  },
-  joinedRecords: {
-    create: async (operation, input) => {
-      const created = await createShareViewRecord(operation, input);
-      if (!created) throw new Error("This Collection is not in the joined workspace.");
-      return created;
-    },
-    readText: async (workspaceId, path) => {
-      const read = await shareViewFiles.read(
-        { kind: "standalone", workspaceId },
-        { kind: "text", path },
-      );
-      if (read.kind !== "text") throw new Error(`${path} is not a text file.`);
-      return { text: read.text, truncated: read.truncated };
-    },
-  },
   shareProjection: ownedShareProjection,
   withPhysicalWorkspaceOperation,
   collectionEditContextFor,
@@ -11633,7 +11597,6 @@ function registerIpcHandlers(): AgentDoors {
       DesktopRendererWorkspaceOperation
     >({
       sharedViewOf,
-      memberRoleOf,
       ensureOwnedProjectionCurrent,
       shell,
       platform: process.platform,
@@ -12196,64 +12159,6 @@ function registerIpcHandlers(): AgentDoors {
             mainVersionLocks.delete(workspace.workspaceId);
           }
         }
-      });
-    },
-    writeSharedSources: async (
-      workspace: DesktopRendererWorkspaceOperation["workspace"],
-      files: Record<string, string>,
-      mode: "create" | "change" | "send",
-      signal: AbortSignal,
-    ) => {
-      const resolved = resolveRegisteredShareViewFilesTarget(workspace, {
-        kind: "standalone",
-        workspaceId: workspace.workspaceId,
-      });
-      const grant = recordedShareSelector(resolved?.grantedSelector);
-      if (memberRoleOf(workspace.workspaceId) !== "admin" || !resolved?.shareId || !grant)
-        throw datasetOwnerOnlyError();
-      const shareId = resolved.shareId;
-      await writeSharedCollectionRules({
-        workspaceId: workspace.workspaceId,
-        files,
-        mode,
-        shareViewFiles,
-        withLease: (work) => withStaleSensitiveWorkspaceOperation(workspace.rootPath, work),
-        push: async () => {
-          if (!shareDirectWrites) throw new Error("dohc is still starting. Try again.");
-          await shareDirectWrites.pushNow(workspace.workspaceId);
-        },
-        delivery: (paths) =>
-          requireEngineSessions().run(
-            {
-              workspaceId: resolved.storeWorkspaceId,
-              rootPath: resolved.rootPath,
-              shareMount: true,
-              attachmentId: workspace.attachmentId,
-            },
-            async (binding) =>
-              z
-                .record(
-                  z.string(),
-                  z.object({
-                    state: z.enum(["pending", "accepted", "refused"]),
-                    contentHash: z.string().nullable(),
-                    reason: z.string().optional(),
-                  }),
-                )
-                .parse(
-                  await new WorkspaceDaemonRequester(binding.client).request(
-                    "share.direct.statuses",
-                    {
-                      workspaceId: resolved.storeWorkspaceId,
-                      shareId,
-                      paths,
-                      grantedSelector: engineGrantedSelector(grant),
-                    },
-                    { workspace: binding.workspace },
-                  ),
-                ),
-          ),
-        signal,
       });
     },
     createSources: async (
@@ -14096,7 +14001,6 @@ function registerIpcHandlers(): AgentDoors {
     shareViewFiles,
     receivedShareEngine,
     joinedByAnotherAccount: (workspaceId) => sharedViewOf(workspaceId)?.writer === "other",
-    memberRoleOf,
   });
   shareDirectWrites = shareProposalsIpc;
   registerOperations(operationBoundary, shareProposalOperations, shareProposalsIpc.handlers);

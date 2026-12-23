@@ -13,7 +13,6 @@ import {
   type SourceCreationProgress,
 } from "../workspaces/datasetSourceCreation";
 import {
-  DATASET_ADMIN_ACTIONS,
   isReceivedListRequest,
   type ReceivedListRequest,
   DesktopDatasetRequest,
@@ -144,33 +143,6 @@ const NAMED_ACTIONS: readonly string[] = [
   "approval",
 ];
 
-function inPlace<
-  T extends {
-    definition: DatasetDefinition;
-    schemaSql: string;
-    operationSource: string;
-    migrationSql: string;
-    migrationPath: string;
-  },
->(change: T, descriptorPath: string, pinned: DatasetDefinition) {
-  const definition = parseDatasetDefinition({
-    ...change.definition,
-    schemaPath: pinned.schemaPath,
-    operationsPath: pinned.operationsPath,
-  });
-  return {
-    ...change,
-    definition,
-    descriptorPath,
-    files: {
-      [descriptorPath]: JSON.stringify(definition, null, 2) + "\n",
-      [pinned.schemaPath]: change.schemaSql,
-      [pinned.operationsPath]: change.operationSource,
-      [change.migrationPath]: change.migrationSql,
-    },
-  };
-}
-
 class DatasetScopeError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -225,13 +197,6 @@ export function createDatasetHandler<
     files: Record<string, string>,
     signal: AbortSignal,
     progress?: SourceCreationProgress,
-  ): Promise<void>;
-  /** Writes an Admin's Collection rule files in a joined copy, and returns once the Owner's workspace has them. */
-  writeSharedSources?(
-    workspace: W,
-    files: Record<string, string>,
-    mode: "create" | "change" | "send",
-    signal: AbortSignal,
   ): Promise<void>;
   /** An automation's name in its Collection's automations.yaml now, or null. */
   automationName?(workspace: W, automationId: string): Promise<string | null>;
@@ -482,11 +447,7 @@ export function createDatasetHandler<
             current();
             return { kind: "exported" as const, savedPath };
           }
-          const governs =
-            shareViewIsPresent(operation.workspace.shareView) &&
-            DATASET_ADMIN_ACTIONS.has(input.action) &&
-            !NAMED_ACTIONS.includes(input.action);
-          if (shareViewIsPresent(operation.workspace.shareView) && !governs) {
+          if (shareViewIsPresent(operation.workspace.shareView)) {
             if (!dependencies.namedDataForWorkspace || !NAMED_ACTIONS.includes(input.action))
               throw datasetOwnerOnlyError();
             const data =
@@ -567,34 +528,12 @@ export function createDatasetHandler<
             }
             throw new Error("This Collection action is unavailable.");
           }
-          let shared: { workspaceId: string; data: RemoteDatasetData } | null = null;
-          if (governs) {
-            if (!dependencies.namedDataForWorkspace) throw datasetOwnerOnlyError();
-            shared = (
-              await dependencies.namedDataForWorkspace(operation.workspace, operation.signal)
-            ).governance();
-            current();
-          }
-          const authorityWorkspaceId = shared?.workspaceId ?? input.workspaceId;
-          const writeSources = (
-            files: Record<string, string>,
-            mode: "create" | "change" | "send" = "change",
-          ) => {
-            if (!shared)
-              return dependencies.createSources(operation.workspace, files, operation.signal);
-            if (!dependencies.writeSharedSources) throw datasetOwnerOnlyError();
-            return dependencies.writeSharedSources(
-              operation.workspace,
-              files,
-              mode,
-              operation.signal,
-            );
-          };
+          const writeSources = (files: Record<string, string>) =>
+            dependencies.createSources(operation.workspace, files, operation.signal);
           if (
             agent &&
             agent.depth > 0 &&
-            (["approve", "approveMigration", "confirmApproval"].includes(input.action) ||
-              (shared && input.action === "create"))
+            ["approve", "approveMigration", "confirmApproval"].includes(input.action)
           )
             throw new Error("Automations cannot approve Collection rules.");
           const approvalAgent = agent
@@ -607,7 +546,6 @@ export function createDatasetHandler<
           // The local store opens only for work that uses it. It refuses on a computer that doesn't keep it.
           let opened: Promise<LocalDatasetHost> | undefined;
           const localHost = async () => {
-            if (shared) throw datasetOwnerOnlyError();
             const host = await (opened ??= dependencies.hostForWorkspace(
               operation.workspace,
               operation.signal,
@@ -746,11 +684,9 @@ export function createDatasetHandler<
             "approval",
           ].includes(input.action);
           const openData = async () =>
-            shared
-              ? shared.data
-              : readsData && dependencies.dataForWorkspace
-                ? await dependencies.dataForWorkspace(operation.workspace, operation.signal)
-                : await localHost();
+            readsData && dependencies.dataForWorkspace
+              ? await dependencies.dataForWorkspace(operation.workspace, operation.signal)
+              : await localHost();
           if (input.action === "list") {
             try {
               const data = await openData();
@@ -808,7 +744,6 @@ export function createDatasetHandler<
           const lookupLocalApps = async (
             ids: readonly string[],
           ): Promise<Map<string, LocalAppRow> | null> => {
-            if (shared) return null;
             if (
               operation.workspace.rootPath &&
               !(await localDatasetStoreExists(operation.workspace.rootPath))
@@ -836,7 +771,7 @@ export function createDatasetHandler<
             sources: { schemaSql: string; operationSource: string } | undefined,
           ): Promise<Map<string, LocalFormJudgement> | null> => {
             const judged = new Map<string, LocalFormJudgement>();
-            if (shared || !ids.some((id) => id.startsWith(intakeAppId("")))) return judged;
+            if (!ids.some((id) => id.startsWith(intakeAppId("")))) return judged;
             try {
               const place = await dependencies.collectionPlace?.(
                 operation.workspace,
@@ -957,68 +892,8 @@ export function createDatasetHandler<
               }),
             };
           };
-          const textsAt = async (paths: string[]) => {
-            const files = await withSourceAdapter(async (adapter) =>
-              adapter.hydrateCapturedSources(
-                await adapter.captureSourceMetadata({
-                  workspaceId: input.workspaceId,
-                  versionId: "main",
-                  paths,
-                  bounds: {
-                    maxInputFiles: paths.length,
-                    maxInputBytes: paths.length * 256 * 1024,
-                  },
-                  signal: operation.signal,
-                }),
-                operation.signal,
-              ),
-            );
-            current();
-            return paths.map((path) => {
-              const file = files.find((value) => value.path === path);
-              if (!file) throw new Error(`Collection source unavailable: ${path}.`);
-              return new TextDecoder("utf-8", { ignoreBOM: true }).decode(file.bytes);
-            });
-          };
-          const approvedSources = async (
-            descriptorPath: string,
-            approved: { revision: DatasetRevision; schemaSql: string; operationSource: string },
-          ) => {
-            const unmarked = (text: string) => text.replace(/^﻿/, "");
-            const [descriptor] = await textsAt([descriptorPath]);
-            const pinned = parseDatasetDefinition(JSON.parse(unmarked(descriptor!)), {
-              descriptorPath,
-            });
-            const [schemaSql, operationSource] = await textsAt([
-              pinned.schemaPath,
-              pinned.operationsPath,
-            ]);
-            const digest = (definition: DatasetDefinition, schema: string, operations: string) =>
-              describeDatasetRevision({
-                definition,
-                revision: 1,
-                schemaSql: unmarked(schema),
-                operationSource: unmarked(operations),
-              }).revisionSha256;
-            if (
-              digest(pinned, schemaSql!, operationSource!) !==
-              digest(approved.revision.definition, approved.schemaSql, approved.operationSource)
-            )
-              throw new Error(
-                "This Collection's rule files have edits that aren't approved yet. Review or undo them, then change fields.",
-              );
-            return {
-              pinned,
-              files: {
-                [descriptorPath]: descriptor!,
-                [pinned.schemaPath]: schemaSql!,
-                [pinned.operationsPath]: operationSource!,
-              },
-            };
-          };
           const credentialGeneration = dependencies.currentCredentialGeneration?.();
           const privateHome = () =>
-            !shared &&
             !agent &&
             !!dependencies.withMainVersionLock &&
             dependencies.privateHome?.(operation.workspace) === true;
@@ -1066,11 +941,8 @@ export function createDatasetHandler<
             return !signal.aborted && privateHome() && host.privateList(field.datasetId);
           };
           const migrationAuthority = {
-            workspaceId: authorityWorkspaceId,
+            workspaceId: input.workspaceId,
             sourceWorkspaceId: input.workspaceId,
-            ...(shared
-              ? { deliverSources: (files: Record<string, string>) => writeSources(files, "send") }
-              : {}),
             assertCurrent() {
               current();
               if (dependencies.currentCredentialGeneration?.() !== credentialGeneration)
@@ -1130,7 +1002,7 @@ export function createDatasetHandler<
               throw new Error("This Collection review expired. Prepare the change again.");
             }
             const candidate = {
-              workspaceId: authorityWorkspaceId,
+              workspaceId: input.workspaceId,
               datasetId: pending.review.revision.datasetId,
               candidateId: pending.review.candidate.candidateId,
               signal: operation.signal,
@@ -1324,7 +1196,7 @@ export function createDatasetHandler<
           const releaseReview = async (prepared: LocalDatasetMigrationPreparation) => {
             migrations.get(prepared.preparationId)?.clear();
             await migrationAuthority.discardMigrationCandidate({
-              workspaceId: authorityWorkspaceId,
+              workspaceId: input.workspaceId,
               datasetId: prepared.revision.datasetId,
               candidateId: prepared.candidate.candidateId,
               signal: operation.signal,
@@ -1853,15 +1725,7 @@ export function createDatasetHandler<
                     fieldId: input.fieldId,
                     labelFieldId: input.labelFieldId,
                   });
-            const descriptorPath = shared && "datasetPath" in request ? request.datasetPath : null;
-            const original = descriptorPath
-              ? await approvedSources(descriptorPath, approved)
-              : null;
-            const generated =
-              original && descriptorPath
-                ? inPlace(changed, descriptorPath, original.pinned)
-                : changed;
-            const restore = original ? () => writeSources(original.files) : undefined;
+            const generated = changed;
             const expected = describeDatasetRevision({
               definition: generated.definition,
               revision: input.revision + 1,
@@ -1871,7 +1735,7 @@ export function createDatasetHandler<
             // Avoid writing draft revision files for a change that would stop pending deliveries.
             // Local forms allow non-breaking generated edits and refuse only breaking changes.
             // The local host checks again at approval in case a link opens during review.
-            if (!shared && !datasetRevisionsPreserveAccess(approved.revision, expected)) {
+            if (!datasetRevisionsPreserveAccess(approved.revision, expected)) {
               const place = await dependencies.collectionPlace?.(
                 operation.workspace,
                 input.datasetId,
@@ -1895,10 +1759,8 @@ export function createDatasetHandler<
                 datasetId: input.datasetId,
                 descriptorPath: generated.descriptorPath,
                 migrationPath: generated.migrationPath,
-                restore: original?.files,
               });
             })().catch(async (error: unknown) => {
-              await restore?.().catch(() => {});
               throw fieldChangeRefusal(error) ?? error;
             });
             current();
@@ -1908,7 +1770,6 @@ export function createDatasetHandler<
               prepared.migrationSql !== generated.migrationSql
             ) {
               await releaseReview(prepared);
-              await restore?.();
               throw new Error(
                 "The Collection change differs from this review. Refresh the Collection and prepare it again.",
               );
@@ -2039,31 +1900,6 @@ export function createDatasetHandler<
                 return { kind: "refused" as const, ...error.refusal };
               throw error;
             }
-          }
-          if (input.action === "create" && shared) {
-            const generated = generateDatasetSources(input.definition);
-            const schemaSql = generated.files[generated.definition.schemaPath]!,
-              operationSource = generated.files[generated.definition.operationsPath]!;
-            const revision = describeDatasetRevision({
-              definition: generated.definition,
-              revision: 1,
-              schemaSql,
-              operationSource,
-            });
-            await onMainLocked(() => writeSources(generated.files, "create"));
-            current();
-            const approved = await shared.data.activate({
-              revision,
-              schemaSql,
-              operationSource,
-              approvalAgent,
-            });
-            current();
-            return {
-              kind: "approved" as const,
-              revision: approved,
-              ...tablesWithoutReadWarnings(approved.definition),
-            };
           }
           const host = await localHost();
           if (input.action === "approve") {

@@ -23,7 +23,7 @@ import type {
   InboxSource,
 } from "@dohc/workspace-contracts/inbox";
 import { creationPartialMessage } from "@dohc/cli/creation";
-import { DATASET_ADMIN_ACTIONS, isReceivedListRequest } from "@dohc/cli/dataset";
+import { isReceivedListRequest } from "@dohc/cli/dataset";
 import type { AgentNotice } from "../notices/agentNotices";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
@@ -274,7 +274,6 @@ export const CLI_ENDPOINT_FILE = "dohc-cli-endpoint";
 
 const MAX_REQUEST_BYTES = MAX_CLI_REQUEST_BYTES;
 const MAX_FTS_CANDIDATES = 50_000;
-const ADMIN_READS: ReadonlySet<string> = new Set(["list", "describe", "invoke"]);
 const ROOM_IS_WORKING = "A Room agent is working in this home. Try again after the run ends.";
 const LIST_MOMENTS_HARD_LIMIT = 500;
 const MAX_SOCKET_CONNECTIONS = 64;
@@ -707,7 +706,6 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
   joined?: boolean;
   // A share that builds Personal apps (personalAppsAllowed): joined, or a named share still open.
   personalApps?: boolean;
-  admin?(): boolean;
   // Makes, or finds, the work reference that names `target` in this workspace.
   makeWorkReference?(target: WorkTargetInput): Promise<string>;
   saveReceivedFile?(file: CliFileWrite): Promise<CliResultByVerb["fileWrite"]>;
@@ -3045,14 +3043,7 @@ async function dispatchWorkspace(
       if (
         !context.dataset ||
         (byId && (!context.readOnly || context.joined)) ||
-        (context.readOnly &&
-          !byId &&
-          !(
-            context.joined &&
-            (ADMIN_READS.has(action)
-              ? context.admin?.() === true
-              : DATASET_ADMIN_ACTIONS.has(action) || action === "types")
-          ))
+        (context.readOnly && !byId)
       )
         throw new CliCommandError("Collections require the owning workspace.");
       if (request.args.request.workspaceId !== context.workspaceId)
