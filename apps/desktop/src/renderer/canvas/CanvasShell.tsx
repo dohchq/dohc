@@ -1032,6 +1032,15 @@ function Desk({
     // answer replaces the entire cache, including unavailable references.
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
+  const large = useWorkspaceQuery(session, {
+    key: "large-files",
+    load: () => bridge().listLargeFiles({ workspaceId }),
+  });
+  useEffect(() => {
+    void large.retry();
+  }, [resolved, revision, large.retry]);
+  const largeList = JSON.stringify(large.value?.paths ?? []);
+  const largeFiles = useMemo(() => new Set<string>(JSON.parse(largeList)), [largeList]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -2649,6 +2658,7 @@ function Desk({
             canvasNames={namesForCanvas(canvas)}
             canvasChangedFiles={changedFilesForCanvas(record)}
             filePaths={filePaths}
+            largeFiles={largeFiles}
             files={files}
             folders={folders}
             canvasTitles={canvasTitles}
@@ -3501,6 +3511,7 @@ type CanvasLayerProps = {
   canvasNames: Readonly<Record<string, string>>;
   canvasChangedFiles: Readonly<Record<string, number>>;
   filePaths: ReadonlySet<string>;
+  largeFiles: ReadonlySet<string>;
   files: readonly WorkspaceFileEntry[];
   folders: readonly string[];
   canvasTitles: ReadonlyMap<string, string>;
@@ -3559,6 +3570,7 @@ const CanvasLayer = memo(function CanvasLayer({
   canvasNames,
   canvasChangedFiles,
   filePaths,
+  largeFiles,
   files,
   folders,
   canvasTitles,
@@ -3897,7 +3909,7 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : "This item is unavailable. If you moved or renamed it, choose it again in the Library."}
+                    : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
@@ -3962,6 +3974,7 @@ const CanvasLayer = memo(function CanvasLayer({
             <FileWidget
               ctx={contextForCard}
               path={filePath}
+              staysHere={largeFiles.has(filePath)}
               revision={canvasChangedFiles[filePath] ?? 0}
               {...(landingHere?.card === p.id && landingHere.heading
                 ? { headingTarget: landingHere.heading }
@@ -4049,6 +4062,7 @@ const CanvasLayer = memo(function CanvasLayer({
       runningKeys,
       canAsk,
       filePaths,
+      largeFiles,
       visible,
       pendingPlanMatches,
       offerHistory,

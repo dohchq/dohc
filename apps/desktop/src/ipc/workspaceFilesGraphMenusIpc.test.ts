@@ -1,4 +1,13 @@
-import { mkdir, readFile, realpath, stat, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  symlink,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { registerWorkspaceHeadingsIpcHandlers, createWorkspaceFilesIpc } from "./workspaceFilesIpc";
@@ -171,6 +180,7 @@ async function harness(history?: OperationHistory) {
   const reveal = vi.fn();
   const renderPdf = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([37, 80, 68, 70]));
   const notify = vi.fn();
+  const allowLargeFiles = vi.fn(async (_workspace: Workspace, _sender: Sender) => true);
   const listings = new WorkspaceFileListingCache();
   let allowCachedListings = true;
   const fileOwner = createWorkspaceFilesIpc<Sender, Event, Workspace, Operation>({
@@ -194,6 +204,7 @@ async function harness(history?: OperationHistory) {
     ensureOwnedProjectionCurrent: repair,
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
+    allowLargeFiles,
   });
   registerOperations<typeof workspaceFileOperations, Event, Operation>(
     {
@@ -259,6 +270,7 @@ async function harness(history?: OperationHistory) {
     reveal,
     renderPdf,
     notify,
+    allowLargeFiles,
     retireRenderer: () => {
       rendererCurrent = false;
     },
@@ -281,6 +293,36 @@ async function harness(history?: OperationHistory) {
 }
 
 describe("registered workspace file handlers", () => {
+  it("asks about files too large to sync before a canvas import copies anything", async () => {
+    const h = await harness();
+    const stage = await createTestScratch("large-drop-");
+    await mkdir(join(stage, "Shoot"));
+    await writeFile(join(stage, "Shoot", "notes.md"), "notes");
+    await writeFile(join(stage, "Shoot", "film.mp4"), "");
+    await truncate(join(stage, "Shoot", "film.mp4"), 11 * 1024 * 1024);
+    const drop = (fields: object) =>
+      h.invoke(workspaceFileOperations.importWorkspaceFiles.channel, {
+        workspaceId: h.workspace.workspaceId,
+        droppedPaths: [join(stage, "Shoot")],
+        ...fields,
+      });
+    h.allowLargeFiles.mockImplementationOnce(async () => {
+      expect(await readdir(h.workspace.rootPath)).not.toContain("Shoot");
+      return false;
+    });
+    await expect(drop({ canvas: true })).resolves.toMatchObject({
+      imported: ["Shoot/notes.md"],
+      skippedSources: [
+        { path: "Shoot/film.mp4", reason: "large-declined", bytes: 11 * 1024 * 1024 },
+      ],
+    });
+    await expect(drop({ canvas: true })).resolves.toMatchObject({ skipped: 0 });
+    expect(h.allowLargeFiles).toHaveBeenCalledTimes(2);
+    // Only a canvas places what it imports.
+    await expect(drop({})).resolves.toMatchObject({ skipped: 0 });
+    expect(h.allowLargeFiles).toHaveBeenCalledTimes(2);
+  });
+
   it("reads the current owner's PDF and never falls back to a stale shared copy", async () => {
     const h = await harness();
     await writeFile(join(h.workspace.rootPath, "Floor.pdf"), "%PDF-local");
