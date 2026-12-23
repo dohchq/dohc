@@ -2441,6 +2441,39 @@ describe("chatDispatchService", () => {
     expect(fixture.spawnCalls).toHaveLength(1);
   });
 
+  it("finishes an ended run by itself once its last changes can be recorded", async () => {
+    let recording = false;
+    const notRecorded = new Error("The home is still importing.");
+    const fixture = await createFixture({
+      temporaryRunActivity: true,
+      setRunAttribution: (_workspaceId, run) => {
+        if (run === null && !recording) throw notRecorded;
+      },
+    });
+    await createAgentThread(fixture, {
+      body: "End while the home is importing.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    vi.useFakeTimers();
+
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    await vi.waitFor(() => expect(fixture.errors).toContain(notRecorded), { interval: 0 });
+    // The run stays the author until its last changes are recorded as its own.
+    expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(true);
+
+    recording = true;
+    await vi.advanceTimersByTimeAsync(CHAT_DISPATCH_RECOVERY_BACKOFF_MS);
+    await vi.waitFor(
+      () => {
+        expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false);
+        expect(fixture.runActivity).toEqual({ acquires: 1, releases: 1 });
+      },
+      { interval: 0 },
+    );
+    expect(fixture.spawnCalls).toHaveLength(1);
+  });
+
   it("fails an interrupted startup run without running its request again", async () => {
     const fixture = await createFixture();
     const trigger = await createAgentThread(fixture, {
