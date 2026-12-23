@@ -86,6 +86,7 @@ export function EmailShareForm(props: {
     grantId: string;
     name: string;
     access: ShareAccess;
+    collections?: readonly string[];
     browserInvitation: boolean;
   }) => void;
   onSent?: () => void;
@@ -249,6 +250,7 @@ export function EmailShareForm(props: {
           grantId: result.grantId,
           name: result.recipientEmail,
           access: asked.access,
+          ...(asked.collections ? { collections: asked.collections } : {}),
           browserInvitation: result.browserInvitationUrl !== undefined,
         });
       }

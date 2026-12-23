@@ -139,6 +139,13 @@ export function isSoloPersonalLiveReloadAllowed(input: {
     if (!rosterListing || rosterListing.grants === null) return false;
     if (
       rosterListing.endedGrants.some((grant) => reachesAny(selectorScope(grant.selector), paths)) ||
+      // A list can end while the canvas it came with stays shared.
+      rosterListing.grants.some(
+        (grant) =>
+          grant.access === "edit" &&
+          "endedCollections" in grant &&
+          reachesAny(grant.endedCollections ?? [], paths),
+      ) ||
       rosterListing.formerGrants.some(({ grant }) =>
         reachesAny(selectorScope(grant.selector), paths),
       ) ||

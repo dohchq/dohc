@@ -85,6 +85,7 @@ export function sharedCollections(
   const paths = [...included.keys()];
   const currentPaths = new Map<string, string | null>();
   const placed = new Map<string, boolean>();
+  const away = new Map<string, number>();
   const objectAt = (path: string) =>
     currentFileObjectId(storage, { workspaceId, versionId: "main", path }) ?? null;
   return {
@@ -106,13 +107,17 @@ export function sharedCollections(
       if (path === `${list.path}/${SHARED_COLLECTION_DEFINITION}`)
         return objectId === list.objectId;
       const at = momentSeq(storage, workspaceId, objectId, momentId);
-      // A file that left before the share and came back since is known from its return.
-      if (
-        at === null ||
-        (at <= list.since && !stayedUntil(storage, workspaceId, objectId, list, at))
-      )
-        return false;
+      if (at === null) return false;
       const key = JSON.stringify([list.path, objectId]);
+      if (at <= list.since) {
+        // A file that left before the share and came back since is known from its return.
+        let left = away.get(key);
+        if (left === undefined) {
+          left = lastAway(storage, workspaceId, objectId, list);
+          away.set(key, left);
+        }
+        if (at <= left) return false;
+      }
       let inList = placed.get(key);
       if (inList === undefined) {
         inList = wasInList(storage, workspaceId, objectId, list);
@@ -135,31 +140,36 @@ function momentSeq(
   if (typeof momentId !== "string") return null;
   const row = storage.db
     .prepare(
-      `SELECT MAX(relay_seq) AS relay_seq
-         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND moment_id = ?`,
+      `SELECT MIN(relay_seq) AS relay_seq
+         FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_identity
+        WHERE workspace_id = ? AND object_id = ? AND moment_id = ? AND version_id = 'main'`,
     )
     .get(workspaceId, objectId, momentId);
   return row?.relay_seq == null ? null : Number(row.relay_seq);
 }
 
-// Whether the object was in the list from `relaySeq` until the owner shared it.
-function stayedUntil(
+// The last log position before the share where the object was outside the list, or 0.
+function lastAway(
   storage: StorageContext,
   workspaceId: string,
   objectId: string,
   list: Included,
-  relaySeq: number,
-): boolean {
+): number {
   return storage.db
     .prepare(
-      `SELECT DISTINCT path
+      `SELECT path, MAX(relay_seq) AS relay_seq
          FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ?
-          AND relay_seq >= ? AND relay_seq <= ?`,
+        WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND relay_seq <= ?
+        GROUP BY path`,
     )
-    .all(workspaceId, objectId, relaySeq, list.since)
-    .every((row) => typeof row.path === "string" && sharedCollectionOf([list.path], row.path));
+    .all(workspaceId, objectId, list.since)
+    .reduce(
+      (last, { path, relay_seq }) =>
+        typeof path === "string" && sharedCollectionOf([list.path], path) !== null
+          ? last
+          : Math.max(last, Number(relay_seq)),
+      0,
+    );
 }
 
 // The object's path at `relaySeq` on main: null when it was deleted or not there yet.
@@ -193,7 +203,14 @@ function endOf(
           AND path IS NOT ?`,
     )
     .get(workspaceId, list.objectId, list.since, definition);
-  // Another file can take its place without the list leaving first.
+  // Another computer can log its own file at this path without taking the
+  // list's place, so only the file there now says whether one did.
+  if (
+    left?.relay_seq == null &&
+    currentFileObjectId(storage, { workspaceId, versionId: "main", path: definition }) ===
+      list.objectId
+  )
+    return null;
   const replaced = storage.db
     .prepare(
       `SELECT MIN(relay_seq) AS relay_seq
@@ -205,13 +222,7 @@ function endOf(
   const ends = [left?.relay_seq, replaced?.relay_seq].flatMap((seq) =>
     seq == null ? [] : [Number(seq)],
   );
-  if (ends.length) return Math.min(...ends);
-  const current = currentFileObjectId(storage, {
-    workspaceId,
-    versionId: "main",
-    path: definition,
-  });
-  return current === list.objectId ? null : list.since;
+  return ends.length ? Math.min(...ends) : list.since;
 }
 
 function wasInList(

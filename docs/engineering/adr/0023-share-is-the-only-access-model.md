@@ -40,7 +40,7 @@ The person invited can't rearrange the canvas in the first version, even at Edit
 
 A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share.
 
-An app's live reload stops only for shares that reach it: an editing grant, a former editor, an ended grant or an ended link whose paths cover the app's folder or a file its build reads. Sharing one canvas never stops live reload for the rest of the home. A synced edit anywhere in the home still sends running live reloads to review until the engine counts changes per path ([#5719](https://github.com/dohchq/dohc/issues/5719)).
+An app's live reload stops only for shares that reach it: an editing grant, a former editor, an ended grant, an ended link or an ended list whose paths cover the app's folder or a file its build reads. Sharing one canvas never stops live reload for the rest of the home. A synced edit anywhere in the home still sends running live reloads to review until the engine counts changes per path ([#5719](https://github.com/dohchq/dohc/issues/5719)).
 
 ## Document Collections
 

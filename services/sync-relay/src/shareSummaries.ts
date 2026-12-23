@@ -139,7 +139,7 @@ export function createShareSummaries(
       // path is the invariant here, and listing it reveals nothing the
       // caller did not already have.
       selector: collections ? { ...selector, collections: collections.paths } : selector,
-      ...(collections && reader === "owner" && collections.active.length < collections.paths.length
+      ...(collections && collections.active.length < collections.paths.length
         ? {
             endedCollections: collections.paths.filter(
               (path) => !collections.active.includes(path),

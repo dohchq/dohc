@@ -959,6 +959,7 @@ function PersonRow(props: {
     recipientName: name,
     access: level,
     shareId: grant.shareId,
+    collections: sharedCollectionFolders(grant),
   });
   const accessKey = accessConfirmKey(grant.grantId);
   const asking = props.confirmKey === accessKey;

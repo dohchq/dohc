@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
-import type { EndedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
+import type {
+  EndedGrant,
+  ListedGrant,
+  RosterListing,
+} from "@dohc/automation-executor/roster-listing";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { RegistryEntry } from "./registryStore";
 import {
@@ -263,6 +267,24 @@ describe("isSoloPersonalLiveReloadAllowed", () => {
     const rosterListing = { ...emptyListing, endedGrants: [ended] };
     expect(allowed({ rosterListing, paths: ["apps/shop", "Tasks/a.md"] })).toBe(false);
     expect(allowed({ rosterListing })).toBe(true);
+  });
+
+  it("keeps live reload stopped for a list that ended while its canvas stays shared at Edit", () => {
+    const listing = (access: string) => ({
+      ...emptyListing,
+      grants: [
+        {
+          status: "active",
+          access,
+          selector: { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] },
+          endedCollections: ["Tasks"],
+        } as unknown as ListedGrant,
+      ],
+    });
+    const paths = ["apps/shop", "Tasks/a.md"];
+    expect(allowed({ rosterListing: listing("edit"), paths })).toBe(false);
+    expect(allowed({ rosterListing: listing("edit") })).toBe(true);
+    expect(allowed({ rosterListing: listing("view"), paths })).toBe(true);
   });
 
   it("stops live reload only where a former editor or ended link reached", () => {

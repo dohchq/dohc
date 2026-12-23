@@ -405,6 +405,19 @@ describe("a Document Collection in a canvas share", () => {
       expect(await blob(h, ids, back[1])).toBe(200);
     });
 
+  it("keeps the list shared when another computer logs its own file at the same path", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    // The definition is already there, so the server keeps it and this one waits as a conflict.
+    await add(h, [["Tasks/collection.yaml", "name: Other\n", "other-definition"]]);
+    expect(await blob(h, ids, "record a")).toBe(200);
+    expect((await log(h, ids)).text).not.toContain(sha256("name: Other\n"));
+    const inventory = await json(await h(request(OWNER, "/sync/shares")));
+    expect(JSON.stringify(inventory)).not.toContain("endedCollections");
+    await move(h, DEFINITION, "Archive/collection.yaml");
+    expect(await blob(h, ids, "record a")).toBe(404);
+  });
+
   it("tells a copy waiting for changes that the list ended", async () => {
     const activity = new DiscussionActivityHub();
     const { h } = await setup(undefined, { discussionActivity: activity });
@@ -600,8 +613,13 @@ describe("a Document Collection in a canvas share", () => {
     const next = await log(h, ids, cursor);
     expect(next.text).not.toContain("private name");
     expect(next.text).not.toContain("later");
-    const info = await json(await h(request(OWNER, "/sync/shares")));
-    expect(JSON.stringify(info)).toContain('"endedCollections":["Tasks"]');
+    for (const [user, listing] of [
+      [OWNER, "/sync/shares"],
+      [BEN, "/sync/shares?received=true"],
+    ] as const)
+      expect(JSON.stringify(await json(await h(request(user, listing)))), user).toContain(
+        '"endedCollections":["Tasks"]',
+      );
   });
 
   it("includes a list with no records yet, and takes new records straight in at Edit", async () => {
