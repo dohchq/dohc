@@ -298,5 +298,11 @@ it("refuses an account that isn't confirmed, differs between devices, or has its
       ? Response.json({ ok: true, received: [{}], removed: [] })
       : undefined;
   await expect(signIn(other, server, host([ping, email]))).rejects.toThrow(/shared with it/u);
+  approvedAs = ["friend", "friend"];
+  refuse = (_request, url) =>
+    url.pathname === "/sync/shares"
+      ? Response.json({ ok: true, received: [], removed: ["gone"], nextCursor: "more" })
+      : undefined;
+  await expect(signIn(other, server, host([ping, email]))).rejects.toThrow(/shared with it/u);
   expect([[...signedIn.keys()], existsSync(other)]).toEqual([["own"], false]);
 });

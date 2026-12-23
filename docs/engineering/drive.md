@@ -534,11 +534,11 @@ It is off until these steps run. [Get an alert when edits stop arriving](../how-
 3. **Provider:** Create a third Healthchecks.io check with a period of 5 minutes and a grace time of 20 minutes. Send its alerts to the operator.
 4. **Operator:** Copy `tools/self-host/sync-check.mjs` from the release bundle to that computer. Run its `sign-in` with `--server https://drive.dohc.computer`, then `run` once. Healthchecks.io shows the ping.
 5. **Operator:** If `/etc/dohc/drive.env` sets no account limits, set `DOHC_RELAY_ACCOUNT_PLAN_KEY` in it, apply it with `drive.mjs start` as in [Choose who can sign up](#choose-who-can-sign-up), and replace the password manager copy.
-   Then limit the test account with the command in step 4 of the linked section, using `sudo docker` for both `docker` commands.
+   Then limit the test account with the command in step 4 of [Get an alert when edits stop arriving](../how-to/self-host.md#get-an-alert-when-edits-stop-arriving), using `sudo docker` for both `docker` commands.
 6. **Operator:** Schedule `run` every 5 minutes.
 7. **Operator:** Stop the schedule until Healthchecks.io alerts the operator, which takes about 25 minutes. Start it again and confirm that the check recovers.
 
-To turn it off, stop the schedule, wait 3 minutes for a running check to finish, pause the Healthchecks.io check, then run `sign-out`. Turning it off needs no approval.
+To turn it off, stop the schedule, wait 5 minutes for a running check to finish, pause the Healthchecks.io check, then run `sign-out`. Turning it off needs no approval.
 
 ## Replace a dead server
 
@@ -613,7 +613,7 @@ It provides no evidence of provider durability or protection against loss of thi
 **Approval:** Each update needs approval.
 
 1. **Operator:** Run `drive.mjs check` with the current bundle. Update only a server that passes it.
-   If the sync check is on and the update may stop the server for more than 10 minutes, stop its schedule, wait 3 minutes, then pause its Healthchecks.io check. Start both again after the update.
+   If the sync check is on and the update may stop the server for more than 10 minutes, stop its schedule, wait 5 minutes, then pause its Healthchecks.io check. Start both again after the update.
 2. **Operator:** Save an online relay snapshot before changing the bundle. Neon keeps point-in-time backups for accounts:
 
    ```sh

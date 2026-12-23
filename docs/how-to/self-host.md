@@ -845,12 +845,12 @@ You can run it on the server itself. A server that is down still alerts you, bec
 If the monitor has no `/fail` address, or the computer has no internet, the missing pings alert you after about 25 minutes. The first check that passes clears the alert.
 The sign-ins renew themselves. They end after 7 days without a check, or when the account's password is reset. Then run `sign-out` and `sign-in` again.
 
-**Before planned work.** A normal upgrade restarts services within seconds and needs nothing. For work that takes longer than 10 minutes, stop the schedule first, wait 3 minutes for a running check to finish, then pause the check in the monitor. A ping can start a paused check again.
+**Before planned work.** A normal upgrade restarts services within seconds and needs nothing. For work that takes longer than 10 minutes, stop the schedule first, wait 5 minutes for a running check to finish, then pause the check in the monitor. A ping can start a paused check again.
 Afterwards, turn the schedule back on.
 
 **Turn it off.**
 
-1. Stop the schedule and wait 3 minutes for a running check to finish. Then pause or delete the check in the monitor.
+1. Stop the schedule and wait 5 minutes for a running check to finish. Then pause or delete the check in the monitor.
 2. End both sign-ins and delete the state file:
 
    ```sh

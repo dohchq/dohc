@@ -347,7 +347,7 @@ export async function signIn(file, address, host) {
       "/sync/account/workspaces",
       "list homes",
     );
-    const { received } = await sync(
+    const { received, nextCursor } = await sync(
       { server },
       tokens[0],
       "/sync/shares?received=true",
@@ -355,6 +355,8 @@ export async function signIn(file, address, host) {
     );
     if (
       received.length ||
+      // Only an account with a long sharing history has a second page.
+      nextCursor ||
       workspaces.some(({ workspaceId }) => !workspaceId.startsWith(homePrefix))
     )
       throw new Error(
