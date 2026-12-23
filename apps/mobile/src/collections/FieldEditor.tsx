@@ -5,7 +5,7 @@ import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { X } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Alert, Platform, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Platform, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
@@ -205,7 +205,14 @@ function Editor(props: {
     return (
       <>
         {header}
-        {now ? <View style={[styles.above, { backgroundColor: theme.bg }]}>{now}</View> : null}
+        {now ? (
+          <ScrollView
+            style={[styles.above, { backgroundColor: theme.bg }]}
+            contentContainerStyle={styles.aboveText}
+          >
+            {now}
+          </ScrollView>
+        ) : null}
         <RelationPicker
           name={field.name}
           many={field.relation?.many === true}
@@ -315,7 +322,9 @@ function HeaderButton(props: {
 const styles = StyleSheet.create({
   screen: { padding: 16, gap: 8 },
   now: { fontSize: 17, lineHeight: 22 },
-  above: { paddingHorizontal: 16, paddingTop: 16 },
+  // Many linked records scroll here, so the list below keeps its room.
+  above: { flexGrow: 0, maxHeight: 120 },
+  aboveText: { paddingHorizontal: 16, paddingTop: 16 },
   headerButton: {
     minHeight: TOUCH,
     justifyContent: "center",
