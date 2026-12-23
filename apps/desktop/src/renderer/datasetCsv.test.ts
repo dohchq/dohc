@@ -5,11 +5,13 @@ import {
   createCsvImportPlan,
   exportDatasetCsv,
   parseDatasetCsv,
+  parseCsvImportReport,
   pastedRecords,
   previewDatasetCsv,
   runCsvImport,
   type CsvImportPlan,
   type CsvInvoke,
+  type CsvInvokeMany,
 } from "./datasetCsv";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -93,43 +95,111 @@ describe("dataset CSV transfers", () => {
       /10,001 rows.*10,000 rows/,
     );
   });
-  it("separates refusal from uncertainty, stops on uncertainty, and replays exact identities", async () => {
-    const captured = plan();
-    const invoke = vi
-      .fn<CsvInvoke>()
-      .mockResolvedValueOnce({ revision: 1, result: { id: "alice" } })
-      .mockRejectedValueOnce(new Error("Connection lost"));
-    const progress: CsvImportPlan[] = [];
-    const first = await runCsvImport(captured, invoke, new AbortController().signal, (snapshot) =>
-      progress.push(snapshot),
+  const saved = { kind: "saved" as const, result: {}, revision: 1, replayed: false };
+  const signal = () => new AbortController().signal;
+  const outcomes = (result: CsvImportPlan) => result.rows.map((row) => row.outcome);
+  function many(count: number, value = "Ada") {
+    return createCsvImportPlan(
+      scope,
+      previewDatasetCsv(
+        { headers: ["Name"], rows: Array.from({ length: count }, () => [value]) },
+        fields,
+        create,
+        [id(1)],
+      ),
+      () => crypto.randomUUID(),
     );
-    expect(progress.map((snapshot) => snapshot.rows[1]!.outcome)).toEqual(["pending", "uncertain"]);
-    expect(progress[1]!.rows[0]).toBe(progress[0]!.rows[0]);
-    expect(first.rows.map((row) => row.outcome)).toEqual([
-      "accepted",
-      "uncertain",
-      "invalid",
-      "pending",
-    ]);
-    expect(captured.rows[0]!.outcome).toBe("pending");
-    invoke
-      .mockRejectedValueOnce(
-        Object.assign(new Error("Capacity reached"), { code: "operation_refused" }),
-      )
-      .mockResolvedValueOnce({ revision: 2, result: { id: "charlie" } });
-    const second = await runCsvImport(first, invoke, new AbortController().signal);
-    expect(second.rows.map((row) => row.outcome)).toEqual([
+  }
+  it("keeps the rows around a refused one, stops on uncertainty, and sends the same identities again", async () => {
+    const captured = plan();
+    const invokeMany = vi
+      .fn<CsvInvokeMany>()
+      .mockResolvedValueOnce([
+        saved,
+        { kind: "refused", code: "full", message: "Capacity reached" },
+        saved,
+      ]);
+    expect(outcomes(await runCsvImport(captured, invokeMany, signal()))).toEqual([
       "accepted",
       "refused",
       "invalid",
       "accepted",
     ]);
-    expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[2]![0]);
+    invokeMany.mockRejectedValueOnce(new Error("Connection lost"));
+    const lost = await runCsvImport(captured, invokeMany, signal());
+    expect(outcomes(lost)).toEqual(["uncertain", "uncertain", "invalid", "uncertain"]);
+    expect(lost.rows[0]!.message).toBe("Connection lost");
+    expect(invokeMany).toHaveBeenCalledTimes(2);
+    expect(outcomes(captured)).toEqual(["pending", "pending", "invalid", "pending"]);
+    invokeMany.mockResolvedValueOnce([{ ...saved, replayed: true }, saved, saved]);
+    const again = await runCsvImport(lost, invokeMany, signal());
+    expect(outcomes(again)).toEqual(["accepted", "accepted", "invalid", "accepted"]);
+    expect(again.rows[0]).not.toHaveProperty("message");
+    expect(invokeMany.mock.calls[2]![0]).toEqual(invokeMany.mock.calls[1]![0]);
+    expect(new Set(invokeMany.mock.calls[2]![0].rows.map((row) => row.idempotencyKey)).size).toBe(
+      3,
+    );
+  });
+  it("sends rows the server had no time for again, in order, with progress after each chunk", async () => {
+    const captured = many(250);
+    const sent: string[][] = [];
+    const invokeMany: CsvInvokeMany = async ({ rows }) => {
+      sent.push(rows.map((row) => row.idempotencyKey));
+      return rows.map((_, index) => (index < 60 ? saved : { kind: "not_run" }));
+    };
+    const progress: CsvImportPlan[] = [];
+    const result = await runCsvImport(captured, invokeMany, signal(), (snapshot) =>
+      progress.push(snapshot),
+    );
+    expect(outcomes(result).every((outcome) => outcome === "accepted")).toBe(true);
+    expect(sent.map((chunk) => chunk.length)).toEqual([100, 100, 100, 70, 10]);
+    expect(sent.flatMap((chunk) => chunk.slice(0, 60))).toEqual(
+      captured.rows.map((row) => row.idempotencyKey),
+    );
     expect(
-      invoke.mock.calls.filter(
-        (call) => call[0].idempotencyKey === captured.rows[0]!.idempotencyKey,
-      ),
-    ).toHaveLength(1);
+      progress.map((snapshot) => outcomes(snapshot).filter((row) => row === "accepted").length),
+    ).toEqual([60, 120, 180, 240, 250]);
+    expect(progress[1]!.rows[0]).toBe(progress[0]!.rows[0]);
+  });
+  it("sends about 1 MiB at a time, and stops when a chunk runs nothing", async () => {
+    const captured = many(100, "x".repeat(30_000));
+    const invokeMany = vi.fn<CsvInvokeMany>(async ({ rows }) => rows.map(() => saved));
+    await runCsvImport(captured, invokeMany, signal());
+    for (const [{ rows }] of invokeMany.mock.calls)
+      expect(JSON.stringify(rows).length).toBeLessThan(1.1 * 1024 * 1024);
+    expect(invokeMany.mock.calls.length).toBeGreaterThan(2);
+    invokeMany.mockClear();
+    invokeMany.mockImplementation(async ({ rows }) => rows.map(() => ({ kind: "not_run" })));
+    expect(outcomes(await runCsvImport(captured, invokeMany, signal()))).toEqual(
+      Array.from({ length: 100 }, () => "pending"),
+    );
+    expect(invokeMany).toHaveBeenCalledOnce();
+  });
+  it("continues past one row that could not be saved, and stops when nothing saves after it", async () => {
+    const failed = { kind: "failed" as const, message: "Storage is full." };
+    const captured = many(4);
+    const invokeMany = vi
+      .fn<CsvInvokeMany>()
+      .mockResolvedValueOnce([saved, failed, { kind: "not_run" }, { kind: "not_run" }])
+      .mockResolvedValueOnce([failed, { kind: "not_run" }]);
+    const result = await runCsvImport(captured, invokeMany, signal());
+    expect(outcomes(result)).toEqual(["accepted", "uncertain", "uncertain", "pending"]);
+    expect(result.rows[1]!.message).toBe("Storage is full.");
+    expect(invokeMany).toHaveBeenCalledTimes(2);
+  });
+  it("names a row too large for one save before the import, and in an older report", () => {
+    const [row] = previewDatasetCsv(
+      { headers: ["Name"], rows: [["x".repeat(65 * 1024)]] },
+      fields,
+      create,
+      [id(1)],
+    ).rows;
+    expect(row!.errors).toEqual(["This row is too large. Shorten its field values."]);
+    const older = many(2);
+    older.rows[0]!.values = { [id(1)]: "x".repeat(65 * 1024) };
+    const loaded = parseCsvImportReport(JSON.stringify(older), scope, fields, create);
+    expect(outcomes(loaded)).toEqual(["invalid", "pending"]);
+    expect(loaded.rows[0]!.errors).toEqual(row!.errors);
   });
   it("exports projected pages and prefixes formula-like text while retaining numeric cells", async () => {
     const read = { ...create, kind: "read" as const, readOnly: true, fieldIds: [id(1), id(2)] };

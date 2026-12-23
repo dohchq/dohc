@@ -2132,6 +2132,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
         });
       },
+      invokeMany(auth: AppBackendAuth, input: Parameters<typeof host.invokeMany>[1]) {
+        return host.invokeMany(auth, {
+          ...input,
+          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+        });
+      },
       attempt(
         auth: AppBackendAuth,
         publicationId: string,

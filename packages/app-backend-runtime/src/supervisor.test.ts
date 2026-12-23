@@ -10,6 +10,7 @@ import { createDatasetJournal, type DatasetCursor, type DatasetJournal } from ".
 import {
   createDatasetSupervisor,
   type DatasetInvocation,
+  type DatasetInvocationBatch,
   type DatasetMigration,
   type DatasetSupervisorOptions,
 } from "./supervisor.ts";
@@ -132,7 +133,49 @@ async function fixture(
       ...overrides,
     });
   }
-  return { db, journal, supervisor, invoke, scope, authorize, initialize, directory };
+  /** One batch of the same write. Each row's id is its retry key unless it names one. */
+  function invokeMany(
+    rows: ({ key?: string; accountAndAttach?: DatasetInvocation["accountAndAttach"] } & Record<
+      string,
+      unknown
+    >)[],
+    overrides: Partial<DatasetInvocationBatch> = {},
+  ) {
+    return supervisor.invokeMany({
+      scope,
+      tables: options.tables ?? ["items"],
+      operation: "run",
+      caller: { kind: "owner" },
+      callerKey: "owner",
+      authorize,
+      rows: rows.map(({ key, accountAndAttach, ...input }) => ({
+        input: input as DatasetInvocation["input"],
+        idempotencyKey: key ?? String(input.id),
+        payloadSha256: hash(JSON.stringify(input)),
+        ...(accountAndAttach ? { accountAndAttach } : {}),
+      })),
+      ...overrides,
+    });
+  }
+  const items = async () => (await invoke({}, { readOnly: true })).result;
+  const saved = () =>
+    db
+      .prepare("SELECT idempotency_key key,revision FROM dohc_dataset_events ORDER BY revision")
+      .all()
+      .map((row) => ({ ...row }));
+  return {
+    db,
+    journal,
+    supervisor,
+    invoke,
+    invokeMany,
+    items,
+    saved,
+    scope,
+    authorize,
+    initialize,
+    directory,
+  };
 }
 
 function migration(
@@ -348,6 +391,223 @@ it("recovers committed data after the worker dies before finalization", async ()
     revision: 1,
   });
   expect((await f.invoke({}, { readOnly: true })).result).toEqual([{ id: "once", value: "saved" }]);
+});
+
+it("saves a batch as one event and receipt per row, and skips only the row that is refused", async () => {
+  let transactions = 0;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts) {
+        transactions++;
+        return journal.commitDrafts(drafts);
+      },
+    }),
+  });
+  const batch = await f.invokeMany([
+    { id: "a", value: "1" },
+    { id: "full", refuse: true },
+    { id: "b", value: "2" },
+  ]);
+  expect(batch.rows).toEqual([
+    { kind: "saved", result: [{ id: "a", value: "1" }], revision: 1, replayed: false },
+    { kind: "refused", code: "full", message: "No spaces remain." },
+    {
+      kind: "saved",
+      result: [
+        { id: "a", value: "1" },
+        { id: "b", value: "2" },
+      ],
+      revision: 2,
+      replayed: false,
+    },
+  ]);
+  expect(batch).toMatchObject({ revision: 2 });
+  expect(batch).not.toHaveProperty("error");
+  expect(transactions).toBe(1);
+  expect(f.saved()).toEqual([
+    { key: "a", revision: 1 },
+    { key: "b", revision: 2 },
+  ]);
+  // The warm worker carries on from the batch, and a row's key works in a single save too.
+  expect(await f.invoke({ id: "a", value: "1" }, { idempotencyKey: "a" })).toMatchObject({
+    replayed: true,
+    revision: 1,
+  });
+  expect((await f.invoke({ id: "c", value: "3" }, { idempotencyKey: "c" })).revision).toBe(3);
+});
+
+it("answers rows that are already saved, and fails only a key reused for other values", async () => {
+  const f = await fixture();
+  await f.invokeMany([{ id: "a", value: "1" }]);
+  const again = await f.invokeMany([
+    { id: "a", value: "1" },
+    { key: "a", id: "other", value: "9" },
+    { id: "b", value: "2" },
+  ]);
+  expect(again.rows).toMatchObject([
+    { kind: "saved", revision: 1, replayed: true },
+    { kind: "failed", message: expect.stringContaining("different") },
+    { kind: "saved", revision: 2, replayed: false },
+  ]);
+  expect(await f.items()).toEqual([
+    { id: "a", value: "1" },
+    { id: "b", value: "2" },
+  ]);
+});
+
+it("saves nothing when the worker or the commit is lost, and a retry saves each row once", async () => {
+  let lose = true;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts) {
+        if (!lose) return journal.commitDrafts(drafts);
+        lose = false;
+        throw Error("process stopped");
+      },
+    }),
+  });
+  const rows = [
+    { id: "a", value: "1" },
+    { id: "b", value: "2" },
+  ];
+  await expect(f.invokeMany(rows)).rejects.toThrow("process stopped");
+  expect(f.saved()).toEqual([]);
+  // The worker had finished both rows, so it must not answer reads with them.
+  expect(await f.items()).toEqual([]);
+  expect((await f.invokeMany(rows)).rows).toMatchObject([
+    { kind: "saved", replayed: false },
+    { kind: "saved", replayed: false },
+  ]);
+  expect(await f.items()).toEqual(rows);
+});
+
+it("answers a batch whose reply was lost from its receipts", async () => {
+  let lose = true;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts) {
+        const result = journal.commitDrafts(drafts);
+        if (!lose) return result;
+        lose = false;
+        throw Error("reply lost");
+      },
+    }),
+  });
+  const rows = [
+    { id: "a", value: "1" },
+    { id: "b", value: "2" },
+  ];
+  await expect(f.invokeMany(rows)).rejects.toThrow("reply lost");
+  expect((await f.invokeMany(rows)).rows).toMatchObject([
+    { kind: "saved", revision: 1, replayed: true },
+    { kind: "saved", revision: 2, replayed: true },
+  ]);
+  expect(await f.items()).toEqual(rows);
+});
+
+it.each(["prepare", "finalize"])(
+  "keeps the rows before a worker that dies in %s, and leaves the rest to send again",
+  async (kind) => {
+    let seen = 0;
+    const f = await fixture({
+      launch: launcher((command, controls) => {
+        if (command.command.kind === kind && ++seen === 2) controls.stop();
+        else controls.deliver();
+      }),
+    });
+    const rows = [
+      { id: "a", value: "1" },
+      { id: "b", value: "2" },
+      { id: "c", value: "3" },
+    ];
+    const batch = await f.invokeMany(rows);
+    expect(batch.rows).toMatchObject([
+      { kind: "saved", revision: 1 },
+      { kind: "failed", message: expect.stringContaining("stopped") },
+      { kind: "not_run" },
+    ]);
+    expect(batch.error).toBeInstanceOf(Error);
+    expect(f.saved()).toEqual([{ key: "a", revision: 1 }]);
+    expect((await f.invokeMany(rows)).rows.map((row) => row.kind)).toEqual([
+      "saved",
+      "saved",
+      "saved",
+    ]);
+    expect(await f.items()).toEqual(rows);
+  },
+);
+
+it("keeps the rows before one whose accounting refuses, with no trace of the later ones", async () => {
+  const f = await fixture();
+  let full = true;
+  const rows = [
+    { id: "a", value: "1" },
+    {
+      id: "b",
+      value: "2",
+      accountAndAttach() {
+        f.db.exec("UPDATE files SET attached=attached+1");
+        if (full) throw Error("quota full");
+      },
+    },
+    { id: "c", value: "3" },
+    { id: "late", refuse: true },
+  ];
+  const batch = await f.invokeMany(rows);
+  expect(batch.rows).toMatchObject([
+    { kind: "saved", revision: 1 },
+    { kind: "failed", message: "quota full" },
+    { kind: "not_run" },
+    { kind: "not_run" },
+  ]);
+  expect(batch.revision).toBe(1);
+  expect(f.db.prepare("SELECT attached FROM files").get()!.attached).toBe(0);
+  expect(await f.items()).toEqual([{ id: "a", value: "1" }]);
+  full = false;
+  expect((await f.invokeMany(rows)).rows.map((row) => row.kind)).toEqual([
+    "saved",
+    "saved",
+    "saved",
+    "refused",
+  ]);
+  expect(f.saved().map((row) => row.key)).toEqual(["a", "b", "c"]);
+});
+
+it("commits no row of a batch when access is revoked while it runs", async () => {
+  let revoke = () => {};
+  let seen = 0;
+  const f = await fixture({
+    launch: launcher((command, controls) => {
+      if (command.command.kind === "prepare" && ++seen === 2) revoke();
+      controls.deliver();
+    }),
+  });
+  revoke = () => f.db.exec("UPDATE grants SET allowed=0");
+  await expect(
+    f.invokeMany([
+      { id: "a", value: "1" },
+      { id: "b", value: "2" },
+    ]),
+  ).rejects.toThrow("denied");
+  expect(f.saved()).toEqual([]);
+});
+
+it("ends a slow batch after about a second and leaves the rest to send again", async () => {
+  const f = await fixture();
+  const clock = vi.spyOn(performance, "now");
+  let at = 0;
+  clock.mockImplementation(() => (at += 400));
+  cleanups.push(async () => clock.mockRestore());
+  const rows = Array.from({ length: 20 }, (_, index) => ({ id: String(index), value: "x" }));
+  const { rows: outcomes } = await f.invokeMany(rows);
+  const done = outcomes.filter((row) => row.kind === "saved").length;
+  expect(done).toBeGreaterThan(0);
+  expect(done).toBeLessThan(rows.length);
+  expect(outcomes.slice(done).every((row) => row.kind === "not_run")).toBe(true);
+  expect(f.saved()).toHaveLength(done);
 });
 
 it("does not commit a prepared write after revocation", async () => {

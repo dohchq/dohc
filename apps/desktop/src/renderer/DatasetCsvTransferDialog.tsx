@@ -16,6 +16,7 @@ import {
   type CsvImportPlan,
   type CsvImportRow,
   type CsvInvoke,
+  type CsvInvokeMany,
   type CsvOutcome,
   type CsvPreview,
   type CsvPreviewRow,
@@ -37,6 +38,7 @@ export interface DatasetCsvTransferDialogProps {
   tableId: string;
   initialSource?: { name: string; table: CsvTable; notice: string; clipboard?: true };
   invoke: CsvInvoke;
+  invokeMany: CsvInvokeMany;
   /** Must finish saving before resolving. The retry report is saved before any import writes. */
   onSave(
     file: { name: string; content: string; contentType: string },
@@ -219,7 +221,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     let frame: number | undefined;
     const result = await runCsvImport(
       captured,
-      (request) => props.invoke(request, signal),
+      (request) => props.invokeMany(request, signal),
       AbortSignal.any([signal, halt.signal]),
       (checkpoint) => {
         if (!alive.current || signal.aborted) return;
@@ -542,8 +544,8 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
               <details className="grid gap-1 text-[12px] text-muted">
                 <summary className="cursor-pointer">Details</summary>
                 <p className="m-0">
-                  Each row saves separately through this create action. A failed row does not undo
-                  earlier rows.
+                  Each row saves as its own record through this create action. A refused row does
+                  not undo or stop the others.
                 </p>
                 {!plan && !props.initialSource && (
                   <p className="m-0">

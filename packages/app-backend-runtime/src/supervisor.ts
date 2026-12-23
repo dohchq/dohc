@@ -18,17 +18,19 @@ import {
   type AppOperationRefusal,
 } from "./protocol.js";
 import type { AppOperationFile, JsonValue } from "./protocol.js";
-import type {
-  DatasetCursor,
-  DatasetHead,
-  DatasetJournal,
-  DatasetScope,
-  CommitOperationInput,
-  JournalCommit,
-  ReceiptKey,
-  TransitionCheckpointInput,
-  CheckpointStage,
-  CheckpointStageAllocation,
+import {
+  JournalError,
+  type DatasetCursor,
+  type DatasetHead,
+  type DatasetJournal,
+  type DatasetScope,
+  type CommitOperationInput,
+  type JournalCommit,
+  type OperationDraft,
+  type ReceiptKey,
+  type TransitionCheckpointInput,
+  type CheckpointStage,
+  type CheckpointStageAllocation,
 } from "./journal.js";
 import {
   openPersistentAppBackend,
@@ -55,6 +57,28 @@ export type {
   MigrationPreviewTableSummary,
   MigrationPreviewReportPage,
 } from "./migration-preview-report.js";
+
+/** A batch stops taking rows at any of these, so other work waits about a second at most and one commit stays bounded. */
+const BATCH_MS = 1_000,
+  BATCH_RESULT_BYTES = 1024 * 1024,
+  BATCH_CHANGE_BYTES = 16 * 1024 * 1024;
+
+const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error));
+function boundedFiles(files: AppOperationFile[] | undefined): string {
+  if (files !== undefined) {
+    if (!Array.isArray(files)) throw new Error("Invalid operation files.");
+    if (files.length > APP_BACKEND_OPERATION_FILES)
+      throw new AppBackendLimitError(
+        appBackendLimit(
+          "Collection action files",
+          APP_BACKEND_OPERATION_FILES,
+          files.length,
+          "files",
+        ),
+      );
+  }
+  return boundedText(JSON.stringify(files ?? []), 32 * 1024, "Operation files");
+}
 
 interface DatasetAccess {
   scope: DatasetScope;
@@ -89,6 +113,33 @@ export interface DatasetInvocation extends DatasetAccess {
    * operation made, and keeps no receipt.
    */
   refuseResult?: (result: JsonValue) => AppOperationRefusal | null;
+}
+/** One record change of a batch, with its own retry key. */
+export type DatasetInvocationRow = Pick<
+  DatasetInvocation,
+  "input" | "idempotencyKey" | "payloadSha256" | "files" | "accountAndAttach"
+>;
+/** The same write for many rows. Each row keeps its own event, receipt and automation claims. */
+export interface DatasetInvocationBatch extends Omit<
+  DatasetInvocation,
+  keyof DatasetInvocationRow | "readOnly" | "restrictTables"
+> {
+  rows: DatasetInvocationRow[];
+}
+/** What became of one row. Only `saved` changed a record. `not_run` can be sent again as it is. */
+export type DatasetRowOutcome =
+  | { kind: "saved"; result: JsonValue; revision: number; replayed: boolean }
+  | { kind: "refused"; code: string; message: string }
+  | { kind: "failed"; message: string }
+  | { kind: "not_run" };
+export interface DatasetBatchResult {
+  rows: DatasetRowOutcome[];
+  /** The Collection's revision after the batch. */
+  revision: number;
+  metrics: OperationMetrics;
+  changesetBytes: number;
+  /** What the first `failed` row threw, for the owner's trace. */
+  error?: unknown;
 }
 /** A committed change, with each approved table's columns in the order a changeset records them. */
 export interface DatasetCommit extends JournalCommit {
@@ -1285,6 +1336,192 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
   }
 
+  /**
+   * Runs rows in order in the worker, then saves them in one journal transaction.
+   * The worker runs ahead of the journal until that commit, so it is stopped
+   * unless every row it finished was saved. The next use reopens the saved records.
+   */
+  async function executeMany(
+    lane: Lane,
+    input: DatasetInvocationBatch,
+    initialHead?: DatasetHead,
+  ): Promise<DatasetBatchResult> {
+    const captured = initialHead ?? head(input);
+    if (!captured.active) throw inactive();
+    const outcomes: DatasetRowOutcome[] = input.rows.map(() => ({ kind: "not_run" })),
+      finished: { index: number; draft: OperationDraft; result: JsonValue }[] = [];
+    const metrics = { statementCount: 0, rowsRead: 0 },
+      failures: unknown[] = [];
+    const fail = (index: number, error: unknown) => {
+      failures.push(error);
+      outcomes[index] = { kind: "failed", message: errorMessage(error) };
+    };
+    let worker: Worker | undefined,
+      changesetBytes = 0,
+      // Whether the worker holds exactly the saved records.
+      level = true,
+      settled = false;
+    const abort = () => {
+      void worker?.runtime
+        .abort(
+          "dohc could not confirm whether these changes finished. Try again with the same idempotencyKeys.",
+        )
+        .catch(() => {});
+    };
+    const currentAuthority = () => {
+      const current = head(input);
+      if (!current.active || !sameAuthority(captured.cursor, current.cursor))
+        throw new DatasetChangedError(
+          "The Collection's rules changed. Reload the Collection. Then try again.",
+        );
+    };
+    try {
+      worker = warmWorker(lane, captured, input.tables) ?? (await recover(lane, input));
+      currentAuthority();
+      input.signal?.addEventListener("abort", abort, { once: true });
+      const started = performance.now(),
+        resultLimit = operationLimits(DEFAULT_LIMITS, input.profile).resultBytes;
+      let cursor = worker.cursor,
+        revision = cursor.revision,
+        resultBytes = 0;
+      for (const [index, row] of input.rows.entries()) {
+        if (
+          index > 0 &&
+          (performance.now() - started >= BATCH_MS ||
+            resultBytes >= BATCH_RESULT_BYTES ||
+            changesetBytes >= BATCH_CHANGE_BYTES)
+        )
+          break;
+        standing(input);
+        try {
+          const receipt = options.journal.receipt({
+            ...input,
+            idempotencyKey: row.idempotencyKey,
+            payloadSha256: row.payloadSha256,
+            authorize: () => standing(input),
+          });
+          if (receipt) {
+            resultBytes += Buffer.byteLength(receipt.resultJson);
+            outcomes[index] = {
+              kind: "saved",
+              result: JSON.parse(receipt.resultJson),
+              revision: receipt.revision,
+              replayed: true,
+            };
+            continue;
+          }
+        } catch (error) {
+          // Only a key reused for other values is this row's own failure.
+          if (!(error instanceof JournalError) || error.code !== "conflict") throw error;
+          fail(index, error);
+          continue;
+        }
+        try {
+          const prepared = await worker.runtime.prepare({
+            expected: cursor,
+            source: input.source ?? captured.source,
+            operation: input.operation,
+            profile: input.profile,
+            caller: input.caller,
+            input: row.input,
+            nowMs: now(),
+            requestId: requestId(),
+            secret: randomBytes(32).toString("base64url"),
+            files: row.files,
+            readOnly: false,
+            tables: input.tables,
+          });
+          metrics.statementCount += prepared.metrics?.statementCount ?? 0;
+          metrics.rowsRead += prepared.metrics?.rowsRead ?? 0;
+          const refusal = input.refuseResult?.(prepared.result) ?? null;
+          if (refusal !== null) {
+            await worker.runtime.discard(prepared.proposalId);
+            throw new AppBackendRuntimeError(refusal);
+          }
+          const draft = options.journal.draftOperation({
+            profile: input.profile,
+            expected: cursor,
+            proposalId: prepared.proposalId,
+            operation: input.operation,
+            callerKey: input.callerKey,
+            idempotencyKey: row.idempotencyKey,
+            payloadSha256: row.payloadSha256,
+            resultJson: boundedText(prepared.resultJson, resultLimit, "Operation result"),
+            changeset: prepared.changeset,
+            changesetSha256: prepared.changesetSha256,
+            attachedFileIds: prepared.attachedFileIds,
+            authorize: () => standing(input),
+            accountAndAttach: row.accountAndAttach,
+            recordCommit:
+              input.recordCommit &&
+              ((commit) => input.recordCommit!({ ...commit, columns: prepared.columns })),
+          });
+          const { event } = draft;
+          await worker.runtime.finalize({
+            proposalId: prepared.proposalId,
+            previousDigest: event.previousDigest,
+            ...event.cursor,
+            changesetSha256: event.changesetSha256,
+          });
+          cursor = event.cursor;
+          finished.push({ index, draft, result: prepared.result });
+          resultBytes += Buffer.byteLength(event.resultJson);
+          changesetBytes += event.changeset.byteLength;
+        } catch (error) {
+          if (isAppBackendRuntimeError(error)) {
+            outcomes[index] = { kind: "refused", ...error.refusal };
+            resultBytes += Buffer.byteLength(error.refusal.message);
+            continue;
+          }
+          // The worker may be unusable now, but the rows before this one are complete drafts.
+          standing(input);
+          level = false;
+          fail(index, error);
+          break;
+        }
+      }
+      if (finished.length) {
+        if (input.beforeCommit) await input.beforeCommit();
+        currentAuthority();
+        const { saved, error } = options.journal.commitDrafts(finished.map(({ draft }) => draft));
+        if (saved) revision = finished[saved - 1]!.draft.event.cursor.revision;
+        for (const { index, draft, result } of finished.slice(0, saved))
+          outcomes[index] = {
+            kind: "saved",
+            result,
+            revision: draft.event.cursor.revision,
+            replayed: false,
+          };
+        if (saved < finished.length) {
+          currentAuthority();
+          level = false;
+          // Later rows were judged against a record that was never saved.
+          const from = finished[saved]!.index;
+          for (let index = from + 1; index < outcomes.length; index++) {
+            const outcome = outcomes[index]!;
+            if (outcome.kind !== "saved") outcomes[index] = { kind: "not_run" };
+          }
+          fail(from, error);
+          changesetBytes = finished
+            .slice(0, saved)
+            .reduce((bytes, { draft }) => bytes + draft.event.changeset.byteLength, 0);
+        } else if (level) worker.cursor = cursor;
+      }
+      currentAuthority();
+      settled = level;
+      return {
+        rows: outcomes,
+        revision,
+        metrics,
+        changesetBytes,
+        ...(failures.length ? { error: failures[0] } : {}),
+      };
+    } finally {
+      input.signal?.removeEventListener("abort", abort);
+      if (!settled && lane.worker) await stopWorker(lane);
+    }
+  }
+
   async function runSql(
     lane: Lane,
     input: DatasetSqlQuery,
@@ -2154,23 +2391,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     },
     invoke(raw: DatasetInvocation): Promise<DatasetInvocationResult> {
       try {
-        if (raw.files !== undefined) {
-          if (!Array.isArray(raw.files)) throw new Error("Invalid operation files.");
-          if (raw.files.length > APP_BACKEND_OPERATION_FILES)
-            throw new AppBackendLimitError(
-              appBackendLimit(
-                "Collection action files",
-                APP_BACKEND_OPERATION_FILES,
-                raw.files.length,
-                "files",
-              ),
-            );
-        }
-        const filesJson = boundedText(
-          JSON.stringify(raw.files ?? []),
-          32 * 1024,
-          "Operation files",
-        );
+        const filesJson = boundedFiles(raw.files);
         const callerJson = boundedText(
           JSON.stringify(raw.caller),
           DEFAULT_LIMITS.inputBytes,
@@ -2209,6 +2430,46 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           (lane, initialHead) => execute(lane, input, initialHead),
           input.readOnly ? undefined : input,
         );
+      } catch (error) {
+        return Promise.reject(error);
+      }
+    },
+    /** Saves many rows in one turn and one commit. Rows it had no time for answer `not_run`. */
+    invokeMany(raw: DatasetInvocationBatch): Promise<DatasetBatchResult> {
+      try {
+        const callerJson = boundedText(
+          JSON.stringify(raw.caller),
+          DEFAULT_LIMITS.inputBytes,
+          "Caller",
+        );
+        const source =
+          raw.source === undefined
+            ? undefined
+            : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
+        let bytes = Buffer.byteLength(callerJson) + (source ? Buffer.byteLength(source) : 0);
+        // Copy bounded request data before retaining anything in a queue.
+        const rows = raw.rows.map((row) => {
+          const filesJson = boundedFiles(row.files),
+            inputJson = boundedText(
+              JSON.stringify(row.input),
+              operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
+              "Operation input",
+            );
+          boundedText(row.idempotencyKey, 128, "Retry key");
+          bytes += Buffer.byteLength(filesJson) + Buffer.byteLength(inputJson);
+          return { ...row, input: JSON.parse(inputJson), files: JSON.parse(filesJson) };
+        });
+        const input: DatasetInvocationBatch = {
+          ...raw,
+          ...(source === undefined ? {} : { source }),
+          scope: copyScope(raw.scope),
+          tables: approvedTables(raw.tables),
+          caller: JSON.parse(callerJson),
+          rows,
+        };
+        boundedText(input.operation, 64, "Operation");
+        boundedText(input.callerKey, 1024, "Caller key");
+        return enqueue(input, bytes, (lane, initialHead) => executeMany(lane, input, initialHead));
       } catch (error) {
         return Promise.reject(error);
       }

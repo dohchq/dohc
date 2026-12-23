@@ -859,13 +859,12 @@ export async function createOwnerDatasetCopy(
           catchUps--;
         }
       };
-      const change = async (
-        input: Parameters<OwnerDatasetData["invoke"]>[0],
-        after: DatasetCursor,
-        operationName?: string,
+      const change = async <T extends object>(
+        opName: string,
+        send: () => Promise<T & { catchUp?: DatasetCatchUp }>,
+        revisionOf: (result: T) => number,
       ) => {
         const started = performance.now();
-        const opName = operationName ?? input.operationId;
         // Until this change's own journal reaches the head, a read waits for the server.
         // Changes in flight together can commit in any order, so only a change that
         // overlapped no other can vouch for the head its journal reached.
@@ -873,9 +872,9 @@ export async function createOwnerDatasetCopy(
           mine = ++changes;
         confirmed = null;
         try {
-          let result: Awaited<ReturnType<OwnerDatasetData["invoke"]>>;
+          let result: T & { catchUp?: DatasetCatchUp };
           try {
-            result = await remote.invoke({ ...input, after });
+            result = await send();
           } catch (error) {
             authorize(signal);
             writes.record(options.scope, traceFailure(opName, "owner", started, error));
@@ -899,14 +898,10 @@ export async function createOwnerDatasetCopy(
           } else reachable = true;
           const { catchUp, ...committed } = result;
           writeCount++;
-          if (
-            typeof committed.revision === "number" &&
-            Number.isSafeInteger(committed.revision) &&
-            committed.revision > minRevision
-          )
-            minRevision = committed.revision;
+          const revision = revisionOf(result);
+          if (Number.isSafeInteger(revision) && revision > minRevision) minRevision = revision;
           authorize(signal);
-          writes.record(options.scope, traceSuccess(opName, "owner", started, committed.revision));
+          writes.record(options.scope, traceSuccess(opName, "owner", started, revision));
           const head = catchUp
             ? await applyCatchUp(catchUp).catch(() => {
                 // The change is saved on the server; the next update brings the copy up to date.
@@ -925,6 +920,34 @@ export async function createOwnerDatasetCopy(
         } finally {
           pending--;
         }
+      };
+      /** Where a change to the server starts from, or the read operation the copy can run itself. */
+      const admit = async (input: { datasetId: string; operationId: string }) => {
+        selected(input.datasetId);
+        // A change takes its rules from the saved copy, so it needs no request first.
+        // The server refuses a change made under rules it no longer has.
+        const saved = archived ? null : replica.state();
+        const savedWrite = saved
+          ? describe(saved.checkpoint.definitionJson).operations.find(
+              (operation) => operation.operationId === input.operationId && !operation.readOnly,
+            )
+          : undefined;
+        if (saved && savedWrite) {
+          // A server out of reach may be back, so only the change finds out.
+          if (signedOut || (updateFailed && reachable !== false)) throw refused();
+          return { after: saved.cursor, name: savedWrite.name };
+        }
+        const state = await current(signal);
+        if ("archived" in state.dataset && state.dataset.archived === true)
+          throw Error(
+            "This Collection is archived. Reconnect and restore it before using its records.",
+          );
+        const operation = state.dataset.operations.find(
+          (operation) => operation.operationId === input.operationId,
+        );
+        if (operation?.readOnly) return { read: operation, copy: state.copy };
+        if (state.copy.offline) throw refused();
+        return { after: replica.state()!.cursor, name: operation?.name ?? input.operationId };
       };
       return {
         ...remote,
@@ -989,34 +1012,37 @@ export async function createOwnerDatasetCopy(
           }
         },
         async invoke(input) {
-          selected(input.datasetId);
-          // A change takes its rules from the saved copy, so it needs no request first.
-          // The server refuses a change made under rules it no longer has.
-          const saved = archived ? null : replica.state();
-          const savedWrite = saved
-            ? describe(saved.checkpoint.definitionJson).operations.find(
-                (operation) => operation.operationId === input.operationId && !operation.readOnly,
-              )
-            : undefined;
-          if (saved && savedWrite) {
-            // A server out of reach may be back, so only the change finds out.
-            if (signedOut || (updateFailed && reachable !== false)) throw refused();
-            return change(input, saved.cursor, savedWrite.name);
-          }
-          const state = await current(signal);
-          if ("archived" in state.dataset && state.dataset.archived === true)
-            throw Error(
-              "This Collection is archived. Reconnect and restore it before using its records.",
-            );
-          const operation = state.dataset.operations.find(
-            (operation) => operation.operationId === input.operationId,
+          const admitted = await admit(input);
+          if (admitted.read)
+            return {
+              ...(await runRead(admitted.read.name, input, signal)),
+              copy: admitted.copy,
+              place,
+            };
+          return change(
+            admitted.name,
+            () => remote.invoke({ ...input, after: admitted.after }),
+            ({ revision }) => revision,
           );
-          if (!operation?.readOnly) {
-            if (state.copy.offline) throw refused();
-            return change(input, replica.state()!.cursor, operation?.name);
-          }
-          return { ...(await runRead(operation.name, input, signal)), copy: state.copy, place };
         },
+        ...(remote.invokeMany
+          ? {
+              async invokeMany(input: Parameters<NonNullable<OwnerDatasetData["invokeMany"]>>[0]) {
+                const admitted = await admit(input);
+                if (admitted.read) throw Error("Choose an operation that changes records.");
+                return change(
+                  admitted.name,
+                  () => remote.invokeMany!(input),
+                  ({ rows }) =>
+                    rows.reduce(
+                      (latest, row) =>
+                        row.kind === "saved" ? Math.max(latest, row.revision) : latest,
+                      admitted.after.revision,
+                    ),
+                );
+              },
+            }
+          : {}),
         async querySql(input) {
           selected(input.datasetId);
           const state = await current(signal);

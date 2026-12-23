@@ -24,7 +24,7 @@ import {
   type LocalDatasetHost,
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
-import { runCsvImport, type CsvImportPlan, type CsvInvoke } from "../renderer/datasetCsv";
+import { runCsvImport, type CsvImportPlan, type CsvInvokeMany } from "../renderer/datasetCsv";
 import { CollectionsRefusalError, recordNewCollectionsHolder } from "./collectionsHolder";
 import { writeDatasetRecoveryExport } from "./datasetRecoveryExport";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -563,15 +563,18 @@ describe("local dataset owner adapter", () => {
     };
     const replays: boolean[] = [];
     const through =
-      (target: LocalDatasetHost): CsvInvoke =>
-      async ({ workspaceId: _, input, ...request }) => {
+      (target: LocalDatasetHost): CsvInvokeMany =>
+      async ({ workspaceId: _, rows, ...request }) => {
         // This fixture's action takes the row values directly; Collection actions read them from `values`.
-        const response = await target.invoke({
+        const response = await target.invokeMany({
           ...request,
-          input: (input as { values: { name: string } }).values,
+          rows: rows.map(({ input, idempotencyKey }) => ({
+            input: (input as { values: { name: string } }).values,
+            idempotencyKey,
+          })),
         });
-        replays.push(response.replayed);
-        return response;
+        for (const row of response.rows) if (row.kind === "saved") replays.push(row.replayed);
+        return response.rows;
       };
     const first = await runCsvImport(report, through(host), new AbortController().signal);
     expect(first.rows.map((row) => row.outcome)).toEqual(["accepted", "accepted", "accepted"]);
