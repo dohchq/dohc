@@ -47,7 +47,7 @@ To ask privately about a message in your own Room, [connect your agent](/docs/bu
 
 ## Invite someone
 
-Connect to [your own server](/docs/self-host#connect-the-desktop-app) and turn on sync. [dohc Drive](/#drive) is paused.
+Sign in to [your own server](/docs/self-host#connect-the-desktop-app). This turns on sync. [dohc Drive](/#drive) is paused.
 
 Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History. To keep some work off the server, keep it in a separate home that doesn't sync.
 

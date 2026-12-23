@@ -8,7 +8,7 @@ Publish a link so people can use your app in a browser without installing dohc.
 
 For a local form with text fields, you can [collect responses without syncing your folder](/docs/self-host#publish-apps).
 
-For other apps, [connect the desktop app and turn on sync](/docs/self-host#connect-the-desktop-app). Choose **+ → Apps** to add the app to your canvas.
+For other apps, [connect the desktop app](/docs/self-host#connect-the-desktop-app). This turns on sync. Choose **+ → Apps** to add the app to your canvas.
 
 ## Choose what to share
 

@@ -158,15 +158,15 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 
 ## Connect the desktop app
 
+Signing in to your server turns on sync. Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History.
+To keep some work off the server, keep it in a separate home that doesn't sync.
+
 1. On a canvas, open **dohc → Settings → Sync and sharing** and select **Use your own server**.
 2. Enter the HTTPS address you configured above and choose **Connect server**.
 3. Follow the browser sign-in flow.
 4. Create an account on your server and open the link in the email it sends.
 5. Approve the device after checking the displayed code.
-6. Return to dohc. **Sync this workspace** is on, and your whole home starts uploading to your server.
-
-Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History.
-To keep some work off the server, keep it in a separate home that doesn't sync.
+6. Return to dohc. **Sync this workspace** is on, and your home starts uploading.
 
 Your account belongs to your server. You don't need a dohc Drive account.
 The connection applies to this installation. Workspace permissions still control access.
