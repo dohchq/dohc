@@ -20,9 +20,9 @@ export type KeptVersionsNotice = {
 };
 
 // One refresh files at most one notice for the versions it can open and one
-// for the files it can't, however many files changed. The words name nobody:
-// the newer version can be the owner's, another person's, or an earlier change
-// of this person's own coming back.
+// for the files it can't, however many files changed. The words name
+// nobody and claim no order: the shared version can be the owner's, another
+// person's, or an earlier change of this person's own coming back.
 export function keptVersionsNotices(edits: readonly KeptShareEdit[]): KeptVersionsNotice[] {
   const text = edits.filter((edit) => !edit.binary);
   const binary = edits.filter((edit) => edit.binary);
@@ -50,11 +50,11 @@ function whatHappened(edits: readonly KeptShareEdit[]): string {
   const [first] = edits;
   if (first && edits.length === 1)
     return first.removed
-      ? `${nameOf(first.path)} was moved or removed after you changed it.`
-      : `A newer version of ${nameOf(first.path)} replaced yours.`;
+      ? `${nameOf(first.path)} was moved or removed in the share.`
+      : `The shared version of ${nameOf(first.path)} replaced yours.`;
   return edits.some((edit) => edit.removed)
-    ? `${edits.length} files you changed were replaced, moved or removed.`
-    : `Newer versions of ${edits.length} files replaced yours.`;
+    ? `${edits.length} files you changed were replaced, moved or removed in the share.`
+    : `The shared versions of ${edits.length} files replaced yours.`;
 }
 
 // Two shared folders can hold files of the same name.
@@ -119,8 +119,8 @@ function KeptVersion(props: {
 }
 
 /**
- * The person's own versions of shared files, whole, after newer ones replaced
- * them. A shared window has no History of its own to open.
+ * The person's own versions of shared files, whole, after the shared ones
+ * replaced them. A shared window has no History of its own to open.
  */
 export function KeptVersionsDialog(props: {
   session: WorkspaceSession;

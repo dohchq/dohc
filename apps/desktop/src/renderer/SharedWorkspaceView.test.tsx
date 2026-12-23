@@ -2002,7 +2002,7 @@ describe("moving widgets on a received canvas", () => {
   });
 });
 
-describe("when a newer version replaced an unsent edit", () => {
+describe("when the shared version replaced an unsent edit", () => {
   const texts: Record<string, string> = { "moment-plan": "My plan", "moment-trip": "My trip" };
   const plan = { path: "docs/Plan.md", momentId: "moment-plan" };
   const trip = { path: "docs/Trip.md", momentId: "moment-trip" };
@@ -2032,7 +2032,7 @@ describe("when a newer version replaced an unsent edit", () => {
     openWith([plan]);
     fireEvent.click(await screen.findByRole("button", { name: "Open your version" }));
     expect(notices()).toContain(
-      "A newer version of Plan.md replaced yours. Your version is kept in History.",
+      "The shared version of Plan.md replaced yours. Your version is kept in History.",
     );
     expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
     expect(screen.getByRole("dialog", { name: "Your version" })).toBeTruthy();
@@ -2055,7 +2055,7 @@ describe("when a newer version replaced an unsent edit", () => {
     openWith([plan, trip]);
     fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
     expect(notices()).toContain(
-      "Newer versions of 2 files replaced yours. Your versions are kept in History.",
+      "The shared versions of 2 files replaced yours. Your versions are kept in History.",
     );
     expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
     const dialog = screen.getByRole("dialog", { name: "Your versions" });
@@ -2067,7 +2067,9 @@ describe("when a newer version replaced an unsent edit", () => {
 
   it("offers nothing to open for a file History can't show", async () => {
     openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true }]);
-    await waitFor(() => expect(notices()).toContain("A newer version of logo.png replaced yours."));
+    await waitFor(() =>
+      expect(notices()).toContain("The shared version of logo.png replaced yours."),
+    );
     expect(screen.queryByRole("button", { name: /Open your version/ })).toBeNull();
   });
 
@@ -2086,9 +2088,7 @@ describe("when a newer version replaced an unsent edit", () => {
 
   it("doesn't say a file was replaced when it is gone", async () => {
     openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true, removed: true }]);
-    await waitFor(() =>
-      expect(notices()).toContain("logo.png was moved or removed after you changed it."),
-    );
+    await waitFor(() => expect(notices()).toContain("logo.png was moved or removed in the share."));
     expect(notices()).not.toContain("replaced");
     expect(notices()).not.toContain("History");
   });
@@ -2097,7 +2097,7 @@ describe("when a newer version replaced an unsent edit", () => {
     openWith([plan, { ...trip, removed: true }]);
     await waitFor(() =>
       expect(notices()).toContain(
-        "2 files you changed were replaced, moved or removed. Your versions are kept in History.",
+        "2 files you changed were replaced, moved or removed in the share. Your versions are kept in History.",
       ),
     );
   });
@@ -2106,7 +2106,7 @@ describe("when a newer version replaced an unsent edit", () => {
     openWith([{ ...plan, removed: true }]);
     await waitFor(() =>
       expect(notices()).toContain(
-        "Plan.md was moved or removed after you changed it. Your version is kept in History.",
+        "Plan.md was moved or removed in the share. Your version is kept in History.",
       ),
     );
   });

@@ -7096,7 +7096,7 @@ const UnjournalableSharePaths = z.array(
   }),
 );
 
-// The person's own newest version of a file, which the owner's replaced. It
+// The person's own newest version of a file, which the share's replaced. It
 // is kept in History under this change. A file moved, deleted or no longer
 // shared is `removed`. History can't show a `binary` file.
 const KeptShareEdits = z.array(
