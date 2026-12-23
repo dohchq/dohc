@@ -18,11 +18,14 @@ const FILE = "list-changes.json";
 /** The file before each change had its own epoch and number. An older dohc reads only this one, so the newer format has its own name. */
 const OLD_FILE = "offline-writes.json";
 const SET_ASIDE = "list-changes.unreadable-";
+const VERSION = 2;
+/** Past the most dohc writes, so it never takes its own file for a damaged one. */
+const READ_LIMIT = MAX_OFFLINE_WRITES_FILE_BYTES + 1024 * 1024;
 
 const TableId = z.string().min(1).max(200);
 const StoredFileSchema = z
   .object({
-    version: z.literal(2),
+    version: z.literal(VERSION),
     binding: z.string().min(1),
     tables: z.record(TableId, z.array(KeptOfflineWriteSchema)),
   })
@@ -45,18 +48,24 @@ const OldFileSchema = z
 
 type Tables = Record<string, KeptOfflineWrite[]>;
 type Stored = { binding: string; tables: Tables };
+const inOrder = (a: KeptOfflineWrite, b: KeptOfflineWrite) => a.order - b.order;
 
-/** What one name in a copy's folder holds. A file that can't be opened now throws, so nothing takes it for an empty one. */
+/** What one name in a copy's folder holds. A file that can't be opened now, or that a newer dohc wrote, throws, so nothing takes it for an empty one or moves it. */
 async function readFile(
   path: string,
   parse: (value: unknown) => Stored,
 ): Promise<Stored | "missing" | "unreadable"> {
-  const read = await readOwnedFile(path, MAX_OFFLINE_WRITES_FILE_BYTES);
+  const read = await readOwnedFile(path, READ_LIMIT);
   if (read.status === "missing") return "missing";
   if (read.status !== "read") return "unreadable";
+  let value: unknown;
   try {
-    return parse(JSON.parse(read.content));
+    value = JSON.parse(read.content);
+    return parse(value);
   } catch {
+    const { version } = z.object({ version: z.number() }).catch({ version: 0 }).parse(value);
+    if (version > VERSION)
+      throw new Error("A newer dohc saved this list's changes. Update dohc to use them.");
     return "unreadable";
   }
 }
@@ -71,7 +80,7 @@ const readOld = (directory: string) =>
       tables: Object.fromEntries(
         Object.entries(tables).map(([tableId, { hostEpoch, writes }]) => [
           tableId,
-          writes.map((write, index) => ({ ...write, id: index + 1, hostEpoch })),
+          writes.map((write, index) => ({ ...write, order: index + 1, hostEpoch })),
         ]),
       ),
     };
@@ -159,6 +168,22 @@ export function createUnpersistedOfflineWritesTracker() {
 
 const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
 
+// What main has heard of each change since dohc started, whichever window said it and however often its copy
+// opened. It holds with a disk that hangs, and before the copy opens.
+/** The changes a window settled or discarded. */
+const removed = new Set<string>();
+/** The epoch of each change when main first heard of it. The file's own wins, as it came first. */
+const epochs = new Map<string, string | null>();
+let arrivals = 0;
+/** The file work under way in each folder. A copy that reopens waits for what the closed one left. */
+const working = new Map<string, Promise<unknown>>();
+
+/** Call as a window's change arrives, before anything waits: a removal wins over every save of the same change, and a later save over an earlier one, however long each takes to reach the disk. */
+export function listChangeArrived(change: OfflineCollectionWritesChange): number {
+  for (const key of change.remove) removed.add(key);
+  return ++arrivals;
+}
+
 /**
  * Owner-bound durable store for the list changes a server has not confirmed,
  * inside the owner's dataset copy folder, so a different account's sign-in and
@@ -178,21 +203,28 @@ export function createOfflineCollectionWriteStore(options: {
 }) {
   const filePath = join(options.directory, FILE),
     oldPath = join(options.directory, OLD_FILE);
-  /** The epoch of each change when main first heard of it, before any disk work. The file's own wins, as it came first. */
-  const epochs = new Map<string, string | null>();
   type Waiting = {
     tableId: string;
     change: OfflineCollectionWritesChange;
-    signal: AbortSignal;
+    arrival: number;
     removeOnly: boolean;
     resolve(saved: OfflineCollectionWritesSaved): void;
     reject(error: unknown): void;
   };
   let waiting: Waiting[] = [];
-  let queue: Promise<unknown> = Promise.resolve();
+  /** What the file holds, once read. Only this store writes it, so a file damaged meanwhile is written again whole. */
+  let held: Tables | null = null;
+  const savedAt = new Map<string, number>();
   const enqueue = <T>(work: () => Promise<T>): Promise<T> => {
-    const next = queue.then(work, work);
-    queue = next.catch(() => undefined);
+    const next = (working.get(options.directory) ?? Promise.resolve()).then(work, work),
+      ended = next.then(
+        () => undefined,
+        () => undefined,
+      );
+    working.set(options.directory, ended);
+    void ended.then(() => {
+      if (working.get(options.directory) === ended) working.delete(options.directory);
+    });
     return next;
   };
 
@@ -207,32 +239,34 @@ export function createOfflineCollectionWriteStore(options: {
     if (Object.keys(tables).length === 0) {
       options.authorize();
       await rm(filePath, { force: true });
-      return;
-    }
-    const serialized = JSON.stringify({ version: 2, binding: options.binding, tables });
-    await atomicReplaceFile(
-      filePath,
-      async (path) => {
-        const file = await open(path, "wx", 0o600);
-        try {
-          await file.writeFile(serialized, "utf8");
-          await file.sync();
-        } finally {
-          await file.close();
-        }
-      },
-      {
-        syncDirectory: true,
-        rename: async (source, target) => {
-          options.authorize();
-          await rename(source, target);
+    } else {
+      const serialized = JSON.stringify({ version: VERSION, binding: options.binding, tables });
+      await atomicReplaceFile(
+        filePath,
+        async (path) => {
+          const file = await open(path, "wx", 0o600);
+          try {
+            await file.writeFile(serialized, "utf8");
+            await file.sync();
+          } finally {
+            await file.close();
+          }
         },
-      },
-    );
+        {
+          syncDirectory: true,
+          rename: async (source, target) => {
+            options.authorize();
+            await rename(source, target);
+          },
+        },
+      );
+    }
+    held = tables;
   }
 
   /** The changes on disk. Moves the older file's in first, and removes that file only once the newer one holds them all. */
   async function load(): Promise<Tables> {
+    if (held) return held;
     const own = async (path: string, stored: Awaited<ReturnType<typeof readNew>>) => {
       if (stored === "missing") return null;
       if (stored !== "unreadable" && stored.binding === options.binding) return stored.tables;
@@ -247,34 +281,37 @@ export function createOfflineCollectionWriteStore(options: {
       for (const [tableId, kept] of Object.entries(old)) {
         const added = kept.filter(({ key }) => !known.has(key));
         if (added.length > 0)
-          tables[tableId] = [...(tables[tableId] ?? []), ...added].sort((a, b) => a.id - b.id);
+          tables[tableId] = [...(tables[tableId] ?? []), ...added].sort(inOrder);
       }
       await write(tables);
+      held = null;
       await rm(oldPath, { force: true });
     }
     for (const kept of Object.values(tables))
       for (const { key, hostEpoch } of kept) epochs.set(key, hostEpoch);
-    return tables;
+    return (held = tables);
   }
 
   function apply(
     tables: Tables,
-    { tableId, change, removeOnly }: Waiting,
+    { tableId, change, arrival, removeOnly }: Waiting,
   ): OfflineCollectionWritesSaved {
     const kept = new Map((tables[tableId] ?? []).map((entry) => [entry.key, entry]));
     const saved: OfflineCollectionWritesSaved = { notKept: [], gone: [] };
-    for (const key of change.remove) {
-      kept.delete(key);
-      epochs.delete(key);
-    }
-    let bytes = bytesOf({ version: 2, binding: options.binding, tables }) + bytesOf(tableId) + 8;
-    for (const { write: next, kept: expected } of change.put) {
-      const before = kept.get(next.key);
-      if (!before && expected) {
+    for (const key of change.remove) kept.delete(key);
+    let bytes =
+      bytesOf({ version: VERSION, binding: options.binding, tables }) + bytesOf(tableId) + 8;
+    for (const next of change.put) {
+      if (removed.has(next.key)) {
         saved.gone.push(next.key);
         continue;
       }
-      const entry = { ...next, hostEpoch: before ? before.hostEpoch : (epochs.get(next.key) ?? null) };
+      if ((savedAt.get(next.key) ?? 0) > arrival) continue;
+      const before = kept.get(next.key);
+      const entry = {
+        ...next,
+        hostEpoch: before ? before.hostEpoch : (epochs.get(next.key) ?? null),
+      };
       const size = bytesOf(entry) + 1,
         limit = before ? MAX_OFFLINE_WRITES_FILE_BYTES : MAX_OFFLINE_WRITES_BYTES;
       const total = bytes + size - (before ? bytesOf(before) + 1 : 0);
@@ -291,10 +328,11 @@ export function createOfflineCollectionWriteStore(options: {
         continue;
       }
       kept.set(next.key, entry);
+      savedAt.set(next.key, arrival);
       bytes = total;
     }
     if (kept.size === 0) delete tables[tableId];
-    else tables[tableId] = [...kept.values()].sort((a, b) => a.id - b.id);
+    else tables[tableId] = [...kept.values()].sort(inOrder);
     return saved;
   }
 
@@ -302,24 +340,16 @@ export function createOfflineCollectionWriteStore(options: {
   async function flush(): Promise<void> {
     const batch = waiting;
     waiting = [];
-    const live = batch.filter((request) => {
-      try {
-        options.authorize(request.signal);
-        return true;
-      } catch (error) {
-        request.reject(error);
-        return false;
-      }
-    });
-    if (live.length === 0) return;
     try {
-      const tables = await load(),
-        before = JSON.stringify(tables);
-      const answers = live.map((request) => apply(tables, request));
-      if (JSON.stringify(tables) !== before) await write(tables);
-      live.forEach((request, index) => request.resolve(answers[index]!));
+      options.authorize();
+      const before = await load(),
+        tables = { ...before };
+      const answers = batch.map((request) => apply(tables, request));
+      if (JSON.stringify(tables) !== JSON.stringify(before)) await write(tables);
+      batch.forEach((request, index) => request.resolve(answers[index]!));
     } catch (error) {
-      for (const request of live) request.reject(error);
+      for (const { change } of batch) for (const { key } of change.put) savedAt.delete(key);
+      for (const request of batch) request.reject(error);
     }
   }
 
@@ -336,26 +366,31 @@ export function createOfflineCollectionWriteStore(options: {
     save(
       tableId: string,
       change: OfflineCollectionWritesChange,
-      signal: AbortSignal,
-      { removeOnly = false }: { removeOnly?: boolean } = {},
+      {
+        removeOnly = false,
+        arrival = listChangeArrived(change),
+      }: { removeOnly?: boolean; arrival?: number } = {},
     ): Promise<OfflineCollectionWritesSaved> {
       const epoch = options.hostEpoch();
-      for (const { write: next } of change.put)
-        if (!epochs.has(next.key)) epochs.set(next.key, epoch);
+      for (const { key } of change.put) if (!epochs.has(key)) epochs.set(key, epoch);
       return new Promise((resolve, reject) => {
-        waiting.push({ tableId, change, signal, removeOnly, resolve, reject });
+        waiting.push({ tableId, change, arrival, removeOnly, resolve, reject });
         if (waiting.length === 1) void enqueue(flush);
       });
     },
 
-    /** The changes that main first heard of under another epoch than \`epoch\`, or under none it knew. Reads no file. */
-    underOtherEpoch(keys: readonly string[], epoch: string): string[] {
-      return keys.filter((key) => epochs.get(key) !== epoch);
+    /** Which of the changes main first heard of under another epoch than `epoch`, or under none it knew, and which are settled already. Reads no file. */
+    check(keys: readonly string[], epoch: string): { otherEpoch: string[]; gone: string[] } {
+      const gone = keys.filter((key) => removed.has(key));
+      return {
+        gone,
+        otherEpoch: keys.filter((key) => !removed.has(key) && epochs.get(key) !== epoch),
+      };
     },
 
     clear(): Promise<void> {
       return enqueue(async () => {
-        epochs.clear();
+        held = null;
         const names = await readdir(options.directory).catch(() => []);
         for (const name of names)
           if ([FILE, OLD_FILE].some((own) => name.startsWith(own)) || name.startsWith(SET_ASIDE))
@@ -363,11 +398,8 @@ export function createOfflineCollectionWriteStore(options: {
       });
     },
 
-    drain(): Promise<void> {
-      return queue.then(
-        () => undefined,
-        () => undefined,
-      );
+    async drain(): Promise<void> {
+      await working.get(options.directory);
     },
   };
 }

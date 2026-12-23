@@ -30,7 +30,7 @@ import {
   pendingOfflineWriteKeysInFolder,
   createOfflineCollectionWriteStore,
 } from "./offlineCollectionWrites";
-import type { PersistedOfflineWrite } from "../ipc/offlineCollectionWritesContract";
+import type { OfflineCollectionWritesChange } from "../ipc/offlineCollectionWritesContract";
 
 // A read this soon after this computer's own change brought the copy to the
 // server's head needs no update from the server.
@@ -201,6 +201,8 @@ async function prefetch(
 export async function createOwnerDatasetCopy(
   options: Parameters<typeof createDatasetReplica>[0] & {
     onChanged?(change?: { revision?: number }): void;
+    /** Saved list changes dohc couldn't read were moved to `path`. */
+    onListChangesSetAside?(path: string): void;
     /** Opened with no one signed in: it shows what this computer kept, asks the server nothing, and changes nothing. */
     signedOut?: boolean;
     retryMs?: number;
@@ -223,6 +225,7 @@ export async function createOwnerDatasetCopy(
   const replicaRoot = resolve(options.directory);
   let denied = false,
     closing = false,
+    closed = false,
     confirmed: { cursor: DatasetCursor; atMs: number } | null = null,
     changes = 0,
     pending = 0,
@@ -309,9 +312,9 @@ export async function createOwnerDatasetCopy(
     await rm(markerPath, { force: true });
     archived = null;
   };
-  const authorize = (signal: AbortSignal) => {
+  const authorize = (signal?: AbortSignal) => {
     options.assertOwner();
-    signal.throwIfAborted();
+    signal?.throwIfAborted();
     if (denied || closing)
       throw Error(
         "This Collection copy is unavailable. Restore access, then reopen the workspace.",
@@ -321,7 +324,12 @@ export async function createOwnerDatasetCopy(
     directory: options.directory,
     binding,
     hostEpoch: () => replica.state()?.cursor.hostEpoch ?? null,
-    authorize,
+    // A save already accepted goes on while the copy closes, until closing stops waiting for it.
+    authorize(signal) {
+      if (!closing) return authorize(signal);
+      if (denied || closed) throw Error("This Collection copy is closed. Reopen the workspace.");
+    },
+    ...(options.onListChangesSetAside ? { onSetAside: options.onListChangesSetAside } : {}),
   });
   const revoke = async () => {
     denied = true;
@@ -690,37 +698,36 @@ export async function createOwnerDatasetCopy(
     isReady(input: { revision: number; revisionSha256: string; signal: AbortSignal }) {
       return ready(input, 0) !== null;
     },
-    async readOfflineWrites(
-      tableId: string,
+    readOfflineWrites: (tableId: string, signal: AbortSignal) => offlineWrites.read(tableId, signal),
+    /**
+     * Asks the server now which epoch it is in, and says which of the saved changes were made under
+     * another one. Neither the copy's own state nor its files decide it, so a copy that is behind, or a
+     * disk that hangs, can't answer for the server.
+     */
+    async verifyOfflineWrites(
+      keys: readonly string[],
+      source: DatasetReplicaSource,
       signal: AbortSignal,
-      readOptions?: { verifyServer?: boolean },
-    ) {
+    ): Promise<{ serverOnline: boolean; otherEpoch: string[]; gone: string[] }> {
       authorize(signal);
-      let serverOnline = reachable === true && !signedOut && !notUpdated();
-      if (readOptions?.verifyServer && !signedOut && !notUpdated()) {
-        const wait = updating ?? (reachable !== true ? update() : null);
-        if (wait) {
-          await new Promise<void>((resolve, reject) => {
-            const onAbort = () => reject(signal.reason);
-            signal.addEventListener("abort", onAbort, { once: true });
-            void wait.finally(() => {
-              signal.removeEventListener("abort", onAbort);
-              resolve();
-            });
-          });
-        }
+      let epoch: string;
+      try {
+        epoch = parseRecoveryCursor((await source.capture(signal)).head).hostEpoch;
+      } catch {
         authorize(signal);
-        serverOnline = reachable === true && !signedOut && !notUpdated();
+        return { serverOnline: false, otherEpoch: [], gone: [] };
       }
-      const stored = await offlineWrites.read(tableId, signal);
-      return { ...stored, serverOnline };
+      authorize(signal);
+      return { serverOnline: true, ...offlineWrites.check(keys, epoch) };
     },
     saveOfflineWrites: (
       tableId: string,
-      entries: readonly PersistedOfflineWrite[],
-      signal: AbortSignal,
-      saveOptions?: { allowSubsetOnly?: boolean },
-    ) => offlineWrites.save(tableId, entries, signal, saveOptions),
+      change: OfflineCollectionWritesChange,
+      saveOptions?: { removeOnly?: boolean; arrival?: number },
+    ) => {
+      authorize();
+      return offlineWrites.save(tableId, change, saveOptions);
+    },
     /**
      * Strictly local verified snapshot + approved revision sources for isolated visitor preview.
      * Never initiates a network sync or touches the relay; returns null if the local copy isn't warm.
@@ -814,7 +821,13 @@ export async function createOwnerDatasetCopy(
       await updating;
       await Promise.allSettled([...confirmations]);
       await metadataPending;
-      await offlineWrites.drain();
+      // A disk that hangs can't hold a workspace switch or quit.
+      let late: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        offlineWrites.drain(),
+        new Promise<void>((resolve) => (late = setTimeout(resolve, 5_000))),
+      ]).finally(() => clearTimeout(late));
+      closed = true;
       await replica.close();
     },
     data(

@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
-import { pendingOfflineWriteKeysInFolder } from "./offlineCollectionWrites";
+import { offlineWritesInFolder } from "./offlineCollectionWrites";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { hasLocalDatasetFolder, localDatasetFolder } from "./localDatasetFolders";
 import type { SavedCollectionsList } from "./collectionsHome";
@@ -161,6 +161,8 @@ export function createOwnerDatasetCopyRegistry(options: {
   workspaces(): string[];
   // Hears that what `leftover` answers changed.
   onLeftover?(): void;
+  // Saved list changes dohc couldn't read were moved to `path`.
+  onListChangesSetAside?(path: string): void;
 }) {
   // Copies that did not open but made their folder: an account change removes those too.
   const entries = new Map<string, Entry>(),
@@ -404,6 +406,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       barrier = barrier.catch(() => undefined).then(() => sweep([], []));
       return barrier;
     },
+    /** The first list here with a saved change dohc could not confirm, or else the first with one that waits, and that change's table. */
     async firstWaitingList(
       { workspaceId, rootPath }: { workspaceId: string; rootPath: string },
       key: string,
@@ -414,6 +417,7 @@ export function createOwnerDatasetCopyRegistry(options: {
       const folder = await realFolder(join(resolve(rootPath), ...COPIES));
       if (!folder || folder === "missing" || !folder.real || !owns(key)) return;
       const copies = new Set(await readdir(folder.folder));
+      let waiting: { path: string; tableId: string; uncertain: boolean } | undefined;
       for (const [datasetId, path] of paths) {
         if (!path || !eligible(path) || !owns(key)) continue;
         const name = `${ownerTag(key)}-${hash([resolve(rootPath), workspaceId, datasetId, origin, key]).slice(0, 16)}`;
@@ -421,11 +425,18 @@ export function createOwnerDatasetCopyRegistry(options: {
         const copy = await realFolder(join(folder.folder, name));
         if (!copy || copy === "missing" || !copy.real) continue;
         const binding = hash([{ workspaceId, datasetId }, key, origin]);
-        if ((await pendingOfflineWriteKeysInFolder(copy.folder, binding)).length && owns(key))
-          return path;
+        const { writes } = await offlineWritesInFolder(copy.folder, binding);
+        if (!owns(key)) return;
+        const uncertain = writes.find((write) => write.uncertain);
+        if (uncertain) return { path, tableId: uncertain.tableId, uncertain: true };
+        if (writes[0]) waiting ??= { path, tableId: writes[0].tableId, uncertain: false };
       }
+      return waiting;
     },
-    async pendingOfflineWriteKeysForOtherAccount(nextOwnerKey: string): Promise<Set<string>> {
+    /** The saved changes of other accounts, and whether some of their files can't be read. */
+    async pendingOfflineWritesForOtherAccount(
+      nextOwnerKey: string,
+    ): Promise<{ keys: Set<string>; unreadable: boolean }> {
       await barrier.catch(() => undefined);
       if (!loaded) await load();
       const nextTag = ownerTag(nextOwnerKey);
@@ -436,6 +447,7 @@ export function createOwnerDatasetCopyRegistry(options: {
         roots = [...requested];
       }
       const keys = new Set<string>();
+      let unreadable = false;
       for (const root of roots) {
         const found = await realFolder(join(resolve(root), ...COPIES)).catch(() => null);
         if (!found || found === "missing" || !found.real) continue;
@@ -444,15 +456,12 @@ export function createOwnerDatasetCopyRegistry(options: {
           if (!KEY.test(name)) continue;
           const tag = tagOf(name);
           if (tag === null || tag === nextTag) continue;
-          for (const key of await pendingOfflineWriteKeysInFolder(join(found.folder, name))) {
-            keys.add(key);
-          }
+          const saved = await offlineWritesInFolder(join(found.folder, name));
+          for (const { key } of saved.writes) keys.add(key);
+          unreadable ||= saved.unreadable;
         }
       }
-      return keys;
-    },
-    async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
-      return (await this.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey)).size;
+      return { keys, unreadable };
     },
     // The workspaces whose Collection copies signing in as `nextOwnerKey`
     // would remove, found as `sweep` finds them, and whether dohc could not
@@ -698,6 +707,9 @@ export function createOwnerDatasetCopyRegistry(options: {
             signedOut,
             runtime: input.runtime,
             ...(input.onChanged ? { onChanged: input.onChanged } : {}),
+            ...(options.onListChangesSetAside
+              ? { onListChangesSetAside: options.onListChangesSetAside }
+              : {}),
           });
           const scoped: Copy = {
             ...copy,

@@ -6,9 +6,9 @@ import {
 } from "@dohc/cli/dataset";
 import { WorkspaceIdPayload } from "./bridgeContract";
 import {
-  MAX_OFFLINE_WRITES_PER_TABLE,
+  OfflineCollectionWritesDelta,
   OfflineCollectionWritesReadResult,
-  PersistedOfflineWriteSchema,
+  OfflineCollectionWritesSaveResult,
 } from "./offlineCollectionWritesContract";
 import type { OperationTable } from "./operationTable";
 
@@ -44,7 +44,7 @@ export const datasetOperations = {
     payload: WorkspaceIdPayload.extend({
       datasetId: z.string().uuid(),
       tableId: z.string().min(1).max(200),
-      verifyServer: z.boolean().optional(),
+      verifyKeys: z.array(z.string().uuid()).max(5000).optional(),
     }).strict(),
     result: OfflineCollectionWritesReadResult,
     guard: "active-workspace",
@@ -57,8 +57,9 @@ export const datasetOperations = {
     payload: WorkspaceIdPayload.extend({
       datasetId: z.string().uuid(),
       tableId: z.string().min(1).max(200),
-      writes: z.array(PersistedOfflineWriteSchema).max(MAX_OFFLINE_WRITES_PER_TABLE),
+      change: OfflineCollectionWritesDelta,
     }).strict(),
+    result: OfflineCollectionWritesSaveResult,
     guard: "active-workspace",
     scope: "workspace",
     inactiveMessage: "Open this workspace to save queued Collection changes.",

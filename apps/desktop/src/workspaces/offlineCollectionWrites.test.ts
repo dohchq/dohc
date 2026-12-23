@@ -4,17 +4,20 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_OFFLINE_WRITES_BYTES,
   MAX_OFFLINE_WRITES_PER_TABLE,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
-import {
-  createOfflineCollectionWriteStore,
-  createUnpersistedOfflineWritesTracker,
-  offlineWritesInFolder,
-} from "./offlineCollectionWrites";
+
+// Main's memory of each change lasts one run of dohc, so every "restart" here loads the module again.
+type Store = typeof import("./offlineCollectionWrites");
+let main: Store;
+const restart = async () => {
+  vi.resetModules();
+  main = await import("./offlineCollectionWrites");
+};
 
 const field = {
   fieldId: "name",
@@ -24,9 +27,9 @@ const field = {
   unique: false,
 };
 const keyOf = (id: number) => `00000000-0000-4000-8000-${String(id).padStart(12, "0")}`;
-const write = (id: number, value = "Alicia"): PersistedOfflineWrite => ({
-  id,
-  key: keyOf(id),
+const write = (order: number, value = "Alicia"): PersistedOfflineWrite => ({
+  order,
+  key: keyOf(order),
   kind: "edit",
   record: { id: 1, key: "1" },
   name: "Alice",
@@ -50,11 +53,7 @@ const sent = (id: number, value = "Alicia"): PersistedOfflineWrite => ({
   },
 });
 const put = (...writes: PersistedOfflineWrite[]) => ({
-  put: writes.map((entry) => ({ write: entry, kept: false })),
-  remove: [],
-});
-const update = (...writes: PersistedOfflineWrite[]) => ({
-  put: writes.map((entry) => ({ write: entry, kept: true })),
+  put: writes,
   remove: [],
 });
 const remove = (...ids: number[]) => ({ put: [], remove: ids.map(keyOf) });
@@ -69,7 +68,7 @@ const oldFile = (tables: Record<string, { hostEpoch: string | null; ids: number[
         {
           hostEpoch,
           writes: ids.map((id) => {
-            const { id: _, ...old } = write(id);
+            const { order: _, ...old } = write(id);
             return old;
           }),
         },
@@ -82,9 +81,9 @@ const signal = new AbortController().signal;
 const NEW = "list-changes.json",
   OLD = "offline-writes.json";
 
-type Options = Parameters<typeof createOfflineCollectionWriteStore>[0];
+type Options = Parameters<Store["createOfflineCollectionWriteStore"]>[0];
 const open = (options: Partial<Options> = {}) =>
-  createOfflineCollectionWriteStore({
+  main.createOfflineCollectionWriteStore({
     directory: dir,
     binding: "owner",
     hostEpoch: () => "epoch-a",
@@ -92,9 +91,10 @@ const open = (options: Partial<Options> = {}) =>
     ...options,
   });
 const ids = async (store = open(), table = "t") =>
-  (await store.read(table, signal)).map((entry) => entry.id);
+  (await store.read(table, signal)).map((entry) => entry.order);
 
 beforeEach(async () => {
+  await restart();
   dir = await mkdtemp(join(tmpdir(), "dohc-list-changes-"));
 });
 afterEach(async () => {
@@ -103,67 +103,100 @@ afterEach(async () => {
 
 describe("the list changes kept on this computer", () => {
   it("come back after a restart, each with its epoch, and go when removed", async () => {
-    await open().save("t", put(write(1), sent(2)), signal);
+    await open().save("t", put(write(1), sent(2)));
     expect(await open().read("t", signal)).toEqual([
       { ...write(1), hostEpoch: "epoch-a" },
       { ...sent(2), hostEpoch: "epoch-a" },
     ]);
-    await open().save("t", remove(1, 2), signal);
+    await restart();
+    expect(await ids()).toEqual([1, 2]);
+    await open().save("t", remove(1, 2));
+    await restart();
     expect(await ids()).toEqual([]);
     expect(await readdir(dir)).toEqual([]);
   });
 
   it("stay when another window saves without having read them", async () => {
-    await open().save("t", put(write(1)), signal);
-    await open().save("t", put(write(2)), signal);
-    await open().save("other", put(write(3)), signal);
+    await open().save("t", put(write(1)));
+    await open().save("t", put(write(2)));
+    await open().save("other", put(write(3)));
     expect(await ids()).toEqual([1, 2]);
     expect(await ids(open(), "other")).toEqual([3]);
   });
 
   it("don't come back once another window discarded them", async () => {
     const store = open();
-    await store.save("t", put(write(1)), signal);
-    await store.save("t", remove(1), signal);
-    expect(await store.save("t", update(sent(1)), signal)).toEqual({
+    await store.save("t", put(write(1)));
+    await store.save("t", remove(1));
+    expect(await store.save("t", put(sent(1)))).toEqual({
       notKept: [],
       gone: [keyOf(1)],
     });
     expect(await ids()).toEqual([]);
   });
 
+  it("don't come back when a save that arrived before the removal ends after it", async () => {
+    const early = put(write(1)),
+      arrival = main.listChangeArrived(early);
+    const store = open();
+    await store.save("t", remove(1));
+    expect(await store.save("t", early, { arrival })).toEqual({ notKept: [], gone: [keyOf(1)] });
+    expect(await ids()).toEqual([]);
+  });
+
+  it("keep the later state when an earlier save ends last", async () => {
+    const early = put(write(1)),
+      arrival = main.listChangeArrived(early);
+    const store = open();
+    await store.save("t", put(sent(1)));
+    await store.save("t", early, { arrival });
+    expect(await open().read("t", signal)).toMatchObject([{ uncertain: true }]);
+  });
+
+  it("say which are gone without the disk, once a window asked to forget them", async () => {
+    const store = open({
+      authorize: () => {
+        throw new Error("disk hangs");
+      },
+    });
+    await expect(store.save("t", remove(1))).rejects.toThrow("disk hangs");
+    expect(store.check([keyOf(1)], "epoch-a")).toEqual({ gone: [keyOf(1)], otherEpoch: [] });
+  });
+
+  it("are written again whole when the file is damaged while dohc runs", async () => {
+    const store = open();
+    await store.save("t", put(write(1)));
+    await writeFile(join(dir, NEW), "damaged");
+    await store.save("t", put(write(2)));
+    await restart();
+    expect(await ids()).toEqual([1, 2]);
+  });
+
+  it("wait for the closed copy's last save when the copy reopens", async () => {
+    const closing = open();
+    const last = closing.save("t", put(write(1, "x".repeat(100_000))));
+    const reopened = open();
+    expect(await ids(reopened)).toEqual([1]);
+    await last;
+  });
+
   it("keep the order the person made them in, whatever order they were saved in", async () => {
-    await open().save("t", put(write(5)), signal);
-    await open().save("t", put(write(3), write(9)), signal);
+    await open().save("t", put(write(5)));
+    await open().save("t", put(write(3), write(9)));
     expect(await ids()).toEqual([3, 5, 9]);
   });
 
   it("join the saves that wait into few writes, and answer each", async () => {
     let writes = 0;
-    const store = open({
-      authorize: (given) => {
-        // Only a write of the file asks without a request's own signal.
-        if (!given) writes++;
-      },
-    });
+    const store = open({ authorize: () => void writes++ });
     const answers = await Promise.all(
-      Array.from({ length: 100 }, (_, at) => store.save("t", put(write(at + 1)), signal)),
+      Array.from({ length: 100 }, (_, at) => store.save("t", put(write(at + 1)))),
     );
     expect(answers).toHaveLength(100);
     expect(answers.every(({ notKept }) => notKept.length === 0)).toBe(true);
+    // Each write of the file asks twice: before it starts, and before it replaces the file.
+    expect(writes).toBeLessThanOrEqual(4);
     expect((await ids()).length).toBe(100);
-    expect(writes).toBeLessThanOrEqual(2);
-  });
-
-  it("refuse only the request whose window has gone", async () => {
-    const store = open(),
-      gone = new AbortController();
-    const first = store.save("t", put(write(1)), gone.signal),
-      second = store.save("t", put(write(2)), signal);
-    gone.abort(new Error("closed"));
-    await expect(first).rejects.toThrow("closed");
-    await second;
-    expect(await ids()).toEqual([2]);
   });
 });
 
@@ -171,8 +204,8 @@ describe("the limits", () => {
   it("keep what fits and name each change that doesn't, with the limit and the count", async () => {
     const store = open();
     const all = Array.from({ length: MAX_OFFLINE_WRITES_PER_TABLE }, (_, at) => write(at + 1));
-    await store.save("t", put(...all), signal);
-    const { notKept } = await store.save("t", put(write(900)), signal);
+    await store.save("t", put(...all));
+    const { notKept } = await store.save("t", put(write(900)));
     expect(notKept).toEqual([
       {
         key: keyOf(900),
@@ -185,7 +218,7 @@ describe("the limits", () => {
 
   it("let small changes in past a large one that doesn't fit", async () => {
     const large = write(1, "x".repeat(MAX_OFFLINE_WRITES_BYTES));
-    const { notKept } = await open().save("t", put(large, write(2)), signal);
+    const { notKept } = await open().save("t", put(large, write(2)));
     expect(notKept).toEqual([
       { key: keyOf(1), reason: expect.stringContaining(`at most ${MAX_OFFLINE_WRITES_BYTES} bytes`) },
     ]);
@@ -194,8 +227,8 @@ describe("the limits", () => {
 
   it("always let a kept change take its request, and read the file back", async () => {
     const value = "x".repeat(MAX_OFFLINE_WRITES_BYTES - 2000);
-    await open().save("t", put(write(1, value)), signal);
-    expect(await open().save("t", update(sent(1, value)), signal)).toEqual({
+    await open().save("t", put(write(1, value)));
+    expect(await open().save("t", put(sent(1, value)))).toEqual({
       notKept: [],
       gone: [],
     });
@@ -203,15 +236,15 @@ describe("the limits", () => {
     const [kept] = await open({ onSetAside: (path) => asides.push(path) }).read("t", signal);
     expect(kept).toMatchObject({ uncertain: true, sentRequest: { idempotencyKey: keyOf(1) } });
     expect(asides).toEqual([]);
-    expect((await open().save("t", put(write(2)), signal)).notKept).toHaveLength(1);
+    expect((await open().save("t", put(write(2)))).notKept).toHaveLength(1);
   });
 
   it("take nothing new while signed out, and still forget", async () => {
-    await open().save("t", put(write(1), write(2)), signal);
+    await open().save("t", put(write(1), write(2)));
     const store = open();
-    const { notKept } = await store.save("t", put(write(3)), signal, { removeOnly: true });
+    const { notKept } = await store.save("t", put(write(3)), { removeOnly: true });
     expect(notKept.map(({ key }) => key)).toEqual([keyOf(3)]);
-    await store.save("t", remove(1), signal, { removeOnly: true });
+    await store.save("t", remove(1), { removeOnly: true });
     expect(await ids()).toEqual([2]);
   });
 });
@@ -222,56 +255,65 @@ describe("the server's epoch", () => {
       full = true;
     const store = open({
       hostEpoch: () => epoch,
-      authorize: (given) => {
-        if (full && !given) throw new Error("disk full");
+      authorize: () => {
+        if (full) throw new Error("disk full");
       },
     });
-    await expect(store.save("t", put(write(1)), signal)).rejects.toThrow("disk full");
+    await expect(store.save("t", put(write(1)))).rejects.toThrow("disk full");
     epoch = "epoch-b";
     full = false;
-    await store.save("t", put(write(1), write(2)), signal);
+    await store.save("t", put(write(1), write(2)));
     expect((await open().read("t", signal)).map((entry) => entry.hostEpoch)).toEqual([
       "epoch-a",
       "epoch-b",
     ]);
-    expect(store.underOtherEpoch([keyOf(1), keyOf(2)], "epoch-b")).toEqual([keyOf(1)]);
+    expect(store.check([keyOf(1), keyOf(2)], "epoch-b").otherEpoch).toEqual([keyOf(1)]);
   });
 
   it("stays the saved one when a window updates the change before anything read it", async () => {
-    await open().save("t", put(write(1)), signal);
+    await open().save("t", put(write(1)));
+    await restart();
     const later = open({ hostEpoch: () => "epoch-b" });
-    await later.save("t", update(sent(1)), signal);
-    expect(later.underOtherEpoch([keyOf(1)], "epoch-b")).toEqual([keyOf(1)]);
+    await later.save("t", put(sent(1)));
+    expect(later.check([keyOf(1)], "epoch-b").otherEpoch).toEqual([keyOf(1)]);
   });
 
   it("counts as changed when none was known", async () => {
     const store = open({ hostEpoch: () => null });
-    await store.save("t", put(write(1)), signal);
-    expect(store.underOtherEpoch([keyOf(1), keyOf(7)], "epoch-a")).toEqual([keyOf(1), keyOf(7)]);
+    await store.save("t", put(write(1)));
+    expect(store.check([keyOf(1), keyOf(7)], "epoch-a").otherEpoch).toEqual([keyOf(1), keyOf(7)]);
   });
 });
 
 describe("a file dohc can't read", () => {
   it.each([
     ["damaged", '{"version":2,"bind'],
-    ["from a newer dohc", '{"version":3,"binding":"owner","tables":{}}'],
     ["of another owner", '{"version":2,"binding":"someone-else","tables":{}}'],
-    ["too large", " ".repeat(4 * 1024 * 1024 + 1)],
+    ["too large", " ".repeat(5 * 1024 * 1024 + 1)],
   ])("is moved aside, not overwritten, when it is %s", async (_, content) => {
     await writeFile(join(dir, NEW), content);
     const asides: string[] = [];
-    await open({ onSetAside: (path) => asides.push(path) }).save("t", put(write(1)), signal);
+    await open({ onSetAside: (path) => asides.push(path) }).save("t", put(write(1)));
     expect(asides).toHaveLength(1);
     expect(await readFile(asides[0]!, "utf8")).toBe(content);
     expect(await ids()).toEqual([1]);
-    expect(await offlineWritesInFolder(dir, "owner")).toMatchObject({ unreadable: true });
+    expect(await main.offlineWritesInFolder(dir, "owner")).toMatchObject({ unreadable: true });
+  });
+
+  it("stays where it is when a newer dohc wrote it", async () => {
+    const content = '{"version":3,"binding":"owner","tables":{}}';
+    await writeFile(join(dir, NEW), content);
+    await expect(open().save("t", put(write(1)))).rejects.toThrow("Update dohc");
+    expect(await readdir(dir)).toEqual([NEW]);
+    expect(await readFile(join(dir, NEW), "utf8")).toBe(content);
+    expect(await main.offlineWritesInFolder(dir, "owner")).toMatchObject({ unreadable: true });
   });
 
   it("is never followed through a link", async () => {
     const outside = join(dir, "outside.json");
     await writeFile(outside, "{}");
     await symlink(outside, join(dir, NEW));
-    await open().save("t", put(write(1)), signal);
+    await open().save("t", put(write(1)));
     expect(await readFile(outside, "utf8")).toBe("{}");
     expect(await ids()).toEqual([1]);
   });
@@ -279,7 +321,7 @@ describe("a file dohc can't read", () => {
   it("goes with the rest when the copy is cleared", async () => {
     await writeFile(join(dir, NEW), "damaged");
     const store = open();
-    await store.save("t", put(write(1)), signal);
+    await store.save("t", put(write(1)));
     await writeFile(join(dir, `${NEW}.tmp-1-x`), "half");
     await writeFile(join(dir, "replica.sqlite"), "records");
     await store.clear();
@@ -297,7 +339,7 @@ describe("the file of an earlier dohc", () => {
       }),
     );
     const store = open();
-    await store.save("t", put(write(2_000_000)), signal);
+    await store.save("t", put(write(2_000_000)));
     expect((await store.read("t", signal)).map(({ key, hostEpoch }) => [key, hostEpoch])).toEqual([
       [keyOf(40), "epoch-old"],
       [keyOf(30), "epoch-old"],
@@ -309,7 +351,7 @@ describe("the file of an earlier dohc", () => {
 
   it("is counted before a list opens, and once when both files hold a change", async () => {
     await writeFile(join(dir, OLD), oldFile({ t: { hostEpoch: "epoch-a", ids: [1, 2] } }));
-    expect(await offlineWritesInFolder(dir, "owner")).toEqual({
+    expect(await main.offlineWritesInFolder(dir, "owner")).toEqual({
       writes: [
         { key: keyOf(1), tableId: "t", uncertain: false },
         { key: keyOf(2), tableId: "t", uncertain: false },
@@ -318,9 +360,10 @@ describe("the file of an earlier dohc", () => {
     });
     const old = await readFile(join(dir, OLD), "utf8");
     await open().read("t", signal);
+    await restart();
     // dohc stopped after it wrote the newer file and before it removed the older one.
     await writeFile(join(dir, OLD), old);
-    expect((await offlineWritesInFolder(dir)).writes).toHaveLength(2);
+    expect((await main.offlineWritesInFolder(dir)).writes).toHaveLength(2);
     expect(await ids()).toEqual([1, 2]);
     expect(await readdir(dir)).toEqual([NEW]);
   });
@@ -328,12 +371,13 @@ describe("the file of an earlier dohc", () => {
   it("stays, and nothing else is saved, while it can't be removed", async () => {
     await writeFile(join(dir, OLD), oldFile({ t: { hostEpoch: "epoch-a", ids: [1] } }));
     const locked = open({
-      authorize: (given) => {
-        if (!given) throw new Error("no write now");
+      authorize: () => {
+        throw new Error("no write now");
       },
     });
-    await expect(locked.save("t", remove(1), signal)).rejects.toThrow("no write now");
+    await expect(locked.save("t", remove(1))).rejects.toThrow("no write now");
     expect(await readdir(dir)).toEqual([OLD]);
+    await restart();
     expect(await ids()).toEqual([1]);
   });
 });
@@ -359,7 +403,7 @@ const store = createOfflineCollectionWriteStore({ directory: process.argv[2], bi
 const template = ${JSON.stringify(write(1, "x".repeat(20_000)))};
 const keyOf = ${keyOf.toString()};
 for (let n = 1; ; n++) {
-  await store.save("t", { put: [{ write: { ...template, id: n, key: keyOf(n) }, kept: false }], remove: n > 5 ? [keyOf(n - 5)] : [] }, new AbortController().signal);
+  await store.save("t", { put: [{ ...template, order: n, key: keyOf(n) }], remove: n > 5 ? [keyOf(n - 5)] : [] });
   process.stdout.write(n + "\\n");
 }`,
   );
@@ -395,7 +439,7 @@ for (let n = 1; ; n++) {
 }, 60_000);
 
 it("main remembers a change it couldn't save until it is saved or removed", () => {
-  const tracker = createUnpersistedOfflineWritesTracker();
+  const tracker = main.createUnpersistedOfflineWritesTracker();
   tracker.note(1, "home\0list\0t", "owner-a", ["k1", "k2"]);
   tracker.note(2, "other\0list\0t", "owner-a", ["k3"]);
   tracker.settled(1, ["k2"]);
