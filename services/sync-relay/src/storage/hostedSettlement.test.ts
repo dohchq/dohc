@@ -761,10 +761,14 @@ it("starts the first settlement after a Stop from the owner's save, looked up by
       ],
     });
     const prepared = vi.spyOn((f.storage as StorageContext).db, "prepare");
-    await prepare(f, [next.op]);
-    expect(append(f, [next.op]).settlementRefusals).toBeUndefined();
-    const statements = prepared.mock.calls.map(([sql]) => sql);
-    prepared.mockRestore();
+    let statements: string[];
+    try {
+      await prepare(f, [next.op]);
+      expect(append(f, [next.op]).settlementRefusals).toBeUndefined();
+      statements = prepared.mock.calls.map(([sql]) => sql);
+    } finally {
+      prepared.mockRestore();
+    }
     expect(statements).toContainEqual(expect.stringContaining("AS settled_seq"));
     expect(fileWalks(f.raw, statements)).toEqual([]);
   } finally {

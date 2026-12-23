@@ -166,7 +166,7 @@ export function fileWalks(
         .prepare("EXPLAIN QUERY PLAN " + sql)
         .all()
         .some(({ detail }) =>
-          /sync_relay_current_files\w* \(workspace_id=\?(?: AND version_id=\?)?\)/u.test(
+          /^SCAN (?:f|sync_relay_current_files)\b|sync_relay_current_files\w* \(workspace_id=\?(?: AND version_id=\?)?\)/u.test(
             String(detail),
           ),
         ),

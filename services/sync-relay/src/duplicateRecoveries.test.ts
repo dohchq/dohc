@@ -191,12 +191,16 @@ describe("a recovery that a second replica publishes late", () => {
   it("looks up files by path instead of reading every file in the workspace", async () => {
     const f = await relay();
     const prepared = vi.spyOn((f.storage as StorageContext).db, "prepare");
-    await f.push("owner-device", [op(0, creation)]);
-    await f.push("server-copy", [op(0, creation)]);
-    // Saved from content the relay doesn't hold, as after another computer's save.
-    await f.push("owner-device", [op(1, { ...continuation, before: OCCUPANT })]);
-    const statements = prepared.mock.calls.map(([sql]) => sql);
-    prepared.mockRestore();
+    let statements: string[];
+    try {
+      await f.push("owner-device", [op(0, creation)]);
+      await f.push("server-copy", [op(0, creation)]);
+      // Saved from content the relay doesn't hold, as after another computer's save.
+      await f.push("owner-device", [op(1, { ...continuation, before: OCCUPANT })]);
+      statements = prepared.mock.calls.map(([sql]) => sql);
+    } finally {
+      prepared.mockRestore();
+    }
 
     expect(statements).toContainEqual(
       expect.stringMatching(/l\.recorded_at_ms[^]*sync_relay_current_files/u),
