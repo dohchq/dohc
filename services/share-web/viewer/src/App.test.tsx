@@ -505,6 +505,42 @@ describe("App", () => {
     expect(location.pathname).toBe(`/s/${SESSION}`);
   });
 
+  it("opens a canvas's work first, without its layout file or the id its folder is named by", async () => {
+    const folder = "canvas-e98863c7-2b87-4603-a7de-d0905a9c355f";
+    const file = (name: string, hash: string): SharedFile => ({
+      path: `${folder}/${name}`,
+      blobSha256: hash.repeat(64),
+      contentKind: "text",
+    });
+    const files = [
+      file("Drawing-e98863c7-2b87-4603-a7de-d0905a9c355f.excalidraw", "a"),
+      file("Trip notes.md", "b"),
+      file("canvas.dohc.json", "c"),
+    ];
+    const meta = { ...DEFAULT_META, subjectName: "Lisbon weekend" };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = requestPath(input);
+        if (path === "/api/view/meta") return jsonResponse(meta);
+        if (path === "/api/view/current") return currentPage(files, 0, 0, meta);
+        if (path === "/api/view/log?since=0&limit=500") return logPage(files);
+        if (path === `/api/view/blob/${"b".repeat(64)}`) return new Response("Fly Friday night.");
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    );
+    await renderApp();
+    await settle(() => container.textContent?.includes("Fly Friday night.") === true);
+    expect(container.querySelector("h1")?.textContent).toBe("Trip notes");
+    expect(container.querySelector(".crumbs")?.textContent).toBe("Lisbon weekendTrip notes.md");
+    const names = [...container.querySelectorAll('[role="treeitem"]')].map(
+      (row) => row.textContent,
+    );
+    expect(names).toHaveLength(2);
+    expect(container.textContent).not.toContain("canvas.dohc.json");
+    expect(container.textContent).not.toContain(folder);
+  });
+
   it("scrubs the secret fragment without changing the exchange address", async () => {
     const secret = "s".repeat(43);
     history.replaceState(null, "", `/s/?view=compact#${secret}`);

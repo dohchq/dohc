@@ -584,6 +584,28 @@ export function fileTree(files: SharedFile[]): FolderNode {
   return complete(root);
 }
 
+// A canvas shared by link arrives as the folder dohc keeps it in, named by an id.
+const CANVAS_FOLDER = /^canvas-[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/iu;
+export const isCanvasFolder = (name: string | undefined) => !!name && CANVAS_FOLDER.test(name);
+
+/** Where a canvas's widgets sit. Its files are the work, so the page doesn't list it. */
+export function isCanvasLayout(path: string): boolean {
+  const [folder, name, ...rest] = path.split("/");
+  return isCanvasFolder(folder) && name === "canvas.dohc.json" && rest.length === 0;
+}
+
+/** Marks drawn across a canvas. On their own they point at widgets this page doesn't show. */
+export function isCanvasDrawing(path: string): boolean {
+  const [folder, name, ...rest] = path.split("/");
+  return isCanvasFolder(folder) && !!name?.startsWith("Drawing-") && rest.length === 0;
+}
+
+/** The files of the only canvas shared, without the folder around them. */
+export function withoutCanvasFolder(tree: FolderNode): FolderNode {
+  const [only, ...others] = tree.folders;
+  return only && !others.length && !tree.files.length && isCanvasFolder(only.name) ? only : tree;
+}
+
 type TreeRow = { path: string; level: number; parent: string | null } & (
   | { folder: FolderNode }
   | { file: SharedFile }

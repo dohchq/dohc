@@ -43,6 +43,9 @@ import {
   ViewResponseError,
   fileTitle,
   fileTree,
+  isCanvasDrawing,
+  isCanvasFolder,
+  isCanvasLayout,
   loadCurrentState,
   loadLog,
   loadMeta,
@@ -51,6 +54,7 @@ import {
   versionMismatch,
   waitForRetry,
   withBoundedRetry,
+  withoutCanvasFolder,
   type LoadedCurrentState,
 } from "./viewFiles";
 
@@ -160,7 +164,8 @@ function isDescriptorFile(path: string): boolean {
 }
 
 function defaultSelectedFile(files: readonly SharedFile[]): SharedFile | undefined {
-  return files.find((file) => !isDescriptorFile(file.path)) ?? files[0];
+  const work = files.filter((file) => !isDescriptorFile(file.path));
+  return work.find((file) => !isCanvasDrawing(file.path)) ?? work[0] ?? files[0];
 }
 
 // The open file lives in the page's history entry, not the address, so Back and reload return to it.
@@ -744,7 +749,10 @@ export function App() {
 
   const ready = state.status === "ready" ? state : null;
   const meta = ready?.meta ?? null;
-  const files = ready?.files ?? [];
+  const files = useMemo(
+    () => (ready?.files ?? []).filter((file) => !isCanvasLayout(file.path)),
+    [ready?.files],
+  );
   const fileMap = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const rawApp = new URLSearchParams(location.search).get("app");
   const appToOpen = rawApp && PUBLICATION_ID.test(rawApp) ? rawApp : null;
@@ -852,7 +860,7 @@ export function App() {
     }
     if (state.status === "loading") return <Opening />;
   }
-  const tree = fileTree(files);
+  const tree = withoutCanvasFolder(fileTree(files));
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
   const selectFile = (path: string) => {
@@ -983,7 +991,7 @@ export function App() {
             ) : namesLink || selected ? (
               <div className="crumbs">
                 {namesLink ? <span>{subject}</span> : null}
-                {segments.slice(0, -1).map((folder, index) => (
+                {segments.slice(isCanvasFolder(segments[0]) ? 1 : 0, -1).map((folder, index) => (
                   <span key={index}>{folder}</span>
                 ))}
                 {selected && (several || editing) ? <b>{segments.at(-1)}</b> : null}
