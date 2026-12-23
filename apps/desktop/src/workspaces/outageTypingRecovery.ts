@@ -143,13 +143,18 @@ export type DamagedTypingCheckpoint = {
   path: string;
   text: string | null;
 };
-// The workspace and path of a record cut off or altered on disk. Quotes
-// inside kept text are escaped, so these only match the record's own fields.
+// What a record cut off or altered on disk still says. Quotes inside kept text
+// are escaped, so a name only matches the record's own field.
 function brokenRecord(content: string): Record<string, unknown> {
-  const field = (name: string) => {
-    const match = new RegExp(`"${name}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(content);
+  const field = (name: string): unknown => {
+    const opening = new RegExp(`"${name}"\\s*:\\s*"`).exec(content);
+    if (!opening) return undefined;
+    const start = opening.index + opening[0].length;
+    // Scanned by hand: a pattern overflows on the megabytes a text can hold.
+    let end = start;
+    while (end < content.length && content[end] !== '"') end += content[end] === "\\" ? 2 : 1;
     try {
-      return match ? (JSON.parse(match[1]!) as unknown) : undefined;
+      return JSON.parse(`"${content.slice(start, end)}"`);
     } catch {
       return undefined;
     }
@@ -158,6 +163,7 @@ function brokenRecord(content: string): Record<string, unknown> {
     version: /"version"\s*:\s*2\b/.test(content) ? 2 : undefined,
     workspaceId: field("workspaceId"),
     path: field("path"),
+    text: field("text"),
   };
 }
 function parseRecord(content: string): unknown {

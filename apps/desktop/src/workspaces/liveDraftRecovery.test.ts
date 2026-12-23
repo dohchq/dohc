@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -492,6 +492,11 @@ it("tells typing recovery which checkpoint writes landed or failed, and retires 
 
   await store.retireTypingCheckpoint(checkpoint("first"));
   expect(await texts()).toEqual(["at session end"]);
+  // Reading a folder fails on every platform.
+  const unread = join(directory, `${"0".repeat(64)}.json`);
+  await mkdir(unread);
+  await expect(store.retireTypingCheckpoint(checkpoint("first"))).rejects.toThrow();
+  await rm(unread, { recursive: true });
   await store.retireTypingCheckpoint(checkpoint("at session end"));
   expect(await texts()).toEqual([]);
 });

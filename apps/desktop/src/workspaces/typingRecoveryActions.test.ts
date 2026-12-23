@@ -76,6 +76,11 @@ it("copies and discards a damaged record by its file's name", async () => {
   });
   expect(input.copyText).toHaveBeenCalledExactlyOnceWith("KEPT_TYPING");
 
+  // Cut off after its text, the record still has all of it.
+  await writeFile(row!.file, row!.content.slice(0, row!.content.indexOf('"admittedBaseBase64"')));
+  await actOnTypingCopy({ ...damaged, action: "copy" });
+  expect(input.copyText.mock.calls).toEqual([["KEPT_TYPING"], ["KEPT_TYPING"]]);
+
   await writeFile(row!.file, row!.content.slice(0, row!.content.indexOf('"text"')));
   await expect(actOnTypingCopy({ ...damaged, action: "copy" })).rejects.toThrow();
   expect(await readFile(row!.file, "utf8")).not.toBe("");
