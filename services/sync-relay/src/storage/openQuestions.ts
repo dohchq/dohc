@@ -85,7 +85,7 @@ export const standsOver = (a: Decision, b: Decision) =>
 
 /**
  * Whether the question this message asks is open in every copy, or null when it asks none. A decision reaches the log
- * after its message, so this reads only what has arrived since.
+ * after its message, so this reads only what has arrived since, and nothing from before a restore, which no copy pulls.
  */
 export function questionIsOpen(
   storage: StorageContext,
@@ -95,9 +95,10 @@ export function questionIsOpen(
   for (const row of storage.db
     .prepare(
       `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decisions
-       WHERE workspace_id = ? AND relay_seq > ? AND op_kind = 'chat.decision.set'`,
+       WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND relay_seq > max(?, COALESCE(
+         (SELECT epoch_log_floor FROM sync_relay_workspaces WHERE workspace_id = ?), 0))`,
     )
-    .iterate(message.workspaceId, message.relaySeq)) {
+    .iterate(message.workspaceId, message.relaySeq, message.workspaceId)) {
     const decision = readDecision(row);
     if (decision?.messageId !== message.messageId) continue;
     if (!standing || standsOver(decision, standing)) standing = decision;

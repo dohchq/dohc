@@ -15,6 +15,7 @@ import { apnsText } from "./apnsPayload";
 import { readApnsConfig } from "./pushConfig";
 import { APNS_PAUSE_MS, createPushSender } from "./pushSender";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
+import { questionIsOpen } from "./storage/openQuestions";
 import type { StorageContext } from "./storage/context";
 import {
   chatChannelCreate,
@@ -403,6 +404,29 @@ it("tries an open question again behind a newer alert, until it is answered", as
   while (await sender.runOnce());
   await sender.close();
   expect(states()).toEqual(["dropped", "sent"]);
+});
+
+it("counts no decision from before a restore", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  const message = {
+    workspaceId: "w-owner",
+    messageId: "question",
+    relaySeq: Number(f.rows()[0]!.relay_seq),
+  };
+  expect(questionIsOpen(f.storage, message)).toBe(true);
+  expect(
+    f.storage.rotateWorkspaceIdentity({
+      workspaceId: "w-owner",
+      ownerUserId: "owner",
+      replicationEpoch: "epoch-2",
+      streamIdentity: "stream-2",
+      rotatedAtMs: Date.now(),
+    }),
+  ).toBe("rotated");
+  expect(questionIsOpen(f.storage, message)).toBeNull();
+  f.append("w-owner", [decides("question", "resolved", 3)], "owner-b");
+  expect(questionIsOpen(f.storage, message)).toBe(false);
 });
 
 type Stage = "provider token and connection" | "name lookup" | "session check";
