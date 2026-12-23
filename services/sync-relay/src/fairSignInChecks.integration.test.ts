@@ -87,7 +87,8 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)(
         },
       );
       const agent = new Agent({ keepAlive: true, maxSockets: Infinity });
-      const call = (bearer: string, path: string, body?: unknown, sent?: () => void) =>
+      /** `takenIn` is called once the relay has this request: Node answers "continue" as it hands the request over. */
+      const call = (bearer: string, path: string, body?: unknown, takenIn?: () => void) =>
         new Promise<{ status: number; retryAfter: string | undefined }>((resolve, reject) => {
           const data = body === undefined ? undefined : JSON.stringify(body);
           const request = httpRequest(
@@ -97,6 +98,7 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)(
               method: data === undefined ? "GET" : "POST",
               headers: {
                 authorization: `Bearer ${bearer}`,
+                expect: "100-continue",
                 ...(data === undefined ? {} : { "content-type": "application/json" }),
               },
             },
@@ -111,7 +113,10 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)(
             },
           );
           request.on("error", reject);
-          request.end(data, sent);
+          request.on("continue", () => {
+            request.end(data);
+            takenIn?.();
+          });
         });
       return { ...running, call };
     }
@@ -132,65 +137,64 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)(
       const lock = new pg.Client({ connectionString: url.href });
       await lock.connect();
       await lock.query('begin; lock table "session" in access exclusive mode');
-      // The relay answers this, which needs no sign-in, after it has taken in what was sent before.
-      const takenIn = async () => expect((await call(b, "/health")).status).toBe(200);
       const flood: Promise<number>[] = [];
-      const path = `/sync/${burst.workspace}/log?since=0`;
-      await Promise.all(
-        Array.from(
-          { length: BURST },
-          () =>
-            new Promise<void>((sent) =>
-              flood.push(
-                call(burst.bearer(), path, undefined, sent).then(({ status }) => {
-                  if (status !== 503) answered++;
-                  return status;
-                }),
-              ),
-            ),
-        ),
-      );
-      await vi.waitFor(
-        async () => {
-          const held = await admin.query(
-            "select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'",
-            [database],
-          );
-          expect(held.rowCount).toBeGreaterThanOrEqual(6);
-        },
-        { timeout: 10_000, interval: 20 },
-      );
-      await takenIn();
-      const folder = {
-        originSeq: 0,
-        opKind: "createDir",
-        payload: { path: "folder" },
-        recordedAtMs: Date.now(),
-      };
-      const ordinary: Record<string, [path: string, body?: unknown]> = {
-        "sign-in check": ["/sync/account/sessions"],
-        "log read": [`/sync/${workspace}/log?since=0`],
-        "log write": [`/sync/${workspace}/log`, { originId: "device-b", ops: [folder] }],
-        lists: [`/sync/${workspace}/datasets`],
-      };
       const answers: Promise<{ name: string; status: number; waitedFor: number }>[] = [];
-      await Promise.all(
-        Object.entries(ordinary).map(
-          ([name, [to, body]]) =>
-            new Promise<void>((sent) =>
-              answers.push(
-                call(b, to, body, sent).then(({ status }) => ({
-                  name,
-                  status,
-                  waitedFor: answered,
-                })),
+      try {
+        const path = `/sync/${burst.workspace}/log?since=0`;
+        await Promise.all(
+          Array.from(
+            { length: BURST },
+            () =>
+              new Promise<void>((takenIn) =>
+                flood.push(
+                  call(burst.bearer(), path, undefined, takenIn).then(({ status }) => {
+                    if (status !== 503) answered++;
+                    return status;
+                  }),
+                ),
               ),
-            ),
-        ),
-      );
-      await takenIn();
-      await lock.query("commit");
-      await lock.end();
+          ),
+        );
+        await vi.waitFor(
+          async () => {
+            const held = await admin.query(
+              "select 1 from pg_stat_activity where datname = $1 and wait_event_type = 'Lock'",
+              [database],
+            );
+            expect(held.rowCount).toBeGreaterThanOrEqual(6);
+          },
+          { timeout: 10_000, interval: 20 },
+        );
+        const folder = {
+          originSeq: 0,
+          opKind: "createDir",
+          payload: { path: "folder" },
+          recordedAtMs: Date.now(),
+        };
+        const ordinary: Record<string, [path: string, body?: unknown]> = {
+          "sign-in check": ["/sync/account/sessions"],
+          "log read": [`/sync/${workspace}/log?since=0`],
+          "log write": [`/sync/${workspace}/log`, { originId: "device-b", ops: [folder] }],
+          lists: [`/sync/${workspace}/datasets`],
+        };
+        await Promise.all(
+          Object.entries(ordinary).map(
+            ([name, [to, body]]) =>
+              new Promise<void>((takenIn) =>
+                answers.push(
+                  call(b, to, body, takenIn).then(({ status }) => ({
+                    name,
+                    status,
+                    waitedFor: answered,
+                  })),
+                ),
+              ),
+          ),
+        );
+      } finally {
+        // Ending the connection releases the lock, so a failure here can't hang the next case.
+        await lock.end();
+      }
       return { b: await Promise.all(answers), burst: await Promise.all(flood) };
     }
 
