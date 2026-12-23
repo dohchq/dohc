@@ -1,20 +1,31 @@
 import { jsonResponse } from "@dohc/service-http";
 import { sha256Hex } from "@dohc/workspace-core/hash";
-import { badRequest, relayError } from "./errors";
+import { FILE_PARTS_HEADER } from "@dohc/workspace-contracts/relay-values";
+import { badRequest, notFound, relayError } from "./errors";
 import { arrayBufferForBytes, readBytes } from "./relayBytes";
-import { assertSha256, readJsonObject } from "./requestInputs";
+import { assertSha256, parseString, readJsonObject } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
+import { FilePartsError } from "./storage/fileParts";
 import { MAX_BLOB_BYTES } from "./wireLimits";
+
+const MAX_FILE_ID_CHARS = 512;
 
 export type WorkspaceBlobRoute =
   | { route: "gc"; workspaceId: string }
   | { route: "blob"; workspaceId: string; sha256: string }
-  | { route: "blob-have"; workspaceId: string };
+  | { route: "blob-have"; workspaceId: string }
+  | { route: "large-files"; workspaceId: string }
+  | { route: "large-file"; workspaceId: string; sha256: string };
+
+/** Whether this caller reads a file's content in parts. */
+export function readsFileParts(request: Pick<Request, "headers">): boolean {
+  return request.headers.get(FILE_PARTS_HEADER) === "1";
+}
 
 export function createWorkspaceBlobRoutes(
   storage: Pick<
     SyncRelayStorage,
-    "collectUnreferencedBlobs" | "putBlob" | "getBlob" | "missingBlobs"
+    "collectUnreferencedBlobs" | "putBlob" | "getBlob" | "missingBlobs" | "largeFiles"
   >,
   nowMs: () => number,
 ) {
@@ -57,6 +68,27 @@ export function createWorkspaceBlobRoutes(
 
     if (route.route === "blob" && request.method === "GET") {
       assertSha256(route.sha256);
+      // Only the owner's own engines and this server's copy reach this route. A
+      // file in parts is asked for by the file's digest, never by a part's alone.
+      if (readsFileParts(request)) {
+        const part = new URL(request.url).searchParams.get("part");
+        if (part !== null) {
+          if (!/^(0|[1-9][0-9]?)$/.test(part)) throw badRequest("part must be a part's position");
+          const bytes = storage.largeFiles.part(route.workspaceId, route.sha256, Number(part));
+          if (!bytes) throw relayError("blob_not_found");
+          return new Response(arrayBufferForBytes(bytes), {
+            status: 200,
+            headers: { "content-type": "application/octet-stream" },
+          });
+        }
+        const file = storage.largeFiles.parts(route.workspaceId, route.sha256);
+        if (file)
+          return jsonResponse(
+            { ok: true, byteLength: file.byteLength, partSha256s: file.partSha256s },
+            200,
+            { [FILE_PARTS_HEADER]: "1" },
+          );
+      }
       const blob = storage.getBlob(route.workspaceId, route.sha256);
       // Distinct from the absent-workspace 404: the caller already proved
       // workspace ownership, so this leaks nothing about other tenants, and
@@ -79,10 +111,46 @@ export function createWorkspaceBlobRoutes(
         return value;
       });
       guard();
+      let missing = storage.missingBlobs(route.workspaceId, sha256s);
+      if (readsFileParts(request)) {
+        const large = storage.largeFiles.stored(route.workspaceId, missing);
+        missing = missing.filter((sha256) => !large.has(sha256));
+      }
+      return jsonResponse({ ok: true, missing });
+    }
+
+    if (route.route === "large-files" && request.method === "GET")
       return jsonResponse({
         ok: true,
-        missing: storage.missingBlobs(route.workspaceId, sha256s),
+        uploads: storage.largeFiles.uploads(route.workspaceId, nowMs()),
       });
+
+    if (route.route === "large-file" && request.method === "PUT") {
+      if (!storage.largeFiles.accepted) throw notFound();
+      assertSha256(route.sha256);
+      const input = await readJsonObject(request);
+      const objectId = parseString(input.objectId, "objectId", MAX_FILE_ID_CHARS);
+      const versionId = parseString(input.versionId, "versionId", MAX_FILE_ID_CHARS);
+      guard();
+      try {
+        const missing = await storage.largeFiles.store({
+          workspaceId: route.workspaceId,
+          objectId,
+          versionId,
+          file: {
+            sha256: route.sha256,
+            byteLength: input.byteLength as number,
+            partSha256s: input.partSha256s as string[],
+          },
+          nowMs: nowMs(),
+          guard,
+        });
+        return jsonResponse({ ok: true, missing });
+      } catch (error) {
+        if (error instanceof FilePartsError && error.reason === "invalid")
+          throw badRequest(error.message);
+        throw error;
+      }
     }
 
     throw relayError("method_not_allowed");

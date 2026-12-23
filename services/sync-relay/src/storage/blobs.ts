@@ -1,5 +1,6 @@
 import { type StorageContext } from "./context";
 import { assertContentQuota } from "./accountPlans";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { SETTLEMENT_BINDINGS, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
 import { reclaimableOwnerPublications, retirePublication } from "./publications";
 import { LIVE_JOURNAL_TABLE } from "./schema";
@@ -121,7 +122,19 @@ export function putBlobInTransaction(storage: StorageContext, input: PutBlobInpu
     )
     .run(createdAtMs, input.workspaceId, input.sha256);
   if (refreshed.changes > 0) {
-    return { byteLength, alreadyHad: true };
+    // Stored bytes that no longer match their digest are replaced, never confirmed.
+    const damaged = storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_blobs
+         WHERE workspace_id = ? AND sha256 = ? AND byte_length = ? AND content IS NOT ?`,
+      )
+      .get(input.workspaceId, input.sha256, byteLength, input.content);
+    if (!damaged || sha256Hex(input.content) !== input.sha256)
+      return { byteLength, alreadyHad: true };
+    storage.db
+      .prepare("UPDATE sync_relay_blobs SET content = ? WHERE workspace_id = ? AND sha256 = ?")
+      .run(input.content, input.workspaceId, input.sha256);
+    return { byteLength, alreadyHad: false };
   }
   // Already-accepted live edits must be able to upload their relay-verified settlement
   // state and Markdown blobs even if the account later hits its storage cap or downgrades.
@@ -144,30 +157,14 @@ export async function collectUnreferencedBlobs(
   workspaceId: string,
   options: { nowMs: number },
 ): Promise<CollectUnreferencedBlobsResult> {
-  return collect(storage, workspaceId, options, false);
-}
-
-/** Internal only. Ordinary relay databases have no file layout tables. */
-export async function collectWithFileLayouts(
-  storage: StorageContext,
-  workspaceId: string,
-  options: { nowMs: number },
-): Promise<CollectUnreferencedBlobsResult> {
-  return collect(storage, workspaceId, options, true);
-}
-
-async function collect(
-  storage: StorageContext,
-  workspaceId: string,
-  options: { nowMs: number },
-  withLayouts: boolean,
-): Promise<CollectUnreferencedBlobsResult> {
   const reclaimable = reclaimableOwnerPublications(storage, workspaceId, options.nowMs);
   if (reclaimable.length)
     storage.tx(() => {
       for (const id of reclaimable) retirePublication(storage, id);
     });
   // Release expired layouts first. The public inventory counts only raw blobs.
+  // A server that turned large files off again still keeps the ones it has.
+  const withLayouts = storage.largeFiles.present;
   if (withLayouts) await sweep(storage, workspaceId, options, "sync_relay_file_layouts", false);
   return sweep(storage, workspaceId, options, "sync_relay_blobs", withLayouts);
 }

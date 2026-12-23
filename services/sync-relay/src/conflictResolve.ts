@@ -830,19 +830,19 @@ export function parseConflictResolve(
   return payload;
 }
 
-export function conflictResolveBlobShas(
+export function conflictResolveBlobs(
   payloadJson: string,
   envelope: ConflictResolveEnvelopeContext,
-): string[] {
+): { sha256: string; file: boolean }[] {
   const payload = parseConflictResolve(payloadJson, envelope);
-  const roots: string[] = [];
-  for (const candidate of [payload.current, payload.incoming, payload.result]) {
-    if (candidate.present) roots.push(candidate.blobSha256);
+  const roots: { sha256: string; file: boolean }[] = [];
+  for (const side of [payload.current, payload.incoming, payload.result, payload.exportedBefore]) {
+    if (side?.present) roots.push({ sha256: side.blobSha256, file: side.contentKind === "binary" });
   }
-  if (payload.exportedBefore?.present) roots.push(payload.exportedBefore.blobSha256);
   const next = payload.lineageTransition?.successor;
   if (next) {
-    roots.push(next.updateBlobSha256, next.stateVectorBlobSha256);
+    for (const sha256 of [next.updateBlobSha256, next.stateVectorBlobSha256])
+      roots.push({ sha256, file: false });
   }
   return roots;
 }

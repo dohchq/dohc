@@ -127,6 +127,10 @@ export function createServiceHostReplication(options: {
         return await blobs(request, { route: "blob-have", workspaceId }, guard);
       if (parts[3] === "blobs" && parts[4])
         return await blobs(request, { route: "blob", workspaceId, sha256: parts[4] }, guard);
+      if (parts[3] === "files" && parts.length === 4)
+        return await blobs(request, { route: "large-files", workspaceId }, guard);
+      if (parts[3] === "files" && parts[4])
+        return await blobs(request, { route: "large-file", workspaceId, sha256: parts[4] }, guard);
       throw notFound();
     } catch (error) {
       return errorResponse(error);

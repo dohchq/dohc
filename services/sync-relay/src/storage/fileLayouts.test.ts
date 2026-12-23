@@ -4,11 +4,14 @@ import { openSyncRelayStorage } from "../storage";
 import { closeTestStorage, closeTestStorages, storagePath, testStorage } from "../testing";
 import { initializeAccountDeletion, purgeAccountRows } from "./accountDeletion";
 import { readAccountUsage } from "./accountPlans";
-import { collectWithFileLayouts } from "./blobs";
 import type { StorageContext } from "./context";
 import { SyncRelayQuotaExceededError } from "./errors";
-import { completeFileLayout, createFileLayoutTables, readFileLayout } from "./fileLayouts";
-import { type FileParts, verifyFilePartsInTransaction } from "./fileParts";
+import {
+  pinFileLayoutInTransaction,
+  readFileLayout,
+  renewFileLayoutInTransaction,
+} from "./fileLayouts";
+import { type FileParts, PART_BYTES, missingFileParts } from "./fileParts";
 import { REFUSED_OP_KIND } from "./relayAdmission";
 import { workspaceUsageBytes } from "./workspaces";
 
@@ -31,6 +34,7 @@ const second = layout(block, changed);
 async function fixture(workspaceQuotaBytes?: number, accountQuotaBytes: number | null = null) {
   const storage = (await testStorage({
     blobGraceMs: 100,
+    largeFiles: true,
     workspaceQuotaBytes,
     accountLimits: {
       storageQuotaBytes: accountQuotaBytes,
@@ -41,12 +45,13 @@ async function fixture(workspaceQuotaBytes?: number, accountQuotaBytes: number |
   const { db } = storage;
   for (const workspaceId of [workspace, "other"])
     storage.workspaces.claim({ workspaceId, ownerUserId: workspaceId, createdAtMs: 0 });
-  storage.tx(() => createFileLayoutTables(db));
   const put = (content: Buffer, workspaceId = workspace) =>
     storage.putBlob({ workspaceId, content, sha256: sha256Hex(content), createdAtMs: 1 });
-  const complete = (file = first, now = 2) => completeFileLayout(storage, workspace, file, now);
+  const store = (file = first, nowMs = 2, workspaceId = workspace) =>
+    storage.largeFiles.store({ workspaceId, objectId: "o", versionId: "main", file, nowMs });
+  const complete = async (file = first, now = 2) => expect(await store(file, now)).toEqual([]);
   const read = (file = first) => storage.readTx(() => readFileLayout(db, workspace, file.sha256));
-  const collect = (now = 102) => collectWithFileLayouts(storage, workspace, { nowMs: now });
+  const collect = (now = 102) => storage.collectUnreferencedBlobs(workspace, { nowMs: now });
   const usage = () => workspaceUsageBytes(storage, workspace);
   const record = (file: FileParts, seq: number, kind = "moment.append") =>
     storage.tx(() =>
@@ -56,27 +61,27 @@ async function fixture(workspaceQuotaBytes?: number, accountQuotaBytes: number |
       VALUES (?, 'origin', ?, ?, ?, 1)`)
         .run(workspace, seq, kind, JSON.stringify({ payloadAfterBlobSha256: file.sha256 })),
     );
-  return { storage, db, put, complete, read, collect, usage, record };
+  return { storage, db, put, store, complete, read, collect, usage, record };
 }
 
 it("publishes only verified ordered bytes and rolls back a failure midway through pinning", async () => {
-  const { storage, db, put, complete, read, usage } = await fixture();
+  const { storage, db, put, store, complete, read, usage } = await fixture();
   put(block);
   put(tail, "other");
-  expect(() => complete()).toThrow(expect.objectContaining({ reason: "missing" }));
+  expect(await store()).toEqual([sha256Hex(tail)]);
   expect(read()).toBeNull();
   put(tail);
-  expect(() => complete({ ...first, sha256: second.sha256 })).toThrow(/digest/);
-  expect(() => completeFileLayout(storage, "unknown", first, 1)).toThrow(/workspace/);
+  await expect(store({ ...first, sha256: second.sha256 })).rejects.toThrow(/digest/);
+  await expect(store(first, 1, "unknown")).rejects.toThrow();
   db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON sync_relay_file_layout_parts
     WHEN NEW.ordinal=1 BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
-  expect(() => complete()).toThrow("interrupted");
+  await expect(store()).rejects.toThrow("interrupted");
   expect(read()).toBeNull();
   expect(usage()).toBe(first.byteLength);
   expect(db.prepare("SELECT * FROM sync_relay_file_layout_parts").all()).toEqual([]);
   db.exec("DROP TRIGGER interrupt");
   let reads = 0;
-  complete({
+  await complete({
     ...first,
     get partSha256s() {
       return ++reads === 1 ? first.partSha256s : second.partSha256s;
@@ -92,28 +97,30 @@ it("charges metadata once even for repeated positions, renews only layout grace 
   const repeated = layout(block, block);
   const probe = await fixture();
   probe.put(block);
-  probe.complete(repeated);
+  await probe.complete(repeated);
   const total = probe.usage();
+  // An upload also leaves room for the operation that will name it.
+  const needed = total + PART_BYTES;
   expect(total).toBeGreaterThan(block.length);
   expect(total).toBeLessThan(block.length + 1024);
   for (const [workspaceLimit, accountLimit] of [
-    [total - 1, total],
-    [total, total - 1],
+    [needed - 1, needed],
+    [needed, needed - 1],
   ]) {
     const f = await fixture(workspaceLimit, accountLimit);
     f.put(block);
-    expect(() => f.complete(repeated)).toThrow(SyncRelayQuotaExceededError);
+    await expect(f.store(repeated)).rejects.toThrow(SyncRelayQuotaExceededError);
     expect(f.read(repeated)).toBeNull();
     expect(f.usage()).toBe(block.length);
   }
-  const f = await fixture(total, total);
+  const f = await fixture(needed, needed);
   f.put(block);
-  f.complete(repeated);
-  f.complete(repeated, 50);
+  await f.complete(repeated);
+  await f.complete(repeated, 50);
   const changes = () => f.db.prepare("SELECT total_changes() AS n").get()?.n;
   const before = changes();
-  f.complete(repeated, 50);
-  f.complete(repeated, 1);
+  await f.complete(repeated, 50);
+  await f.complete(repeated, 1);
   expect(changes()).toBe(before);
   expect(readAccountUsage(f.storage, workspace).storageBytes).toBe(total);
   expect((await f.collect(149)).removed).toBe(0);
@@ -129,20 +136,23 @@ it("preserves prior and current file bytes across reopen, independently of a raw
   put(tail);
   put(changed);
   put(Buffer.concat([block, tail]));
-  complete();
-  complete(second);
+  await complete();
+  await complete(second);
   record(first, 1);
   record(second, 2);
   const path = storagePath(storage);
   closeTestStorage(storage);
   const reopened = openSyncRelayStorage(path, { blobGraceMs: 0 }) as StorageContext;
   try {
-    expect((await collectWithFileLayouts(reopened, workspace, { nowMs: 1000 })).removed).toBe(0);
+    // This server turned large files off again. It keeps and serves the ones it has.
+    expect(reopened.largeFiles.accepted).toBe(false);
+    expect(reopened.largeFiles.parts(workspace, first.sha256)).toEqual(first);
+    expect((await reopened.collectUnreferencedBlobs(workspace, { nowMs: 1000 })).removed).toBe(0);
     for (const file of [first, second])
       reopened.tx(() => {
         const stored = readFileLayout(reopened.db, workspace, file.sha256);
         expect(stored).toEqual(file);
-        verifyFilePartsInTransaction(reopened.db, workspace, stored!);
+        expect(missingFileParts(reopened.db, workspace, stored!)).toEqual([]);
       });
     expect(sha256Hex(reopened.getBlob(workspace, first.sha256)!)).toBe(first.sha256);
     expect(reopened.getBlob(workspace, second.sha256)).toBeNull();
@@ -156,8 +166,8 @@ it("collects refused layouts and releases only parts the remaining version no lo
   put(block);
   put(tail);
   put(changed);
-  complete();
-  complete(second);
+  await complete();
+  await complete(second);
   record(first, 1);
   record(second, 2, REFUSED_OP_KIND);
   expect((await collect()).removedSha256s).toEqual([sha256Hex(changed)]);
@@ -170,7 +180,7 @@ it("keeps an open proposal and its Undo window through the deadline", async () =
   put(block);
   put(tail);
   put(Buffer.concat([block, tail]));
-  complete();
+  await complete();
   storage.createShare({
     share: {
       shareId: "s",
@@ -214,28 +224,51 @@ it("keeps an open proposal and its Undo window through the deadline", async () =
   expect(read()).toBeNull();
 });
 
-it("refuses conflicting retries, damaged bytes and broken ordinals without repairing the layout", async () => {
-  const { db, put, complete, read } = await fixture();
+it("refuses other parts for a pinned file, and a layout with a broken order", async () => {
+  const { db, put, store, complete, read } = await fixture();
   put(block);
   put(tail);
   put(changed);
-  complete();
-  expect(() => complete({ ...second, sha256: first.sha256 })).toThrow(/match/);
-  db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(changed, sha256Hex(tail));
-  expect(() => complete()).toThrow(expect.objectContaining({ reason: "corrupt" }));
+  await complete();
+  await expect(store({ ...second, sha256: first.sha256 })).rejects.toThrow(/match/);
   db.exec("DELETE FROM sync_relay_file_layout_parts WHERE ordinal=0");
   expect(read).toThrow(expect.objectContaining({ reason: "corrupt" }));
-  expect(() => complete()).toThrow(expect.objectContaining({ reason: "corrupt" }));
+  await expect(store()).rejects.toThrow(expect.objectContaining({ reason: "corrupt" }));
+});
+
+it("asks again for a part that was damaged before the file was pinned", async () => {
+  const { db, put, store, complete, read } = await fixture();
+  put(block);
+  put(tail);
+  db.prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?").run(changed, sha256Hex(tail));
+  expect(await store()).toEqual([sha256Hex(tail)]);
+  expect(read()).toBeNull();
+  put(tail);
+  await complete();
+});
+
+it("asks again for a part collected while the others were being checked", async () => {
+  const { db, put, store, complete, read } = await fixture();
+  put(block);
+  put(tail);
+  const checking = store();
+  db.prepare("DELETE FROM sync_relay_blobs WHERE sha256=?").run(sha256Hex(block));
+  expect(await checking).toEqual([sha256Hex(block)]);
+  expect(read()).toBeNull();
+  put(block);
+  // Two computers can finish the same file at once.
+  await Promise.all([complete(), complete()]);
+  expect(read()).toEqual(first);
 });
 
 it.each([0, 18])("rechecks new pins after discovery with %i extra candidates", async (extras) => {
-  const { storage, put, complete, read, collect } = await fixture();
+  const { storage, put, read, collect } = await fixture();
   put(block);
   put(tail);
   for (let i = 0; i < extras; i++) put(Buffer.from([i]));
   const tx = storage.tx.bind(storage);
   vi.spyOn(storage, "tx").mockImplementationOnce((run) => {
-    complete(first, 102);
+    tx(() => pinFileLayoutInTransaction(storage.db, workspace, first, 102));
     return tx(run);
   });
   expect((await collect()).removed).toBe(extras);
@@ -246,10 +279,10 @@ it("rechecks layout age after discovery", async () => {
   const { storage, put, complete, read, collect } = await fixture();
   put(block);
   put(tail);
-  complete();
+  await complete();
   const tx = storage.tx.bind(storage);
   vi.spyOn(storage, "tx").mockImplementationOnce((run) => {
-    complete(first, 102);
+    tx(() => renewFileLayoutInTransaction(storage.db, workspace, first.sha256, 102));
     return tx(run);
   });
   expect((await collect()).removed).toBe(0);
@@ -260,7 +293,7 @@ it.each(["workspace", "account"])("allows %s deletion without dangling pins", as
   const { storage, db, put, complete, read } = await fixture();
   put(block);
   put(tail);
-  complete();
+  await complete();
   if (scope === "workspace")
     storage.tx(() =>
       db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id=?").run(workspace),

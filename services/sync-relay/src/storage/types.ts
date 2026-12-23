@@ -1522,6 +1522,7 @@ export interface SyncRelayStorage {
   }): LiveHostControlResult;
   activateLiveHostTransition(input: ActivateLiveHostTransitionInput): LiveHostControlResult;
   readonly workspaces: Workspaces;
+  readonly largeFiles: import("./largeFiles").LargeFiles;
   getWorkspaceBootstrap(workspaceId: string): WorkspaceBootstrap;
   getWorkspaceIdentity(workspaceId: string): WorkspaceSyncIdentity | null;
   getEpochLogFloor(workspaceId: string): number;
@@ -1621,6 +1622,8 @@ export interface SyncRelayStorage {
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
     };
+    // Whether the owner's own engine reads files in parts. Absent for every other writer.
+    fileParts?: boolean;
   }): AppendLogBatchResult;
   fetchLogPage(input: {
     workspaceId: string;
@@ -2380,6 +2383,8 @@ export interface OpenSyncRelayStorageOptions {
   /** Each account's limits unless its plan sets them. Unlimited when absent. */
   accountLimits?: import("./accountPlans").AccountLimits;
   blobGraceMs?: number;
+  /** Takes files over the ordinary upload limit, stored in parts. Off when absent. */
+  largeFiles?: boolean;
   linkSessionsPerGrantLimit?: number;
   linkDiscussionPrincipalLimit?: number;
   discussionMessageRateLimit?: number;
