@@ -224,6 +224,48 @@ describe("metadata-only access checks", () => {
       expect(lateRefresh.workspace.shareView!.fromLink).toBe(true);
     });
 
+    it.each([
+      ["asks for changes", false, true],
+      ["asks for changes", true, false],
+      ["applies changes", false, true],
+      ["applies changes", true, false],
+    ] as const)(
+      "keeps a check's answer while a quiet refresh %s (from a link: %s, then %s)",
+      async (during, before, after) => {
+        const h = await openedAs(before);
+        h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: after });
+        h.fetchInfo.mockResolvedValue({ ...info, fromLink: after });
+        h.probeLog.mockImplementationOnce(async () => {
+          if (during === "asks for changes") await check(h);
+          return { unchanged: false, hasOps: true };
+        });
+        const apply = h.reconcile.getMockImplementation()!;
+        h.reconcile.mockImplementationOnce(async (...args) => {
+          if (during === "applies changes") await check(h);
+          return apply(...args);
+        });
+        await refresh(h, "background");
+        await refresh(h, "background");
+        expect(personalAppsAllowed(h.workspace.shareView)).toBe(!after);
+        await refresh(h, "background");
+        expect(h.fetchInfo).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("still syncs Notices when the refresh it asks for only moves the cursor", async () => {
+      const h = await openedAs(true);
+      h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: false });
+      await check(h);
+      h.reconcile.mockImplementationOnce(async (_lease, _target, _request, onPullCommitted) => {
+        onPullCommitted?.({ cursor: 43, changes: [] });
+        return { kind: "refresh", outcome: { ...outcome, changedPaths: 0, refusedOps: 0 } };
+      });
+      h.syncNotices.mockClear();
+      await refresh(h, "background");
+      expect(h.fetchInfo).toHaveBeenCalledOnce();
+      expect(h.syncNotices).toHaveBeenCalledOnce();
+    });
+
     it("still lowers the level at once, from one read", async () => {
       const h = await openedAs(false);
       h.fetchAccess.mockClear();

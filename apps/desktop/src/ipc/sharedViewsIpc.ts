@@ -233,6 +233,9 @@ export function registerSharedViewsIpcHandlers<
   const SHARE_INFO_READ_TIMEOUT_MS = 15_000;
   const accessStatements = new Map<string, number>();
   const accessStatementsFor = (workspaceId: string) => accessStatements.get(workspaceId) ?? 0;
+  // Copies whose last check named another deciding grant than the one saved.
+  // The next refresh reads the share in full, even one already running.
+  const grantUnread = new Set<string>();
 
   // Truthy when the copy can take its level: "recorded" when it has the
   // identity, "unneeded" when its levels list no Edit, so it sends no file
@@ -866,7 +869,8 @@ export function registerSharedViewsIpcHandlers<
           errorMessage: "Sign in to the account that received this share.",
         };
       }
-      if (cached && cached.nextCursor === undefined) {
+      const readsGrant = grantUnread.has(input.workspaceId);
+      if (cached && cached.nextCursor === undefined && !readsGrant) {
         if (pressBurst) syncSharedViewNotices(session!, retirement!, credentialGeneration, cached);
         return {
           ok: true,
@@ -879,7 +883,7 @@ export function registerSharedViewsIpcHandlers<
           refusedDetail: null,
         };
       }
-      if (cached?.nextCursor !== undefined) {
+      if (cached?.nextCursor !== undefined && !readsGrant) {
         const scoped = credentialScopedOperation({
           assertCurrent: assertSession,
           capturedGeneration: credentialGeneration,
@@ -1063,7 +1067,10 @@ export function registerSharedViewsIpcHandlers<
           let levelReadOvertaken = () => false;
           if (
             !workspace.shareView.ended &&
-            (input.trigger !== "background" || !cached || probeLevelChanged)
+            (input.trigger !== "background" ||
+              !cached ||
+              probeLevelChanged ||
+              grantUnread.has(workspace.workspaceId))
           ) {
             let refreshedWorkspace = workspace;
             await warmCredentialCache().catch(() => undefined);
@@ -1081,6 +1088,7 @@ export function registerSharedViewsIpcHandlers<
                 const statementsBefore = accessStatementsFor(workspace.workspaceId);
                 levelReadOvertaken = () =>
                   accessStatementsFor(workspace.workspaceId) !== statementsBefore;
+                grantUnread.delete(workspace.workspaceId);
                 const info = await fetchShareViewInfo({
                   relay: {
                     baseUrl: credentials.relayUrl,
@@ -1601,13 +1609,13 @@ export function registerSharedViewsIpcHandlers<
                 accessStatementsFor(workspace.workspaceId) + 1,
               );
               // A name can end while the link they opened gives the same level,
-              // and no quiet refresh asks which grant decides. The next one reads
-              // the share in full and saves it, so a late answer here saves nothing.
+              // and no quiet refresh asks which grant decides. The next one does
+              // and saves it, so a late answer here saves nothing.
               if (
                 stated.fromLink !== undefined &&
                 operation.workspace.shareView?.fromLink !== stated.fromLink
               )
-                clearCache(event.sender);
+                grantUnread.add(workspace.workspaceId);
               // The listed reach goes in only under the visibility the copy
               // already has. A changed one is the rebuild's to install.
               const reachFor = (current: unknown) => {
