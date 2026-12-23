@@ -41,7 +41,7 @@ it("checks an edit's path a few times for a member, not once per field and step"
 });
 
 it("refuses a missing path", () => {
-  const selector = { paths: ["docs"], versionId: null };
+  const selector = { paths: ["docs"], versionId: null, access: "view" as const };
   expect(pathVisibleThroughShare(selector, "docs/plan.md")).toBe(true);
   expect(pathVisibleThroughShare(selector, null as unknown as string)).toBe(false);
 });
