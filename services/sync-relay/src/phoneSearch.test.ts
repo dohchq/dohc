@@ -1,9 +1,10 @@
 import { parseAccessRule } from "@dohc/security-contract/access-rules";
+import { marker, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { afterEach, describe, expect, it } from "vitest";
 import { memberShare } from "./storage/workspaceStanding";
 import { searchWorkspacePages, type PhoneSearchFiles } from "./phoneSearch";
-import { closeTestStorages, testStorage } from "./testing";
+import { appendLog, closeTestStorages, moment, putBlob, testHandler, testStorage } from "./testing";
 
 afterEach(async () => {
   await closeTestStorages();
@@ -97,7 +98,7 @@ async function memberFixture(rules: ReadonlyArray<{ folder: string; yaml: string
   }
   const member = memberShare(storage, "trip", "ben", "read");
   if (!member) throw new Error("expected memberShare");
-  return member;
+  return { storage, member };
 }
 
 describe("searchWorkspacePages", () => {
@@ -130,6 +131,7 @@ describe("searchWorkspacePages", () => {
       query: "alfama",
       limit: 20,
       member: null,
+      storage: await testStorage(),
       signal: new AbortController().signal,
     });
     expect(files.calls).toEqual([
@@ -147,7 +149,7 @@ describe("searchWorkspacePages", () => {
   });
 
   it("prevents 50 hidden-file or private chat hits from leaking or crowding out a visible page for a joined Member", async () => {
-    const member = await memberFixture([
+    const { storage, member } = await memberFixture([
       { folder: "private", yaml: "people:\n  cara@dohc.test: edit\n" },
     ]);
     const hiddenPaths = Array.from(
@@ -203,6 +205,7 @@ describe("searchWorkspacePages", () => {
       query: "quartz",
       limit: 20,
       member,
+      storage,
       signal: new AbortController().signal,
     });
 
@@ -233,7 +236,7 @@ describe("searchWorkspacePages", () => {
   });
 
   it("handles nested hidden subfolders and case-twin rules without scanning hidden subtrees", async () => {
-    const member = await memberFixture([
+    const { storage, member } = await memberFixture([
       { folder: "docs/secret", yaml: "people:\n  cara@dohc.test: edit\n" },
     ]);
     const files = mockFiles(
@@ -251,6 +254,7 @@ describe("searchWorkspacePages", () => {
       query: "match",
       limit: 20,
       member,
+      storage,
       signal: new AbortController().signal,
     });
     expect(files.calls.map((c) => c.pathPrefix)).toEqual([
@@ -259,5 +263,71 @@ describe("searchWorkspacePages", () => {
       "docs/plan.md",
     ]);
     expect(result.results.map((r) => r.path)).toEqual(["docs/plan.md"]);
+  });
+
+  it("leaves a moved canvas layout out of a Member's results, and shows a rewritten one by name", async () => {
+    const { storage, member } = await memberFixture([]);
+    const h = testHandler(storage);
+    const layout = marker(newCanvas("Shop").id);
+    const original = '{"channelName":"Shop","roomId":null,"cards":[]}';
+    const edited = '{"channelName":"Shop","roomId":null,"cards":[{"view":{"search":"alfama"}}]}';
+    const note = "# The old shop";
+    for (const content of [original, edited, note]) await putBlob(h, "ana", "trip", content);
+    const move = (objectId: string, path: string) =>
+      moment(path, original, {
+        operation: "rename",
+        objectId,
+        beforePath: layout,
+        beforeContent: original,
+      });
+    const save = (objectId: string, path: string, content: string) =>
+      moment(path, content, { objectId, beforePath: path, beforeContent: original });
+    await appendLog(h, "ana", "trip", [
+      moment(layout, original, { objectId: "moved" }),
+      move("moved", "docs/moved.md"),
+      moment(layout, original, { objectId: "edited" }),
+      move("edited", "docs/edited.md"),
+      save("edited", "docs/edited.md", edited),
+      moment(layout, original, { objectId: "rewritten" }),
+      move("rewritten", "docs/rewritten.md"),
+      save("rewritten", "docs/rewritten.md", note),
+    ]);
+    const files = mockFiles([], () =>
+      searchResult({
+        results: [
+          ...["moved", "edited", "rewritten"].map((objectId) =>
+            hit({ path: `docs/${objectId}.md`, objectId, title: "Private", snippet: "alfama" }),
+          ),
+          hit({ path: "docs/plan.md", objectId: "object-plan" }),
+        ],
+      }),
+    );
+    // An engine can leave the object out.
+    const unnamed = mockFiles([], () =>
+      searchResult({ results: [hit({ path: "docs/moved.md", objectId: undefined })] }),
+    );
+    const search = async (from: PhoneSearchFiles, reader: typeof member | null) =>
+      (
+        await searchWorkspacePages(from, {
+          workspaceId: "trip",
+          query: "alfama",
+          limit: 20,
+          member: reader,
+          storage,
+          signal: new AbortController().signal,
+        })
+      ).results;
+    const plan = { path: "docs/plan.md", title: "Plan", snippet: "Stay in Alfama" };
+    expect(await search(files, member)).toEqual([
+      { path: "docs/rewritten.md", title: "rewritten", snippet: "" },
+      plan,
+    ]);
+    expect(await search(unnamed, member)).toEqual([]);
+    expect(await search(files, null)).toEqual([
+      { path: "docs/moved.md", title: "Private", snippet: "alfama" },
+      { path: "docs/edited.md", title: "Private", snippet: "alfama" },
+      { path: "docs/rewritten.md", title: "Private", snippet: "alfama" },
+      plan,
+    ]);
   });
 });

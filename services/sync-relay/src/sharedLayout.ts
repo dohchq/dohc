@@ -43,6 +43,23 @@ export function sharedLayout(bytes: Uint8Array) {
   return Buffer.from("{}\n");
 }
 
+const layoutField =
+  /\b(cards|channelName|roomId|reference|bounds|view|search|filters|browser|url)\b[^\w:]{0,8}:/g;
+
+/**
+ * Whether a file that was a canvas layout still reads as one, valid or broken.
+ * Two of a layout's own field names are enough, so a cut, conflicted or
+ * re-encoded layout still counts. Never ask this about any other file.
+ */
+export function readsAsLayout(bytes: Uint8Array) {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    .toString("latin1")
+    .replaceAll("\0", "");
+  const names = new Set<string>();
+  for (const [, name] of text.matchAll(layoutField)) if (names.add(name!).size > 1) return true;
+  return false;
+}
+
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 type Store = Pick<
   SyncRelayStorage,

@@ -617,6 +617,17 @@ it("refuses Read-only pages cleanly, answers hidden and out-of-reach paths as mi
   expect(await f.open("readonly/spec.md")).toEqual(notFound);
 });
 
+it("never opens a file that has been a canvas layout for a joined member", async () => {
+  const f = await joinedPhone();
+  f.raw
+    .prepare(
+      "INSERT INTO sync_relay_layout_revisions (workspace_id,blob_sha256,object_id) VALUES (?,?,?)",
+    )
+    .run(scope.workspaceId, "a".repeat(64), binding.objectId);
+  expect(await f.open(binding.currentPath)).toEqual(refused("document-unavailable"));
+  expect(f.storage.listServiceHostEnrollments(scope.workspaceId)).toEqual([]);
+});
+
 it("invalidates pending phone member sessions on stopPhoneWorkspace, stopSession, expiry, downgrade, and deleteAccount", async () => {
   const f = await joinedPhone();
   f.ready();

@@ -1,8 +1,25 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
-import type { BlobSource } from "../sharedLayout";
+import { readsAsLayout, type BlobSource } from "../sharedLayout";
 import type { SqliteDb } from "./types";
 
-// A rename or fork preserves the file's identity and bytes. A separate
+/** Whether the file has been a canvas layout, wherever it is now. */
+export const wasLayout = (db: SqliteDb, workspaceId: string, objectId: string) =>
+  !!db
+    .prepare(
+      "SELECT 1 FROM sync_relay_layout_revisions WHERE workspace_id=? AND object_id=? LIMIT 1",
+    )
+    .get(workspaceId, objectId);
+
+// A stored revision always has its bytes. Treat one without them as a layout.
+function storedLayout(db: SqliteDb, workspaceId: string, sha256: string) {
+  const content = db
+    .prepare("SELECT content FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?")
+    .get(workspaceId, sha256)?.content;
+  return !(content instanceof Uint8Array) || readsAsLayout(content);
+}
+
+// A rename or fork preserves the file's identity, so a layout stays one through
+// later edits at any path, until it is rewritten as something else. A separate
 // object with the same bytes, even at the same path, has its own history.
 export function recordLayout(
   db: SqliteDb,
@@ -15,9 +32,13 @@ export function recordLayout(
 ) {
   if (
     typeof file.path !== "string" ||
-    !isCanvasLayoutPath(file.path) ||
     typeof file.blobSha256 !== "string" ||
     typeof file.objectId !== "string"
+  )
+    return;
+  if (
+    !isCanvasLayoutPath(file.path) &&
+    !(wasLayout(db, workspaceId, file.objectId) && storedLayout(db, workspaceId, file.blobSha256))
   )
     return;
   db.prepare(
@@ -47,9 +68,23 @@ export function initializeLayoutRevisions(db: SqliteDb) {
     workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
     blob_sha256 TEXT NOT NULL, object_id TEXT NOT NULL,
     PRIMARY KEY (workspace_id, blob_sha256, object_id)
-  ) STRICT;`);
-  const migration = "canvas-layout-revisions-v1";
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_sync_relay_layout_revisions_object
+    ON sync_relay_layout_revisions(workspace_id, object_id);`);
+  once(db, "canvas-layout-revisions-v1", () => recordLayoutPaths(db));
+  once(db, "canvas-layout-revisions-v2", () => recordLaterRevisions(db));
+}
+
+function once(db: SqliteDb, migration: string, run: () => void) {
   if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(migration)) return;
+  run();
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,?)").run(
+    migration,
+    Date.now(),
+  );
+}
+
+function recordLayoutPaths(db: SqliteDb) {
   for (const row of db
     .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments
       WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL`)
@@ -60,13 +95,29 @@ export function initializeLayoutRevisions(db: SqliteDb) {
       objectId: row.object_id,
     });
   }
+  recordForkedLayouts(db);
+}
+
+// Every file that has been a layout is known by now, so one pass is enough.
+function recordLaterRevisions(db: SqliteDb) {
+  const revisions = db.prepare(`SELECT DISTINCT path, blob_sha256 FROM sync_relay_object_moments
+    WHERE workspace_id=? AND object_id=? AND path IS NOT NULL AND blob_sha256 IS NOT NULL`);
+  for (const file of db
+    .prepare("SELECT DISTINCT workspace_id, object_id FROM sync_relay_layout_revisions")
+    .all())
+    for (const row of revisions.all(String(file.workspace_id), String(file.object_id)))
+      recordLayout(db, String(file.workspace_id), {
+        path: row.path,
+        blobSha256: row.blob_sha256,
+        objectId: file.object_id,
+      });
+  recordForkedLayouts(db);
+}
+
+function recordForkedLayouts(db: SqliteDb) {
   for (const row of db
     .prepare("SELECT workspace_id, payload_json FROM sync_relay_log WHERE op_kind='version.create'")
     .iterate()) {
     recordLayoutSnapshots(db, String(row.workspace_id), String(row.payload_json));
   }
-  db.prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,?)").run(
-    migration,
-    Date.now(),
-  );
 }

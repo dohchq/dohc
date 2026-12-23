@@ -1,6 +1,7 @@
 import type { MemberFolders } from "./shareFilter";
 import { memberReach } from "./storage/memberReach";
 import { readCanvasListFolders } from "./storage/canvasListFolders";
+import { wasLayout } from "./storage/layoutRevisions";
 import { currentAccessRuleSet } from "./storage/accessRules";
 import type { AccessRuleSet } from "@dohc/security-contract/access-rules";
 import { accountEmail, refreshAccountEmail, type AccountEmail } from "./storage/accountEmails";
@@ -462,6 +463,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
         "SELECT 1 FROM sync_relay_layout_revisions WHERE workspace_id=? AND blob_sha256=? AND object_id=?",
       )
       .get(workspaceId, sha256, objectId);
+  }
+  wasLayout(workspaceId: string, objectId: string) {
+    return wasLayout(this.db, workspaceId, objectId);
   }
   // A rename keeps the object and content. A separate file containing the
   // same bytes has a different object, so it stays independently shareable.

@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { asRecord } from "@dohc/workspace-core";
@@ -124,6 +125,31 @@ export function parsePhoneSearchArgs(args: unknown): { query: string; limit: num
   return { query, limit };
 }
 
+type LayoutHistory = Pick<
+  SyncRelayStorage,
+  "wasLayout" | "isLayoutRevision" | "objectMoment" | "objectIdAtPathInVersion"
+>;
+
+/**
+ * A page as a Member's search shows it. A canvas layout is not a page, wherever it has moved. A
+ * file that has been one shows only its name, since the index can still hold its earlier text.
+ */
+function memberHit(
+  storage: LayoutHistory,
+  workspaceId: string,
+  versionId: string,
+  hit: { path: string; objectId?: string; title: string; snippet: string },
+): PhoneSearchHit | null {
+  const { path, title, snippet } = hit;
+  const objectId =
+    hit.objectId ?? storage.objectIdAtPathInVersion({ workspaceId, versionId, path });
+  if (objectId === undefined || !storage.wasLayout(workspaceId, objectId))
+    return { path, title, snippet };
+  const sha256 = storage.objectMoment({ workspaceId, objectId, versionId })?.blobSha256;
+  if (!sha256 || storage.isLayoutRevision(workspaceId, objectId, sha256)) return null;
+  return { path, title: posix.basename(path, posix.extname(path)), snippet: "" };
+}
+
 export async function searchWorkspacePages(
   files: PhoneSearchFiles,
   input: {
@@ -131,6 +157,7 @@ export async function searchWorkspacePages(
     query: string;
     limit: number;
     member: PhoneMember | null;
+    storage: LayoutHistory;
     signal: AbortSignal;
     nowMs?: () => number;
   },
@@ -186,12 +213,23 @@ export async function searchWorkspacePages(
         droppedNonMd = true;
         continue;
       }
-      if (!pathShown(member, hit.path)) {
+      const { path, title, snippet, objectId } = hit;
+      const shown = !pathShown(member, path)
+        ? null
+        : member === null
+          ? { path, title, snippet }
+          : memberHit(input.storage, workspaceId, raw.versionId, {
+              path,
+              title,
+              snippet,
+              ...(objectId ? { objectId } : {}),
+            });
+      if (!shown) {
         dropped = true;
         continue;
       }
       const next = {
-        hit: { path: hit.path, title: hit.title, snippet: hit.snippet },
+        hit: shown,
         terms: hit.matchedTerms.length,
         rank,
       };
@@ -287,6 +325,7 @@ export async function runPhoneSearch(
           query,
           limit,
           member: input.member,
+          storage: server.storage,
           signal,
         }),
         signal,
