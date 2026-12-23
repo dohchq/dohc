@@ -1,5 +1,4 @@
 import { useCallback, useMemo, useSyncExternalStore } from "react";
-import { Platform } from "react-native";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import type { FeedState } from "../server/workspaceData";
 import type { Cover } from "./failureReports";
@@ -15,14 +14,14 @@ export function useFeedState(): FeedState {
   return useSyncExternalStore(subscribe, () => (data ? data.feed() : NO_FEED));
 }
 
-/** On iOS, what covers a background read's offline failure: the open store's reach (failureReports.ts). */
+/** What covers a background read's offline failure: the open store's reach (failureReports.ts). */
 export function useCover(store = false): Cover | null {
   const data = useAccountStores().data;
   const feed = useFeedState();
   const { reach, drops } = feed;
   return useMemo(
     () =>
-      Platform.OS === "ios" && data
+      data
         ? { reach, drop: `${data.instance}.${drops}`, ...(store ? { suspect: data.suspect } : {}) }
         : null,
     [data, feed, store],
@@ -42,7 +41,7 @@ export function useReconnect(): () => void {
   }, [data, notices, apps, outbox, signIn]);
 }
 
-/** While the open workspace's server doesn't answer, on iOS: Try again. Else null. */
+/** While the open workspace's server doesn't answer: Try again. Else null. */
 export function useServerUnreachable(): { retry(): void } | null {
   const offline = useCover()?.reach === "offline";
   const retry = useReconnect();
