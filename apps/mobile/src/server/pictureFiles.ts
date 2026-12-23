@@ -12,7 +12,7 @@ import { cacheScope, type WorkspaceData } from "./workspaceData";
 //
 // Every open asks the server first, with the kept file's ETag. A 304 shows the kept file, and a 200 replaces it. A
 // 404 or another refusal forgets it. When no answer comes, or a 5xx does, the kept file shows, as a kept page does.
-// Files are keyed as the read cache's scopes are, by server, account, workspace and role, then by path. They go
+// Files are keyed as the read cache's scopes are, by server, account and workspace, then by path. They go
 // whenever the read cache drops their scope (workspaceData.ts).
 //
 // Each file is in a folder of its own, and `index.json` names the finished ones. A folder it doesn't name is deleted

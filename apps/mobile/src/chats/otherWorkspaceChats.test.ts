@@ -129,7 +129,7 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
       // Gamma: uncached for this account -> rows: null ("Open to load chats").
       expect(sections[1]?.rows).toBeNull();
 
-      // SharedTeam: member scope matched, unread stripped.
+      // Delta: cached for this account, unread stripped.
       expect(sections[2]?.rows).toEqual([
         {
           id: "g-team",

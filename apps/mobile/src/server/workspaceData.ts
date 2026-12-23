@@ -428,7 +428,7 @@ export const views = {
   },
 
   /**
-   * Which writes a chat's stream takes. Read only where writes are on. A change to one of its threads, or to a thread
+   * Which writes a chat's stream takes. A change to one of its threads, or to a thread
    * the store can't place in a chat yet, reads it again, since that's where a chat's own changes show.
    */
   lanes(groupId: string): View<StreamLanes | MissingChat> {

@@ -787,7 +787,7 @@ describe("persistent feed watermark and batched stale writes", () => {
     dataB.stop();
   });
 
-  it("discards a watermark whose reach or floor disagrees with cached views, and cleans watermarks on keep and trimTotal", async () => {
+  it("discards a watermark whose floor disagrees with cached views, and cleans watermarks on keep and trimTotal", async () => {
     const server = testServer();
     const disk = keptDisk();
     const scope = cacheScope(signInTo(server), "ws-a");
