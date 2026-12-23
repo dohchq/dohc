@@ -27,7 +27,7 @@ interface TableInfo {
   primaryKey: string[];
   /** Folded names of the columns a changeset records, in its order. */
   recorded: string[];
-  /** Whether a column may compare text by a rule other than its exact bytes. */
+  /** Whether a column or key may compare text by a rule other than its exact bytes. */
   collates: boolean;
   /** Folded leading columns of each index that covers every row and compares exact bytes. */
   indexes: string[][];
@@ -36,7 +36,7 @@ interface ForeignKey {
   child: TableInfo;
   /** Where a changeset of the child holds its primary key. */
   childKey: number[];
-  /** Finds a child row, by its primary key, whose parent is missing. Absent when the parent table is. */
+  /** Finds a child row by its primary key, and whether its parent is missing. Absent when that could take a scan or compare differently. */
   dangling: StatementSync | undefined;
   parent: TableInfo | undefined;
   /** Where a changeset of the parent holds the referenced columns. -1 for a generated column, which it leaves out. */
@@ -74,9 +74,10 @@ function tableInfo(
     types: new Map(
       info.map((column) => [fold(String(column.name)), String(column.type).toUpperCase()]),
     ),
-    strict:
-      db.prepare("SELECT strict FROM pragma_table_list WHERE schema='main' AND name=?").get(name)
-        ?.strict === 1,
+    strict: db
+      .prepare(`PRAGMA table_list(${quote(name)})`)
+      .all()
+      .some((table) => table.schema === "main" && table.strict === 1),
     primaryKey,
     recorded: recorded.map(fold),
     collates: sqlTokens(sql).some((token) => !token.quoted && token.value === "collate"),
@@ -84,13 +85,22 @@ function tableInfo(
   };
 }
 
-/** Whether an index finds rows by all of `columns` at once. */
-const indexed = (table: TableInfo, columns: string[]) =>
-  table.indexes.some(
-    (index) =>
-      index.length >= columns.length &&
-      columns.every((column) => index.slice(0, columns.length).includes(column)),
+/** Whether an index finds rows by all of `columns` at once. A key can name a column twice. */
+function indexed(table: TableInfo, columns: string[]): boolean {
+  const { size } = new Set(columns);
+  return table.indexes.some((index) =>
+    columns.every((column) => index.slice(0, size).includes(column)),
   );
+}
+
+/** Prepares a lookup, unless its key has too many columns for one statement. */
+function lookup(db: DatabaseSync, sql: string): StatementSync | undefined {
+  try {
+    return db.prepare(sql);
+  } catch {
+    return undefined;
+  }
+}
 
 function foreignKeys(db: DatabaseSync, tables: ReadonlyMap<string, TableInfo>): ForeignKey[] {
   return [...tables.values()].flatMap((child) => {
@@ -109,26 +119,32 @@ function foreignKeys(db: DatabaseSync, tables: ReadonlyMap<string, TableInfo>): 
         row.to === null ? parent.primaryKey[index]! : String(row.to),
       );
       const all = (conditions: string[]) => conditions.join(" AND ");
-      // A key compares by its parent column's rules. The + stops the child column's type from joining in.
-      const dangling = db.prepare(
-        `SELECT 1 FROM ${quote(child.name)} AS c WHERE ${all([
-          ...child.primaryKey.map((column) => `c.${quote(column)}=?`),
-          ...from.map((column) => `c.${quote(column)} IS NOT NULL`),
-        ])} AND NOT EXISTS (SELECT 1 FROM ${quote(parent.name)} AS p WHERE ${all(
-          to.map((column, index) => `p.${quote(column)}=+c.${quote(from[index]!)}`),
-        )})`,
-      );
+      const exact = !child.collates && !parent.collates;
+      // A key compares by its parent column's type. The + stops the child column's type from joining in.
+      const dangling = exact
+        ? lookup(
+            db,
+            `SELECT ${all([
+              ...from.map((column) => `c.${quote(column)} IS NOT NULL`),
+              `NOT EXISTS (SELECT 1 FROM ${quote(parent.name)} AS p WHERE ${all(
+                to.map((column, index) => `p.${quote(column)}=+c.${quote(from[index]!)}`),
+              )})`,
+            ])} AS broken FROM ${quote(child.name)} AS c WHERE ${all(
+              child.primaryKey.map((column) => `c.${quote(column)}=?`),
+            )}`,
+          )
+        : undefined;
       // Only when both sides compare alike does the old parent key find every child that matched it.
       const alike =
-        !child.collates &&
-        !parent.collates &&
+        exact &&
         child.strict === parent.strict &&
         from.every(
           (column, index) => child.types.get(fold(column)) === parent.types.get(fold(to[index]!)),
         );
       const orphaned =
         alike && indexed(child, from.map(fold))
-          ? db.prepare(
+          ? lookup(
+              db,
               `SELECT 1 WHERE EXISTS (SELECT 1 FROM ${quote(child.name)} AS c WHERE ${all(
                 from.map((column, index) => `c.${quote(column)}=?${index + 1}`),
               )}) AND NOT EXISTS (SELECT 1 FROM ${quote(parent.name)} AS p WHERE ${all(
@@ -213,8 +229,10 @@ export function createForeignKeyCheck(
               if (unsettled.has(key.child.name)) continue;
               if (key.child === table && row.operation !== "delete") {
                 const id = valuesAt(row.operation === "insert" ? row.new : row.old, key.childKey);
-                if (!id || !key.dangling) unsettled.add(key.child.name);
-                else if (key.dangling.get(...id)) return false;
+                const found = id && key.dangling?.get(...id);
+                // A column can store a key as another value than the change gave, and a later change can remove the row.
+                if (!found) unsettled.add(key.child.name);
+                else if (found.broken) return false;
               }
               if (
                 key.parent === table &&

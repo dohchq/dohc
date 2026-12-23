@@ -34,8 +34,9 @@ const TABLES = ["alpha", "Beta"];
 const COLUMNS = ["id", "a", "b", "u"];
 
 function randomSchema({ chance, pick }: Random, letters: boolean): string {
-  // Each table's one-column unique keys.
+  // What a one-column key can name in each table. "" names its primary key without saying so.
   const keys = new Map<string, string[]>();
+  const composites = new Set<string>();
   const alike = chance(0.6)
     ? pick(letters ? ["TEXT", "ANY"] : ["INTEGER", "TEXT", "ANY", "REAL"])
     : undefined;
@@ -46,18 +47,25 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
     const type = () => alike ?? pick(strict ? TYPES.filter((type) => type !== "NUMERIC") : TYPES);
     const composite = chance(0.25);
     const generated = chance(0.25);
+    // A primary key can compare text by another rule than its column.
+    const rule = letters && chance(0.3) ? ` COLLATE ${pick(["BINARY", "NOCASE", "RTRIM"])}` : "";
     const columns = [
       `id ${type()} NOT NULL${collate()}`,
       `a ${type()}${collate()}`,
       `b ${type()}${composite ? " NOT NULL" : ""}${collate()}`,
       `u ${type()}${collate()}`,
       ...(generated ? [`g ${type()} GENERATED ALWAYS AS (u) ${pick(["STORED", "VIRTUAL"])}`] : []),
-      composite ? `PRIMARY KEY(id${chance(0.2) ? " DESC" : ""},b)` : "PRIMARY KEY(id)",
+      `PRIMARY KEY(id${rule}${composite ? `${chance(0.2) ? " DESC" : ""},b` : ""})`,
       "UNIQUE(u)",
       "UNIQUE(u,a)",
       ...(generated ? ["UNIQUE(g)"] : []),
     ];
-    keys.set(name, generated ? ["u", "g"] : ["u"]);
+    if (composite) composites.add(name);
+    keys.set(name, [
+      "u",
+      ...(generated ? ["g"] : []),
+      ...(composite ? [] : rule ? [""] : ["id", ""]),
+    ]);
     const options = [strict ? "STRICT" : "", composite || chance(0.3) ? "WITHOUT ROWID" : ""];
     return { name, columns, options: options.filter(Boolean).join(",") };
   })
@@ -66,21 +74,32 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
         pick(["", " ON DELETE CASCADE ON UPDATE CASCADE", " ON DELETE SET NULL"]) +
         pick(["", " DEFERRABLE INITIALLY DEFERRED"]);
       const parent = () => pick([...TABLES, "ALPHA", "beta"]);
+      const canonical = (table: string) =>
+        TABLES.find((name) => name.toLowerCase() === table.toLowerCase())!;
       const link = (from: string) => {
         const table = parent();
-        const to = pick(
-          keys.get(TABLES.find((name) => name.toLowerCase() === table.toLowerCase())!)!,
-        );
-        return `FOREIGN KEY(${from}) REFERENCES ${table}(${to})${rules()}`;
+        const to = pick(keys.get(canonical(table))!);
+        return `FOREIGN KEY(${from}) REFERENCES ${table}${to && `(${to})`}${rules()}`;
       };
       const all = [...columns, link(pick(["a", "b"]))];
       if (keys.get(name)!.includes("g") && chance(0.3)) all.push(link("g"));
-      if (chance(0.3)) all.push(`FOREIGN KEY(${pick(["a,b", "b,a"])}) REFERENCES ${parent()}(u,a)`);
+      if (chance(0.3)) {
+        const table = parent();
+        const to = composites.has(canonical(table)) ? pick(["(u,a)", ""]) : "(u,a)";
+        all.push(`FOREIGN KEY(${pick(["a,b", "b,a", "a,a"])}) REFERENCES ${table}${to}`);
+      }
       const index = (on: string) =>
-        `CREATE INDEX ${name}_${on} ON ${name}(${on}${chance(0.3) ? ",u" : ""})${pick(["", "", "", ` WHERE ${on}=1`])};`;
+        `CREATE INDEX ${name}_${on} ON ${name}(${on}${pick(["", "", ",u", on === "a" ? ",b" : ",a"])})${pick(["", "", "", ` WHERE ${on}=1`])};`;
       return `CREATE TABLE ${name}(${all.join(",")}) ${options};${chance(0.7) ? index("a") : ""}${chance(0.7) ? index("b") : ""}`;
     })
     .join("\n");
+}
+
+/** No lookup among these statements may read a whole table. */
+function expectNoScan(db: DatabaseSync, statements: string[], context?: string) {
+  for (const sql of statements.filter((sql) => / AS [cp] WHERE /.test(sql)))
+    for (const { detail } of db.prepare(`EXPLAIN QUERY PLAN ${sql}`).all())
+      expect(detail, `${sql}\n${context}`).not.toMatch(/^SCAN (?!CONSTANT)/);
 }
 
 it(
@@ -177,8 +196,10 @@ it(
             const context = `seed ${seed}, database ${index}\n${schema}\n${statements.join(";\n")}`;
             const prepare = vi.spyOn(db, "prepare");
             const answer = checks[index]!.holdsAfter(changesets);
-            if (!prepare.mock.calls.some(([sql]) => sql.includes("foreign_key_check"))) settled++;
+            const prepared = prepare.mock.calls.map(([sql]) => sql);
             prepare.mockRestore();
+            if (!prepared.some((sql) => sql.includes("foreign_key_check"))) settled++;
+            expectNoScan(db, prepared, context);
             expect(answer, context).toBe(!broken(db).length);
             for (const table of TABLES)
               expect(
@@ -257,6 +278,13 @@ it.each([
     rows: "INSERT INTO parents(id,base) VALUES(1,5); INSERT INTO items VALUES(1,10)",
     change: "UPDATE parents SET base=6",
   },
+  {
+    rule: "compares by a primary key's own collation",
+    parent: "id TEXT NOT NULL COLLATE NOCASE, code INTEGER, PRIMARY KEY(id COLLATE BINARY))",
+    child: "id INTEGER PRIMARY KEY, code TEXT REFERENCES parents)",
+    rows: "INSERT INTO parents VALUES('a',1)",
+    change: "INSERT INTO items VALUES(1,'A')",
+  },
 ])("$rule", ({ parent, child, rows, change }) => {
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
   try {
@@ -274,6 +302,105 @@ it.each([
       items: ["id", "code"],
     });
     expect(check.holdsAfter([changeset])).toBe(false);
+  } finally {
+    db.close();
+  }
+});
+
+it("reads every row when a changed row is stored under another key than the change gave", () => {
+  const schema = (type: string) => `
+    CREATE TABLE parents(id INTEGER PRIMARY KEY) STRICT;
+    CREATE TABLE items(id ${type} NOT NULL PRIMARY KEY, parent INTEGER REFERENCES parents(id)) STRICT;
+    CREATE TABLE padding(bytes BLOB); INSERT INTO padding VALUES(zeroblob(1000000));`;
+  const writer = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+  const copy = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+  try {
+    writer.exec(schema("INT"));
+    copy.exec(schema("REAL"));
+    const session = writer.createSession();
+    writer.exec("INSERT INTO items VALUES(9007199254740993,1)");
+    const changeset = session.changeset();
+    session.close();
+    expect(copy.applyChangeset(changeset)).toBe(true);
+    const tables = { parents: ["id"], items: ["id", "parent"] };
+    expect(createForeignKeyCheck(copy, Object.keys(tables), tables).holdsAfter([changeset])).toBe(
+      false,
+    );
+  } finally {
+    writer.close();
+    copy.close();
+  }
+});
+
+const wide = Array.from({ length: 1000 }, (_, index) => `k${index}`);
+it.each([
+  {
+    shape: "a child primary key with its own collation",
+    schema: `CREATE TABLE parents(id INTEGER PRIMARY KEY);
+      CREATE TABLE items(id TEXT NOT NULL, parent INTEGER REFERENCES parents(id), PRIMARY KEY(id COLLATE NOCASE));`,
+    rows: "INSERT INTO parents VALUES(1)",
+    change: "INSERT INTO items VALUES('a',1)",
+    scans: 1,
+  },
+  {
+    shape: "a key that repeats a column its index doesn't lead with",
+    schema: `CREATE TABLE parents(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, UNIQUE(a,b));
+      CREATE TABLE items(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, FOREIGN KEY(a,a) REFERENCES parents(a,b));
+      CREATE INDEX links ON items(b,a);`,
+    rows: "INSERT INTO parents VALUES(1,1,1)",
+    change: "DELETE FROM parents",
+    scans: 1,
+  },
+  {
+    shape: "a primary key too wide for one statement",
+    schema: `CREATE TABLE parents(id INTEGER PRIMARY KEY);
+      CREATE TABLE items(${wide.map((name) => `${name} INTEGER NOT NULL`).join()}, parent INTEGER REFERENCES parents(id), PRIMARY KEY(${wide.join()}));`,
+    rows: "INSERT INTO parents VALUES(1)",
+    change: `INSERT INTO items VALUES(${wide.map(() => 1).join()},1)`,
+    scans: 1,
+  },
+  {
+    shape: "a table named like a pragma",
+    schema: `CREATE TABLE pragma_table_list(id INTEGER PRIMARY KEY);
+      CREATE TABLE items(id INTEGER PRIMARY KEY, parent INTEGER REFERENCES pragma_table_list(id));`,
+    rows: "INSERT INTO pragma_table_list VALUES(1)",
+    change: "INSERT INTO items VALUES(1,1)",
+    scans: 0,
+  },
+])("never looks up rows by scanning: $shape", ({ schema, rows, change, scans }) => {
+  const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
+  try {
+    db.exec(schema);
+    const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all();
+    const tables = names.map(({ name }) => String(name));
+    const columns = Object.fromEntries(
+      tables.map((table) => [
+        table,
+        db
+          .prepare(`PRAGMA table_info(${table})`)
+          .all()
+          .map((column) => String(column.name)),
+      ]),
+    );
+    db.exec(
+      `CREATE TABLE padding(bytes BLOB); INSERT INTO padding VALUES(zeroblob(1000000)); ${rows};`,
+    );
+    const session = db.createSession();
+    db.exec(change);
+    const changeset = session.changeset();
+    session.close();
+    const prepare = vi.spyOn(db, "prepare");
+    const holds = createForeignKeyCheck(db, tables, columns).holdsAfter([changeset]);
+    // SQLite refuses to prepare a statement that is too large.
+    const statements = prepare.mock.calls
+      .filter((_, index) => prepare.mock.results[index]!.type === "return")
+      .map(([statement]) => statement);
+    prepare.mockRestore();
+    expect(holds).toBe(true);
+    expect(statements.filter((statement) => /foreign_key_check/.test(statement))).toHaveLength(
+      scans,
+    );
+    expectNoScan(db, statements);
   } finally {
     db.close();
   }
@@ -306,9 +433,7 @@ it("looks up changed rows by index, and scans only where they can't settle a key
       const holds = check.holdsAfter([changeset]);
       const statements = prepare.mock.calls.map(([statement]) => statement);
       prepare.mockRestore();
-      for (const statement of statements.filter((statement) => statement.startsWith("SELECT 1 ")))
-        for (const { detail } of db.prepare(`EXPLAIN QUERY PLAN ${statement}`).all())
-          expect(detail).not.toMatch(/^SCAN (?!CONSTANT)/);
+      expectNoScan(db, statements);
       db.exec("ROLLBACK");
       return {
         holds,
