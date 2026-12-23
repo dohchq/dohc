@@ -147,6 +147,7 @@ type EngineDocOpenOutcome =
       artifactAssets: readonly ArtifactAssetDescriptor[];
       keptEditsPath: string | null;
       readArtifactAsset: EngineYDocBinding["readArtifactAsset"];
+      addImage: EngineYDocBinding["addImage"];
       flushPendingLocalUpdates: EngineYDocBinding["flushPendingLocalUpdates"];
     }
   | { kind: "unavailable" }
@@ -228,6 +229,10 @@ function makeTransport(
     },
     readArtifactAsset(descriptor) {
       return bridge().readEngineYDocArtifactAsset({ sessionId, descriptor });
+    },
+    addImage(file) {
+      if (writesRefused.current) return Promise.resolve({ status: "unavailable" });
+      return bridge().addEngineYDocImage({ workspaceId, sessionId, ...file });
     },
     adoptOwner(generation) {
       return bridge().prepareEngineYDocOwnerHandoff({ sessionId, lineageGeneration: generation });
@@ -648,6 +653,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     artifactAssets,
     keptEditsPath: bound.keptEditsPath,
     readArtifactAsset: (descriptor) => bound.readArtifactAsset(descriptor),
+    addImage: (file) => bound.addImage(file),
     flushPendingLocalUpdates: () => bound.flushPendingLocalUpdates(),
   });
 

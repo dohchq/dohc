@@ -402,6 +402,12 @@ export function createNamedDesktopLiveCapture(options: {
             const stop = session.subscribe(check);
             check();
           }),
+        async putSceneAsset() {
+          throw new Error("Shared Markdown cannot store images this way.");
+        },
+        async refreshArtifactAssets() {
+          return [];
+        },
         async readArtifactAsset() {
           throw new Error("Shared Markdown has no live artifact assets.");
         },

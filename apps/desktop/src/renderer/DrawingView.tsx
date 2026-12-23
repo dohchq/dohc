@@ -1,4 +1,3 @@
-import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import {
   useCallback,
   useEffect,
@@ -16,7 +15,6 @@ import {
   type ExcalidrawPresenceFactory,
 } from "./collab/excalidrawPresence";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
-import { binaryFileDataFromArtifact } from "./excalidrawAssets";
 import { pointExcalidrawAtAppFonts } from "./excalidrawFonts";
 import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { EMPTY_EXCALIDRAW_DOCUMENT, parseExcalidrawDocument } from "./excalidrawDocument";
@@ -26,8 +24,8 @@ import {
   OpenExternallyButton,
   ViewActions,
 } from "./fileInspectorUi";
-import { TriangleAlert, X } from "lucide-react";
-import { EmptyState, IconButton, SecondaryButton } from "./ui/controls";
+import { TriangleAlert } from "lucide-react";
+import { EmptyState, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { StateMark } from "./ui/StateMark";
 import { editingStopped } from "./readOnlyReasons";
@@ -150,12 +148,10 @@ export function DrawingView({
     localBuffer,
   });
   const blankFile = !engineMode && editor.getDraft().trim() === "";
-  const [assetRefused, setAssetRefused] = useState(false);
-  const [assetHydrationFailures, setAssetHydrationFailures] = useState(0);
-  const [assetHydrationAttempt, setAssetHydrationAttempt] = useState(0);
+  const [imageLoadFailures, setImageLoadFailures] = useState(0);
+  const [imageLoadAttempt, setImageLoadAttempt] = useState(0);
   useEffect(() => {
-    setAssetRefused(false);
-    setAssetHydrationFailures(0);
+    setImageLoadFailures(0);
   }, [path, engine.doc]);
   useEffect(() => {
     if (!blankFile || readOnly || truncated || engine.opening) return;
@@ -226,66 +222,11 @@ export function DrawingView({
       return undefined;
     }
   }, [engine.objectId, engine.versionId, engineMode, presenceFactory, presencePaneId, workspaceId]);
-  const hydrationSession = useMemo(() => {
-    if (!engineMode || !engine.doc || engine.artifactAssets.length === 0) {
-      return null;
-    }
-    return {
-      workspaceId,
-      path,
-      doc: engine.doc,
-      descriptors: engine.artifactAssets,
-      read: engine.readArtifactAsset,
-    };
-  }, [engine.artifactAssets, engine.doc, engine.readArtifactAsset, engineMode, path, workspaceId]);
-  const activeHydrationSession = useRef(hydrationSession);
-  useLayoutEffect(() => {
-    activeHydrationSession.current = hydrationSession;
-    return () => {
-      if (activeHydrationSession.current === hydrationSession) {
-        activeHydrationSession.current = null;
-      }
-    };
-  }, [hydrationSession]);
-  const hydrateAssets = useMemo<ExcalidrawCanvasProps["hydrateAssets"]>(() => {
-    if (!hydrationSession) return undefined;
-    const ASSET_HYDRATION_CONCURRENCY = 4;
-    return async () => {
-      const { descriptors, read } = hydrationSession;
-      const results = new Array<BinaryFileData | null>(descriptors.length).fill(null);
-      let failures = 0;
-      if (activeHydrationSession.current === hydrationSession) {
-        setAssetHydrationFailures(0);
-      }
-      let nextIndex = 0;
-      const workerCount = Math.min(ASSET_HYDRATION_CONCURRENCY, descriptors.length);
-      const workers = Array.from({ length: workerCount }, async () => {
-        while (nextIndex < descriptors.length) {
-          if (activeHydrationSession.current !== hydrationSession) return;
-          const index = nextIndex;
-          nextIndex += 1;
-          const descriptor = descriptors[index]!;
-          try {
-            const loaded = await read(descriptor);
-            if (activeHydrationSession.current !== hydrationSession) return;
-            const file = binaryFileDataFromArtifact(descriptor, loaded);
-            // A read that succeeds but cannot convert (a changed descriptor, a
-            // mime type outside the allowlist) is still a missing image — it
-            // must surface the hydration warning, not vanish silently.
-            if (file) results[index] = file;
-            else failures += 1;
-          } catch {
-            // One missing asset cannot stop the drawing or its other assets.
-            failures += 1;
-          }
-        }
-      });
-      await Promise.all(workers);
-      if (activeHydrationSession.current !== hydrationSession) return [];
-      setAssetHydrationFailures(failures);
-      return results.filter((file): file is BinaryFileData => file !== null);
-    };
-  }, [assetHydrationAttempt, hydrationSession]);
+  const { readArtifactAsset, addImage, flushPendingLocalUpdates } = engine;
+  const images = useMemo(
+    () => (engineMode ? { readArtifactAsset, addImage, flushPendingLocalUpdates } : undefined),
+    [engineMode, readArtifactAsset, addImage, flushPendingLocalUpdates],
+  );
   const drawingChipState =
     engineMode && engine.deletedWhileEditing
       ? engine.goneCause!
@@ -359,25 +300,7 @@ export function DrawingView({
           onError={onButtonError}
         />
       ) : null}
-      {assetRefused ? (
-        <div
-          className="flex items-center justify-between gap-3 border-b border-line bg-panel-2 px-4 py-2 text-xs text-warning"
-          data-testid="drawing-assets-refused"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <TriangleAlert size={13} aria-hidden className="shrink-0" />
-            <span>dohc did not add this image. Shared sketches cannot include images yet.</span>
-          </span>
-          <IconButton
-            aria-label="Dismiss notice"
-            title="Dismiss"
-            onClick={() => setAssetRefused(false)}
-          >
-            <X size={13} aria-hidden />
-          </IconButton>
-        </div>
-      ) : null}
-      {assetHydrationFailures > 0 ? (
+      {imageLoadFailures > 0 ? (
         <div
           className="flex items-center justify-between gap-3 border-b border-line bg-panel-2 px-4 py-2 text-xs text-warning"
           data-testid="drawing-asset-hydration-error"
@@ -385,14 +308,14 @@ export function DrawingView({
           <span className="flex min-w-0 items-center gap-2">
             <TriangleAlert size={13} aria-hidden className="shrink-0" />
             <span>
-              dohc could not load {assetHydrationFailures}{" "}
-              {assetHydrationFailures === 1 ? "image" : "images"}.
+              dohc could not load {imageLoadFailures} {imageLoadFailures === 1 ? "image" : "images"}
+              .
             </span>
           </span>
           <SecondaryButton
             size="row"
             className="shrink-0"
-            onClick={() => setAssetHydrationAttempt((attempt) => attempt + 1)}
+            onClick={() => setImageLoadAttempt((attempt) => attempt + 1)}
           >
             Try again
           </SecondaryButton>
@@ -428,12 +351,13 @@ export function DrawingView({
               key={engineMode ? "engine-scene" : editor.valueRevision}
               document={document.value ?? parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
               sceneDoc={engine.doc ?? undefined}
-              hydrateAssets={hydrateAssets}
+              images={images}
+              onImageLoadFailures={setImageLoadFailures}
+              imageLoadAttempt={imageLoadAttempt}
               presence={presence}
               readOnly={canvasReadOnly}
               receivedShare={receivedShare}
               autoFocus={autoFocus}
-              onAssetRefusedChange={setAssetRefused}
               onChange={canvasReadOnly || engineMode ? undefined : editor.setDraft}
               onLazyChange={
                 canvasReadOnly || engineMode || hasPeerPane ? undefined : editor.setDraft

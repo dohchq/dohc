@@ -986,7 +986,9 @@ export function createSyncRelayHandler({
     ? createPhoneCanvasRoutes({
         storage,
         phoneCollections,
+        listRevision: datasetHost?.offlineAccessFingerprint,
         lookupUserDisplayName,
+        refreshMentionAccountNames,
         reads: { chatResolverFor },
         activity: discussionActivity,
         linkKey,

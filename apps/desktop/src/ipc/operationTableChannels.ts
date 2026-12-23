@@ -5,6 +5,7 @@ import type { OperationTablesBridge } from "./operationTables";
 export const OPERATION_TABLE_CHANNELS = {
   acceptShareHandoff: "desktop:accept-share-handoff",
   acknowledgeReportsNotice: "desktop:acknowledge-reports-notice",
+  addEngineYDocImage: "desktop:engine-ydoc-add-image",
   addRelayShareLink: "desktop:add-relay-share-link",
   allowDohcInT3Code: "desktop:allow-dohc-in-t3-code",
   answerAgentThreadQuestion: "desktop:answer-agent-thread-question",

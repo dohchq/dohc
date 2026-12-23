@@ -7,6 +7,8 @@ const sequence = z.number().int().nonnegative();
 const messageId = z.string().min(1);
 const page = z.object({
   ok: z.literal(true),
+  /** A server from before phones could post doesn't send this. */
+  canPost: z.boolean().default(false),
   olderCursor: sequence.nullable(),
   messages: z
     .array(
@@ -24,7 +26,9 @@ const page = z.object({
     )
     .max(40),
 });
+const receipt = z.object({ ok: z.literal(true), messageId });
 export type RoomPage = z.infer<typeof page>;
+export type RoomPost = { id: string; body: string };
 
 export function readRoom(
   client: ServerClient,
@@ -43,6 +47,16 @@ export function readRoom(
       return result;
     },
     undefined,
+    { signal },
+  );
+}
+
+export function postRoom(client: ServerClient, id: string, draft: RoomPost, signal: AbortSignal) {
+  return client.send(
+    "POST",
+    receivedCanvasPath(id) + "/room",
+    (body) => parse(receipt, body),
+    draft,
     { signal },
   );
 }

@@ -12,7 +12,6 @@ import "@excalidraw/excalidraw/index.css";
 import "./excalidrawTheme.css";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
-  BinaryFileData,
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
 } from "@excalidraw/excalidraw/types";
@@ -22,13 +21,13 @@ import type * as Y from "yjs";
 import type { ExcalidrawDocument } from "./excalidrawDocument";
 import { openLinkExternally } from "./linkActivation";
 import { ExcalidrawSceneBinding } from "./collab/excalidrawSceneAdapter";
+import { createSketchImages, type SketchImageStore } from "./collab/sketchImages";
 import {
   bindExcalidrawPresence,
   type ExcalidrawPointerUpdate,
   type ExcalidrawPresenceBinding,
   type ExcalidrawPresenceCollaboration,
 } from "./collab/excalidrawPresence";
-import { useAsyncResponseEffect } from "./useAsyncResponseEffect";
 import { useColorScheme } from "./useColorScheme";
 
 export type ExcalidrawCanvasProps = {
@@ -39,8 +38,10 @@ export type ExcalidrawCanvasProps = {
   onChange?: (serialized: string) => void;
   onLazyChange?: (serialize: () => string) => void;
   sceneDoc?: Y.Doc;
-  hydrateAssets?: () => Promise<readonly BinaryFileData[]>;
-  onAssetRefusedChange?: (refused: boolean) => void;
+  images?: SketchImageStore;
+  // How many images did not load. A higher `imageLoadAttempt` tries them again.
+  onImageLoadFailures?: (count: number) => void;
+  imageLoadAttempt?: number;
   presence?: ExcalidrawPresenceCollaboration & { topic: string };
 };
 
@@ -255,7 +256,21 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   // Y.Doc, and each pane must treat only its own transactions as local — the
   // other pane's edits are remote to this one and must render here.
   const localOrigin = useRef<symbol>(Symbol("dohc.localExcalidrawChange"));
-  const hydratedFileIds = useRef<Set<string>>(new Set());
+  const latestProps = useRef(props);
+  latestProps.current = props;
+  const sketchImages = useMemo(
+    () =>
+      sceneBinding &&
+      createSketchImages({
+        scene: sceneBinding,
+        origin: localOrigin.current,
+        getApi: () => apiRef.current,
+        store: () => latestProps.current.images,
+        canEdit: () => !readOnlyRef.current,
+        onLoadFailures: (count) => latestProps.current.onImageLoadFailures?.(count),
+      }),
+    [sceneBinding],
+  );
   const activeSceneBinding = useRef(sceneBinding);
   activeSceneBinding.current = sceneBinding;
   const pendingSceneChange = useRef<{
@@ -271,7 +286,6 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
   const sceneDocGeneration = useRef(0);
   if (boundSceneDoc.current !== props.sceneDoc) {
     boundSceneDoc.current = props.sceneDoc;
-    hydratedFileIds.current.clear();
     // Remount the canvas below. Excalidraw's imperative API can add files but
     // never remove them, so a replacement document that reuses a fileId would
     // otherwise show the retired lineage's bytes until — or forever, if — its
@@ -312,26 +326,24 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
           ? readyApi.getSceneElementsIncludingDeleted().map((e) => [e.id, e])
           : [],
       );
+      // An element's connections depend on what else has arrived, so each update restores the whole scene.
+      const elements = restoreUpdate(scene.elements as unknown as DrawnElement[], {
+        restoreElements,
+      }).map((element) => {
+        const edit = edited.get(element.id);
+        return edit && edit.version > element.version ? edit : element;
+      });
       readyApi.updateScene({
-        // An element's connections depend on what else has arrived, so each update restores the whole scene.
-        elements: restoreUpdate(scene.elements as unknown as DrawnElement[], {
-          restoreElements,
-        }).map((element) => {
-          const edit = edited.get(element.id);
-          return edit && edit.version > element.version ? edit : element;
-        }),
+        elements: (sketchImages?.shown(elements) ?? elements) as typeof elements,
         appState: scene.appState as unknown as Parameters<
           ExcalidrawImperativeAPI["updateScene"]
         >[0]["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
+      sketchImages?.load();
     },
-    [sceneBinding, readyApi],
+    [sceneBinding, sketchImages, readyApi],
   );
-  const renderSceneDocRef = useRef(renderSceneDoc);
-  renderSceneDocRef.current = renderSceneDoc;
-  const onAssetRefusedChangeRef = useRef(props.onAssetRefusedChange);
-  onAssetRefusedChangeRef.current = props.onAssetRefusedChange;
 
   useEffect(() => {
     const doc = props.sceneDoc;
@@ -341,10 +353,14 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
       renderSceneDoc(transaction);
     };
     doc.on("afterTransaction", onTransaction);
+    const stopImages = sketchImages?.connect();
     sceneBinding.refresh();
     renderSceneDoc();
-    return () => doc.off("afterTransaction", onTransaction);
-  }, [props.sceneDoc, readyApi, renderSceneDoc, sceneBinding]);
+    return () => {
+      stopImages?.();
+      doc.off("afterTransaction", onTransaction);
+    };
+  }, [props.sceneDoc, readyApi, renderSceneDoc, sceneBinding, sketchImages]);
 
   useEffect(() => {
     if (!readyApi) return;
@@ -372,29 +388,10 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     return stop;
   }, [readyApi]);
 
-  useAsyncResponseEffect(
-    () => {
-      hydratedFileIds.current.clear();
-      if (!props.sceneDoc || !props.hydrateAssets || !readyApi) return null;
-      return props.hydrateAssets();
-    },
-    {
-      onSuccess: (files) => {
-        if (!readyApi || apiRef.current !== readyApi) return;
-        for (const file of files) hydratedFileIds.current.add(file.id);
-        try {
-          readyApi.addFiles([...files]);
-        } catch {
-          // Asset hydration is optional. A rejected file cannot break the scene.
-        }
-      },
-      onError: () => {
-        if (!readyApi || apiRef.current !== readyApi) return;
-        props.onAssetRefusedChange?.(true);
-      },
-    },
-    [props.hydrateAssets, props.onAssetRefusedChange, props.sceneDoc, readyApi],
-  );
+  const imageLoadAttempt = props.imageLoadAttempt ?? 0;
+  useEffect(() => {
+    if (imageLoadAttempt > 0) sketchImages?.retry();
+  }, [imageLoadAttempt, sketchImages]);
 
   useEffect(() => {
     setPresenceBound(false);
@@ -435,11 +432,13 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
     };
   }, [props.presence, props.readOnly, props.sceneDoc, readyApi]);
 
+  const noImages = props.sceneDoc && (props.readOnly || props.receivedShare || !props.images);
+
   return (
     <div
       className="absolute inset-0"
       data-testid="excalidraw-canvas"
-      data-no-images={props.sceneDoc ? "" : undefined}
+      data-no-images={noImages ? "" : undefined}
     >
       <Excalidraw
         key={sceneDocGeneration.current}
@@ -487,8 +486,9 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
             export: false,
             toggleTheme: false,
           },
-          ...(props.sceneDoc ? { tools: { image: false } } : {}),
+          ...(noImages ? { tools: { image: false } } : {}),
         }}
+        generateIdForFile={sketchImages?.generateIdForFile}
         onChange={
           props.readOnly
             ? undefined
@@ -514,19 +514,7 @@ export default function ExcalidrawCanvas(props: ExcalidrawCanvasProps) {
                       ) {
                         return;
                       }
-                      const result = pending.binding.apply({
-                        elements: pending.elements,
-                        appState: pending.appState,
-                        files: pending.files,
-                        hydratedFileIds: hydratedFileIds.current,
-                        origin: localOrigin.current,
-                      });
-                      if (result.assetsRefused) {
-                        onAssetRefusedChangeRef.current?.(true);
-                        renderSceneDocRef.current();
-                      } else if (result.changed) {
-                        onAssetRefusedChangeRef.current?.(false);
-                      }
+                      sketchImages?.apply(pending);
                     });
                   }
                   return;

@@ -222,6 +222,7 @@ export interface FieldInputProps {
   /** On Android inside a Modal, wait for Modal.onShow before auto-opening the system date dialog. */
   readonly deferAutoOpenDate?: boolean;
   readonly autoFocus?: boolean;
+  readonly maxTextHeight?: number;
   readonly disabled?: boolean;
   readonly error?: string | null;
   readonly relationLabels?: Readonly<Record<string, string>>;
@@ -423,6 +424,8 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
         style={[
           styles.input,
           field.type === "text" && styles.multiline,
+          field.type === "text" &&
+            props.maxTextHeight != null && { maxHeight: props.maxTextHeight },
           {
             color: disabled ? theme.muted : theme.ink,
             borderColor: error ? theme.danger : theme.line,

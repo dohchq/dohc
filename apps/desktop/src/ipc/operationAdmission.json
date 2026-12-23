@@ -185,6 +185,7 @@
   "desktop:dismiss-share-capture-notice": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "share.capture.notice.dismiss" },
   "desktop:dismiss-access-saved-notice": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "share.access.saved.dismiss" },
   "desktop:engine-ydoc-retry-save": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "engineYDocSessionIpc.retrySave" }, "capability": "document.save.retry" },
+  "desktop:engine-ydoc-add-image": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "engineYDocSessionIpc.addImage" }, "capability": "document.image.add" },
   "desktop:update-share-direct-write-delivery": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "shareDirectWriteDelivery.sessionWorkspaceAndDocumentMatch" }, "capability": "share.direct.writes.feedback" },
   "desktop:typing-recovery": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "document.typing.recovery" },
   "desktop:list-set-aside-drafts": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "document.aside.list" },

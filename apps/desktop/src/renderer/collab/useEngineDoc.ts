@@ -157,10 +157,15 @@ export type UseEngineDoc = {
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
   }>;
+  // Store an image for a Sketch. The caller adds it to the document after.
+  addImage: EngineYDocBinding["addImage"];
   // Push every accepted renderer edit to main and wait for acknowledgement.
   // Explorer mutations await this before main settles the old-path session.
   flushPendingLocalUpdates: EngineYDocBinding["flushPendingLocalUpdates"];
 };
+
+const imageStoreUnavailable: EngineYDocBinding["addImage"] = () =>
+  Promise.resolve({ status: "unavailable" });
 
 export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
   const [deliveryRetry, setDeliveryRetry] = useState(0);
@@ -339,6 +344,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
               `Artifact asset ${descriptor.id} cannot load without a live document session.`,
             ),
           );
+  const addImage = outcome?.kind === "bound" ? outcome.addImage : imageStoreUnavailable;
   const flushPendingLocalUpdates =
     outcome?.kind === "bound" ? outcome.flushPendingLocalUpdates : () => Promise.resolve();
   const removalInProgress = outcome?.kind === "removal-in-progress" ? outcome.removal : null;
@@ -444,6 +450,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     removalInProgress,
     artifactAssets,
     readArtifactAsset,
+    addImage,
     flushPendingLocalUpdates,
   };
 }

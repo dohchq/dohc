@@ -9559,6 +9559,53 @@ export const ReadEngineYDocArtifactAssetResult = z.object({
 });
 export type ReadEngineYDocArtifactAssetResult = z.infer<typeof ReadEngineYDocArtifactAssetResult>;
 
+export const AddEngineYDocImagePayload = z.object({
+  workspaceId: WORKSPACE_ID,
+  sessionId: ENGINE_YDOC_SESSION_ID,
+  id: z.string().min(1).max(256),
+  mimeType: z.string().min(1).max(100),
+  created: z.number().int().nonnegative(),
+  bytes: z.custom<Uint8Array>(
+    (value) =>
+      value instanceof Uint8Array &&
+      value.byteLength > 0 &&
+      value.byteLength <= MAX_VERSIONED_BINARY_FILE_BYTES,
+    `An image must hold 1 to ${MAX_VERSIONED_BINARY_FILE_BYTES} bytes.`,
+  ),
+  // The saved size of images stored earlier that the Sketch does not show yet.
+  reservedBytes: z.number().int().nonnegative(),
+});
+export type AddEngineYDocImagePayload = z.infer<typeof AddEngineYDocImagePayload>;
+
+// "stored" carries the record the editor writes into the Sketch beside the
+// image. "too-large" gives the size the saved Sketch would reach.
+export const AddEngineYDocImageResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("stored"), asset: ARTIFACT_ASSET_DESCRIPTOR }),
+  z.object({
+    status: z.literal("too-large"),
+    actualBytes: z.number().int().positive(),
+    limitBytes: z.number().int().positive(),
+  }),
+  // The session closed, or its Sketch no longer takes edits.
+  z.object({ status: z.literal("unavailable") }),
+]);
+export type AddEngineYDocImageResult = z.infer<typeof AddEngineYDocImageResult>;
+
+export const engineYDocImageOperations = {
+  addEngineYDocImage: {
+    capabilityId: "document.image.add",
+    scope: "workspace",
+    handlerCheck: {
+      check: "engineYDocSessionIpc.addImage",
+      reason: "Stores only into the document session this window opened.",
+    },
+    channel: "desktop:engine-ydoc-add-image",
+    payload: AddEngineYDocImagePayload,
+    result: AddEngineYDocImageResult,
+    guard: "trusted-sender",
+  },
+} satisfies OperationTable;
+
 export const ApplyEngineYDocUpdatePayload = z.object({
   sessionId: ENGINE_YDOC_SESSION_ID,
   requestId: z.string().uuid(),

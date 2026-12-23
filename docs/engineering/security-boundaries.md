@@ -672,12 +672,14 @@ It does not open web content, resolve links, or write to the owner's files.
 An authorized recipient can see the preview limit and the saved file's byte
 count or a lower bound on visible files. Neither reports the owner's quota.
 
-The phone reads the Room at
+The phone reads the Room or posts text at
 `/sync/account/received-canvases/:shareId/room`. The relay resolves the linked
 chat grant and checks both grants for the same named recipient, owner and
 workspace. The channel must be the ordinary chat in this canvas folder. View
-allows reading. This route takes no posts. The phone clears history on
-backgrounding.
+allows reading. Posting also requires Comment or Edit and a writable Room.
+The relay stamps the human author, checks both grants again at commit and
+binds retries to the original message. The phone keeps a draft in memory
+and retries only when the person asks. It clears history on backgrounding.
 
 The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
 The relay supplies the workspace and grant from the invitation. Only this
@@ -687,6 +689,19 @@ operations. Its cursor names a visible list. Descriptions and record pages use
 the same Collection operations as other phones, including the checks on
 relation labels. The phone displays the current page in memory and clears it
 when it leaves the foreground or a refresh fails.
+
+Only an Edit invitation with an explicit operation for that table allows
+record changes. The phone can create or delete one record or edit one field
+at a time. It cannot change relations or attachments. The relay checks the
+session, invitation, list grants and rules again before committing. A change
+names the access revision from the description and, for edits and deletions,
+the version the person saw. Older servers without an access revision stay
+read-only. Undo submits a new edit against the saved version.
+
+If the reply is lost, the change may already have saved. The phone keeps
+the request and its original key in memory until the person retries, discards
+it or leaves the session. It never queues a retry on disk. After the app
+quits, check the list before creating the same record again.
 
 ## A phone lists only the workspaces its account owns
 

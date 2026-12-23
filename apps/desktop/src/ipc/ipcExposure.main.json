@@ -107,6 +107,7 @@
     "desktop:download-update",
     "desktop:end-agent-run",
     "desktop:engine-ydoc-acknowledge-lineage-replacement",
+    "desktop:engine-ydoc-add-image",
     "desktop:engine-ydoc-apply-update",
     "desktop:engine-ydoc-close",
     "desktop:engine-ydoc-lineage-replacement",
