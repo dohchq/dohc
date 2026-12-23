@@ -234,6 +234,10 @@ export function registerCloudIpcHandlers<
     desktopMarks,
   } = dependencies;
 
+  // A sign-in was saved, but its credentials couldn't be read then, so homes
+  // that already sync have no engine until a later read of them works.
+  let reconcileOwed = false;
+
   registerHandler(CHANNELS.cloudLoginStart, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudLoginStartPayload.parse(payload ?? {});
@@ -254,7 +258,12 @@ export function registerCloudIpcHandlers<
       // cleared: the immediate broadcast says where the session is going, so
       // a same-account rotation carries the same key and mounted views keep
       // their rows instead of reading a signed-out interim as a switch.
-      const incomingKey = chatShareSessionKey(await cloudLogin().credentials());
+      // A read that fails here fails again below, which this handler reports.
+      const incomingKey = chatShareSessionKey(
+        await cloudLogin()
+          .credentials()
+          .catch(() => null),
+      );
       // A completed login can rotate the bearer token without changing the
       // server or user id. Rebuild every relay-bound engine from the new
       // credential snapshot instead of letting an existing engine keep the
@@ -264,7 +273,11 @@ export function registerCloudIpcHandlers<
         stopEngines: async () => await activity.stopEngines(),
         closeRelayTransportWorkspaces: async () =>
           await closeAllRelayTransportWorkspaces({ accountChanged: true }),
-        refreshCredentialCache: async () => await refreshCredentialCache(),
+        refreshCredentialCache: async () => {
+          reconcileOwed = true;
+          await refreshCredentialCache();
+          reconcileOwed = false;
+        },
         // Attach engines to already-open cloud-enabled workspaces that were
         // opened local-only because no session existed yet.
         reconcileCloud: () => {
@@ -281,6 +294,10 @@ export function registerCloudIpcHandlers<
     const input = CloudStatusPayload.parse(payload ?? {});
     const status = await cloudLogin().status();
     await warmCredentialCache();
+    if (reconcileOwed && currentCredentials() && !dependencies.sessionChanging()) {
+      reconcileOwed = false;
+      reconcileCloud();
+    }
     let workspace: RegistryEntry | undefined;
     let workspaceSecretState: WorkspaceSecretState | undefined;
     if (input.workspaceId) {

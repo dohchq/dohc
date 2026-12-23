@@ -655,6 +655,19 @@ describe("registered cloud handlers", () => {
     },
   );
 
+  it("starts the homes that already sync once a sign-in it couldn't read at first can be read", async () => {
+    const h = await harness();
+    h.login.poll.mockResolvedValue({ status: "complete", email: credentials.email });
+    const locked = new Error("The keychain is locked.");
+    h.login.credentials.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+    await expect(h.invoke(CHANNELS.cloudLoginPoll, { attempt: 1 })).rejects.toThrow("keychain");
+    expect(h.steps).not.toContain("reconcile");
+    await h.invoke(CHANNELS.cloudStatus, {});
+    expect(h.steps.filter((step) => step === "reconcile")).toHaveLength(1);
+    await h.invoke(CHANNELS.cloudStatus, {});
+    expect(h.steps.filter((step) => step === "reconcile")).toHaveLength(1);
+  });
+
   it("keeps the server's key copy when a saved home turns sync on again without a passphrase", async () => {
     const h = await harness();
     h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };

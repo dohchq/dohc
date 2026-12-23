@@ -104,6 +104,7 @@ beforeEach(() => {
   bridgeMock.cloudEnableSync.mockReset().mockResolvedValue(undefined);
   bridgeMock.cloudStopSync.mockReset().mockResolvedValue(stopped("ws-1"));
   bridgeMock.cloudLogout.mockReset().mockResolvedValue(undefined);
+  bridgeMock.cloudStatus.mockReset().mockResolvedValue(SIGNED_IN);
   lease.stop.mockReset().mockReturnValue(lease.keepAgain);
 });
 
@@ -676,6 +677,75 @@ describe("Turn on dohc Drive", () => {
     );
     expect(screen.queryByText(/keep working locally/i)).toBeNull();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+  });
+
+  describe("when the sign-in finishes but this page can't go on to sync", () => {
+    const signedInOnly = "You're signed in to dohc Drive, but this home isn't syncing yet.";
+    const onDrive = { ...SIGNED_IN, serverUrl: DRIVE_SERVER_ORIGIN };
+    beforeEach(() => {
+      vi.useFakeTimers();
+      bridgeMock.cloudStatus.mockReset().mockResolvedValue(onDrive);
+    });
+
+    it("says so when the page closed during the last check, and never starts sync itself", async () => {
+      const settings = cloud(SIGNED_OUT);
+      const { unmount } = await startDrive(settings);
+      let answer!: (value: unknown) => void;
+      bridgeMock.cloudLoginPoll.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      unmount();
+      await act(async () => answer({ status: "complete", email: "sam@hollis.studio" }));
+      expect(settings.onChanged).toHaveBeenCalled();
+      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: signedInOnly }),
+      );
+      // Try again opens this page, where the person turns sync on.
+      expect(vi.mocked(settings.onError).mock.calls[0]![0].retry?.()).toBe(false);
+      expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      "says so when main fails after saving the sign-in, and Try again syncs (shell knows first: %s)",
+      async (shellKnows) => {
+        const settings = cloud(SIGNED_OUT);
+        const { rerender } = await startDrive(settings);
+        bridgeMock.cloudLoginPoll.mockImplementationOnce(async () => {
+          if (shellKnows)
+            rerender(
+              <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status: onDrive }} />,
+            );
+          throw new Error("could not read the saved session");
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: signedInOnly }),
+        );
+        expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+        await act(async () => {
+          expect(vi.mocked(settings.onError).mock.calls[0]![0].retry?.()).toBe(true);
+        });
+        expect(bridgeMock.cloudEnableSync).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ workspaceId: "ws-1", loginAttempt: 7 }),
+        );
+      },
+    );
+
+    it("says nothing about it when another server's sign-in took over", async () => {
+      bridgeMock.cloudStatus.mockResolvedValue(SIGNED_IN);
+      const settings = cloud(SIGNED_OUT);
+      await startDrive(settings);
+      bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "Server sign-in was cancelled." }),
+      );
+    });
   });
 
   it("offers the workspace's own server, not Drive, when it syncs with another one", () => {

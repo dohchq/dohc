@@ -329,6 +329,23 @@ export function CloudSyncSettings(props: {
     };
     // Main resumes a home that already syncs, unless it was paused meanwhile.
     const syncsNext = !props.sharedView && !sync.workspaceSynced;
+    // The sign-in finished, but this page couldn't go on to sync. Closing the
+    // page leaves setup, so sync never starts by itself afterwards.
+    const signedInOnly = (attempt: number, cause?: unknown) => {
+      cloud.onChanged();
+      cloud.onError({
+        message: `You're signed in to dohc Drive, but ${home} isn't syncing yet.`,
+        cause,
+        serverUrl: null,
+        retry: () => {
+          if (!here()) return false;
+          void enableSync({ loginAttempt: attempt });
+          return true;
+        },
+      });
+    };
+    // The sign-in whose answer this page last asked for.
+    let asked: number | null = null;
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
@@ -344,8 +361,13 @@ export function CloudSyncSettings(props: {
         await new Promise((resolve) => setTimeout(resolve, DRIVE_POLL_MS));
         if (!here()) return;
         if (connected.current) return stop();
+        asked = started.attempt;
         const result = await bridge().cloudLoginPoll({ attempt: started.attempt });
-        if (!here()) return;
+        asked = null;
+        if (!here()) {
+          if (result.status === "complete" && syncsNext) signedInOnly(started.attempt);
+          return;
+        }
         if (result.status === "pending") continue;
         if (result.status !== "complete") {
           setDrive({
@@ -363,6 +385,17 @@ export function CloudSyncSettings(props: {
       cloud.onChanged();
       if (syncsNext) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
+      // Main can save the sign-in and then fail to finish the change to it.
+      if (asked !== null && syncsNext) {
+        const now = await bridge()
+          .cloudStatus({})
+          .catch(() => null);
+        if (now?.connected && now.serverUrl === DRIVE_SERVER_ORIGIN) {
+          if (here()) setDrive({ kind: "idle" });
+          signedInOnly(asked, cause);
+          return;
+        }
+      }
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
       if (connected.current) return stop();
