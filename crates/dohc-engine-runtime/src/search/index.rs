@@ -49,7 +49,8 @@ const SEARCH_INDEX_BUILDING: i64 = -3;
 
 /// How long one build step may hold the writer. A step ends with the row that
 /// passes it. Each step is a commit, and FTS5 merges what each commit adds, so
-/// 5 ms steps made a build from nothing about three times slower than these.
+/// shorter steps make a build from nothing slower: about half as long again at
+/// 5 ms.
 const SEARCH_INDEX_STEP: Duration = Duration::from_millis(25);
 
 /// Keys a sweep reads before it deletes from the table it walks.
