@@ -171,8 +171,42 @@ function isFlagged(record: CollectionRecord): boolean {
   return record.values.some((entry) => entry.validation.status === "flagged");
 }
 
+function CardCheckbox({
+  recordId,
+  status,
+  checked,
+  onToggle,
+  children,
+}: {
+  recordId: string;
+  status: TableCellStatus | undefined;
+  checked: boolean;
+  onToggle: (next: boolean) => void;
+  children: ReactNode;
+}) {
+  const box = useTickLanding<HTMLButtonElement>(recordId, status);
+  return (
+    <button
+      ref={box}
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      className={`-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors duration-75 hover:bg-hover ${checked ? "text-ink" : "text-subtle"}`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        noteTick(box.current, !checked);
+        onToggle(!checked);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 /** One field on a card: its value, with its name on hover. A checkbox names itself. */
 function CardProperty({
+  recordId,
   field,
   label,
   indexed,
@@ -180,6 +214,7 @@ function CardProperty({
   personLabel,
   onToggle,
 }: {
+  recordId: string;
   field: FieldDefinition;
   label: string;
   indexed: CollectionIndexedValue | undefined;
@@ -187,29 +222,16 @@ function CardProperty({
   personLabel?: PersonLabel;
   onToggle?: (next: boolean) => void;
 }) {
-  const ticks = useRef(new Set<string>());
-  const box = useTickLanding<SVGSVGElement>(ticks, field.name, status);
   const value = indexed?.value ?? null;
   if (field.type === "checkbox") {
     const checked = value === true;
     const Icon = checked ? CheckSquare : Square;
     if (onToggle) {
       return (
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={checked}
-          className={`-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors duration-75 hover:bg-hover ${checked ? "text-ink" : "text-subtle"}`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            noteTick(ticks, field.name, !checked);
-            onToggle(!checked);
-          }}
-        >
-          <Icon ref={box} size={13} strokeWidth={1.9} aria-hidden />
+        <CardCheckbox recordId={recordId} status={status} checked={checked} onToggle={onToggle}>
+          <Icon size={13} strokeWidth={1.9} aria-hidden />
           {label}
-        </button>
+        </CardCheckbox>
       );
     }
     return (
@@ -388,6 +410,7 @@ function BoardCardBody({
           {chips.map(({ field, indexed }) => (
             <CardProperty
               key={field.name}
+              recordId={record.id}
               field={field}
               label={fieldLabel?.(field.name) ?? field.name}
               indexed={indexed}

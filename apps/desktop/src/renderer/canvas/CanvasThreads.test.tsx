@@ -147,6 +147,8 @@ it("settles the last reply once when a run seen here finishes, and at no other t
     await reads({ ...main, status: "running" });
     const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
     fireEvent(document, new Event("visibilitychange"));
+    // A read already on its way says the same, and doesn't bring the run back.
+    await reads({ ...main, status: "running" });
     hidden.mockRestore();
     await reads(main);
     expect(settle).toHaveBeenCalledOnce();

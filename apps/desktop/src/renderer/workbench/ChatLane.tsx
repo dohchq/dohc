@@ -140,6 +140,12 @@ export function ChatLane(props: {
   const { room } = props;
   const channelId = props.channel.id;
   const dispatchPaused = props.dispatchPaused === true;
+  // The message settling into place: one this person sent, or the last of an agent's run.
+  const [settledMessageId, setSettledMessageId] = useState<string | null>(null);
+  // While the window is away, the motion would wait for it and play late.
+  const settle = (messageId: string) => {
+    if (!document.hidden) setSettledMessageId(messageId);
+  };
   const view = useChatThreadView({
     workspaceId,
     scope: { lane: channelId, withPosts: false },
@@ -149,6 +155,7 @@ export function ChatLane(props: {
     focusMessageId,
     retryWords: "dohc could not start your agent's run again.",
     onError,
+    onAnswered: settle,
   });
   const { show, refresh, stop, resume, retryRun, readAgain, answer: sendAnswer } = view;
   const { loading, failed, gone, dispatch, firstUnreadMessageId } = view;
@@ -251,8 +258,6 @@ export function ChatLane(props: {
     return () => cancelAnimationFrame(frame);
   }, [flashMessageId]);
 
-  // The message settling into place: one this person sent, or the last of an agent's run.
-  const [settledMessageId, setSettledMessageId] = useState<string | null>(null);
   useEffect(() => {
     if (settledMessageId === null) return;
     const timer = window.setTimeout(() => setSettledMessageId(null), SETTLE_MS);
@@ -262,11 +267,13 @@ export function ChatLane(props: {
   useEffect(() => {
     if (liveRunId !== null) seenRuns.current.add(liveRunId);
     if (seenRuns.current.size === 0) return;
+    let last: string | undefined;
     for (const message of messages.toReversed()) {
       const run = runs[message.id];
       if (run?.endedAtMs === undefined || !seenRuns.current.delete(run.runId)) continue;
-      if (run.exitCode === 0) setSettledMessageId(message.id);
+      if (run.exitCode === 0) last ??= message.id;
     }
+    if (last !== undefined) settle(last);
   }, [liveRunId, messages, runs]);
 
   const pending = usePendingSends();
@@ -305,7 +312,7 @@ export function ChatLane(props: {
       ...(saved.thread ? { thread: saved.thread } : {}),
       ...(message ? { message } : {}),
     });
-    setSettledMessageId(saved.id);
+    settle(saved.id);
     void refresh(saved.threadId);
   });
 

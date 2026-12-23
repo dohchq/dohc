@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { RecordProperties, type RecordPropertiesProps } from "./RecordProperties";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
@@ -261,6 +261,8 @@ describe("a record's properties", () => {
   });
 
   it("lands a ticked box when its save is confirmed, and not for another record", () => {
+    vi.useFakeTimers();
+    onTestFinished(() => void vi.useRealTimers());
     const { store, set } = statusStore();
     const view = renderProperties({ cellStatuses: store });
     const box = () => within(row("done")).getByRole("checkbox");
@@ -269,7 +271,8 @@ describe("a record's properties", () => {
     expect(box().classList.contains("dohc-landed")).toBe(false);
     set({});
     expect(box().classList.contains("dohc-landed")).toBe(true);
-    fireEvent.animationEnd(box());
+    vi.advanceTimersByTime(300);
+    expect(box().classList.contains("dohc-landed")).toBe(false);
 
     fireEvent.click(box());
     set({ "rec-a:done": { state: "pending", value: true } });

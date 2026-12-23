@@ -60,7 +60,7 @@ import {
   type RelationChipWrapper,
 } from "./cells";
 import { composing, pickerWidth, type CellMove, type TablePerson } from "./pickers";
-import { noteTick, tickKey, useTickLanding, type Ticks } from "../useTickLanding";
+import { noteTick } from "../useTickLanding";
 
 /**
  * One inline edit, surfaced for the host to apply through its own write path
@@ -840,7 +840,6 @@ function CellContent(props: {
   editable: boolean;
   /** Takes a checkbox's toggle. Absent, the box is disabled. */
   onToggle: ((change: CollectionCellChange) => number) | undefined;
-  ticks: Ticks;
   personLabel: ((userId: string) => string | null) | undefined;
   onOpenLink: ((url: string) => void) | undefined;
   onOpenRelation:
@@ -857,7 +856,6 @@ function CellContent(props: {
   const changeMark = useSyncExternalStore(changeMarks.subscribe, () =>
     changeMarks.getCell(record.id, field.name),
   );
-  const box = useTickLanding<HTMLInputElement>(props.ticks, tickKey(record.id, field.name), status);
   const content = host ? (
     host.cell(record)
   ) : (
@@ -868,20 +866,20 @@ function CellContent(props: {
       personLabel={props.personLabel}
       onChange={
         onToggle
-          ? (value) => {
-              noteTick(props.ticks, tickKey(record.id, field.name), value === true);
-              onToggle({ recordId: record.id, recordPath: record.path, field: field.name, value });
-            }
+          ? (value) =>
+              onToggle({ recordId: record.id, recordPath: record.path, field: field.name, value })
           : undefined
       }
-      boxRef={box}
+      recordId={record.id}
+      status={status}
       editable={props.editable}
       onOpenLink={props.onOpenLink}
       onOpenRelation={onOpenRelation ? (target) => onOpenRelation(target, record) : undefined}
       wrapRelationChip={props.wrapRelationChip}
     />
   );
-  if (!status && !changeMark) return content;
+  // A checkbox keeps its element from the tick to the save, to land on.
+  if (!status && !changeMark && field.type !== "checkbox") return content;
   const tintClass =
     changeMark && (!status || status.state === "pending")
       ? changeMark.actorKind === "agent"
@@ -1240,7 +1238,6 @@ export function TableView({
   const { selected, setSelected, range, extend } = useTableSelection(ordered, fields);
   const anchor = range?.origin ?? selected;
 
-  const ticks = useRef(new Set<string>());
   const renderCell = useCallback(
     (record: CollectionRecord, field: FieldDefinition) => {
       if (field.type === "button" && renderButton) return renderButton(field, record);
@@ -1286,7 +1283,6 @@ export function TableView({
           host={host}
           editable={editable}
           onToggle={edits ? onCellChange : undefined}
-          ticks={ticks}
           personLabel={personLabel}
           onOpenLink={onOpenLink}
           onOpenRelation={onOpenRelation}
@@ -2166,7 +2162,7 @@ export function TableView({
       )?.value ?? null;
     if (field.type === "checkbox" && (key === "Enter" || key === " ")) {
       event.preventDefault();
-      noteTick(ticks, tickKey(record.id, field.name), value !== true);
+      noteTick(selectedCellElement()?.querySelector("input[type=checkbox]"), value !== true);
       return onCellChange({ ...cell, value: value !== true });
     }
     if (key === " ") return;

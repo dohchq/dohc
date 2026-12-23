@@ -510,7 +510,8 @@ export function ThreadedChat(props: {
             mentionCandidates={mentionCandidates}
             onOpenPath={props.onOpenPath}
             flashMessageId={props.flashMessageId}
-            settledMessageId={props.settledMessageId}
+            // An open thread shows its first message too, and that copy settles.
+            settledMessageId={props.settledMessageId === openRootId ? null : props.settledMessageId}
             reactionControls={props.reactionControls}
             renderMessageFooter={renderStreamFooter}
             rowActions={streamActions}

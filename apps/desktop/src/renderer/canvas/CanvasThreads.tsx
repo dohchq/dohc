@@ -201,18 +201,19 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
   }, [view?.messages]);
   // Only a run seen at work here settles, so opening a thread or coming back to it never replays one.
-  const seenRunning = useRef<string>(undefined);
+  // Another thread always draws once without a view, which forgets the last one.
+  const seenRunning = useRef(false);
   useLayoutEffect(() => {
-    if (!view) return;
-    const ran = seenRunning.current === draftKey;
-    seenRunning.current = view.status === "running" ? draftKey : undefined;
-    if (!ran || view.waiting || (view.status !== "idle" && view.status !== "completed")) return;
+    const ran = seenRunning.current;
+    seenRunning.current = view?.status === "running" && !document.hidden;
+    if (!view || !ran || view.waiting || (view.status !== "idle" && view.status !== "completed"))
+      return;
     const last = log.current?.querySelector(":scope > [data-author=agent]:last-child");
     if (last) animate(last, [{ transform: "translateY(6px)" }, { transform: "none" }], "move");
-  }, [view, draftKey]);
+  }, [view]);
   useEffect(() => {
     const hide = () => {
-      if (document.hidden) seenRunning.current = undefined;
+      if (document.hidden) seenRunning.current = false;
     };
     document.addEventListener("visibilitychange", hide);
     return () => document.removeEventListener("visibilitychange", hide);
