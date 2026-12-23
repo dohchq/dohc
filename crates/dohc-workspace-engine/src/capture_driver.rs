@@ -1782,9 +1782,12 @@ async fn manifest_seed(
                     && hints.stat_hints.saw(&entry.path, entry.size, &entry.sha256)
             })
             .collect();
-        if hints.exact_names {
+        if hints.provable_only && !added.is_empty() {
             let root = root.to_path_buf();
-            added = tokio::task::spawn_blocking(move || stored_or_gone(&root, added))
+            let heads = entries.iter().chain(&added);
+            let heads: std::collections::HashSet<_> =
+                heads.map(|entry| entry.path.clone()).collect();
+            added = tokio::task::spawn_blocking(move || stored_or_gone(&root, added, &heads))
                 .await
                 .unwrap_or_default();
         }
@@ -2427,11 +2430,11 @@ struct StatHintsState {
 struct SeedHints {
     stat_hints: StatHints,
     file_ids: FileIds,
-    /// Leave off a head only these hints would add when the disk still reaches
-    /// its file another way (see [`stored_or_gone`]). The scan before a
+    /// Leave off a head only these hints would add when the scan can't prove
+    /// what became of its file (see [`stored_or_gone`]). The scan before a
     /// version change sets this, because a deletion it can't prove refuses the
     /// change.
-    exact_names: bool,
+    provable_only: bool,
 }
 
 /// The sidecars as a layer starts: what they give the seed, the digest of
@@ -2466,7 +2469,7 @@ async fn load_seed_hints(actor: &ActorHandle, workspace_id: &str, root: &Path) -
             hints: SeedHints {
                 stat_hints,
                 file_ids,
-                exact_names: false,
+                provable_only: false,
             },
             stat_hints_digest,
             file_ids_digest,
@@ -2506,7 +2509,7 @@ async fn last_look(
     SeedHints {
         stat_hints: look.without_mtimes(),
         file_ids: FileIds::default(),
-        exact_names: true,
+        provable_only: true,
     }
 }
 

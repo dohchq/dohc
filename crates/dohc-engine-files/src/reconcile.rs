@@ -107,6 +107,10 @@ pub fn marker_step_order(path: &str, deleting: bool) -> (u8, usize) {
 pub struct Respelling {
     pub path: String,
     pub sha256: String,
+    /// The bytes capture last saw under the old spelling. `None` when it saw
+    /// none, or when several old spellings now reach this one file, so none of
+    /// them alone is the file.
+    pub seen_sha256: Option<String>,
 }
 
 /// A reconcile plan: the ordered capture ops plus the generation transition.
@@ -254,6 +258,7 @@ impl ReconcilePlan {
                         Respelling {
                             path: stored,
                             sha256,
+                            seen_sha256: None,
                         },
                     );
                 }
@@ -453,7 +458,7 @@ pub fn stored_under_other_spelling(root: &Path, relative: &str) -> bool {
 /// The spelling under which `relative`'s entry is stored, when that differs
 /// from `relative` only in case or Unicode normalization. See
 /// [`stored_under_other_spelling`]. NTFS keeps normalization forms distinct.
-fn stored_spelling(root: &Path, relative: &str) -> Option<String> {
+pub fn stored_spelling(root: &Path, relative: &str) -> Option<String> {
     let root = root.canonicalize().ok()?;
     stored_spelling_in(&root, relative)
 }
@@ -1342,6 +1347,15 @@ impl ReconcileController {
             degraded,
             degraded_paths,
         );
+        let mut spellings: BTreeMap<String, usize> = BTreeMap::new();
+        for to in plan.respelled_retires.values() {
+            *spellings.entry(to.path.clone()).or_default() += 1;
+        }
+        for (from, to) in &mut plan.respelled_retires {
+            if spellings.get(&to.path) == Some(&1) {
+                to.seen_sha256 = removed_sha256.get(from).cloned();
+            }
+        }
         plan.removed_sha256 = removed_sha256;
         self.outstanding = true;
         self.outstanding_scoped = false;

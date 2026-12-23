@@ -1,13 +1,13 @@
 //! Whether History can record a move capture saw outside dohc as a rename.
 
-use super::capture_write::capture_producer_id;
+use super::capture_write::{capture_producer_id, refused_recovery_occupies};
 use super::{
     CAPTURE_ORIGIN, alias_object_id, derive_capture_moment_id, get_snapshot_meta, hash_fields,
     hash_optional_text_fields, head_on_disk_at, next_moment_order, tracked_file_takes_text_name,
     validate_addressable_plaintext_path, validate_plaintext_storable_path, version_is_active,
 };
 use crate::error::DomainError;
-use crate::records::{CaptureMove, CaptureMoveRefusal, RenameTextFile};
+use crate::records::{CaptureMove, CaptureMoveKind, CaptureMoveRefusal, RenameTextFile};
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use rusqlite::{Connection, Transaction, params};
 
@@ -31,8 +31,11 @@ const CLAIMED_SQL: &str = "SELECT \
 /// the old head is the active version's, counted as on disk by
 /// [`head_on_disk_at`] and holding the moved bytes, and nothing else claims
 /// either path: no pending write, capture hold, open conflict or file at the
-/// new path. The caller checks the disk and live documents, then records the
-/// rename with [`super::rename_text_in_tx`] in the same transaction.
+/// new path. A new spelling of the same name needs no such count, because the
+/// file is still there and capture saw it hold the head's bytes, unless the
+/// head never reached the disk (see [`refused_recovery_occupies`]). The caller
+/// checks the disk and live documents, then records the rename with
+/// [`super::rename_text_in_tx`] in the same transaction.
 pub fn capture_move_admit_in_tx(
     tx: &Transaction<'_>,
     input: &CaptureMove,
@@ -57,15 +60,26 @@ pub fn capture_move_admit_in_tx(
     let Some(head) = get_snapshot_meta(tx, ws, ver, &object_id)? else {
         return Ok(Err(Refusal::NoHead));
     };
-    if !head_on_disk_at(tx, ws, ver, from)? {
-        return Ok(Err(Refusal::NotOnDisk));
-    }
+    let kind = match &input.kind {
+        CaptureMoveKind::Moved { content_kind } => {
+            if !head_on_disk_at(tx, ws, ver, from)? {
+                return Ok(Err(Refusal::NotOnDisk));
+            }
+            content_kind
+        }
+        CaptureMoveKind::Respelled => {
+            if refused_recovery_occupies(tx, ws, ver, Some(&object_id), from)? {
+                return Ok(Err(Refusal::NotOnDisk));
+            }
+            &head.content_kind
+        }
+    };
     let sha = if head.content_kind == "binary" {
         head.binary_sha256
     } else {
         head.blob_sha256
     };
-    if head.content_kind != input.content_kind || sha.as_deref() != Some(input.sha256.as_str()) {
+    if head.content_kind != *kind || sha.as_deref() != Some(input.sha256.as_str()) {
         return Ok(Err(Refusal::ContentChanged));
     }
     if alias_object_id(tx, ws, ver, to)?.is_some() {
