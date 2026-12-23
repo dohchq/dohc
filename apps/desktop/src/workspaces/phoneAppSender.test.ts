@@ -71,6 +71,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     signedIn: true,
     onMain: true,
     atHead: true,
+    uploadRefused: false,
     synced: true,
     unavailable: false,
     hang: false,
@@ -179,7 +180,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
   const upload = vi.fn(async () => {});
   const changed = vi.fn();
   const sync = vi.fn(async () => {
-    sender.pulled("ws", false);
+    sender.pulled("ws", false, state.uploadRefused);
     return state.atHead;
   });
   const reportSignOut = (): void => {
@@ -316,6 +317,30 @@ describe("createPhoneAppSender", () => {
       capabilities: [],
     });
     expect(test.sender.notSent("ws")).toEqual([]);
+  });
+
+  it("waits for room on the server, then sends an app that arrived meanwhile", async () => {
+    vi.useFakeTimers();
+    const test = harness({
+      files: html("apps/trip"),
+      revisions: { "apps/trip": "r1" },
+      delayMs: 10,
+    });
+    await test.sender.run("ws");
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    test.sync.mockClear();
+    Object.assign(test.state, { uploadRefused: true, atHead: false });
+    test.state.revisions["apps/trip"] = "r2";
+    for (let pull = 0; pull < 3; pull++) {
+      test.sender.pulled("ws", true, true);
+      await vi.advanceTimersByTimeAsync(1_000);
+    }
+    expect(test.sync).not.toHaveBeenCalled();
+    Object.assign(test.state, { uploadRefused: false, atHead: true });
+    test.sender.pulled("ws", false);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(test.posts.at(-1)!.body.candidate).toMatchObject({ sourceRevision: "r2" });
   });
 
   it("stops uploading and forgets its rows when the account signs out mid-send", async () => {

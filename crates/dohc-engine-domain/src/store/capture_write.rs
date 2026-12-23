@@ -728,24 +728,29 @@ pub fn capture_retire_absent_in_tx(
 /// still holds the bytes found at `to` (`to_sha256`), nothing is waiting to
 /// materialize at either spelling, and no head lives at `to`. Otherwise the
 /// respell is unproven and the head stays: the retire fails with
-/// [`DomainError::WritePreconditionFailed`] and changes nothing.
+/// [`DomainError::WritePreconditionFailed`] and changes nothing. `None` when
+/// capture does not count that head as on disk. It stays too, but the old
+/// spelling is not capture's to retire, so there is nothing to refuse.
 pub fn capture_retire_respelled_in_tx(
     tx: &Transaction<'_>,
     input: &CaptureRetire,
     to: &str,
     to_sha256: &str,
-) -> Result<CaptureRetireResult, DomainError> {
+) -> Result<Option<CaptureRetireResult>, DomainError> {
     if alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?.is_none() {
-        return capture_retire_in_tx(tx, input);
+        return capture_retire_in_tx(tx, input).map(Some);
     }
     if !respell_keeps_content(tx, input, to, to_sha256)? {
+        if input.only_if_capture_origin && !head_on_disk(tx, input)? {
+            return Ok(None);
+        }
         return Err(DomainError::WritePreconditionFailed {
             current_sha256: None,
         });
     }
     let mut input = input.clone();
     input.only_if_capture_origin = false;
-    capture_retire_in_tx(tx, &input)
+    capture_retire_in_tx(tx, &input).map(Some)
 }
 
 fn respell_keeps_content(
@@ -2653,7 +2658,7 @@ fn refuse_unclaimable_head(
 /// and `repair_conflicted_ydoc_recoveries` then moves the copy to the next
 /// free name. A placed, pending, replaced, renamed or deleted copy fails this
 /// test and keeps the ordinary first-sight refusal.
-fn refused_recovery_occupies(
+pub(super) fn refused_recovery_occupies(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
@@ -2962,7 +2967,7 @@ pub fn captures_large_file(
         return Ok(is_large_file(conn, workspace_id, &object_id)?);
     }
     // A deleted file that came back. Where disks ignore case, a name that
-    // changed only in case is the same file, and capture deletes the old
+    // changed only in case is the same file, and capture may delete the old
     // spelling first. Disks disagree about other letters, and a wrong match
     // would take in another file.
     let ignores_case = cfg!(any(windows, target_os = "macos"));
@@ -2975,6 +2980,8 @@ pub fn captures_large_file(
     )?)
 }
 
+pub const LARGE_FILE_REPLACES_SYNCED: &str = "a large file cannot replace a file that syncs";
+
 /// Refuse to track a file that History already has untracked. Sync may have
 /// sent its versions, and a tracked file stays on this computer.
 pub(crate) fn refuse_tracking_recorded_file(
@@ -2986,7 +2993,7 @@ pub(crate) fn refuse_tracking_recorded_file(
         && !dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
     {
         return Err(DomainError::InvalidInput {
-            reason: "a large file cannot replace a file that syncs",
+            reason: LARGE_FILE_REPLACES_SYNCED,
         });
     }
     Ok(())

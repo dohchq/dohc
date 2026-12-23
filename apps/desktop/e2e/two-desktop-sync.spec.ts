@@ -1,6 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import { DOCUMENT_END } from "./helpers/keys";
+import { randomBytes } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
@@ -679,6 +680,115 @@ test("@two-client two desktops that open a document offline each show the other'
       await expect(desktop.page.getByTestId("owner-live-delivery-status")).toHaveAccessibleName(
         "Live editing unavailable",
       );
+    }
+  } finally {
+    try {
+      await logSyncStatus(workspaceId, [
+        ["left", left],
+        ["right", right],
+      ]);
+    } finally {
+      await cleanupDesktopWorkspace(right, second);
+      try {
+        if (left) await left.close();
+      } finally {
+        try {
+          await relay?.stop();
+        } finally {
+          await first.cleanup();
+        }
+      }
+    }
+  }
+});
+
+test("@two-client a computer the server has no room for still gets the other's changes, and sends its own once there is room", async () => {
+  test.setTimeout(300_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const workspaceId = "two-desktop-no-room";
+  let left: Desktop | null = null;
+  let right: Desktop | null = null;
+  let relay: Relay | null = null;
+  const disk = (workspace: Workspace, path = "shared.md") =>
+    readFile(join(workspace.rootPath, path), "utf8").catch(() => "");
+  const count = (text: string, needle: string) => text.split(needle).length - 1;
+  const settled = async (page: Page) =>
+    expect
+      .poll(async () => (await syncState(page, workspaceId)).sync.state, { timeout: 60_000 })
+      .toBe("synced");
+  try {
+    relay = await seedSharedWorkspace(workspaceId, first, second);
+    left = await joinWorkspace(first, workspaceId, relay.baseUrl);
+    right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+    await settled(left.page);
+    await settled(right.page);
+    const usage = await left.page.evaluate(() =>
+      (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.readServerAccountUsage(
+        {},
+      ),
+    );
+    if (usage.status !== "available") throw new Error("The server did not say what is stored.");
+    const relayPort = relay.port;
+    const relayDb = relay.dbPath;
+    await relay.stop();
+    relay = null;
+    // Room for the second computer's edits, and not for the first one's file.
+    relay = await spawnSyncRelay({
+      dbPath: relayDb,
+      port: relayPort,
+      env: { DOHC_RELAY_ACCOUNT_QUOTA_BYTES: String(usage.usage.storageBytes + 200_000) },
+    });
+    const big = `${randomBytes(200_000).toString("hex")}\n`;
+    await writeWorkspaceFiles(first, [{ path: "big.txt", contents: big }]);
+    const full = left.page.getByTestId("sync-status").getByRole("button");
+    await expect(full).toHaveAccessibleName("Server limit reached", { timeout: 60_000 });
+
+    // Each computer starts the page's live document itself, and only the
+    // second one's reaches the server.
+    await openLiveDocument(left.page);
+    await typeAtEnd(left.page, " Left with no room.");
+    await openLiveDocument(right.page);
+    await typeAtEnd(right.page, " Right with room.");
+    await writeWorkspaceFiles(second, [{ path: "from-right.md", contents: "Sent.\n" }]);
+    await expect(left.page.getByTestId("markdown-editor")).toContainText("Right with room.", {
+      timeout: 90_000,
+    });
+    await expect.poll(() => disk(first, "from-right.md"), { timeout: 60_000 }).toBe("Sent.\n");
+    await expect(left.page.getByTestId("markdown-editor")).toContainText("Left with no room.");
+    await closeHomeFile(left.page);
+    await openLiveDocument(left.page);
+    for (const text of ["Left with no room.", "Right with room."])
+      await expect(left.page.getByTestId("markdown-editor")).toContainText(text);
+    await expect(full).toHaveAccessibleName("Server limit reached");
+    const waiting = (await syncState(left.page, workspaceId)).sync;
+    expect(waiting.syncFailure?.cause).toBe("limit-reached");
+    expect(waiting.pendingChangeCount).toBeGreaterThan(0);
+    expect(await disk(first, "big.txt")).toBe(big);
+    expect(await disk(second, "big.txt")).toBe("");
+    expect(await disk(second)).not.toContain("Left with no room.");
+
+    await relay.stop();
+    relay = null;
+    relay = await spawnSyncRelay({ dbPath: relayDb, port: relayPort });
+    await expect.poll(() => disk(second, "big.txt"), { timeout: 120_000 }).toBe(big);
+    await expect(right.page.getByTestId("markdown-editor")).toContainText("Left with no room.", {
+      timeout: 90_000,
+    });
+    for (const desktop of [left, right]) await closeHomeFile(desktop.page);
+    const typed = ["# Shared", "Starting together.", "Left with no room.", "Right with room."];
+    await expect
+      .poll(
+        async () => {
+          const [leftText, rightText] = [await disk(first), await disk(second)];
+          return leftText === rightText && typed.every((edit) => count(leftText, edit) === 1);
+        },
+        { timeout: 120_000 },
+      )
+      .toBe(true);
+    for (const desktop of [left, right]) {
+      await settled(desktop.page);
+      expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
     }
   } finally {
     try {

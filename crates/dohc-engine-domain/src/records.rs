@@ -444,17 +444,17 @@ pub struct CaptureRetire {
 }
 
 /// A file capture last saw at `from_path` that the disk now shows only at
-/// `to_path`, holding the same bytes. See [`crate::capture_move_admit_in_tx`].
+/// `to_path`, holding the same bytes, or stores under `to_path`, another
+/// spelling of the same name. See [`crate::capture_move_admit_in_tx`].
 #[derive(Debug, Clone)]
 pub struct CaptureMove {
     pub workspace_id: String,
     pub version_id: String,
     pub from_path: String,
     pub to_path: String,
-    /// The bytes found at `to_path`, which capture last saw at `from_path`.
+    /// The bytes capture last saw at `from_path`.
     pub sha256: String,
-    /// How those bytes read at `to_path`: `text` or `binary`.
-    pub content_kind: String,
+    pub kind: CaptureMoveKind,
     /// The capture pass's group, so the rename joins its History entry.
     pub metadata_correlation_id: Option<String>,
     /// Who capture records the change for, as for the new path's add.
@@ -462,8 +462,19 @@ pub struct CaptureMove {
     pub now_ms: i64,
 }
 
+/// What the disk shows of a [`CaptureMove`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CaptureMoveKind {
+    /// Nothing is at the old path. The bytes are at the new one, where they
+    /// read as `content_kind`: `text` or `binary`.
+    Moved { content_kind: String },
+    /// The old path still opens the file, which the disk stores under the new
+    /// one, another spelling of its name. It may hold new bytes by now.
+    Respelled,
+}
+
 /// Why a capture move is not recorded as a rename. Capture then records the
-/// new path and the missing old one, as for any other change.
+/// new path and the missing old one, as for any other change, or waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CaptureMoveRefusal {
     /// The version is not the one on disk.
@@ -472,7 +483,7 @@ pub enum CaptureMoveRefusal {
     NotTrackable,
     /// History has no file at the old path.
     NoHead,
-    /// History does not count the old path's head as on disk.
+    /// History does not count the moved file's head as on disk.
     NotOnDisk,
     /// The head holds other bytes, or would read as another kind.
     ContentChanged,
@@ -484,8 +495,8 @@ pub enum CaptureMoveRefusal {
     Conflict,
     /// History already has a file at the new path.
     TargetTaken,
-    /// Something is at the old path again, or an unfinished replace moved it
-    /// aside.
+    /// Something is at the old path again, the disk does not store its file
+    /// under the new spelling, or an unfinished replace moved it aside.
     FromPresent,
     /// A document session holds the file, or a new file at the new path.
     LiveSession,

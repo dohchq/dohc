@@ -528,24 +528,23 @@ pub(crate) fn has_pending_job_for_path(
     }
 }
 
-/// What the writes still waiting at `path` expect to replace, if they end with
-/// `content_sha256` there.
+/// What the writes still waiting at `path` expect to replace, for each write
+/// that ends with `content_sha256` there or leads to one that does.
 ///
-/// The store can also hold waiting writes that will never run: one that a newer
-/// write replaced, or one of a version that is not active. So this starts at
-/// the write that ends with `content_sha256` and follows back only what leads
-/// to it. A write that expects no file has nothing to replace.
-pub fn pending_write_preimage(
+/// Which of them runs next is not known here. The store can also hold waiting
+/// writes that will never run, such as one of a version that is not active. So
+/// the caller compares the file on disk with all of these.
+pub fn pending_write_preimages(
     conn: &Connection,
     workspace_id: &str,
     path: &str,
     content_sha256: &str,
-) -> Result<Option<Preimage>, StorageError> {
+) -> Result<Vec<Preimage>, StorageError> {
     let done = max_completed_generation_for_path(conn, workspace_id, path)?;
     let sql = format!(
         "SELECT {JOB_COLUMNS} FROM materialization_jobs \
          WHERE workspace_id IN (?1, '') AND target_path = ?2 \
-           AND status = 'pending' AND operation = 'write' AND preimage_present = 1 \
+           AND status = 'pending' AND operation = 'write' \
          ORDER BY created_at_ms, rowid"
     );
     let mut waiting: Vec<MaterializationJob> = conn
@@ -556,21 +555,22 @@ pub fn pending_write_preimage(
                 .collect()
         })
         .map_err(StorageError::corrupt)?;
+    // A newer write that is done replaced the others.
     waiting.retain(|job| {
         job.job_id.starts_with("version-switch-")
             || done.is_none_or(|done| done <= job.target_generation)
     });
-    let mut expected = None;
-    let mut ends_with = content_sha256.to_owned();
+    let mut expected = Vec::new();
+    let mut leads_to_it = vec![content_sha256.to_owned()];
     while let Some(index) = waiting
         .iter()
-        .rposition(|job| job.content_sha256 == ends_with)
+        .position(|job| leads_to_it.contains(&job.content_sha256))
     {
-        let job = waiting.remove(index);
-        if let Preimage::Present(sha256) = &job.preimage {
-            ends_with.clone_from(sha256);
+        let preimage = waiting.remove(index).preimage;
+        if let Preimage::Present(sha256) = &preimage {
+            leads_to_it.push(sha256.clone());
         }
-        expected = Some(job.preimage);
+        expected.push(preimage);
     }
     Ok(expected)
 }
@@ -1303,7 +1303,7 @@ mod tests {
     /// Each write is its id, the bytes it expects, the bytes it ends with, its
     /// generation and whether it is done. `head` is what History has.
     #[test]
-    fn a_waiting_write_expects_what_the_writes_that_lead_to_the_head_do() {
+    fn waiting_writes_expect_what_leads_to_the_head() {
         type Write = (&'static str, Option<&'static str>, &'static str, i64, bool);
         let case = |head: &str, writes: &[Write]| {
             let dir = dohc_test_scratch::ScratchDir::new_named("waiting-write").unwrap();
@@ -1336,47 +1336,54 @@ mod tests {
                 .unwrap();
             store
                 .read_with(|conn| {
-                    pending_write_preimage(conn, "ws", "film.mov", &hex_sha256(head.as_bytes()))
+                    pending_write_preimages(conn, "ws", "film.mov", &hex_sha256(head.as_bytes()))
                 })
                 .unwrap()
         };
-        let present = |bytes: &str| Some(Preimage::Present(hex_sha256(bytes.as_bytes())));
+        let present = |bytes: &str| Preimage::Present(hex_sha256(bytes.as_bytes()));
 
         assert_eq!(
             case("b", &[("write", Some("a"), "b", 1, false)]),
-            present("a")
+            [present("a")]
         );
         // Two that both still wait. The disk has what the first expects.
         let both = [
             ("first", Some("a"), "b", 1, false),
             ("second", Some("b"), "c", 2, false),
         ];
-        assert_eq!(case("c", &both), present("a"));
+        assert_eq!(case("c", &both), [present("b"), present("a")]);
+        // The second was rolled back.
+        let rolled_back = [both[0], ("rollback-restore_1", Some("c"), "b", 3, false)];
+        assert_eq!(case("b", &rolled_back), [present("a"), present("c")]);
         // A newer save replaced the only one.
         let replaced = [
             ("old", Some("a"), "b", 1, false),
             ("saved", Some("b"), "c", 2, true),
         ];
-        assert_eq!(case("c", &replaced), None);
+        assert_eq!(case("c", &replaced), []);
         let saved_back = [replaced[0], replaced[1], ("again", Some("c"), "b", 3, true)];
-        assert_eq!(case("b", &saved_back), None);
+        assert_eq!(case("b", &saved_back), []);
         // It replaced a version switch, and a newer write waits.
         let after_a_switch = [
             ("version-switch-mat_1", Some("a"), "b", 900, false),
             ("saved", Some("b"), "c", 2, true),
             ("newer", Some("c"), "d", 3, false),
         ];
-        assert_eq!(case("d", &after_a_switch), present("c"));
+        assert_eq!(case("d", &after_a_switch), [present("c")]);
         // A version that is not active has its deleted file waiting to return,
         // with other bytes or the same ones.
-        for bytes in ["other", "b"] {
-            let elsewhere = [
-                ("write", Some("a"), "b", 1, false),
-                ("binary-rollback-mat_1", None, bytes, 2, false),
-            ];
-            assert_eq!(case("b", &elsewhere), present("a"));
-            assert_eq!(case("b", &elsewhere[1..]), None);
-        }
+        let write = ("write", Some("a"), "b", 1, false);
+        let elsewhere = |bytes| ("rollback-restore_1", None, bytes, 2, false);
+        assert_eq!(case("b", &[write, elsewhere("other")]), [present("a")]);
+        assert_eq!(
+            case("b", &[write, elsewhere("b")]),
+            [present("a"), Preimage::Absent]
+        );
+        // The write expects no file.
+        assert_eq!(
+            case("b", &[("write", None, "b", 1, false)]),
+            [Preimage::Absent]
+        );
     }
 
     /// Each save replaces what was saved for the file, a reason or a DACL,

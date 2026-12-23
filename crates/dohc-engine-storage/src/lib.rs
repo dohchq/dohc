@@ -101,9 +101,10 @@ pub use materialize::{
     MaterializationJob, MaterializationJobSpec, MaterializationOperation, Preimage,
     RetainedDisplacement, RetainedSummary, StagedDacl, cancel_pending_jobs_for_path,
     enqueue_delete_job, enqueue_job, holds_content, mark_complete as mark_job_complete,
-    pending_switch_jobs_in, pending_write_preimage, record_completed_job, set_job_preimage,
+    pending_switch_jobs_in, pending_write_preimages, record_completed_job, set_job_preimage,
     stamp_secret_capture_owned, upsert_projection_job,
 };
+pub use migration::enable_large_files_in_tx;
 pub use page_check::PagesDamaged;
 pub use recovery::{PreparedRecovery, RecoveryError, open_for_recovery};
 pub use remote_changes::{count_remote_change_in_tx, remote_changes_applied_in};

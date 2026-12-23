@@ -413,7 +413,7 @@ async fn a_seed_takes_a_remembered_identity_only_with_its_stat_hint() {
             |_| false,
         ),
         file_ids: persistable_file_ids(&remembered, |_| false),
-        exact_names: false,
+        provable_only: false,
     };
     assert_eq!(hints.file_ids.len(), 2);
 

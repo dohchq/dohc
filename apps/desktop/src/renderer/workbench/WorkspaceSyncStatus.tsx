@@ -154,7 +154,7 @@ function syncWaitsOnBusyServer(syncStatus: SyncStatusResult | null | undefined):
 const SERVER_BUSY_LABEL = "Server busy";
 // Trying again can't make room, so the mark opens the Notice with the figures.
 const LIMIT_REACHED_LABEL = "Server limit reached";
-const LIMIT_REACHED_DESCRIPTION = "Server limit reached. Sync is paused.";
+const LIMIT_REACHED_DESCRIPTION = "Server limit reached. New changes aren't being sent.";
 // A joined workspace that another account on this computer can't sync. The
 // toast and Notices row name the account and offer Switch account.
 const OTHER_ACCOUNT_LABEL = "Another account signed in";

@@ -25,7 +25,7 @@ it("authorizes access with the recipient grant and hides other accounts and shar
   });
   const read = await handler(request("reader", `/sync/shares/${share}/access`));
   expect(read.status).toBe(200);
-  expect(await read.json()).toEqual({ status: "current", access: "edit" });
+  expect(await read.json()).toEqual({ status: "current", access: "edit", fromLink: false });
   expect(read.headers.get("cache-control")).toBe("private, no-store");
   const stranger = await handler(request("stranger", `/sync/shares/${share}/access`));
   const absent = await handler(request("stranger", "/sync/shares/missing/access"));
@@ -83,7 +83,7 @@ it("checks access without claiming invites, fetching account labels, or writing 
   const before = db.prepare("PRAGMA data_version").get();
   for (let i = 0; i < 12; i++) {
     expect(await (await handler(request("reader", `/sync/shares/${share}/access`))).json()).toEqual(
-      { status: "current", access: "comment" },
+      { status: "current", access: "comment", fromLink: false },
     );
   }
   expect(claim.calls).toHaveLength(0);

@@ -248,6 +248,7 @@ fn a_move_behind_a_waiting_respelling_waits_whole() {
         Respelling {
             path: "z.md".to_owned(),
             sha256: "seen".to_owned(),
+            seen_sha256: None,
         },
     );
     let mut sink = Sink {
@@ -260,6 +261,54 @@ fn a_move_behind_a_waiting_respelling_waits_whole() {
     let mut failed = result.failed_applies.clone();
     failed.sort();
     assert_eq!(failed, ["Z.md", "a.md", "z.md"]);
+}
+
+/// A file renamed only in case carries what capture last saw under its old
+/// name, unless two old names reach it, as one of them alone is not the file.
+#[cfg(any(windows, target_os = "macos"))]
+#[test]
+fn a_new_spelling_carries_what_capture_last_saw() {
+    use dohc_engine_files::{ManifestEntry, ScanGeneration, ScanManifest};
+    use dohc_engine_storage::hex_sha256;
+
+    let mut workspace = Workspace::new(&["a.md"]);
+    workspace.scratch.rename("a.md", "A.md");
+    workspace.scratch.write("A.md", b"edited");
+    let mut plan = workspace.plan();
+    let to = Respelling {
+        path: "A.md".to_owned(),
+        sha256: hex_sha256(b"edited"),
+        seen_sha256: Some(hex_sha256(b"a.md")),
+    };
+    assert_eq!(
+        plan.respelled_retires.remove("a.md"),
+        Some(to.clone()),
+        "one old name"
+    );
+
+    let scratch = Scratch::new();
+    scratch.write("Ab.md", b"edited");
+    let seen = |path: &str| {
+        let entry = ManifestEntry {
+            size: 1,
+            sha256: hex_sha256(path.as_bytes()),
+            mtime_ms: 1,
+            file_identity: None,
+        };
+        (path.to_owned(), entry)
+    };
+    workspace.scratch = scratch;
+    workspace.controller = ReconcileController::rehydrated(
+        ScanManifest::from_entries([seen("ab.md"), seen("AB.md")]),
+        ScanGeneration(0),
+    );
+    let both: Vec<_> = workspace.plan().respelled_retires.into_values().collect();
+    let to = Respelling {
+        path: "Ab.md".to_owned(),
+        seen_sha256: None,
+        ..to
+    };
+    assert_eq!(both, [to.clone(), to], "two old names");
 }
 
 /// A sink that cannot record the move adds the new path and then deletes

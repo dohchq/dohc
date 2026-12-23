@@ -11,6 +11,7 @@ pub(super) mod held_change;
 pub(super) mod held_documents;
 pub(super) mod history;
 pub(super) mod kept_copies;
+pub(super) mod large_files;
 pub(crate) mod live_application;
 pub(super) mod live_changes;
 pub(super) mod live_session;

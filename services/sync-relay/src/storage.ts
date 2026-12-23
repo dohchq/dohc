@@ -433,6 +433,7 @@ export function openSyncRelayStorage(
       owner,
     );
     storage.purgeExpiredShareRemovals(Date.now());
+    sharesStorage.endWorkspaceShares(storage, Date.now());
     options.opened?.("purge");
     return storage;
   } catch (error) {

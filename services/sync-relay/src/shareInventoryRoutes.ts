@@ -244,7 +244,12 @@ export function createShareInventoryRoutes(
         throw relayError("share_access_rate_limited");
       const authorized = requireShareAction(route.shareId, actor.userId, "read");
       return jsonResponse(
-        { status: "current", access: fileAccessOf(authorized.effectiveSelector) },
+        {
+          status: "current",
+          access: fileAccessOf(authorized.effectiveSelector),
+          // The reader's copy follows this when the grant that decides changes at the same level.
+          fromLink: authorized.grant.parentGrantId !== null,
+        },
         200,
         { "cache-control": "private, no-store" },
       );
