@@ -37,6 +37,8 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
   // What a one-column key can name in each table. "" names its primary key without saying so.
   const keys = new Map<string, string[]>();
   const composites = new Set<string>();
+  // Tables with a key that names a column twice.
+  const repeats = new Map<string, string>();
   const alike = chance(0.6)
     ? pick(letters ? ["TEXT", "ANY"] : ["INTEGER", "TEXT", "ANY", "REAL"])
     : undefined;
@@ -47,6 +49,7 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
     const type = () => alike ?? pick(strict ? TYPES.filter((type) => type !== "NUMERIC") : TYPES);
     const composite = chance(0.25);
     const generated = chance(0.25);
+    const repeated = chance(0.15) ? pick(["UNIQUE(u,u)", "UNIQUE(a,a)"]) : "";
     // A primary key can compare text by another rule than its column.
     const rule = letters && chance(0.3) ? ` COLLATE ${pick(["BINARY", "NOCASE", "RTRIM"])}` : "";
     const columns = [
@@ -59,8 +62,10 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
       "UNIQUE(u)",
       "UNIQUE(u,a)",
       ...(generated ? ["UNIQUE(g)"] : []),
+      ...(repeated ? [repeated] : []),
     ];
     if (composite) composites.add(name);
+    if (repeated) repeats.set(name, repeated.replace("UNIQUE", ""));
     keys.set(name, [
       "u",
       ...(generated ? ["g"] : []),
@@ -85,7 +90,11 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
       if (keys.get(name)!.includes("g") && chance(0.3)) all.push(link("g"));
       if (chance(0.3)) {
         const table = parent();
-        const to = composites.has(canonical(table)) ? pick(["(u,a)", ""]) : "(u,a)";
+        const to = pick([
+          "(u,a)",
+          ...(composites.has(canonical(table)) ? [""] : []),
+          ...(repeats.has(canonical(table)) ? ["(u,a)", repeats.get(canonical(table))!] : []),
+        ]);
         all.push(`FOREIGN KEY(${pick(["a,b", "b,a", "a,a"])}) REFERENCES ${table}${to}`);
       }
       const index = (on: string) =>
@@ -94,6 +103,13 @@ function randomSchema({ chance, pick }: Random, letters: boolean): string {
     })
     .join("\n");
 }
+
+/** The columns a changeset records, which leave out generated ones. */
+const columnsOf = (db: DatabaseSync, table: string) =>
+  db
+    .prepare(`PRAGMA table_info(${table})`)
+    .all()
+    .map((column) => String(column.name));
 
 /** No lookup among these statements may read a whole table. */
 function expectNoScan(db: DatabaseSync, statements: string[], context?: string) {
@@ -170,13 +186,7 @@ it(
         if (!apply(seeding.changeset())) continue;
         seeding.close();
         const columns = Object.fromEntries(
-          TABLES.map((table) => [
-            table,
-            writer
-              .prepare(`PRAGMA table_info(${table})`)
-              .all()
-              .map((column) => String(column.name)),
-          ]),
+          TABLES.map((table) => [table, columnsOf(writer, table)]),
         );
         const checks = [writer, copy].map((db) => createForeignKeyCheck(db, TABLES, columns));
         for (let batch = 0; batch < 6; batch++) {
@@ -285,6 +295,29 @@ it.each([
     rows: "INSERT INTO parents VALUES('a',1)",
     change: "INSERT INTO items VALUES(1,'A')",
   },
+  {
+    rule: "follows a unique key that names a column twice",
+    parent: "id INTEGER PRIMARY KEY, a INTEGER, code INTEGER, UNIQUE(a,code), UNIQUE(a,a))",
+    child:
+      "id INTEGER PRIMARY KEY, code INTEGER, FOREIGN KEY(code,code) REFERENCES parents(a,code))",
+    rows: "INSERT INTO parents VALUES(1,1,2); INSERT INTO items VALUES(1,1)",
+    change: "DELETE FROM parents",
+  },
+  {
+    rule: "follows a link to one column named twice",
+    parent: "id INTEGER PRIMARY KEY, code INTEGER, UNIQUE(code,code))",
+    child:
+      "id INTEGER PRIMARY KEY, code INTEGER, other INTEGER, FOREIGN KEY(code,other) REFERENCES parents(code,code))",
+    rows: "INSERT INTO parents VALUES(1,1); INSERT INTO items VALUES(1,1,2)",
+    change: "DELETE FROM parents",
+  },
+  {
+    rule: "follows a primary key that names a column twice",
+    parent: "id INTEGER NOT NULL, code INTEGER, PRIMARY KEY(id,id))",
+    child: "id INTEGER PRIMARY KEY, code INTEGER, FOREIGN KEY(code,code) REFERENCES parents)",
+    rows: "INSERT INTO parents VALUES(1,1); INSERT INTO items VALUES(1,1)",
+    change: "INSERT INTO items VALUES(2,2)",
+  },
 ])("$rule", ({ parent, child, rows, change }) => {
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
   try {
@@ -298,8 +331,8 @@ it.each([
     session.close();
     expect(broken()).toBe(1);
     const check = createForeignKeyCheck(db, ["parents", "items"], {
-      parents: parent.includes("base") ? ["id", "base"] : ["id", "code"],
-      items: ["id", "code"],
+      parents: columnsOf(db, "parents"),
+      items: columnsOf(db, "items"),
     });
     expect(check.holdsAfter([changeset])).toBe(false);
   } finally {
@@ -367,21 +400,21 @@ it.each([
     change: "INSERT INTO items VALUES(1,1)",
     scans: 0,
   },
+  {
+    shape: "a link to one column named twice",
+    schema: `CREATE TABLE parents(id INTEGER PRIMARY KEY, a INTEGER, UNIQUE(a,a));
+      CREATE TABLE items(id INTEGER PRIMARY KEY, a INTEGER, b INTEGER, FOREIGN KEY(a,b) REFERENCES parents(a,a));`,
+    rows: "INSERT INTO parents VALUES(1,1)",
+    change: "INSERT INTO items VALUES(1,1,2)",
+    scans: 1,
+  },
 ])("never looks up rows by scanning: $shape", ({ schema, rows, change, scans }) => {
   const db = new DatabaseSync(":memory:", { enableForeignKeyConstraints: false });
   try {
     db.exec(schema);
     const names = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all();
     const tables = names.map(({ name }) => String(name));
-    const columns = Object.fromEntries(
-      tables.map((table) => [
-        table,
-        db
-          .prepare(`PRAGMA table_info(${table})`)
-          .all()
-          .map((column) => String(column.name)),
-      ]),
-    );
+    const columns = Object.fromEntries(tables.map((table) => [table, columnsOf(db, table)]));
     db.exec(
       `CREATE TABLE padding(bytes BLOB); INSERT INTO padding VALUES(zeroblob(1000000)); ${rows};`,
     );

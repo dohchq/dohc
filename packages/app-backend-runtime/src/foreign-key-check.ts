@@ -29,6 +29,8 @@ interface TableInfo {
   recorded: string[];
   /** Whether a column or key may compare text by a rule other than its exact bytes. */
   collates: boolean;
+  /** Whether an index names a column twice. SQLite can then link by other columns than a key declares. */
+  repeats: boolean;
   /** Folded leading columns of each index that covers every row and compares exact bytes. */
   indexes: string[][];
 }
@@ -39,7 +41,7 @@ interface ForeignKey {
   /** Finds a child row by its primary key, and whether its parent is missing. Absent when that could take a scan or compare differently. */
   dangling: StatementSync | undefined;
   parent: TableInfo | undefined;
-  /** Where a changeset of the parent holds the referenced columns. -1 for a generated column, which it leaves out. */
+  /** Where a changeset of the parent holds the referenced columns. -1 for one it leaves out, such as a generated column. */
   parentKey: number[];
   /** Finds a child still linked to a parent key that is gone. Absent when that could take a scan or compare differently. */
   orphaned: StatementSync | undefined;
@@ -57,6 +59,7 @@ function tableInfo(
     .sort((a, b) => Number(a.pk) - Number(b.pk))
     .map((column) => String(column.name));
   const list = db.prepare(`PRAGMA index_list(${quote(name)})`).all();
+  let repeats = false;
   const indexes = list
     .filter((index) => index.partial === 0)
     .map((index) => {
@@ -64,6 +67,7 @@ function tableInfo(
         .prepare(`PRAGMA index_xinfo(${quote(String(index.name))})`)
         .all()
         .filter((key) => key.key === 1);
+      repeats ||= new Set(keys.map((key) => key.cid)).size < keys.length;
       const usable = keys.findIndex((key) => key.name === null || key.coll !== "BINARY");
       return keys.slice(0, usable < 0 ? undefined : usable).map((key) => fold(String(key.name)));
     });
@@ -81,6 +85,7 @@ function tableInfo(
     primaryKey,
     recorded: recorded.map(fold),
     collates: sqlTokens(sql).some((token) => !token.quoted && token.value === "collate"),
+    repeats,
     indexes,
   };
 }
@@ -112,8 +117,16 @@ function foreignKeys(db: DatabaseSync, tables: ReadonlyMap<string, TableInfo>): 
       rows.sort((a, b) => Number(a.seq) - Number(b.seq));
       const childKey = child.primaryKey.map((column) => child.recorded.indexOf(fold(column)));
       const parent = tables.get(fold(String(rows[0]!.table)));
-      if (!parent)
-        return { child, childKey, dangling: undefined, parent, parentKey: [], orphaned: undefined };
+      // No lookup can settle these, and any change to the parent could matter.
+      if (!parent || parent.repeats)
+        return {
+          child,
+          childKey,
+          dangling: undefined,
+          parent,
+          parentKey: [-1],
+          orphaned: undefined,
+        };
       const from = rows.map((row) => String(row.from));
       const to = rows.map((row, index) =>
         row.to === null ? parent.primaryKey[index]! : String(row.to),
