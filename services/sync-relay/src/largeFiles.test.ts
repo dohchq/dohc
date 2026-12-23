@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { FILE_PARTS_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { sha256Hex } from "@dohc/workspace-core/hash";
+import { filesFromLog, type RelayOp } from "../../share-web/viewer/src/model";
 import type { SyncRelayHandler } from "./server";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import type { OpenSyncRelayStorageOptions } from "./storage/types";
+import type { OpenSyncRelayStorageOptions, SqliteDb } from "./storage/types";
 import {
   appendLog,
   claimWorkspace,
@@ -92,6 +93,16 @@ async function synced(options: OpenSyncRelayStorageOptions = {}) {
   const appended = await f.now.append([names(file.sha256)]);
   expect(appended.status, await appended.clone().text()).toBe(200);
   return f;
+}
+
+/** What `docs` holds now without its large files, as a share shows it. */
+function smallFiles(storage: Awaited<ReturnType<typeof testStorage>>) {
+  const { db } = storage as unknown as { db: SqliteDb };
+  return db
+    .prepare(`SELECT path, blob_sha256 FROM sync_relay_current_files WHERE path LIKE 'docs/%'
+      AND blob_sha256 NOT IN (SELECT sha256 FROM sync_relay_file_layouts) ORDER BY path`)
+    .all()
+    .map((row) => [row.path, row.blob_sha256]);
 }
 
 async function refused(response: Response, status: number, code: string) {
@@ -243,6 +254,19 @@ describe("receiving", () => {
     await refused(await held, 400, "api_version_too_old");
   });
 
+  it.each([true, false])(
+    "adds what an earlier release's tables lack, turned on: %s",
+    async (on) => {
+      const { storage } = await synced();
+      const { db } = storage as unknown as { db: SqliteDb };
+      db.exec("DROP TABLE sync_relay_large_file_outdated_ops");
+      const path = storagePath(storage);
+      closeTestStorage(storage);
+      const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
+      expect((await again.append([{ ...names(file.sha256), originSeq: 1 }])).status).toBe(200);
+    },
+  );
+
   it("keeps the home's large files, and the pause, after the server turns them off", async () => {
     const { storage } = await synced();
     const path = storagePath(storage);
@@ -359,7 +383,13 @@ describe("access", () => {
       const text = await response.text();
       expect(response.status, text).toBe(200);
       for (const sha256 of [file.sha256, ...file.partSha256s]) expect(text).not.toContain(sha256);
-      return (JSON.parse(text).ops as { payload: Record<string, unknown> }[]).map(({ payload }) => [
+      const { ops } = JSON.parse(text) as { ops: RelayOp[] };
+      // An open Edit page makes of these exactly the small files that are there now.
+      if (reader === "edit")
+        expect(filesFromLog(ops).map(({ path, blobSha256 }) => [path, blobSha256])).toEqual(
+          smallFiles(f.storage),
+        );
+      return (ops as { payload: Record<string, unknown> }[]).map(({ payload }) => [
         payload.operation,
         payload.payloadAfterPath ?? payload.payloadBeforePath,
         payload.payloadBeforeBlobSha256,
@@ -397,7 +427,9 @@ describe("access", () => {
 
     await write(clip, first, file.sha256);
     const gone = ["delete", clip, null, undefined];
-    expect(await log("edit")).toEqual([wrote, gone]);
+    // An Edit page finds the file it had by its digest.
+    const taken = ["delete", clip, first, undefined];
+    expect(await log("edit")).toEqual([wrote, taken]);
     expect(await log("view")).toEqual([gone]);
 
     // A viewer who missed the first large one still loses the outdated copy.
@@ -406,15 +438,15 @@ describe("access", () => {
 
     await write(clip, file.sha256, last);
     const next = ["write", clip, null, last];
-    expect(await log("edit")).toEqual([wrote, gone, gone, next]);
+    expect(await log("edit")).toEqual([wrote, taken, gone, next]);
     expect(await log("view")).toEqual([gone, gone, next]);
 
     // One that was always large is never named until it goes.
     await write("docs/film.mov", null, file.sha256, "film");
-    expect(await log("edit")).toEqual([wrote, gone, gone, next]);
+    expect(await log("edit")).toEqual([wrote, taken, gone, next]);
     await remove("docs/film.mov", file.sha256, "film");
     const removed = ["delete", "docs/film.mov", null, undefined];
-    expect(await log("edit")).toEqual([wrote, gone, gone, next, removed]);
+    expect(await log("edit")).toEqual([wrote, taken, gone, next, removed]);
     expect(await log("view")).toEqual([gone, gone, next, removed]);
   });
 
@@ -425,7 +457,10 @@ describe("access", () => {
     await write("private/clip.mov", file.sha256, file.sha256, "clip", clip);
     const gone = ["delete", clip, null, undefined];
     expect(await log("view")).toEqual([gone]);
-    expect(await log("edit")).toEqual([["write", clip, null, sha256Hex("first")], gone]);
+    expect(await log("edit")).toEqual([
+      ["write", clip, null, sha256Hex("first")],
+      ["delete", clip, sha256Hex("first"), undefined],
+    ]);
   });
 
   it("follows a small file that becomes large and then moves within the folder", async () => {
@@ -468,15 +503,46 @@ describe("access", () => {
     await write(clip, first, last);
     await write("docs/note.mov", first, last, "clip", clip);
     await remove(clip, first, "clip");
+    // One that never had the large file adds its own there.
+    await write(clip, null, last, "other");
     const wrote = ["write", clip, null, first];
     const gone = ["delete", clip, null, undefined];
-    expect(await log("edit")).toEqual([wrote, gone]);
+    const taken = ["delete", clip, first, undefined];
+    expect(await log("edit")).toEqual([wrote, taken]);
     expect(await log("view")).toEqual([gone]);
 
     await write(clip, file.sha256, last);
     const next = ["write", clip, null, last];
-    expect(await log("edit")).toEqual([wrote, gone, next]);
+    expect(await log("edit")).toEqual([wrote, taken, next]);
     expect(await log("view")).toEqual([gone, next]);
+
+    // Another computer still had the large one.
+    await write(clip, file.sha256, sha256Hex("note"));
+    await write("docs/note.mov", file.sha256, sha256Hex("note"), "clip", clip);
+    expect(await log("edit")).toEqual([wrote, taken, next]);
+    expect(await log("view")).toEqual([gone, next]);
+
+    // A large one that becomes small as it moves is new where it lands.
+    await write(clip, last, file.sha256);
+    await write("docs/note.mov", file.sha256, first, "clip", clip);
+    const moved = ["write", "docs/note.mov", null, first];
+    expect(await log("edit")).toEqual([
+      wrote,
+      taken,
+      next,
+      ["delete", clip, last, undefined],
+      moved,
+    ]);
+    expect(await log("view")).toEqual([gone, gone, moved]);
+  });
+
+  it("records no outdated edit between small files, which shares show as before", async () => {
+    const { storage, write } = await shared();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    await write("docs/clip.mov", first, last);
+    await write("docs/clip.mov", first, sha256Hex("note"));
+    const { db } = storage as unknown as { db: SqliteDb };
+    expect(db.prepare("SELECT * FROM sync_relay_large_file_outdated_ops").all()).toEqual([]);
   });
 
   it("tells a phone to list the files again when a file starts or stops being large", async () => {
@@ -587,6 +653,32 @@ describe("access", () => {
       expect(response.status, await response.clone().text()).toBe(status);
       expect(await response.text()).not.toContain(file.sha256);
     }
+  });
+
+  it.each(["docs/clip.mov/film.mov", "docs/Clip.MOV"])(
+    "refuses to accept a change to a file whose name a large one took: %s",
+    async (large) => {
+      const { write, remove, propose, accept, content } = await proposing();
+      const first = sha256Hex("first");
+      const clip = "docs/clip.mov";
+      const edit = { basedOnPath: clip, basedOnBlobSha256: first, afterPath: clip, ...content };
+      const early = await propose(edit);
+      await remove(clip, first, "clip");
+      await write(large, null, file.sha256, "film");
+      const taken = await accept(early);
+      expect(taken.status).toBe(409);
+      expect((await json(taken)).error).toContain(`${clip} is already taken`);
+    },
+  );
+
+  it("accepts a change to a file that became large, for the owner to resolve", async () => {
+    const { write, propose, accept, content } = await proposing();
+    const first = sha256Hex("first");
+    const clip = "docs/clip.mov";
+    const edit = { basedOnPath: clip, basedOnBlobSha256: first, afterPath: clip, ...content };
+    const early = await propose(edit);
+    await write(clip, first, file.sha256);
+    expect((await accept(early)).status).toBe(200);
   });
 
   it("refuses a proposed file where the folder of a large one is", async () => {

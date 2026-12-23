@@ -19,7 +19,13 @@ const ordinalBytes = 2 * 64 + 8;
  */
 export function createLargeFileTables(db: SqliteDb): void {
   if (!db.isTransaction) throw new Error("Creating file layouts requires a transaction");
-  if (hasLargeFileTables(db)) return;
+  if (!hasLargeFileTables(db)) createLayoutTables(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_large_file_outdated_ops (
+      relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
+    ) STRICT`);
+}
+
+function createLayoutTables(db: SqliteDb): void {
   const workspaceBytes = "length(CAST(workspace_id AS BLOB))";
   db.exec(`
     CREATE TABLE sync_relay_file_layouts (
@@ -69,9 +75,6 @@ export function createLargeFileTables(db: SqliteDb): void {
       object_id TEXT NOT NULL,
       PRIMARY KEY(workspace_id,object_id)
     ) STRICT, WITHOUT ROWID;
-    CREATE TABLE sync_relay_large_file_outdated_ops (
-      relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
-    ) STRICT;
   `);
 }
 

@@ -283,10 +283,14 @@ export function recordOutdatedLargeFileOpInTransaction(
       ? current.get(workspaceId, op.versionId, path, relaySeq)?.blob_sha256
       : undefined;
   const { payloadBeforePath: from, payloadAfterPath: to } = op;
-  const large =
-    isLarge(op.payloadAfterBlobSha256) ||
-    (op.operation === "delete" && isLarge(op.payloadBeforeBlobSha256));
-  if (large ? stayed(from) !== undefined : [from, to].some((path) => isLarge(stayed(path))))
+  const involved = [
+    op.payloadBeforeBlobSha256,
+    op.payloadAfterBlobSha256,
+    stayed(from),
+    stayed(to),
+  ].some(isLarge);
+  // One that took effect left nothing where it deleted, moved from or wrote.
+  if (involved && [from, to].some((path) => stayed(path) !== undefined))
     db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
 }
 

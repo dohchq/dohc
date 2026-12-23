@@ -256,15 +256,16 @@ export function createShareReadQueries(
     return served.operation === "rename" ? removedBefore(served) : null;
   };
 
-  // The delete of the path an op started from, without content.
-  const removedBefore = (served: Record<string, unknown>) =>
+  // The delete of the path an op started from, without content. `before` is the
+  // digest of the file there, for a recipient that may know it.
+  const removedBefore = (served: Record<string, unknown>, before: unknown = null) =>
     typeof served.payloadBeforePath !== "string"
       ? null
       : {
           operation: "delete",
           versionId: served.versionId,
           metadata: served.metadata,
-          payloadBeforeBlobSha256: null,
+          payloadBeforeBlobSha256: before,
           path: served.payloadBeforePath,
           payloadBeforePath: served.payloadBeforePath,
           ...(served.objectId !== undefined ? { objectId: served.objectId } : {}),
@@ -272,6 +273,7 @@ export function createShareReadQueries(
 
   // A share carries no file kept in parts. An op that leaves one becomes a delete
   // of the path it started from, so a recipient never keeps an outdated copy there.
+  // One that starts from such a file becomes a new file, for they had none there.
   // An outdated op that the relay only logged changes nothing for them.
   const withoutLargeFiles = (
     workspaceId: string,
@@ -289,16 +291,12 @@ export function createShareReadQueries(
     }
     if (row.opKind !== "moment.append") return served;
     if (storage.largeFiles.outdated(row.relaySeq)) return null;
-    if (served.operation !== "delete")
-      return isLarge(served.payloadAfterBlobSha256)
-        ? removedBefore(served)
-        : isLarge(served.payloadBeforeBlobSha256)
-          ? { ...served, payloadBeforeBlobSha256: null }
-          : served;
+    const { payloadBeforeBlobSha256: before, payloadBeforePath: _, ...created } = served;
+    const fromLarge = isLarge(before);
     // The engine records the deleted content as a delete's after-hash.
-    return isLarge(served.payloadBeforeBlobSha256) || isLarge(served.payloadAfterBlobSha256)
-      ? removedBefore(served)
-      : served;
+    if (isLarge(served.payloadAfterBlobSha256) || (fromLarge && served.operation === "delete"))
+      return removedBefore(served, fromLarge ? null : before);
+    return fromLarge ? { ...created, operation: "write", payloadBeforeBlobSha256: null } : served;
   };
 
   const filteredLogPage = (

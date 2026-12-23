@@ -13,7 +13,7 @@ import { filterProposedChangeForShare, isWorkspaceSelector } from "../shareFilte
 import { assertMemberChanges } from "../memberActions";
 import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
-import { proposalBase, proposalMomentPayload } from "../recipientMoments";
+import { destinationPath, proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { folderNameTaken, pathsUnder } from "./collectionWrites";
@@ -88,7 +88,12 @@ export function insertShareProposal(
     }
     assertProposedFilesFit(storage, input.workspaceId, input.ops);
     assertBasedOnSharedFiles(storage, input.workspaceId, input.versionId, input.ops);
-    const taken = nameTakenByLargeFile(storage, input.workspaceId, input.versionId, input.ops);
+    const taken = nameTakenByLargeFile(
+      storage,
+      input.workspaceId,
+      input.versionId,
+      input.ops.map((op) => ({ path: op.afterPath, inPlace: op.afterPath === op.basedOnPath })),
+    );
     if (taken !== null)
       throw relayError("conflict", `There is already a file at ${taken}. Use another name.`);
     storage.db
@@ -186,13 +191,14 @@ function assertBasedOnSharedFiles(
 /**
  * The first name a change would give a file that a file kept in parts has, or that
  * needs a folder where one is, in any spelling a disk may take for the same. The
- * sender can't see that file.
+ * sender can't see that file. The file a change edits in place has its name
+ * already, and whoever calls checks that file.
  */
 function nameTakenByLargeFile(
   storage: StorageContext,
   workspaceId: string,
   versionId: string,
-  ops: readonly ShareProposalOpRow[],
+  changes: readonly { path: string | null; inPlace: boolean }[],
 ): string | null {
   if (!storage.largeFiles.present) return null;
   const held = (where: string, ...keys: string[]) =>
@@ -206,16 +212,17 @@ function nameTakenByLargeFile(
           WHERE k.workspace_id=? AND k.version_id=? AND ${where} LIMIT 1`,
       )
       .get(workspaceId, versionId, ...keys) !== undefined;
-  for (const { afterPath, basedOnPath } of ops) {
-    if (afterPath === null || afterPath === basedOnPath) continue;
-    const key = pathCollisionKey(afterPath);
+  for (const { path, inPlace } of changes) {
+    if (path === null) continue;
+    const key = pathCollisionKey(path);
     const parts = key.split("/");
+    const names = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
     // "/" sorts just before "0", so this range is everything under the name.
     if (
-      parts.some((_, i) => held("k.collision_key=?", parts.slice(0, i + 1).join("/"))) ||
+      names.some((name) => held("k.collision_key=? AND k.path<>?", name, inPlace ? path : "")) ||
       held("k.collision_key>=? AND k.collision_key<?", `${key}/`, `${key}0`)
     )
-      return afterPath;
+      return path;
   }
   return null;
 }
@@ -411,7 +418,20 @@ function assertNamesFree(
   const folder = offeredAppFolder(allOps);
   const taken =
     folder === null
-      ? nameTakenByLargeFile(storage, workspaceId, versionId, selectedOps)
+      ? nameTakenByLargeFile(
+          storage,
+          workspaceId,
+          versionId,
+          // Where each change lands now: the owner can have moved or deleted its file.
+          selectedOps.map((op) => {
+            const { head } = proposalBase(storage, workspaceId, versionId, op);
+            const path =
+              op.operation === "delete"
+                ? null
+                : destinationPath(op, { currentPath: head?.path ?? null });
+            return { path, inPlace: op.afterPath === op.basedOnPath };
+          }),
+        )
       : folderNameTaken(storage, workspaceId, folder)
         ? folder
         : clashingPath(
