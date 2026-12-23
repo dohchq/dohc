@@ -46,7 +46,7 @@ it("sends them to a page that answers for itself, such as a Collection", () => {
 
 it("lets Chromium undo only in the field or editor that has focus", () => {
   document.body.innerHTML = `
-    <div id="note" contenteditable="true" tabindex="0"></div>
+    <div id="note" contenteditable="true" tabindex="0"><input id="title" /><button id="fold"></button></div>
     <input id="search" />
     <button id="canvas"></button>`;
   const at = (id: string) => document.getElementById(id)!;
@@ -63,6 +63,9 @@ it("lets Chromium undo only in the field or editor that has focus", () => {
     expect(runs(type, "note", "canvas")).toBe(false);
     expect(runs(type, "note", "note")).toBe(true);
     expect(runs(type, "search", "search")).toBe(true);
+    expect(runs(type, "note", "title")).toBe(false);
+    expect(runs(type, "title", "title")).toBe(true);
+    expect(runs(type, "note", "fold")).toBe(true);
   }
   expect(runs("insertText", "note", "search")).toBe(true);
   stop();

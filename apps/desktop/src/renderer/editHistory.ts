@@ -68,7 +68,11 @@ export function onEditHistory(
 export function initFieldUndo(): () => void {
   const keepOthers = (event: InputEvent) => {
     if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return;
-    if (event.target instanceof Node && event.target.contains(document.activeElement)) return;
+    const focused = document.activeElement;
+    if (event.target === focused) return;
+    // A button in a page leaves Undo to the page. A field in it, such as a callout's title, does not.
+    if (event.target instanceof Node && event.target.contains(focused) && !keepsNativeUndo(focused))
+      return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
