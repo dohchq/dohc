@@ -1,68 +1,24 @@
 [
  {
-  "name": "win-update",
-  "runner": "windows-2025",
-  "artifact": "rc-desktop-Windows-x64",
-  "run": 51386144241,
-  "where": "win",
-  "server": false,
-  "parts": [
-   "update"
-  ]
- },
- {
-  "name": "mac-update",
-  "runner": "macos-15",
-  "artifact": "rc-mac-arm64",
-  "run": 51382675973,
-  "where": "mac",
-  "server": false,
-  "parts": [
-   "update"
-  ]
- },
- {
-  "name": "win-link",
-  "runner": "windows-2025",
-  "artifact": "rc-desktop-Windows-x64",
-  "run": 51386144241,
-  "where": "win",
-  "server": true,
-  "parts": [
-   "link"
-  ]
- },
- {
-  "name": "mac-link",
-  "runner": "macos-15",
-  "artifact": "rc-mac-arm64",
-  "run": 51382675973,
-  "where": "mac",
-  "server": true,
-  "parts": [
-   "link"
-  ]
- },
- {
-  "name": "win-full",
+  "name": "win-link2",
   "runner": "windows-2025",
   "artifact": "rc-desktop-Windows-x64",
   "run": 51386144241,
   "where": "phone",
   "server": true,
   "parts": [
-   "full"
+   "link"
   ]
  },
  {
-  "name": "mac-full",
+  "name": "mac-link2",
   "runner": "macos-15",
   "artifact": "rc-mac-arm64",
   "run": 51382675973,
   "where": "lane",
   "server": true,
   "parts": [
-   "full"
+   "link"
   ]
  }
 ]

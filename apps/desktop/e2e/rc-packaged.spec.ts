@@ -128,8 +128,8 @@ async function stop(pc: Computer): Promise<void> {
   if (!child || child.exitCode !== null) return;
   const exited = new Promise<boolean>((resolve) => child.once("exit", () => resolve(true)));
   // The connection can drop before it answers, and then the answer never comes. So only the exit is awaited.
-  void pc.browser!
-    .newBrowserCDPSession()
+  void pc.browser
+    ?.newBrowserCDPSession()
     .then((session) => session.send("Browser.close"))
     .catch(() => undefined);
   if (!(await Promise.race([exited, delay(20_000, false)]))) {
@@ -138,7 +138,7 @@ async function stop(pc: Computer): Promise<void> {
     else execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
     await Promise.race([exited, delay(15_000)]);
   } else say(`${pc.name}: quit cleanly`);
-  await Promise.race([pc.browser!.close().catch(() => undefined), delay(5_000)]);
+  await Promise.race([pc.browser?.close().catch(() => undefined), delay(5_000)]);
 }
 
 let shots = 0;
@@ -256,6 +256,11 @@ const read = (root: string, path: string) => {
     return "";
   }
 };
+async function storageUsed(page: Page): Promise<number> {
+  const answer = await page.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  if (answer.status !== "available") throw new Error(`Storage answered ${answer.status}.`);
+  return answer.usage.storageBytes;
+}
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 async function typeInto(pc: Computer, path: string, text: string) {
   await openHomeFile(pc.page, path);
@@ -318,7 +323,7 @@ test.beforeAll(async () => {
 });
 test.afterEach(async ({}, info) => {
   if (info.status !== info.expectedStatus)
-    for (const pc of running) if (pc.child?.exitCode === null) await shoot(pc.page, `failed-${pc.name}`);
+    for (const pc of running) if (pc.page && pc.child?.exitCode === null) await shoot(pc.page, `failed-${pc.name}`);
   for (const pc of running.splice(0)) {
     if (pc.errors.length) say(`${pc.name}: ${pc.errors.length} page errors, first: ${pc.errors[0]!.slice(0, 160)}`);
     await stop(pc).catch((error) => say(`${pc.name}: ${String(error).slice(0, 160)}`));
@@ -517,7 +522,10 @@ test("two computers and a browser", async () => {
     )
     .toContain("Lisbon plan.md");
   await placeCanvasFile(one.page, "Lisbon plan.md");
+  const before = await storageUsed(one.page);
   await createCanvasList(one.page, "Packing");
+  await delay(3_000);
+  say(`one empty list added ${((await storageUsed(one.page)) - before).toLocaleString("en")} bytes to the account's storage`);
   await shoot(one.page, "one-canvas");
 
   const other = await test.step("the second computer signs in and gets everything", async () => {
@@ -650,6 +658,34 @@ test("a full account still receives, and marks what it could not send", async ()
   expect([...one.errors, ...two.errors]).toEqual([]);
 });
 
+test("a home with eight empty lists turns on sync", async () => {
+  const who = person("Lia");
+  const pc = computer("lia");
+  const web = await (await browserFor()).newPage();
+  const desk = await launch(pc);
+  await desk.getByRole("button", { name: "Create folder and canvas" }).click({ timeout: 60_000 });
+  await ready(desk);
+  const home = await homeOf(pc);
+  writeFileSync(join(home.rootPath, "Plan.md"), "# Plan\n\nBefore sync.\n");
+  await createCanvas(desk);
+  for (let index = 1; index <= 8; index += 1) await createCanvasList(desk, `List ${index}`);
+  say("made eight empty lists with no account");
+  await openCanvasSyncSettings(desk);
+  await desk.getByTestId("settings-cloud-connect").click();
+  await connect(pc, who, web, true);
+  await expect(desk.getByTestId("settings-row-account")).toContainText(who.email, { timeout: 60_000 });
+  await delay(90_000);
+  await shoot(desk, "eight-lists-sync");
+  const usage = await desk.evaluate(() => (window as unknown as Api).dohcDesktop.readServerAccountUsage({}));
+  if (usage.status === "available")
+    say(`storage used: ${usage.usage.storageBytes.toLocaleString("en")} of ${usage.usage.storageLimitBytes?.toLocaleString("en")} bytes`);
+  for (const alert of await desk.getByRole("alert").allInnerTexts()) say(`the app says: ${alert}`);
+  await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute("aria-checked", "true");
+  await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
+  await closeCanvasSyncSettings(desk);
+  say(`sync says: ${await syncWords(desk)}`);
+});
+
 test("an emailed invitation opens dohc from a real browser", async () => {
   test.skip(process.env.RC_LINK !== "1", "Only a throwaway machine may change which app opens dohc links.");
   const ana = person("Cleo");
@@ -678,8 +714,8 @@ test("an emailed invitation opens dohc from a real browser", async () => {
   if (mac) rmSync(APP_B, { recursive: true, force: true });
   const guest: Computer = { ...computer("ben-guest"), installed: true };
   guest.profile = mac
-    ? join(homedir(), "Library", "Application Support", "dohc")
-    : join(process.env.APPDATA!, "dohc");
+    ? join(homedir(), "Library", "Application Support", "@dohc", "desktop")
+    : join(process.env.APPDATA!, "@dohc", "desktop");
   await launch(guest);
   await expect(guest.page.getByRole("heading", { name: "Welcome to dohc" })).toBeVisible({ timeout: 60_000 });
   await stop(guest);

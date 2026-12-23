@@ -78,7 +78,7 @@ services:
 YAML
 node tools/self-host/bootstrap.mjs init --origin "$origin" --name "Release check" --image "$image" > "$work/init.log" 2>&1
 emails=""
-for person in ana ben cleo full; do for where in win mac phone lane; do emails+="$person.$where@rc.test,"; done; done
+for person in ana ben cleo full lia; do for where in {win,mac,phone,lane}{,2,3,4}; do emails+="$person.$where@rc.test,"; done; done
 set_value() { grep -q "^$1=" .env.self-host && sed -i "s|^$1=.*|$1='$2'|" .env.self-host || echo "$1='$2'" >> .env.self-host; }
 set_value DOHC_SMTP_HOST mailbox; set_value DOHC_SMTP_PORT 1025; set_value DOHC_SMTP_SECURE false
 set_value DOHC_SMTP_USER ''; set_value DOHC_SMTP_PASSWORD ''

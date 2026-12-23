@@ -73,6 +73,10 @@ jobs:
         if: contains(matrix.parts, 'sync')
         continue-on-error: true
         run: bash rc/client-test.sh sync "two computers and a browser"
+      - name: Eight lists, then sync
+        if: contains(matrix.parts, 'lists')
+        continue-on-error: true
+        run: bash rc/client-test.sh lists "eight empty lists"
       - name: A full account
         if: contains(matrix.parts, 'full')
         continue-on-error: true
