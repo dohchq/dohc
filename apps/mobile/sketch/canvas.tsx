@@ -225,15 +225,14 @@ function SketchCanvas() {
    * middle stays there as the size changes, until the person touches the canvas. */
   const keepCentred = ({ width, height, scrollX, scrollY, zoom }: AppState) => {
     const from = centredRef.current;
-    if (touchedRef.current || (from?.width === width && from.height === height)) return;
+    if (!from || touchedRef.current || (from.width === width && from.height === height)) return;
     centredRef.current = { width, height };
-    if (from)
-      apiRef.current?.updateScene({
-        appState: {
-          scrollX: scrollX + (width - from.width) / 2 / zoom.value,
-          scrollY: scrollY + (height - from.height) / 2 / zoom.value,
-        },
-      });
+    apiRef.current?.updateScene({
+      appState: {
+        scrollX: scrollX + (width - from.width) / 2 / zoom.value,
+        scrollY: scrollY + (height - from.height) / 2 / zoom.value,
+      },
+    });
   };
 
   const addNewFiles = (api: ExcalidrawImperativeAPI, files: Record<string, BinaryFileData>) => {
@@ -345,11 +344,19 @@ function SketchCanvas() {
   }, []);
 
   if (!loaded) return null;
-  const initialData = {
-    ...loaded.scene,
-    appState: { ...loaded.scene.appState, preferredSelectionTool: SELECTION_TOOL },
-    scrollToContent: loaded.scene.elements.length > 0,
-  } as unknown as ExcalidrawInitialDataState;
+  // Excalidraw centres the scene for the size it has as it takes it, and draws that in a later task. Its size can change
+  // in between, so this notes the one it used.
+  const initialData = async () => {
+    // Asked for as it mounts, just before it hands over its API.
+    await Promise.resolve();
+    const state = apiRef.current?.getAppState();
+    if (state) centredRef.current = { width: state.width, height: state.height };
+    return {
+      ...loaded.scene,
+      appState: { ...loaded.scene.appState, preferredSelectionTool: SELECTION_TOOL },
+      scrollToContent: loaded.scene.elements.length > 0,
+    } as unknown as ExcalidrawInitialDataState;
+  };
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
