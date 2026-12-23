@@ -12,7 +12,7 @@ import {
   startView,
   tableView,
 } from "./canvasPlacement";
-import { freeSpace, viewport, tidyCards } from "./stageGeometry";
+import { beforeTidy, freeSpace, viewport, tidyCards } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
 const size = { width: 1400, height: 780 };
@@ -523,4 +523,12 @@ it("shares one running limit, closing another canvas's least recent view before 
   // On one canvas, the least recent view that isn't in use goes.
   expect(startView([b1, b2], view("b", "3"), 2, "b/1")).toEqual([b1, view("b", "3")]);
   expect(startView([b1, b2], view("b", "3"), 2, null)).toEqual([b2, view("b", "3")]);
+});
+
+it("puts a tidied widget back only while it lies where Tidy left it", () => {
+  const move = { from: { x: 300, y: 40 }, to: { x: 0, y: 0 } };
+  const resized = { x: 0, y: 0, width: 500, height: 400 };
+  expect(beforeTidy(resized, move)).toEqual({ ...resized, x: 300, y: 40 });
+  expect(beforeTidy({ ...resized, y: 8 }, move)).toBeNull();
+  expect(beforeTidy(resized, undefined)).toBeNull();
 });

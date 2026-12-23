@@ -181,7 +181,7 @@ import {
   restoreCard,
   startView,
 } from "./canvasPlacement";
-import { beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
+import { beforeTidy, beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
 import { endTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
@@ -737,9 +737,10 @@ function Desk({
       setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
     });
   }, [workspace.sync]);
+  const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
-    manual: !id || (!!workspace.sync && account.changing),
+    manual: threadsRetired,
     load: () => bridge().listCanvasThreads({ workspaceId, canvasId: id! }),
   });
   const [placingThread, setPlacingThread] = useState(false);
@@ -750,10 +751,14 @@ function Desk({
   const offerThreads = !!localThreads && t3.value?.available;
   const hasThread = (key: string) => localThreads?.some((link) => "thread:" + link.id === key);
   const threadRead = useRef<Promise<void>>(undefined);
+  // Undo can run after a switch away and back, when an older read is retired.
+  // While the account changes, a late save must not bring its threads back.
+  const retryThreads = useRef(threads.retry);
+  retryThreads.current = threadsRetired ? async () => {} : threads.retry;
   // Settles once the canvas shows what is saved. A newer read drops an older
   // one, so the latest answer is the one to wait for.
   async function readThreads() {
-    let read = (threadRead.current = threads.retry());
+    let read = (threadRead.current = retryThreads.current());
     await read;
     while (read !== threadRead.current) await (read = threadRead.current);
   }
@@ -1703,7 +1708,7 @@ function Desk({
     const before = position.current;
     const moved = new Map<string, { from: Point; to: Point }>();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-    const localMoves: { id: string; from: Bounds; to: Bounds }[] = [];
+    const movedThreads = new Map<string, { from: Bounds; to: Bounds }>();
     const changed = flushSync(() =>
       edit(canvas, (layout) => {
         if (layout.cards.some((c) => !isKnownCard(c))) return layout;
@@ -1711,7 +1716,7 @@ function Desk({
         localThreads?.forEach((link, i) => {
           const to = positions[layout.cards.length + i]!.bounds;
           if (link.bounds.x !== to.x || link.bounds.y !== to.y)
-            localMoves.push({ id: link.id, from: link.bounds, to });
+            movedThreads.set(link.id, { from: link.bounds, to });
         });
         const cards = layout.cards.map((card, i) => ({ ...card, bounds: positions[i]!.bounds }));
         cards.forEach(({ id, bounds: to }, i) => {
@@ -1721,25 +1726,34 @@ function Desk({
         return moved.size ? { ...layout, cards } : layout;
       }),
     );
-    if (!changed && !localMoves.length) return;
-    const saveMoves = (direction: "from" | "to") =>
-      Promise.all(
-        localMoves.map((move) =>
-          bridge().moveCanvasThread({
-            workspaceId,
-            canvasId: canvas,
-            linkId: move.id,
-            bounds: move[direction],
-          }),
-        ),
-      )
-        .then(readThreads)
-        .catch((cause) => {
-          if (live.current && selected.current === canvas)
-            report("Could not move all the thread widgets.", cause);
-        });
-    if (localMoves.length)
-      void saveMoves("to").then(() => {
+    if (!changed && !movedThreads.size) return;
+    const scope = { workspaceId, canvasId: canvas };
+    const saveMoves = async (moves: { linkId: string; bounds: Bounds }[]) => {
+      await Promise.all(moves.map((move) => bridge().moveCanvasThread({ ...scope, ...move })));
+      await readThreads();
+    };
+    const failed = (cause: unknown) => {
+      if (live.current && selected.current === canvas)
+        report("Could not move all the thread widgets.", cause);
+    };
+    const saved = movedThreads.size
+      ? saveMoves([...movedThreads].map(([linkId, { to }]) => ({ linkId, bounds: to }))).catch(
+          failed,
+        )
+      : null;
+    // Reads the threads again, since one may have moved or gone since Tidy.
+    const undoThreads = async () => {
+      await saved;
+      const links = await threadsOn(workspaceId, canvas);
+      await saveMoves(
+        links.flatMap((link) => {
+          const bounds = beforeTidy(link.bounds, movedThreads.get(link.id));
+          return bounds ? [{ linkId: link.id, bounds }] : [];
+        }),
+      );
+    };
+    if (saved)
+      void saved.then(() => {
         if (live.current && selected.current === canvas)
           requestAnimationFrame(() => {
             if (live.current && selected.current === canvas) stage.current?.fit();
@@ -1747,15 +1761,13 @@ function Desk({
       });
     else stage.current?.fit();
     notice("Tidied the widgets.", () => {
-      if (localMoves.length) void saveMoves("from");
+      if (saved) undoThreads().catch(failed);
       flushSync(() =>
         edit(canvas, (layout) => ({
           ...layout,
           cards: layout.cards.map((card) => {
-            const change = moved.get(card.id);
-            if (!change || card.bounds.x !== change.to.x || card.bounds.y !== change.to.y)
-              return card;
-            return { ...card, bounds: { ...card.bounds, x: change.from.x, y: change.from.y } };
+            const bounds = beforeTidy(card.bounds, moved.get(card.id));
+            return bounds ? { ...card, bounds } : card;
           }),
         })),
       );
