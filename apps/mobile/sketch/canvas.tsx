@@ -15,6 +15,7 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import type {
+  AppState,
   BinaryFileData,
   ExcalidrawImperativeAPI,
   ExcalidrawInitialDataState,
@@ -46,7 +47,6 @@ interface SketchPayload {
 
 interface SketchHostWindow extends Window {
   ReactNativeWebView?: { postMessage?: (message: string) => void };
-  __dohcSketchInitial?: SketchPayload;
   __dohcSketchLoad?: (payload: SketchPayload) => void;
   __dohcSketchRefresh?: (payload: SketchPayload) => void;
   __dohcSketchApplySaved?: (payload: SketchPayload) => void;
@@ -128,49 +128,36 @@ function prepare(payload: SketchPayload) {
   };
 }
 
-type Loaded = { mount: number; readOnly: boolean; scene: ReturnType<typeof restoreScene> };
-
-/** The scene the host handed over before the page loaded, so a cached sketch draws on its first frame. */
-function takeInitial() {
-  const payload = host.__dohcSketchInitial;
-  if (!payload) return null;
-  const { scene, ...prepared } = prepare(payload);
-  document.documentElement.dataset.theme = payload.theme;
-  return {
-    ...prepared,
-    loaded: { mount: 1, readOnly: payload.readOnly, scene } satisfies Loaded,
-    theme: payload.theme,
-    fileIds: fileIds(scene.files),
-    appState: JSON.stringify(exportableAppState(scene.appState)),
-  };
-}
+type Loaded = {
+  mount: number;
+  readOnly: boolean;
+  scene: ReturnType<typeof restoreScene>;
+};
 
 type UpdateScene = Parameters<ExcalidrawImperativeAPI["updateScene"]>[0];
 
 type Saved = ReturnType<typeof prepare>["saved"];
 
 function SketchCanvas() {
-  const [initial] = useState(takeInitial);
-  const [loaded, setLoaded] = useState<Loaded | null>(initial?.loaded ?? null);
-  const [theme, setTheme] = useState<"light" | "dark">(initial?.theme ?? "light");
+  const [loaded, setLoaded] = useState<Loaded | null>(null);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+  /** The canvas size the scene is centred for. */
+  const centredRef = useRef<{ width: number; height: number } | null>(null);
+  const touchedRef = useRef(false);
   const apiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const apiMountRef = useRef(0);
-  const mountRef = useRef(initial?.loaded.mount ?? 0);
+  const mountRef = useRef(0);
   const shownMountRef = useRef(0);
-  const savedRef = useRef<Saved>(
-    initial?.saved ?? { base: new Map(), server: new Map(), kept: null, turn: null },
-  );
-  const loadedFileIdsRef = useRef<Set<string>>(initial?.fileIds ?? new Set());
-  const appStateRef = useRef(initial?.appState ?? "");
+  const savedRef = useRef<Saved>({ base: new Map(), server: new Map(), kept: null, turn: null });
+  const loadedFileIdsRef = useRef<Set<string>>(new Set());
+  const appStateRef = useRef("");
   const lastElementsRef = useRef<readonly ElementSnapshot[] | null>(null);
   const lastVersionSumRef = useRef(0);
   const dirtyWitnessRef = useRef<{ index: number; id: string } | null>(null);
-  const dirtyRef = useRef(initial?.dirty ?? false);
+  const dirtyRef = useRef(false);
   const draftTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const draftedRef = useRef<{ elements: readonly ElementSnapshot[]; sum: number } | null>(null);
   const paintedMountRef = useRef(0);
-  const startedRef = useRef(false);
-  const paintPendingRef = useRef(false);
   const readOnlyRef = useRef(true);
   readOnlyRef.current = loaded?.readOnly ?? true;
 
@@ -234,6 +221,20 @@ function SketchCanvas() {
     return withDraft(elements, open ? { elements: [open], base: {} } : null);
   };
 
+  /** The spare has the window's size until a sketch shows it, which can be after the scene opened. What is in the
+   * middle stays there as the size changes, until the person touches the canvas. */
+  const keepCentred = ({ width, height, scrollX, scrollY, zoom }: AppState) => {
+    const from = centredRef.current;
+    if (!from || touchedRef.current || (from.width === width && from.height === height)) return;
+    centredRef.current = { width, height };
+    apiRef.current?.updateScene({
+      appState: {
+        scrollX: scrollX + (width - from.width) / 2 / zoom.value,
+        scrollY: scrollY + (height - from.height) / 2 / zoom.value,
+      },
+    });
+  };
+
   const addNewFiles = (api: ExcalidrawImperativeAPI, files: Record<string, BinaryFileData>) => {
     const fresh = Object.values(files).filter((f) => !loadedFileIdsRef.current.has(f.id));
     if (fresh.length === 0) return;
@@ -246,14 +247,22 @@ function SketchCanvas() {
   }, [theme]);
 
   useEffect(() => {
-    delete host.__dohcSketchInitial;
+    const touched = () => (touchedRef.current = true);
+    window.addEventListener("pointerdown", touched, true);
+    return () => window.removeEventListener("pointerdown", touched, true);
+  }, []);
+
+  useEffect(() => {
     const load = (next: SketchPayload) => {
-      delete host.__dohcSketchInitial;
       const { scene, saved, dirty, conflicts } = prepare(next);
       setSaved(saved);
       loadedFileIdsRef.current = fileIds(scene.files);
       appStateRef.current = JSON.stringify(exportableAppState(scene.appState));
       setTheme(next.theme);
+      // At once: the page is uncovered before React's effects run, and a spare has no theme yet.
+      document.documentElement.dataset.theme = next.theme;
+      centredRef.current = null;
+      touchedRef.current = false;
       const mount = ++mountRef.current;
       setLoaded({ mount, readOnly: next.readOnly, scene });
       loadedAs(dirty, conflicts);
@@ -331,22 +340,23 @@ function SketchCanvas() {
         post("collected", { token, ...currentDraft(canvasElements()) });
       });
     };
-    startedRef.current = true;
-    // `initial` tells the host this page already holds its scene, so it must not load it again.
-    post("started", { initial: initial !== null });
-    if (initial) loadedAs(initial.dirty, initial.conflicts);
-    if (paintPendingRef.current) {
-      paintPendingRef.current = false;
-      post("painted");
-    }
+    post("started");
   }, []);
 
   if (!loaded) return null;
-  const initialData = {
-    ...loaded.scene,
-    appState: { ...loaded.scene.appState, preferredSelectionTool: SELECTION_TOOL },
-    scrollToContent: loaded.scene.elements.length > 0,
-  } as unknown as ExcalidrawInitialDataState;
+  // Excalidraw centres the scene for the size it has as it takes it, and draws that in a later task. Its size can change
+  // in between, so this notes the one it used.
+  const initialData = async () => {
+    // Asked for as it mounts, just before it hands over its API.
+    await Promise.resolve();
+    const state = apiRef.current?.getAppState();
+    if (state) centredRef.current = { width: state.width, height: state.height };
+    return {
+      ...loaded.scene,
+      appState: { ...loaded.scene.appState, preferredSelectionTool: SELECTION_TOOL },
+      scrollToContent: loaded.scene.elements.length > 0,
+    } as unknown as ExcalidrawInitialDataState;
+  };
 
   return (
     <div style={{ position: "fixed", inset: 0 }}>
@@ -369,9 +379,7 @@ function SketchCanvas() {
           paintedMountRef.current = loaded.mount;
           const files = Object.values(loaded.scene.files);
           if (files.length > 0) api.addFiles(files);
-          // A first-frame scene can paint before the bridge handlers exist; the host hears "started" first.
-          if (startedRef.current) post("painted");
-          else paintPendingRef.current = true;
+          post("painted");
         }}
         UIOptions={{
           canvasActions: {
@@ -382,38 +390,36 @@ function SketchCanvas() {
           },
           tools: { image: false },
         }}
-        onChange={
-          loaded.readOnly
-            ? undefined
-            : (elements) => {
-                shownMountRef.current = loaded.mount;
-                if (readOnlyRef.current) return;
-                keepDraft();
-                const list = elements as unknown as readonly ElementSnapshot[];
-                const { base } = savedRef.current;
-                const witness = dirtyWitnessRef.current;
-                if (dirtyRef.current && witness) {
-                  const e = list[witness.index];
-                  if (e && e.id === witness.id && isChangedElement(e, base)) return;
-                }
-                const sum = versionSum(list);
-                if (list === lastElementsRef.current && sum === lastVersionSumRef.current) return;
-                lastElementsRef.current = list;
-                lastVersionSumRef.current = sum;
-                for (let index = 0; index < list.length; index += 1) {
-                  const e = list[index];
-                  if (e && isChangedElement(e, base)) {
-                    dirtyWitnessRef.current = { index, id: e.id };
-                    setDirty(true);
-                    return;
-                  }
-                }
-                dirtyWitnessRef.current = null;
-                // The host may load another scene once this one is clean, so it hears first that nothing is left to keep.
-                if (dirtyRef.current) postDraft();
-                setDirty(false);
-              }
-        }
+        onChange={(elements, appState) => {
+          keepCentred(appState);
+          if (loaded.readOnly) return;
+          shownMountRef.current = loaded.mount;
+          if (readOnlyRef.current) return;
+          keepDraft();
+          const list = elements as unknown as readonly ElementSnapshot[];
+          const { base } = savedRef.current;
+          const witness = dirtyWitnessRef.current;
+          if (dirtyRef.current && witness) {
+            const e = list[witness.index];
+            if (e && e.id === witness.id && isChangedElement(e, base)) return;
+          }
+          const sum = versionSum(list);
+          if (list === lastElementsRef.current && sum === lastVersionSumRef.current) return;
+          lastElementsRef.current = list;
+          lastVersionSumRef.current = sum;
+          for (let index = 0; index < list.length; index += 1) {
+            const e = list[index];
+            if (e && isChangedElement(e, base)) {
+              dirtyWitnessRef.current = { index, id: e.id };
+              setDirty(true);
+              return;
+            }
+          }
+          dirtyWitnessRef.current = null;
+          // The host may load another scene once this one is clean, so it hears first that nothing is left to keep.
+          if (dirtyRef.current) postDraft();
+          setDirty(false);
+        }}
       >
         {loaded.readOnly ? null : (
           <MainMenu>

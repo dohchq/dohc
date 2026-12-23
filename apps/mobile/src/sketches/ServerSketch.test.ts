@@ -4,13 +4,13 @@ import {
   act,
   createElement as h,
   useCallback,
-  useImperativeHandle,
+  useLayoutEffect,
   useSyncExternalStore,
   type ReactNode,
-  type Ref,
 } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { sketchPool } from "../pages/editorPool";
 import type { SignIn } from "../server/account";
 import { ServerError, type ServerClient } from "../server/client";
 import { createOpenWorkspace } from "../server/openWorkspace";
@@ -36,7 +36,10 @@ class Page {
   handed: Handed | null = null;
   refreshed: Handed | null = null;
   strokes: readonly Stroke[] = [];
-  constructor(readonly say: (message: Record<string, unknown>) => void) {}
+  constructor(readonly id: number) {}
+  say(message: Record<string, unknown>) {
+    sketchPool.message(this.id, JSON.stringify(message));
+  }
   injectJavaScript(script: string) {
     const token = /Collect\?\.\((\d+)\)/.exec(script)?.[1];
     if (token) this.say({ kind: "collected", token: Number(token), ...this.draft() });
@@ -48,6 +51,7 @@ class Page {
   take(handed: Handed) {
     this.handed = handed;
     this.strokes = handed.draft?.elements ?? [];
+    this.say({ kind: "painted" });
     this.say({ kind: "dirty", dirty: this.strokes.length > 0, conflicts: 0 });
   }
   draft(): SketchDraft {
@@ -65,11 +69,8 @@ class Page {
   postDraft(turn: number | null) {
     if (turn !== null) this.say({ kind: "draft", turn, ...this.draft() });
   }
-  start(initial: string | undefined) {
-    this.say({ kind: "started", initial: initial !== undefined });
-    const handed = /^window\.__dohcSketchInitial = (.*); true;$/.exec(initial ?? "")?.[1];
-    if (handed) this.take(JSON.parse(handed) as Handed);
-    this.say({ kind: "painted" });
+  start() {
+    this.say({ kind: "started" });
   }
   ids() {
     return this.strokes.map((each) => each.id);
@@ -81,11 +82,12 @@ const world = vi.hoisted(() => ({
   objectId: undefined as string | undefined,
   signIn: null as unknown,
   sketchDrafts: null as unknown,
-  pages: [] as { page: unknown; initial: string | undefined }[],
+  pages: [] as unknown[],
   prompts: [] as { text: string; onPress?: () => void }[][],
   guard: { on: false, ask: (_event: { repeat(): void }) => {} },
   focus: () => {},
   save: null as (() => void) | null,
+  retry: null as (() => void) | null,
 }));
 const openWorkspace = () => world.open as ReturnType<typeof createOpenWorkspace>;
 
@@ -101,23 +103,14 @@ vi.mock("react-native", () => ({
   View: ({ children }: { children?: ReactNode }) => h("div", null, children),
 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: {} }));
-vi.mock("react-native-webview", () => ({
-  WebView: (props: {
-    ref: Ref<Page>;
-    injectedJavaScriptBeforeContentLoaded?: string;
-    onMessage(event: { nativeEvent: { data: string } }): void;
-  }) => {
-    useImperativeHandle(
-      props.ref,
-      () => {
-        const page = new Page((message) =>
-          props.onMessage({ nativeEvent: { data: JSON.stringify(message) } }),
-        );
-        world.pages.push({ page, initial: props.injectedJavaScriptBeforeContentLoaded });
-        return page;
-      },
-      [],
-    );
+// Stands in for the web view the pool mounts and shows here (src/pages/PageEditors.tsx).
+vi.mock("react-native-teleport", () => ({
+  PortalHost: ({ name }: { name: string }) => {
+    useLayoutEffect(() => {
+      const page = new Page(Number(name.split("-").at(-1)));
+      world.pages.push(page);
+      return sketchPool.attach(page.id, (script) => page.injectJavaScript(script));
+    }, [name]);
     return null;
   },
 }));
@@ -163,7 +156,10 @@ vi.mock("../server/phoneShareLinks", () => ({}));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../workspace/ListStates", () => ({
   NoWorkspace: () => null,
-  ScreenFailure: ({ text }: { text: string }) => h("p", null, text),
+  ScreenFailure: ({ text, onRetry }: { text: string; onRetry?: () => void }) => {
+    world.retry = onRetry ?? null;
+    return h("p", null, text);
+  },
   useWorkspaceGap: () => null,
 }));
 vi.mock("../workspace/useView", () => ({
@@ -172,12 +168,14 @@ vi.mock("../workspace/useView", () => ({
   useView: (view: View<unknown>) => {
     const data = openWorkspace().state().data as WorkspaceData;
     const subscribe = useCallback((run: () => void) => data.subscribe(view, run), [data, view]);
-    return { retry() {}, state: useSyncExternalStore(subscribe, () => data.state(view)) };
+    return {
+      retry: () => void data.refresh(view),
+      state: useSyncExternalStore(subscribe, () => data.state(view)),
+    };
   },
 }));
 vi.mock("./sketchFile", () => ({
   cachedSketchHtmlUri: () => "file://sketch",
-  sketchFolderUri: "file://",
   sketchHtmlUri: async () => "file://sketch",
 }));
 
@@ -187,9 +185,9 @@ let disk: KeptDisk;
 let server: {
   objectId: string;
   refusal?: "missing" | "too-large" | "invalid";
-  down?: true;
   readOnly?: true;
   slow?: Promise<void>;
+  down?: boolean;
   lost: string[];
   saved: string[][];
 };
@@ -197,6 +195,16 @@ let shown: boolean;
 let screen: HTMLElement;
 let listeners: Set<() => void>;
 let unmount: (() => Promise<void>) | null = null;
+
+const nextTask = globalThis.setImmediate;
+/** As the app runs it: `act` would render between two updates that React puts in one. */
+async function live(run: () => void) {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", false);
+  run();
+  for (let i = 0; i < 20; i += 1) await new Promise<void>((resolve) => nextTask(resolve));
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  await settle();
+}
 
 /** Lets every read, write and render settle, then goes `ms` further. */
 const settle = (ms = 0) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -215,10 +223,11 @@ afterEach(async () => {
   unmount = null;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
-/** One run of the app, open at the sketch. */
-async function launch() {
+/** One run of the app, open at the sketch, with its web view loaded unless `load` is false. */
+async function launch(load = true): Promise<Page> {
   await unmount?.();
   disk.crash();
   shown = true;
@@ -273,7 +282,9 @@ async function launch() {
   world.sketchDrafts = createSketchDrafts({ store: disk.launch(), held: () => false });
   world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
   await mount();
-  return page();
+  if (load) return page();
+  await settle();
+  return world.pages.at(-1) as Page;
 }
 
 async function mount() {
@@ -296,8 +307,8 @@ async function openFound(objectId = "sketch") {
 /** The page of the web view on screen, loaded. */
 async function page() {
   await settle();
-  const { page: opened, initial } = world.pages.at(-1) as { page: Page; initial?: string };
-  await act(async () => opened.start(initial));
+  const opened = world.pages.at(-1) as Page;
+  await act(async () => opened.start());
   await settle();
   return opened;
 }
@@ -412,9 +423,13 @@ it("never writes over changes it couldn't read", async () => {
 it("checks them against the server's sketch when it opened over the phone's copy", async () => {
   await draw(await launch(), "stroke");
   await show(false);
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
   await show(true);
   const again = await page();
   expect(again.handed?.fresh).toBe(false);
+  answer();
+  await settle();
   expect(again.refreshed).toMatchObject({ fresh: true, turn: again.handed!.turn });
   expect(again.ids()).toEqual(["stroke"]);
 });
@@ -431,13 +446,112 @@ it("shows the file that replaced the sketch once nothing is unsaved", async () =
   await settle();
   expect(again.ids()).toEqual(["stroke"]);
   again.strokes = [];
-  await act(async () => {
+  // The replacement's draft is slow to read. Meanwhile nothing can be drawn on the old sketch.
+  const drafts = world.sketchDrafts as SketchDrafts;
+  let read = () => {};
+  const slow = new Promise<void>((resolve) => (read = resolve));
+  vi.spyOn(drafts, "read").mockImplementation(async () => (await slow, null));
+  await live(() => {
     again.postDraft(again.handed!.turn);
     again.say({ kind: "dirty", dirty: false });
   });
-  await settle();
+  expect(sketchPool.state().editors.map(({ id }) => id)).not.toContain(again.id);
+  read();
+  const other = await page();
   expect(kept()).toEqual([]);
-  expect(again.handed).toMatchObject({ fresh: true, draft: null });
+  expect(other.id).not.toBe(again.id);
+  expect(other.handed).toMatchObject({ fresh: true, draft: null });
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([other.id]);
+});
+
+it("gives the sketch to the next web view when the first read failed after a web view had started", async () => {
+  const end = sketchPool.expect();
+  sketchPool.prepare("file://sketch");
+  sketchPool.message(sketchPool.state().editors[0]!.id, '{"kind":"started"}');
+  let answer = () => {};
+  const waiting = new Promise<void>((resolve) => (answer = resolve));
+  const opening = launch(false);
+  server.slow = waiting;
+  server.down = true;
+  const first = await opening;
+  answer();
+  await settle();
+  expect(first.handed).toBeNull();
+  expect(sketchPool.state().editors).toEqual([]);
+  server.down = false;
+  await act(async () => world.retry?.());
+  const again = await page();
+  expect(again.id).not.toBe(first.id);
+  expect(again.handed).not.toBeNull();
+  end();
+});
+
+it("restores unsaved changes after its web view is lost, in a new one", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  await act(async () => sketchPool.lost(first.id));
+  await settle();
+  expect(sketchPool.state().editors).toEqual([]);
+  // The lost web view's own last message comes late.
+  first.strokes = [];
+  await act(async () => first.postDraft(first.handed!.turn));
+  await settle();
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  await act(async () => world.retry?.());
+  const again = await page();
+  expect(again.id).not.toBe(first.id);
+  expect(again.ids()).toEqual(["stroke"]);
+  expect(world.guard.on).toBe(true);
+});
+
+it("keeps unsaved changes when its web view is lost as the server answers", async () => {
+  await draw(await launch(), "stroke");
+  await show(false);
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  await show(true);
+  const over = await page();
+  const { data } = openWorkspace().state();
+  const answered = vi.fn();
+  const end = data!.subscribe(views.sketch("Plan.excalidraw"), () => {
+    // Read, and not yet rendered.
+    if (data!.state(views.sketch("Plan.excalidraw")).loading || answered.mock.calls.length) return;
+    answered();
+    queueMicrotask(() => sketchPool.lost(over.id));
+  });
+  await live(answer);
+  end();
+  expect(answered).toHaveBeenCalled();
+  expect(sketchPool.state().editors).toEqual([]);
+  await act(async () => world.retry?.());
+  const again = await page();
+  await act(async () => again.postDraft((again.handed ?? again.refreshed)!.turn));
+  await settle();
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  expect(again.ids()).toEqual(["stroke"]);
+});
+
+it("opens in the loaded spare at once, and in a new web view if the spare had died", async () => {
+  const end = sketchPool.expect();
+  sketchPool.prepare("file://sketch");
+  const spare = sketchPool.state().editors[0]!.id;
+  sketchPool.message(spare, '{"kind":"started"}');
+  await launch(false);
+  const first = world.pages.at(-1) as Page;
+  expect(first.id).toBe(spare);
+  expect(first.handed).toMatchObject({ draft: null });
+  await unmount?.();
+
+  sketchPool.prepare("file://sketch");
+  const dead = sketchPool.state().editors[0]!.id;
+  await launch(false);
+  await live(() => sketchPool.lost(dead));
+  const again = await page();
+  expect(again.id).not.toBe(dead);
+  expect(again.handed).not.toBeNull();
+  await unmount?.();
+  unmount = null;
+  end();
 });
 
 it("keeps trying to write them without another change", async () => {

@@ -1,6 +1,7 @@
-// The app's page web views. One spare waits with the editor's script and fonts loaded and no page in it. A page that
-// opens takes it for good, and it unmounts with that page, so no web view ever shows two pages and nothing can pass
-// from one page, workspace or account to another. PageEditors.tsx draws them; a page shows its own in a PortalHost.
+// The app's page and sketch web views, a pool of each. One spare waits with its editor's script loaded and no page or
+// sketch in it. The next to open takes it for good, and it unmounts with that page or sketch, so no web view ever shows
+// two and nothing can pass from one file, workspace or account to another. PageEditors.tsx draws them; a page or sketch
+// shows its own in a PortalHost.
 
 export interface Editor {
   /** Never used twice in the app's life. It names the web view's React key and its place on the page. */
@@ -33,6 +34,8 @@ interface PoolState {
   readonly editors: readonly Editor[];
   /** No spare is waiting, and no page is still opening. */
   readonly wanted: boolean;
+  /** A page or sketch has one. */
+  readonly inUse: boolean;
 }
 
 let lastId = 0;
@@ -45,7 +48,8 @@ const kindOf = (raw: string): unknown => {
   }
 };
 
-export function createEditorPool() {
+/** `onDemand`: a spare is kept only while a screen expects one to be used, and never beside a web view in use. */
+export function createEditorPool({ onDemand = false } = {}) {
   const listeners = new Set<() => void>();
   const owners = new Map<number, EditorOwner>();
   const injectors = new Map<number, (script: string) => void>();
@@ -55,11 +59,13 @@ export function createEditorPool() {
   // The last spare was lost: the next waits for a page to open or the app to return to the front, so a phone short of
   // memory isn't asked again and again.
   let resting = false;
-  let state: PoolState = { editors, wanted: true };
+  let expecting = 0;
+  let state: PoolState = { editors, wanted: !onDemand, inUse: false };
 
   const spare = () => editors.find((editor) => !owners.has(editor.id));
   const changed = () => {
-    state = { editors, wanted: !resting && !spare() && opening.size === 0 };
+    const due = onDemand ? expecting > 0 && editors.length === 0 : !spare() && opening.size === 0;
+    state = { editors, wanted: !resting && due, inUse: owners.size > 0 };
     for (const listener of listeners) listener();
   };
   const add = (uri: string) => {
@@ -72,6 +78,12 @@ export function createEditorPool() {
     opening.delete(id);
     editors = editors.filter((editor) => editor.id !== id);
     changed();
+  };
+
+  /** Drops the spare, at Sign out and when the account changes. */
+  const discard = () => {
+    const waiting = spare();
+    if (waiting) remove(waiting.id);
   };
 
   return {
@@ -92,10 +104,16 @@ export function createEditorPool() {
       resting = false;
       changed();
     },
-    /** Drops the spare, at Sign out and when the account changes. */
-    discard() {
-      const waiting = spare();
-      if (waiting) remove(waiting.id);
+    discard,
+    /** A screen lists something this pool opens. Returns its end: with no such screen left, the spare goes. */
+    expect() {
+      expecting += 1;
+      changed();
+      return () => {
+        expecting -= 1;
+        changed();
+        if (expecting === 0) discard();
+      };
     },
     /** Gives a page its own web view: the spare, loaded or still loading, or a new one. */
     take(uri: string, owner: EditorOwner): TakenEditor {
@@ -147,7 +165,10 @@ export function createEditorPool() {
   };
 }
 
-export const editorPool = createEditorPool();
+export type EditorPool = ReturnType<typeof createEditorPool>;
 
-/** The PortalHost name where a page shows its web view. */
-export const editorHost = (id: number) => `page-editor-${id}`;
+export const editorPool = createEditorPool();
+export const sketchPool = createEditorPool({ onDemand: true });
+
+/** The PortalHost name where a page or sketch shows its web view. */
+export const editorHost = (id: number) => `web-editor-${id}`;

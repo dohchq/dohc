@@ -13,16 +13,17 @@ import {
   useRouter,
 } from "expo-router";
 import { EllipsisVertical, Link2 } from "../icons";
-import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Platform, StyleSheet, useColorScheme, View } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
-import { WebView } from "react-native-webview";
+import { PortalHost } from "react-native-teleport";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { HeaderButton } from "../AndroidHeader";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { useShowToast } from "../notices/Toast";
 import { isOutOfSpace } from "../pages/editorFile";
+import { editorHost, sketchPool, type TakenEditor } from "../pages/editorPool";
 import { PageLoading, pageStyles, Strip } from "../pages/pageParts";
 import { shownProblem } from "../server/client";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
@@ -36,12 +37,13 @@ import {
 import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
+import { useLatest } from "../useLatest";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { withoutEarlierFile } from "../workspace/earlierFile";
 import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import type { SketchDraft } from "./sketchDelta";
-import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
+import { cachedSketchHtmlUri, sketchHtmlUri } from "./sketchFile";
 import { sketchTitle } from "./sketchList";
 
 const CLEAN_EDIT = {
@@ -108,7 +110,9 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
   const showToast = useShowToast();
   const gap = useWorkspaceGap();
-  const web = useRef<ComponentRef<typeof WebView>>(null);
+  // The web view this screen took, and no other. Each holds one sketch, once.
+  const web = useRef<TakenEditor | null>(null);
+  const [shownId, setShownId] = useState<number | null>(null);
 
   const sketchView = useMemo(() => views.sketch(path), [path]);
   const { state: found, retry: retryView } = useView(sketchView);
@@ -119,13 +123,15 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     current.value.objectId !== expectedObjectId
       ? { ...current, value: current.loading ? null : { kind: "missing" } }
       : current;
-  const [uri, setUri] = useState<string | null>(() => cachedSketchHtmlUri());
   const [assetError, setAssetError] = useState<false | "failed" | "noSpace">(false);
   const [latchedScene, setLatchedScene] = useState<SketchScene | null>(() =>
     viewState.value?.kind === "sketch" ? viewState.value : null,
   );
   const [savedScene, setSavedScene] = useState<SketchScene | null>(null);
+  // Each attempt finds the files again. Until it has, there is no web view: the last attempt's always goes first.
   const [attempt, setAttempt] = useState(0);
+  const [html, setHtml] = useState(() => ({ attempt: 0, uri: cachedSketchHtmlUri() }));
+  const uri = html.attempt === attempt ? html.uri : null;
   const [webPhase, setWebPhase] = useState<"idle" | "started" | "painted">("idle");
   const [edit, setEdit] = useState(CLEAN_EDIT);
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -149,10 +155,10 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const activeObjectId = activeScene?.objectId ?? null;
   const readsDraft = writable && !conflictReadOnly;
   const [readDraft, setReadDraft] = useState<
-    (typeof NOT_KEPT & { readonly attempt: number; readonly objectId: string }) | null
+    (typeof NOT_KEPT & { readonly id: number; readonly objectId: string }) | null
   >(null);
   useEffect(() => {
-    if (!readsDraft || activeObjectId === null || !data) return;
+    if (!readsDraft || activeObjectId === null || shownId === null || !data) return;
     let active = true;
     const settle = (read: typeof NOT_KEPT) => {
       if (!active) return;
@@ -161,7 +167,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         if (!data.state(sketchView).loading) void data.refresh(sketchView);
         setFresh(false);
       }
-      setReadDraft({ ...read, attempt, objectId: activeObjectId });
+      setReadDraft({ ...read, id: shownId, objectId: activeObjectId });
     };
     sketchDrafts.read(signIn, data.workspaceId, activeObjectId).then(
       (draft) => settle({ draft, keeps: true }),
@@ -171,10 +177,10 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       active = false;
       setReadDraft(null);
     };
-  }, [activeObjectId, attempt, data, readsDraft, signIn, sketchDrafts, sketchView]);
+  }, [activeObjectId, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
   const kept = !readsDraft
     ? NOT_KEPT
-    : readDraft?.attempt === attempt && readDraft.objectId === activeObjectId
+    : readDraft?.id === shownId && readDraft?.objectId === activeObjectId
       ? readDraft
       : null;
 
@@ -185,7 +191,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   /** Raised when what the page posts next must not be mixed with what it posted before: a load, a Save, a Discard. */
   const turnRef = useRef(1);
   const draftRef = useRef<SketchDraft | null>(null);
-  const startedWithInitial = useRef(false);
   const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
@@ -210,19 +215,20 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
 
   useEffect(
     () => () => {
-      cancelCollect("unmounted");
-      saveAbortRef.current?.abort();
       if (savedOnMountRef.current && data?.isOpen()) data.invalidate(sketchView);
     },
-    [cancelCollect, data, sketchView],
+    [data, sketchView],
   );
 
   useEffect(() => {
     let active = true;
     setAssetError(false);
-    if (attempt > 0) setUri(null);
     sketchHtmlUri().then(
-      (found) => active && setUri((cur) => (cur === found ? cur : found)),
+      (next) =>
+        active &&
+        setHtml((cur) =>
+          cur.attempt === attempt && cur.uri === next ? cur : { attempt, uri: next },
+        ),
       (err: unknown) => active && setAssetError(isOutOfSpace(err) ? "noSpace" : "failed"),
     );
     return () => {
@@ -275,9 +281,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
 
   useEffect(() => {
     if (data?.joined && refusal !== null) {
-      startedWithInitial.current = false;
-      sceneRef.current = null;
-      setWebPhase("idle");
       if (latchedScene !== null) setLatchedScene(null);
       return;
     }
@@ -304,6 +307,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       (viewState.value.readOnly === true || viewState.value.objectId !== latchedScene.objectId)
     )
       return;
+    // Another file gets a web view of its own. The old one goes in this same render, so nothing more is drawn on it.
+    if (viewState.value.objectId !== latchedScene.objectId) setAttempt((n) => n + 1);
     setLatchedScene(viewState.value);
     setFresh(true);
   }, [
@@ -323,24 +328,12 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   ]);
   const activeFresh = savedScene !== null || fresh;
 
-  // A sketch already in memory when the web view mounts rides in before the page loads, so it draws on its first frame.
-  const [early, setEarly] = useState<{
-    attempt: number;
-    scene: SketchScene | null;
-    fresh: boolean;
-    script?: string;
-  } | null>(null);
-
   useEffect(() => {
     if (webPhase === "idle" || activeScene === null || kept === null) return;
-    if (sceneRef.current === activeScene && (sentFresh.current || !activeFresh)) return;
-    const given = startedWithInitial.current && early?.attempt === attempt ? early : null;
-    const before = sceneRef.current ?? given?.scene;
-    if (sceneRef.current === null) {
-      draftRef.current = kept.draft;
-      sentFresh.current = given?.fresh === true;
-    }
-    const same = before === activeScene && (sentFresh.current || !activeFresh);
+    // The web view this render was for has gone. The next reads the draft again before it gets the scene.
+    if (web.current === null || web.current.id !== shownId) return;
+    const before = sceneRef.current;
+    if (before === activeScene && (sentFresh.current || !activeFresh)) return;
     sceneRef.current = activeScene;
     sentFresh.current = activeFresh;
     setEdit((prev) =>
@@ -348,9 +341,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         ? prev
         : { ...prev, missingAssets: activeScene.missingAssets },
     );
-    if (same) return;
     // The canvas keeps its view, and any unsaved change, when it holds an earlier read of the same sketch.
-    if (before?.objectId === activeScene.objectId && before.readOnly === activeScene.readOnly) {
+    if (before && before.readOnly === activeScene.readOnly) {
       sendScene(activeScene, "__dohcSketchRefresh", activeFresh, {
         draft: null,
         keeps: kept.keeps,
@@ -360,7 +352,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     turnRef.current += 1;
     draftRef.current = kept.draft;
     sendScene(activeScene, "__dohcSketchLoad", activeFresh, kept);
-  }, [webPhase, activeScene, activeFresh, kept, sendScene, early, attempt]);
+  }, [webPhase, activeScene, activeFresh, kept, sendScene, shownId]);
 
   useEffect(() => {
     if (webPhase !== "idle")
@@ -490,30 +482,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   }, [discardDraft, keepsDraft, sendScene]);
 
   const retry = () => {
-    if (assetError) {
-      sceneRef.current = null;
-      startedWithInitial.current = false;
-      setWebPhase("idle");
-      setAttempt((n) => n + 1);
-    }
+    if (assetError) setAttempt((n) => n + 1);
     if (viewState.problem !== null || (activeScene === null && refusal !== null)) {
       setFresh(false);
       retryView();
     }
   };
   const keptProblem = useKeptContentProblem(activeScene !== null ? viewState.problem : null, retry);
-  const webFailed = () => {
-    cancelCollect("webview-error");
-    saveAbortRef.current?.abort();
-    saveAttemptRef.current = null;
-    sceneRef.current = null;
-    turnRef.current += 1;
-    startedWithInitial.current = false;
-    setWebPhase("idle");
-    setEdit(CLEAN_EDIT);
-    setAssetError("failed");
-  };
-
   const failure = gap ? (
     <NoWorkspace />
   ) : assetError ? (
@@ -540,24 +515,43 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     />
   ) : null;
 
-  // A sketch already read starts once its draft is: the page then draws both on its first frame.
-  const webShown =
-    failure === null &&
-    uri !== null &&
-    (early?.attempt === attempt || activeScene === null || kept !== null);
-  if (!webShown) {
-    if (early !== null) setEarly(null);
-  } else if (early === null || early.attempt !== attempt) {
-    setEarly({
-      attempt,
-      scene: activeScene,
-      fresh: activeFresh,
-      script:
-        activeScene === null || kept === null
-          ? undefined
-          : `window.__dohcSketchInitial = ${scenePayload(activeScene, activeFresh, kept)}; true;`,
+  const webShown = failure === null && uri !== null;
+  const heard = useLatest((raw: string) => handleMessage(raw));
+  // Each showing takes its own web view and gives it up when it ends. The next reads the draft and is given the scene
+  // from the start.
+  useLayoutEffect(() => {
+    if (!webShown || uri === null) return;
+    let painted = false;
+    const taken = sketchPool.take(uri, {
+      message(raw) {
+        heard.current(raw);
+        if (painted || !raw.startsWith('{"kind":"painted"')) return;
+        painted = true;
+        taken.painted();
+      },
+      lost() {
+        // The spare can die while the app is in the background, and say so only once a sketch has it: the sketch takes
+        // a new one instead, once.
+        if (taken.spare && !painted) setAttempt((n) => n + 1);
+        else setAssetError("failed");
+      },
     });
-  }
+    web.current = taken;
+    setShownId(taken.id);
+    if (taken.started) setWebPhase("started");
+    return () => {
+      web.current = null;
+      taken.release();
+      cancelCollect("web-view-gone");
+      saveAbortRef.current?.abort();
+      saveAttemptRef.current = null;
+      sceneRef.current = null;
+      turnRef.current += 1;
+      setShownId(null);
+      setWebPhase("idle");
+      setEdit(CLEAN_EDIT);
+    };
+  }, [cancelCollect, heard, uri, webShown]);
   const webReady = webShown && activeScene !== null && webPhase === "painted";
   const canSave = editable && webReady && (edit.dirty || edit.saving);
 
@@ -595,10 +589,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     } catch {
       return;
     }
-    if (msg.kind === "started") {
-      startedWithInitial.current = msg.initial === true;
-      setWebPhase((p) => (p === "idle" ? "started" : p));
-    } else if (msg.kind === "painted") setWebPhase("painted");
+    if (msg.kind === "started") setWebPhase((p) => (p === "idle" ? "started" : p));
+    else if (msg.kind === "painted") setWebPhase("painted");
     else if (msg.kind === "dirty" && typeof msg.dirty === "boolean") {
       if (mutatingRef.current) return;
       const { dirty } = msg;
@@ -864,27 +856,16 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
               onAction={s.onAction}
             />
           ))}
-          {webShown ? (
-            <View style={pageStyles.web} pointerEvents={edit.saving || mutating ? "none" : "auto"}>
-              <WebView
-                ref={web}
-                originWhitelist={["file://*"]}
-                source={{ uri }}
-                allowingReadAccessToURL={sketchFolderUri}
-                allowFileAccess
-                injectedJavaScriptBeforeContentLoaded={
-                  early?.attempt === attempt ? early.script : undefined
-                }
-                onMessage={(e) => handleMessage(e.nativeEvent.data)}
-                onError={webFailed}
-                onContentProcessDidTerminate={webFailed}
-                onRenderProcessGone={webFailed}
-                scrollEnabled={false}
-                textZoom={100}
-                style={[pageStyles.web, { backgroundColor: theme.bg }]}
-              />
-            </View>
-          ) : null}
+          <View
+            // Android would drop and restore this view, and move the web view, as pointerEvents changes.
+            collapsable={false}
+            style={pageStyles.web}
+            pointerEvents={edit.saving || mutating ? "none" : "auto"}
+          >
+            {webShown && shownId !== null ? (
+              <PortalHost key={shownId} name={editorHost(shownId)} style={pageStyles.web} />
+            ) : null}
+          </View>
           {webPhase === "painted" ? null : <PageLoading theme={theme} />}
         </>
       )}

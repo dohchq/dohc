@@ -1,29 +1,83 @@
-import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ComponentRef } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useSyncExternalStore,
+  type ComponentProps,
+  type ComponentRef,
+} from "react";
 import { AppState, StyleSheet, View } from "react-native";
 import { Portal } from "react-native-teleport";
 import { WebView } from "react-native-webview";
 import { PageScrollTop } from "../../modules/page-scroll-top";
 import { useAccountStores } from "../account/AccountProvider";
+import { sketchFolderUri, sketchHtmlUri } from "../sketches/sketchFile";
 import { afterLaunch } from "../startup";
 import { useTheme } from "../theme";
 import { editorFolderUri, editorHtmlUri } from "./editorFile";
-import { editorHost, editorPool, type Editor } from "./editorPool";
+import { editorHost, editorPool, sketchPool, type Editor, type EditorPool } from "./editorPool";
 
 // A page's text can show before its screen finishes sliding in. The next spare loads after that.
 const SETTLED_MS = 600;
 
-/** Every page's web view, and the spare. They belong to this hidden view for React, and each shows on the page that
- * took it: the portal moves the native view there without loading it again. */
+interface Kind {
+  readonly pool: EditorPool;
+  readonly htmlUri: () => Promise<string>;
+  /** Read access to the editor's folder only: the web view never reads the rest of the app's files. */
+  readonly folderUri: string;
+  readonly web?: Partial<ComponentProps<typeof WebView>>;
+}
+
+const pages: Kind = {
+  pool: editorPool,
+  htmlUri: editorHtmlUri,
+  folderUri: editorFolderUri,
+  web: {
+    keyboardDisplayRequiresUserAction: false,
+    // WebKit's own bar above the keyboard repeats Done; the header's system Done is the one way out.
+    hideKeyboardAccessoryView: true,
+    removeIosKeyboardObserver: true,
+  },
+};
+// Each reads sketchFile.ts when first used: loading it looks up every sketch asset, which launch doesn't wait for.
+const sketches: Kind = {
+  pool: sketchPool,
+  htmlUri: () => sketchHtmlUri(),
+  get folderUri() {
+    return sketchFolderUri;
+  },
+};
+
+/** Every page's and sketch's web view, and the spares. They belong to this hidden view for React, and each shows on the
+ * screen that took it: the portal moves the native view there without loading it again. */
 export function PageEditors() {
-  const { editors, wanted } = useSyncExternalStore(editorPool.subscribe, editorPool.state);
+  const { editors, wanted, inUse } = useSyncExternalStore(editorPool.subscribe, editorPool.state);
+  // Pages come first: a sketch's spare waits for the page's spare to load, and makes room for an open page.
+  const held = inUse || wanted || editors.some((editor) => !editor.started);
+  useEffect(() => {
+    if (inUse) sketchPool.discard();
+  }, [inUse]);
+  return (
+    <>
+      <Editors kind={pages} />
+      <Editors kind={sketches} held={held} />
+    </>
+  );
+}
+
+function Editors({ kind, held = false }: { kind: Kind; held?: boolean }) {
+  const { pool, htmlUri } = kind;
+  const state = useSyncExternalStore(pool.subscribe, pool.state);
+  const { editors } = state;
+  const wanted = state.wanted && !held;
   const { signIn } = useAccountStores();
-  useEffect(() => () => editorPool.discard(), [signIn]);
+  useEffect(() => () => pool.discard(), [pool, signIn]);
   useEffect(() => {
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next === "active") editorPool.resume();
+      if (next === "active") pool.resume();
     });
     return () => subscription.remove();
-  }, []);
+  }, [pool]);
   // The first spare starts after the first canvas render, so launch doesn't load it alongside the first screen. One is
   // made only in front, so a phone short of memory in the background isn't asked again and again.
   useEffect(() => {
@@ -35,9 +89,9 @@ export function PageEditors() {
       if (!ready || AppState.currentState !== "active") return;
       // Asking for the files again puts back any the system cleared. If that fails, as on a full disk, the next return
       // to the front tries again.
-      void editorHtmlUri().then(
+      void htmlUri().then(
         (uri) => {
-          if (alive) editorPool.prepare(uri);
+          if (alive) pool.prepare(uri);
         },
         () => undefined,
       );
@@ -48,7 +102,7 @@ export function PageEditors() {
           ready = true;
           prepare();
         },
-        editorPool.state().editors.length > 0 ? SETTLED_MS : 0,
+        pool === sketchPool || pool.state().editors.length > 0 ? SETTLED_MS : 0,
       );
     });
     const subscription = AppState.addEventListener("change", prepare);
@@ -58,7 +112,7 @@ export function PageEditors() {
       cancel();
       subscription.remove();
     };
-  }, [wanted]);
+  }, [htmlUri, pool, wanted]);
   // As large as the window, so a page given to the spare lays out at its real width before it moves.
   return (
     <View
@@ -68,21 +122,22 @@ export function PageEditors() {
       importantForAccessibility="no-hide-descendants"
     >
       {editors.map((editor) => (
-        <EditorView key={editor.id} editor={editor} />
+        <EditorView key={editor.id} editor={editor} kind={kind} />
       ))}
     </View>
   );
 }
 
-function EditorView({ editor }: { editor: Editor }) {
+function EditorView({ editor, kind }: { editor: Editor; kind: Kind }) {
   const { id, uri, started } = editor;
+  const { pool } = kind;
   const theme = useTheme();
   const web = useRef<ComponentRef<typeof WebView>>(null);
   useLayoutEffect(
-    () => editorPool.attach(id, (script) => web.current?.injectJavaScript(script)),
-    [id],
+    () => pool.attach(id, (script) => web.current?.injectJavaScript(script)),
+    [id, pool],
   );
-  const lost = () => editorPool.lost(id);
+  const lost = () => pool.lost(id);
   return (
     // Inactive: while hidden, the web view never takes a status-bar tap from the screen in front.
     <PageScrollTop active={false} ready={started} style={StyleSheet.absoluteFill}>
@@ -96,21 +151,17 @@ function EditorView({ editor }: { editor: Editor }) {
           originWhitelist={["*"]}
           onShouldStartLoadWithRequest={(request) => request.url === uri}
           source={{ uri }}
-          // Read access to the editor's folder only: the page never reads the rest of the app's files.
-          allowingReadAccessToURL={editorFolderUri}
+          allowingReadAccessToURL={kind.folderUri}
           allowFileAccess
-          onMessage={(event) => editorPool.message(id, event.nativeEvent.data)}
+          onMessage={(event) => pool.message(id, event.nativeEvent.data)}
           onError={lost}
           onContentProcessDidTerminate={lost}
           onRenderProcessGone={lost}
-          keyboardDisplayRequiresUserAction={false}
-          // WebKit's own bar above the keyboard repeats Done; the header's system Done is the one way out.
-          hideKeyboardAccessoryView
-          removeIosKeyboardObserver
           scrollEnabled={false}
           // The page scales its text by the system's size (`textScale`); Android's web view would scale it again.
           textZoom={100}
           style={[styles.fill, { backgroundColor: theme.bg }]}
+          {...kind.web}
         />
       </Portal>
     </PageScrollTop>
