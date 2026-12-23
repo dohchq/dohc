@@ -9,6 +9,8 @@ export interface CanvasLayoutRecord {
   layout: Layout;
   path: string;
   hash: string;
+  // The layout file isn't UTF-8, so no change may be written over it.
+  notUtf8?: true;
 }
 
 export async function readCanvasLayout(
@@ -27,7 +29,7 @@ export async function readCanvasLayout(
   if (file.truncated) throw Error("Incomplete layout");
   const layout = Layout.parse(JSON.parse(file.text));
   if (layout.id !== id) return null;
-  return { folder, layout, path, hash: file.contentHash };
+  return { folder, layout, path, hash: file.contentHash, notUtf8: file.notUtf8 };
 }
 
 export interface ListedCanvasLayouts {
@@ -64,7 +66,7 @@ export async function listCanvasLayouts(rootPath: string): Promise<ListedCanvasL
 export async function readRoomLayout(rootPath: string, folder: string, wireId: string) {
   const record = await readCanvasLayout(rootPath, folder);
   if (!record || record.layout.roomId !== wireId) return null;
-  return { layout: record.layout, path: record.path, hash: record.hash };
+  return record;
 }
 
 export function awaitingTitle(layout: Layout) {

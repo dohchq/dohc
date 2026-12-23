@@ -70,7 +70,8 @@ it("keeps a UTF-8 file editable", async () => {
     contentHash: TEST_CONTENT_HASH,
   });
   render(<FileInspector workspaceId="ws-1" path="names.csv" />);
-  await screen.findByText("José");
+  const field = (await screen.findByDisplayValue("José")) as HTMLTextAreaElement;
+  expect(field.readOnly || field.disabled).toBe(false);
   expect(screen.queryByText(documentWords.notUtf8)).toBeNull();
 });
 
@@ -109,4 +110,8 @@ it("sets an unsaved draft aside when the file stops being UTF-8, then locks", as
     expect.objectContaining({ expectedContentHash: TEST_CONTENT_HASH }),
   );
   expect(retainedOrphanedDraftPaths("ws-1")).toEqual(["names.csv"]);
+  expect(await screen.findByText("Jos\uFFFD")).toBeTruthy();
+  expect(screen.queryByDisplayValue("José Ana")).toBeNull();
+  for (const field of document.querySelectorAll<HTMLInputElement>("textarea, input[type=text]"))
+    expect(field.readOnly || field.disabled).toBe(true);
 });

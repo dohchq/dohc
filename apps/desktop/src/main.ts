@@ -7429,7 +7429,7 @@ function createCollectionAutomationsFor(
         if (!capture || operation.workspace.shareView !== undefined)
           return writeWorkspaceText(rootPath, path, text, expectedContentHash);
         const current = await readWorkspaceTextIfPresent(rootPath, path);
-        if (current && !current.truncated && current.notUtf8)
+        if (current?.contentHash === expectedContentHash && !current.truncated && current.notUtf8)
           throw new Error(documentWords.notUtf8);
         const result = await writeWorkspaceFilesAs(
           operation,

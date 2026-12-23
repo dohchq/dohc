@@ -332,13 +332,13 @@ describe("ShareViewFiles", () => {
     const bytes = Buffer.from([0x6e, 0x0a, 0x4a, 0x6f, 0x73, 0xe9, 0x0a]);
     const contentHash = createHash("sha256").update(bytes).digest("hex");
     const store = mutableTextStore();
-    store.readTextFile.mockResolvedValue({
+    vi.mocked(store.readTextFile).mockResolvedValue({
       path,
       contentKind: "binary",
       text: "",
       sha256: contentHash,
     } as never);
-    store.readBinaryFile.mockResolvedValue(bytes as never);
+    vi.mocked(store.readBinaryFile).mockResolvedValue(bytes);
     const files = createShareViewFiles({
       ...unusedReconcilePorts,
       resolveTarget: () => ({
@@ -359,7 +359,7 @@ describe("ShareViewFiles", () => {
     await expect(save("0".repeat(64))).resolves.toMatchObject({
       value: { status: "conflict", currentContentHash: contentHash },
     });
-    store.readBinaryFile.mockResolvedValue(null);
+    vi.mocked(store.readBinaryFile).mockResolvedValue(null);
     await expect(save(contentHash)).resolves.toMatchObject({ value: { status: "conflict" } });
     expect(store.writeTextFile).not.toHaveBeenCalled();
   });
@@ -372,13 +372,13 @@ describe("ShareViewFiles", () => {
     await writeFile(join(rootPath, path), text);
     const contentHash = createHash("sha256").update(text).digest("hex");
     const store = mutableTextStore({ initial: [{ path, text }] });
-    store.readTextFile.mockResolvedValueOnce({
+    vi.mocked(store.readTextFile).mockResolvedValueOnce({
       path,
       contentKind: "binary",
       text: "",
       sha256: contentHash,
     } as never);
-    store.readBinaryFile.mockResolvedValue(Buffer.from(text) as never);
+    vi.mocked(store.readBinaryFile).mockResolvedValue(Buffer.from(text));
     const files = createShareViewFiles({
       ...unusedReconcilePorts,
       resolveTarget: () => ({
