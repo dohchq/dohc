@@ -391,7 +391,8 @@ fn decisions(store: &EngineStore) -> Vec<String> {
             conn.prepare(
                 "SELECT CASE WHEN chosen_from='current' AND resolution='kept-current' THEN current_path \
                    WHEN chosen_from='incoming' AND resolution='applied-incoming' THEN incoming_path \
-                   ELSE resolution END FROM conflicts WHERE status='resolved'",
+                   ELSE resolution END FROM conflicts WHERE status='resolved' \
+                 ORDER BY updated_at_ms,created_at_ms",
             )?
             .query_map([], |row| row.get(0))?
             .collect()
@@ -451,6 +452,11 @@ fn the_next_answer_settles(kind: Kind, answering: &[usize], meanwhile: impl Fn(&
             d.answers(who, answer, "next-answer");
             d.syncs();
             assert_eq!(d.settled(&case), kept, "{case}");
+            for (who, store) in d.stores.iter().enumerate() {
+                let last = decisions(store).pop();
+                let case = format!("{case}, {} records the decision", ORIGINS[who]);
+                assert_eq!(last.as_ref(), Some(&kept.0), "{case}");
+            }
         }
     }
 }
@@ -734,6 +740,92 @@ fn a_merged_answer_settles() {
             let sha = dohc_engine_storage::hex_sha256(b"Print both.");
             assert_eq!(d.settled(&case), (name, sha), "{case}");
         }
+    }
+}
+
+/// A and B answer against each other, and then again. Whoever loses the second
+/// time gives up its name for the file.
+#[test]
+fn answers_that_cross_twice_leave_one_name() {
+    let mut asked = renamed_apart(Kind::Note, A);
+    asked.edits(A, "left", "Print 36.", "a-edit", 2_000);
+    asked.edits(B, "right", "Print 30.", "b-edit", 2_000);
+    asked.syncs();
+    for first in [KeepCurrent, ApplyIncoming] {
+        let mut d = asked.copy();
+        for (who, moment) in [(A, "a-first"), (B, "b-first")] {
+            d.answers(who, first.clone(), moment);
+        }
+        d.syncs();
+        let chosen = [A, B].map(|who| d.sides(who)[1].0.clone());
+        for (who, moment) in [(A, "a-second"), (B, "b-second")] {
+            d.answers(who, ApplyIncoming, moment);
+        }
+        d.syncs();
+        assert_eq!(d.open(), [0, 0, 0], "{first:?}");
+        let held = d.stores.each_ref().map(|store| {
+            let (path, _, content, named, note) = files(store)
+                .into_iter()
+                .find(|file| file.1 == FILE)
+                .expect("the file");
+            assert_eq!(named, path, "{first:?}: one name");
+            assert_eq!(note.as_ref(), Some(&path), "{first:?}: the live note");
+            (path, content)
+        });
+        assert_eq!(held[0], held[1], "{first:?}");
+        assert_eq!(held[0], held[2], "{first:?}");
+        let kept = &held[0].0;
+        let lost = [A, B].into_iter().find(|who| chosen[*who] != *kept);
+        let lost = lost.expect("one answer lost");
+        let expected = [("delete", &chosen[lost]), ("write", kept)]
+            .map(|(operation, path)| (operation.to_owned(), path.clone()));
+        assert_eq!(last_disk_changes(&d.stores[lost]), expected, "{first:?}");
+    }
+}
+
+/// What the last change from another device does to this device's folder.
+fn last_disk_changes(store: &EngineStore) -> Vec<(String, String)> {
+    let changes: String = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT payload_hash FROM engine_requests WHERE kind='sync-materialization' \
+                 ORDER BY rowid DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .expect("a change on disk");
+    serde_json::from_str::<Vec<serde_json::Value>>(&changes)
+        .expect("changes")
+        .iter()
+        .map(|change| {
+            let field = |name: &str| change[name].as_str().expect("a change").to_owned();
+            (field("operation"), field("path"))
+        })
+        .collect()
+}
+
+/// A answers twice, and B names its file a third time before the second answer.
+/// The third device hears of the name first, so it still asks about it.
+#[test]
+fn a_second_answer_misses_a_name() {
+    for answer in [KeepCurrent, ApplyIncoming] {
+        let mut d = renamed_apart(Kind::Note, A);
+        d.edits(B, "right", "Print 30.", "b-edit", 2_000);
+        d.sends(B);
+        d.answers(A, KeepCurrent, "a-answer");
+        d.syncs();
+        d.answers(A, answer.clone(), "a-again");
+        d.renames(B, "right", "final", 2_500);
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        d.syncs();
+        assert_eq!(d.open()[C], 1, "{answer:?}: C is asked");
+        let names = d.sides(C).map(|side| side.0);
+        assert!(
+            names.contains(&"final.md".to_owned()),
+            "{answer:?}: {names:?}"
+        );
     }
 }
 

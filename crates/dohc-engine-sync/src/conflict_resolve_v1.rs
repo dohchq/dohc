@@ -1597,6 +1597,8 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         )?;
     }
     let mut record_facts = None;
+    // Only the name may tell which side of the shared question was kept.
+    let settled_below = missed_an_edit || reviewed_names_apart(payload);
     match disposition {
         ImportedHeadDisposition::ExactCurrent => {
             if takes_kept_name {
@@ -1621,7 +1623,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 materialization_changes.extend(result.materialization_changes);
             }
             record_facts =
-                commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
+                commit_imported_lineage(tx, envelope, payload, key.as_ref(), settled_below)?;
             if missed_an_edit {
                 keep_asking_in_tx(tx, payload)?;
             } else {
@@ -1640,6 +1642,13 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                     shadow,
                 )?;
             }
+            if reviewed_names_apart(payload)
+                && payload.result.path_ref() != payload.current.path_ref()
+                && let Some(left) = payload.current.present()
+            {
+                // This machine kept the other name, and that answer lost.
+                materialization_changes.extend(leave_name_in_tx(tx, payload, left)?);
+            }
             materialization_changes.extend(
                 crate::moment_apply::adopt_conflict_parent_text_result_in_tx(
                     tx,
@@ -1654,7 +1663,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 lineage.reinstall_in_tx(tx, key, envelope.recorded_at_ms)?;
             }
             record_facts =
-                commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
+                commit_imported_lineage(tx, envelope, payload, key.as_ref(), settled_below)?;
             // This machine's conflict holds the kept copy as its incoming side.
             let receiver_deleted = payload.incoming.present().is_none();
             let named_mirrored = mirrored
@@ -1709,7 +1718,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 .is_none_or(|transition| transition.successor.is_some())
             {
                 record_facts =
-                    commit_imported_lineage(tx, envelope, payload, key.as_ref(), missed_an_edit)?;
+                    commit_imported_lineage(tx, envelope, payload, key.as_ref(), settled_below)?;
             }
             if missed_an_edit {
                 keep_asking_about_the_result_in_tx(tx, payload, &live)?;
@@ -2260,7 +2269,8 @@ fn reviewed_names_apart(payload: &ConflictResolveV1) -> bool {
     )
 }
 
-/// The open question here about the two names the resolution reviewed.
+/// The open question here about the two names the resolution reviewed, or
+/// about one of them and a name it never saw.
 fn open_question_about_the_names(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
@@ -2277,9 +2287,10 @@ fn open_question_about_the_names(
            AND status='open' AND metadata_origin='sync' \
            AND current_exists=1 AND incoming_exists=1 \
            AND current_object_id=?3 AND incoming_object_id=?3 \
-           AND current_path IN (?4,?5) AND incoming_path IN (?4,?5) \
+           AND (current_path IN (?4,?5) OR incoming_path IN (?4,?5)) \
            AND current_path<>incoming_path \
-         ORDER BY conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
+         ORDER BY current_path NOT IN (?4,?5) OR incoming_path NOT IN (?4,?5), \
+           conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
         params![
             payload.workspace_id,
             payload.target_version_id,
@@ -2516,14 +2527,8 @@ fn take_kept_name_in_tx(
         return Err(invalid("a kept name needs both sides"));
     };
     let (ws, ver) = (&payload.workspace_id, &payload.target_version_id);
-    let (from, to) = (&payload.paths[left.path_ref], &payload.paths[kept.path_ref]);
-    tx.execute(
-        "DELETE FROM path_aliases \
-         WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND object_id=?4",
-        params![ws, ver, from, kept.object_id],
-    )
-    .map_err(SyncError::persist)?;
-    dohc_engine_storage::capture_file_holds::clear_orphaned_in(tx, ws, ver, from)?;
+    let to = &payload.paths[kept.path_ref];
+    let mut changes: Vec<_> = leave_name_in_tx(tx, payload, left)?.into_iter().collect();
     crate::moment_apply::bind_path_alias(tx, ws, ver, to, &kept.object_id)?;
     record_kept_version_in_tx(tx, payload, kept)?;
     let text: Option<String> = (kept.content_kind == HeadContentKindV1::Text)
@@ -2538,21 +2543,42 @@ fn take_kept_name_in_tx(
         text.as_deref(),
         search_policy,
     )?;
-    if !crate::moment_apply::is_active_version(tx, ws, ver)? {
-        return Ok(Vec::new());
-    }
-    let change =
-        |head: &PresentHeadV1, operation| crate::moment_apply::MomentMaterializationChange {
-            version_id: ver.clone(),
-            path: payload.paths[head.path_ref].clone(),
-            operation,
-            content_kind: content_kind_name(head),
-        };
-    let mut changes = vec![change(left, "delete")];
-    if writes {
-        changes.push(change(kept, "write"));
+    if writes && crate::moment_apply::is_active_version(tx, ws, ver)? {
+        changes.push(materialization_change(payload, kept, "write"));
     }
     Ok(changes)
+}
+
+/// Take the file's name at `left` away. Returns the file to remove from disk.
+fn leave_name_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    left: &PresentHeadV1,
+) -> Result<Option<crate::moment_apply::MomentMaterializationChange>, SyncError> {
+    let (ws, ver) = (&payload.workspace_id, &payload.target_version_id);
+    let path = &payload.paths[left.path_ref];
+    tx.execute(
+        "DELETE FROM path_aliases \
+         WHERE workspace_id=?1 AND version_id=?2 AND path=?3 AND object_id=?4",
+        params![ws, ver, path, left.object_id],
+    )
+    .map_err(SyncError::persist)?;
+    dohc_engine_storage::capture_file_holds::clear_orphaned_in(tx, ws, ver, path)?;
+    Ok(crate::moment_apply::is_active_version(tx, ws, ver)?
+        .then(|| materialization_change(payload, left, "delete")))
+}
+
+fn materialization_change(
+    payload: &ConflictResolveV1,
+    head: &PresentHeadV1,
+    operation: &'static str,
+) -> crate::moment_apply::MomentMaterializationChange {
+    crate::moment_apply::MomentMaterializationChange {
+        version_id: payload.target_version_id.clone(),
+        path: payload.paths[head.path_ref].clone(),
+        operation,
+        content_kind: content_kind_name(head),
+    }
 }
 
 fn content_kind_name(head: &PresentHeadV1) -> &'static str {
@@ -3229,11 +3255,11 @@ fn commit_imported_lineage(
     envelope: &ReplicationEnvelope,
     payload: &ConflictResolveV1,
     key: Option<&DocKey>,
-    still_asked: bool,
+    settled_by_caller: bool,
 ) -> Result<Option<CollectionRecordApplyFacts>, SyncError> {
     let now_ms = envelope.recorded_at_ms;
-    // The caller keeps this question open about an edit the resolution missed.
-    let still_asked = if still_asked {
+    // The caller closes this question, or keeps it open about a missed edit.
+    let settled_by_caller = if settled_by_caller {
         payload.conflict_id.as_str()
     } else {
         ""
@@ -3306,7 +3332,7 @@ fn commit_imported_lineage(
                         key.version_id,
                         key.object_id,
                         transition.predecessor_claim_id,
-                        still_asked
+                        settled_by_caller
                     ],
                     |row| row.get(0),
                 )
@@ -3331,7 +3357,7 @@ fn commit_imported_lineage(
                     transition.predecessor_claim_id,
                     now_ms,
                     successor.result_sha256,
-                    still_asked
+                    settled_by_caller
                 ],
             )
             .map_err(SyncError::persist)?;
