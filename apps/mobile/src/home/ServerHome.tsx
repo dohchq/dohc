@@ -42,6 +42,8 @@ import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
+import { useCanvasSession } from "../canvas/CanvasSession";
+import { canvasNames } from "../canvas/connected/model";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
@@ -341,9 +343,11 @@ function Files({
         : undefined,
     [data?.joined, docCollectionsState.value],
   );
+  const { canvases, deleted } = useCanvasSession().home;
+  const names = useMemo(() => canvasNames({ canvases, deleted }), [canvases, deleted]);
   const homeTree = useMemo(
-    () => (state.value ? buildHomeTree(state.value, docCollectionPaths) : null),
-    [state.value, docCollectionPaths],
+    () => (state.value ? buildHomeTree(state.value, docCollectionPaths, names) : null),
+    [state.value, docCollectionPaths, names],
   );
   const rows = useMemo(
     () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers) : null),
@@ -423,8 +427,10 @@ function Files({
   );
   const shownSketches = useMemo(
     () =>
-      showAllSketches && state.value ? allSketchRows(state.value) : (rows?.sketches.shown ?? []),
-    [showAllSketches, state.value, rows],
+      showAllSketches && state.value
+        ? allSketchRows(state.value, names)
+        : (rows?.sketches.shown ?? []),
+    [showAllSketches, state.value, rows, names],
   );
   const pressInRow = useCallback(
     (row: HomeRow) => {

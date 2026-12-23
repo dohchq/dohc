@@ -1,5 +1,6 @@
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { folderName } from "../canvas/connected/model";
 import type { HomeRow } from "../home/homeModel";
 import type { WorkspaceFile } from "../server/workspaceReads";
 
@@ -9,7 +10,10 @@ const dir = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndex
 
 export const sketchTitle = (path: string) => base(path).replace(/\.excalidraw$/i, "");
 
-export function allSketchRows(files: readonly WorkspaceFile[]): HomeRow[] {
+export function allSketchRows(
+  files: readonly WorkspaceFile[],
+  names?: ReadonlyMap<string, string>,
+): HomeRow[] {
   const owners = new Set<string>();
   for (const f of files) if (base(f.path) === "dataset.json") owners.add(dir(f.path));
   // A path is owned when it, or a prefix of it that ends before a "/", holds a dataset: one set lookup per ancestor.
@@ -37,7 +41,7 @@ export function allSketchRows(files: readonly WorkspaceFile[]): HomeRow[] {
       path: f.path,
       objectId: f.objectId,
       name: base(f.path),
-      folder: dir(f.path),
+      folder: folderName(dir(f.path), names),
     }));
 }
 

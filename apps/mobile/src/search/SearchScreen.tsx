@@ -17,6 +17,8 @@ import {
 import { KeyboardAvoidingView, KeyboardController } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useCanvasSession } from "../canvas/CanvasSession";
+import { canvasNames, folderName } from "../canvas/connected/model";
 import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
 import { KindGlyph } from "../KindGlyph";
@@ -44,6 +46,7 @@ export function SearchScreen() {
   const signIn = useSignIn();
   const { data } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
+  const names = canvasNames(useCanvasSession().home);
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(false);
   const [matched, setMatched] = useState<MatchedSearchAnswer | null>(null);
@@ -147,7 +150,7 @@ export function SearchScreen() {
             </Text>
             {folder ? (
               <Text style={[styles.meta, { color: theme.subtle }]} numberOfLines={1}>
-                {folder}
+                {folderName(folder, names)}
               </Text>
             ) : null}
             {hit.snippet ? (

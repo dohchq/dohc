@@ -67,6 +67,23 @@ export function nextCanvasTitle(home: Pick<Inventory, "canvases" | "deleted" | "
   return starterTitle(titles);
 }
 
+/** The name each canvas's folder shows, by its folder. On disk the folder holds only the canvas's ID. */
+export function canvasNames(home: Pick<Inventory, "canvases" | "deleted">) {
+  const names = new Map<string, string>();
+  for (const entry of home.canvases) {
+    if (entry.status === "ready") names.set(canvasFolder(entry.id), entry.layout.title);
+    if (entry.status === "unfinished") names.set(canvasFolder(entry.id), entry.title);
+  }
+  for (const entry of home.deleted) names.set(canvasFolder(entry.id), entry.title);
+  return names;
+}
+
+/** A folder path as a person reads it, with a canvas's title in place of its ID. */
+export function folderName(folder: string, names?: ReadonlyMap<string, string>) {
+  const [first = "", ...rest] = folder.split("/");
+  return [names?.get(first) ?? first, ...rest].join("/");
+}
+
 const unavailable: Inventory = {
   status: "unavailable",
   workspaceId: null,
