@@ -443,6 +443,26 @@ describe("a record's change", () => {
     expect(collections.edit("f-note")).not.toBeNull();
   });
 
+  it("doesn't save over a newer value the person hasn't seen when a failed change is entered again", async () => {
+    const { server, collections } = await onRecord();
+    server.on("POST", EDIT, "offline", ok({ saved: { version: 2, priorValue: "a0" } }));
+    change(collections, "f-name", "Maya");
+    await answered(collections);
+    server.on(
+      "POST",
+      `${OPS}/collectionRecords`,
+      page([{ id: "a0", version: 2, values: { "f-name": "Zoe" } }]),
+    );
+    await collections.reload();
+    expect(collections.view()?.opened?.record.version).toBe(2);
+    change(collections, "f-name", "Maya R");
+    await answered(collections);
+    expect(edits(server)).toEqual([
+      expect.objectContaining({ value: "Maya", expectedVersion: 1 }),
+      expect.objectContaining({ value: "Maya R", expectedVersion: 1 }),
+    ]);
+  });
+
   it("keeps a confirmed edit over an older read that lands after it, from the table or Reload", async () => {
     const { server, collections } = await onRecord();
     const held = deferred<Answer>();

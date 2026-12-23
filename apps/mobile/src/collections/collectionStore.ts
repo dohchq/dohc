@@ -783,7 +783,10 @@ export function createWorkspaceCollections(
       if (!view || !opened || !description || !field?.editable || opened.record.version === null)
         return null;
       const key = recordKey(view.datasetId, opened.tableId, opened.record.id);
-      if (busy(key) || changeBlocks(changes.get(key), fieldId)) return null;
+      const last = changes.get(key);
+      if (busy(key) || changeBlocks(last, fieldId)) return null;
+      // The editor shows the unsaved text, not a value read since, so saving it again must not pass over that value.
+      const unsaved = last && last.state.kind !== "saved" ? last.change : null;
       return {
         field,
         from: {
@@ -792,7 +795,7 @@ export function createWorkspaceCollections(
           recordId: opened.record.id,
           fieldId,
           value: opened.record.values[fieldId] ?? null,
-          expectedVersion: opened.record.version,
+          expectedVersion: unsaved?.expectedVersion ?? opened.record.version,
           revision: description.revision,
           revisionSha256: description.revisionSha256,
         },

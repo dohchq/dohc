@@ -660,13 +660,13 @@ export function RecordScreen() {
       edit(change.fieldId, change.value);
   };
   const undo = !deleting && canUndo(last);
-  const changeLine = (change: RecordChange) => (
+  const changeLine = (change: RecordChange, onReload?: () => void) => (
     <ChangeLine
       state={change.state}
       cause={(problem) => problemText(problem)}
       onRetry={() => collections.retry(key)}
       blocked={deleting}
-      onReload={() => void reload(change)}
+      onReload={onReload}
       onDiscard={() => collections.discard(key)}
     />
   );
@@ -704,7 +704,8 @@ export function RecordScreen() {
           onDiscard={() => collections.discardAction(key)}
         />
       ) : null}
-      {/* A field the rules dropped can't show its change, which still holds the other fields back. */}
+      {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload would clear it
+          with no editor to open, so it goes only by Discard. */}
       {last && !table.fields.some((field) => field.fieldId === last.change.fieldId)
         ? changeLine(last)
         : null}
@@ -762,7 +763,7 @@ export function RecordScreen() {
             ) : (
               body
             )}
-            {pending ? changeLine(pending) : null}
+            {pending ? changeLine(pending, () => void reload(pending)) : null}
           </View>
         );
       })}
