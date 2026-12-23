@@ -2,10 +2,7 @@ import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { useInWidget, WidgetList } from "./canvas/WidgetSettings";
-import type {
-  OfflineCollectionWritesRead,
-  PersistedOfflineWrite,
-} from "../ipc/offlineCollectionWritesContract";
+import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
   Fragment,
   memo,
@@ -151,6 +148,8 @@ import {
 } from "./transactionalVisualQueries";
 import type { HistoryRecords } from "./CollectionHistoryPanel";
 import {
+  accountGeneration,
+  onAccountChanged,
   recordOf,
   resetWriteQueuesForTests,
   RULES_DISALLOW,
@@ -158,6 +157,7 @@ import {
   type QueuedWrite,
   type Typed,
   type WriteAttention,
+  type WriteQueueRules,
 } from "./transactionalWriteQueue";
 
 export type {
@@ -211,14 +211,14 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   /** Shared named views for this table. */
   views?: TransactionalViewControls;
   copy?: DatasetCopyStatus;
-  /** Durably queued offline changes loaded from the owner's copy folder. */
+  /** The Collection is on a server, so its changes, and what the person typed here, belong to the account signed in there. */
+  onServer?: boolean;
+  /** The changes this computer kept for this table. */
   offlineWrites?: OfflineCollectionWritesRead;
-  /** Saves unsent offline changes to the owner's copy folder. */
-  onSaveOfflineWrites?(writes: readonly PersistedOfflineWrite[]): Promise<void> | void;
-  /** Verifies server reachability and hostEpoch before replaying offline-queued writes. */
-  onVerifyOfflineReplay?(): Promise<
-    Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">
-  >;
+  /** Keeps and forgets changes in this computer's file for the Collection. */
+  onSaveChanges?: WriteQueueRules["saveChanges"];
+  /** Asks the server whether it still has the epoch each change was made under. */
+  onCheckChanges?: WriteQueueRules["checkChanges"];
   /** Who approved the rules the Collection runs, beside the copy's status. */
   rulesStatus?: ReactNode;
   /** What the Owner can do about those rules, above the records. */
@@ -442,8 +442,14 @@ const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
 const DataTable = memo(TableView);
 const NO_BUTTONS: readonly string[] = [];
 
+/** A new record by the first thing the person typed in it, such as `the new record “Lisbon”`. */
+function newRecord(write: QueuedWrite): string {
+  const first = Object.values(write.values).find((typed) => !isEmptyValue(typed.value));
+  const text = first ? display(first.value) : "";
+  return text ? `the new record “${text.length > 60 ? `${text.slice(0, 60)}…` : text}”` : "the new record";
+}
 function unconfirmedWords(write: QueuedWrite): string {
-  if (write.kind === "create") return "dohc could not confirm the new record.";
+  if (write.kind === "create") return `dohc could not confirm ${newRecord(write)}.`;
   return write.kind === "delete"
     ? `dohc could not confirm the deletion of ${recordOf(write)}.`
     : `dohc could not confirm a change to ${recordOf(write)}.`;
@@ -452,7 +458,7 @@ function unconfirmedWords(write: QueuedWrite): string {
 function waitingWords(write: QueuedWrite, reason: string): string {
   const subject =
     write.kind === "create"
-      ? "A new record"
+      ? newRecord(write).replace(/^t/, "T")
       : write.kind === "delete"
         ? `The deletion of ${recordOf(write)}`
         : `A change to ${recordOf(write)}`;
@@ -589,13 +595,21 @@ function withoutStale(
       }
     : row;
 }
-type KeptEdit = { editor: Editor; draft: Record<string, Typed> };
+type KeptEdit = { editor: Editor; draft: Record<string, Typed>; onServer?: boolean };
 // A new record in the panel, with changes, that a page held when it closed without asking, as when another file
 // opens in its tab group, by workspace, Collection and table. The page opens it in the panel again.
 const keptEdits = new Map<string, KeptEdit>();
 export function hasKeptRecordDraft(workspaceId: string) {
   return [...keptEdits.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
 }
+// What takes back each notice that holds what someone typed in a Collection on a server.
+const typedNotices = new Set<() => void>();
+// Another account signed in, which never sees what the one before typed.
+onAccountChanged(() => {
+  for (const [key, kept] of keptEdits) if (kept.onServer) keptEdits.delete(key);
+  for (const takeBack of typedNotices) takeBack();
+  typedNotices.clear();
+});
 /** Tests start without edits and changes an earlier test's page kept. */
 export function resetKeptCollectionEditsForTests(): void {
   keptEdits.clear();
@@ -605,7 +619,18 @@ export function resetKeptCollectionEditsForTests(): void {
 /** Keep view state across refreshes, but never across Collection identities. */
 export function TransactionalCollectionPage(props: TransactionalCollectionPageProps) {
   const scope = JSON.stringify([props.workspaceId, props.dataset.datasetId, props.tableId]);
-  return <ScopedCollectionPage key={scope} {...props} />;
+  // The page opens afresh for another account, with nothing the one before typed or changed.
+  const onServer = useRef(props.onServer);
+  onServer.current = props.onServer;
+  const [account, setAccount] = useState(0);
+  useLayoutEffect(
+    () =>
+      onAccountChanged(() => {
+        if (onServer.current) setAccount((value) => value + 1);
+      }),
+    [],
+  );
+  return <ScopedCollectionPage key={`${scope}:${account}`} {...props} />;
 }
 /** What the table's callbacks read when they run. They keep one identity, so the table's columns are built once. */
 interface Live {
@@ -845,6 +870,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const queue = useState(() =>
     writeQueueFor(JSON.stringify([workspaceId, dataset.datasetId, tableId])),
   )[0];
+  // Another account signed in since this page opened, so what is typed here is not that account's.
+  const openedFor = useState(accountGeneration)[0],
+    ended = () => props.onServer === true && openedFor !== accountGeneration();
   // This page's view of it, with the confirmed values this page's own records do not show yet.
   const view = useState(() => queue.page())[0];
   useSyncExternalStore(queue.subscribe, queue.version);
@@ -1030,8 +1058,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       signedOut: props.copy?.signedOut ?? false,
       updateFailed: props.copy?.updateFailed ?? false,
       offlineHost: props.copy?.host,
-      persistOfflineWrites: props.onSaveOfflineWrites,
-      verifyOfflineReplay: props.onVerifyOfflineReplay,
+      onServer: props.onServer,
+      saveChanges: props.onSaveChanges,
+      checkChanges: props.onCheckChanges,
       invoke,
       onError,
       onSettled: props.onSettled,
@@ -1048,9 +1077,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   useLayoutEffect(() => view.open(), [view]);
   useEffect(() => {
     if (!props.offlineWrites) return;
-    queue.hydrateOfflineWrites(props.offlineWrites.writes, {
-      hostEpochMismatch: props.offlineWrites.hostEpochMismatch,
-    });
+    queue.hydrateOfflineWrites(props.offlineWrites.writes);
   }, [queue, props.offlineWrites]);
   const contractKey = useMemo(
     () =>
@@ -1195,10 +1222,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       draft[field.fieldId] !== undefined &&
       (changed || JSON.stringify(value) !== JSON.stringify(untouched(field))),
   );
-  const keeping = useRef<KeptEdit | null>(null);
+  const keeping = useRef<KeptEdit | null>(null),
+    endedNow = useRef(ended);
+  endedNow.current = ended;
   keeping.current =
     editor && typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))
-      ? { editor: { operation: editor.operation }, draft }
+      ? { editor: { operation: editor.operation }, draft, onServer: props.onServer }
       : null;
   useEffect(() => {
     keptEdits.delete(keptKey);
@@ -1207,9 +1236,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     return () => {
       const kept = keeping.current ?? restoring.current;
       // Text an editor gave up before this ran is part of what is kept. Text given up after it is added to what was kept, below.
-      if (kept && awaitingRef.current === null)
+      if (kept && awaitingRef.current === null && !endedNow.current())
         keptEdits.set(keptKey, {
-          editor: kept.editor,
+          ...kept,
           draft: { ...kept.draft, ...leftInEditors.current },
         });
     };
@@ -1569,11 +1598,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       return;
     }
     const record = openDraft.current;
-    if (!record || awaitingRef.current !== null) return;
+    if (!record || awaitingRef.current !== null || ended()) return;
     leftInEditors.current = { ...leftInEditors.current, [field.fieldId]: { value, under: field } };
-    const kept = keptEdits.get(keptKey) ?? { editor: record, draft: draftNow.current };
+    const kept = keptEdits.get(keptKey) ?? {
+      editor: record,
+      draft: draftNow.current,
+      onServer: props.onServer,
+    };
     keptEdits.set(keptKey, {
-      editor: kept.editor,
+      ...kept,
       draft: { ...kept.draft, ...leftInEditors.current },
     });
   }
@@ -1627,9 +1660,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
    * refused at the first try, or one never sent. A create that was sent and not refused may have run, and so
    * may one whose answer was once missing, whatever a later try answers. Such a record is never put where it
    * can be sent again under a new key: its panel goes, and the queue keeps what it held in the page's list.
+   * The same goes for one the queue lists, which it keeps on this computer until the person lets go of it there.
    */
-  function dropped(write: QueuedWrite, reason: string, refused: boolean): boolean {
+  function dropped(
+    write: QueuedWrite,
+    reason: string,
+    refused: boolean,
+    listed: boolean,
+  ): boolean {
     if (rowCreates.current.delete(write.id)) return false;
+    if (listed) {
+      if (awaitingRef.current === write.id) closeEditor();
+      return false;
+    }
     const typable = (refused || !write.request) && !write.doubted;
     if (awaitingRef.current !== write.id) {
       // A new record the Collection refused, with no panel left to show it, opens in the panel with what was typed and why, while the panel holds no other.
@@ -1679,6 +1722,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     values: Readonly<Record<string, CollectionValue>>,
     text?: { field: string; text: string },
   ): void {
+    if (ended()) return;
     const named = (fieldId: string) => knownFields.current.get(fieldId)?.name ?? fieldId;
     const kept: Record<string, CollectionValue> = Object.fromEntries(
       Object.entries(values).map(([fieldId, value]) => [named(fieldId), value]),
@@ -1689,8 +1733,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         .map(([field, value]) => `${field}: ${display(jsonValue(value))}`)
         .join(", ");
       const message = `${words} You typed: ${typed}`;
-      onError(message, new TextNotSavedError(message, typed), null);
-    } else retainUnsavedCollectionRecord(workspaceId, table?.name ?? dataset.name, kept, words);
+      const identity = `collection-typed:${crypto.randomUUID()}`,
+        settled = props.onSettled;
+      onError(message, new TextNotSavedError(message, typed), null, identity);
+      if (props.onServer && settled) typedNotices.add(() => settled(identity));
+    } else
+      retainUnsavedCollectionRecord(
+        workspaceId,
+        table?.name ?? dataset.name,
+        kept,
+        words,
+        props.onServer,
+      );
   }
   /**
    * Saves the table's new row: one create with every value typed in it, and
@@ -3611,7 +3665,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             {copyNote ? (
               <span role="status" className="truncate text-[12px] text-muted">
                 {(() => {
-                  const queued = queue.offlineQueuedCount();
+                  const queued = queue.offlineQueuedCount(),
+                    stay = queue.needPersonCount(),
+                    needs = `${stay} ${stay === 1 ? "change needs" : "changes need"} your attention`;
                   return savedPages
                     ? "Offline, saved pages only. Saved"
                     : copyNote.signedOut
@@ -3620,8 +3676,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                         ? "Copy on this device, read-only until dohc can update it. Saved"
                         : canQueueOffline
                           ? queued > 0
-                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${copyNote.host ? ` for ${copyNote.host}` : ""}. Saved`
-                            : `Offline — changes sync when ${copyNote.host ?? "your server"} is reachable. Saved`
+                            ? `Offline — ${queued} ${queued === 1 ? "change" : "changes"} queued${copyNote.host ? ` for ${copyNote.host}` : ""}${stay > 0 ? `, ${needs}` : ""}. Saved`
+                            : stay > 0
+                              ? `Offline — ${needs}. Saved`
+                              : `Offline — changes sync when ${copyNote.host ?? "your server"} is reachable. Saved`
                           : copyNote.offline
                             ? `Offline copy, read-only${copyNote.host ? ` until ${copyNote.host} is reachable` : ""}. Saved`
                             : `${copyNote.host ? `From ${copyNote.host}, saved` : "Saved"} on this device`;

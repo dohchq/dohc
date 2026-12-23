@@ -65,7 +65,7 @@ import {
 import type { MigrationDataPreviewProps } from "./CollectionMigrationDataPreview";
 import { DatasetTransferDialog } from "./DatasetTransferDialog";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
-import { verifyOfflineCollectionReplay } from "./offlineCollectionReplay";
+import { checkCollectionChanges } from "./offlineCollectionReplay";
 import type { CanvasContext } from "./canvas/types";
 import { canRemoveField, useFieldRemovalBlocker } from "./fieldRemoval";
 import { addCalendarDate, readableCalendarDate } from "./collections/calendarDate";
@@ -232,6 +232,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const restoreLock = useRef(false);
   const [recordsVersion, setRecordsVersion] = useState(0);
   // Rises when automations changed records; the table reads them again in place.
+  // The last read found the Collection on a server. Someone else's always is.
+  const [heldOnServer, setHeldOnServer] = useState(false);
+  const onServer = !owner || heldOnServer || copy !== undefined;
   const [recordsChanged, setRecordsChanged] = useState(0);
   // Rises with each change this page makes, which History beside the table shows.
   const [writes, setWrites] = useState(0);
@@ -275,6 +278,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
       if (shown === quietShown.current) {
         setDataset(result.dataset);
         setCopy(result.copy);
+        setHeldOnServer(result.place?.kind === "server");
       }
       setRecordsVersion((value) => value + 1);
       return "read";
@@ -348,12 +352,17 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           .catch(() => {});
     };
     if (invocationId) signal.addEventListener("abort", cancel, { once: true });
+    const changes = dataset?.operations.some(
+      (item) => item.operationId === input.operationId && !item.readOnly,
+    );
     let result;
     try {
       result = await bridge().dataset({
         ...addressInput(input),
         action: "invoke",
         ...(invocationId ? { invocationId } : {}),
+        // Nothing here keeps a change to a Collection this page knows only from this computer.
+        ...(changes && !onServer ? { onlyHere: true } : {}),
       });
     } finally {
       signal.removeEventListener("abort", cancel);
@@ -365,20 +374,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
         refusal: { code: result.code, message: result.message },
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    if (sequence === request.current && !signal.aborted) setCopy(result.copy);
-    if (
-      dataset?.operations.some((item) => item.operationId === input.operationId && !item.readOnly)
-    )
-      setWrites((value) => value + 1);
+    // A change's answer says nothing of the copy, which stays as the last read found it.
+    if (result.copy && sequence === request.current && !signal.aborted) setCopy(result.copy);
+    if (changes) setWrites((value) => value + 1);
     return result;
   };
   const invokeMany: CsvInvokeMany = async (input, signal) => {
-    const sequence = request.current;
     signal.throwIfAborted();
     const result = await bridge().dataset({ ...addressInput(input), action: "invokeMany" });
     signal.throwIfAborted();
     if (result.kind !== "invoked-many") throw Error("dohc could not confirm the save.");
-    if (sequence === request.current) setCopy(undefined);
     if (result.rows.some((row) => row.kind === "saved")) setWrites((value) => value + 1);
     return result.rows;
   };
@@ -529,6 +534,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     setUnreachable(null);
     setDataset(answer.result.dataset);
     setCopy(answer.result.copy);
+    setHeldOnServer(answer.result.place?.kind === "server");
     if (quietRecords.current) {
       quietRecords.current = false;
       setRecordsChanged((value) => value + 1);
@@ -576,10 +582,13 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   const approvalRead = approval.value;
   const [sessionGen, setSessionGen] = useState(0);
   const offlineWritesIdentity = `collection-offline-read:${datasetPath}:${tableId}`;
+  // This computer keeps the owner's changes to a Collection on a server until the server confirms them.
+  const keepsChanges = owner && onServer && !!datasetId;
   const offlineWrites = useWorkspaceQuery(session, {
-    key: `${datasetId}\0${tableId}\0${owner && copy !== undefined ? "owner" : "none"}\0${sessionGen}`,
+    key: `${datasetId}\0${tableId}\0${keepsChanges ? "owner" : "none"}\0${sessionGen}`,
     load: async (): Promise<OfflineCollectionWritesRead | null> => {
-      if (!owner || !datasetId || copy === undefined) return null;
+      // The changes of the account that is going are not read into the page of the one that is coming.
+      if (!keepsChanges || !datasetId || sessionChanging.current) return null;
       const read = bridge().readOfflineCollectionWrites;
       if (!read) return null;
       return read({ workspaceId, datasetId, tableId });
@@ -589,7 +598,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   useEffect(() => {
     if (offlineWrites.error) {
       onError(
-        "dohc could not read queued offline Collection changes.",
+        "dohc could not read the changes to this Collection it kept on this computer.",
         offlineWrites.error,
         () => {
           void retryOfflineWrites();
@@ -607,47 +616,20 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     offlineWritesIdentity,
     retryOfflineWrites,
   ]);
-  const saveOfflineWrites = useMemo(
-    () =>
-      owner && datasetId && copy !== undefined
-        ? (
-            writes: Parameters<
-              NonNullable<TransactionalCollectionPageProps["onSaveOfflineWrites"]>
-            >[0],
-          ) =>
-            bridge().saveOfflineCollectionWrites?.({
-              workspaceId,
-              datasetId,
-              tableId,
-              writes: [...writes],
-            })
+  const saveChanges = useMemo((): TransactionalCollectionPageProps["onSaveChanges"] => {
+    const save = bridge().saveOfflineCollectionWrites;
+    return keepsChanges && datasetId && save
+      ? (change) => save({ workspaceId, datasetId, tableId, change })
+      : undefined;
+  }, [keepsChanges, datasetId, workspaceId, tableId]);
+  // Without a kept copy, this computer knows no epoch to ask the server about.
+  const hasCopy = copy !== undefined;
+  const checkChanges = useMemo(
+    (): TransactionalCollectionPageProps["onCheckChanges"] =>
+      keepsChanges && datasetId && hasCopy
+        ? (keys) => checkCollectionChanges({ workspaceId, datasetId, tableId }, keys)
         : undefined,
-    [owner, datasetId, copy !== undefined, workspaceId, tableId],
-  );
-  const replayAbort = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    const controller = new AbortController();
-    replayAbort.current = controller;
-    return () => {
-      controller.abort();
-      if (replayAbort.current === controller) replayAbort.current = null;
-    };
-  }, [workspaceId, datasetId, tableId, sessionGen]);
-  const verifyOfflineReplay = useMemo(
-    () =>
-      owner && datasetId && copy !== undefined
-        ? () => {
-            const controller = replayAbort.current;
-            if (!controller || controller.signal.aborted) {
-              return Promise.resolve({ hostEpochMismatch: false, serverOnline: false });
-            }
-            return verifyOfflineCollectionReplay(
-              { workspaceId, datasetId, tableId },
-              controller.signal,
-            );
-          }
-        : undefined,
-    [owner, datasetId, copy !== undefined, workspaceId, tableId, sessionGen],
+    [keepsChanges, hasCopy, datasetId, workspaceId, tableId],
   );
   useEffect(() => {
     if (approvalRead && !approvalRead.needsOwnerConfirmation) onSettled?.(approvalIdentity);
@@ -708,7 +690,6 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   signedOutCopy.current = copy?.signedOut === true;
   useEffect(() => {
     const stop = bridge().onCloudSessionChanged(({ phase, sessionKey }) => {
-      replayAbort.current?.abort();
       handleOfflineWriteSessionChange(sessionKey);
       setSessionGen((value) => value + 1);
       request.current++;
@@ -1174,8 +1155,9 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           onOpenSource={() => onOpenFile(datasetPath)}
           copy={copy}
           offlineWrites={offlineWrites.value ?? undefined}
-          onSaveOfflineWrites={saveOfflineWrites}
-          onVerifyOfflineReplay={verifyOfflineReplay}
+          onServer={onServer}
+          onSaveChanges={saveChanges}
+          onCheckChanges={checkChanges}
           rulesStatus={
             shownApproval?.approvedBy?.role === "admin" ? (
               <CollectionApprovedBy approvedBy={shownApproval.approvedBy} />

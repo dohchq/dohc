@@ -1522,7 +1522,9 @@ export function createDatasetHandler<
             return { kind: "grant-updated" as const };
           }
           if (input.action === "describe") {
-            const result =
+            const { place, ...result }: Awaited<
+              ReturnType<NonNullable<OwnerDatasetData["inspect"]>>
+            > =
               "inspect" in data && data.inspect
                 ? await data.inspect(input.datasetId, { includeArchived: input.includeArchived })
                 : {
@@ -1531,7 +1533,12 @@ export function createDatasetHandler<
                     }),
                   };
             current();
-            return { kind: "description" as const, ...addressed(result) };
+            return {
+              kind: "description" as const,
+              ...addressed(result),
+              // For the window's page. The CLI's answer stays as earlier versions read it.
+              ...(place && agent === null ? { place } : {}),
+            };
           }
           if (input.action === "types") {
             const { revision } = await data.approvedArtifacts(input.datasetId);

@@ -796,7 +796,11 @@ export type ListWorkspaceFilesPayload = z.infer<typeof ListWorkspaceFilesPayload
 
 export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
-  listChangesWaiting: z.literal(true).optional(),
+  /** A table here has changes this computer keeps for its server. `attention`: they won't go by themselves. */
+  listChangesWaiting: z
+    .object({ tableId: z.string().min(1).max(200), attention: z.boolean() })
+    .strict()
+    .optional(),
   kind: z.enum(["file", "database"]),
   // Optional page emoji, read from the file's `icon` frontmatter key. The
   // explorer shows it in place of the generic file glyph. Read-only metadata,

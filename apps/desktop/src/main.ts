@@ -221,6 +221,7 @@ import { createInstalledDatasetCompiler } from "./workspaces/installedDatasetCom
 import {
   createDatasetAuthorityRouter,
   createRemoteDatasetData,
+  onServer,
   resolveRemoteDatasetArtifacts,
   type OwnerDatasetData,
   type RemoteDatasetData,
@@ -7936,7 +7937,7 @@ async function signedOutHome(
           runtime: datasetCopyRuntime(),
         }),
       );
-      return copy.data(server, server, signal);
+      return onServer(copy.data(server, server, signal), new URL(origin).host);
     },
   });
 }
@@ -7995,7 +7996,10 @@ async function ownerCopyData(
   signal: AbortSignal,
 ): Promise<OwnerDatasetData> {
   const opened = await openOwnerCopy(workspace, remote, origin, datasetId, signal);
-  return opened ? opened.copy.data(data, opened.source, signal) : data;
+  return onServer(
+    opened ? opened.copy.data(data, opened.source, signal) : data,
+    new URL(origin).host,
+  );
 }
 // A syncing workspace's Collections, on its server, as this computer's
 // signed-in owner uses them. Paused sync keeps them there.

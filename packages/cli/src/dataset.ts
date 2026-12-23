@@ -818,6 +818,12 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
+    // The window keeps no copy of a change to a Collection it believes is only on this computer. Once the
+    // Collection is on a server, main refuses the change as `moved` before it is sent.
+    datasetAction({
+      ...DATASET_RULE_OPTIONS.invoke.shape,
+      onlyHere: z.literal(true).optional(),
+    }),
     historyRestoreRequest.extend({
       undoRemoval: identity.optional(),
       reviewRemovedField: z.literal(true).optional(),
@@ -829,11 +835,13 @@ export const DesktopDatasetRequest = z.union([
         (typeof DATASET_REQUEST_OPTIONS)[number],
         | typeof historyRestoreRequest
         | typeof uploadRequest
+        | typeof DATASET_RULE_OPTIONS.invoke
         | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
         | typeof DATASET_RULE_OPTIONS.approveMigration
       > =>
         option !== historyRestoreRequest &&
         option !== uploadRequest &&
+        option !== DATASET_RULE_OPTIONS.invoke &&
         option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
         option !== DATASET_RULE_OPTIONS.approveMigration,
     ),
@@ -1202,6 +1210,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
       kind: z.literal("description"),
       dataset: description,
       copy: DatasetCopyStatus.optional(),
+      place: DatasetPlace.optional(),
     })
     .strict(),
   DatasetPermissionsPage.extend({

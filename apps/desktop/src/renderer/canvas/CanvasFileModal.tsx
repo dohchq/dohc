@@ -36,6 +36,7 @@ const NOOP = () => undefined;
 
 /** A Notice's ask to show an automation in the ⚡ panel of the Collection file at `path`, on the List `tableId` names. */
 export type CanvasAutomationFocus = AutomationFocus & { path: string; tableId: string | null };
+export type TableFocus = { tableId: string; seq: number };
 
 export function CanvasFileModal(props: {
   workspaceId: string;
@@ -60,6 +61,8 @@ export function CanvasFileModal(props: {
   onPlaceOnCanvas?: () => void;
   onOpenSettings?: () => void;
   automationFocus?: CanvasAutomationFocus | null;
+  /** The table to show of a file with several, each time `seq` rises. */
+  tableFocus?: TableFocus | null;
   onAutomationFocused?: () => void;
   onClose: () => void;
 }) {
@@ -200,6 +203,7 @@ export function CanvasFileModal(props: {
               onTitle={setListTitle}
               onNotList={() => setNotList(true)}
               automationFocus={props.automationFocus ?? null}
+              tableFocus={props.tableFocus ?? null}
               onAutomationFocused={props.onAutomationFocused ?? NOOP}
             />
           </div>
@@ -223,6 +227,7 @@ export function CanvasFileModal(props: {
                 onError={props.report}
                 onNotice={props.notice}
                 automationFocus={props.automationFocus ?? null}
+                tableFocus={props.tableFocus ?? null}
                 onAutomationFocused={props.onAutomationFocused ?? NOOP}
               />
             </div>
@@ -276,6 +281,7 @@ function DatasetList(props: {
   onTitle: (title: string) => void;
   onNotList: () => void;
   automationFocus: CanvasAutomationFocus | null;
+  tableFocus: TableFocus | null;
   onAutomationFocused: () => void;
 }) {
   const { workspaceId, path, onNotList } = props;
@@ -298,8 +304,10 @@ function DatasetList(props: {
   }, [notList, onNotList]);
   const dataset = described.value?.kind === "description" ? described.value.dataset : null;
   const tables = dataset?.tables;
-  const { automationFocus } = props;
-  const [selected, setSelected] = useState<string | null>(automationFocus?.tableId ?? null);
+  const { automationFocus, tableFocus } = props;
+  const [selected, setSelected] = useState<string | null>(
+    automationFocus?.tableId ?? tableFocus?.tableId ?? null,
+  );
   // A view names its table's fields, so each List starts from its plain table.
   const [view, setView] = useState(tableView);
   // A Notice's automation opens on the List whose panel lists it.
@@ -309,6 +317,11 @@ function DatasetList(props: {
     setSelected(next);
     setView(tableView());
   }, [automationFocus?.seq]);
+  useEffect(() => {
+    if (!tableFocus || tableFocus.tableId === selected) return;
+    setSelected(tableFocus.tableId);
+    setView(tableView());
+  }, [tableFocus?.seq]);
   const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
   if (!table)
     return (described.value === undefined && !described.error) || notList ? (

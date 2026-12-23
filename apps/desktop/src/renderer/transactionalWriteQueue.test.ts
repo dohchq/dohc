@@ -4,6 +4,10 @@ import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import { deferred, type Deferred } from "../testing/deferred";
 import type { TransactionalField } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
+import type {
+  OfflineCollectionWritesChange,
+  PersistedOfflineWrite,
+} from "../ipc/offlineCollectionWritesContract";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
   NOT_CONFIRMED,
@@ -73,8 +77,9 @@ type Rules = Partial<
     | "signedOut"
     | "updateFailed"
     | "offlineHost"
-    | "persistOfflineWrites"
-    | "verifyOfflineReplay"
+    | "saveChanges"
+    | "checkChanges"
+    | "onServer"
   >
 >;
 function host(overrides: Rules = {}) {
@@ -110,6 +115,17 @@ function host(overrides: Rules = {}) {
       .map((call) => call.request.input);
   return { ...given, calls, inputs };
 }
+/** This computer's file, which tells `changed` what it holds after each save. */
+function keptBy(changed: (entries: readonly PersistedOfflineWrite[]) => void = () => undefined) {
+  const file = new Map<string, PersistedOfflineWrite>();
+  return async ({ put, remove }: OfflineCollectionWritesChange) => {
+    for (const entry of put) file.set(entry.key, entry);
+    for (const key of remove) file.delete(key);
+    changed([...file.values()]);
+    return { notKept: [], gone: [] };
+  };
+}
+const sameEpoch = async () => ({ serverOnline: true, otherEpoch: [], gone: [] });
 const shellReports = () => ({ onError: vi.fn(), onSettled: vi.fn(), onNotice: vi.fn() });
 function mountShell(workspaceId = "workspace") {
   const reports = shellReports(),
@@ -390,9 +406,9 @@ describe("owner offline write queue", () => {
       offline: true,
       allowOfflineQueue: true,
       offlineHost: "relay.test",
-      persistOfflineWrites: (entries) => {
+      saveChanges: keptBy((entries) => {
         saved.push(entries.map((entry) => ({ key: entry.key, values: entry.values })));
-      },
+      }),
     });
     const { queue, page } = open(rules);
     queue.hydrateOfflineWrites([]);
@@ -476,17 +492,17 @@ describe("owner offline write queue", () => {
 
   it("preserves sent requests and uncertainty across restarts and marks migrated creates uncertain instead of rebuilding", async () => {
     const snapshots: Array<
-      readonly import("../ipc/offlineCollectionWritesContract").PersistedOfflineWrite[]
+      readonly PersistedOfflineWrite[]
     > = [];
     const rulesV1 = host({
       offline: true,
       allowOfflineQueue: true,
       revision: 1,
       revisionSha256: "sha-v1",
-      persistOfflineWrites: (entries) => {
+      saveChanges: keptBy((entries) => {
         snapshots.push(entries);
-      },
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      }),
+      checkChanges: sameEpoch,
     });
     const queue1 = writeQueueFor("uncertain-create-scope");
     const page1 = queue1.page();
@@ -526,8 +542,8 @@ describe("owner offline write queue", () => {
       allowOfflineQueue: true,
       revision: 1,
       revisionSha256: "sha-v1",
-      persistOfflineWrites: () => {},
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      saveChanges: keptBy(),
+      checkChanges: sameEpoch,
     });
     const queue2 = writeQueueFor("uncertain-create-same");
     const page2 = queue2.page();
@@ -551,8 +567,8 @@ describe("owner offline write queue", () => {
       allowOfflineQueue: true,
       revision: 2,
       revisionSha256: "sha-v2",
-      persistOfflineWrites: () => {},
-      verifyOfflineReplay: async () => ({ hostEpochMismatch: false, serverOnline: true }),
+      saveChanges: keptBy(),
+      checkChanges: sameEpoch,
     });
     const queue3 = writeQueueFor("uncertain-create-migrated");
     const page3 = queue3.page();

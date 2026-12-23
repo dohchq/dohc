@@ -36,7 +36,7 @@ import {
 } from "@dohc/security-contract/app-backend";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
-import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
@@ -76,7 +76,11 @@ export interface OwnerDatasetData {
   inspect?(
     datasetId: string,
     options?: { includeArchived?: boolean },
-  ): Promise<{ dataset: DatasetDescription; copy?: import("@dohc/cli/dataset").DatasetCopyStatus }>;
+  ): Promise<{
+    dataset: DatasetDescription;
+    copy?: import("@dohc/cli/dataset").DatasetCopyStatus;
+    place?: DatasetPlace;
+  }>;
   historyRevision?(input: {
     datasetId: string;
     revisionSha256: string;
@@ -136,9 +140,12 @@ export interface OwnerDatasetData {
     cursor: DatasetCursor;
     checkpointSha256: string;
   }>;
-  /** With `after`, the owner's server returns the journal from there, when it fits. */
+  /**
+   * With `after`, the owner's server returns the journal from there, when it fits. `onlyHere`: the window
+   * took the Collection for one on this computer alone, so a server's refuses it unsent.
+   */
   invoke(
-    input: LocalDatasetInvocation & { after?: DatasetCursor },
+    input: LocalDatasetInvocation & { after?: DatasetCursor; onlyHere?: boolean },
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   /** Runs one write on many records. Each row answers its own outcome, in order. */
   invokeMany?(
@@ -1094,6 +1101,32 @@ export function createDatasetAuthorityRouter(
 }
 
 /** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
+/**
+ * A Collection on the server at `host`, as the window's page needs it: it says where it is, and refuses a
+ * change from a page that still takes it for one on this computer. That page kept no copy of the change, so
+ * a lost answer would lose it. The page reads the Collection again and sends the change after keeping it.
+ */
+export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData {
+  const place = { kind: "server" as const, host };
+  return {
+    ...data,
+    inspect: async (datasetId, options) => ({
+      ...(data.inspect
+        ? await data.inspect(datasetId, options)
+        : { dataset: await data.describe(datasetId, options) }),
+      place,
+    }),
+    invoke: async ({ onlyHere, ...input }) => {
+      if (onlyHere)
+        throw new AppBackendRuntimeError({
+          code: "moved",
+          message: `This Collection is on ${host} now. Try again.`,
+        });
+      return data.invoke(input);
+    },
+  };
+}
+
 export function routeEachDataset(
   target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
   list: OwnerDatasetData["list"],

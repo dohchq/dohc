@@ -26,26 +26,17 @@ export function startOfflineWriteSessionSync(): () => void {
 }
 
 /**
- * Verifies server reachability and hostEpoch before WriteQueue replays
- * offline-queued writes. Guarded by an AbortSignal tied to the Collection page
- * and cloud session so a late response from a previous workspace or session
- * never triggers replay.
+ * Asks the server whether it still has the epoch each of these changes was
+ * made under, before the queue sends one that waited or may have run. Main
+ * takes the question only for the window's workspace and account, so the
+ * answer outlives the page that asked and never crosses to another account.
  */
-export async function verifyOfflineCollectionReplay(
+export async function checkCollectionChanges(
   input: { workspaceId: string; datasetId: string; tableId: string },
-  signal: AbortSignal,
-): Promise<Pick<OfflineCollectionWritesRead, "hostEpochMismatch" | "serverOnline">> {
-  if (signal.aborted) return { hostEpochMismatch: false, serverOnline: false };
+  keys: string[],
+): Promise<Omit<OfflineCollectionWritesRead, "writes">> {
   const read = bridge().readOfflineCollectionWrites;
-  if (!read) return { hostEpochMismatch: false, serverOnline: true };
-  try {
-    const result = await read({ ...input, verifyServer: true });
-    if (signal.aborted) return { hostEpochMismatch: false, serverOnline: false };
-    return {
-      hostEpochMismatch: result.hostEpochMismatch,
-      serverOnline: result.serverOnline,
-    };
-  } catch {
-    return { hostEpochMismatch: false, serverOnline: false };
-  }
+  if (!read) throw Error("dohc could not check these changes. Reopen dohc.");
+  const { writes: _, ...answer } = await read({ ...input, verifyKeys: keys });
+  return answer;
 }

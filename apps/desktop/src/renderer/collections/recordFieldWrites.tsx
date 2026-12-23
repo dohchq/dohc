@@ -19,6 +19,7 @@ import { OpenExternallyLink } from "../fileInspectorUi";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { addSelectOption } from "./schemaAuthoring";
 import { settleSharedMoves } from "../canvas/unsentSharedMoves";
+import { onAccountChanged, settleTableSaves } from "../transactionalWriteQueue";
 import { rewriteCollectionSchema } from "./schemaWrite";
 
 // The global host keeps accepted edits alive when navigation unmounts a page.
@@ -32,6 +33,7 @@ const FRONTMATTER_FIELD = "frontmatter";
 export const FILE_LOCKED_REPORT_MS = 15_000;
 
 export const COLLECTION_WRITE_STALL_MS = 20_000;
+const TABLE_SAVES_MS = 2_000;
 
 export const RECORD_ADMISSION_WAIT_MS = 45_000;
 
@@ -621,20 +623,33 @@ function retainFailure(write: CollectionFieldWrite, message: string, recoveryOnl
   write.onRetained?.();
 }
 
+// The kept records of Collections on a server, by id.
+const ofAccount = new Set<number>();
+onAccountChanged(() => {
+  if (ofAccount.size === 0) return;
+  failures = failures.filter((failure) => !ofAccount.has(failure.id));
+  ofAccount.clear();
+  notify();
+});
+
 /**
  * Keeps what a person typed for a record dohc could not create, in the
  * retained list of its own workspace: the Collection, why, and the values
  * to copy. The list outlives the workspace's shell, so the entry is there
  * when the window shows another workspace. It has no retry, since no file
  * exists to write to: the person copies the values, then discards it.
+ * `onServer`: the Collection is on a server, so the entry goes when another
+ * account signs in.
  */
 export function retainUnsavedCollectionRecord(
   workspaceId: string,
   collectionPath: string,
   values: Readonly<Record<string, CollectionValue>>,
   message: string,
+  onServer = false,
 ): void {
   nextWriteId += 1;
+  if (onServer) ofAccount.add(nextWriteId);
   failures = [
     ...failures,
     {
@@ -990,7 +1005,11 @@ function unsavedValueText(value: unknown): string {
 // Opening another workspace revokes the session its queued document edits and moved
 // widgets still need.
 export async function settlePreviousWorkspace(workspaceId: string, cancelled: () => boolean) {
-  await settleSharedMoves(COLLECTION_WRITE_STALL_MS);
+  // A change to a table that has not reached this computer's file by then stays in this window, and is saved once its workspace opens again.
+  await Promise.all([
+    settleSharedMoves(COLLECTION_WRITE_STALL_MS),
+    settleTableSaves(workspaceId, TABLE_SAVES_MS),
+  ]);
   const settled = await settleCollectionFieldWrites(workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });

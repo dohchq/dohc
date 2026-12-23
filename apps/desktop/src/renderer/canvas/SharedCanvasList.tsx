@@ -97,7 +97,7 @@ export function SharedCanvasList(props: Props) {
         refusal: { code: result.code, message: result.message },
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
-    if (shown !== undefined && shown === reads.current)
+    if (result.copy && shown !== undefined && shown === reads.current)
       setAnswered({ read: shown, copy: result.copy });
     return result;
   };
@@ -107,6 +107,7 @@ export function SharedCanvasList(props: Props) {
         workspaceId={workspaceId}
         dataset={dataset}
         tableId={tableId}
+        onServer
         placementView={{ compact: props.compact, value: view, change: setView }}
         copy={copy}
         invoke={invoke}
