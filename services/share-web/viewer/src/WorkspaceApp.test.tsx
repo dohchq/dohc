@@ -848,7 +848,7 @@ describe("deleting a Group message", () => {
     await settle(() => dialog()?.querySelector('[role="alert"]') !== null);
     const alert = dialog()!.querySelector('[role="alert"]')!;
     expect(alert.textContent).toBe(
-      "dohc could not delete the message. It is gone, or you can't delete it.",
+      "dohc could not delete the message. It is gone, or your role does not let you delete it.",
     );
     expect(alert.classList.contains("chat-delete-error")).toBe(true);
     expect(alert.querySelector(".icon")).not.toBeNull();
