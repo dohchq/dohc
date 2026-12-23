@@ -83,12 +83,12 @@ export async function spawnSyncRelay(input: {
       ...(input.compiledMain === undefined
         ? ["--import", process.platform === "win32" ? "tsx" : "tsx/esm"]
         : []),
-      "--input-type=module",
+      // No --input-type: the workers that run automation formulas would inherit it and fail to start.
       "--eval",
       `process.on("message", (message) => {
         if (message === "SIGTERM") process.emit("SIGTERM");
       });
-      await import(${JSON.stringify(pathToFileURL(input.compiledMain ?? join(relayRoot, "src/main.ts")).href)});`,
+      import(${JSON.stringify(pathToFileURL(input.compiledMain ?? join(relayRoot, "src/main.ts")).href)});`,
     ],
     {
       cwd: relayRoot,

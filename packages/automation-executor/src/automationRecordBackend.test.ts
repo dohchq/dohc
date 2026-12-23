@@ -386,6 +386,7 @@ async function fixture(sourceDataset = false, targetDataset = true) {
       return target.approved;
     },
     generated: () => true,
+    active: () => true,
     resolves: (rules) =>
       [...targets.values()].some(
         (target) =>

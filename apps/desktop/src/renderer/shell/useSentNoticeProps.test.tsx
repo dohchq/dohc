@@ -119,3 +119,57 @@ it("opens Settings › Automations for a paused incoming webhook, and the List f
   await result.current.onOpenSentNotice!(failed, new AbortController().signal);
   expect(openTarget).toHaveBeenLastCalledWith({ to: "file", path: "Leads" }, expect.anything());
 });
+
+// Someone can have a canvas's list through its operations alone. A notice
+// about it names the canvas share and no file (ADR 0023).
+it("opens the received canvas for a notice that names no file, from another workspace", async () => {
+  const told: NoticeRow = {
+    ...INVITATION,
+    kind: "automation-notify",
+    title: "Tell Ben",
+    body: "Ink came in",
+    target: { automation: "collection:list-1#tell", run: "run-1" },
+  };
+  const canvas: WorkspaceSummary = {
+    ...HOME,
+    workspaceId: "canvas-view",
+    rootPath: "/home/ana/canvas",
+    shareView: { shareId: "share-1", access: "view" } as NonNullable<WorkspaceSummary["shareView"]>,
+  };
+  vi.stubGlobal("dohcDesktop", {});
+  const openTarget = vi.fn(async () => null);
+  const onSwitchWorkspace = vi.fn();
+  const render = (workspaceId: string) =>
+    renderHook(() =>
+      useSentNoticeProps({
+        sentNotices: {
+          account: "me@example.com",
+          notices: [told],
+          settled: true,
+          listFailure: null,
+          relist: vi.fn(),
+          toast: null,
+          hideToast: vi.fn(),
+          read: vi.fn(async () => undefined),
+          dismiss: vi.fn(async () => undefined),
+        },
+        workspaceId,
+        workspaces: [HOME, canvas],
+        openTarget,
+        onSwitchWorkspace,
+        onOpenShare: vi.fn(),
+        reportShellError: vi.fn(),
+        clearShellError: vi.fn(),
+        reportShellFailure: vi.fn(),
+        keptTyping: { settled: true, failure: null, retry: vi.fn() },
+      }),
+    ).result.current;
+
+  const elsewhere = render(HOME.workspaceId);
+  expect(elsewhere.sentNotices).toMatchObject([{ openable: true }]);
+  await elsewhere.onOpenSentNotice!(told, new AbortController().signal);
+  expect(onSwitchWorkspace).toHaveBeenCalledWith(canvas, undefined);
+  // The canvas is already open here, so there is nothing more to open.
+  expect(render(canvas.workspaceId).sentNotices).toMatchObject([{ openable: false }]);
+  expect(openTarget).not.toHaveBeenCalled();
+});

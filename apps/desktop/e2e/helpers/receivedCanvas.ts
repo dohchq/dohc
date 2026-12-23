@@ -53,6 +53,7 @@ type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha25
 export async function withReceivedCanvas(
   check: (share: {
     owner: LaunchedDesktopApp;
+    recipient: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
     // Closes the recipient's dohc and opens it again on the same profile.
     reopenRecipient(): Promise<LaunchedDesktopApp>;
@@ -391,6 +392,7 @@ export async function withReceivedCanvas(
         return profile();
       },
       owner,
+      recipient,
       async whileOwnerOffline(work) {
         await owner!.close();
         owner = null;
