@@ -538,7 +538,17 @@ impl EngineService {
             &open.workspace_id,
             &result.automation_claims,
         );
-        // With capture, the pass that sees the file adopts a new record or
+        if result.added_record {
+            self.events.emit(
+                crate::CAPTURE_MOMENT_RECORDED_EVENT,
+                crate::capture_driver::moment_recorded_payload(
+                    &open.workspace_id,
+                    std::slice::from_ref(&result.snapshot.path),
+                    &[],
+                ),
+            );
+        }
+        // With capture, the pass that sees the file adopts any other new record or
         // reads a changed schema. Without it, that happens now, or the next
         // text write, push, or terminal page's commit runs it. A replay of
         // the same request reconciles too, and any text write runs an update
@@ -933,6 +943,7 @@ impl EngineService {
             .await;
         drop(session_serial);
         let result = result.map_err(map_runtime)?;
+        open.record_file_left(&result.before.path);
         Ok(json!({
             "object": file_object_json(&result.object),
             "before": snapshot_metadata_json(
@@ -1012,6 +1023,7 @@ impl EngineService {
             .await;
         drop(session_serial);
         let result = result.map_err(map_runtime)?;
+        open.record_file_left(&result.before.path);
         Ok(json!({
             "object": file_object_json(&result.object),
             "before": snapshot_metadata_json(
@@ -1035,6 +1047,7 @@ impl EngineService {
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
         let path = validate_addressable_plaintext_path(&params.path)
             .map_err(|error| map_runtime(RuntimeError::Domain(error)))?;
+        let rolled_back = path.clone();
         let origin = validated_origin(params.origin.as_deref())?;
         let author_json = validated_author(params.author.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
@@ -1085,6 +1098,7 @@ impl EngineService {
             .await;
         drop(session_serial);
         let result = result.map_err(map_runtime)?;
+        open.record_file_left(&rolled_back);
         crate::events::emit_automation_claimed(
             &self.events,
             &open.workspace_id,
@@ -1172,6 +1186,9 @@ impl EngineService {
             .await;
         drop(session_serial);
         let execution = result.map_err(map_runtime)?;
+        if let MergeTextFileResult::Delete { delete, .. } = &execution.merge {
+            open.record_file_left(&delete.before.path);
+        }
         let materialize_enqueued = execution.materialize_enqueued;
         let materialized = execution.materialized;
         let materialize_outcome = materialize_outcome_name(execution.materialize_outcome);
