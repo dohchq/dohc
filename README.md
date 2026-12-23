@@ -1,169 +1,129 @@
-<a href="https://dohc.computer">
+<h1 align="center">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="social-assets/dohc-readme-banner-dark.png">
-    <img src="social-assets/dohc-social-banner.png" alt="dohc. Build and share small apps with your agents.">
+    <source media="(prefers-color-scheme: dark)" srcset="social-assets/dohc-mark-bone.png">
+    <img src="social-assets/dohc-mark-graphite.png" width="40" alt="">
   </picture>
-</a>
+  dohc
+</h1>
 
 <p align="center">
-  <a href="https://dohc.computer/#downloads"><img alt="Download for macOS, Windows, and Linux" src="https://img.shields.io/badge/download-macOS%20%7C%20Windows%20%7C%20Linux-2d342e?style=flat-square"></a>
-  <a href="#where-it-is-today"><img alt="Early alpha" src="https://img.shields.io/badge/status-early%20alpha-2d342e?style=flat-square"></a>
-  <a href="LICENSE"><img alt="License AGPL-3.0" src="https://img.shields.io/badge/license-AGPL--3.0-2d342e?style=flat-square"></a>
+  <strong>A local-first canvas for you and your agents.</strong>
 </p>
 
 <p align="center">
-  <a href="https://dohc.computer">Website</a> |
-  <a href="https://dohc.computer/#downloads">Download</a> |
-  <a href="https://dohc.computer/docs">Docs</a> |
-  <a href="https://dohc.computer/examples">Examples</a> |
-  <a href="https://dohc.computer/docs/self-host">Self-host</a> |
-  <a href="https://dohc.computer/discord">Discord</a> |
-  <a href="https://github.com/dohchq/dohc/discussions">Discussions</a> |
-  <a href="CONTRIBUTING.md">Contributing</a>
+  <a href="https://dohc.computer">Website</a> ·
+  <a href="#run-it-from-source">Run the canvas</a> ·
+  <a href="https://github.com/dohchq/dohc/releases/latest">Download</a> ·
+  <a href="docs/README.md">Docs</a> ·
+  <a href="examples">Examples</a> ·
+  <a href="docs/how-to/self-host.md">Self-host</a> ·
+  <a href="https://dohc.computer/discord">Discord</a>
 </p>
 
-dohc is a free, open-source desktop app and local-first runtime for small web apps. Open a folder as a workspace to build, run, and share apps with your own agents. Your app's source lives alongside your files, pages, Collections, and chats.
+Put a note beside a list, sketch over both, or ask your agent to build an app that uses the list. Edit a record in the app and you'll see the change in the table. Tomorrow you can pick up with a different agent. Your files, data and app source stay with you.
 
-You can hand a job to an agent, edit the result yourself, and hand it back. Ask an agent to turn your tournament checklist into a Data Collection of tasks with due dates. Then [move a deadline on the calendar](docs/how-to/app-backend.md#manage-the-same-records). Another agent with access can read the updated dates to check for conflicts without the original chat.
+dohc is a free, [open-source](#license) desktop app. Start with a blank canvas and work offline without an account or an agent.
 
-[Download the latest release](https://dohc.computer/#downloads) or [run it from source](#run-it-from-source).
+> **Early alpha.** This README shows the desktop on `main`. The [v0.4.0 download](https://github.com/dohchq/dohc/releases/tag/v0.4.0) predates the canvas. [Run from source](#run-it-from-source) to try it. Start with a new folder or a copy of your work and check the [known issues](https://github.com/dohchq/dohc/issues/2558).
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/canvas-dark.png">
+  <img src="social-assets/readme/canvas-light.png" alt="A dohc canvas with the Room on the left and live pickleball scores on the right.">
+</picture>
+
+## Try one list on two canvases
+
+You're planning a tournament on a board. On the day, you want a table you can scan between matches. Try using the same list for both.
+
+1. On first launch, choose **Create folder and canvas**. The folder is your private home for all your canvases.
+2. Open the Library with **+** at the bottom right. Choose **Board → New board**, name it **Match prep** and add a card called **Set up Court 1**.
+3. Choose **New canvas** (**+** beside the tabs). Open **+ → Table** and select the existing **Match prep** list.
+4. In the table, select **Set up Court 1**, press **F2**, change the name to **Set up Court 2** and press **Enter**. Switch back to the first tab. The card has the new name.
+
+The two canvases share the list, but each has its own layout and conversation. Open **+ → Room** on the planning canvas and type a draft. Switch to the other canvas and open its Room. Your draft stays with the first canvas.
+
+Choosing **… → Remove from canvas** on the board leaves the list in your Library. To put away the entire canvas, right-click its tab and choose **Settle canvas**. You can reopen it with its layout and Room intact.
+
+## Bring your own agent
+
+[Connect Claude Code, Codex or another agent](docs/how-to/build-with-agents.md) under **Settings → Agents**. You can also use the [CLI or MCP](docs/reference/cli-mcp-sdk.md), or bring a T3 Code thread onto the canvas with **+ → Link thread**.
+
+In an unshared Room, choose **Add to message** and select your agent for this message. Try asking for a tool you can use at the courts.
+
+> Make a check-in app for the tournament. Add a Players list with a name and a checkbox for arrival. Let me check people in by tapping their names. Use two sample players. Put the app and the list on this canvas and keep them local.
+
+Review the source and the actions the app requests before approving it. Check where it sends data, since apps can make network requests.
+
+Tap a name in the app, then open **Players** as a table to check the result. You can correct an arrival there or ask another agent with access to add a count of players still missing. It can read the list without the original chat.
+
+The [tournament example](examples/tournament/README.md) takes this further. A scorekeeper can undo a point and award it to the right player. Spectators see the corrected score in a browser. Their app can read the scores but can't change them.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/app-dark.png">
-  <img src="social-assets/readme/app-light.png" alt="dohc with a tournament app open. The sidebar lists the app's Collections and the workspace's pages.">
+  <img src="social-assets/readme/app-light.png" alt="The expanded tournament app shows two live scores, two free courts and the next matches.">
 </picture>
 
-## Why this exists
+## Choose what to share
 
-An agent can build you a scoreboard. You still need somewhere to keep the scores, a way to decide who can change them, and a link for everyone watching. dohc provides storage, sign-in, permissions, sync, and history for the apps you build.
+Adding a widget to a canvas doesn't grant access to its source. With a [self-hosted server](docs/how-to/self-host.md), you can make three separate decisions.
 
-In the [tournament example](examples/tournament/README.md), the organizer and spectator apps use the same Data Collection. A scorekeeper who taps the wrong player can undo the last point and award it to the right player. Spectators see the corrected score in a browser. Their app can read scores but cannot change them.
+- **Sync** your home to work on another device. Synced [Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to their server to save changes.
+- **Invite someone by name** to view, comment on or edit a canvas. They get its files, the lists you include and the Room's history. T3 Code threads stay out of the invitation. A canvas link shares files only.
+- **[Publish an app](docs/how-to/self-host.md#publish-apps)** so people can use it in a browser without installing dohc. Publishing is off by default on a self-hosted server.
 
-Each app gets its own permissions, so you can reuse records without copying them. In the [team roadmap example](examples/team-roadmap/README.md), engineers enter estimates in one app. The leadership app shows progress by milestone without exposing individual task notes.
-
-## Agents and workspace apps
-
-Agents are optional. dohc does not supply one. [Connect your own agent](docs/how-to/build-with-agents.md) through MCP or use the `dohc` CLI while the desktop app is open. People with permission to edit the source can change it with their own tools.
-
-Try the [handoff board](examples/handoff-board/README.md) to check evidence with one agent and pick up the next item with another.
-
-You can [run an app locally](docs/how-to/app-backend.md#approve-and-open-the-local-app) without an account or server. You choose which workspace data and actions the app can use. An app's frontend can still send data over the network. Check where it sends data before you approve it.
-
-Publish an app to a share link so people can use it in a browser without installing dohc. Publishing currently requires a [self-hosted server with publishing enabled](docs/how-to/self-host.md#publish-apps). The default self-hosted bundle has publishing turned off.
-
-Running a local Collection-backed app or publishing from the desktop requires Windows x64, an Apple silicon Mac with macOS 13.5 or later, or Linux x64 with Linux 5.13 or later and Landlock enabled. See the [desktop requirements](docs/reference/desktop-capabilities.md).
-
-## Where it is today
-
-dohc is an early alpha. Download the latest release from Releases. When an update is available, select Update at the top right of dohc to download it, then select Restart to update. On Windows and macOS, a downloaded update also installs when you quit dohc. On Linux, approve the installation when the system asks. Expect missing pieces, rough edges, and breaking changes. Read the known issues pinned at the top of the issue list before you start. Saving a note can rewrite Markdown that dohc doesn't keep yet, so try dohc on a copy of a notes folder.
-
-The desktop app currently includes:
-
-- Workspace apps whose source lives in the workspace, with Collection data, forms, and share links.
-- Collections with table, board, and calendar views.
-- A rich Markdown editor with wikilinks, backlinks, and a graph view.
-- Drawings and diagrams that sit in the same folder as your docs.
-- Workspace chat that people and outside agents can use.
-- Version history with diffs and restore.
-- Search across workspace files and chats.
-- A `dohc` CLI and an MCP server, so any agent can work in a workspace.
-- Local workspaces that open ordinary folders on your computer.
-- Local web project previews.
-- Optional self-hosted sync, sharing, presence, and live co-editing.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="social-assets/readme/graph-dark.png">
-  <img src="social-assets/readme/graph-light.png" alt="The graph view of a sample workspace: linked notes, Collection records, chat threads, and an app with its data.">
-</picture>
-
-Local work needs no account or server. Sync and sharing currently require a self-hosted server. [Synced Data Collections](docs/how-to/app-backend.md#where-the-records-live) need a connection to that server to save changes.
-
-**dohc Drive is paused.** Sync, sharing and app hosting through Drive are unavailable, including for invited accounts. [Get updates by email](https://dohc.computer/#drive).
-
-Follow the [self-hosting guide](docs/how-to/self-host.md) to set up a server and connect the desktop app.
+[dohc Drive](https://dohc.computer/#drive), the managed service, is paused.
 
 ## Run it from source
 
-You need Node.js 24.16 or newer, pnpm 11.20.0, and the Rust toolchain pinned in [`rust-toolchain.toml`](rust-toolchain.toml).
+The desktop runs on Windows x64, Apple silicon Macs and Linux x64. Check the [platform requirements](docs/reference/desktop-capabilities.md) for running and publishing apps. The [iOS and Android app](apps/mobile) is in development.
 
-```bash
+Install [Node.js](https://nodejs.org/) 24.16 or newer, pnpm 11.20.0 and the [pinned Rust toolchain](rust-toolchain.toml).
+
+```sh
+git clone https://github.com/dohchq/dohc.git
+cd dohc
 pnpm install
 pnpm dev
 ```
 
-The development command builds the Rust workspace engine before Electron starts. The desktop app runs without an account, server, or environment file.
+The first launch builds the Rust engine before opening the Electron desktop. Local use needs no server or environment file.
 
-Run the marketing site separately:
+<details>
+<summary>Develop the optional collaboration services</summary>
 
-```bash
-pnpm dev:site
-```
+For a fresh development database, start Postgres with Docker and apply the migrations.
 
-## Develop the collaboration services
-
-Multi-device sync, sharing, presence, and live co-editing use optional services:
-
-- `services/workspace-api` provides authentication.
-- `services/sync-relay` carries engine operations, files, shares, and presence.
-- `services/share-web` serves browser share links.
-
-Postgres stores authentication data. The relay stores its own data in SQLite. Start Postgres and apply the migrations:
-
-```bash
+```sh
 pnpm dev:postgres
 pnpm migrate
 ```
 
-In both service terminals, set `NODE_ENV=development` and the same `BETTER_AUTH_SECRET`, at least 32 characters. Then start each service:
+Set `NODE_ENV=development` and the same `BETTER_AUTH_SECRET` of at least 32 characters in two terminals. Start the authentication service in one and the sync relay in the other.
 
-```bash
+```sh
 pnpm dev:workspace-api
+```
+
+```sh
 pnpm --filter @dohc/sync-relay dev
 ```
 
-In a third terminal, [configure share-web](services/share-web/README.md), build its viewer assets, and start it:
+For browser shares, [configure share-web](services/share-web/README.md), then build and run it in a third terminal.
 
-```bash
+```sh
 pnpm --filter @dohc/share-web build
 pnpm --filter @dohc/share-web dev
 ```
 
-These commands run development services. Use the [self-hosting guide](docs/how-to/self-host.md) for a production deployment.
+For a production deployment, follow the [self-hosting guide](docs/how-to/self-host.md).
 
-## Repository map
-
-```text
-apps/desktop          Electron desktop app
-apps/mobile           phone app in React Native with Expo
-apps/site             marketing site and interactive product demo
-crates                Rust workspace engine and supporting crates
-docs                  user guides and reference; engineering guidance in docs/engineering
-fixtures              workspace fixtures the engine crates read
-packages              shared TypeScript contracts, clients, tools, and UI code
-services              optional authentication, sync, and share viewer services
-tools/rust-engine-program   the Rust gate and its fixture goldens
-tools/perf-profiling  renderer and engine profiling harnesses
-```
-
-## Checks
-
-Run the smallest check that covers your change. Common checks are:
-
-```bash
-pnpm typecheck
-pnpm test:desktop
-pnpm test
-```
-
-Run Rust checks through [`rust-gate`](.agents/skills/rust-gate/SKILL.md), never a bare `cargo` command. Contributors and agents should read [`AGENTS.md`](AGENTS.md) before changing the codebase, and [`CONTEXT.md`](CONTEXT.md) for the vocabulary.
+</details>
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for accepted changes, checks, and the contributor agreement. Report vulnerabilities through [SECURITY.md](SECURITY.md).
+Start with [what we're accepting](CONTRIBUTING.md), the [project guidelines](AGENTS.md) and the [setup and verification guide](docs/engineering/verify-agent-work.md). The [product vocabulary](CONTEXT.md) explains how the desktop, engine and services fit together.
 
-## Stack
-
-Electron, React, Vite, Tailwind CSS, Tiptap, Yjs, Rust, SQLite, Better Auth, Postgres, Vitest, and Playwright.
+[Report a bug](https://github.com/dohchq/dohc/issues) · [Discuss an idea](https://github.com/dohchq/dohc/discussions) · [Report a vulnerability privately](SECURITY.md)
 
 ## License
 
