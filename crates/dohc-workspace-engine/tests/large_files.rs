@@ -83,6 +83,8 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
     // One whose growth no scan has seen.
     save(&home, "synced.mov", b"\xffsmall").await;
     std::fs::write(home.root().join("synced.mov"), content(1)).unwrap();
+    // The other side of a conflict, as dohc names it.
+    std::fs::write(home.root().join("film.mov.1.conflict"), content(1)).unwrap();
     for folder in [".env", "renders"] {
         std::fs::create_dir(home.root().join(folder)).unwrap();
         std::fs::write(home.root().join(folder).join(FILM), content(1)).unwrap();
@@ -110,6 +112,7 @@ async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
         ("synced.mov", true, "large-file-replaces-synced"),
         (".env/film.mov", true, "large-file-excluded"),
         ("renders/film.mov", true, "large-file-excluded"),
+        ("film.mov.1.conflict", true, "large-file-excluded"),
     ] {
         let refused = refusal(&home, path, upgrade).await;
         assert!(

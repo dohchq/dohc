@@ -66,11 +66,12 @@ impl EngineService {
                 "files.trackLarge needs the owner's workspace and its folder scan",
             ));
         }
-        // What the scan leaves alone stays that way: secrets, ignored files and
-        // names it would record as another path.
+        // What the scan leaves alone stays that way: secrets, ignored files,
+        // copies from a conflict and names it would record as another path.
         let path = params.path;
         if dohc_engine_domain::store::validate_plaintext_storable_path(&path)
             .map_or(true, |stored| stored != path)
+            || dohc_engine_files::floor::is_excluded_file(&path)
         {
             return Err(refused("large-file-excluded"));
         }
