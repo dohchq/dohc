@@ -134,7 +134,9 @@ function attachBroker(
     maxPageRows = 900,
     pageBytes = 230_000,
     maxListBytes = 8 * 1024 * 1024,
+    // Together these leave room for any cursor beside the input it goes back with, which may take 64 KiB.
     maxKeyLength = 1000,
+    maxListInput = 8000,
     listServeMs = 5000,
     copyCooldownMs = 1000,
     printCooldownMs = 5500,
@@ -199,11 +201,11 @@ function attachBroker(
     lists.delete(list);
     lists.set(list, copy);
     let total = 0;
-    for (const [key, { bytes }] of lists) total += key.length + bytes;
+    for (const [key, { bytes }] of lists) total += jsonBytes(key) + bytes;
     for (const [key, { bytes }] of lists) {
       if (total <= maxListBytes) break;
       lists.delete(key);
-      total -= key.length + bytes;
+      total -= jsonBytes(key) + bytes;
     }
   };
   // The order SQLite keeps: text by its UTF-8 bytes, which is by code point. NaN for values it does not order alike.
@@ -790,7 +792,7 @@ function attachBroker(
       // One that asks for fewer rows than it may wants pages of that size.
       if (end && quick > 1 && (rest.limit === undefined || rest.limit === 100)) pageRows = end.fit;
       copy = lists.get(list);
-      if (after === null)
+      if (after === null && list.length <= maxListInput)
         // The first page alone is no longer to read than what changed.
         changes = copy && copy.pages > 1 ? `${copy.revision}.${copy.token}` : "0";
       else if (

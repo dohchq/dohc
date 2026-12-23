@@ -604,6 +604,20 @@ it("keeps no copy whose cursors would be too long to send back", async () => {
   expect(await list({})).toEqual(await f.whole({}));
 });
 
+it("keeps no copy of a list whose own input leaves little room for a cursor", async () => {
+  const f = await fixture(),
+    title = "x".repeat(9000);
+  await f.write.addMany(new Map([...rows(25).keys()].map((key) => [key, { [TITLE]: title }])));
+  const { list, calls } = app(f);
+  const input = { limit: 10, filters: [{ fieldId: TITLE, value: title }] };
+  for (let round = 0; round < 2; round++) {
+    expect(await list(input)).toEqual(await f.whole(input));
+    await f.write.edit("r00020", { [AMOUNT]: round });
+  }
+  expect(calls).toHaveLength(6);
+  expect(calls.every(({ changes }) => changes === undefined)).toBe(true);
+});
+
 it("counts the bytes of the rows it keeps, however uneven they are", async () => {
   const f = await fixture();
   for (let index = 100; index < 200; index++)
