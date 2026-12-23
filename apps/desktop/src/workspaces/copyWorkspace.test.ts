@@ -1,4 +1,4 @@
-import { lstat, mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { Layout, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
@@ -255,7 +255,7 @@ describe("copyWorkspace", () => {
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("removes nothing from a folder that took the new one's place, and never says to delete it", async () => {
+  it("removes nothing from a folder that took the new one's place", async () => {
     const { files, revision } = collectionFiles("Orders", 1);
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
     const { value, engine, register } = host();
@@ -276,13 +276,12 @@ describe("copyWorkspace", () => {
       (thrown) => thrown,
     );
     expect(error.message).toContain("moved or replaced");
-    expect(error.message).toContain("Check it before you delete anything.");
-    expect(error.message).not.toContain("you can delete it");
+    expect(error.message).toContain("Check that folder before you delete anything in it.");
     expect(await readFile(join(to, "Orders/dataset.json"), "utf8")).toBe("someone's own");
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("keeps a file someone edited in the new folder, and never says to delete it", async () => {
+  it("keeps a file someone edited in the new folder", async () => {
     const { files, revision } = collectionFiles("Orders", 1);
     for (const [path, text] of Object.entries(files)) await put(from, path, text);
     const { value, engine, register } = host();
@@ -302,13 +301,34 @@ describe("copyWorkspace", () => {
       (thrown) => thrown,
     );
     expect(error.message).toContain("Orders/schema.sql changed in the new folder");
-    expect(error.message).toContain("Check it before you delete anything.");
-    expect(error.message).not.toContain("you can delete it");
+    expect(error.message).toContain("Check that folder before you delete anything in it.");
     expect(await readFile(join(to, "Orders/schema.sql"), "utf8")).toBe("someone's own");
     expect(register).not.toHaveBeenCalled();
   });
 
-  it("holds the new folder until it is listed or let go, and never says to delete a listed one", async () => {
+  it("never follows a folder swapped for a link to the old workspace", async () => {
+    const { files, revision } = collectionFiles("Orders", 1);
+    for (const [path, text] of Object.entries(files)) await put(from, path, text);
+    const before = await contents(from);
+    const { value, engine, register } = host();
+    value.collections.kept.mockImplementation(async () => ({
+      revision,
+      savedAtMs: 5,
+      archived: false,
+      unsent: 0,
+      records: async () => ({ bytes: new Uint8Array([1]), savedAtMs: 5 }),
+    }));
+    engine.startCollection.mockImplementation(async () => {
+      await rm(join(to, "Orders"), { recursive: true });
+      await symlink(join(from, "Orders"), join(to, "Orders"), "junction");
+      throw new Error("Too large.");
+    });
+    await expect(copy(value)).rejects.toThrow("changed in the new folder");
+    expect(await contents(from)).toEqual(before);
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it("holds the new folder until it is listed or let go", async () => {
     const done = host();
     await copy(done.value);
     expect(done.value.reserve.mock.invocationCallOrder[0]).toBeLessThan(
@@ -319,21 +339,16 @@ describe("copyWorkspace", () => {
     await rm(to, { recursive: true });
     const stopped = host();
     stopped.engine.index.mockRejectedValue(new Error("The disk is full."));
-    await expect(copy(stopped.value)).rejects.toThrow("you can delete it");
+    await expect(copy(stopped.value)).rejects.toThrow("The disk is full.");
     expect(stopped.letGo).toHaveBeenCalledOnce();
 
-    for (const listed of ["before", "after"] as const) {
-      await rm(to, { recursive: true });
-      const { value, engine, letGo } = host();
-      if (listed === "before")
-        value.reserve.mockImplementation(() => {
-          throw new Error("Already registered.");
-        });
-      engine.index.mockRejectedValue(new Error("The disk is full."));
-      letGo.mockRejectedValue(new Error("Still listed."));
-      await expect(copy(value)).rejects.toThrow("Check it before you delete anything.");
-      expect(value.open).toHaveBeenCalledTimes(listed === "before" ? 0 : 1);
-    }
+    await rm(to, { recursive: true });
+    const listed = host();
+    listed.value.reserve.mockImplementation(() => {
+      throw new Error("Already registered.");
+    });
+    await expect(copy(listed.value)).rejects.toThrow("Already registered.");
+    expect(listed.value.open).not.toHaveBeenCalled();
   });
 
   it("copies nothing to a drive where it can't tell one folder from another", async () => {
@@ -418,7 +433,7 @@ describe("copyWorkspace", () => {
       if (failing === "room") engine.createRoom.mockImplementation(failed);
       if (failing === "close") engine.close.mockImplementation(failed);
       await expect(copy(value)).rejects.toThrow(
-        `The disk is full. The unfinished copy is in ${to}`,
+        `The disk is full. dohc was copying into ${to}. Check that folder`,
       );
       expect(register).not.toHaveBeenCalled();
       expect(release).toHaveBeenCalledOnce();

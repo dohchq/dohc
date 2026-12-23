@@ -1,4 +1,4 @@
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { isWorkCard, Layout, marker, print, type Card } from "@dohc/workspace-contracts/canvas";
 import type {
@@ -115,6 +115,24 @@ export async function readAutomations(
   return { coming, left };
 }
 
+/** Removes a copied file only while it is still the one dohc wrote, in the folder dohc made. */
+async function removeCopied(to: string, path: string, text: string): Promise<void> {
+  const file = join(to, path);
+  const now = await Promise.all([realpath(to), realpath(dirname(file)), readFile(file, "utf8")])
+    // A folder swapped for a link would lead to someone else's files, such as the old workspace's.
+    .then(([root, parent, found]) => parent === join(root, dirname(path)) && found === text)
+    .catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+  if (now === null) return;
+  if (!now)
+    throw new WorkspaceCopyStoppedError(
+      `${path} changed in the new folder while dohc was copying.`,
+    );
+  await rm(file);
+}
+
 /** Two canvases can carry the same Room name, and a workspace can't. */
 async function createRoom(engine: UnlistedWorkspaceEngine, layout: Layout, folderPath: string) {
   const { channelName } = layout;
@@ -171,12 +189,8 @@ export async function copyWorkspace(
   const release = await host.holdNotes();
   let created: { workspace: CreatedWorkspace; folder: string } | null = null;
   let reserved: ReservedWorkspace | null = null;
-  // Someone's own change in the new folder must not go with the unfinished copy.
-  let edited = false;
-  const stillThere = async ({ workspace, folder }: NonNullable<typeof created>) =>
-    (await host.folderIdentity(workspace).catch(() => null)) === folder;
-  const assertStillThere = async (made: NonNullable<typeof created>) => {
-    if (!(await stillThere(made)))
+  const assertStillThere = async ({ workspace, folder }: NonNullable<typeof created>) => {
+    if ((await host.folderIdentity(workspace).catch(() => null)) !== folder)
       throw new WorkspaceCopyStoppedError(
         "The new folder was moved or replaced while dohc was copying.",
       );
@@ -251,26 +265,13 @@ export async function copyWorkspace(
       }
       // Without its records, a Collection's files would look like the Collection.
       const used = new Set(started.flatMap(({ collection }) => [...collection.files.keys()]));
-      // A folder that took this one's place can hold someone's own files at the same paths.
-      if (failed.length > 0) await assertStillThere(created);
       for (const { name, files } of failed) {
         report.collectionsLeft.push({ name, reason: "failed" });
         for (const [path, text] of files) {
           if (used.has(path) || !came.delete(path)) continue;
-          const now = await readFile(join(to, path), "utf8").catch(
-            (error: NodeJS.ErrnoException) => {
-              if (error.code === "ENOENT") return null;
-              throw error;
-            },
-          );
-          if (now === null) continue;
-          if (now !== text) {
-            edited = true;
-            throw new WorkspaceCopyStoppedError(
-              `${path} changed in the new folder while dohc was copying.`,
-            );
-          }
-          await rm(join(to, path));
+          // A folder that took this one's place can hold someone's own files at the same paths.
+          await assertStillThere(created);
+          await removeCopied(to, path, text);
         }
       }
       report.collections = started.map(({ collection: { name, unsent }, savedAtMs }) => ({
@@ -316,17 +317,10 @@ export async function copyWorkspace(
     return report;
   } catch (error) {
     if (created === null) throw error;
-    const { rootPath: to } = created.workspace;
-    const unlisted =
-      reserved !== null &&
-      (await reserved.release().then(
-        () => true,
-        () => false,
-      ));
+    await reserved?.release().catch(() => undefined);
+    // Someone can open this folder or work in it at any time, so dohc never says it's safe to delete.
     throw new WorkspaceCopyStoppedError(
-      unlisted && !edited && (await stillThere(created))
-        ? `${errorMessage(error)} The unfinished copy is in ${to}. dohc doesn't list it, and you can delete it.`
-        : `${errorMessage(error)} dohc was copying into ${to}, and that folder may hold someone's own work now. Check it before you delete anything.`,
+      `${errorMessage(error)} dohc was copying into ${created.workspace.rootPath}. Check that folder before you delete anything in it.`,
       { cause: error },
     );
   } finally {
