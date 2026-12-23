@@ -26,6 +26,8 @@ type RouteOfTier<T> = {
 // One sample per route whose tier makes dispatch check ownership. A new one must add its path.
 const OWNER_TIER_SAMPLES: Record<RouteOfTier<"owner" | "desktop-owner">, string> = {
   "owner-collection-writes": `/sync/${WS}/collection-writes/grant-0`,
+  "large-files": `/sync/${WS}/files`,
+  "large-file": `/sync/${WS}/files/${SHA}`,
   "blob-have": `/sync/${WS}/blobs/have`,
   blob: `/sync/${WS}/blobs/${SHA}`,
   gc: `/sync/${WS}/maintenance/gc`,

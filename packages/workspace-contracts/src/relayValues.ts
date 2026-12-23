@@ -50,6 +50,10 @@ export const RELAY_API_VERSION = 5;
 // Desktops before format 1 was removed write new notes in format 2 only when an answer carries it.
 export const FORMAT_TWO_NOTES_HEADER = "x-dohc-format-two-notes";
 
+// On an engine's request, it reads a file's content in parts. On a log read's
+// answer, the server takes files in parts, so an engine may send one over 10 MB.
+export const FILE_PARTS_HEADER = "x-dohc-file-parts";
+
 // Share-web and the relay have independent wire contracts. Never stamp the
 // relay version onto share-web requests, even when both counters are equal.
 export const SHARE_WEB_API_VERSION_HEADER = "x-dohc-share-web-api-version";

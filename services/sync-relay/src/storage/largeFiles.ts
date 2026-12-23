@@ -1,0 +1,274 @@
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
+import { relayError } from "../errors";
+import { assertContentQuota } from "./accountPlans";
+import type { StorageContext } from "./context";
+import {
+  fileLayoutBytes,
+  hasLargeFileTables,
+  pinFileLayoutInTransaction,
+  readFileLayout,
+  renewFileLayoutInTransaction,
+} from "./fileLayouts";
+import {
+  type FileParts,
+  FilePartsError,
+  PART_BYTES,
+  damagedFileParts,
+  missingFileParts,
+  renewFileParts,
+  snapshotFileParts,
+} from "./fileParts";
+import type { SqliteDb } from "./types";
+
+/** Room an upload leaves for the operation that will name it. */
+const OPERATION_ROOM_BYTES = 1024 * 1024;
+const UPLOAD_SHOWN_MS = 24 * 60 * 60 * 1000;
+const MAX_UPLOADS = 1_000;
+
+export interface LargeFileUpload {
+  objectId: string;
+  versionId: string;
+  sha256: string;
+  byteLength: number;
+  /** How much of the file is stored here so far. */
+  storedBytes: number;
+  updatedAtMs: number;
+}
+
+/** Files over the ordinary upload limit, stored and served in 1 MiB parts. */
+export interface LargeFiles {
+  /** Whether this server takes new ones. It serves the ones it has either way. */
+  readonly accepted: boolean;
+  /** Whether it may have some, because it takes them now or once did. */
+  readonly present: boolean;
+  /**
+   * The parts still to upload for this file. An empty answer means the server
+   * has checked every byte and keeps the file, so an operation may name it.
+   */
+  store(input: {
+    workspaceId: string;
+    objectId: string;
+    versionId: string;
+    file: FileParts;
+    nowMs: number;
+    /** Checks the caller's access again after every wait. */
+    guard?: () => void;
+  }): Promise<string[]>;
+  uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
+  parts(workspaceId: string, sha256: string): FileParts | null;
+  part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
+  /** The given digests stored here in parts. */
+  stored(workspaceId: string, sha256s: Iterable<string>): Set<string>;
+  /**
+   * Sorts the digests an operation names as file content. `large` ones are stored
+   * in parts. `refused` ones the writer can't name: it can't read parts, or the file
+   * is over the ordinary limit and was sent whole, which older engines can't read.
+   */
+  named(
+    workspaceId: string,
+    sha256s: readonly string[],
+    readsParts: boolean,
+  ): { large: string[]; refused: string[] };
+  /** Whether the log ever named a large file as this object's content. */
+  wasLarge(workspaceId: string, objectId: string): boolean;
+  /** Refuses a reader that can't read parts, once this home's log names a large file. */
+  refuseOldReader(workspaceId: string): void;
+}
+
+const partLength = (file: FileParts, i: number): number =>
+  Math.min(PART_BYTES, file.byteLength - i * PART_BYTES);
+
+export function createLargeFiles(storage: StorageContext, accepted: boolean): LargeFiles {
+  const { db } = storage;
+  const present = hasLargeFileTables(db);
+  return {
+    accepted,
+    present,
+    async store(input) {
+      if (!accepted) throw relayError("not_found");
+      const { workspaceId, nowMs, guard = () => {} } = input;
+      const file = snapshotFileParts(workspaceId, input.file);
+      const pinned = (): boolean => {
+        const layout = readFileLayout(db, workspaceId, file.sha256);
+        if (!layout) return false;
+        if (
+          layout.byteLength !== file.byteLength ||
+          layout.partSha256s.join() !== file.partSha256s.join()
+        )
+          throw new FilePartsError("invalid", "File parts do not match the existing layout");
+        renewFileLayoutInTransaction(db, workspaceId, file.sha256, nowMs);
+        return true;
+      };
+      const record = (missing: string[]) =>
+        recordUpload(db, {
+          workspaceId,
+          objectId: input.objectId,
+          versionId: input.versionId,
+          sha256: file.sha256,
+          byteLength: file.byteLength,
+          storedBytes: file.partSha256s.reduce(
+            (bytes, id, i) => (missing.includes(id) ? bytes : bytes + partLength(file, i)),
+            0,
+          ),
+          updatedAtMs: nowMs,
+        });
+      // Pinning keeps the parts. Until then their grace must cover the next upload.
+      const stillToUpload = async (missing: string[]): Promise<string[]> => {
+        const kept = file.partSha256s.filter((id) => !missing.includes(id));
+        await renewFileParts(storage, workspaceId, kept, nowMs, guard);
+        return missing;
+      };
+      const before = storage.tx(() => {
+        guard();
+        const missing = missingFileParts(db, workspaceId, file);
+        if (pinned()) return missing;
+        // A damaged part is stored and charged already, and a repeated one is stored once.
+        const lengths = new Map(file.partSha256s.map((id, i) => [id, partLength(file, i)]));
+        const added = storage
+          .missingBlobs(workspaceId, missing)
+          .reduce((bytes, id) => bytes + lengths.get(id)!, 0);
+        assertContentQuota(
+          storage,
+          workspaceId,
+          added + fileLayoutBytes(workspaceId, file) + OPERATION_ROOM_BYTES,
+        );
+        if (missing.length > 0) record(missing);
+        return missing;
+      });
+      if (before.length > 0) return stillToUpload(before);
+      const damaged = await damagedFileParts(db, workspaceId, file, guard);
+      const after = storage.tx(() => {
+        guard();
+        const missing = [...new Set([...damaged, ...missingFileParts(db, workspaceId, file)])];
+        if (pinned()) return missing;
+        if (missing.length === 0) {
+          assertContentQuota(storage, workspaceId, fileLayoutBytes(workspaceId, file));
+          pinFileLayoutInTransaction(db, workspaceId, file, nowMs);
+        }
+        record(missing);
+        return missing;
+      });
+      return after.length > 0 ? stillToUpload(after) : after;
+    },
+    uploads(workspaceId, nowMs) {
+      if (!present) return [];
+      return db
+        .prepare(`SELECT object_id,version_id,sha256,byte_length,stored_bytes,updated_at_ms
+          FROM sync_relay_file_uploads WHERE workspace_id=? AND updated_at_ms>?
+          ORDER BY updated_at_ms DESC LIMIT ${MAX_UPLOADS}`)
+        .all(workspaceId, nowMs - UPLOAD_SHOWN_MS)
+        .map((row) => ({
+          objectId: String(row.object_id),
+          versionId: String(row.version_id),
+          sha256: String(row.sha256),
+          byteLength: Number(row.byte_length),
+          storedBytes: Number(row.stored_bytes),
+          updatedAtMs: Number(row.updated_at_ms),
+        }));
+    },
+    parts(workspaceId, sha256) {
+      if (!present) return null;
+      return storage.readTx(() => readFileLayout(db, workspaceId, sha256));
+    },
+    part(workspaceId, sha256, ordinal) {
+      if (!present) return null;
+      const content = db
+        .prepare(`SELECT b.content FROM sync_relay_file_layout_parts p
+          JOIN sync_relay_blobs b ON b.workspace_id=p.workspace_id AND b.sha256=p.part_sha256
+          WHERE p.workspace_id=? AND p.file_sha256=? AND p.ordinal=?`)
+        .get(workspaceId, sha256, ordinal)?.content;
+      return content instanceof Uint8Array ? content : null;
+    },
+    stored(workspaceId, sha256s) {
+      const found = new Set<string>();
+      if (!present) return found;
+      const layout = db.prepare(
+        "SELECT 1 FROM sync_relay_file_layouts WHERE workspace_id=? AND sha256=?",
+      );
+      for (const sha256 of sha256s) if (layout.get(workspaceId, sha256)) found.add(sha256);
+      return found;
+    },
+    named(workspaceId, sha256s, readsParts) {
+      const large: string[] = [];
+      const refused: string[] = [];
+      if (!present) return { large, refused };
+      const inParts = this.stored(workspaceId, sha256s);
+      // The recorded length can be damaged, so the content's own length counts too.
+      const whole = db.prepare(`SELECT 1 FROM sync_relay_blobs
+        WHERE workspace_id=? AND sha256=? AND max(byte_length,length(content))>?`);
+      for (const sha256 of sha256s) {
+        if (inParts.has(sha256)) (readsParts ? large : refused).push(sha256);
+        else if (whole.get(workspaceId, sha256, MAX_VERSIONED_BINARY_FILE_BYTES))
+          refused.push(sha256);
+      }
+      return { large, refused };
+    },
+    wasLarge(workspaceId, objectId) {
+      return (
+        present &&
+        db
+          .prepare(
+            "SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?",
+          )
+          .get(workspaceId, objectId) !== undefined
+      );
+    },
+    refuseOldReader(workspaceId) {
+      if (
+        present &&
+        db
+          .prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? LIMIT 1")
+          .get(workspaceId)
+      )
+        throw relayError(
+          "api_version_too_old",
+          "This home has a file over 10 MB. Update dohc on this computer to sync it.",
+        );
+    },
+  };
+}
+
+/** The log of this home now names these large files, by digest, for these objects. */
+export function recordNamedLargeFilesInTransaction(
+  db: SqliteDb,
+  workspaceId: string,
+  named: Iterable<readonly [sha256: string, objectIds: Iterable<string>]>,
+): void {
+  const mark = db.prepare(
+    "INSERT OR IGNORE INTO sync_relay_large_file_objects(workspace_id,object_id) VALUES(?,?)",
+  );
+  const end = db.prepare("DELETE FROM sync_relay_file_uploads WHERE workspace_id=? AND sha256=?");
+  for (const [sha256, objectIds] of named) {
+    end.run(workspaceId, sha256);
+    for (const objectId of objectIds) mark.run(workspaceId, objectId);
+  }
+}
+
+/** Not charged to the account: at most 1,000 short rows, gone within a day. */
+function recordUpload(db: SqliteDb, upload: LargeFileUpload & { workspaceId: string }): void {
+  const { workspaceId, updatedAtMs } = upload;
+  db.prepare("DELETE FROM sync_relay_file_uploads WHERE workspace_id=? AND updated_at_ms<=?").run(
+    workspaceId,
+    updatedAtMs - UPLOAD_SHOWN_MS,
+  );
+  db.prepare(`INSERT INTO sync_relay_file_uploads
+    (workspace_id,object_id,version_id,sha256,byte_length,stored_bytes,updated_at_ms)
+    VALUES (?,?,?,?,?,?,?)
+    ON CONFLICT(workspace_id,object_id,version_id) DO UPDATE SET sha256=excluded.sha256,
+      byte_length=excluded.byte_length, stored_bytes=excluded.stored_bytes,
+      updated_at_ms=excluded.updated_at_ms`).run(
+    workspaceId,
+    upload.objectId,
+    upload.versionId,
+    upload.sha256,
+    upload.byteLength,
+    upload.storedBytes,
+    updatedAtMs,
+  );
+  db.prepare(`DELETE FROM sync_relay_file_uploads WHERE workspace_id=? AND (object_id,version_id) IN (
+    SELECT object_id,version_id FROM sync_relay_file_uploads WHERE workspace_id=?
+    ORDER BY updated_at_ms DESC, object_id, version_id LIMIT -1 OFFSET ${MAX_UPLOADS})`).run(
+    workspaceId,
+    workspaceId,
+  );
+}

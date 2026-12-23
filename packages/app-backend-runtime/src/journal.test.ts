@@ -195,6 +195,65 @@ function cacheAccount(f: ReturnType<typeof fixture>) {
       .run(bytes - stagedCreditBytes - releasedBytes);
   };
 }
+it("saves none of a batch unless access holds before its first draft and after its last", () => {
+  const f = fixture();
+  let allowed = true;
+  const accounted: number[] = [];
+  const authorize = () => {
+    if (!allowed) throw Error("denied");
+  };
+  const draft = (key: string, expected = f.initial, recordCommit?: () => void) =>
+    f.journal.draftOperation({
+      ...f.prepare(expected, key),
+      accountAndAttach: ({ revision }) => void accounted.push(revision),
+      recordCommit,
+    });
+  const first = draft("a");
+  const second = draft("b", first.event.cursor, () => {
+    allowed = false;
+  });
+  const keys = () =>
+    f.journal.receiptKeys({
+      scope: f.scope,
+      callerKey: "verified-owner",
+      idempotencyKeys: ["a", "b", "c"],
+      authorize,
+    });
+  allowed = false;
+  expect(() => f.journal.commitDrafts([first, second], authorize)).toThrow("denied");
+  expect(accounted).toEqual([]);
+  expect(keys).toThrow("denied");
+  allowed = true;
+  // Access ends while the last draft is saved, once every row is written but not committed.
+  expect(() => f.journal.commitDrafts([first, second], authorize)).toThrow("denied");
+  expect(accounted).toEqual([1, 2]);
+  allowed = true;
+  expect(keys()).toEqual(new Set());
+  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
+  expect(f.journal.commitDrafts([first, draft("b", first.event.cursor)], authorize)).toEqual({
+    saved: 2,
+  });
+  expect(keys()).toEqual(new Set(["a", "b"]));
+});
+it("saves none of the earlier drafts when access ends with the draft that fails", () => {
+  const f = fixture();
+  let allowed = true;
+  const authorize = () => {
+    if (!allowed) throw Error("denied");
+  };
+  const first = f.journal.draftOperation(f.prepare(f.initial, "a"));
+  const second = f.journal.draftOperation({
+    ...f.prepare(first.event.cursor, "b"),
+    accountAndAttach() {
+      allowed = false;
+      throw Error("quota full");
+    },
+  });
+  expect(() => f.journal.commitDrafts([first, second], authorize)).toThrow("denied");
+  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
+  allowed = true;
+  expect(f.journal.commitDrafts([first, second], () => {})).toMatchObject({ saved: 1 });
+});
 it("keeps materialization caches outside authoritative history and retry lineage across restart", () => {
   const f = fixture(),
     write = f.journal.commitOperation(f.prepare());

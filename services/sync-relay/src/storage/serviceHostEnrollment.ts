@@ -667,6 +667,8 @@ function currentMainDocument(
   if (
     !objectId ||
     (input.shared && storage.wasLayout(input.workspaceId, objectId)) ||
+    // The host's feed carries a note's whole history, and can't carry a large file.
+    storage.largeFiles.wasLarge(input.workspaceId, objectId) ||
     !currentLiveDocumentMoment(
       storage,
       {
