@@ -76,7 +76,8 @@ export type AccountOperationResult =
       thread: ChatThreadResult["thread"] & { access?: MemberAccess };
     })
   | PhoneGroupsResult
-  | FileListResult
+  | (Extract<FileListResult, { ok: true }> & { settled?: true })
+  | Extract<FileListResult, { ok: false }>
   | TextReadResult
   | PageTooLargeResult
   | MissingResult;
@@ -394,7 +395,12 @@ async function answer(
   try {
     switch (request.operation) {
       case "listFiles":
-        return phoneWire("listFiles", await listFiles(files(), request.args, PLATFORM));
+        return phoneWire(
+          "listFiles",
+          await serverFileList(storage, replica, workspaceId, member, () =>
+            listFiles(files(), request.args, PLATFORM),
+          ),
+        );
       case "readText":
         return phoneWire("readText", await readText(files(), request.args.path, PLATFORM));
       case "groups":
@@ -870,6 +876,34 @@ function serverDocuments(
       return { path, markdown };
     },
   };
+}
+
+/**
+ * The copy's file list, and whether it is settled: right until the feed reports
+ * a file added, moved or removed. The copy can hold a change back, as a rename
+ * behind an open conflict, and apply it later with nothing new in the log. So a
+ * list is settled only when the copy held no work before it was read, and the
+ * log then puts every file where it lists it.
+ */
+async function serverFileList(
+  storage: SyncRelayStorage,
+  replica: AutomationReplica,
+  workspaceId: string,
+  member: PhoneMember | null,
+  read: () => Promise<FileListResult>,
+): Promise<FileListResult & { settled?: true }> {
+  const { holdsWork } = replica;
+  const list = await read();
+  if (!list.ok || holdsWork) return list;
+  const logged = storage
+    .accountFeedFilePaths(workspaceId)
+    .filter((file) => pathShown(member, file.path));
+  const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
+  const listed = new Set(list.files.map((file) => file.path));
+  return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&
+    logged.every((file) => listed.has(file.path))
+    ? { ...list, settled: true }
+    : list;
 }
 
 /**

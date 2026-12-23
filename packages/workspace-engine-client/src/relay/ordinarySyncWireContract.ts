@@ -77,6 +77,8 @@ const OrdinarySyncResultSchemas = {
       conflictsOpened: Count,
       nextCursor: Count,
       hasMore: Schema.Boolean,
+      /** Pulled work waits to apply. Applying it can change files with nothing new to pull. */
+      holdsWork: Schema.Boolean,
       pendingCursor: mutableStruct({ kind: Schema.Literal("relay"), token: Text }),
       changedPaths: Schema.mutable(Schema.Array(ChangedPath)),
       refusals: Schema.mutable(Schema.Array(Refusal)),

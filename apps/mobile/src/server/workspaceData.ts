@@ -108,6 +108,8 @@ export interface Known {
   readonly groupsByThread?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Object IDs changed in the feed since `files` was read, or null when conservative full invalidation is required. */
   readonly changedFileIdsSinceFiles?: ReadonlySet<string> | null;
+  /** The changes leave `files` as it is, and nothing else calls for reading it again. */
+  readonly fileListKept?: boolean;
   readonly changedPagesSet?: ReadonlySet<string>;
   readonly changedChatsSet?: ReadonlySet<string>;
 }
@@ -131,7 +133,13 @@ export interface View<T> {
     client: ServerClient,
     workspaceId: string,
     signal: AbortSignal,
-  ): Promise<Omit<Read<T>, "cursor"> & { readonly cursor: string | null }>;
+  ): Promise<
+    Omit<Read<T>, "cursor"> & {
+      readonly cursor: string | null;
+      /** The value may change with no change the feed reports, so the next one that could touch it reads it again. */
+      readonly unsettled?: true;
+    }
+  >;
   /** Whether `changes` can touch what the view shows now, `value`. */
   affectedBy(changes: FeedChanges, known: Known, value: T | null): boolean;
   /** What the view shows after a read, from what it showed before and what the read answered. */
@@ -327,12 +335,13 @@ export type WidgetNames = Readonly<Record<string, z.output<typeof WidgetName>>>;
 export const views = {
   canvas: canvasView,
   files: {
-    id: "files",
+    // Renamed from "files", whose saved rows never said whether the server had settled them.
+    id: "fileList",
     codec: z.array(WorkspaceFile),
     read: readFiles,
     carry: (previous, next) =>
       previous === null ? next : keep(previous, next, (file) => file.path, sameFile),
-    affectedBy: (changes) => changes.files !== undefined,
+    affectedBy: (changes, known) => changes.files !== undefined && !known.fileListKept,
   } satisfies View<readonly WorkspaceFile[]>,
   chats: {
     id: "chats",
@@ -1222,6 +1231,8 @@ interface Entry {
   feedAgain?: boolean;
   /** Latest affecting feed cursor received while `inFlight` was on its way, or "mismatch" if incompatible. */
   feedAgainCursor?: string | "mismatch" | null;
+  /** Only file content changed while the file list's `inFlight` was on its way: it reads again unless that settles it. */
+  contentChanged?: boolean;
 }
 
 export function createWorkspaceData(options: {
@@ -1737,6 +1748,7 @@ export function createWorkspaceData(options: {
       target.inFlight = null;
       target.feedAgain = false;
       target.feedAgainCursor = null;
+      target.contentChanged = false;
     }
     const active = target.view.mustConfirm ? target.reads.nextAbortable() : null;
     const request = active?.id ?? target.reads.next();
@@ -1792,7 +1804,7 @@ export function createWorkspaceData(options: {
         } else if (target.view.mustConfirm) {
           return;
         }
-        const stale = !covered;
+        const stale = !covered || answer.unsettled === true;
         target.stale = stale;
         target.cursor = answer.cursor;
         const previous = unseen
@@ -1814,7 +1826,7 @@ export function createWorkspaceData(options: {
             value as readonly WorkspaceFile[],
             answer.cursor,
           );
-          filesChangedSinceRead = !stale && answer.cursor !== null ? new Set() : null;
+          filesChangedSinceRead = covered && answer.cursor !== null ? new Set() : null;
         }
         retire();
         set(target, {
@@ -1891,7 +1903,9 @@ export function createWorkspaceData(options: {
       void own.finally(() => {
         if (target.inFlight !== own) return;
         target.inFlight = null;
-        if (!target.feedAgain) {
+        const contentChanged = target.contentChanged;
+        target.contentChanged = false;
+        if (!target.feedAgain && !(contentChanged && !fileListCurrent(target))) {
           if (!stopped && target.state.value === null && target.onDisk && !target.hydrating) {
             const fallback = cache.get(scope, target.view.id);
             if (fallback) applyCached(target, fallback, {}, true);
@@ -2133,6 +2147,12 @@ export function createWorkspaceData(options: {
     void read(target, "feed");
   }
 
+  /** Whether the file list stays right until a file is added, moved or removed. */
+  const fileListCurrent = (target: Entry) =>
+    !target.stale &&
+    target.state.problem === null &&
+    (target.state.value !== null || target.onDisk === true);
+
   function apply(answer: FeedAnswer) {
     if (answer.replace) {
       filesChangedSinceRead = null;
@@ -2161,8 +2181,22 @@ export function createWorkspaceData(options: {
       if (role !== "owner") options.reopen?.();
       return;
     }
-    if (answer.changed.files !== undefined) {
-      const filesEntry = entries.get(views.files.id);
+    const filesEntry = entries.get(views.files.id);
+    // A read on its way answers a change that only wrote content, unless it fails or answers an unsettled list.
+    const fileListKept =
+      answer.changed.fileListUnchanged === true &&
+      filesEntry !== undefined &&
+      (Boolean(filesEntry.inFlight) || fileListCurrent(filesEntry));
+    if (fileListKept && filesEntry.inFlight) filesEntry.contentChanged = true;
+    // A list restored from cache.db late starts with no set, and a kept one may not be read again to begin it.
+    if (fileListKept && fileListCurrent(filesEntry) && filesEntry.state.value !== null)
+      filesChangedSinceRead ??= new Set();
+    // What a kept list says of these files still holds, so they count as changed for this answer only.
+    let changedFileIds = filesChangedSinceRead;
+    if (fileListKept) {
+      if (changedFileIds !== null && answer.changed.files !== undefined)
+        changedFileIds = new Set([...changedFileIds, ...answer.changed.files]);
+    } else if (answer.changed.files !== undefined) {
       // Narrow file-change invalidation relies on `views.files` reloading to reconcile silent
       // path takeovers. When `views.files` has no subscriber to reload it, fall back to
       // conservative invalidation for all file-dependent views.
@@ -2177,6 +2211,7 @@ export function createWorkspaceData(options: {
         for (const id of answer.changed.files) filesChangedSinceRead.add(id);
         if (filesChangedSinceRead.size > MAX_TRACKED_FILE_CHANGES) filesChangedSinceRead = null;
       }
+      changedFileIds = filesChangedSinceRead;
     }
     const filesValue =
       (entries.get(views.files.id)?.state.value as readonly WorkspaceFile[] | null) ?? null;
@@ -2187,7 +2222,8 @@ export function createWorkspaceData(options: {
       chats: chatsValue,
       ...(filesValue ? { filesByPath: filesByPathOf(filesValue) } : {}),
       ...(chatsValue ? { groupsByThread: groupsByThreadOf(chatsValue) } : {}),
-      changedFileIdsSinceFiles: filesChangedSinceRead,
+      changedFileIdsSinceFiles: changedFileIds,
+      fileListKept,
       ...(answer.changed.pages ? { changedPagesSet: new Set(answer.changed.pages) } : {}),
       ...(answer.changed.chats ? { changedChatsSet: new Set(answer.changed.chats) } : {}),
     };

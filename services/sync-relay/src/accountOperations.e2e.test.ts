@@ -155,10 +155,13 @@ async function computer(input: {
     await client.waitForExit();
   };
   cleanup.push(close);
+  let holdsWork = true;
   return {
     client,
     workspace,
     lifetime: lifetime.signal,
+    /** What the engine said of the last page it pulled. */
+    holdsWork: () => holdsWork,
     request,
     nextRequestId,
     async push(): Promise<number> {
@@ -172,7 +175,8 @@ async function computer(input: {
     },
     async sync(): Promise<void> {
       await this.push();
-      for (let more = true; more;) more = (await replication.pull()).hasMore;
+      for (let more = true; more;)
+        more = (await replication.pull(undefined, (page) => (holdsWork = page.holdsWork))).hasMore;
     },
   };
 }
@@ -306,6 +310,9 @@ async function relayAndOwner(
       signal: copy.lifetime,
       nextRequestId: copy.nextRequestId,
       withRecordWork: (work) => work(),
+      get holdsWork() {
+        return copy.holdsWork();
+      },
       busy: () => false,
       sync,
       step: async () => {
@@ -387,7 +394,7 @@ it.skipIf(engine.missing)(
         .toBe(print(finished));
       return finished;
     });
-    const { owner, storage, openCopy, relayUrl } = await relayAndOwner(undefined, rootPath);
+    const { owner, storage, openCopy, relayUrl, route } = await relayAndOwner(undefined, rootPath);
     const client = createServerClient({
       origin: relayUrl,
       token: "session:owner",
@@ -432,6 +439,7 @@ it.skipIf(engine.missing)(
       layout,
     };
     await expect.poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS }).toEqual([ready]);
+    expect(await route("listFiles")).toMatchObject({ settled: true });
     const edited = { ...layout, title: "Summer fair" };
     await owner.request(
       "versionedText.write",
@@ -442,12 +450,13 @@ it.skipIf(engine.missing)(
     await expect
       .poll(() => first.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
+    expect(await route("listFiles")).toMatchObject({ settled: true });
     await first.close();
     disk.crash();
     expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
       { view_id: `canvas:${plan.id}:${ready.objectId}` },
       { view_id: "chats" },
-      { view_id: "files" },
+      { view_id: "fileList" },
     ]);
     const restarted = phone();
     expect(restarted.snapshot().canvases).toEqual([]);

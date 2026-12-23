@@ -64,12 +64,12 @@ export const WorkspaceFile = z.object({
 export type WorkspaceFile = Model<typeof WorkspaceFile>;
 
 /** Every file in the workspace, in lexical order, as the desktop lists them. */
-export function readFiles(
+export async function readFiles(
   client: ServerClient,
   workspaceId: string,
   signal: AbortSignal,
-): Promise<Read<readonly WorkspaceFile[]>> {
-  return operation(
+): Promise<Read<readonly WorkspaceFile[]> & { readonly unsettled?: true }> {
+  const read = await operation(
     client,
     workspaceId,
     "listFiles",
@@ -77,15 +77,23 @@ export function readFiles(
     (result) => {
       const answer = parse(PHONE_READS.listFiles, result);
       return answer?.ok
-        ? answer.files.map(({ path, objectId }) => ({
-            path,
-            objectId,
-            page: fileKindForPath(path).displayKind === "markdown",
-          }))
+        ? {
+            settled: answer.settled === true,
+            files: answer.files.map(({ path, objectId }) => ({
+              path,
+              objectId,
+              page: fileKindForPath(path).displayKind === "markdown",
+            })),
+          }
         : null;
     },
     signal,
   );
+  return {
+    value: read.value.files,
+    cursor: read.cursor,
+    ...(read.value.settled ? {} : { unsettled: true }),
+  };
 }
 
 const ChatGroupKind = z.enum(["group", "dm", "agent"]);
@@ -580,6 +588,8 @@ export function readPage(
 /** What changed by kind, with the objects or threads the server knows changed. An empty list means some, unnamed. */
 export interface FeedChanges {
   readonly files?: readonly string[];
+  /** Every change in `files` only wrote new content. Absent when a file might have been added, moved or removed. */
+  readonly fileListUnchanged?: true;
   readonly pages?: readonly string[];
   readonly chats?: readonly string[];
 }
@@ -620,11 +630,14 @@ export function readChanges(
         pages = ids(changed.pages),
         chats = ids(changed.chats);
       if (files === null || pages === null || chats === null) return null;
+      const { fileListUnchanged } = changed;
+      if (fileListUnchanged !== undefined && fileListUnchanged !== true) return null;
       return {
         cursor: answer.cursor,
         replace: false,
         changed: {
           ...(files ? { files } : {}),
+          ...(fileListUnchanged ? { fileListUnchanged } : {}),
           ...(pages ? { pages } : {}),
           ...(chats ? { chats } : {}),
         },

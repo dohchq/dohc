@@ -1258,6 +1258,7 @@ export interface SyncRelayStorage {
     through: number;
     limit: number;
   }): import("./accountFeed").AccountFeedLogRow[];
+  accountFeedFilePaths(workspaceId: string): Array<{ objectId: string; path: string }>;
   accountFeedJournalRows(input: {
     workspaceId: string;
     after: number;

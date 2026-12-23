@@ -1,6 +1,7 @@
+import { createAccountFeedWaits, currentAccountFeedCursor, readAccountFeed } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -253,6 +254,7 @@ it.skipIf(engine.missing)(
       signal: copy.lifetime,
       nextRequestId: copy.nextRequestId,
       withRecordWork: (work) => work(),
+      holdsWork: false,
       busy: () => false,
       step: async () => true,
       sync: async () => {
@@ -361,6 +363,91 @@ it.skipIf(engine.missing)(
       { timeout: DEADLINE_MS, interval: 200 },
     );
     expect(errors).toEqual([]);
+  },
+  120_000,
+);
+
+it.skipIf(engine.missing)(
+  "the phone's change feed tells an engine's saves of content from the ones that change the file list",
+  async () => {
+    const root = await tempRoot("account-feed-e2e");
+    const storage = await testStorage();
+    const http = serveFetchHandler({
+      handler: createSyncRelayHandler({ storage, resolveActor: testActor }),
+      streamBody: streamsRequestBody,
+      maxBodyBytes: () => 21 * 1024 * 1024,
+      oversized: () => new Response(null, { status: 413 }),
+      failure: () => new Response(null, { status: 500 }),
+    });
+    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
+    cleanup.push(async () => {
+      http.closeAllConnections();
+      await new Promise<void>((resolve) => http.close(() => resolve()));
+    });
+    const owner = await computer({
+      root: join(root, "owner"),
+      relayUrl: `http://127.0.0.1:${(http.address() as AddressInfo).port}`,
+      bearerToken: "test:owner",
+      identity: { kind: "claim" },
+    });
+    const main = await owner.request("versions.ensureMain", {}, owner.workspace);
+    const waits = createAccountFeedWaits(storage, new DiscussionActivityHub());
+    const adapter = new VersionedLiveAdapter(owner.client, owner.workspace, {
+      workspaceId: WORKSPACE,
+    });
+    await owner.sync();
+    const after = async (method: string, params: { [key: string]: JsonValue }) => {
+      const since = currentAccountFeedCursor(storage, WORKSPACE);
+      await owner.request(
+        `versionedText.${method}`,
+        {
+          versionId: main.id,
+          origin: "api",
+          ...(method === "write" ? { publish: true } : {}),
+          ...params,
+        },
+        owner.workspace,
+      );
+      await owner.sync();
+      const answer = await readAccountFeed(storage, waits, {
+        workspaceId: WORKSPACE,
+        userId: "owner",
+        caller: "phone",
+        since,
+        holdMs: 0,
+        signal: AbortSignal.timeout(DEADLINE_MS),
+        member: () => null,
+        authorize: async () => {},
+      });
+      if ("replace" in answer) throw new Error("The feed answered replace.");
+      expect(answer.changed.files, method).toHaveLength(1);
+      // The log puts every file where the engine lists it.
+      const listed = await adapter.listTextFileMetadata({
+        workspaceId: WORKSPACE,
+        versionId: main.id as string,
+      });
+      expect(
+        storage.accountFeedFilePaths(WORKSPACE).sort((a, b) => (a.path < b.path ? -1 : 1)),
+      ).toEqual(listed.map(({ objectId, path }) => ({ objectId, path })));
+      return answer.changed.fileListUnchanged ?? false;
+    };
+
+    expect(await after("write", { path: "note.md", text: "one", createOnly: true })).toBe(false);
+    expect(await after("write", { path: "other.txt", text: "x", createOnly: true })).toBe(false);
+    expect(await after("write", { path: "note.md", text: "two" })).toBe(true);
+    expect(await after("write", { path: "other.txt", text: "y" })).toBe(true);
+    // Whoever renames or deletes a file does it on disk too.
+    const onDisk = (path: string) => join(root, "owner", path);
+    await mkdir(onDisk("Plans"));
+    await rename(onDisk("note.md"), onDisk("Plans/note.md"));
+    expect(await after("rename", { fromPath: "note.md", toPath: "Plans/note.md" })).toBe(false);
+    expect(await after("write", { path: "Plans/note.md", text: "three" })).toBe(true);
+    await rm(onDisk("Plans/note.md"));
+    expect(await after("delete", { path: "Plans/note.md" })).toBe(false);
+    expect(await after("write", { path: "Plans/note.md", text: "four", createOnly: true })).toBe(
+      false,
+    );
+    expect(await after("write", { path: "Plans/note.md", text: "five" })).toBe(true);
   },
   120_000,
 );

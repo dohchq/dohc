@@ -39,6 +39,7 @@ import { newCanvas, marker, print } from "@dohc/workspace-contracts/canvas";
 import {
   appendLog,
   resetOpSeq,
+  sha256,
   moment,
   putBlob,
   closeTestStorages,
@@ -124,6 +125,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
   let requestId = 0;
   let opensCaughtUp = true;
   let opens = true;
+  let holdsWork = false;
   const lifetime = new AbortController();
   const copies = await startServerCopies({
     storage,
@@ -154,6 +156,9 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
             signal: lifetime.signal,
             nextRequestId: () => ++requestId,
             withRecordWork: <T>(work: () => Promise<T>) => work(),
+            get holdsWork() {
+              return holdsWork;
+            },
             busy: () => running > 0,
             step: async () => true,
             sync: async (signal?: AbortSignal) => {
@@ -195,6 +200,9 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
     syncs,
     opensBehind() {
       opensCaughtUp = false;
+    },
+    setHoldsWork(value: boolean) {
+      holdsWork = value;
     },
     holdOpens() {
       opens = false;
@@ -738,6 +746,65 @@ describe("an account's change feed", () => {
   });
 });
 
+describe("whether the server's copy lists every file where the log puts it", () => {
+  beforeEach(resetOpSeq);
+  async function trip() {
+    const fixture = await relay();
+    const { storage, engine, h } = fixture;
+    storage.putBlob({
+      workspaceId: "trip",
+      sha256: sha256("text"),
+      content: Buffer.from("text"),
+      createdAtMs: 1,
+    });
+    /** A file the log puts at `logged`, or nowhere, and the copy lists at `listed`, or nowhere. */
+    const file = async (objectId: string, logged: string | null, listed: string | null) => {
+      if (logged !== null)
+        await appendLog(h, "ana", "trip", [moment(logged, "text", { objectId })], {
+          replicationEpoch: "epoch",
+          streamIdentity: "stream",
+        });
+      if (listed !== null)
+        engine.files.seedTextFile({ workspace: "trip", path: listed, text: "text", objectId });
+    };
+    const settled = async () => {
+      const list = await answer(await h(op("trip", "listFiles")), "listFiles");
+      expect(list.ok).toBe(true);
+      return list.settled;
+    };
+    return { ...fixture, file, settled };
+  }
+
+  it("says so when every shown file is there, and nothing of a hidden one", async () => {
+    const { file, settled } = await trip();
+    await file("plan", "docs/plan.md", "docs/plan.md");
+    await file("env", ".env", null);
+    expect(await settled()).toBe(true);
+  });
+
+  it.each([
+    ["a rename the copy holds back", "docs/new.md", "docs/plan.md"],
+    ["a new file the copy holds back", "docs/plan.md", null],
+    ["a file the log doesn't place", null, "docs/plan.md"],
+  ])("doesn't with %s", async (_name, logged, listed) => {
+    const { file, settled } = await trip();
+    await file("other", "other.md", "other.md");
+    await file("plan", logged, listed);
+    expect(await settled()).toBeUndefined();
+  });
+
+  it("doesn't while the copy holds work, as a rename a later save at the old path hides in the log", async () => {
+    const { file, settled, setHoldsWork } = await trip();
+    await file("plan", "docs/plan.md", "docs/plan.md");
+    await file("plan", "docs/new.md", null);
+    await file("plan", "docs/plan.md", null);
+    setHoldsWork(true);
+    expect(await settled()).toBeUndefined();
+    setHoldsWork(false);
+    expect(await settled()).toBe(true);
+  });
+});
+
 describe("an account's chat writes through the server's copy", () => {
   const ORIGIN = "https://relay.example.test";
   type AccessChange = "sign-in" | "owner" | "show on phone";
@@ -803,6 +870,7 @@ describe("an account's chat writes through the server's copy", () => {
       signal: lifetime.signal,
       nextRequestId: () => ++requestId,
       withRecordWork: (work) => work(),
+      holdsWork: false,
       busy: () => false,
       sync: async () => {
         syncs.push("trip");

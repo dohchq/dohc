@@ -176,6 +176,8 @@ export const PHONE_READS = {
     z.object({
       ok: z.literal(true),
       files: z.array(z.object({ path: text(), objectId: text(256) })),
+      /** The list stays right until the feed reports a file added, moved or removed. Absent when it might not. */
+      settled: z.optional(z.literal(true)),
     }),
     z.object({ ok: z.literal(false), reason: z.string() }),
   ]),

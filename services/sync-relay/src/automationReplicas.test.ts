@@ -339,6 +339,8 @@ describe("the automation replicas", () => {
     const filePaths = new Map<string, string>();
     let pulledPaths: Map<string, string> | null = null;
     // Pull pages the relay holds for the copy beyond the one every pull answers, and the cursor each page moves to.
+    let holdsWork = false;
+    let appliedByPull = 0;
     let pullPages = 0;
     let pullCursor = 0;
     let pullGate: { reached(): void; open: Promise<void> } | null = null;
@@ -449,8 +451,9 @@ describe("the automation replicas", () => {
                     nextCursor: ++pullCursor,
                     pendingCursor: { kind: "relay", token: "t" },
                     hasMore: pullPages > 0,
+                    holdsWork,
                     fetched: 0,
-                    applied: 0,
+                    applied: appliedByPull,
                     refused: 0,
                     skipped: 0,
                     conflictsOpened: 0,
@@ -496,6 +499,12 @@ describe("the automation replicas", () => {
         receipts = value;
       },
       folderHandles,
+      applyByPull: (count: number) => {
+        appliedByPull = count;
+      },
+      holdWork: (value: boolean) => {
+        holdsWork = value;
+      },
       failFolderCloses: (count: number) => {
         failFolderCloses = count;
       },
@@ -758,6 +767,37 @@ describe("the automation replicas", () => {
     freshCopy(running, raw, sentinel);
     expect(relayOpens()).toBe(opens + 1);
     expect(readdirSync(folder), "only the fresh incarnation").toEqual(["1"]);
+  });
+
+  it("holds work until a pull says it applied everything", async () => {
+    const { storage } = await relay();
+    const engine = fakeEngine();
+    engine.holdWork(true);
+    const { running } = await stepped(storage, () => automation([WORKSPACE]));
+    const copy = running.replica(WORKSPACE)!;
+    expect(copy.holdsWork).toBe(true);
+    engine.holdWork(false);
+    expect(copy.holdsWork).toBe(true);
+    await copy.sync();
+    expect(copy.holdsWork).toBe(false);
+  });
+
+  it("pushes what applying a pull made the copy save, before the sync ends", async () => {
+    const { storage } = await relay();
+    const engine = fakeEngine();
+    const { running } = await stepped(storage, () => automation([WORKSPACE]));
+    const copy = running.replica(WORKSPACE)!;
+    const steps = async (applied: number) => {
+      const from = engine.methods().length;
+      engine.applyByPull(applied);
+      await copy.sync();
+      return engine
+        .methods()
+        .slice(from)
+        .filter((method) => ["sync.push", "sync.applyPull"].includes(method));
+    };
+    expect(await steps(1)).toEqual(["sync.push", "sync.applyPull", "sync.push"]);
+    expect(await steps(0)).toEqual(["sync.push", "sync.applyPull"]);
   });
 
   it("refuses the phone's writes in a copy whose folder was lost, and replays none of them in its new folder", async () => {

@@ -96,6 +96,8 @@ export interface ServiceOrdinaryPullPage {
   readonly refused: number;
   readonly skipped: number;
   readonly conflictsOpened: number;
+  /** Pulled work waits to apply after this page. */
+  readonly holdsWork: boolean;
   readonly refusals: readonly OrdinaryRefusal[];
   readonly sharingDeclined: readonly SharingDeclined[];
   /** The paths the page wrote or deleted, in any version. */
@@ -209,6 +211,7 @@ export class ServiceOrdinaryReplication {
           refused: result.refused,
           skipped: result.skipped,
           conflictsOpened: result.conflictsOpened,
+          holdsWork: result.holdsWork,
           refusals: result.refusals,
           sharingDeclined: result.sharingDeclined,
           changedPaths: result.changedPaths.map((row) => row.path),

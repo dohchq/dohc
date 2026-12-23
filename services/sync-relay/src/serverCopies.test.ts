@@ -62,6 +62,7 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
         sync: async () => undefined,
         step: async () => true,
         withRecordWork: (work) => work(),
+        holdsWork: false,
         busy: () => false,
       });
       hooks!.onChanged?.(workspaceId);

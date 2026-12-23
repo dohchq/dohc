@@ -114,6 +114,11 @@ export function currentAccountFeedCursor(
 /** What changed, by kind. A kind is present when anything of it changed, and lists the objects or threads known to have. */
 export interface AccountFeedChanges {
   files?: string[];
+  /**
+   * Every change in `files` only wrote new content, so no file was added, moved or removed. Absent when any might
+   * have been, or the log can't tell.
+   */
+  fileListUnchanged?: true;
   pages?: string[];
   chats?: string[];
 }
@@ -138,7 +143,8 @@ function readChanges(
   const files = new Set<string>(),
     pages = new Set<string>(),
     chats = new Set<string>();
-  let chatsChanged = false;
+  let chatsChanged = false,
+    fileListUnchanged = true;
   const rows = storage.accountFeedLogRows({
     workspaceId,
     after: since.log,
@@ -173,6 +179,8 @@ function readChanges(
       );
       if (visible.length === 0) continue;
       files.add(row.moment.objectId);
+      if (!row.moment.contentOnly || row.moment.previousPath !== row.moment.path)
+        fileListUnchanged = false;
       if (visible.some(isPage)) pages.add(row.moment.objectId);
     } else if (row.chat && (member === null || SHARED_CHAT_OPS.has(row.opKind))) {
       if (row.threadId === null ? !groupShown(row.channelWireId) : !shown(row.threadId)) continue;
@@ -193,6 +201,7 @@ function readChanges(
   }
   const changed: AccountFeedChanges = {
     ...(files.size > 0 ? { files: [...files] } : {}),
+    ...(files.size > 0 && fileListUnchanged ? { fileListUnchanged } : {}),
     ...(pages.size > 0 ? { pages: [...pages] } : {}),
     ...(chatsChanged ? { chats: [...chats] } : {}),
   };

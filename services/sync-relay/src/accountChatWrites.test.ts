@@ -84,6 +84,7 @@ async function fixture() {
     signal: lifetime.signal,
     nextRequestId: () => ++requestId,
     withRecordWork: (work) => work(),
+    holdsWork: false,
     busy: () => false,
     sync: async () => {
       if (heldSync !== null) {

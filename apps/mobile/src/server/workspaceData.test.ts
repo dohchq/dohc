@@ -1,3 +1,4 @@
+import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { describe, expect, it, vi } from "vitest";
 import { createAccount, type StoredSignIn } from "./account";
 import { createServerClient } from "./client";
@@ -267,7 +268,7 @@ describe("a workspace's reads", () => {
     ).toBe(true);
     expect(paintedA).not.toHaveBeenCalled();
     expect(a.state(views.files).value).toBeNull();
-    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "files")).toBeUndefined();
+    expect(cache.get(cacheScope(signInTo(server), "ws-a"), "fileList")).toBeUndefined();
     expect(server.paths().some((path) => path.startsWith("GET /sync/ws-a/"))).toBe(false);
   });
 });
@@ -1207,6 +1208,245 @@ describe("narrow file invalidation, reconciliation, and read coalescing", () => 
       }),
     );
     expect(pageCalls).toBe(2);
+    data.stop();
+  });
+});
+
+describe("the file list when only file content changes", () => {
+  const kept = (...ids: string[]) => ({ files: ids, fileListUnchanged: true });
+  /** A workspace whose feed answers each change `say` gives, and whose list answers `lists`, the last one again. */
+  function workspace(id: string, lists: (() => Answer | Promise<Answer>)[]) {
+    const server = testServer();
+    let at = 10;
+    let waiting = deferred<Answer>();
+    const on = (cursor: number, answer: () => Promise<Answer>) =>
+      server.on("GET", feedPath(id, `0.${cursor}.0`), answer);
+    on(at, () => waiting.promise);
+    let listed = 0;
+    server.on("POST", `/sync/${id}/ops/listFiles`, () => {
+      const next = lists[Math.min(listed, lists.length - 1)]!;
+      listed += 1;
+      return next();
+    });
+    server.on("POST", `/sync/${id}/ops/documentRead`, ({ body }) => {
+      const path = (body as { path: string }).path;
+      return ops(
+        { ok: true, path, markdown: `# ${at}`, objectId: `object-${path[0]}` },
+        `0.${at}.0`,
+      );
+    });
+    server.on("POST", `/sync/${id}/ops/fileChats`, () =>
+      ops({ ok: true, fileObjectId: "object-a", threads: [] }, `0.${at}.0`),
+    );
+    for (const name of ["collections", "documentCollections"])
+      server.on("POST", `/sync/${id}/ops/${name}`, () =>
+        name === "collections"
+          ? { status: 200, body: { ok: true, result: { collections: [], nextCursor: null } } }
+          : ops({ ok: true, collections: [], nextPath: null }, `0.${at}.0`),
+      );
+    const { data } = open(server, id);
+    return {
+      server,
+      data,
+      reads: (name: string, path?: string) =>
+        server.calls.filter(
+          (call) =>
+            call.path === `/sync/${id}/ops/${name}` &&
+            (path === undefined || (call.body as { path: string }).path === path),
+        ).length,
+      async say(changed: object | "replace") {
+        const answered = waiting;
+        waiting = deferred<Answer>();
+        at += 1;
+        on(at, () => waiting.promise);
+        answered.resolve(
+          feed({
+            cursor: `0.${at}.0`,
+            ...(changed === "replace" ? { replace: true } : { changed }),
+          }),
+        );
+        await vi.waitFor(() => expect(count(server, feedPath(id, `0.${at}.0`))).toBe(1));
+        await settled();
+        await settled();
+      },
+      ready: () => vi.waitFor(() => expect(count(server, feedPath(id, "0.10.0"))).toBe(1)),
+    };
+  }
+  const list = (cursor: string, ...paths: [string, string][]) =>
+    ops({ ...files(...paths), settled: true }, cursor);
+  const AB: [string, string][] = [
+    ["a.md", "object-a"],
+    ["b.md", "object-b"],
+  ];
+
+  it("keeps the list, reads the changed page, its comments and the Collection lists, and no other page", async () => {
+    const { data, reads, say, ready } = workspace("ws-kept", [() => list("0.10.0", ...AB)]);
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    data.subscribe(views.page("a.md"), () => {});
+    data.subscribe(views.page("b.md"), () => {});
+    data.subscribe(views.fileChats("a.md"), () => {});
+    data.subscribe(views.documentCollections, () => {});
+    await ready();
+    await vi.waitFor(() => expect(data.state(views.documentCollections).value).not.toBeNull());
+    await vi.waitFor(() => expect(data.state(views.fileChats("a.md")).value).not.toBeNull());
+    const shown = data.state(views.files).value;
+
+    await say(kept("object-a"));
+    expect([reads("documentRead", "a.md"), reads("documentRead", "b.md")]).toEqual([2, 1]);
+    expect([reads("fileChats"), reads("documentCollections")]).toEqual([2, 2]);
+    // A page edited once isn't read for every later edit of another.
+    await say(kept("object-b"));
+    await say(kept("object-b"));
+    expect([reads("documentRead", "a.md"), reads("documentRead", "b.md")]).toEqual([2, 3]);
+    expect(reads("fileChats")).toBe(2);
+    expect(reads("listFiles")).toBe(1);
+    expect(data.state(views.files).value).toBe(shown);
+
+    await say({ files: ["object-c"] });
+    expect(reads("listFiles")).toBe(2);
+    data.stop();
+  });
+
+  it("reads a canvas's changed layout again, open or only saved, while the list stays", async () => {
+    const { server, data, reads, say, ready } = workspace("ws-layout", [
+      () => list("0.10.0", ...AB),
+    ]);
+    const plan = newCanvas("Trip");
+    let title = "Trip";
+    server.on("POST", "/sync/ws-layout/ops/readText", () =>
+      ops({ ok: true, path: marker(plan.id), text: print({ ...plan, title }) }, "0.10.0"),
+    );
+    const layout = views.canvas(plan.id, "object-layout");
+    data.subscribe(views.files, () => {});
+    const close = data.subscribe(layout, () => {});
+    await ready();
+    await vi.waitFor(() => expect(data.state(layout).value).toMatchObject({ layout: { title } }));
+    title = "Lisbon";
+    await say(kept("object-layout"));
+    await vi.waitFor(() =>
+      expect(data.state(layout)).toMatchObject({ value: { layout: { title } } }),
+    );
+    expect(data.state(layout).stale).toBeUndefined();
+
+    close();
+    title = "Porto";
+    await say(kept("object-layout"));
+    data.subscribe(layout, () => {});
+    await vi.waitFor(() =>
+      expect(data.state(layout)).toMatchObject({ value: { layout: { title } } }),
+    );
+    expect(reads("listFiles")).toBe(1);
+    data.stop();
+  });
+
+  it("keeps the list and its other pages for a workspace with the list closed", async () => {
+    const { data, reads, say, ready } = workspace("ws-closed", [() => list("0.10.0", ...AB)]);
+    const close = data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).value).not.toBeNull());
+    data.subscribe(views.page("b.md"), () => {});
+    await ready();
+    close();
+    await say(kept("object-a"));
+    expect(reads("documentRead", "b.md")).toBe(1);
+    data.subscribe(views.files, () => {});
+    await settled();
+    expect(reads("listFiles")).toBe(1);
+    data.stop();
+  });
+
+  it("reads an unsettled list again for each change until the server settles it", async () => {
+    const { data, reads, say, ready } = workspace("ws-unsettled", [
+      () => ops(files(["old.md", "object-a"]), "0.10.0"),
+      () => ops(files(["old.md", "object-a"]), "0.11.0"),
+      () => list("0.12.0", ["new.md", "object-a"]),
+    ]);
+    data.subscribe(views.files, () => {});
+    await ready();
+    expect(data.state(views.files)).toMatchObject({ value: [{ path: "old.md" }], loading: false });
+    expect(data.state(views.files).stale).toBeUndefined();
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(2);
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(3);
+    expect(data.state(views.files).value).toMatchObject([{ path: "new.md" }]);
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(3);
+    data.stop();
+  });
+
+  it("reads a list again whose last read failed, the first one or a later one", async () => {
+    const refused: Answer = { status: 400, body: { ok: false, error: "no", code: "bad_request" } };
+    const { data, reads, say } = workspace("ws-failed", [
+      () => refused,
+      () => list("0.11.0", ...AB),
+      () => refused,
+      () => list("0.13.0", ...AB, ["c.md", "object-c"]),
+    ]);
+    data.subscribe(views.page("a.md"), () => {});
+    await vi.waitFor(() => expect(data.state(views.page("a.md")).value).not.toBeNull());
+    data.subscribe(views.files, () => {});
+    await vi.waitFor(() => expect(data.state(views.files).problem).not.toBeNull());
+    await say(kept("object-b"));
+    expect(data.state(views.files)).toMatchObject({ problem: null, value: [{}, {}] });
+    await say({ files: ["object-c"] });
+    expect(data.state(views.files).problem).not.toBeNull();
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(4);
+    expect(data.state(views.files).value).toHaveLength(3);
+    data.stop();
+  });
+
+  it("reads a list again whose read failed after the feed replaced everything", async () => {
+    const refused: Answer = { status: 400, body: { ok: false, error: "no", code: "bad_request" } };
+    const { data, reads, say, ready } = workspace("ws-replaced", [
+      () => list("0.10.0", ...AB),
+      () => refused,
+      () => list("0.12.0", ...AB),
+    ]);
+    data.subscribe(views.files, () => {});
+    await ready();
+    await say("replace");
+    expect(data.state(views.files)).toMatchObject({ value: null, problem: "refused" });
+    await say(kept("object-b"));
+    expect(reads("listFiles")).toBe(3);
+    expect(data.state(views.files)).toMatchObject({ problem: null, value: [{}, {}] });
+    data.stop();
+  });
+
+  it.each([
+    ["settles", true, 2],
+    ["leaves unsettled", false, 3],
+  ])("a read on its way when content changes, which it %s", async (_name, settles, expected) => {
+    const reading = deferred<Answer>();
+    const { data, reads, say, ready } = workspace(`ws-way-${expected}`, [
+      () => list("0.10.0", ...AB),
+      () => reading.promise,
+      () => list("0.12.0", ...AB),
+    ]);
+    data.subscribe(views.files, () => {});
+    await ready();
+    await say({ files: ["object-c"] });
+    await say(kept("object-b"));
+    reading.resolve(settles ? list("0.11.0", ...AB) : ops(files(...AB), "0.11.0"));
+    await vi.waitFor(() => expect(data.state(views.files).loading).toBe(false));
+    await settled();
+    await settled();
+    expect(reads("listFiles")).toBe(expected);
+    data.stop();
+  });
+
+  it("refuses an answer whose mark isn't true", async () => {
+    const { data, reads, say, ready } = workspace("ws-mark", [() => list("0.10.0", ...AB)]);
+    data.subscribe(views.files, () => {});
+    await ready();
+    await expect(
+      Promise.race([
+        say({ files: ["object-a"], fileListUnchanged: "yes" }).then(() => "read"),
+        new Promise((resolve) => setTimeout(resolve, 200, "refused")),
+      ]),
+    ).resolves.toBe("refused");
+    expect(reads("listFiles")).toBe(1);
     data.stop();
   });
 });

@@ -137,12 +137,14 @@ fn a_creates_apollo(a: &mut EngineStore, apollo: &str) -> Vec<ReplicationEnvelop
     ]
 }
 
-fn pull(b: &mut EngineStore, from: i64, ops: &[ReplicationEnvelope], texts: &[&str]) {
+/// Pulls `ops` and commits the cursor. Answers whether B still holds work.
+fn pull(b: &mut EngineStore, from: i64, ops: &[ReplicationEnvelope], texts: &[&str]) -> bool {
     let leases = LeaseRegistry::new();
-    let (client, cursor) = pull_leased(b, from, ops, texts, &leases);
+    let (client, cursor, holds_work) = pull_leased(b, from, ops, texts, &leases);
     client
         .commit_pull_cursor(b, "ws", &cursor, &NoFaults, &leases, 2_100)
         .expect("commit the pull cursor");
+    holds_work
 }
 
 /// One pull pass of `ops` at relay position `from`, under `leases`, that
@@ -153,7 +155,7 @@ fn pull_leased(
     ops: &[ReplicationEnvelope],
     texts: &[&str],
     leases: &LeaseRegistry,
-) -> (RelaySyncClient<PagedRelay>, RelayCursor) {
+) -> (RelaySyncClient<PagedRelay>, RelayCursor, bool) {
     let next = from + ops.len() as i64;
     let mut relay = PagedRelay::new([(
         from,
@@ -182,12 +184,13 @@ fn pull_leased(
         .expect("pull");
     let SyncPassOutcome::Complete {
         pending_cursor: Some(cursor),
+        holds_work,
         ..
     } = result
     else {
         panic!("{result:?}");
     };
-    (client, cursor)
+    (client, cursor, holds_work)
 }
 
 fn device_b(
@@ -621,7 +624,10 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
     );
     drop(b);
     let mut b = EngineStore::open(&b_path, 3_000).expect("restart B");
-    pull(&mut b, 3, &ops, &texts);
+    assert!(
+        pull(&mut b, 3, &ops, &texts),
+        "the pull says D's Apollo save waits"
+    );
 
     let held = vec![(
         RECORD.to_owned(),
@@ -642,7 +648,10 @@ fn a_save_waiting_on_a_conflict_holds_back_only_its_file() {
     resolve(&mut b, ResolveConflictKind::KeepCurrent);
     drop(b);
     let mut b = EngineStore::open(&b_path, 3_000).expect("restart B");
-    pull(&mut b, 5, &[], &[]);
+    assert!(
+        !pull(&mut b, 5, &[], &[]),
+        "the pull says nothing is left to apply"
+    );
     assert_eq!(ack(&b), packing_op.origin_seq, "D's work is all in");
     assert_eq!(moments(&b, "apollo-splashed"), 1);
     assert_eq!(moments(&b, "packing-saved"), 1);

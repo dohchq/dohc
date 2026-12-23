@@ -1579,6 +1579,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return accountFeedStorage.accountFeedLogRows(this, input);
   }
 
+  accountFeedFilePaths(workspaceId: string) {
+    return accountFeedStorage.accountFeedFilePaths(this, workspaceId);
+  }
+
   accountFeedJournalRows(input: {
     workspaceId: string;
     after: number;

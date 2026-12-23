@@ -89,6 +89,7 @@ class MockDaemon implements EngineDaemonClient {
             skipped: 2,
             conflictsOpened: 1,
             hasMore: false,
+            holdsWork: false,
             nextCursor: 9,
             pendingCursor: { kind: "relay", token: "cursor-9" },
             changedPaths: [
@@ -247,6 +248,7 @@ describe("EngineRelayClient", () => {
           skipped: 0,
           conflictsOpened: 0,
           hasMore: page === 1,
+          holdsWork: false,
           nextCursor: page,
           pendingCursor: { kind: "relay", token: `cursor-${page}` },
           changedPaths: [
@@ -802,6 +804,7 @@ describe("EngineRelayClient", () => {
           skipped: 4,
           conflictsOpened: 0,
           hasMore: false,
+          holdsWork: false,
           nextCursor: 9,
           pendingCursor: { kind: "relay", token: "cursor-9-again" },
           changedPaths: [],
@@ -858,6 +861,7 @@ describe("EngineRelayClient", () => {
           ownerAdmissionPending: [],
           fetched: first ? 2 : 3,
           hasMore: first,
+          holdsWork: false,
           applied: first ? 1 : 2,
           skipped: 1,
           conflictsOpened: first ? 1 : 0,

@@ -296,6 +296,7 @@ async function setupE2E() {
     signal: copy.lifetime,
     nextRequestId: copy.nextRequestId,
     withRecordWork: (work) => work(),
+    holdsWork: false,
     busy: () => false,
     sync,
     step: async () => {

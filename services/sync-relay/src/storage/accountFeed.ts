@@ -54,6 +54,8 @@ export interface AccountFeedLogRow {
     versionId: string;
     path: string | null;
     previousPath: string | null;
+    /** Whether the moment says it only wrote new content to the file already at its path. */
+    contentOnly: boolean;
   } | null;
 }
 
@@ -72,7 +74,15 @@ export function accountFeedLogRows(
        m.object_id, m.version_id, m.path,
        (SELECT p.path FROM sync_relay_object_moments p WHERE p.workspace_id = m.workspace_id AND p.object_id = m.object_id
           AND p.version_id = m.version_id AND p.relay_seq < m.relay_seq AND p.path IS NOT NULL
-          ORDER BY p.relay_seq DESC LIMIT 1) AS previous_path
+          ORDER BY p.relay_seq DESC LIMIT 1) AS previous_path,
+       CASE WHEN m.path IS NOT NULL THEN json_extract(l.payload_json, '$.operation') = 'write'
+         AND json_extract(l.payload_json, '$.beforePresent') = 'present'
+         AND json_extract(l.payload_json, '$.beforeObjectId') = m.object_id
+         AND json_extract(l.payload_json, '$.conflictId') IS NULL
+         AND json_extract(l.payload_json, '$.path') = m.path
+         AND json_extract(l.payload_json, '$.beforePath') = m.path
+         AND json_extract(l.payload_json, '$.payloadBeforePath') = m.path
+         AND json_extract(l.payload_json, '$.payloadAfterPath') = m.path END AS content_only
      FROM sync_relay_log l INDEXED BY idx_sync_relay_log_page
      LEFT JOIN sync_relay_object_moments m ON m.workspace_id = l.workspace_id AND m.relay_seq = l.relay_seq
        AND m.object_id = CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.objectId') END
@@ -97,9 +107,35 @@ export function accountFeedLogRows(
                 versionId: String(row.version_id),
                 path: typeof row.path === "string" ? row.path : null,
                 previousPath: typeof row.previous_path === "string" ? row.previous_path : null,
+                contentOnly: Number(row.content_only ?? 0) === 1,
               }
             : null,
       })),
+  );
+}
+
+/**
+ * Where main's log since the last restore last put each file, which is where
+ * the server's copy lists it once the copy holds nothing back. A deleted file
+ * has no row.
+ */
+export function accountFeedFilePaths(
+  storage: StorageContext,
+  workspaceId: string,
+): Array<{ objectId: string; path: string }> {
+  return storage.readTx(() =>
+    storage.db
+      .prepare(
+        `SELECT object_id, path FROM (
+       SELECT o.object_id, (SELECT m.path FROM sync_relay_object_moments m
+         WHERE m.workspace_id = o.workspace_id AND m.version_id = 'main' AND m.object_id = o.object_id
+           AND m.relay_seq > COALESCE(w.epoch_log_floor, 0)
+         ORDER BY m.relay_seq DESC LIMIT 1) AS path
+       FROM sync_relay_workspaces w JOIN sync_relay_object_paths o ON o.workspace_id = w.workspace_id
+       WHERE w.workspace_id = ?) WHERE path IS NOT NULL`,
+      )
+      .all(workspaceId)
+      .map((row) => ({ objectId: String(row.object_id), path: String(row.path) })),
   );
 }
 
