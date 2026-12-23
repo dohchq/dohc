@@ -165,6 +165,9 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 5. Approve the device after checking the displayed code.
 6. Return to dohc. **Sync this workspace** is on, and your whole home starts uploading to your server.
 
+Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History.
+To keep some work off the server, keep it in a separate home that doesn't sync.
+
 Your account belongs to your server. You don't need a dohc Drive account.
 The connection applies to this installation. Workspace permissions still control access.
 
