@@ -405,7 +405,10 @@ export function RelayShareDialog(props: {
               target={props.target}
               retiredGrantIds={local.retired}
               canvasLists={canvasLists}
-              onSent={() => props.shareRemovals?.changed?.(props.workspaceId)}
+              onSent={() => {
+                props.shareRemovals?.changed?.(props.workspaceId);
+                reloadInvited();
+              }}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });
                 if (!browserInvitation && invitationCanBeBrowserLink(person.access, props.target))
@@ -413,7 +416,6 @@ export function RelayShareDialog(props: {
                     scope,
                     grantIds: [...grantsIn(current, scope), person.grantId],
                   }));
-                reloadInvited();
               }}
             />
 

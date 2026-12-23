@@ -93,7 +93,7 @@ it("refuses a real grant belonging to another share with the unknown-id response
       shareId: "other-share",
       workspaceId: "workspace",
       granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
+      selectorJson: JSON.stringify({ paths: ["other"], versionId: null }),
       createdAtMs: 1,
     },
     grant: { ...grant, shareId: "other-share", grantId: "other-grant" },
