@@ -254,12 +254,12 @@ export function createDecisionStack(options: {
     const stand = answersStand(answers(view.question));
     if ((stand !== "sending" && stand !== "saved") || answersStand(view.answers) === stand) return;
     if (view.standing === "sending") return;
-    // The choice went with the answer. A written answer's field clears its own text.
-    if (drafts.get(id)?.selection) drafts.clear(id);
     landing = {
       id,
       timer: setTimeout(() => {
         landing = null;
+        // The outbox has it. Its field clears itself too, but its card can leave before a slow one answers.
+        drafts.clear(id);
         update();
       }, LANDS_MS),
     };
@@ -393,7 +393,10 @@ export function createDecisionStack(options: {
       update();
       return () => {
         running = false;
-        if (landing) clearTimeout(landing.timer);
+        if (landing) {
+          clearTimeout(landing.timer);
+          drafts.clear(landing.id);
+        }
         landing = null;
         for (const stop of stops) stop();
         release();

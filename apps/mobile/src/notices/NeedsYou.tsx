@@ -247,6 +247,10 @@ function Card({
       base.cancel();
     },
   };
+  // The card can leave before a slow field says it cleared, which would leave the keyboard over the next one.
+  useEffect(() => {
+    if (landing) void KeyboardController.dismiss();
+  }, [landing]);
   // A card that has risen with its question takes VoiceOver, so the next is heard without a search.
   const asked = useRef<ViewInstance>(null);
   const ready = view.shown !== null;

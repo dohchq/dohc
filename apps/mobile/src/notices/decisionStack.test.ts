@@ -266,9 +266,12 @@ it("shows a question only once its thread shows it open, reading only it and the
 it("lands each answer, brings the next, and is all clear only once a later list is empty", async () => {
   const h = harness([1, 2]);
   await h.lists([2, 1]);
+  h.drafts.set(id(2), { selection: null, otherText: "Yes" });
   expect((await h.answer()).kind).toBe("kept");
   expect(h.top()).toBe("q2 sending");
   await h.lands();
+  // Sent, it's no draft, though its field never said it cleared.
+  expect(h.drafts.get(id(2))).toBeUndefined();
   expect(h.top()).toBe("q1 open");
   await h.answer();
   await h.lands();
