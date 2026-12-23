@@ -50,15 +50,24 @@ beforeEach(async () => {
     "text/html",
   );
   document.body.innerHTML = built.body.innerHTML;
+  // The page's own script leaves this when it runs at phone width.
+  get(".cx-plane").dataset.camera = "16 62 1";
   await import("../main.ts");
 });
 
 it("fits the canvas when the window changed size while the page loaded", () => {
   vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(720);
-  // What the page's own script leaves behind when it runs at phone width.
-  get(".cx-plane").dataset.camera = "16 62 1";
   for (const report of resized) report();
   expect(Number(get(".cx-plane").dataset.camera!.split(" ")[2])).toBeLessThan(1);
+});
+
+it("keeps what someone did before the canvas first reports its size", () => {
+  click('[aria-label="Zoom in"]');
+  click('[aria-label="Canvas style"]');
+  const { camera } = get(".cx-plane").dataset;
+  for (const report of resized) report();
+  expect(get(".cx-plane").dataset.camera).toBe(camera);
+  expect(get(".cx-pop").hidden).toBe(false);
 });
 
 it("updates the guest list when the planner marks a deposit as paid", () => {
