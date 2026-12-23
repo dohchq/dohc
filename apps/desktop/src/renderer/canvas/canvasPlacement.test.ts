@@ -6,6 +6,7 @@ import {
   onNewestPage,
   placeCards,
   placement,
+  moveCards,
   removeCard,
   restoreCard,
   savedView,
@@ -407,6 +408,29 @@ it("doesn't restore a widget that is already back with the same settings", () =>
     size,
   ).layout;
   expect(restoreCard(readded, card)).toBe(readded);
+});
+
+it("raises moved widgets above the rest, stacked among themselves as they were", () => {
+  const card = (z: number) => ({
+    id: crypto.randomUUID(),
+    reference: "browser" as const,
+    browser: { url: "https://example.com/" },
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    z,
+  });
+  const [top, low, still] = [card(7), card(2), card(9)];
+  const layout = { ...newCanvas("Fair"), cards: [top, low, still] };
+  const to = (x: number) => ({ x, y: 50, width: 400, height: 300 });
+  const places = new Map([
+    [top.id, to(10)],
+    [low.id, to(20)],
+  ]);
+  expect(moveCards(layout, places).cards).toEqual([
+    { ...top, bounds: to(10), z: 11 },
+    { ...low, bounds: to(20), z: 10 },
+    still,
+  ]);
+  expect(moveCards(layout, new Map([["thread:1", to(30)]]))).toBe(layout);
 });
 
 it("leaves a layout alone when the card to remove isn't there", () => {

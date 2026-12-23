@@ -4,7 +4,7 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { CanvasStage } from "./CanvasStage";
-import type { Bounds, CameraLink, Placement } from "./types";
+import type { CameraLink, Move, Placement } from "./types";
 
 const drawn = vi.hoisted(() => vi.fn());
 const ink = vi.hoisted(() => ({ camera: null as unknown }));
@@ -117,8 +117,8 @@ it("slides a widget someone else moved, from the next frame, and resizes it at o
 });
 
 it("never slides a move made on this stage", () => {
-  const onMove = vi.fn((id: string, bounds: Bounds) => {
-    show({ placements: [card(id, 0, 0, { bounds }), card("b", 600)] });
+  const onMove = vi.fn(([move]: readonly Move[]) => {
+    show({ placements: [card("a", 0, 0, { bounds: move!.to }), card("b", 600)] });
   });
   const { show, stage, grip, at, frame } = setup([card("a", 0), card("b", 600)], { onMove });
   const to = { ...press, clientX: 230, clientY: 350 };
@@ -153,7 +153,7 @@ it("turns around from where the widget is, and hands it over to a grab at once",
   expect(x("a")).toBeCloseTo(grabbed + 50);
   fireEvent.pointerUp(stage, to);
   expect(onMove).toHaveBeenCalledOnce();
-  expect(onMove.mock.calls[0]![1].x).toBeCloseTo(grabbed + 50);
+  expect(onMove.mock.calls[0]![0][0].to.x).toBeCloseTo(grabbed + 50);
 });
 
 it("keeps a new size when a grab comes before the first frame of the slide", () => {
@@ -164,7 +164,16 @@ it("keeps a new size when a grab comes before the first frame of the slide", () 
   fireEvent.pointerDown(grip("a"), press);
   fireEvent.pointerMove(stage, to);
   fireEvent.pointerUp(stage, to);
-  expect(onMove).toHaveBeenCalledWith("a", { x: 50, y: 0, width: 260, height: 140 });
+  expect(onMove).toHaveBeenCalledWith(
+    [
+      {
+        id: "a",
+        from: { x: 400, y: 0, width: 260, height: 140 },
+        to: { x: 50, y: 0, width: 260, height: 140 },
+      },
+    ],
+    "drag",
+  );
 });
 
 it.each([
@@ -321,6 +330,21 @@ it.each(["saves", "fails"])(
     }
   },
 );
+
+it("lets go of a widget still being saved once a newer move of it is saved at once", () => {
+  const onMove = vi.fn<(moves: readonly Move[]) => void | Promise<void>>();
+  onMove.mockReturnValueOnce(new Promise(() => {}));
+  const { show, grip, at, frame } = setup([card("a", 0)], { onMove });
+  fireEvent.keyDown(grip("a"), { key: "ArrowRight" });
+  fireEvent.keyDown(grip("a"), { key: "ArrowRight" });
+  show({ placements: [card("a", 16)] });
+  frame(12);
+  expect(at("a")).toBe("translate(16px, 0px)");
+  expect(onMove.mock.calls.map(([[move]]) => [move!.from.x, move!.to.x])).toEqual([
+    [0, 8],
+    [8, 16],
+  ]);
+});
 
 it("grows a widget from its card and shrinks it back, turning around midway", () => {
   // The expanded widget fills 900 by 800, 50 from the left and 100 from the top.
