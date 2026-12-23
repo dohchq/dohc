@@ -237,6 +237,33 @@ it("connects Collections, Datasets, apps, automations, and Groups from workspace
   expect(result.records).toEqual([{ collection: "collection:Tasks", paths: ["Tasks/one.md"] }]);
 });
 
+it("shows the list an app names by its id, and nothing for an id no list here has", async () => {
+  const naming = (datasetId: string) =>
+    workspace({
+      ...FILES,
+      "apps/board/app.publish.json": JSON.stringify({
+        version: 1,
+        entryPath: "index.html",
+        dataset: { kind: "dataset", datasetId, operations: ["list"] },
+      }),
+    });
+  const requested = async (datasetId: string) => {
+    const { reader, entry } = naming(datasetId);
+    return (await reader.connections(entry)).edges.filter(
+      (edge) => edge.source === "app:apps/board" && edge.target.startsWith("dataset:"),
+    );
+  };
+  expect(await requested(uuid(10))).toEqual([
+    {
+      source: "app:apps/board",
+      target: "dataset:Ledger/dataset.json",
+      kind: "app-uses-data",
+      approval: "requested",
+    },
+  ]);
+  expect(await requested(uuid(99))).toEqual([]);
+});
+
 const grant = (paths: string[]) => ({ paths, versionId: null, access: "view" as const });
 const received = (grantedSelector: unknown, extra: object = {}) => ({
   shareView: {

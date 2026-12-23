@@ -90,6 +90,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
     revisions: input.revisions,
     sourcePaths: {} as Record<string, string[]>,
     readFails: {} as Record<string, string>,
+    unreviewed: new Set<string>(),
   };
   const relayJson = vi.fn(async (_credentials: unknown, path: string, init?: RequestInit) => {
     if (state.hang)
@@ -196,6 +197,7 @@ function harness(input: { files: string[]; revisions: Record<string, string>; de
       throw new Error("The workspace closed.");
     },
     admitted: async () => state.enabled && state.onMain,
+    reviewed: async (_workspace, app) => !state.unreviewed.has(app.sourceRevision),
     sync,
     synced: () => state.synced,
     withAdapter: async <Result>(
@@ -277,6 +279,30 @@ describe("createPhoneAppSender", () => {
     test.state.revisions["apps/trip"] = "r3";
     await test.sender.run("ws");
     expect(test.posts.at(-1)!.body.expectedCurrentPublicationId).toBe("trip-1");
+  });
+
+  it("waits to send source someone else could have written until it is approved here", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    test.state.unreviewed.add("r1");
+    await test.sender.run("ws");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(test.posts).toEqual([]);
+    expect(test.sender.notSent("ws")).toEqual([
+      { appRoot: "apps/trip", reason: expect.stringContaining("Someone else can edit this app.") },
+    ]);
+
+    // Approving it changes no file, so the next pass must ask again.
+    test.state.unreviewed.clear();
+    await test.sender.run("ws");
+    expect(test.posts).toHaveLength(1);
+    expect(test.sender.notSent("ws")).toEqual([]);
+
+    // A later change by someone else waits too, and the phones keep the approved one.
+    test.state.revisions["apps/trip"] = "r2";
+    test.state.unreviewed.add("r2");
+    await test.sender.run("ws");
+    expect(test.posts).toHaveLength(1);
+    expect(test.sender.notSent("ws")).toHaveLength(1);
   });
 
   it("sends an app that reads the work summary without it, which stays on this computer", async () => {

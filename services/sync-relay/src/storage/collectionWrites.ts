@@ -736,6 +736,42 @@ function filesUnder(storage: StorageContext, workspaceId: string, folder: string
   );
 }
 
+/**
+ * Whether a folder at `folder` can't be made or added to: the owner has a file
+ * there or above it, or the same folder in another spelling.
+ */
+export function folderNameTaken(
+  storage: StorageContext,
+  workspaceId: string,
+  folder: string,
+): boolean {
+  const parts = pathCollisionKey(folder).split("/");
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_current_file_keys WHERE workspace_id = ? AND version_id = ?
+           AND collision_key IN (SELECT value FROM json_each(?)) LIMIT 1`,
+      )
+      .get(
+        workspaceId,
+        MAIN_VERSION_ID,
+        JSON.stringify(parts.map((_, index) => parts.slice(0, index + 1).join("/"))),
+      ) !== undefined || folderSpellingTaken(storage, workspaceId, `${folder}/`)
+  );
+}
+
+/** The files the owner has under `folder`, in any spelling. */
+export function pathsUnder(storage: StorageContext, workspaceId: string, folder: string): string[] {
+  const key = pathCollisionKey(folder);
+  return storage.db
+    .prepare(
+      `SELECT path FROM sync_relay_current_file_keys
+        WHERE workspace_id = ? AND version_id = ? AND collision_key >= ? AND collision_key < ?`,
+    )
+    .all(workspaceId, MAIN_VERSION_ID, `${key}/`, `${key}0`)
+    .map((row) => String(row.path));
+}
+
 // A folder spelled another way than the folder the owner has. Its files
 // would land in one folder on a disk that ignores case.
 function folderSpellingTaken(storage: StorageContext, workspaceId: string, path: string): boolean {

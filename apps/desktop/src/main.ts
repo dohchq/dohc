@@ -179,6 +179,7 @@ import { atSyncedHead, createPhoneAppSender } from "./workspaces/phoneAppSender"
 import {
   createLocalOwnerAppPublicationHandler,
   candidateDigest,
+  collectionNotSetUp,
   standaloneApp,
   localOwnerCliCaller,
 } from "./ipc/localOwnerAppPublication";
@@ -979,6 +980,7 @@ import {
   listShareProposals,
   readShareProposal,
   readShareProposalOp,
+  sendShareProposal,
   settleShareProposal,
   withdrawShareProposal,
 } from "./workspaces/shareProposalRelay";
@@ -1517,8 +1519,9 @@ const shareDirectWriteDelivery = createShareDirectWriteDelivery<WebContents>({
   isSharedView: (workspaceId) => shareViewIsPresent(findWorkspace(workspaceId)?.shareView),
 });
 
-// Main's queue of direct pushes, once the IPC handlers are registered.
+// Main's queue of direct pushes and offered apps, once the IPC handlers are registered.
 let shareDirectWrites: {
+  proposeFiles: ReturnType<typeof createShareProposalsIpc>["proposeFiles"];
   shareViewEdited(workspaceId: string): void;
   pushNow(workspaceId: string): Promise<void>;
   recordCreated(workspaceId: string): void;
@@ -8135,7 +8138,11 @@ const localDatasetHostFor = async (
           collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
-        onAppsChanged: () => windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId }),
+        onAppsChanged: () => {
+          windowEmit.localAppsChanged({ workspaceId: workspace.workspaceId });
+          // An app waiting for this approval can now go to the owner's phone.
+          phoneAppSender?.schedule(workspace.workspaceId);
+        },
         onRecordsCommitted: (datasetId) =>
           notifyCollectionRecordsChanged(workspace.workspaceId, datasetId),
         collectionEngine: () => {
@@ -12763,6 +12770,10 @@ function registerIpcHandlers(): AgentDoors {
       const failure = await shell.openPath(path);
       if (failure) throw new Error(`dohc could not open your Personal app folder: ${failure}`);
     },
+    propose: (operation, input) => {
+      if (!shareDirectWrites) throw new Error("dohc is still starting. Try again.");
+      return shareDirectWrites.proposeFiles(operation, input);
+    },
   });
   personalMemberApps = personalPublication;
   const sharedVerifyFrontend = createSharedAppVerifier({
@@ -13488,6 +13499,14 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
+    reviewed: async (workspace, { appRoot, sourceRevision, sourcePaths }) =>
+      (await liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths])) ||
+      (await readLocalAppApprovals(workspace.rootPath)).some(
+        (approval) =>
+          approval.appRoot === appRoot &&
+          approval.versionId === "main" &&
+          approval.sourceRevision === sourceRevision,
+      ),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
       const active = await withEngineAdapter(workspace, (adapter) =>
@@ -13957,6 +13976,20 @@ function registerIpcHandlers(): AgentDoors {
     settleShareProposal,
     listMyShareProposals,
     withdrawShareProposal,
+    sendShareProposal,
+    collectionName: async (operation, datasetId) => {
+      const data = await datasetDependencies.dataForWorkspace(
+        operation.workspace,
+        operation.signal,
+      );
+      try {
+        const { active, revision } = await data.approvedArtifacts(datasetId);
+        return active ? revision.definition.name : null;
+      } catch (error) {
+        if (collectionNotSetUp(error)) return null;
+        throw error;
+      }
+    },
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles,
     receivedShareEngine,

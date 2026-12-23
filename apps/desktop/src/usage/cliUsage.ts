@@ -112,6 +112,7 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   readiness: false,
   createLink: true,
   personalFolder: false,
+  offer: true,
   listLocal: false,
   checkLocal: false,
   prepareLocal: true,

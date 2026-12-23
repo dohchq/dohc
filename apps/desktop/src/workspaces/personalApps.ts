@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
+import { isUtf8 } from "node:buffer";
 import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { join, sep } from "node:path";
+import { join, relative, sep } from "node:path";
 import {
   parseAppDatasetCapability,
   parseDatasetDefinition,
@@ -12,12 +13,14 @@ import {
 } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
+import { promotedAppFiles } from "../ipc/memberAppsActions";
 import {
   CollectionRulesUnavailableError,
   verifyLocalAppFrontend,
@@ -36,6 +39,8 @@ import type { OwnerDatasetData } from "./remoteDataset";
 import { createServerDatasetApps, localDatasetAppId } from "./serverDatasetApps";
 import { personalAppsAllowed } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
+import type { OfferedFile, sendShareProposal } from "./shareProposalRelay";
+import { offerCanvas } from "./shareProposals";
 import { shareViewWriteLevel, shareViewWriteScopeOf } from "./shareWriteGate";
 
 type MemberData = Pick<OwnerDatasetData, "describe" | "invoke" | "upload" | "file">;
@@ -184,6 +189,26 @@ function personalAppAccess(shareView: unknown, datasetPath: string | undefined) 
   if (datasetPath === undefined) return null;
   const folder = datasetPath.slice(0, Math.max(0, datasetPath.lastIndexOf("/")));
   return shareViewWriteLevel(scope, { folder });
+}
+
+/** Reads one of an app's files again from inside that app's own folder, as the bytes its preparation read. */
+async function readOwnAppFile(folder: string, appRoot: string, path: string, sha: string) {
+  const own = join(folder, appRoot);
+  if (!path.startsWith(`${appRoot}/`) || (await lstat(own)).isSymbolicLink())
+    throw new Error(`${path} is outside ${appRoot}. Move it into the app's folder first.`);
+  const { real } = await resolveInside(own, path.slice(appRoot.length + 1)).catch(() => {
+    throw new Error(`${path} is outside ${appRoot}. Move it into the app's folder first.`);
+  });
+  // A link inside the folder can name a file the app may not send, such as .env.
+  const target = relative(await realpath(own), real)
+    .split(sep)
+    .join("/");
+  if (pathCollisionKey(target) !== pathCollisionKey(path.slice(appRoot.length + 1)))
+    throw new Error(`${path} is a link to another file. Put the file itself in the app's folder.`);
+  const bytes = Uint8Array.from(await readFile(real));
+  if (sha256(bytes) !== sha)
+    throw new Error(`${path} changed while dohc was reading it. Try again.`);
+  return { path, bytes, sha256: sha };
 }
 
 /**
@@ -527,6 +552,11 @@ export function createPersonalAppPublication<
   ): Promise<T | null>;
   compile(request: ClosedAppBuildRequest, signal: AbortSignal): Promise<ClosedAppBuild>;
   openFolder(path: string): Promise<void>;
+  /** Sends new files to the canvas's owner as one change proposal, through this share's own grant. */
+  propose(
+    operation: Operation,
+    input: { submitId: string; files: OfferedFile[] },
+  ): ReturnType<typeof sendShareProposal>;
   verify?(): Pick<VerifyLocalAppFrontendDeps, "compileDataset" | "datasetRuntime" | "runBrowser">;
 }) {
   const folderOf = (workspace: Workspace) =>
@@ -650,12 +680,94 @@ export function createPersonalAppPublication<
       (await deps.hostFor(workspace, signal)).launcher.launch(publicationId, signal),
   });
   const member = (workspace: Workspace) => joinedWorkspace(workspace.shareView);
+  /** Captures an app exactly as Review captures it, without leaving it waiting for approval here. */
+  const capture = async (operation: Operation, appRoot: string) => {
+    const callerKey = `personal-app-capture:${randomUUID()}`;
+    const result = await handler(
+      { action: "prepareLocal", workspaceId: operation.workspace.workspaceId, appRoot },
+      callerKey,
+      operation,
+      null,
+    );
+    if (result?.kind !== "prepared") throw new Error("dohc could not capture this app.");
+    return handler.take(result.approvalId, callerKey, operation.signal);
+  };
+  // Every refusal comes before anything leaves this computer.
+  const offer = async (
+    operation: Operation,
+    { appRoot, operationId }: { appRoot: string; operationId: string },
+  ) => {
+    const { workspace } = operation;
+    const canvas = offerCanvas(workspace.shareView);
+    if (!workspace.rootPath) throw new Error("dohc could not find this canvas. Open it again.");
+    if (appRoot.includes("/") || !isShareablePath(appRoot))
+      throw new Error("Set appRoot to the app's folder name, as personalFolder lists it.");
+    const { candidate, likelySecrets } = await capture(operation, appRoot);
+    const manifestPath = `${appRoot}/app.publish.json`;
+    if (!candidate.inputs.some((file) => file.path === manifestPath))
+      throw new Error(
+        `Add an app.publish.json to ${appRoot} before you offer it. It tells the owner what the app asks for.`,
+      );
+    if (likelySecrets.length)
+      throw new Error(
+        `${likelySecrets[0]!.path} looks like it holds a secret, so dohc didn't send the app. Remove it and try again.`,
+      );
+    const source = [];
+    for (const file of candidate.inputs)
+      source.push(await readOwnAppFile(folderOf(workspace), appRoot, file.path, file.sha256));
+    // Without a list of inputs, an app takes every data and image file in its folder, and one may
+    // be the person's own.
+    const manifest = source.find((file) => file.path === manifestPath)!;
+    const unlisted = Object.hasOwn(
+      JSON.parse(new TextDecoder().decode(manifest.bytes)) as object,
+      "inputs",
+    )
+      ? undefined
+      : source.find(
+          ({ path }) => path !== manifestPath && !/\.(?:[cm]?[jt]sx?|css|html)$/iu.test(path),
+        );
+    if (unlisted)
+      throw new Error(
+        `${unlisted.path} may not be part of the app, so dohc didn't send it. List the app's files in inputs in ${manifestPath}, then offer it again.`,
+      );
+    const folder = `${canvas}/${appRoot}`;
+    const files = promotedAppFiles(folder, source)
+      .map(({ path, bytes }) => ({
+        path,
+        bytes,
+        sha256: sha256(bytes),
+        contentKind: isUtf8(bytes) && !bytes.includes(0) ? ("text" as const) : ("binary" as const),
+      }))
+      .sort((a, b) => (a.path < b.path ? -1 : 1));
+    const taken = await readdir(join(workspace.rootPath, canvas)).catch(() => []);
+    if (taken.some((name) => pathCollisionKey(name) === pathCollisionKey(appRoot)))
+      throw new Error(
+        `The canvas already has something named ${appRoot}. Rename your app's folder and offer it again, or change the canvas's copy and send those changes.`,
+      );
+    operation.assertCurrent();
+    operation.signal.throwIfAborted();
+    const sent = await deps.propose(operation, {
+      // The same files under the same operation are one offer. Changed files are a new one.
+      submitId: sha256(
+        JSON.stringify([operationId, ...files.map((file) => [file.path, file.sha256])]),
+      ),
+      files,
+    });
+    return {
+      kind: "offered" as const,
+      proposalId: sent.proposalId,
+      state: sent.state,
+      folder,
+      sourcePaths: files.map((file) => file.path),
+    };
+  };
   const publication = async (
     input: OwnerAppPublicationRequest,
     callerKey: string,
     operation: Operation,
     agent: ApprovalAgent | null,
   ) => {
+    if (input.action === "offer") return offer(operation, input);
     if (!personalAppsAllowed(operation.workspace.shareView)) return null;
     if (input.action !== "personalFolder") return handler(input, callerKey, operation, agent);
     const folder = await openPersonalAppFolder(folderOf(operation.workspace));
@@ -669,15 +781,7 @@ export function createPersonalAppPublication<
     async prepare(operation: Operation, appRoot: string) {
       if (!member(operation.workspace))
         throw new Error("Share Personal apps in a workspace you joined.");
-      const callerKey = `member-app-share:${randomUUID()}`;
-      const result = await publication(
-        { action: "prepareLocal", workspaceId: operation.workspace.workspaceId, appRoot },
-        callerKey,
-        operation,
-        null,
-      );
-      if (result?.kind !== "prepared") throw new Error("dohc could not capture this app.");
-      return handler.take(result.approvalId, callerKey, operation.signal);
+      return capture(operation, appRoot);
     },
   });
 }

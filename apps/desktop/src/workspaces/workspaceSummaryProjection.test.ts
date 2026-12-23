@@ -169,6 +169,25 @@ describe("workspace summary projection", () => {
     });
   });
 
+  it("says a person can offer apps only on a canvas shared with them by name at Edit", () => {
+    const canvas = "canvas-00000000-0000-4000-8000-000000000001";
+    const named = (extra: Record<string, unknown> = {}, access = "edit") =>
+      workspaceSummaryFor(
+        entry({
+          shareView: {
+            ...shareView({ paths: [canvas], versionId: null, access }),
+            fromLink: false,
+            ...extra,
+          },
+        }),
+      ).shareView?.canOfferApps;
+    expect(named()).toBe(true);
+    expect(named({}, "comment")).toBeUndefined();
+    expect(named({ fromLink: true })).toBeUndefined();
+    expect(named({ ended: true })).toBeUndefined();
+    expect(named({ rebuild: { rebuildId: "r-1" } })).toBeUndefined();
+  });
+
   // The share-view marker is restrictive: it is what makes the shell treat
   // the workspace as someone else's. Dropping it would present a share view
   // as an ordinary writable workspace — damage failing open, which is the one

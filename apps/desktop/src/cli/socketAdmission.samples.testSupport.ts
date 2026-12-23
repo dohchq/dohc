@@ -251,6 +251,9 @@ export const SOCKET_SAMPLES: {
       },
     },
     { request: { action: "personalFolder", workspaceId: WORKSPACE } },
+    {
+      request: { action: "offer", workspaceId: WORKSPACE, appRoot: "hello", operationId: ID(6) },
+    },
     { request: { action: "prepareLocal", workspaceId: WORKSPACE, appRoot: "apps/hello" } },
     {
       request: {

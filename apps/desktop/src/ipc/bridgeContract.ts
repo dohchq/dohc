@@ -363,6 +363,9 @@ export const WorkspaceSummary = z.object({
       // (including folder-level rules on a joined workspace), and the view is
       // healthy, active, and not rebuilding.
       canSendChanges: z.boolean().optional(),
+      // The person can offer the canvas's owner an app they built: the canvas
+      // was shared with them by name, at Edit.
+      canOfferApps: z.literal(true).optional(),
       editingNotReady: z.literal(true).optional(),
       genericChatWritable: z.boolean().optional(),
       // A workspace the account joined: the pin covers the whole workspace.
@@ -5808,6 +5811,19 @@ export type ReadShareProposalChangesPayload = z.infer<typeof ReadShareProposalCh
 export const ReadShareProposalChangesResult = z.object({
   proposedByEmail: EMAIL_STRING.nullable(),
   files: z.array(ShareProposalFileRow).max(MAX_SHARE_PROPOSAL_OPS),
+  // New app folders, each with the lists its app.publish.json asks for, by the name this workspace
+  // knows them. A null list isn't set up here. Null lists: dohc didn't read what the app asks for.
+  // `more` means it asks for something besides lists, such as an outside service.
+  apps: z
+    .array(
+      z.object({
+        folder: PATH_STRING,
+        lists: z.array(z.string().min(1).nullable()).nullable(),
+        more: z.literal(true).optional(),
+      }),
+    )
+    .max(MAX_SHARE_PROPOSAL_OPS)
+    .optional(),
 });
 export type ReadShareProposalChangesResult = z.infer<typeof ReadShareProposalChangesResult>;
 

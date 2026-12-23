@@ -224,12 +224,24 @@ In a joined workspace, name a Collection in `app.publish.json` by its `dataset.j
 
 The share's level caps what the app does: changing records needs the share at Edit.
 
+### Offer a Personal app to the canvas's owner (`offer`)
+
+When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Offer an app** above the canvas.
+
+- It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app. In a joined workspace, share the app with members instead.
+- It sends only the app's files, never list records. It stops if one looks like it holds a secret or sits outside the app's folder.
+- If the folder has data or images, list the app's files in `inputs`. Without that list, dohc can't tell them from the person's own files, so it refuses to send the app.
+- The owner sees which lists the app asks for, then accepts or declines. Accepting adds the files to the canvas. It runs nothing and grants nothing: the owner still reviews the app before opening it.
+- Keep `datasetId` in `app.publish.json`. It resolves to the same list in the owner's workspace.
+- `state` is `open` until the owner decides. Reuse `operationId` to retry. If you change the app, a retry sends a new offer.
+- If the canvas already has something with that name, rename the app's folder and offer it again.
+
 ## Opening an app on another device and publishing to workspace members (`dohc_publish_app`)
 
 Apps reach other devices in three distinct ways:
 
 - **Owner's other desktop**: syncs the workspace's files and approves the app locally (`boundApps` `scope: "local"`).
-- **Owner's phone (including solo workspaces with no members)**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. `app list` only lists `link` and `workspace` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
+- **Owner's phone (including solo workspaces with no members)**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. If someone else can edit the app, or could, it goes to the phone only after the owner approves that exact source on their computer. `app list` only lists `link` and `workspace` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
 - **Workspace with invited members (`audience: "workspace"`)**: requires at least one invited member on the workspace (a solo workspace refuses with a conflict until someone is invited):
   1. **Prepare**: `{ action: "prepare", workspaceId, appRoot, audience: "workspace" }` -> returns `approvalId`, `candidateDigest`. Omit `shareId` and `grantId`.
   2. **Approve**: `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.

@@ -46,6 +46,9 @@ const proposal = {
   ops: [op],
 };
 
+const LIST_ID = "00000000-0000-4000-8000-000000000001";
+const UNREADABLE_ID = "00000000-0000-4000-8000-000000000098";
+
 async function harness(memberRole?: "admin" | "member") {
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
@@ -113,6 +116,14 @@ async function harness(memberRole?: "admin" | "member") {
     proposalId: "proposal",
     state: "withdrawn",
   }));
+  const send = vi.fn<Dependencies["sendShareProposal"]>(async () => ({
+    proposalId: "proposal",
+    state: "open",
+  }));
+  const collectionName = vi.fn<Dependencies["collectionName"]>(async (_operation, datasetId) => {
+    if (datasetId === UNREADABLE_ID) throw new Error("The Collection could not be read");
+    return datasetId === LIST_ID ? "Trips" : null;
+  });
   const readText = vi.fn<Dependencies["readOwnedWorkspaceTextFor"]>(async () => ({
     text: "current",
     truncated: false,
@@ -168,6 +179,8 @@ async function harness(memberRole?: "admin" | "member") {
     settleShareProposal: settle,
     listMyShareProposals: listMine,
     withdrawShareProposal: withdraw,
+    sendShareProposal: send,
+    collectionName,
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles: { reconcile },
     receivedShareEngine: { relayFor },
@@ -223,6 +236,9 @@ async function harness(memberRole?: "admin" | "member") {
     settle,
     listMine,
     withdraw,
+    send,
+    collectionName,
+    proposeFiles: directWrites.proposeFiles,
     readText,
     queue,
     reconcile,
@@ -371,5 +387,126 @@ describe("registered share proposal handlers", () => {
     held.resolve({ kind: "settle", capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] });
     await expect(result).rejects.toThrow();
     expect(h.submit).not.toHaveBeenCalled();
+  });
+
+  it("names the lists an offered app asks for from the owner's own workspace, never from the offer", async () => {
+    const h = await harness();
+    const created = (opIndex: number, afterPath: string, sha: string): ShareProposalOp => ({
+      ...op,
+      opIndex,
+      basedOnPath: null,
+      currentPath: null,
+      afterPath,
+      afterBlobSha256: sha.repeat(64),
+    });
+    const manifest = (more: Record<string, unknown>) =>
+      JSON.stringify({
+        version: 1,
+        entryPath: "main.ts",
+        inputs: ["main.ts"],
+        packageMap: {},
+        ...more,
+      });
+    const list = (reference: Record<string, unknown>) => ({
+      dataset: { kind: "dataset", operations: ["read"], ...reference },
+    });
+    const blobs: Record<string, string> = {
+      a: manifest(list({ datasetId: LIST_ID })),
+      b: manifest(list({ datasetId: "00000000-0000-4000-8000-000000000099" })),
+      c: "{",
+      d: manifest(list({ datasetId: UNREADABLE_ID })),
+      // No file is at this path here, so it names nothing the owner has.
+      e: manifest(list({ datasetPath: "Payroll, approved/dataset.json" })),
+      f: manifest({
+        agent: true,
+        collection: {
+          kind: "collection-create",
+          collectionPath: "../Notes",
+          allowedFields: ["name"],
+          requiredFields: ["name"],
+          readFields: [],
+        },
+      }),
+    };
+    const read = await h.readText({} as never, "");
+    h.readText.mockImplementation(async (_workspace, path) => {
+      if (path !== "canvas/Notes/collection.yaml") throw new Error("There is no such file.");
+      return read;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string | URL | Request) => {
+        const sha = String(url instanceof Request ? url.url : url)
+          .split("/")
+          .at(-1)!;
+        return new Response(blobs[sha[0]!]);
+      }),
+    );
+    h.read.mockResolvedValue({
+      ...proposal,
+      ops: [
+        created(0, "canvas/known/app.publish.json", "a"),
+        created(1, "canvas/known/main.ts", "d"),
+        created(2, "canvas/unknown/app.publish.json", "b"),
+        created(3, "canvas/unknown/main.ts", "d"),
+        created(4, "canvas/broken/app.publish.json", "c"),
+        created(6, "canvas/invented/app.publish.json", "e"),
+        created(8, "canvas/notes-app/app.publish.json", "f"),
+        created(9, "canvas/unreadable/app.publish.json", "d"),
+        // A file moved into place makes a new app too.
+        { ...created(7, "canvas/moved/App.publish.json", "b"), basedOnPath: "canvas/old.json" },
+        // A change to an app the owner already has isn't a new app.
+        {
+          ...created(5, "canvas/mine/app.publish.json", "a"),
+          basedOnPath: "canvas/mine/app.publish.json",
+        },
+      ],
+    });
+    await expect(
+      h.invoke(shareProposalOperations.readShareProposalChanges.channel, {
+        workspaceId: "workspace",
+        proposalId: "proposal",
+      }),
+    ).resolves.toMatchObject({
+      apps: [
+        { folder: "canvas/known", lists: ["Trips"] },
+        { folder: "canvas/unknown", lists: [null] },
+        { folder: "canvas/broken", lists: null },
+        { folder: "canvas/invented", lists: [null] },
+        { folder: "canvas/notes-app", lists: ["canvas/Notes"], more: true },
+        { folder: "canvas/unreadable", lists: null },
+        { folder: "canvas/moved", lists: [null] },
+      ],
+    });
+  });
+
+  it("sends an offered app through this share's own grant, and only at Edit from the account that holds it", async () => {
+    const h = await harness();
+    const files = [
+      {
+        path: "docs/trip/main.ts",
+        bytes: new Uint8Array([1]),
+        sha256: "a".repeat(64),
+        contentKind: "text" as const,
+      },
+    ];
+    const propose = () =>
+      h.authorities.withOperation("workspace", (operation) =>
+        h.proposeFiles(operation, { submitId: "submit", files }),
+      );
+    await expect(propose()).rejects.toThrow("not a shared view");
+    h.recipient("comment");
+    await expect(propose()).rejects.toThrow();
+    h.recipient("edit", true);
+    await expect(propose()).rejects.toThrow();
+    h.recipient();
+    h.account.other = true;
+    await expect(propose()).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+    expect(h.send).not.toHaveBeenCalled();
+    h.account.other = false;
+    await expect(propose()).resolves.toEqual({ proposalId: "proposal", state: "open" });
+    expect(h.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ shareId: "pinned-share", submitId: "submit", files }),
+    );
   });
 });

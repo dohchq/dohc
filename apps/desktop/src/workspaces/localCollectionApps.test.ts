@@ -21,7 +21,11 @@ import {
   type Envelope,
   type LocalCollectionEngine,
 } from "./localCollectionApps";
-import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
+import {
+  createLocalDatasetHost,
+  readLocalAppApprovals,
+  type LocalDatasetHost,
+} from "./localDatasetHost";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { unguardedCollections } from "../testing/collectionsHolder";
 
@@ -427,6 +431,24 @@ describe("local document Collection apps", () => {
       expect(canAutoUpdateApp(prepared.candidate)).toBe(expected);
     }
   });
+
+  it("reads back what was approved, with or without a list", async () => {
+    const f = await fixture();
+    for (const [prepared, targets] of [
+      [await f.unconnectedApp(), []],
+      [await f.collectionApp(), ["collection:trip/responses"]],
+    ] as const) {
+      await f.host.apps.activate(prepared, signal());
+      expect(await readLocalAppApprovals(f.workspaceRoot)).toEqual([
+        expect.objectContaining({
+          appRoot: "trip",
+          versionId: "main",
+          sourceRevision: prepared.candidate.sourceRevision,
+          targets,
+        }),
+      ]);
+    }
+  }, 60_000);
 
   it("validates creates against the pinned schema and approved fields", async () => {
     const f = await fixture();

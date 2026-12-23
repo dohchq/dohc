@@ -14,6 +14,8 @@ import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
 import { proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
+import { pathCollisionKey } from "../pathCollisionKey";
+import { folderNameTaken, pathsUnder } from "./collectionWrites";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 
 export function insertShareProposal(
@@ -29,7 +31,7 @@ export function insertShareProposal(
     ops: ShareProposalOpRow[];
     guard?: () => void;
   },
-): { proposalId: string; created: boolean } {
+): { proposalId: string; created: boolean; state: ShareProposalState } {
   return storage.tx(() => {
     // The same posture appendLogBatch takes: the caller's authorization is
     // re-run under the write lock, so a revoke or a level narrowed
@@ -66,7 +68,7 @@ export function insertShareProposal(
     }
     const existing = storage.db
       .prepare(
-        `SELECT proposal_id, proposed_by_user_id FROM sync_relay_share_proposals
+        `SELECT proposal_id, proposed_by_user_id, state FROM sync_relay_share_proposals
           WHERE share_id = ? AND submit_id = ?`,
       )
       .get(input.shareId, input.submitId);
@@ -76,7 +78,11 @@ export function insertShareProposal(
       throw relayError("conflict", "this submit id is already in use; send with a new one");
     }
     if (existing) {
-      return { proposalId: String(existing.proposal_id), created: false };
+      return {
+        proposalId: String(existing.proposal_id),
+        created: false,
+        state: existing.state as ShareProposalState,
+      };
     }
     storage.db
       .prepare(
@@ -116,7 +122,7 @@ export function insertShareProposal(
         Math.trunc(op.recordedAtMs),
       );
     }
-    return { proposalId: input.proposalId, created: true };
+    return { proposalId: input.proposalId, created: true, state: "open" };
   });
 }
 
@@ -250,6 +256,77 @@ function assertAtomicCollectionCreateSelection(
   }
 }
 
+/**
+ * The folder a proposal offers as a new app: every change adds a file under it,
+ * its app.publish.json and at least one more. Null for any other proposal.
+ */
+function offeredAppFolder(ops: readonly ShareProposalOpRow[]): string | null {
+  const keys: string[] = [];
+  let folder: string | null = null;
+  for (const op of ops) {
+    if (op.basedOnObjectId !== null || op.operation !== "write" || op.afterPath === null)
+      return null;
+    const key = pathCollisionKey(op.afterPath);
+    keys.push(key);
+    if (!key.endsWith("/app.publish.json")) continue;
+    const found = op.afterPath.slice(0, op.afterPath.lastIndexOf("/"));
+    if (folder === null || found.length < folder.length) folder = found;
+  }
+  if (folder === null || keys.length < 2) return null;
+  const under = `${pathCollisionKey(folder)}/`;
+  return keys.every((key) => key.startsWith(under)) ? folder : null;
+}
+
+// The first added file that would share a name with another added file or one
+// the owner has, on a disk that ignores case, or need a folder where a file is.
+// With "/" sorted first, everything in a folder is together, so comparing
+// neighbors finds any.
+function clashingPath(added: readonly string[], owned: readonly string[]): string | null {
+  const rows = [
+    ...owned.map((path) => ({ path, added: false })),
+    ...added.map((path) => ({ path, added: true })),
+  ]
+    .map((row) => ({ ...row, key: pathCollisionKey(row.path).replaceAll("/", "\0") }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  for (const [index, row] of rows.entries()) {
+    const before = rows[index - 1];
+    if (!before || (!before.added && !row.added)) continue;
+    const names = [before.path.split("/"), row.path.split("/")] as const;
+    const keys = [before.key.split("\0"), row.key.split("\0")] as const;
+    const clash = row.added ? row.path : before.path;
+    let same = 0;
+    while (same < keys[0].length && keys[0][same] === keys[1][same]) {
+      if (names[0][same] !== names[1][same]) return clash;
+      same += 1;
+    }
+    if (same === keys[0].length) return clash;
+  }
+  return null;
+}
+
+// If something took one of an offered app's names after it was sent, accepting
+// would put two files in one place, so the owner clears it or declines.
+function assertOfferedAppFits(
+  storage: StorageContext,
+  workspaceId: string,
+  allOps: readonly ShareProposalOpRow[],
+  selectedOps: readonly ShareProposalOpRow[],
+): void {
+  const folder = offeredAppFolder(allOps);
+  if (folder === null) return;
+  const taken = folderNameTaken(storage, workspaceId, folder)
+    ? folder
+    : clashingPath(
+        selectedOps.flatMap((op) => op.afterPath ?? []),
+        pathsUnder(storage, workspaceId, folder),
+      );
+  if (taken !== null)
+    throw relayError(
+      "conflict",
+      `dohc could not accept these changes because ${taken} is already taken. Rename or move what is there and accept again, or decline.`,
+    );
+}
+
 export function acceptShareProposalOps(
   storage: StorageContext,
   input: {
@@ -295,6 +372,8 @@ export function acceptShareProposalOps(
       assertAtomicCollectionCreateSelection(openOps, selectedSet);
       selectedOps = openOps.filter((op) => selectedSet.has(op.opIndex));
     }
+
+    assertOfferedAppFits(storage, input.workspaceId, proposal.ops, selectedOps);
 
     const versionId = proposal.versionId;
     const originId = `share:${proposal.shareId}:${PROPOSAL_ORIGIN_PREFIX}${input.proposalId}`;

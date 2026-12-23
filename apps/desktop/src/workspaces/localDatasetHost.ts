@@ -2816,26 +2816,43 @@ export async function localDatasetStoreId(workspaceRoot: string): Promise<string
   });
 }
 
-export async function readLocalAppApprovals(
-  workspaceRoot: string,
-): Promise<Array<{ appRoot: string; targets: string[]; manifestSha256: string | null }>> {
+export async function readLocalAppApprovals(workspaceRoot: string): Promise<
+  Array<{
+    appRoot: string;
+    versionId: string;
+    sourceRevision: string;
+    targets: string[];
+    manifestSha256: string | null;
+  }>
+> {
   return withStoreHere(await realpath(workspaceRoot), async (path) => {
     if (path === null) return [];
     const db = openStore(path, true);
     try {
       if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='local_app_roots'").get()) return [];
-      const active = (table: string) =>
-        `${table} ON r.active_kind=? AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision`;
-      const rows = db
-        .prepare(
-          `SELECT r.app_root AS appRoot, p.candidate FROM local_app_roots r JOIN ${active("local_collection_apps p")}
-           UNION ALL SELECT r.app_root, p.candidate FROM local_app_roots r JOIN ${active("local_dataset_apps p")} ORDER BY appRoot`,
-        )
-        .all("collection", "dataset") as Array<{ appRoot: string; candidate: string }>;
+      const active = (kind: string, table: string) =>
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)
+          ? (db
+              .prepare(
+                `SELECT r.app_root AS appRoot, p.candidate FROM local_app_roots r JOIN ${table} p
+                   ON r.active_kind=? AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
+                 ORDER BY appRoot`,
+              )
+              .all(kind) as Array<{ appRoot: string; candidate: string }>)
+          : [];
+      const rows = [
+        ...active("collection", "local_collection_apps"),
+        ...active("dataset", "local_dataset_apps"),
+        ...active("unconnected", "local_unconnected_apps"),
+      ];
       return rows.map(({ appRoot, candidate }) => {
-        const { capabilities, inputs } = JSON.parse(candidate) as AppPublicationCandidate;
+        const { capabilities, inputs, versionId, sourceRevision } = JSON.parse(
+          candidate,
+        ) as AppPublicationCandidate;
         return {
           appRoot,
+          versionId,
+          sourceRevision,
           targets: capabilities.map((capability) =>
             capability.kind === "dataset"
               ? `dataset-id:${capability.datasetId}`

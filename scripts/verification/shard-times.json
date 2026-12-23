@@ -963,6 +963,7 @@
   "desktop:@canvas-cutover-home": 95.59,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/canvas-cutover.spec.ts": 66.691,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/canvas-share-cli.spec.ts": 85.488,
+  "desktop:@canvas-cutover-shares:apps/desktop/e2e/offer-personal-app.spec.ts": 71.291,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-agent.spec.ts": 35.092,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-file.spec.ts": 30.779,
   "desktop:@canvas-cutover-shares:apps/desktop/e2e/received-canvas-page.spec.ts": 35.208,

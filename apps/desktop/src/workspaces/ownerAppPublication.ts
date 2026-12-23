@@ -668,7 +668,7 @@ async function selectAppSources(
   return { declared, schemaPath, metadata };
 }
 
-/** Why an app outside a Personal app folder can't name a Collection by its id. */
+/** Why a staged app can't name a Collection by its id: the Collection comes from the staged files, by path. */
 export const namedByDatasetId = (appRoot: string) =>
   `${appRoot}/app.publish.json names a Collection by datasetId. Name it by its dataset.json path.`;
 
@@ -760,9 +760,6 @@ async function prepareAppSources(
     assertSourcePathsNotDeferred(dependencies.deferredWrites, descriptors);
     const seenDatasetIds = new Set<string>();
     for (const { alias, reference } of datasetBindings) {
-      // Only a Personal app names a list by id: its grant, not a file here, says it exists.
-      if (reference.datasetPath === undefined && !dependencies.resolveDatasetCapability)
-        throw new Error(namedByDatasetId(input.appRoot));
       const datasetId = dependencies.sharedDatasetId
         ? await dependencies.sharedDatasetId(reference, dependencies.datasetAdapter ?? adapter)
         : reference.datasetPath === undefined

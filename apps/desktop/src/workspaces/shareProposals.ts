@@ -1,8 +1,9 @@
 import { isRecord } from "@dohc/workspace-core/records";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import { recordedShareSelector } from "./shareViewRecords";
+import { isCanvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { ShareViewSelector } from "./shareViewInfo";
-import { shareViewIsPresent } from "./shareViewMarker";
+import { personalAppsAllowed, shareViewIsPresent } from "./shareViewMarker";
 import { shareViewWriteLevel, shareViewWriteScopeOf } from "./shareWriteGate";
 import { storedShareViewReach } from "./shareViewReach";
 import type { ListedReach } from "@dohc/security-contract/listed-reach";
@@ -101,6 +102,32 @@ export function requireShareViewProposalScope(shareView: unknown): ShareViewProp
     throw new SharedFileReadOnlyError();
   }
   return scope;
+}
+
+/** The canvas folder a person may offer an app to: the one canvas shared with them by name, at Edit. */
+export function offerCanvas(shareView: unknown): string {
+  const selector =
+    isRecord(shareView) && personalAppsAllowed(shareView)
+      ? recordedShareSelector(shareView.grantedSelector)
+      : null;
+  if (selector?.wholeWorkspace === true)
+    throw new Error("You joined this workspace, so share the app with its members instead.");
+  const [canvas, ...others] = selector?.paths.filter(isCanvasFolder) ?? [];
+  if (canvas === undefined || others.length)
+    throw new Error("You can offer an app only to a canvas its owner shares with you by name.");
+  const writes = shareViewWriteScopeOf(shareView, null);
+  if (!writes || shareViewWriteLevel(writes, "somewhere") !== "edit")
+    throw new Error("You need Edit access to this canvas to offer an app. Ask its owner.");
+  return canvas;
+}
+
+/** Whether the window shows the control for offering an app. The offer itself asks `offerCanvas` again. */
+export function canOfferApps(shareView: unknown): boolean {
+  try {
+    return offerCanvas(shareView) !== "";
+  } catch {
+    return false;
+  }
 }
 
 /**
