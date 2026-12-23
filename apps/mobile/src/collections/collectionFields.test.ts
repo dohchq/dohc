@@ -7,6 +7,7 @@ import {
   draftProblem,
   draftText,
   editorKind,
+  heldInstead,
   materialPickerDate,
   seeConflict,
   utcDayOf,
@@ -122,6 +123,16 @@ describe("a change someone else got to first", () => {
       version: 3,
       text: "9",
     });
+  });
+
+  it("says what the record holds now when that isn't what the editor starts from", () => {
+    const of = (type: DatasetColumnFieldType) => ({ name: "Finish", type });
+    expect(heldInstead(of("text"), "Maya", "Zoe", {}, {})).toBe("Zoe");
+    expect(heldInstead(of("text"), "Maya", null, {}, {})).toBe(collectionWords.emptyValue);
+    expect(heldInstead(of("checkbox"), true, false, {}, {})).toBe(collectionWords.notChecked);
+    expect(heldInstead(of("attachment"), null, "f1", { f1: "plan.pdf" }, {})).toBe("plan.pdf");
+    expect(heldInstead(of("relation"), [], ["r1"], {}, { '"r1"': "Bakery" })).toBe("Bakery");
+    expect(heldInstead(of("text"), "Maya", "Maya", {}, {})).toBeNull();
   });
 
   it("keeps every kind of entered value as text to copy", () => {

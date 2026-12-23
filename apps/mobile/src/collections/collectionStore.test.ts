@@ -491,7 +491,13 @@ describe("a record's change", () => {
     // A refused deletion's Reload stops here: the field still shows what was typed.
     expect(collections.changes().get(KEY)).toBe(kept);
     expect(collections.reopen(kept)).toBe(true);
-    expect(collections.changes().get(KEY)?.change.value).toBe("Maya");
+    // Its editor says the record holds Zoe now, until this change is sent or dropped.
+    expect(kept.reread).toBeUndefined();
+    expect(collections.changes().get(KEY)).toMatchObject({
+      change: { value: "Maya", expectedVersion: 2 },
+      reread: true,
+    });
+    expect(collections.edit("f-name")?.from).toMatchObject({ value: "Zoe", expectedVersion: 2 });
     change(collections, "f-name", "Maya R");
     await answered(collections);
     expect(edits(server).at(-1)).toMatchObject({ value: "Maya R", expectedVersion: 2 });

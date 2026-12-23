@@ -761,7 +761,12 @@ export function RecordScreen() {
             ) : (
               body
             )}
-            {pending ? changeLine(pending, () => void reload(pending)) : null}
+            {pending
+              ? changeLine(
+                  pending,
+                  field.editable && editorKind(field) ? () => void reload(pending) : undefined,
+                )
+              : null}
           </View>
         );
       })}

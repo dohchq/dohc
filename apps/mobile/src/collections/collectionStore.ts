@@ -47,6 +47,8 @@ export interface RecordChange {
     | { readonly kind: "saving" }
     | ChangeAnswer
     | { readonly kind: "failed"; readonly problem: ReadProblem };
+  /** Reload has read the record since, so entering this again replaces what the record holds now. */
+  readonly reread?: true;
 }
 
 /** A field of the open record as its editor opened: its value then, and the version and rules a change names. */
@@ -908,7 +910,11 @@ export function createWorkspaceCollections(
       if (!from || version == null) return false;
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
       if (changes.get(key) !== last) return false;
-      setChange(key, { ...last, change: { ...last.change, expectedVersion: version } });
+      setChange(key, {
+        ...last,
+        reread: true,
+        change: { ...last.change, expectedVersion: version },
+      });
       return true;
     },
     actions: () => actions,
