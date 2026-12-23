@@ -1286,7 +1286,7 @@ function View(props: SharedWorkspaceViewProps) {
                             workspaceId={workspaceId}
                             datasetPath={selected}
                             tableId={table.tableId}
-                            role={membership && view.role === "admin" ? "admin" : "member"}
+                            role="member"
                             onError={report}
                             onSettled={clearIdentity}
                             onNotice={(message, undo) => void showSuccessNotice(message, undo)}

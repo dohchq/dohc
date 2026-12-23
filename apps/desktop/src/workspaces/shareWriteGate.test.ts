@@ -191,8 +191,8 @@ describe("the joined-account rule", () => {
       }
       expect(workspaceCreateOffers(scope)).toEqual({
         write: local,
-        folder: local,
-        collection: local,
+        folder: false,
+        collection: false,
       });
       expect(joinedByAccount(joinedView, credentials)).toBe(relay);
     },

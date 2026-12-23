@@ -54,10 +54,6 @@ export interface ShareViewInfo {
   genericChatWritable: boolean;
   /** Whether the caller got this share by opening its link in dohc, until the owner names them. */
   fromLink?: boolean;
-  /** The caller's role, for a membership only. */
-  role?: WorkspaceRole;
-  /** The owner's workspace id, which Members routes name. A membership only. */
-  membersWorkspaceId?: string;
   /**
    * The effective selector composed from the relay's stored scope and grant
    * access, or null when the share grants a chat channel and has no file
@@ -220,9 +216,6 @@ export async function fetchShareViewInfo(input: {
     genericChatWritable: body.genericChatWritable,
     // A relay older than this field says nothing, and the copy's provenance stays unknown.
     ...(typeof body.fromLink === "boolean" ? { fromLink: body.fromLink } : {}),
-    ...(selector?.wholeWorkspace
-      ? { role: readWorkspaceRole(body.selector)!, membersWorkspaceId: body.workspaceId as string }
-      : {}),
     selector,
     createdAtMs: Number(body.createdAtMs ?? 0),
   };
@@ -235,7 +228,6 @@ export async function fetchShareViewAccess(input: {
 }): Promise<{
   access: ShareAccess;
   fromLink?: boolean;
-  role?: WorkspaceRole;
   levelChangedBy?: string;
 }> {
   const response = await relayRequest({
@@ -273,12 +265,11 @@ export async function fetchShareViewAccess(input: {
         ? { fromLink: body.fromLink }
         : {}),
     };
-  const role = readWorkspaceRole(body);
-  if (role === null) throw new ShareSelectorInvalidError(input.shareId);
-  if (!("levelChangedBy" in body)) return { access: body.access, role };
+  if (readWorkspaceRole(body) === null) throw new ShareSelectorInvalidError(input.shareId);
+  if (!("levelChangedBy" in body)) return { access: body.access };
   if (typeof body.levelChangedBy !== "string" || !body.levelChangedBy.trim())
     throw new ShareSelectorInvalidError(input.shareId);
-  return { access: body.access, role, levelChangedBy: body.levelChangedBy };
+  return { access: body.access, levelChangedBy: body.levelChangedBy };
 }
 
 /**

@@ -23,8 +23,6 @@ export const COMMAND_AVAILABILITY = {
     context.activeDocumentKind === "markdown" || context.activeDocumentKind === "html",
   activeShareable: (context: CommandContext) => context.activeDocumentShareable,
   localWorkspace: (context: CommandContext) => context.shareView === null,
-  membersWorkspace: (context: CommandContext) =>
-    context.shareView === null || context.shareView.membership === true,
   updateAvailable: (context: CommandContext) => context.updateStatus === "available",
   updateReady: (context: CommandContext) => context.updateStatus === "ready",
   pinnedApp: (context: CommandContext, id: PinnedAppCommandId) =>
@@ -236,7 +234,7 @@ export const COMMAND_ROWS = {
   },
   "show-chats": {
     label: "Open Chats",
-    availability: "membersWorkspace",
+    availability: "localWorkspace",
     group: "Views",
     icon: "message-circle",
     keywords: ["messages", "channels", "discussion"],
@@ -264,7 +262,7 @@ export const COMMAND_ROWS = {
   },
   "show-sharing": {
     label: "Open Sharing",
-    availability: "membersWorkspace",
+    availability: "localWorkspace",
     group: "Views",
     icon: "share",
     keywords: ["shares", "links", "members"],

@@ -36,10 +36,10 @@ When an agent connects, the server sends short instructions and serves the skill
 | --- | --- |
 | **Core everyday building** | [`dohc_list_workspaces`](#dohc_list_workspaces), [`dohc_workspace_status`](#dohc_workspace_status), [`dohc_read_document`](#dohc_read_document), [`dohc_create_document`](#dohc_create_document), [`dohc_edit_document`](#dohc_edit_document), [`dohc_query_collection`](#dohc_query_collection), [`dohc_read_record`](#dohc_read_record), [`dohc_create_record`](#dohc_create_record), [`dohc_set_record_fields`](#dohc_set_record_fields), [`dohc_dataset`](#dohc_dataset), [`dohc_detect_apps`](#dohc_detect_apps), [`dohc_create_app`](#dohc_create_app), [`dohc_test_app`](#dohc_test_app), [`dohc_publish_app`](#dohc_publish_app), [`dohc_import_data`](#dohc_import_data), [`dohc_query_database`](#dohc_query_database), [`dohc_list_notices`](#dohc_list_notices), [`dohc_incoming_list`](#dohc_incoming_list), [`dohc_incoming_add`](#dohc_incoming_add), [`dohc_incoming_archive`](#dohc_incoming_archive), [`dohc_incoming_move`](#dohc_incoming_move), [`dohc_search_workspace`](#dohc_search_workspace), [`dohc_read_drawing`](#dohc_read_drawing), [`dohc_create_drawing`](#dohc_create_drawing), [`dohc_edit_drawing`](#dohc_edit_drawing) |
 | **Workspace files and links** | [`dohc_list_files`](#dohc_list_files), [`dohc_read_file`](#dohc_read_file), [`dohc_search_files`](#dohc_search_files), [`dohc_write_file`](#dohc_write_file), [`dohc_create_directory`](#dohc_create_directory), [`dohc_duplicate_file`](#dohc_duplicate_file), [`dohc_move_path`](#dohc_move_path), [`dohc_delete_path`](#dohc_delete_path), [`dohc_place_widget`](#dohc_place_widget), [`dohc_browser_open`](#dohc_browser_open), [`dohc_browser_status`](#dohc_browser_status), [`dohc_browser_navigate`](#dohc_browser_navigate), [`dohc_browser_snapshot`](#dohc_browser_snapshot), [`dohc_browser_act`](#dohc_browser_act), [`dohc_browser_wait`](#dohc_browser_wait), [`dohc_browser_close`](#dohc_browser_close), [`dohc_link`](#dohc_link), [`dohc_links_edges`](#dohc_links_edges), [`dohc_links_connections`](#dohc_links_connections), [`dohc_links_in`](#dohc_links_in), [`dohc_links_resolve`](#dohc_links_resolve), [`dohc_links_work`](#dohc_links_work), [`dohc_list_canvases`](#dohc_list_canvases), [`dohc_read_canvas`](#dohc_read_canvas), [`dohc_update_widget`](#dohc_update_widget), [`dohc_remove_widget`](#dohc_remove_widget) |
-| **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
+| **Chat and Groups** | [`dohc_list_groups`](#dohc_list_groups), [`dohc_create_group`](#dohc_create_group), [`dohc_read_chat`](#dohc_read_chat), [`dohc_start_group_chat`](#dohc_start_group_chat), [`dohc_reply_to_chat`](#dohc_reply_to_chat), [`dohc_react_to_chat`](#dohc_react_to_chat), [`dohc_delete_message`](#dohc_delete_message), [`dohc_list_file_chats`](#dohc_list_file_chats), [`dohc_start_file_chat`](#dohc_start_file_chat), [`dohc_wait_for_messages`](#dohc_wait_for_messages), [`dohc_chat_links`](#dohc_chat_links), [`dohc_chat_file_mentions`](#dohc_chat_file_mentions), [`dohc_retry_chat_run`](#dohc_retry_chat_run) |
 | **Automations and Buttons** | [`dohc_list_automations`](#dohc_list_automations), [`dohc_switch_automation`](#dohc_switch_automation), [`dohc_inspect_buttons`](#dohc_inspect_buttons), [`dohc_press_button`](#dohc_press_button), [`dohc_list_automation_runs`](#dohc_list_automation_runs), [`dohc_read_automation_run`](#dohc_read_automation_run), [`dohc_retry_automation_run`](#dohc_retry_automation_run), [`dohc_read_automation_host`](#dohc_read_automation_host), [`dohc_list_incoming_webhooks`](#dohc_list_incoming_webhooks), [`dohc_list_workspace_secrets`](#dohc_list_workspace_secrets), [`dohc_use_server_for_automations`](#dohc_use_server_for_automations), [`dohc_create_incoming_webhook`](#dohc_create_incoming_webhook), [`dohc_update_incoming_webhook`](#dohc_update_incoming_webhook), [`dohc_rotate_incoming_webhook`](#dohc_rotate_incoming_webhook), [`dohc_delete_incoming_webhook`](#dohc_delete_incoming_webhook), [`dohc_apply_automation_change`](#dohc_apply_automation_change) |
 | **Versions and History** | [`dohc_list_versions`](#dohc_list_versions), [`dohc_create_version`](#dohc_create_version), [`dohc_switch_version`](#dohc_switch_version), [`dohc_compare_version`](#dohc_compare_version), [`dohc_merge_version`](#dohc_merge_version), [`dohc_update_version`](#dohc_update_version), [`dohc_archive_version`](#dohc_archive_version), [`dohc_list_version_conflicts`](#dohc_list_version_conflicts), [`dohc_resolve_version_conflict`](#dohc_resolve_version_conflict), [`dohc_list_changes`](#dohc_list_changes), [`dohc_read_change`](#dohc_read_change), [`dohc_read_operation`](#dohc_read_operation), [`dohc_undo_operation`](#dohc_undo_operation), [`dohc_plan_agent_run_undo`](#dohc_plan_agent_run_undo) |
-| **Sharing and connected agents** | [`dohc_share_canvas`](#dohc_share_canvas), [`dohc_set_share_level`](#dohc_set_share_level), [`dohc_end_share`](#dohc_end_share), [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_members`](#dohc_members), [`dohc_collection_access`](#dohc_collection_access), [`dohc_list_member_apps`](#dohc_list_member_apps), [`dohc_inspect_member_app`](#dohc_inspect_member_app), [`dohc_read_member_app_source`](#dohc_read_member_app_source), [`dohc_share_member_app`](#dohc_share_member_app), [`dohc_fork_member_app`](#dohc_fork_member_app), [`dohc_promote_member_app`](#dohc_promote_member_app), [`dohc_withdraw_member_app`](#dohc_withdraw_member_app), [`dohc_set_member_app_sharing`](#dohc_set_member_app_sharing) |
+| **Sharing and connected agents** | [`dohc_share_canvas`](#dohc_share_canvas), [`dohc_set_share_level`](#dohc_set_share_level), [`dohc_end_share`](#dohc_end_share), [`dohc_read_share_copy`](#dohc_read_share_copy), [`dohc_list_link_agents`](#dohc_list_link_agents), [`dohc_disconnect_link_agent`](#dohc_disconnect_link_agent), [`dohc_collection_access`](#dohc_collection_access) |
 | **Internal sync, live-document, and recovery** | [`dohc_stop_workspace_sync`](#dohc_stop_workspace_sync), [`dohc_list_live_documents`](#dohc_list_live_documents), [`dohc_stop_live_editing`](#dohc_stop_live_editing), [`dohc_read_held_change`](#dohc_read_held_change), [`dohc_held_note_change`](#dohc_held_note_change), [`dohc_save_recovery_copy`](#dohc_save_recovery_copy), [`dohc_retry_kept_edits`](#dohc_retry_kept_edits), [`dohc_stop_again`](#dohc_stop_again), [`dohc_keep_outside_change`](#dohc_keep_outside_change), [`dohc_list_kept_copies`](#dohc_list_kept_copies), [`dohc_save_kept_copy`](#dohc_save_kept_copy), [`dohc_discard_protected_copy`](#dohc_discard_protected_copy), [`dohc_list_retained_copies`](#dohc_list_retained_copies), [`dohc_delete_retained_copies`](#dohc_delete_retained_copies), [`dohc_list_outside_changes`](#dohc_list_outside_changes), [`dohc_restore_protected_copy`](#dohc_restore_protected_copy), [`dohc_resume_live_editing`](#dohc_resume_live_editing) |
 | **dohc app updates** | [`dohc_check_for_update`](#dohc_check_for_update), [`dohc_download_update`](#dohc_download_update), [`dohc_restart_to_update`](#dohc_restart_to_update) |
 
@@ -185,9 +185,9 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. In a workspace you joined, dohc_list_member_apps lists published workspace apps. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.
 
-- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, memberId?: string, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "readiness", workspaceId?: string, publicationId: SHA-256 hex, memberId?: string } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "workspace", canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
+- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, audience?: "unlinked", canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId?: string, grantId?: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
 Returns the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient or workspace members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.
 
@@ -623,14 +623,13 @@ Returns `{ ok: true, groups: { kind, id, channelWireId?, name, slug, purpose?, t
 
 ### `dohc_create_group`
 
-Create a Chats group and its folder, as New group does. `name` is the group's name, 1 to 80 characters with a letter or number; its folder is the name as a slug. `purpose` says what the group is for. `type` is posts, chat, or both, the default. `level` sets what members can do in it as it is made: comment lets them post, view lets them read, none hides it from them. A group made with a level has no folder, and needs a connection. A name already taken is refused; find that group with dohc_list_groups. Returns the group's id, name, slug, and kind for dohc_start_group_chat.
+Create a Chats group and its folder, as New group does. `name` is the group's name, 1 to 80 characters with a letter or number; its folder is the name as a slug. `purpose` says what the group is for. `type` is posts, chat, or both, the default. A name already taken is refused; find that group with dohc_list_groups. Returns the group's id, name, slug, and kind for dohc_start_group_chat.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `name`: `string`. Required.
 - `purpose`: `string`
 - `type`: `"posts" | "chat" | "both"`
-- `level`: `"comment" | "view" | "none"`
 
 Returns `{ ok: true, group: { id, name, slug, kind, purpose? } }`.
 
@@ -695,6 +694,16 @@ Changes the workspace, so a shared view does not offer it.
 - `state`: `"added" | "removed"`. Required.
 
 Returns `{ ok: true, threadId, messageId, emoji, state }`.
+
+### `dohc_delete_message`
+
+Delete a message in a Group or a file's Comments, in a workspace the person owns and that syncs. Message ids come from dohc_read_chat. It needs a connection and can't be undone: the message shows as deleted everywhere it syncs, but people who already read it may keep a copy. Ask the person you work for before you delete someone else's message.
+
+Deleting a message belongs to the original workspace and its owner. Shared profiles do not offer this tool.
+
+- `messageId`: `string`. Required.
+
+Returns `{ ok: true, threadId, messageId, deleted: true }`.
 
 ### `dohc_list_file_chats`
 
@@ -1176,14 +1185,6 @@ Changes the workspace, so a shared view does not offer it.
 
 Returns `{ connectionId }`.
 
-### `dohc_members`
-
-Do what the Members page does, in a workspace you own or joined: list people, invites, and removed accounts; invite by email (dohc emails them an invitation when the server sends email, and inviting the same address again emails it again; they join when they sign in to dohc with that address); remove someone; let a removed account back in; make someone an admin or a member; set what members can do (view, comment, or edit); show or set what members can do in one Group (group is a Group name or id; level comment lets them post, view lets them read, none hides the Group, null removes the Group's own access so it takes the member level; leave level out to read it); set or clear folder access (folder with change containing a workspace-relative folder and members plus people, or clear: true; use ruleId and revision from list to target a specific rule; members null hides the folder; people are email and level pairs); remove an unknown marker (folderMarker with folder); turn the invite link on or off or reset it; end membership for everyone; or delete a message in a Group or a file's Comments (deleteMessage, with its threadId and messageId). The server decides what your role allows: members see names and roles and delete their own messages; admins also invite, remove members, let them back in, set the level and folder or Group access, manage the invite link, and delete any message in a Group or Comments; only the owner changes roles or ends membership. A person is a memberId from list, or an email. Removing someone or ending membership ends their access; copies already on their computers stay. Deleting a message can't be undone. It shows as deleted everywhere it syncs, but people who already read it may keep a copy. Ask the person you work for before you remove anyone, hide a Group, narrow folder access, end membership, or delete someone else's message.
-
-- `request`: `{ action: "list" } | { action: "invite", email: string } | { action: "level", level: "view" | "comment" | "edit" } | { action: "role", person: string, role: "admin" | "member" } | { action: "remove", person: string } | { action: "letBackIn", person: string } | { action: "link", change: "turn-on" | "turn-off" | "reset" } | { action: "end" } | { action: "group", group: string, level?: "comment" | "view" | "none" | null } | { action: "deleteMessage", threadId: string, messageId: string } | { action: "folder", change: { folder: string, members: "view" | "comment" | "edit" | null, people: ({ email: string, level: "view" | "comment" | "edit" })[], create?: true } | { ruleId: string, revision: integer, members: "view" | "comment" | "edit" | null, people: ({ email: string, level: "view" | "comment" | "edit" })[] } | { folder: string, clear: true } | { ruleId: string, revision: integer, clear: true } } | { action: "folderMarker", folder: string }`. Required.
-
-Returns `{ status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } } | { status: "refused" } | { status: "done" } | { status: "group", name, level, memberLevel }`.
-
 ### `dohc_collection_access`
 
 In a received canvas, use describe or invoke with datasetId from dohc_links_work. Invoke takes operationId, revision, revisionSha256, input and a stable idempotencyKey. Changes require Edit and the granted operation. As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.
@@ -1193,76 +1194,6 @@ Available only in a shared workspace with view or comment or edit access.
 - `request`: `{ workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "permissions", after?: string, limit?: integer } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "setGrant", grantId: string, grant: { revision: integer, revisionSha256: SHA-256 hex, operationIds: UUID[], discover: boolean } } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "setDefaults", defaults: { view: UUID[], comment: UUID[], edit: UUID[], revision: integer, revisionSha256: SHA-256 hex } } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "removeGrant", principalKey: string } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "approval" } | { workspaceId?: string, action: "list", after?: UUID, limit?: integer, includeArchived?: boolean } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "describe", includeArchived?: boolean } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "invoke", operationId: UUID, revision: integer, revisionSha256: SHA-256 hex, input: any JSON, idempotencyKey: string, invocationId?: UUID } | { workspaceId?: string, action: "create", definition: any JSON } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, revision: integer, revisionSha256: SHA-256 hex, action: "prepareSchemaChange", change: { kind: "renameCollection", name: string } | { kind: "renameTable", tableId: UUID, name: string } | { kind: "renameField", tableId: UUID, fieldId: UUID, name: string } | { kind: "changeField", tableId: UUID, fieldId: UUID, type: "text" | "number" | "checkbox" | "date" | "select" | "multi-select" | "url" | "attachment" | "relation", required: boolean, options?: string[] } | { kind: "removeField", tableId: UUID, fieldId: UUID } | { kind: "addButton", tableId: UUID, name: string } | { kind: "addField", tableId: UUID, field: { name: string, type: "text" | "number" | "checkbox" | "date" | "select" | "multi-select" | "url" | "attachment", required: boolean, unique: boolean, default?: any JSON, options?: string[] } } } | { workspaceId?: string, datasetPath: string, expectedDatasetId?: UUID, action: "prepareMigration", migrationPath?: string | null } | { workspaceId?: string, action: "migrationPreviewPage", preparationId: UUID, after?: string, limit?: integer } | { workspaceId?: string, action: "approveMigration", agentLabel?: string, preparationId: UUID, revisionSha256: SHA-256 hex, approvalDigest: SHA-256 hex, changeSha256?: SHA-256 hex } | { workspaceId?: string, action: "discardMigration", preparationId: UUID } | { workspaceId?: string, action: "describe", includeArchived?: boolean, datasetId: UUID } | { workspaceId?: string, action: "invoke", operationId: UUID, revision: integer, revisionSha256: SHA-256 hex, input: any JSON, idempotencyKey: string, invocationId?: UUID, datasetId: UUID }`. Required.
 
 Returns what that verb returns, listed under [`dohc dataset`](#dohc-dataset). The relay accepts it from an Admin alone.
-
-### `dohc_list_member_apps`
-
-List the apps you can open in this workspace: official apps its owner published (kind workspace), then apps members shared (kind member). Continue with nextCursor until it is null; a page can be empty and still have a next page. url opens the app in a browser. Member apps open directly within both the author's and viewer's reach. membersCanShare, on the first page, says whether members may share new apps.
-
-- `cursor`: `string`
-
-Returns `{ apps: { kind, publicationId, name, authorName, createdAtMs, reachable, consent, canWithdraw, url }[], nextCursor, membersCanShare? }`.
-
-### `dohc_inspect_member_app`
-
-Show what a Member app can do: its author, each Collection with the access and actions it uses (readOnly false changes data), and its source files. dohc_read_member_app_source reads one file. dohc_fork_member_app copies the source into a Personal app.
-
-- `publicationId`: `string`. Required.
-
-Returns `{ name, authorName, consent, collections: { name, access, operations }[], source: { path, sha256, byteLength }[] }`.
-
-### `dohc_read_member_app_source`
-
-Read one source file of a Member app, by a path dohc_inspect_member_app lists. text is null when the file is not UTF-8 text or is larger than 256 KiB; byteLength is its size.
-
-- `publicationId`: `string`. Required.
-- `path`: `string`. Required.
-
-Returns `{ path, byteLength, text }`.
-
-### `dohc_share_member_app`
-
-Share a Personal app (a folder in the Personal app folder) with the members of a workspace you joined, or update the one you shared under the same slug. Members open it directly without a review screen. It can do only what both its author and each viewer can do, and never reaches another person's private rows.
-
-- `personalApp`: `string`. Required.
-- `slug`: `string`
-
-Returns `{ ok: true, publicationId, slug } | { ok: false, reason }`.
-
-### `dohc_fork_member_app`
-
-Copy a Member app's source into a new folder in the Personal app folder, to read or change it. The copy is a Personal app that only you use until you approve or share it. Refuses a folder that exists.
-
-- `publicationId`: `string`. Required.
-- `personalApp`: `string`. Required.
-
-Returns `{ ok: true, personalApp } | { ok: false, reason }`.
-
-### `dohc_promote_member_app`
-
-Copy a Member app's source into a new folder of a synced workspace the person you work for owns, on Main, so its owner can review and publish it as an official app. Refuses a folder that exists and apps that call outside services. The copy runs for no one until the owner publishes it. Ask the person you work for first.
-
-Changes the workspace, so a shared view does not offer it.
-
-- `publicationId`: `string`. Required.
-- `folder`: `string`. Required.
-
-Returns `{ ok: true, folder } | { ok: false, reason }`.
-
-### `dohc_withdraw_member_app`
-
-Stop sharing a Member app. Authors withdraw their own; the workspace owner and admins can withdraw any member's app. Members can no longer open it. The author can share it again. Ask the person you work for before you withdraw someone else's app.
-
-- `publicationId`: `string`. Required.
-
-Returns `{ ok: true, publicationId } | { ok: false, reason }`.
-
-### `dohc_set_member_app_sharing`
-
-Turn on or off whether members of a workspace can share new apps. Only its owner and admins can change it. Off stops new shares from members while existing Member apps keep working until withdrawn; admins can still share apps. Ask the person you work for first.
-
-- `membersCanShare`: `boolean`. Required.
-
-Returns `{ ok: true, membersCanShare } | { ok: false, reason }`.
 
 ---
 
@@ -2023,104 +1954,6 @@ The address answers 404 from then on, and deliveries that haven't reached the Co
 
 With `--json`, prints `{ schemaVersion, ok: true, webhookId }` or `{ schemaVersion, ok: false, reason }`.
 
-### `dohc member-apps`
-
-List the apps you can open in this workspace, inspect Member apps, and share or copy your Personal apps.
-
-Member apps open directly within both the author's and viewer's reach, excluding other people's private rows.
-
-#### `dohc member-apps share`
-
-```sh
-dohc member-apps share <app-folder> [options]
-```
-
-Share a Personal app with the workspace's members, or update it.
-
-Sharing again under the same name updates the app in place.
-
-- `--slug <<name>>`: Name the app keeps in the workspace (default: the folder name).
-
-With `--json`, prints `{ schemaVersion, ok: true, publicationId, slug }` or `{ schemaVersion, ok: false, reason }`.
-
-#### `dohc member-apps fork`
-
-```sh
-dohc member-apps fork <app-id> <new-folder> [options]
-```
-
-Copy a Member app's source into a new Personal app folder.
-
-With `--json`, prints `{ schemaVersion, ok: true, personalApp }` or `{ schemaVersion, ok: false, reason }`.
-
-#### `dohc member-apps promote`
-
-```sh
-dohc member-apps promote <app-id> <new-folder> [options]
-```
-
-Copy a Member app's source into a new folder of the workspace you own.
-
-Only the owner can promote, on Main of a synced workspace. Publish the copy with Review app, which shows what it can reach.
-
-With `--json`, prints `{ schemaVersion, ok: true, folder }` or `{ schemaVersion, ok: false, reason }`.
-
-#### `dohc member-apps withdraw`
-
-```sh
-dohc member-apps withdraw <app-id> [options]
-```
-
-Stop sharing a Member app with the workspace.
-
-Authors withdraw their own apps. The owner and admins can withdraw any. Sharing it again brings it back.
-
-With `--json`, prints `{ schemaVersion, ok: true, publicationId }` or `{ schemaVersion, ok: false, reason }`.
-
-#### `dohc member-apps sharing`
-
-```sh
-dohc member-apps sharing <on|off> [options]
-```
-
-Turn members' app sharing on or off.
-
-Only the owner and admins can change it. Off stops members from sharing new apps; existing Member apps keep working until withdrawn.
-
-With `--json`, prints `{ schemaVersion, ok: true, membersCanShare }` or `{ schemaVersion, ok: false, reason }`.
-
-#### `dohc member-apps list`
-
-```sh
-dohc member-apps list [options]
-```
-
-List the workspace's official apps, then the apps members shared.
-
-- `--cursor <cursor>`: Continue the previous page.
-
-With `--json`, prints `{ schemaVersion, apps: { kind, publicationId, name, authorName, createdAtMs, reachable, consent, canWithdraw, url }[], nextCursor, membersCanShare? }`.
-
-#### `dohc member-apps inspect`
-
-```sh
-dohc member-apps inspect <app-id> [options]
-```
-
-Show a Member app's author, Collection access, and source files.
-
-With `--json`, prints `{ schemaVersion, name, authorName, consent, collections: { name, access, operations }[], source: { path, sha256, byteLength }[] }`.
-
-#### `dohc member-apps source`
-
-```sh
-dohc member-apps source <app-id> <path> [options]
-```
-
-Print one source file of a Member app.
-
-With `--json`, prints `{ schemaVersion, path, byteLength, text }`.
-
 ### `dohc sync`
 
 Stop syncing this workspace on this computer.
@@ -2275,147 +2108,6 @@ Disconnect one agent from a share link.
 Find the connection id with dohc share agents.
 
 With `--json`, prints `{ schemaVersion, connectionId }`.
-
-### `dohc members`
-
-List, invite, and remove the workspace's members, set what they can do, and manage the invite link.
-
-Works in a workspace you own or joined, signed in with the account that owns or joined it. Your server decides what your role allows. Members see names and roles. Admins also invite people, remove members, let them back in, set the member level and a Group's access, and manage the invite link. Only the owner changes roles or ends membership. A person is a member id from dohc members list, or the email of an invite or a person.
-
-#### `dohc members list`
-
-```sh
-dohc members list [options]
-```
-
-List people, invites, removed accounts, the member level, and the invite link.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members invite`
-
-```sh
-dohc members invite <email> [options]
-```
-
-Invite someone by email. dohc emails them an invitation when the server sends email, and inviting the same address again emails it again. They join when they sign in to dohc with that address.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members remove`
-
-```sh
-dohc members remove <person> [options]
-```
-
-Remove a person or cancel an invite. Copies already on their computer stay.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members level`
-
-```sh
-dohc members level <view|comment|edit> [options]
-```
-
-Set what every member can do: view, comment, or edit. Admins and the owner always edit.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members admin`
-
-```sh
-dohc members admin <person> [options]
-```
-
-Make a member an admin. Admins invite, remove members, and manage the invite link.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members member`
-
-```sh
-dohc members member <person> [options]
-```
-
-Make an admin a member again.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members let-back-in`
-
-```sh
-dohc members let-back-in <person> [options]
-```
-
-Let a removed account back in as a member.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members link`
-
-```sh
-dohc members link <on|off|reset> [options]
-```
-
-Turn the invite link on or off, or reset it.
-
-Anyone with the link who signs in becomes a member. Turning it off or resetting it removes no one who already joined. Reset stops the old link working. dohc members list shows the link.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members group`
-
-```sh
-dohc members group <group> [options]
-```
-
-Show or set what members can do in a Group: post, view, or none. Admins and the owner always post.
-
-A Group is a name or id from dohc chat groups. General, direct messages and agents' chats have no access of their own. With none, members no longer see the Group. People who read it may keep a copy.
-
-- `--level <post|view|none>`: Set the Group's access.
-- `--clear`: Remove the Group's access, so it takes the member level.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members folder`
-
-```sh
-dohc members folder <path> [options]
-```
-
-Set or clear access to a workspace folder.
-
-Use a workspace-relative path, or / for the workspace root. Each run sets the whole rule. Repeat --person for everyone the rule keeps. Copies already on people's computers stay when access narrows.
-
-- `--members <view|comment|edit|none>`: Set the member level.
-- `--person <email=level>`: Set one person's level. Repeat for more people.
-- `--clear`: Remove the folder's rule.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members remove-folder-marker`
-
-```sh
-dohc members remove-folder-marker <path> [options]
-```
-
-Remove an unknown or unreadable folder marker.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
-
-#### `dohc members end`
-
-```sh
-dohc members end [options]
-```
-
-End membership for everyone. Members lose access; copies already on their computers stay.
-
-- `--everyone`: Required. Confirms that every member and admin loses access.
-
-With `--json`, prints `{ schemaVersion, status: "ready", view: { workspaceId, workspaceName, viewer, memberLevel, inviteLink, groupRules, folderRules, brokenMarkers?, people }, invitation?: { invitationEmail } | { invitationEmail: "limit", invitationEmailLimit } }` or `{ schemaVersion, status: "refused" }` or `{ schemaVersion, status: "done" }` or `{ schemaVersion, status: "group", name, level, memberLevel }`.
 
 ### `dohc document`
 
@@ -2759,11 +2451,10 @@ dohc chat create-group <name> [options]
 
 Create a Group and its folder, as New group does.
 
-The folder is the Group's name as a slug. A Group with the same name is refused. A Group made with --level has no folder. Choosing a level needs a connection.
+The folder is the Group's name as a slug. A Group with the same name is refused.
 
 - `--purpose <text>`: Say what the Group is for, in up to 200 characters.
 - `--type <posts|chat|both>`: Choose what the Group holds. The default is both.
-- `--level <post|view|none>`: Set what members can do in the Group as it is made. With none, members never see it.
 
 With `--json`, prints `{ schemaVersion, group: { kind, id, name, slug, purpose? } }`.
 
@@ -2892,7 +2583,7 @@ With `--json`, prints `{ schemaVersion, threadId, messageId, emoji, state }`.
 dohc chat delete <message> [options]
 ```
 
-Delete a message in a Group or a file's Comments: your own, or any as the owner or an admin.
+Delete a message in a Group or a file's Comments, in a workspace you own.
 
 This can't be undone. The message shows as deleted everywhere it syncs. People who already read it may keep a copy. It needs a workspace that syncs and a connection.
 
@@ -3110,7 +2801,7 @@ Returns `{ kind: "grant-updated" }`.
 
 Set the actions each workspace level gets in a Collection by default.
 
-defaults names view, comment, and edit operationIds, with revision and revisionSha256. Read them from permissions rules. An Admin runs list, describe, invoke, permissions, setGrant, removeGrant, and setDefaults in a workspace they joined. invoke runs reads, and a write needs a grant that holds it. View and Comment get only reads. No level gets an owner-only action.
+defaults names view, comment, and edit operationIds, with revision and revisionSha256. Read them from permissions rules. View and Comment get only reads. No level gets an owner-only action.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3538,14 +3229,13 @@ Each verb takes one JSON object that names workspaceId (or - to read the JSON fr
 
 #### `dohc app verifyFrontend`
 
-Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.
+Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.
 
-Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app). For a Personal app, from personalFolder in a joined workspace or a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve. For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle). For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve. Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated. Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click). dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 - `publicationId`: `SHA-256 hex`
-- `memberId`: `string`
 - `versionId`: `string`
 - `expectStartupBackend`: `({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[]`
 - `steps`: `({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[]`
@@ -3554,19 +3244,7 @@ Pass exactly one of appRoot (compile candidate without preparing an approval) or
 - `exampleData`: `boolean`
 - `personal`: `true`
 
-Returns `{ kind: "frontendVerified", ok, stage, target: { kind: "candidate", appRoot, sourceRevision? } | { kind: "publication", publicationId, appRoot, authorityRevision, audience?: "workspace", memberId? }, startupOk, stepsOk, handshake: { delivered, messageCount }, brokerCalls: { ok, op, operation?, status, rejectedBy?, reasonCode?, refusalCode? }[], steps: { kind, ok, index, code?, remedy? }[], diagnostics: { code, severity, detail?, path?, line?, column?, directive?, errorName?, op?, operation?, stepIndex?, remedy }[], externalRequestsBlocked }`.
-
-#### `dohc app readiness`
-
-Show whether a workspace app opens for each member now, and which actions each can run.
-
-Owner only. Reads the server's current state and changes nothing. Pass publicationId from dohc app list. state is active, withdrawn, taken-down, or membership-changed. Each Collection is ready, needs-approval, unbound, archived, inactive, or missing. The app opens only when state is active and every Collection is ready. Each member shows opens, a reason when it doesn't (outside-app-folder, no-collection-access, app-unavailable), and per Collection the access and actions they can run. Owner-only actions never appear for members. Optional memberId, from dohc members list, returns one member. Lists stop at 100 members and set membersIncomplete. Before you say a workspace app works for members, run dohc workspace status, then readiness, then verifyFrontend with publicationId and memberId.
-
-- `workspaceId`: `string`. Required.
-- `publicationId`: `SHA-256 hex`. Required.
-- `memberId`: `string`
-
-Returns `{ kind: "readiness", publicationId, authorityRevision, appRoot, sourceRevision, state, collections: { datasetId, alias?, name, state }[], members: { memberId, name, opens, reason?, collections }[], membersIncomplete?: true }`.
+Returns `{ kind: "frontendVerified", ok, stage, target: { kind: "candidate", appRoot, sourceRevision? } | { kind: "publication", publicationId, appRoot, authorityRevision }, startupOk, stepsOk, handshake: { delivered, messageCount }, brokerCalls: { ok, op, operation?, status, rejectedBy?, reasonCode?, refusalCode? }[], steps: { kind, ok, index, code?, remedy? }[], diagnostics: { code, severity, detail?, path?, line?, column?, directive?, errorName?, op?, operation?, stepIndex?, remedy }[], externalRequestsBlocked }`.
 
 #### `dohc app createLink`
 
@@ -3585,9 +3263,9 @@ Returns `{ kind: "linkCreated", shareId, grantId, selector: { paths, versionId }
 
 #### `dohc app personalFolder`
 
-Show your Personal app folder for a joined workspace or a canvas shared with you, and the apps in it.
+Show your Personal app folder for a canvas shared with you, and the apps in it.
 
-Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows. In a joined workspace, name a Collection by its datasetPath. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
+Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace. A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't. Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }. Set open to true to show the folder in your file manager.
 
 - `workspaceId`: `string`. Required.
 - `open`: `boolean`
@@ -3641,7 +3319,7 @@ Review the source and any Collection access it asks for, then approve. The app f
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
 
 #### `dohc app stage`
 
@@ -3715,37 +3393,37 @@ Returns `{ kind: "localLaunched", publicationId, url }`.
 
 #### `dohc app list`
 
-List apps on links, in a workspace or for one canvas recipient.
+List apps on links or for one canvas recipient.
 
-Pass canvasGrantId alone for the grant generation and included apps with their reference, publicationId and authorityRevision. Pass optional appRoot to filter to one app folder. listUnavailable means the server does not publish apps for this workspace. Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.
+Pass canvasGrantId alone for the grant generation and included apps with their reference, publicationId and authorityRevision. Pass optional appRoot to filter to one app folder. listUnavailable means the server does not publish apps for this workspace. Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those.
 
 - `workspaceId`: `string`. Required.
 - `canvasGrantId`: `string`
 - `appRoot`: `string`
 - `cursor`: `SHA-256 hex`
 
-Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, datasetBindings?, manifestUnavailable: false, movedToRoot?, successorPublicationId?, appRoot, sourceRevision } | { operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience, shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, datasetBindings?, manifestUnavailable: true })[], nextCursor }` or `{ kind: "canvasApps", generation, apps: { reference, publicationId, authorityRevision }[] }` or `{ kind: "listUnavailable" }`.
+Returns `{ kind: "listed", publications: ({ operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience: "link", shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, datasetBindings?, manifestUnavailable: false, movedToRoot?, successorPublicationId?, appRoot, sourceRevision } | { operatorTakedown?, approvalProvenance?, publicationId, authorityRevision, createdAtMs?, audience: "link", shareId, grantId, active, linkCurrent, collectionCapability, datasetCapabilities, datasetBindings?, manifestUnavailable: true })[], nextCursor }` or `{ kind: "canvasApps", generation, apps: { reference, publicationId, authorityRevision }[] }` or `{ kind: "listUnavailable" }`.
 
 #### `dohc app prepare`
 
-Prepare an app for a link, a canvas recipient or workspace members.
+Prepare an app for a link or a canvas recipient.
 
-For a link, shareId and grantId come from createLink. Review the result, then approve. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it. For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.
+For a link, shareId and grantId come from createLink. Review the result, then approve. For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
-- `audience`: `"workspace"`
+- `audience`: `"unlinked"`
 - `canvas`: `{ reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }`
 - `shareId`: `string`
 - `grantId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "canvasPrepared", approvalId, candidateDigest, appRoot, sourceRevision, capabilities, canvas: { reference, generation, expectedCurrentPublicationId }, shareId, grantId, externalNetwork: false }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "canvasPrepared", approvalId, candidateDigest, appRoot, sourceRevision, capabilities, canvas: { reference, generation, expectedCurrentPublicationId }, shareId, grantId, externalNetwork: false }`.
 
 #### `dohc app approve`
 
 Publish a prepared app.
 
-Set `approvalId` to `approvalId` from `prepare`. Set `candidateDigest` to `candidateDigest` from `prepare`. Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink. An app for members returns no appQuery. For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Set `approvalId` to `approvalId` from `prepare`. Set `candidateDigest` to `candidateDigest` from `prepare`. Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink. For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `approvalId`: `UUID`. Required.
@@ -3836,7 +3514,7 @@ Review the result, then approve.
 - `workspaceId`: `string`. Required.
 - `publicationId`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access } | "workspace", sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }`.
 
 #### `dohc app users`
 

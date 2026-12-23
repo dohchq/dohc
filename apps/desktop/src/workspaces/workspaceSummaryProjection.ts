@@ -107,10 +107,6 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
       ...(!damaged && recordedShareSelector(raw.grantedSelector)?.wholeWorkspace === true
         ? {
             membership: true as const,
-            ...(raw.role === "admin" || raw.role === "member" ? { role: raw.role } : {}),
-            ...(boundedString(raw.membersWorkspaceId, 1, 200) !== null
-              ? { membersWorkspaceId: raw.membersWorkspaceId }
-              : {}),
             ...storedFileLevels(raw),
             ...storedGroupLevels(raw, pinned, level),
           }

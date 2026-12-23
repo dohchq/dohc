@@ -630,9 +630,6 @@ const openedRequests = new WeakSet<AgentsOpen>();
  */
 export function AgentList(props: {
   workspaceId: string;
-  // A joined workspace's id on the relay. Its agent link names this id, not
-  // the copy's own.
-  membersWorkspaceId?: string;
   // What the open workspace goes by, for its agent link.
   workspaceName: string;
   settings: DesktopUserSettings;
@@ -675,7 +672,7 @@ export function AgentList(props: {
   const listening = useAgentsListening();
   // Opening Settings › Agents reads the relay again.
   const personal = usePersonalAgents(workspaceId, true);
-  const linkWorkspaceId = props.membersWorkspaceId ?? workspaceId;
+  const linkWorkspaceId = workspaceId;
   // What the read failures below have told this workspace's Notices. It
   // outlives the list while a page is open.
   const reportedAccounts = useMemo(() => new Map<string, string>(), [workspaceId]);

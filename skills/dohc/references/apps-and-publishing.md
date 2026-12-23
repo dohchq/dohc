@@ -128,7 +128,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Verifying an app frontend (`dohc_publish_app` `verifyFrontend`)
 
-`verifyFrontend` works in a workspace you own, and for a Personal app in a workspace you joined or on a canvas shared with you: pass `personal: true` and its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions, against an empty copy built from the Collection rule files synced to your workspace. In a joined workspace it fails with `collection_rules_unavailable` when those files are hidden from you, still syncing, or differ from the rules the owner approved. A canvas share never holds its lists' rule files, so there an app that uses a shared list fails with `collection_rules_unavailable` once the frontend compiles; go on to `prepareLocal` and `approve`. Without `personal`, `appRoot` names an app in the shared folder: in a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication, or a workspace-audience app's served bundle; add `memberId` to run as one member's actions). Specify exactly one of `appRoot` or `publicationId`.
+`verifyFrontend` works in a workspace you own, and for a Personal app on a canvas shared with you: pass `personal: true` and its `appRoot` from `personalFolder`, on Main. A Personal app runs only your own actions. A canvas share never holds its lists' rule files, so there an app that uses a shared list fails with `collection_rules_unavailable` once the frontend compiles; go on to `prepareLocal` and `approve`. Without `personal`, `appRoot` names an app in the shared folder: in a share you received, pass the app's `appRoot`; it runs at your share level against an empty copy built from the rule files in the share, never the owner's approved rules, and warns with `collection_rules_as_shared`. When the share doesn't hold those files, the frontend still compiles and verification fails with `collection_rules_not_shared`. Apps that call outside services can't be verified there. Before publishing or handing an app to a user, verify its compiled frontend inside dohc's real sandboxed document, CSP, and `dohc-app-channel` broker with `{ action: "verifyFrontend", workspaceId, appRoot }` (candidate source) or `{ action: "verifyFrontend", workspaceId, publicationId }` (active local publication). Specify exactly one of `appRoot` or `publicationId`.
 
 - Runs completely offline against a fresh, empty ephemeral Collection database (never reads or mutates live Collection rows, uploaded files, or workspace files).
 - Catches manifest/input errors, bundle compile errors, CSP violations (inline scripts, native form submission without `event.preventDefault()`), uncaught page/console errors, broken `dohc-app-channel` handshakes, malformed broker messages, and unapproved operations.
@@ -136,7 +136,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
   - `expectStartupBackend`: array of `{ op?, operation?, status?, refusalCode? }` expected during startup.
   - `steps`: ordered UI checks (`{ kind: "waitFor", selector, textIncludes? }`, `{ kind: "fill", selector, value }`, `{ kind: "click", selector, expectBackend? }`).
   - `timeoutMs`: `1000`–`30000` (default `10000`).
-  - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind; with `memberId`, only actions that member holds. `{ kind: "record", fields }` adds a Document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
+  - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind. `{ kind: "record", fields }` adds a Document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
   - `exampleData: true`: adds 3 made-up rows to each table through the Collection's generated add action, or 3 records to a Document Collection. A Collection with custom actions, or a table with a required file or relation field, gets none and an `example_data_skipped` warning. The owner's Preview offers the same rows under **With example data**.
 - Use `dohc_test_app` for quick folder detection and entry presence checks; use `verifyFrontend` to compile and run the frontend end to end against an ephemeral Collection that starts empty unless you add `seed` or `exampleData`.
 
@@ -198,7 +198,7 @@ An owner can share a reviewed Main build with one person already invited to a ca
 3. **Approve**: `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId` and `appQuery` (`?app=<publicationId>`).
 4. Append `appQuery` before the `#` fragment of the share link URL. Keep the share link secret out of workspace files and dohc requests.
 
-A share link URL is a bearer credential at its stated access level: anyone holding it can use it. An app for members returns no `appQuery`. Rotating a link stays in the desktop. `agentLabel` values are what the agent declares, shown as provenance.
+A share link URL is a bearer credential at its stated access level: anyone holding it can use it. Rotating a link stays in the desktop. `agentLabel` values are what the agent declares, shown as provenance.
 
 ### One-step deploy and rollback (`dohc_publish_app` `deploy`, `rollback`)
 
@@ -210,13 +210,13 @@ For an update whose access is unchanged, `deploy` does verify + prepare + approv
 
 A Room agent can only `deploy` what the owner already shares with unchanged access and no likely secrets, and it can never confirm a `deployReview`. `rollback` is unavailable to Room agents since every rollback needs owner review.
 
-## Personal apps (in a workspace you joined or on a canvas shared with you)
+## Personal apps (on a canvas shared with you)
 
-"Personal app" means a private local app on work someone else owns: a workspace you joined (`role: "joined"` in `dohc_workspace_status` or `dohc workspace status`), or a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
+"Personal app" means a private local app on work someone else owns: a canvas someone shared with you by name. A named share qualifies until it ends. Copies opened from a share link don't build Personal apps, and neither do shares of a saved version. It does not apply to a workspace you own (`role: "owner"`), even if that workspace is named "Personal".
 
-In a workspace you joined, you can open workspace apps published by the owner (`dohc_list_member_apps`). In either, you can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
+You can build private Personal apps on this computer. `personalFolder` returns your Personal app folder on this computer. `prepareLocal`, `listLocal`, and `checkLocal` take one of its subfolders as `appRoot`, `verifyFrontend` takes it with `personal: true`, and `approve`, `cancel`, `launchLocal`, and `withdraw` work as they do in a workspace you own. A Personal app stays on this computer, never syncs, and runs only the Collection actions your own access allows.
 
-In a joined workspace, name a Collection in `app.publish.json` by its `dataset.json` path. On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
+On a canvas shared with you, name a list the share includes by its `datasetId`, from `dohc_links_work` and the `dohc_collection_access` `describe`, which also lists the actions you can use:
 
 ```json
 { "dataset": { "kind": "dataset", "datasetId": "<datasetId>", "operations": ["listTrips"] } }
@@ -228,7 +228,7 @@ The share's level caps what the app does: changing records needs the share at Ed
 
 When the person wants the canvas's owner to have the app, send it with `{ action: "offer", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Ask the person first: the owner, and everyone on the canvas once it's accepted, can read the app's files. The person can also choose **Offer an app** above the canvas.
 
-- It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app. In a joined workspace, share the app with members instead.
+- It needs a canvas shared with them by name at Edit, and an `app.publish.json` in the app.
 - It sends only the app's files, never list records. It stops if one looks like it holds a secret or sits outside the app's folder.
 - If the folder has data or images, list the app's files in `inputs`. Without that list, dohc can't tell them from the person's own files, so it refuses to send the app.
 - The owner sees which lists the app asks for, then accepts or declines. Accepting adds the files to the canvas. It runs nothing and grants nothing: the owner still reviews the app before opening it.
@@ -236,26 +236,13 @@ When the person wants the canvas's owner to have the app, send it with `{ action
 - `state` is `open` until the owner decides. Reuse `operationId` to retry. If you change the app, a retry sends a new offer.
 - If the canvas already has something with that name, rename the app's folder and offer it again.
 
-## Opening an app on another device and publishing to workspace members (`dohc_publish_app`)
+## Opening an app on another device (`dohc_publish_app`)
 
 Apps reach other devices in three distinct ways:
 
 - **Owner's other desktop**: syncs the workspace's files and approves the app locally (`boundApps` `scope: "local"`).
-- **Owner's phone (including solo workspaces with no members)**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. If someone else can edit the app, or could, it goes to the phone only after the owner approves that exact source on their computer. `app list` only lists `link` and `workspace` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
-- **Workspace with invited members (`audience: "workspace"`)**: requires at least one invited member on the workspace (a solo workspace refuses with a conflict until someone is invited):
-  1. **Prepare**: `{ action: "prepare", workspaceId, appRoot, audience: "workspace" }` -> returns `approvalId`, `candidateDigest`. Omit `shareId` and `grantId`.
-  2. **Approve**: `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
-  3. **Verify that members can open and use it** before you say the app works. Don't ask a person to test it on their phone:
-     - Check `dohc_workspace_status` (`dohc workspace status`) shows `sync.caughtUp`.
-     - Call `dohc_publish_app` `{ action: "readiness", workspaceId, publicationId }` (`dohc app readiness`). It reads the server's current state and changes nothing. The app opens only when `state` is `"active"` and every `collections[].state` is `"ready"`. Each `members[]` entry, keyed by `memberId` from `dohc members list`, shows `opens`, a `reason` when it doesn't (`outside-app-folder`, `no-collection-access`, `app-unavailable`), and per Collection the `access` and `operations` that member can run. An action the app needs that's missing for a member means it fails for them. Fix it with workspace defaults (step 5) or a data grant, not by asking the member.
-     - Call `dohc_publish_app` `{ action: "verifyFrontend", workspaceId, publicationId, memberId, steps }`. It runs the exact bundle the server serves members, against an empty ephemeral Collection, and lets backend calls run only that member's actions. It creates no link, uses no member credential, and never touches live records. It stops with `publication_not_ready` or `member_cannot_open` when readiness says members can't open the app.
-     - Call `dohc_list_member_apps` (`dohc member-apps list`) to confirm the signed-in account can open the official `kind: "workspace"` app and read its `url`.
-     - Call `dohc_publish_app` `{ action: "list", workspaceId, appRoot }` (`dohc app list`) to inspect active `audience: "workspace"` publications, their `sourceRevision` (compare with `source.sourceRevision` from `checkLocal`), and their bound `datasetCapabilities[].operations`.
-     - Call `dohc_dataset` `{ action: "permissions", workspaceId, datasetPath }` (`dohc dataset permissions`) to confirm `place.kind === "server"`, `boundApps` shows `status: "compatible"`, and `defaults` is current (matching `rules.revisionSha256` proves defaults are active; compatible revisions such as a Collection rename can also preserve defaults pinned to an earlier approved revision).
-  4. **Operation access in a workspace-audience app**:
-     - **Owner** (on any device signed in as the workspace owner): gets every bound operation in the app (`owner`, `helper`, and `link`).
-     - **Member (including an Admin)**: opens the app only while they can see the app folder, its inputs, and every bound Collection. Below Edit, they run only read-only actions. Never gets `owner`-only actions. Gets only bound operations present in the cumulative workspace defaults for their effective level (`view` gets `view`; `comment` gets `view` + `comment`; `edit` gets `view` + `comment` + `edit`) or in their current explicit `kind: "data"` grant. Even `access: "link"` operations must appear in those defaults or a grant. Defaults pinned to an incompatible revision grant nothing. Admins get read access to direct Collection queries (`dohc_collection_access`), not extra operations inside a workspace-audience app.
-  5. Set defaults with `dohc_dataset` `{ action: "setDefaults", workspaceId, datasetPath, defaults: { view, comment, edit, revision, revisionSha256 } }`. Defaults never include owner-only actions, and `view` and `comment` defaults are read-only. Take `revision`, `revisionSha256`, and the actions to choose from out of `permissions` `rules`. An Admin of a workspace they joined does the same with `dohc_collection_access`.
+- **Owner's phone**: dohc Desktop auto-publishes an `audience: "owner"` version to the server when the workspace is caught up. If someone else can edit the app, or could, it goes to the phone only after the owner approves that exact source on their computer. `app list` only lists `link` publications. For apps bound to a Collection, check `dataset permissions` `boundApps` for `scope: "owner"` and `status: "compatible"` (apps without Collection bindings have no `boundApps` entry, and phone launch checks approval separately). The owner gets every bound operation (`owner`, `helper`, and `link`).
+- **People you share it with**: publish it on a share link (above), or include it in a canvas you share with someone.
 
 ## Re-approving apps after a standalone Collection migration
 

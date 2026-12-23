@@ -2734,7 +2734,14 @@ function PublicationDialog(
                       }}
                       className="mt-2 w-full rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] text-ink focus:border-ink"
                     >
-                      {links.length === 0 ? <option value="">No share links yet</option> : null}
+                      {links.length === 0 ? (
+                        <option value="">No share links yet</option>
+                      ) : selected === "" ? (
+                        // No link is chosen, so none shows as chosen.
+                        <option value="" disabled>
+                          Choose a link
+                        </option>
+                      ) : null}
                       {links.map((link) => (
                         <option key={link.grantId} value={link.grantId}>
                           {linkLabel(link, links)}

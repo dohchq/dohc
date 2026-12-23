@@ -387,11 +387,6 @@ export const WorkspaceSummary = z.object({
         .array(z.string().min(1).max(4096))
         .max(MAX_CANVAS_SHARE_LISTS)
         .optional(),
-      // A membership's role as the relay last named it. It shows admin actions
-      // before the next check; the relay decides each one.
-      role: z.enum(["admin", "member"]).optional(),
-      // The owner's workspace id on the relay, which a membership's agent link names.
-      membersWorkspaceId: OPAQUE_ID.optional(),
       // A membership's file levels from its stored reach: the root level plus
       // each folder whose rule differs from its parent. Main enforces every
       // write either way.
@@ -7158,8 +7153,7 @@ export type CheckSharedViewAccessPayload = z.infer<typeof CheckSharedViewAccessP
 export const CheckSharedViewAccessResult = z.object({
   status: z.enum(["current", "ended", "unverified", "needs-reopen"]),
   access: z.enum(["view", "comment", "edit"]).optional(),
-  // A membership's role, and whether this check changed its level.
-  role: z.enum(["admin", "member"]).optional(),
+  // Whether this check changed a membership's level.
   levelChanged: z.literal(true).optional(),
   // Who changed it, as the relay recorded the change. Only with levelChanged.
   levelChangedBy: z.string().min(1).optional(),

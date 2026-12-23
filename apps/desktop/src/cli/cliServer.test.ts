@@ -2528,7 +2528,9 @@ describe("CLI socket server", () => {
           await expect(remove(cliMessageId(message.id), unnamed())).rejects.toThrow(
             unnamedRefusal,
           );
-          await expect(remove("msg-missing", unnamed())).rejects.toThrow("no such message");
+          await expect(remove("msg-missing", unnamed())).rejects.toThrow(
+            "no such thread or message",
+          );
           expect(deleted).toEqual([]);
           // A person's own CLI deletes as before.
           await expect(
@@ -2536,11 +2538,9 @@ describe("CLI socket server", () => {
           ).resolves.toMatchObject({ deleted: true });
         });
 
-        it("refuses a delete in a received canvas's Room", async () => {
+        it("refuses a delete of another's message in a received canvas's Room", async () => {
           const { message } = await receivedRoomAsks();
-          await expect(remove(cliMessageId(message.id))).rejects.toThrow(
-            "Delete messages in a workspace you own that syncs.",
-          );
+          await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);
         });
 
