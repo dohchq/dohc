@@ -1292,6 +1292,9 @@ enum BaseRepairPhase<'a> {
 
 /// What an ordinary pass fetched and read before it applied.
 struct OrdinaryFetch {
+    /// This origin's last journaled sequence when the apply began. A later
+    /// one reaches the relay only after every op the pass holds.
+    local_head: i64,
     reference_page: (Vec<WorkReferenceMapping>, Option<String>, bool),
     identity: crate::SyncIdentity,
     queued: Vec<ReplicationEnvelope>,
@@ -2992,6 +2995,15 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             Some((Fetched::Ordinary(fetch), progress)) => (fetch, progress),
             _ => return Err(RelayError::InvalidResponse),
         };
+        progress.unadmitted_bases.extend(
+            bases_journaled_after(
+                store,
+                workspace_id,
+                &fetch.identity.origin_id,
+                fetch.local_head,
+            )
+            .map_err(local)?,
+        );
         let pass = match self.apply_pulled(
             store,
             cache,
@@ -3557,9 +3569,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     crate::ydoc_origination::can_originate_local_bases_in_tx(conn, workspace_id)
                 })
                 .map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete))
+            let local_head =
+                local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
+            Ok::<_, RelayError>((unadmitted, complete, local_head))
         })();
-        let (unadmitted, bootstrap_complete) = match prepared_state {
+        let (unadmitted, bootstrap_complete, local_head) = match prepared_state {
             Ok(state) => state,
             Err(error) => {
                 held_ops.truncate(fetched);
@@ -3579,6 +3593,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         );
         Ok((
             Box::new(OrdinaryFetch {
+                local_head,
                 reference_page: prepared.reference_page.clone(),
                 identity,
                 queued,
@@ -7982,6 +7997,54 @@ fn list_workspace_origins(
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(SyncError::corrupt)
     })
+}
+
+/// The documents whose active base this origin journaled only after `head`,
+/// with no relay position yet.
+fn bases_journaled_after(
+    store: &EngineStore,
+    workspace_id: &str,
+    origin_id: &str,
+    head: i64,
+) -> Result<crate::ydoc_apply::UnadmittedBases, SyncError> {
+    if local_max_origin_seq(store, workspace_id, origin_id)? <= head {
+        return Ok(Default::default());
+    }
+    let rows: Vec<(String, String, String, i64)> = store.read_with(|conn| {
+        conn.prepare_cached(
+            "SELECT c.version_id,c.object_id,c.lineage_claim_id,c.origin_seq \
+               FROM ydoc_base_relay_candidates c \
+               JOIN ydoc_docs d USING (workspace_id,version_id,object_id,lineage_claim_id) \
+              WHERE c.workspace_id=?1 AND c.origin_id=?2 AND c.origin_seq>?3 \
+                AND d.base_relay_seq IS NULL AND d.base_relay_confirmed_absent=0 \
+                AND NOT EXISTS (SELECT 1 FROM ydoc_base_relay_candidates e \
+                  WHERE e.workspace_id=c.workspace_id AND e.version_id=c.version_id \
+                    AND e.object_id=c.object_id AND e.lineage_claim_id=c.lineage_claim_id \
+                    AND NOT (e.origin_id=?2 AND e.origin_seq>?3))",
+        )
+        .and_then(|mut statement| {
+            statement
+                .query_map(params![workspace_id, origin_id, head], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect()
+        })
+        .map_err(SyncError::corrupt)
+    })?;
+    let mut bases = crate::ydoc_apply::UnadmittedBases::new();
+    for (version_id, object_id, lineage_claim_id, origin_seq) in rows {
+        let key = dohc_engine_collab::DocKey::new(workspace_id, &version_id, &object_id)
+            .map_err(SyncError::corrupt)?;
+        bases
+            .entry(key)
+            .or_insert_with(|| crate::ydoc_apply::UnadmittedBase {
+                lineage_claim_id,
+                candidates: Vec::new(),
+            })
+            .candidates
+            .push((origin_id.to_owned(), origin_seq));
+    }
+    Ok(bases)
 }
 
 /// The highest sequence `origin_id` wrote here. A hosted replica's own lines
