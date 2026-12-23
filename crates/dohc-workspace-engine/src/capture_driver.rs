@@ -3036,6 +3036,15 @@ impl DriverEnv for RealEnv {
         if let Some(probe) = &self.apply_probe {
             probe.record_layer_start();
         }
+        // This look consumed no identity for a file its seed already matched.
+        if self.self_writes.any_pending(&self.workspace_id)
+            && let Ok(Some(seen)) = fresh.files.handle().stat_hints(None).await
+        {
+            let (self_writes, workspace_id) = (self.self_writes.clone(), self.workspace_id.clone());
+            let forget = move || self_writes.found_in_place(&workspace_id, &seen.entries);
+            // A closed actor makes no more writes, so there is nothing to keep apart.
+            let _ = self.actor.between_writes(forget).await;
+        }
         self.set_live_files(Some(fresh.files.handle()));
         // The baseline paired every settled file, so the next open can reuse
         // them even if this session ends before a throttled write.

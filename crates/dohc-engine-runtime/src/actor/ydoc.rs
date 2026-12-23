@@ -4671,10 +4671,16 @@ fn ydoc_settle_attempt_on_store(
         JobOutcome::Blocked => {
             // This is the same crash-consistent state as dying after the
             // marker/job commit: the write is durably pending and will land
-            // once containment is restored. Keep both the advanced marker and
-            // the self-write registration, and report the committed settle —
-            // but say plainly that disk did not move, so no caller reports the
-            // document as saved over an artifact that never changed.
+            // once containment is restored. Keep the advanced marker and
+            // report the committed settle — but say plainly that disk did not
+            // move, so no caller reports the document as saved over an
+            // artifact that never changed. The retry records the suppression
+            // identity again before its replace.
+            self_writes.retract(
+                &key.workspace_id,
+                &write.snapshot.path,
+                &write.snapshot.blob_sha256,
+            );
             materialized = false;
         }
         JobOutcome::Conflict | JobOutcome::Superseded => {
