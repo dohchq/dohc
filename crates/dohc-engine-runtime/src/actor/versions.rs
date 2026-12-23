@@ -6,7 +6,7 @@ use super::materialization::{
 };
 use super::switch_files::{
     SkippedFile, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
-    switch_blocks, unwritten_files,
+    switch_blocks, target_kind, unwritten_files,
 };
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
@@ -627,7 +627,7 @@ fn keep_folder_writes_the_switch_clears(
             left_out.push(SkippedFile {
                 path: path.to_owned(),
                 operation: MaterializationOperation::Write,
-                secret,
+                kind: target_kind(secret),
                 unreadable: false,
             });
         }
@@ -1115,7 +1115,7 @@ fn plan_plaintext_switch(
                         skipped.push(SkippedFile {
                             path: snapshot.path.clone(),
                             operation: MaterializationOperation::Write,
-                            secret: false,
+                            kind: kind(&snapshot.path),
                             unreadable: state == ProjectionTargetState::Unreadable,
                         });
                     }
@@ -1180,9 +1180,9 @@ fn plan_plaintext_switch(
             else {
                 if state == ProjectionTargetState::Unreadable {
                     skipped.push(SkippedFile {
+                        kind: kind(&path),
                         path,
                         operation: MaterializationOperation::Delete,
-                        secret: false,
                         unreadable: true,
                     });
                 }
@@ -1318,7 +1318,7 @@ fn plan_secret_switch(
                     skipped.push(SkippedFile {
                         path: stat.path.clone(),
                         operation: MaterializationOperation::Write,
-                        secret: true,
+                        kind: ProjectionTargetKind::Secret,
                         unreadable: state == ProjectionTargetState::Unreadable,
                     });
                 }
@@ -1391,7 +1391,7 @@ fn plan_secret_switch(
                 skipped.push(SkippedFile {
                     path: stat.path,
                     operation: MaterializationOperation::Delete,
-                    secret: true,
+                    kind: ProjectionTargetKind::Secret,
                     unreadable: true,
                 });
             }

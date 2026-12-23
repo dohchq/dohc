@@ -10,6 +10,7 @@ use serde_json::json;
 
 const FILM: &str = "film.mov";
 const LARGE: usize = 11 * FILE_PART_BYTES;
+const MIB: u64 = 1024 * 1024;
 
 fn content(edit: u8) -> Vec<u8> {
     let mut bytes = vec![0xff; LARGE];
@@ -33,6 +34,12 @@ async fn save(home: &Home, path: &str, bytes: &[u8]) {
 
 fn head(home: &Home, version: &str, path: &str) -> Option<String> {
     home.head(version, path).map(|(sha256, _)| sha256)
+}
+
+/// The refusal of a switch that a file past `limit` stops.
+fn too_large(path: &str, bytes: u64, limit: u64) -> String {
+    let file = json!({"path": path, "byteLength": bytes, "limitBytes": limit});
+    json!({"blocked": [{"reason": "too-large", "count": 1, "files": [file]}]}).to_string()
 }
 
 /// A folder with the tracked film and an untracked file of the same size.
@@ -241,12 +248,100 @@ async fn a_switch_keeps_a_file_whose_stored_parts_are_damaged() {
 
 /// A switch replaces what it can read, and no History holds this file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_switch_leaves_an_untracked_large_file_alone() {
+async fn an_untracked_large_file_stops_a_switch_that_would_replace_it() {
     let home = home_with_film().await;
     save(&home, "clip.mov", &[0xff, 1]).await;
     let draft = home.create_version("Draft").await;
     save(&home, "clip.mov", &content(7)).await;
     assert_eq!(head(&home, &draft, "clip.mov"), None);
-    home.switch("main").await.unwrap();
+    let refused = home.switch("main").await.unwrap_err();
+    assert_eq!(refused, too_large("clip.mov", LARGE as u64, 10 * MIB));
+    assert_eq!(home.active().await, draft);
     assert_eq!(home.disk("clip.mov"), Some(content(7)));
+}
+
+/// The limit in the refusal is the one a tracked file has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tracked_file_past_its_limit_stops_a_switch_that_would_replace_it() {
+    const PAST: u64 = 65 * MIB;
+    let home = home_with_film().await;
+    let draft = home.create_version("Draft").await;
+    save(&home, FILM, &content(2)).await;
+    std::fs::File::options()
+        .write(true)
+        .open(home.root().join(FILM))
+        .unwrap()
+        .set_len(PAST)
+        .unwrap();
+    home.settle(&[FILM]);
+    let refused = home.switch("main").await.unwrap_err();
+    assert_eq!(refused, too_large(FILM, PAST, 64 * MIB));
+    assert_eq!(home.active().await, draft);
+    assert_eq!(
+        std::fs::metadata(home.root().join(FILM)).unwrap().len(),
+        PAST
+    );
+}
+
+/// A switch still has to replace or delete the film, which a player has open.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_file_in_use_is_named_as_open() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+    let mut home = home_with_film().await;
+    let edited = home.create_version("Edited").await;
+    save(&home, FILM, &content(2)).await;
+    let without = home.create_version("Without").await;
+    std::fs::remove_file(home.root().join(FILM)).unwrap();
+    home.look().await;
+    assert_eq!(head(&home, &without, FILM), None);
+    for (from, to, shows) in [
+        (&edited, "main", Some(content(1))),
+        (&edited, &without, None),
+    ] {
+        home.switch(from).await.unwrap();
+        home.switch(to).await.unwrap();
+        home.close().await;
+        let waits = crate::capture_after_switch::store(&home)
+            .execute(
+                "UPDATE materialization_jobs SET status = 'pending' \
+                 WHERE rowid = (SELECT MAX(rowid) FROM materialization_jobs \
+                   WHERE target_path = ?1 AND job_id GLOB 'version-switch-*')",
+                [FILM],
+            )
+            .unwrap();
+        assert_eq!(waits, 1);
+        std::fs::write(home.root().join(FILM), content(2)).unwrap();
+        let in_use = std::fs::File::options()
+            .read(true)
+            .share_mode(SHARE_READ)
+            .open(home.root().join(FILM))
+            .unwrap();
+        home.reopen().await;
+
+        let same = json!({"workspaceId": WS, "versionId": to});
+        let answer = home
+            .try_call("versions.setActive", same.clone())
+            .await
+            .unwrap_err();
+        let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+        let files = json!([{"path": FILM}]);
+        assert_eq!(
+            answer["unwritten"],
+            json!([{"reason": "old-text", "count": 1, "files": files}])
+        );
+        let next = json!({"workspaceId": WS, "name": "Next", "fromVersionId": to});
+        let refused = home
+            .try_call("versions.createNamed", next)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&refused).unwrap(),
+            json!({"blocked": [{"reason": "open", "count": 1, "files": files}]})
+        );
+        drop(in_use);
+        home.call("versions.setActive", same).await;
+        assert_eq!(home.disk(FILM), shows);
+    }
 }

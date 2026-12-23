@@ -5,7 +5,10 @@ use super::materialization::{SelfWriteRecorder, replay_for_fence, switch_job_mat
 use super::versions::{SwitchProjection, is_folder, load_projection_secret_key};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::SecretDataKey;
-use dohc_engine_domain::{MAX_SECRET_FILE_BYTES, SecretFileStore, VersionRecord};
+use dohc_engine_domain::{
+    MAX_SECRET_FILE_BYTES, SecretFileStore, VersionRecord, captures_large_file,
+    get_active_version_in,
+};
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::policy::names_env_template;
 use dohc_engine_files::{
@@ -90,7 +93,8 @@ impl VersionSwitch {
 pub(super) struct SkippedFile {
     pub(super) path: String,
     pub(super) operation: MaterializationOperation,
-    pub(super) secret: bool,
+    /// How the planner read it, which sets how large it may be.
+    pub(super) kind: ProjectionTargetKind,
     /// It exists but did not open.
     pub(super) unreadable: bool,
 }
@@ -210,12 +214,40 @@ fn is_secret_job(job_id: &str) -> bool {
     is_secret_switch_job(job_id) || job_id.starts_with("secret-mat_")
 }
 
-fn target_kind(secret: bool) -> ProjectionTargetKind {
+pub(super) fn target_kind(secret: bool) -> ProjectionTargetKind {
     if secret {
         ProjectionTargetKind::Secret
     } else {
         ProjectionTargetKind::Plaintext
     }
+}
+
+/// How to read what is at the path of a write that waits. A large file that
+/// the active version does not track is one to delete while History has it.
+fn waiting_target_kind(
+    store: &EngineStore,
+    workspace_id: &str,
+    probe: &ProjectionProbe,
+    job: &MaterializationJob,
+) -> Result<ProjectionTargetKind, RuntimeError> {
+    let path = &job.target_path;
+    if is_secret_job(&job.job_id) {
+        return Ok(ProjectionTargetKind::Secret);
+    }
+    let tracked = store.read_with(|connection| {
+        let active = get_active_version_in(connection, workspace_id)?;
+        captures_large_file(connection, workspace_id, &active.version_id, path)
+    })?;
+    let large = tracked
+        || match probe.probe(path, ProjectionTargetKind::LargeFile) {
+            ProjectionTargetState::Binary { sha256 } => store.holds_content(&sha256)?,
+            _ => false,
+        };
+    Ok(if large {
+        ProjectionTargetKind::LargeFile
+    } else {
+        ProjectionTargetKind::Plaintext
+    })
 }
 
 fn change_block(block: ChangeBlock) -> SwitchBlock {
@@ -226,12 +258,18 @@ fn change_block(block: ChangeBlock) -> SwitchBlock {
 }
 
 /// Why History cannot keep what is at `path`, if it cannot.
-fn unsaveable_block(probe: &ProjectionProbe, path: &str, secret: bool) -> Option<SwitchBlock> {
-    Some(match probe.unsaveable(path, target_kind(secret))? {
-        Unsaveable::TooLarge { bytes, .. } if secret => SwitchBlock::TooLarge {
-            bytes,
-            limit: MAX_SECRET_FILE_BYTES as u64,
-        },
+fn unsaveable_block(
+    probe: &ProjectionProbe,
+    path: &str,
+    kind: ProjectionTargetKind,
+) -> Option<SwitchBlock> {
+    Some(match probe.unsaveable(path, kind)? {
+        Unsaveable::TooLarge { bytes, .. } if kind == ProjectionTargetKind::Secret => {
+            SwitchBlock::TooLarge {
+                bytes,
+                limit: MAX_SECRET_FILE_BYTES as u64,
+            }
+        }
         Unsaveable::TooLarge { bytes, limit } => SwitchBlock::TooLarge { bytes, limit },
         Unsaveable::NotAFile => SwitchBlock::Unsaveable,
     })
@@ -271,7 +309,7 @@ pub(super) fn switch_blocks(
 ) -> Result<Vec<BlockedFile>, RuntimeError> {
     let mut blocked = Vec::new();
     for file in skipped.iter().filter(|file| !file.unreadable) {
-        if let Some(block) = unsaveable_block(probe, &file.path, file.secret) {
+        if let Some(block) = unsaveable_block(probe, &file.path, file.kind) {
             blocked.push(BlockedFile {
                 path: file.path.clone(),
                 block,
@@ -356,7 +394,13 @@ pub(super) fn unwritten_files(
         let secret = is_secret_job(&job.job_id);
         let mut holds = LeftHolding::OldText;
         if let Some(probe) = &probe {
-            let state = probe.probe(path, target_kind(secret));
+            // This only reads, so it can read past the capture cap.
+            let kind = if secret {
+                ProjectionTargetKind::Secret
+            } else {
+                ProjectionTargetKind::LargeFile
+            };
+            let state = probe.probe(path, kind);
             if history.shows(store, workspace_id, version_id, &state, job)? {
                 continue;
             }
@@ -386,10 +430,35 @@ pub(super) fn unwritten_files(
     Ok(files)
 }
 
+/// Why the write of `job` cannot land, if its file says.
+fn waiting_write_block(
+    probe: &ProjectionProbe,
+    job: &MaterializationJob,
+    kind: ProjectionTargetKind,
+) -> Option<SwitchBlock> {
+    let path = &job.target_path;
+    let state = probe.probe(path, kind);
+    // Asked first, because Windows says it may not open a folder.
+    if state == ProjectionTargetState::UntrackedContent
+        && let Some(block) = unsaveable_block(probe, path, kind)
+    {
+        return Some(block);
+    }
+    let change = PlannedChange {
+        path,
+        operation: job.operation,
+        exists: state != ProjectionTargetState::Absent,
+    };
+    // Its write has just retried.
+    let blocked = probe.blocked_changes(&[change], &NoBackoff).pop();
+    blocked.map(|(_, block)| change_block(block))
+}
+
 /// Why each write that already waited, and still does, cannot land. One that
 /// ended without writing waits no more: the scan records what is there.
 pub(super) fn waiting_write_blocks(
     store: &EngineStore,
+    workspace_id: &str,
     root_dir: &Path,
     failed: &[MaterializationJob],
 ) -> Result<Vec<BlockedFile>, RuntimeError> {
@@ -403,24 +472,13 @@ pub(super) fn waiting_write_blocks(
         if !waits || files.iter().any(|file| &file.path == path) {
             continue;
         }
-        let secret = is_secret_job(&job.job_id);
-        let block = probe.as_ref().and_then(|probe| {
-            let state = probe.probe(path, target_kind(secret));
-            // Asked first, because Windows says it may not open a folder.
-            if state == ProjectionTargetState::UntrackedContent
-                && let Some(block) = unsaveable_block(probe, path, secret)
-            {
-                return Some(block);
+        let block = match &probe {
+            Some(probe) => {
+                let kind = waiting_target_kind(store, workspace_id, probe, job)?;
+                waiting_write_block(probe, job, kind)
             }
-            let change = PlannedChange {
-                path,
-                operation: job.operation,
-                exists: state != ProjectionTargetState::Absent,
-            };
-            // Its write has just retried.
-            let blocked = probe.blocked_changes(&[change], &NoBackoff).pop();
-            blocked.map(|(_, block)| change_block(block))
-        });
+            None => None,
+        };
         files.push(BlockedFile {
             path: path.clone(),
             block: block.unwrap_or(SwitchBlock::Unwritten),
