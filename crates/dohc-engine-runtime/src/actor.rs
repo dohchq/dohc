@@ -93,8 +93,8 @@ pub use versioned::{
 pub use versions::{ActiveVersionSwitch, HistoryPageRead};
 pub use ydoc::{
     ArtifactAssetDescriptor, YdocAppend, YdocCloseMaterialization, YdocCloseSessionOutcome,
-    YdocOpenProbe, YdocOpenState, YdocResyncState, YdocSeedMaterialization, YdocSettleOutcome,
-    YdocSettlement, YdocWriteState,
+    YdocOpenProbe, YdocOpenState, YdocPutSceneAsset, YdocResyncState, YdocSeedMaterialization,
+    YdocSettleOutcome, YdocSettlement, YdocWriteState,
 };
 
 use crate::error::RuntimeError;

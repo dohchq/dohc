@@ -33,6 +33,7 @@ import {
   GetCollectionRecordHistoryResult,
   RECORD_HISTORY_PAGE,
   engineYDocAdmissionOperations,
+  engineYDocImageOperations,
   engineYDocSaveOperations,
 } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
@@ -227,6 +228,7 @@ export function createWorkspaceEngineIpc<
     | "waitForAdmission"
     | "retrySave"
     | "readArtifactAsset"
+    | "addImage"
     | "applyUpdate"
     | "acknowledgeLineageReplacement"
     | "prepareOwnerHandoff"
@@ -1125,6 +1127,19 @@ export function createWorkspaceEngineIpc<
       {
         retryEngineYDocSave: (payload, { event }) =>
           engineYDocSessionIpc.retrySave(event.sender, payload),
+      },
+    );
+    registerOperations<typeof engineYDocImageOperations, Event, Operation>(
+      {
+        handle: registerHandler,
+        assertTrustedSender,
+        withActiveWorkspace: (event, workspaceId, inactiveMessage, work) =>
+          withRendererWorkspaceOperation(event.sender, workspaceId, inactiveMessage, work),
+      },
+      engineYDocImageOperations,
+      {
+        addEngineYDocImage: (payload, { event }) =>
+          engineYDocSessionIpc.addImage(event.sender, payload),
       },
     );
     registerHandler(CHANNELS.engineYDocOpen, async (event, payload) => {

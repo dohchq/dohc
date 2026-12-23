@@ -541,6 +541,28 @@ describe("ydoc.open result", () => {
     }
   });
 
+  it("reads what became of an added image, and refuses one stored outside the workspace", () => {
+    const asset = {
+      id: "image-1",
+      mimeType: "image/png",
+      created: 12,
+      ref: "assets/excalidraw/image.png",
+      sha256: "a".repeat(64),
+    };
+    for (const answer of [
+      { status: "stored", asset },
+      { status: "tooLarge", actualBytes: 12, limitBytes: 10 },
+    ]) {
+      expect(decodeYdocResult(YDOC_METHOD.putSceneAsset, answer)).toEqual(answer);
+    }
+    expect(() =>
+      decodeYdocResult(YDOC_METHOD.putSceneAsset, {
+        status: "stored",
+        asset: { ...asset, ref: "../outside.png" },
+      }),
+    ).toThrow(ProtocolShapeError);
+  });
+
   it("carries head and lineage through independently", () => {
     const decoded = decodeYdocResult(
       YDOC_METHOD.open,

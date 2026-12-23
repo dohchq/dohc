@@ -482,7 +482,7 @@ export function ComposerProblem({
 }
 
 /** The bar at the screen's bottom that rides the keyboard, reporting its height so the list's end clears it. */
-function Dock({
+export function Dock({
   onLayoutHeight,
   children,
 }: {

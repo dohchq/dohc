@@ -83,14 +83,17 @@ const newest = (read: CollectionRecord, held: CollectionRecord | undefined): Col
   held && (held.version ?? 0) > (read.version ?? 0) ? held : read;
 
 /** Undo's change: the prior value, at the saved version, under the rules the edit ran under, with a new key. */
-export function undoChange(last: RecordChange): FieldChange | null {
+export function undoChange(
+  last: RecordChange,
+  newKey: () => string = () => crypto.randomUUID(),
+): FieldChange | null {
   const { state } = last;
   if (!canUndo(last) || state.kind !== "saved") return null;
   return {
     ...last.change,
     value: state.priorValue ?? null,
     expectedVersion: state.version,
-    idempotencyKey: crypto.randomUUID(),
+    idempotencyKey: newKey(),
   };
 }
 

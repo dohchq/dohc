@@ -328,20 +328,16 @@ describe("sharing a canvas", () => {
     };
   }
 
-  it("reads only the linked phone Room and takes no posts", async () => {
+  it("reads and posts only to the linked phone Room under the current person's name", async () => {
     const { call, root, h, shareId, roomShareId, change } = await phoneRoom();
-    const later = chatMessageAppend("later", "fair", "Bring ink", { authorUserId: OWNER });
-    await appendLog(h, OWNER, WS, [logOp(later.opKind, later.payload)]);
     const first = await call();
     expect(first.status, await first.clone().text()).toBe(200);
     expect(first.headers.get("cache-control")).toContain("no-store");
     const page = await json(first);
     expect(page).toMatchObject({
+      canPost: true,
       olderCursor: null,
-      messages: [
-        { authorDisplayName: "Ada", authorKind: "human", messageId: "later" },
-        { authorDisplayName: "Ada", messageId: "announcement" },
-      ],
+      messages: [{ authorDisplayName: "Ada", messageId: "announcement" }],
     });
     for (const privateField of [
       roomShareId,
@@ -357,20 +353,43 @@ describe("sharing a canvas", () => {
     expect((await h(request(BEN, root))).status).toBe(404);
     expect((await call(undefined, root.replace(shareId, roomShareId))).status).toBe(404);
     expect((await call(undefined, root + "?since=1")).status).toBe(400);
-    expect((await call({ id: "first", body: "I'll bring ink" })).status).toBe(405);
-    expect(await json(await call())).toEqual(page);
+    const draft = { id: "first", body: "I'll bring ink" };
+    for (const extra of [
+      { authorUserId: OWNER },
+      { channelWireId: "other-room" },
+      { threadId: "outside" },
+    ])
+      expect((await call({ ...draft, ...extra })).status).toBe(400);
+    const sent = await call(draft);
+    expect(sent.status, await sent.clone().text()).toBe(200);
+    const receipt = await json(sent);
+    expect(await json(await call(draft))).toEqual(receipt);
+    expect((await call({ ...draft, body: "changed" })).status).toBeGreaterThanOrEqual(400);
+    const latest = await json(await call());
+    expect(latest.messages).toMatchObject([
+      {
+        messageId: receipt.messageId,
+        body: draft.body,
+        authorDisplayName: "Ben",
+        authorKind: "human",
+      },
+      { messageId: "announcement" },
+    ]);
     expect(
       (
         await json(
           await call(
             undefined,
-            root + "?before=" + (page.messages as { relaySeq: number }[])[0]!.relaySeq,
+            root + "?before=" + (latest.messages as { relaySeq: number }[])[0]!.relaySeq,
           ),
         )
       ).messages,
     ).toMatchObject([{ messageId: "announcement" }]);
     await change("view");
-    expect((await call()).status).toBe(200);
+    expect((await json(await call())).canPost).toBe(false);
+    expect((await call(draft)).status).toBe(404);
+    await change("edit");
+    expect((await call({ ...draft, id: "second" })).status).toBe(200);
     await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
     expect((await call()).status).toBe(404);
   });
@@ -390,7 +409,8 @@ describe("sharing a canvas", () => {
       { body: null, deletedAtMs: expect.any(Number) },
     ]);
     duringLookup(() => change("view"));
-    expect((await call()).status).toBe(404);
+    expect((await call({ id: "too-late", body: "Too late" })).status).toBe(404);
+    expect(JSON.stringify(await json(await call()))).not.toContain("Too late");
     duringLookup(async () => {
       await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
     });

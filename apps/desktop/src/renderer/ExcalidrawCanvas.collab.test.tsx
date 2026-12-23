@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { declareSceneRoots, foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
+import { declareSceneRoots, insertElementRevision } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 import type { PresenceTransport } from "./collab/presenceChannel";
 
@@ -343,55 +343,33 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
   expect(presence.leaveCalls()).toBe(1);
 });
 
-it("removes a refused image while keeping an ordinary scene change", async () => {
+it("offers images only in a sketch that can store them", async () => {
   const doc = new Y.Doc();
   declareSceneRoots(doc);
-  const onAssetRefusedChange = vi.fn();
-  render(
-    <ExcalidrawCanvas
-      document={parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
-      readOnly={false}
-      sceneDoc={doc}
-      onAssetRefusedChange={onAssetRefusedChange}
-    />,
-  );
-  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
-  excalidraw.updateScene.mockClear();
-  const onChange = excalidraw.props?.onChange as (
-    elements: readonly unknown[],
-    appState: Record<string, unknown>,
-    files: Record<string, unknown>,
-  ) => void;
-  const unsupportedImage = {
-    id: "image-element",
-    type: "image",
-    version: 1,
-    versionNonce: 20,
-    isDeleted: false,
-    index: "a1",
-    fileId: "image",
+  const canvas = {
+    document: parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT),
+    readOnly: false,
+    sceneDoc: doc,
   };
+  const images = {
+    readArtifactAsset: vi.fn(),
+    addImage: vi.fn(async () => ({ status: "unavailable" as const })),
+    flushPendingLocalUpdates: vi.fn(async () => undefined),
+  };
+  const view = render(<ExcalidrawCanvas {...canvas} />);
+  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
+  const imageTool = () => (excalidraw.props?.UIOptions as { tools?: { image: boolean } }).tools;
+  // Excalidraw lists the tool in a menu even when it is off, so this hides it.
+  const hidden = () => view.getByTestId("excalidraw-canvas").hasAttribute("data-no-images");
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  act(() =>
-    onChange(
-      [rectangle(1, 10, 20), unsupportedImage],
-      {},
-      { image: { dataURL: "data:image/png;base64,SECRET" } },
-    ),
-  );
-  flushAnimationFrame();
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} receivedShare />);
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  expect(foldScene(doc).elements).toEqual([rectangle(1, 10, 20)]);
-  expect(onAssetRefusedChange).toHaveBeenCalledWith(true);
-  expect(excalidraw.updateScene).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      elements: [expect.objectContaining({ id: "shape" })],
-      captureUpdate: "never",
-    }),
-  );
-  expect(excalidraw.props?.UIOptions).toMatchObject({ tools: { image: false } });
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} readOnly />);
+  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
 
-  act(() => onChange([rectangle(2, 30, 40)], {}, {}));
-  flushAnimationFrame();
-  expect(onAssetRefusedChange).toHaveBeenLastCalledWith(false);
+  view.rerender(<ExcalidrawCanvas {...canvas} images={images} />);
+  expect([imageTool(), hidden()]).toEqual([undefined, false]);
+  expect(excalidraw.props?.generateIdForFile).toBeTypeOf("function");
 });

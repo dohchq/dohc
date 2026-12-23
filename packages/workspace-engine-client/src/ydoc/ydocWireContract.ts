@@ -25,6 +25,8 @@ export const YDOC_METHOD = {
   // Re-fetches the session's lineage after a stale signal; the daemon serves
   // it in `EngineService::ydoc_resync`.
   resync: "ydoc.resync",
+  // Stores an image someone is adding to a Sketch, before the Sketch names it.
+  putSceneAsset: "ydoc.putSceneAsset",
 } as const;
 
 export const YDOC_EVENT = {
@@ -93,6 +95,19 @@ export type YdocSettleParams = JsonObject & {
   sessionId: string;
   summary?: string;
 };
+
+/** An image to store for a Sketch. The engine decides where it goes. */
+export interface SceneAssetFile {
+  id: string;
+  mimeType: string;
+  created: number;
+  bytes: Uint8Array;
+  /** The saved size of images stored earlier that the Sketch does not show yet. */
+  reservedBytes: number;
+}
+
+/** `tooLarge` gives the size the saved Sketch would reach, and its limit. */
+export type PutSceneAssetResult = typeof PutSceneAssetResultSchema.Type;
 
 export type YdocSettleResult = typeof SettleResultSchema.Type;
 
@@ -268,6 +283,14 @@ const ResyncResultSchema = mutableStruct({
   recoveredPaths: Schema.mutable(Schema.Array(Schema.String)),
   artifactAssets: Schema.mutable(Schema.Array(ArtifactAssetDescriptorSchema)),
 });
+const PutSceneAssetResultSchema = Schema.Union([
+  mutableStruct({ status: Schema.Literal("stored"), asset: ArtifactAssetDescriptorSchema }),
+  mutableStruct({
+    status: Schema.Literal("tooLarge"),
+    actualBytes: PositiveSafeIntegerSchema,
+    limitBytes: PositiveSafeIntegerSchema,
+  }),
+]);
 const ProjectionProvenanceSchema = mutableStruct({
   contentKind: YdocContentKindSchema,
   sourceStateVectorSha256: Schema.String,
@@ -301,6 +324,7 @@ const YdocResultSchemas = {
   }),
   [YDOC_METHOD.close]: CloseResultSchema,
   [YDOC_METHOD.evict]: EvictResultSchema,
+  [YDOC_METHOD.putSceneAsset]: PutSceneAssetResultSchema,
 } as const;
 
 type YdocMethod = keyof typeof YdocResultSchemas;
@@ -308,17 +332,21 @@ type YdocMethodResultMap = {
   [M in YdocMethod]: (typeof YdocResultSchemas)[M]["Type"];
 };
 
+function isValidAsset(asset: ArtifactAssetDescriptor): boolean {
+  return (
+    asset.id.length > 0 &&
+    asset.mimeType.length > 0 &&
+    isNonnegativeSafeInteger(asset.created) &&
+    (asset.lastRetrieved === undefined || isNonnegativeSafeInteger(asset.lastRetrieved)) &&
+    (asset.version === undefined || isNonnegativeSafeInteger(asset.version)) &&
+    isNormalizedWorkspaceRef(asset.ref) &&
+    /^[0-9a-f]{64}$/.test(asset.sha256)
+  );
+}
+
 function validateOpenAssets(assets: ArtifactAssetDescriptor[] | undefined): void {
   assets?.forEach((asset, index) => {
-    if (
-      asset.id.length === 0 ||
-      asset.mimeType.length === 0 ||
-      !isNonnegativeSafeInteger(asset.created) ||
-      (asset.lastRetrieved !== undefined && !isNonnegativeSafeInteger(asset.lastRetrieved)) ||
-      (asset.version !== undefined && !isNonnegativeSafeInteger(asset.version)) ||
-      !isNormalizedWorkspaceRef(asset.ref) ||
-      !/^[0-9a-f]{64}$/.test(asset.sha256)
-    ) {
+    if (!isValidAsset(asset)) {
       throw new ProtocolShapeError(
         `ydoc.open result.artifactAssets[${index}] is not a valid asset descriptor.`,
       );
@@ -373,6 +401,13 @@ export function decodeYdocResult<M extends YdocMethod>(
         decoded.ownerDraft.binding.lineageClaimId !== decoded.lineageClaimId)
     ) {
       throw new ProtocolShapeError("ydoc.open owner draft does not match the editor session.");
+    }
+    return decoded as YdocMethodResultMap[M];
+  }
+  if (method === YDOC_METHOD.putSceneAsset) {
+    const decoded = decodeYdocSchema(PutSceneAssetResultSchema, value, `${method} result`);
+    if (decoded.status === "stored" && !isValidAsset(decoded.asset)) {
+      throw new ProtocolShapeError(`${method} result.asset is not a valid asset descriptor.`);
     }
     return decoded as YdocMethodResultMap[M];
   }

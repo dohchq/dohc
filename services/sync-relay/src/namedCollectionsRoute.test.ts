@@ -182,7 +182,14 @@ function grant(storage: StorageContext, grantId: string, userId: string) {
   });
 }
 
-async function trip() {
+async function trip(spec = definition) {
+  const operationSource = generateDatasetOperations(spec);
+  const revision = describeDatasetRevision({
+    definition: spec,
+    revision: 1,
+    schemaSql,
+    operationSource,
+  });
   revoked.clear();
   const base = baseFixture(),
     directory = await mkdtemp(join(tmpdir(), "named-collections-"));
@@ -219,7 +226,13 @@ async function trip() {
     await host.invoke(owner, {
       ...stamp,
       operationId: CREATE,
-      input: { values: { [ITEM]: item, [AMOUNT]: amount } },
+      input: {
+        values: {
+          [ITEM]:
+            spec.tables[0]!.fields.find((f) => f.fieldId === ITEM)?.type === "text" ? item : null,
+          [AMOUNT]: amount,
+        },
+      },
       idempotencyKey: key,
     });
   const storage = base.storage;
@@ -297,8 +310,31 @@ it("names an owner's table for a canvas inside one read, and nobody else's", asy
   expect(name("owner")).toBeNull();
 });
 
-async function phoneTrip(operations = [LIST]) {
-  const { host, storage, stamp } = await trip();
+async function phoneTrip(operations = [LIST], kind?: "relation" | "attachment") {
+  const { host, storage, stamp, rows } = await trip({
+    ...definition,
+    tables: definition.tables.map((t) => ({
+      ...t,
+      fields: t.fields.map((field) =>
+        field.fieldId !== ITEM || field.type !== "text" || !kind
+          ? field
+          : {
+              ...field,
+              type: kind,
+              ...(kind === "relation"
+                ? { relation: { datasetId: DATASET, tableId: TABLE, fieldId: KEY, many: false } }
+                : {}),
+            },
+      ),
+    })),
+    operations: definition.operations.map((op) =>
+      op.kind === "delete"
+        ? { ...op, access: "helper" }
+        : op.kind === "edit"
+          ? { ...op, reversible: true }
+          : op,
+    ),
+  });
   let check: (() => void) | undefined;
   let countdown = 0;
   const h = testHandler(storage, {
@@ -336,10 +372,16 @@ async function phoneTrip(operations = [LIST]) {
   expect(created.status, await created.clone().text()).toBe(200);
   const { shareId, grantId, roomShareId } = await created.json();
   const route = "/sync/account/received-canvases/" + shareId + "/lists";
-  const call = (operation: string, args: object = {}, url = route, token = "phone:ben") =>
+  const call = (
+    operation: string,
+    args: object = {},
+    url = route,
+    token = "phone:ben",
+    writeRevision?: string,
+  ) =>
     h(
       request(null, url, {
-        ...jsonBody({ operation, args }),
+        ...jsonBody({ operation, args, writeRevision }),
         headers: { authorization: "Bearer " + token, "content-type": "application/json" },
       }),
     );
@@ -367,6 +409,11 @@ async function phoneTrip(operations = [LIST]) {
     storage,
     call,
     route,
+    rows,
+    grantId,
+    stamp: { revision: stamp.revision, revisionSha256: stamp.revisionSha256 },
+    write: (operation: string, args: object, revision: string) =>
+      call(operation, args, route, "phone:ben", revision),
     room: route.replace(shareId, roomShareId),
     downgrade,
     remove,
@@ -374,6 +421,122 @@ async function phoneTrip(operations = [LIST]) {
   };
 }
 const tableArgs = { datasetId: DATASET, tableId: TABLE };
+
+it.each(["attachment", "relation"] as const)(
+  "excludes %s changes from phone list writes",
+  async (kind) => {
+    const { call, write, stamp, rows } = await phoneTrip([LIST, EDIT, CREATE], kind);
+    const { writeRevision, tables } = (
+      await (await call("collection", { datasetId: DATASET })).json()
+    ).result;
+    expect(tables[0].canCreate).toBe(false);
+    expect(tables[0].fields.find((f: { fieldId: string }) => f.fieldId === ITEM)?.editable).toBe(
+      false,
+    );
+    const row = (await rows())[0]!;
+    const args = { ...tableArgs, ...stamp, idempotencyKey: id(111) };
+    const edit = await write(
+      "collectionEdit",
+      { ...args, recordId: row.id, expectedVersion: row.version, fieldId: ITEM, value: null },
+      writeRevision,
+    );
+    expect((await edit.json()).result.refused.code).toBe("forbidden");
+    const create = await write(
+      "collectionCreate",
+      { ...args, values: { [ITEM]: null } },
+      writeRevision,
+    );
+    expect((await create.json()).result.refused.code).toBe("forbidden");
+    expect(await rows()).toHaveLength(2);
+  },
+);
+
+it("pins phone list writes to this invitation, the original operation and the read version", async () => {
+  const { call, write, stamp, rows, host, grantId, downgrade } = await phoneTrip([
+    LIST,
+    CREATE,
+    EDIT,
+    REMOVE,
+  ]);
+  const describe = async () =>
+    (await (await call("collection", { datasetId: DATASET })).json()).result;
+  const { writeRevision } = await describe();
+  expect(writeRevision).toMatch(/^[a-f0-9]{64}$/u);
+  const row = (await rows())[0]!;
+  const edit = {
+    ...tableArgs,
+    ...stamp,
+    fieldId: ITEM,
+    recordId: row.id,
+    expectedVersion: row.version,
+    value: "Taxi",
+    idempotencyKey: id(101),
+  };
+  expect((await call("collectionEdit", edit)).status).toBe(404);
+  expect((await write("collectionEdit", edit, "old")).status).toBe(404);
+  const save = async (operation: string, args: object) => {
+    const response = await write(operation, args, writeRevision);
+    expect(response.status, await response.clone().text()).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    return (await response.json()).result;
+  };
+  expect(await save("collectionEdit", { ...edit, revision: 2 })).toEqual({ rulesChanged: true });
+  const saved = await save("collectionEdit", edit);
+  expect(saved.saved.priorValue).toBe(row.values[ITEM]);
+  expect(await save("collectionEdit", edit)).toEqual(saved);
+  expect(await save("collectionEdit", { ...edit, idempotencyKey: id(102) })).toMatchObject({
+    refused: { code: "stale_record" },
+  });
+  const undo = {
+    ...edit,
+    idempotencyKey: id(103),
+    value: row.values[ITEM],
+    expectedVersion: saved.saved.version,
+  };
+  expect((await save("collectionEdit", undo)).saved.priorValue).toBe("Taxi");
+  const add = { ...tableArgs, ...stamp, values: { [ITEM]: "Lunch" }, idempotencyKey: id(104) };
+  const created = await save("collectionCreate", add);
+  expect(await save("collectionCreate", add)).toEqual(created);
+  expect(await rows()).toHaveLength(3);
+  expect(
+    await save("collectionDelete", {
+      ...tableArgs,
+      ...stamp,
+      recordId: created.saved.id,
+      expectedVersion: created.saved.version,
+      idempotencyKey: id(105),
+    }),
+  ).toEqual({ saved: {} });
+  expect(await rows()).toHaveLength(2);
+  host.setDataGrant(owner, {
+    ...scope,
+    grantId,
+    grant: { ...stamp, discover: true, operationIds: [LIST, CREATE] },
+  });
+  const fresh = await describe();
+  expect(fresh.writeRevision).not.toBe(writeRevision);
+  expect((await write("collectionCreate", add, writeRevision)).status).toBe(404);
+  expect(
+    (await (await write("collectionEdit", edit, fresh.writeRevision)).json()).result.refused.code,
+  ).toBe("forbidden");
+  await downgrade();
+  expect((await describe()).writeRevision).toBeUndefined();
+  expect((await write("collectionCreate", add, fresh.writeRevision)).status).toBe(404);
+});
+it("checks the phone list grant again before committing a new record", async () => {
+  const { call, write, stamp, rows, reading, remove } = await phoneTrip([LIST, CREATE]);
+  const { writeRevision } = (await (await call("collection", { datasetId: DATASET })).json())
+    .result;
+  reading(3, remove);
+  const create = {
+    ...tableArgs,
+    ...stamp,
+    values: { [ITEM]: "Lost grant" },
+    idempotencyKey: id(106),
+  };
+  expect((await write("collectionCreate", create, writeRevision)).status).toBe(404);
+  expect(await rows()).toHaveLength(2);
+});
 
 it("uses only the phone canvas list grant even when another invitation allows more", async () => {
   const { call, route, room, remove } = await phoneTrip();

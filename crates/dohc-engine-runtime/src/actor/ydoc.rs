@@ -1130,6 +1130,37 @@ impl ActorHandle {
         .await
     }
 
+    /// Store the bytes of an image someone is adding to an open Sketch. The
+    /// Sketch itself does not change: the editor adds the image, and its
+    /// asset record, only once this has answered. `reserved_bytes` is the
+    /// saved size of the images it stored earlier and has yet to add.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn ydoc_put_scene_asset(
+        &self,
+        key: DocKey,
+        file: dohc_engine_collab::ImportedSceneFile,
+        reserved_bytes: usize,
+        write_id: String,
+        now_ms: i64,
+        token: CancellationToken,
+        restore_generation: Option<i64>,
+    ) -> Result<YdocPutSceneAsset, RuntimeError> {
+        self.run(move |store, cache| {
+            ydoc_put_scene_asset_on_store(
+                store,
+                cache,
+                &key,
+                file,
+                reserved_bytes,
+                &write_id,
+                now_ms,
+                &token,
+                restore_generation,
+            )
+        })
+        .await
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub async fn ydoc_record_update(
         &self,
@@ -1882,6 +1913,33 @@ fn ydoc_version_unsettled_content_kind_on_store(
     Ok(None)
 }
 
+/// The largest file a Sketch can be saved as, with its images embedded.
+const MAX_SCENE_FILE_BYTES: usize =
+    if dohc_engine_domain::MAX_TEXT_BYTES < dohc_engine_collab::limits::MAX_PROJECTION_BYTES {
+        dohc_engine_domain::MAX_TEXT_BYTES
+    } else {
+        dohc_engine_collab::limits::MAX_PROJECTION_BYTES
+    };
+
+/// Room for what one added image writes beside its data URL: its element and
+/// its file entry.
+const SCENE_IMAGE_JSON_ALLOWANCE_BYTES: usize = 4 * 1024;
+
+/// What became of an image someone is adding to a Sketch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum YdocPutSceneAsset {
+    /// Its bytes are stored. `pending_jobs` still owe its file.
+    Stored {
+        asset: ArtifactAssetDescriptor,
+        pending_jobs: Vec<String>,
+    },
+    /// The Sketch's file would pass its limit, so nothing was stored.
+    TooLarge {
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
+}
+
 #[derive(Debug)]
 struct SceneSeedAsset {
     descriptor: ArtifactAssetDescriptor,
@@ -1907,51 +1965,61 @@ fn plan_scene_seed_assets(
                 }
                 .into());
             }
-            let sha256 = hex_sha256(&file.bytes);
-            let path = validate_plaintext_storable_path(
-                &dohc_engine_collab::scene_asset_ref(
-                    &key.workspace_id,
-                    &key.version_id,
-                    &key.object_id,
-                    &sha256,
-                    &file.mime_type,
-                )
-                .map_err(|error| DomainError::InvalidInput {
-                    reason: match error {
-                        dohc_engine_collab::SceneImportError::Invalid { reason } => reason,
-                    },
-                })?,
-            )?;
-            let descriptor = ArtifactAssetDescriptor {
-                id: file.id,
-                mime_type: file.mime_type,
-                created: file.created,
-                path: path.clone(),
-                sha256: sha256.clone(),
-                last_retrieved: file.last_retrieved,
-                version: file.version,
-            };
+            let descriptor = scene_asset_descriptor(key, &file)?;
             let identity = format!(
                 "{}\0{}\0{}\0{}\0{}",
                 key.workspace_id, key.version_id, drawing_path, drawing_moment_id, descriptor.id
             );
+            let object_id = format!(
+                "scene-asset-object-{}",
+                hex_sha256(
+                    format!(
+                        "{}\0{}\0{}\0{}",
+                        key.workspace_id, key.version_id, descriptor.path, drawing_moment_id
+                    )
+                    .as_bytes()
+                )
+            );
             Ok(SceneSeedAsset {
                 descriptor,
                 bytes: file.bytes,
-                object_id: format!(
-                    "scene-asset-object-{}",
-                    hex_sha256(
-                        format!(
-                            "{}\0{}\0{}\0{}",
-                            key.workspace_id, key.version_id, path, drawing_moment_id
-                        )
-                        .as_bytes()
-                    )
-                ),
+                object_id,
                 moment_id: format!("moment-scene-asset-{}", hex_sha256(identity.as_bytes())),
             })
         })
         .collect()
+}
+
+/// Where a Sketch's image belongs, derived from the Sketch and the image's
+/// own bytes.
+fn scene_asset_descriptor(
+    key: &DocKey,
+    file: &dohc_engine_collab::ImportedSceneFile,
+) -> Result<ArtifactAssetDescriptor, RuntimeError> {
+    let sha256 = hex_sha256(&file.bytes);
+    let path = validate_plaintext_storable_path(
+        &dohc_engine_collab::scene_asset_ref(
+            &key.workspace_id,
+            &key.version_id,
+            &key.object_id,
+            &sha256,
+            &file.mime_type,
+        )
+        .map_err(|error| DomainError::InvalidInput {
+            reason: match error {
+                dohc_engine_collab::SceneImportError::Invalid { reason } => reason,
+            },
+        })?,
+    )?;
+    Ok(ArtifactAssetDescriptor {
+        id: file.id.clone(),
+        mime_type: file.mime_type.clone(),
+        created: file.created,
+        path,
+        sha256,
+        last_retrieved: file.last_retrieved,
+        version: file.version,
+    })
 }
 
 fn scene_asset_records(
@@ -2011,36 +2079,45 @@ fn validate_folded_scene_artifact_assets_on_store(
             dohc_engine_sync::validate_scene_asset_with_store(conn, key, folded_asset)
                 .map_err(map_scene_asset_validation_error)?;
         }
-        let mut pending_jobs = Vec::new();
-        if !assets.is_empty() {
-            let mut statement = conn
-                .prepare_cached(
-                    "SELECT job_id,status FROM materialization_jobs \
-                     WHERE workspace_id = ?1 AND target_path = ?2 \
-                       AND content_sha256 = ?3 AND operation = 'write' \
-                       AND status != 'complete' \
-                     ORDER BY job_id",
-                )
-                .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
-            for asset in assets {
-                let jobs = statement
-                    .query_map(params![key.workspace_id, asset.path, asset.sha256], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-                    })
-                    .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
-                for job in jobs {
-                    let (job_id, status) = job.map_err(|error| {
-                        DomainError::Storage(StorageError::corrupt_public(error))
-                    })?;
-                    if status == "cancelled" {
-                        return Err(RuntimeError::YdocArtifactAssetsInvalid);
-                    }
-                    pending_jobs.push(job_id);
-                }
-            }
-        }
-        Ok::<_, RuntimeError>(pending_jobs)
+        pending_scene_asset_jobs(conn, key, assets)
     })
+}
+
+/// The jobs that still owe these images their files.
+fn pending_scene_asset_jobs(
+    conn: &rusqlite::Connection,
+    key: &DocKey,
+    assets: &[ArtifactAssetDescriptor],
+) -> Result<Vec<String>, RuntimeError> {
+    let mut pending_jobs = Vec::new();
+    if assets.is_empty() {
+        return Ok(pending_jobs);
+    }
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT job_id,status FROM materialization_jobs \
+             WHERE workspace_id = ?1 AND target_path = ?2 \
+               AND content_sha256 = ?3 AND operation = 'write' \
+               AND status != 'complete' \
+             ORDER BY job_id",
+        )
+        .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
+    for asset in assets {
+        let jobs = statement
+            .query_map(params![key.workspace_id, asset.path, asset.sha256], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
+        for job in jobs {
+            let (job_id, status) =
+                job.map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
+            if status == "cancelled" {
+                return Err(RuntimeError::YdocArtifactAssetsInvalid);
+            }
+            pending_jobs.push(job_id);
+        }
+    }
+    Ok(pending_jobs)
 }
 
 fn scene_asset_descriptors_from_folded(
@@ -2115,6 +2192,195 @@ fn project_ydoc_on_store_with_reader(
         dohc_engine_sync::project_ydoc_with_reader(conn, key, doc, content_kind, resolver)
             .map_err(RuntimeError::from)
     })
+}
+
+/// Store one image's bytes and make them the head of its derived path.
+/// False means the path already holds exactly these bytes.
+fn install_scene_asset_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    asset: &SceneSeedAsset,
+    summary: &str,
+    correlation_id: Option<&str>,
+    now_ms: i64,
+) -> Result<bool, CollabError> {
+    let stored_sha = put_binary_blob(tx, &asset.bytes)?;
+    if stored_sha != asset.descriptor.sha256 {
+        return Err(CollabError::Corrupt {
+            reason: "scene asset content address changed while storing bytes".to_owned(),
+        });
+    }
+    let existing: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT COALESCE(s.content_kind, 'text'), s.binary_sha256 \
+             FROM path_aliases a JOIN snapshots s \
+               ON s.workspace_id = a.workspace_id \
+              AND s.version_id = a.version_id AND s.object_id = a.object_id \
+             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
+            params![key.workspace_id, key.version_id, asset.descriptor.path],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| CollabError::Corrupt {
+            reason: format!("scene asset head lookup failed: {error}"),
+        })?;
+    if let Some((kind, sha256)) = existing {
+        if kind == "binary" && sha256.as_deref() == Some(&asset.descriptor.sha256) {
+            return Ok(false);
+        }
+        return Err(CollabError::Corrupt {
+            reason: "scene asset path is already bound to different content".to_owned(),
+        });
+    }
+    let version_is_active: bool = tx
+        .query_row(
+            "SELECT ?2 = COALESCE( \
+                 (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
+                 (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
+            params![key.workspace_id, key.version_id],
+            |row| row.get(0),
+        )
+        .map_err(|error| CollabError::Corrupt {
+            reason: format!("scene asset active-version lookup failed: {error}"),
+        })?;
+    dohc_engine_domain::write_binary_file_in_tx(
+        tx,
+        &dohc_engine_domain::WriteBinaryFile {
+            workspace_id: key.workspace_id.clone(),
+            version_id: key.version_id.clone(),
+            object_id: asset.object_id.clone(),
+            path: asset.descriptor.path.clone(),
+            binary_sha256: asset.descriptor.sha256.clone(),
+            moment_id: asset.moment_id.clone(),
+            metadata_origin: "ydoc".to_owned(),
+            metadata_summary: Some(summary.to_owned()),
+            metadata_correlation_id: correlation_id.map(str::to_owned),
+            author_json: None,
+            materialize: version_is_active.then_some(Preimage::Absent),
+            now_ms,
+        },
+    )
+    .map_err(|error| CollabError::Corrupt {
+        reason: format!("scene asset head write failed: {error}"),
+    })?;
+    journal_moment_outbound_in_tx(tx, &key.workspace_id, &asset.moment_id, false).map_err(
+        |error| CollabError::Corrupt {
+            reason: format!("scene asset outbound journal failed: {error}"),
+        },
+    )?;
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn ydoc_put_scene_asset_on_store(
+    store: &mut EngineStore,
+    doc_cache: &mut WriterDocCache,
+    key: &DocKey,
+    file: dohc_engine_collab::ImportedSceneFile,
+    reserved_bytes: usize,
+    write_id: &str,
+    now_ms: i64,
+    token: &CancellationToken,
+    restore_generation: Option<i64>,
+) -> Result<YdocPutSceneAsset, RuntimeError> {
+    if token.is_cancelled() {
+        return Err(RuntimeError::Cancelled);
+    }
+    store.read_with(|conn| {
+        dohc_engine_collab::live_update_application::require_restore_generation(
+            conn,
+            key,
+            restore_generation,
+        )
+    })?;
+    let descriptor = scene_asset_descriptor(key, &file)?;
+    let data_url_bytes =
+        dohc_engine_collab::scene_data_url_len(&descriptor.mime_type, file.bytes.len())?;
+    let cached_doc = store.read_with(|conn| doc_cache.doc_for_consumer(conn, key))?;
+    let cold_doc = if cached_doc.is_none() {
+        dohc_engine_collab::load_persisted(store, key)?.map(|persisted| persisted.doc)
+    } else {
+        None
+    };
+    let empty_doc = Ydoc::wire();
+    let doc = cached_doc.or(cold_doc.as_ref()).unwrap_or(&empty_doc);
+    // The save embeds every image, so the limit is on the whole Sketch. An
+    // image it already shows adds one more element and no second copy.
+    let already_shown = doc.fold_scene().elements.iter().any(|element| {
+        element.get("type").and_then(serde_json::Value::as_str) == Some("image")
+            && element.get("isDeleted") != Some(&serde_json::Value::Bool(true))
+            && element.get("fileId").and_then(serde_json::Value::as_str)
+                == Some(descriptor.id.as_str())
+    });
+    let saved_bytes = match project_ydoc_on_store(store, key, doc, ContentKind::Scene) {
+        Ok(projection) => projection.content.len(),
+        Err(RuntimeError::Sync(dohc_engine_sync::SyncError::ProjectionTooLarge {
+            actual_bytes,
+            ..
+        })) => actual_bytes,
+        Err(RuntimeError::Sync(error)) => return Err(map_scene_asset_validation_error(error)),
+        Err(error) => return Err(error),
+    };
+    let actual_bytes = saved_bytes
+        .saturating_add(if already_shown { 0 } else { data_url_bytes })
+        .saturating_add(reserved_bytes)
+        .saturating_add(SCENE_IMAGE_JSON_ALLOWANCE_BYTES);
+    if actual_bytes > MAX_SCENE_FILE_BYTES {
+        return Ok(YdocPutSceneAsset::TooLarge {
+            actual_bytes,
+            limit_bytes: MAX_SCENE_FILE_BYTES,
+        });
+    }
+    // The same image added on two devices apart from each other is one file,
+    // so its object comes from its path alone. Each device's write is still
+    // its own history entry.
+    let coordinates = format!(
+        "{}\0{}\0{}",
+        key.workspace_id, key.version_id, descriptor.path
+    );
+    let mut asset = SceneSeedAsset {
+        object_id: format!("scene-asset-object-{}", hex_sha256(coordinates.as_bytes())),
+        moment_id: format!(
+            "moment-scene-asset-{}",
+            hex_sha256(format!("{coordinates}\0{write_id}").as_bytes())
+        ),
+        descriptor,
+        bytes: file.bytes,
+    };
+    let outcome = store.write_with(&NoFaults, |tx| {
+        match dohc_engine_sync::validate_scene_asset_with_store(tx, key, &asset.descriptor) {
+            Ok(()) => {}
+            Err(dohc_engine_sync::SyncError::RetryableState { .. }) => {
+                // A deleted image's object cannot be bound to its path again.
+                let object_retired: bool = tx
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM file_objects o WHERE o.object_id = ?1 \
+                           AND NOT EXISTS(SELECT 1 FROM path_aliases a \
+                             WHERE a.workspace_id = ?2 AND a.version_id = ?3 \
+                               AND a.object_id = o.object_id))",
+                        params![asset.object_id, key.workspace_id, key.version_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(StorageError::corrupt_public)?;
+                if object_retired {
+                    asset.object_id = format!(
+                        "scene-asset-object-{}",
+                        hex_sha256(asset.moment_id.as_bytes())
+                    );
+                }
+                install_scene_asset_in_tx(tx, key, &asset, "Added a sketch image", None, now_ms)?;
+            }
+            Err(error) => return Err(map_scene_asset_validation_error(error)),
+        }
+        pending_scene_asset_jobs(tx, key, std::slice::from_ref(&asset.descriptor))
+    })?;
+    match outcome {
+        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+        TxnOutcome::Committed(pending_jobs) => Ok(YdocPutSceneAsset::Stored {
+            asset: asset.descriptor,
+            pending_jobs,
+        }),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2204,72 +2470,17 @@ fn seed_scene_from_artifact_on_store(
                 },
                 now_ms,
             )?;
-            let version_is_active: bool = tx
-                .query_row(
-                    "SELECT ?2 = COALESCE( \
-                         (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
-                         (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
-                    params![key.workspace_id, key.version_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: format!("scene asset active-version lookup failed: {error}"),
-                })?;
             for asset in &assets {
-                let existing: Option<(String, Option<String>)> = tx
-                    .query_row(
-                        "SELECT COALESCE(s.content_kind, 'text'), s.binary_sha256 \
-                         FROM path_aliases a JOIN snapshots s \
-                           ON s.workspace_id = a.workspace_id \
-                          AND s.version_id = a.version_id AND s.object_id = a.object_id \
-                         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
-                        params![key.workspace_id, key.version_id, asset.descriptor.path],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
-                    )
-                    .optional()
-                    .map_err(|error| CollabError::Corrupt {
-                        reason: format!("scene asset head lookup failed: {error}"),
-                    })?;
-                if let Some((kind, sha256)) = existing {
-                    if kind == "binary" && sha256.as_deref() == Some(&asset.descriptor.sha256) {
-                        continue;
-                    }
-                    return Err(CollabError::Corrupt {
-                        reason: "scene asset path is already bound to different content".to_owned(),
-                    });
-                }
-                let stored_sha = put_binary_blob(tx, &asset.bytes)?;
-                if stored_sha != asset.descriptor.sha256 {
-                    return Err(CollabError::Corrupt {
-                        reason: "scene asset content address changed while storing bytes"
-                            .to_owned(),
-                    });
-                }
-                dohc_engine_domain::write_binary_file_in_tx(
+                if install_scene_asset_in_tx(
                     tx,
-                    &dohc_engine_domain::WriteBinaryFile {
-                        workspace_id: key.workspace_id.clone(),
-                        version_id: key.version_id.clone(),
-                        object_id: asset.object_id.clone(),
-                        path: asset.descriptor.path.clone(),
-                        binary_sha256: asset.descriptor.sha256.clone(),
-                        moment_id: asset.moment_id.clone(),
-                        metadata_origin: "ydoc".to_owned(),
-                        metadata_summary: Some("Imported drawing asset".to_owned()),
-                        metadata_correlation_id: Some(correlation_id.clone()),
-                        author_json: None,
-                        materialize: version_is_active.then_some(Preimage::Absent),
-                        now_ms,
-                    },
-                )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: format!("scene asset head write failed: {error}"),
-                })?;
-                journal_moment_outbound_in_tx(tx, &key.workspace_id, &asset.moment_id, false)
-                    .map_err(|error| CollabError::Corrupt {
-                        reason: format!("scene asset outbound journal failed: {error}"),
-                    })?;
-                created_job_ids.push(dohc_engine_domain::binary_write_job_id(&asset.moment_id));
+                    key,
+                    asset,
+                    "Imported drawing asset",
+                    Some(&correlation_id),
+                    now_ms,
+                )? {
+                    created_job_ids.push(dohc_engine_domain::binary_write_job_id(&asset.moment_id));
+                }
             }
             Ok(())
         },
