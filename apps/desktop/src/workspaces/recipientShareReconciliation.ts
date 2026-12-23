@@ -1,6 +1,6 @@
 import { isRecord } from "@dohc/workspace-core/records";
 import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
-import { recordedShareSelector, sharePinAtStatedLevel } from "./shareViewRecords";
+import { sharePinAtStatedLevel, statedShareSelector } from "./shareViewRecords";
 import type { ShareViewSelector } from "./shareViewInfo";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { joinedChannelMatchesCredentials } from "./chatRelayIdentity";
@@ -48,7 +48,7 @@ export function readReceivedShareListing(listing: unknown): ReceivedShareListing
       received.add(row.shareId);
       const selector =
         isRecord(row.selector) && row.selector.kind === undefined
-          ? recordedShareSelector({ ...row.selector, access: row.access })
+          ? statedShareSelector(row.selector, row.access)
           : null;
       if (selector) statedFileSelectors.set(row.shareId, selector);
     }
@@ -250,10 +250,7 @@ export function exactReceivedShareIsActive(body: unknown, shareId: string): bool
       isChatShareAccessValue(body.access)
     );
   }
-  return (
-    selector.kind === undefined &&
-    recordedShareSelector({ ...selector, access: body.access }) !== null
-  );
+  return selector.kind === undefined && statedShareSelector(selector, body.access) !== null;
 }
 
 function resumeCandidates(

@@ -15,6 +15,7 @@ import { RevealAboveComposer } from "./revealAboveComposer";
 import type { Decision, Message } from "./types";
 import type { AnswerActions } from "./useOutbox";
 import { symbolFallback } from "../symbolFallback";
+import { WIDE_GIVE } from "../SpringPressable";
 
 // Under a message that asks a question or a poll: whether it's answered, a poll's choices in its author's own words,
 // an inline custom answer option, and Answer on a question without choices. Selecting a poll choice stages it until
@@ -213,6 +214,7 @@ export function DecisionCard({
                 : theme.muted;
             return (
               <RipplePressable
+                give={WIDE_GIVE}
                 key={option}
                 radius={14}
                 disabled={!canAnswer || submitting}
@@ -284,6 +286,7 @@ export function DecisionCard({
           })}
           {hasFreeForm ? (
             <RipplePressable
+              give={WIDE_GIVE}
               radius={14}
               disabled={submitting}
               onPress={toggleOther}

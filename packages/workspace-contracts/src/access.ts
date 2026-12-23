@@ -13,7 +13,13 @@ export const AccessObjectRef = z.discriminatedUnion("kind", [
 ]);
 export type AccessObjectRef = z.infer<typeof AccessObjectRef>;
 const Selector = z.union([
-  z.object({ kind: z.never().optional(), paths: z.array(Path).max(100), versionId: Version }),
+  z.object({
+    kind: z.never().optional(),
+    paths: z.array(Path).max(100),
+    versionId: Version,
+    // The folders of the Document Collections a canvas share includes.
+    collections: z.array(Path).max(64).optional(),
+  }),
   z.object({
     kind: z.literal("group"),
     channelWireId: Id,
@@ -42,6 +48,8 @@ export const AccessShareRow = z.object({
   generation: z.number().int().positive().nullable(),
   fileScope: z.enum(["served", "not-served"]).optional(),
   removalMessage: z.string().min(1).max(500).optional(),
+  // Those of its Document Collections that left their folder, so the share no longer reaches them.
+  endedCollections: z.array(Path).max(64).optional(),
   // A received canvas's Room, which the canvas's row stands for.
   roomShareId: Id.optional(),
 });

@@ -1081,12 +1081,18 @@ describe("share tools", () => {
     {
       name: "dohc_share_canvas",
       verb: "shareCanvas",
-      input: { canvas: "Shop", to: "sam@example.com", lists: [{ datasetId: "stock" }] },
+      input: {
+        canvas: "Shop",
+        to: "sam@example.com",
+        lists: [{ datasetId: "stock" }],
+        collections: ["Work/Leads"],
+      },
       sent: {
         canvas: "Shop",
         to: "sam@example.com",
         level: "view",
         lists: [{ datasetId: "stock" }],
+        collections: ["Work/Leads"],
       },
     },
     {
@@ -1113,6 +1119,7 @@ describe("share tools", () => {
         browserInvitationUrl: "https://share.test/i/grant",
         invitationEmail: "limit",
         invitationEmailLimit: { limit: 20, windowHours: 24, sent: 20 },
+        collections: [{ path: "Work/Leads", records: 12 }],
         pausedWebhooks: [{ name: "Orders", collectionPath: "canvas-1/orders" }],
       },
       shareLevel: { grantId: "grant", access: "edit", status: "active" },

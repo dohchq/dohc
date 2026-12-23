@@ -128,14 +128,16 @@ it("rejects a damaged built file and rechecks a selected build at the one-use ha
   const selected = await receivedCanvasApp(f.input);
   f.send.mockResolvedValueOnce(new Response(Buffer.alloc(source.length)));
   await expect(selected!.launch(f.onCrash)).rejects.toThrow("digest mismatch");
-  const { enter } = await f.launch();
+  const { enter, session } = await f.launch();
   f.manifest.accessRevision = "d".repeat(64);
   expect((await enter()).status).toBe(404);
+  // The page has spent its one handoff, so the widget hears now and not at the next 15 s check.
+  expect(session.ended.reason).toBe("needs-approval");
 });
 
 it("runs a restricted local session with grant-bound query, upload and file, and rechecks resume", async () => {
   const f = fixture();
-  const { origin, enter, post } = await f.launch();
+  const { session, origin, enter, post } = await f.launch();
   const tab = await fetch(origin + "/bootstrap");
   expect(tab.headers.get("content-security-policy")).toContain("connect-src 'self'");
   expect(tab.headers.get("content-security-policy")).not.toContain("https:");
@@ -196,8 +198,10 @@ it("runs a restricted local session with grant-bound query, upload and file, and
   );
   expect(f.send).toHaveBeenCalledTimes(calls);
   f.manifest.accessRevision = "d".repeat(64);
-  expect((await post("/resume", {}, proof)).status).toBe(404);
   expect((await post("/backend", invoke, proof)).ok).toBe(false);
+  expect(session.isAlive()).toBe(true);
+  expect((await post("/resume", {}, proof)).status).toBe(404);
+  expect(session.ended.reason).toBe("needs-approval");
 });
 
 it.each([

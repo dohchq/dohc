@@ -9,7 +9,6 @@ import {
   Alert,
   Modal,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -36,6 +35,7 @@ import { views, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useProblemText } from "../workspace/useView";
+import { SpringPressable } from "../SpringPressable";
 
 export interface FileTarget {
   readonly path: string;
@@ -502,7 +502,7 @@ export function SheetModal(props: {
           ]}
         >
           <View style={[styles.header, { borderColor: theme.line }]}>
-            <Pressable
+            <SpringPressable
               onPress={close}
               disabled={!canDismiss}
               android_ripple={ripple(theme)}
@@ -512,7 +512,7 @@ export function SheetModal(props: {
               <Text style={[styles.btnText, { color: !canDismiss ? theme.subtle : theme.ink }]}>
                 {props.closeLabel ?? confirmWords.cancel}
               </Text>
-            </Pressable>
+            </SpringPressable>
             <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
               {props.title}
             </Text>
@@ -521,7 +521,7 @@ export function SheetModal(props: {
                 <ActivityIndicator accessibilityLabel={props.savingLabel} />
               </View>
             ) : props.actionLabel && props.onAction ? (
-              <Pressable
+              <SpringPressable
                 onPress={props.onAction}
                 android_ripple={ripple(theme)}
                 style={({ pressed }) => [
@@ -535,7 +535,7 @@ export function SheetModal(props: {
                 <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
                   {props.actionLabel}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             ) : (
               <View style={styles.side} />
             )}

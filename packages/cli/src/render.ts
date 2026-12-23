@@ -1282,6 +1282,10 @@ function renderSharedCanvas(shared: CliResultByVerb["shareCanvas"]): string {
       : undefined;
   return [
     `Shared ${shared.canvas.title || shared.canvas.folder} (${shared.canvas.folder}) at ${shared.access}. Share ${shared.shareId}, grant ${shared.grantId}.`,
+    ...(shared.collections ?? []).map(
+      ({ path, records }) =>
+        `Included ${path}: ${records} ${records === 1 ? "record" : "records"} now, and any added later.`,
+    ),
     ...(email ? [email] : []),
     ...(webhooks ? [webhooks] : []),
     ...(code ? [`Share code (opens it in dohc): ${code}`] : []),

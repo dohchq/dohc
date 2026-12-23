@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import type { LegendListRef } from "@legendapp/list/react-native";
 import { ArrowDown, ArrowUp } from "../icons";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { KeyboardStickyView } from "react-native-keyboard-controller";
 import { useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
@@ -19,6 +19,7 @@ import {
   type UnreadLatch,
   type UnreadSeen,
 } from "./serverMessages";
+import { SpringPressable } from "../SpringPressable";
 
 // Over a chat's end, at the right, while the reader is scrolled up: a press goes back to the newest message.
 // It rides the keyboard with the composer, `above` points over the screen's bottom. Mount it with its list.
@@ -47,7 +48,7 @@ export function JumpToLatest({
       style={[styles.sticky, { bottom: above + 12 }]}
       pointerEvents="box-none"
     >
-      <Pressable
+      <SpringPressable
         accessibilityRole="button"
         accessibilityLabel={chatWords.jumpToLatest}
         onPress={() => void list.current?.scrollToEnd({ animated: !reduced })}
@@ -60,7 +61,7 @@ export function JumpToLatest({
         ]}
       >
         <ArrowDown size={20} color={theme.ink} strokeWidth={2.25} />
-      </Pressable>
+      </SpringPressable>
     </KeyboardStickyView>
   );
 }
@@ -163,7 +164,7 @@ export function JumpToUnread({ count, onPress }: { count: number; onPress(): voi
   const theme = useTheme();
   return (
     <View style={styles.unreadAnchor} pointerEvents="box-none">
-      <Pressable
+      <SpringPressable
         accessibilityRole="button"
         accessibilityLabel={chatWords.jumpToUnread(count)}
         onPress={() => {
@@ -185,7 +186,7 @@ export function JumpToUnread({ count, onPress }: { count: number; onPress(): voi
             {chatWords.unreadPill(count)}
           </Text>
         </View>
-      </Pressable>
+      </SpringPressable>
     </View>
   );
 }

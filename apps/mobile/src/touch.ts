@@ -6,7 +6,8 @@ export const TOUCH = Platform.OS === "android" ? 48 : 44;
 
 // Press feedback. Android ripples: ink at 12%, bounded by the control, or round past an icon's edges when
 // `borderless`, in the control's label colour on an accent fill. iOS's Pressable shows nothing, so a row or pill takes
-// `pressFill` and an icon or text `pressOpacity`. A control never takes both, and Android takes neither.
+// `pressFill` and an icon or text `pressOpacity`. A control never takes both, and Android takes neither. A button, icon or
+// card also gives under the finger on both, through SpringPressable; a row in a list stays still.
 export function ripple(
   theme: Theme,
   borderless = false,

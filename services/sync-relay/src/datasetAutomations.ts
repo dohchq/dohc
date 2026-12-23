@@ -9,15 +9,22 @@ import {
   type createDatasetHost,
   type DatasetAuthority,
 } from "@dohc/app-backend-runtime/dataset-host";
+import { JournalError } from "@dohc/app-backend-runtime/journal";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import type { DatasetDescription, DatasetDefinition } from "@dohc/security-contract/dataset";
+import type {
+  DatasetDefinition,
+  DatasetDescription,
+  DatasetRevision,
+} from "@dohc/security-contract/dataset";
 import type {
   CollectionAutomations,
   DatasetAutomationHost,
 } from "@dohc/automation-executor/collection-automations";
+import { readsOfEveryRecord } from "@dohc/automation-executor/automation-notice-list";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { currentCollectionEditGrant, grantEditsCollection } from "./collectionEditGrant";
-import { notFound } from "./errors";
+import { notFound, RelayError } from "./errors";
+import { canvasShareOf } from "./storage/canvasShares";
 import type { StorageContext } from "./storage/context";
 
 type Host = ReturnType<typeof createDatasetHost<AppBackendAuth>>;
@@ -27,6 +34,11 @@ export type DatasetServerPress = Omit<
   "pressedBy"
 >;
 type Named = Extract<AppBackendAuth, { kind: "named" }>;
+/** What a notice can say, as the list's own reads show it: every field in these tables. */
+export interface NoticeListRead {
+  datasetId: string;
+  tables: ReadonlyArray<{ tableId: string; fields: ReadonlyArray<{ fieldId: string }> }>;
+}
 
 /** In-process capabilities. Copying a context's fields never copies its authority. */
 export function createDatasetAutomationAuthority(current: () => void, storage: StorageContext) {
@@ -85,6 +97,8 @@ export function createDatasetAutomations(input: {
   storage: StorageContext;
   current(): void;
   authority: ReturnType<typeof createDatasetAutomationAuthority>;
+  /** Whether dohc wrote the revision's operations. */
+  generated(revision: DatasetRevision): boolean;
 }) {
   const { host, storage, current, authority } = input;
   storage.tx(() =>
@@ -199,6 +213,66 @@ export function createDatasetAutomations(input: {
         return result;
       });
     },
+    /**
+     * The canvas share whose list operations let this person read every record
+     * and field a notice can say, or null (ADR 0023). Asked as the notice is
+     * placed, in its transaction, with the person's own authority. The
+     * executor checked the same rule before; this is the check that counts.
+     */
+    noticeShare(workspaceId: string, userId: string, list: NoticeListRead): string | null {
+      const scope = { workspaceId, datasetId: list.datasetId };
+      let approved: ReturnType<Host["approvedArtifacts"]>;
+      try {
+        approved = host.approvedArtifacts(owner(workspaceId), scope);
+      } catch (error) {
+        // The list or the workspace is gone.
+        if (
+          error instanceof DatasetHostError ||
+          error instanceof RelayError ||
+          (error instanceof JournalError &&
+            (error.code === "conflict" || error.code === "inactive"))
+        )
+          return null;
+        throw error;
+      }
+      const { definition } = approved.revision;
+      if (list.tables.length === 0 || !approved.active || !input.generated(approved.revision))
+        return null;
+      for (const { share, grant } of storage.listSharesReceivedBy(userId)) {
+        if (
+          share.workspaceId !== workspaceId ||
+          grant.parentGrantId !== null ||
+          canvasShareOf(storage, share.shareId)?.part !== "canvas"
+        )
+          continue;
+        let held: DatasetDescription["operations"];
+        try {
+          held = host.describe(
+            { kind: "named", workspaceId, userId, grantId: grant.grantId },
+            scope,
+          ).operations;
+        } catch (error) {
+          // No grant, an ended one, or a list this grant keeps out of sight.
+          if (error instanceof DatasetHostError || error instanceof RelayError) continue;
+          throw error;
+        }
+        const ids = new Set(held.map(({ operationId }) => operationId));
+        // `describe` can leave out a row filter, so the approved definition says what each read shows.
+        const shows = ({ tableId, fields }: NoticeListRead["tables"][number]) => {
+          const table = definition.tables.find((entry) => entry.tableId === tableId);
+          if (!table) return false;
+          const reads = readsOfEveryRecord(definition, table).filter((read) =>
+            ids.has(read.operationId),
+          );
+          return (
+            reads.length > 0 &&
+            fields.every(({ fieldId }) => reads.some((read) => read.fieldIds.includes(fieldId)))
+          );
+        };
+        if (list.tables.every(shows)) return share.shareId;
+      }
+      return null;
+    },
     workspace(
       workspaceId: string,
       ownerUserId: string,
@@ -271,6 +345,10 @@ export function createDatasetAutomations(input: {
             if (error instanceof DatasetHostError) return false;
             throw error;
           }
+        },
+        active(datasetId) {
+          check();
+          return host.approvedArtifacts(auth, scope(datasetId)).active;
         },
         dataGrants(datasetId) {
           check();

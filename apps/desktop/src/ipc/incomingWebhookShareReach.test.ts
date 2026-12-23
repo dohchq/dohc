@@ -39,6 +39,20 @@ describe("which incoming webhooks a new share pauses", () => {
     expect(reached([CANVAS], [`${CANVAS}/stock`])).toEqual([]);
   });
 
+  it("pauses the webhook on a list of files the canvas includes, and on no list inside its folder", () => {
+    const hooks = [
+      hook("Leads", "Work/Leads"),
+      hook("Old leads", "Work/Leads/Old"),
+      hook("Inside", `${CANVAS}/Notes`),
+    ];
+    const paused = (...collections: string[]) =>
+      webhooksAShareReaches(hooks, [CANVAS], [`${CANVAS}/Notes`], collections).map((w) => w.name);
+    expect(paused()).toEqual([]);
+    expect(paused("Work/Leads")).toEqual(["Leads"]);
+    expect(paused("work/leads", `${CANVAS}/Notes`)).toEqual(["Leads", "Inside"]);
+    expect(paused("Work")).toEqual([]);
+  });
+
   it("reads a shared path in the form the relay stores it", () => {
     expect(reached([`${CANVAS}/./Stock`])).toEqual(["Stock"]);
     expect(reached([`${CANVAS}//Stock`])).toEqual(["Stock"]);

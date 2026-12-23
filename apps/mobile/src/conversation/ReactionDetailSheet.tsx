@@ -18,6 +18,7 @@ import { EASE_SETTLE, ENTER_MS, MOVE_MS } from "../motion";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import type { Reaction } from "./types";
+import { SpringPressable } from "../SpringPressable";
 
 // Who reacted to a message, one emoji at a time, as the desktop's reaction pill titles them. Its emojis sit in a row
 // above the names, so the person can switch between them. A tap outside, Close, or Back closes it.
@@ -87,7 +88,7 @@ export function ReactionDetailSheet({
             {reactions.map((reaction) => {
               const selected = reaction.emoji === current.emoji;
               return (
-                <Pressable
+                <SpringPressable
                   key={reaction.emoji}
                   onPress={() => {
                     if (selected) return;
@@ -116,11 +117,11 @@ export function ReactionDetailSheet({
                   <Text style={[styles.count, { color: selected ? theme.accent : theme.ink }]}>
                     {reaction.count}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               );
             })}
           </ScrollView>
-          <Pressable
+          <SpringPressable
             onPress={onClose}
             hitSlop={{ ...slopTo(32), left: 6, right: 6 }}
             android_ripple={ripple(theme, true)}
@@ -129,7 +130,7 @@ export function ReactionDetailSheet({
             style={({ pressed }) => [styles.close, pressOpacity(pressed)]}
           >
             <X size={18} color={theme.muted} strokeWidth={2.25} />
-          </Pressable>
+          </SpringPressable>
         </View>
         <ScrollView bounces={false} contentContainerStyle={styles.names}>
           {(current.authors ?? []).map((name, index) => (

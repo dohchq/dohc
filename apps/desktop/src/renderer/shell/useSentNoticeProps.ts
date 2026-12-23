@@ -201,7 +201,10 @@ export function useSentNoticeProps(input: {
         openable:
           place.kind !== "none" &&
           (place.kind !== "workspace" ||
-            sentNoticeTarget(notice, place, opensControls(notice)) !== null),
+            sentNoticeTarget(notice, place, opensControls(notice)) !== null ||
+            // A share's notice can name no file, as one about a canvas's
+            // included list does. From elsewhere, Open still goes to the share.
+            (notice.recipientShareId !== null && place.workspace.workspaceId !== workspaceId)),
         // Open takes a notice from another workspace there first.
         retryable:
           (notice.store === "local" &&

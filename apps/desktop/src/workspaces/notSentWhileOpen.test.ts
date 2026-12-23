@@ -74,6 +74,20 @@ describe("whether a listing shares a note", () => {
     ).toBe(true);
   });
 
+  it("counts a person's canvas share for the lists it still includes", () => {
+    const { grant } = link({ paths: ["canvas-1"], versionId: null });
+    const canvas = granted({
+      ...grant,
+      recipientEmail: "friend@example.com",
+      selector: { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] },
+      endedCollections: ["Contacts"],
+      access: "view",
+    });
+    expect(sharedByListing(canvas, "Tasks/new.md")).toBe(true);
+    expect(sharedByListing(canvas, "Contacts/new.md")).toBe(false);
+    expect(sharedByListing(canvas, "Tasks/Done/new.md")).toBe(false);
+  });
+
   it("does not count a person's revoked share, their share of a version, or a Group's files", () => {
     expect(
       sharedByListing(named({ paths: ["notes"], versionId: null }, "revoked"), "notes/a.md"),

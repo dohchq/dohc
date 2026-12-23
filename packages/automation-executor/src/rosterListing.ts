@@ -2,8 +2,10 @@ import { z } from "zod";
 import {
   isShareablePath,
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   MAX_SHARE_PATHS,
   SHARE_ACCESS_VALUES,
+  sharedCollectionFolders,
 } from "@dohc/security-contract/share-selector";
 import type { FormerEditor, ReachRoster, RosterGrant, RosterProblem } from "./automationReach";
 import { inCanvasFolder } from "./canvasListsLeftOut";
@@ -68,6 +70,10 @@ export async function lookupHistoryAccounts(
 
 const ID = z.string().min(1).max(256);
 const PATHS = z.array(z.string().refine(isShareablePath)).max(MAX_SHARE_PATHS);
+// The folders of the Document Collections a canvas share includes, and those
+// that ended. Their records and definition are shared, never automations.yaml,
+// but a record can hold the code an automation runs.
+const COLLECTION_FOLDERS = z.array(z.string().refine(isShareablePath)).max(MAX_CANVAS_SHARE_LISTS);
 const VERSION_ID = z.string().refine(isValidShareVersionId);
 const CHAT_ACCESS = z.enum(["read-write", "read-only"]);
 const GENERATION = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
@@ -114,9 +120,15 @@ const ChatGrant = z.object({
 const FileGrant = z.object({
   ...BASE,
   selector: z
-    .object({ kind: z.never().optional(), paths: PATHS, versionId: VERSION_ID.nullable() })
+    .object({
+      kind: z.never().optional(),
+      paths: PATHS,
+      versionId: VERSION_ID.nullable(),
+      collections: COLLECTION_FOLDERS.optional(),
+    })
     .refine((selector) => selector.paths.length > 0 || selector.versionId !== null),
   access: z.enum(SHARE_ACCESS_VALUES),
+  endedCollections: COLLECTION_FOLDERS.optional(),
 });
 // A workspace membership: every tracked file on main, at the member's level.
 // An admin's grant is Edit. The relay names the role the person holds now.
@@ -290,7 +302,17 @@ function rosterGrantOf(grant: ListedGrant): RosterGrant {
   };
   if (isFileGrant(grant)) {
     const { paths, versionId } = grant.selector;
-    return { ...recipient, files: { paths, versionId, access: grant.access }, chat: null };
+    const collections = sharedCollectionFolders(grant);
+    return {
+      ...recipient,
+      files: {
+        paths,
+        versionId,
+        access: grant.access,
+        ...(collections.length ? { collections } : {}),
+      },
+      chat: null,
+    };
   }
   // A membership reads every Group at its level, Edit for an admin, unless
   // the Group's rule sets another.

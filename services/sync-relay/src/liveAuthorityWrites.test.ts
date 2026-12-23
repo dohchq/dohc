@@ -96,6 +96,13 @@ async function community() {
   return { ...f, storage, workspaceId, ops, append, written };
 }
 
+const includeList = (storage: StorageContext) =>
+  storage.db
+    .prepare(
+      "INSERT INTO sync_relay_canvas_share_collections VALUES (?, 'Tasks', 'tasks', 0, NULL)",
+    )
+    .run(scope.shareId);
+
 // Guard: a table a live check reads that this list misses would let a chat
 // append's write to it skip the recheck.
 it("lists every table the live checks read, and watches each for writes", async () => {
@@ -144,6 +151,8 @@ it("lists every table the live checks read, and watches each for writes", async 
     UPDATE sync_relay_live_documents SET current_path = '${canvas}/a.md' WHERE object_id = '${binding.objectId}';
     UPDATE sync_relay_shares SET selector_json = '{"paths":["${canvas}"],"versionId":null}'
       WHERE share_id = '${scope.shareId}';`);
+  // One that includes a list also reads the list.
+  includeList(f.storage);
   capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });
   // Each kind of editor was checked.
   expect([...read]).toEqual(
@@ -190,6 +199,7 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
   f.storage.db
     .prepare("UPDATE sync_relay_shares SET selector_json = ? WHERE share_id = ?")
     .run(JSON.stringify({ paths: [canvas], versionId: null }), scope.shareId);
+  includeList(f.storage);
   const read = new Set<string>();
   const db = f.storage.db as unknown as DatabaseSync;
   db.setAuthorizer((action, table, _column, database) => {
@@ -231,6 +241,7 @@ it("wakes waiting opens on writes to every table their grant check reads, or say
         .sort(),
     ).toEqual(["DELETE", "INSERT", "UPDATE"]);
   const cannotNarrow: Record<string, string> = {
+    sync_relay_current_files: "written with the moment that changes the file",
     sync_relay_group_rules: "a Group rule sets a channel's level, not a file's",
     sync_relay_account_deletions: "written as the account's grants are revoked",
     sync_relay_deleted_workspaces: "written as the owner's Shares are revoked",

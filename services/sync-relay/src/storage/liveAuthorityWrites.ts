@@ -38,6 +38,9 @@ export const LIVE_AUTHORITY_TABLES = [
   "sync_relay_canvas_list_folders",
   // A canvas layout is never a live page.
   "sync_relay_layout_revisions",
+  // A list a canvas share includes is shared while its definition stays where it was.
+  "sync_relay_canvas_share_collections",
+  "sync_relay_current_files",
 ] as const;
 
 const WRITES = "sync_relay_live_authority_writes";
@@ -61,6 +64,12 @@ const READINESS_WRITES: ReadonlyArray<readonly [table: string, key: string, colu
   ["sync_relay_workspace_members", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_access_rules", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_canvas_list_folders", "SELECT 'workspace', $.workspace_id"],
+  ["sync_relay_canvas_share_collections", "SELECT 'share', $.share_id"],
+  // A list's definition leaving ends the list.
+  [
+    "sync_relay_object_moments",
+    "SELECT 'share', share_id FROM sync_relay_canvas_share_collections WHERE object_id = $.object_id",
+  ],
   ["sync_relay_workspaces", "SELECT 'workspace', $.workspace_id", "workspace_id, owner_user_id"],
   // A rule's person entries match the verified email.
   [

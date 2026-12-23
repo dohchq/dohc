@@ -296,6 +296,7 @@ describe("sample canvas launch", () => {
           instance: String(instance),
           path: LIVE_PAGE,
           objectId: OBJECT_ID,
+          t0: expect.stringMatching(/^\d+$/),
         },
       });
     }

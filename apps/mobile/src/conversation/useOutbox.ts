@@ -82,6 +82,7 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
       setProblem(mark.operationId, null);
       void writes.retry(mark.operationId).then((outcome) => {
         if (outcome.kind !== "not-kept") return;
+        haptics.refused();
         setProblem(mark.operationId, chatWords.notKept);
         AccessibilityInfo.announceForAccessibility(chatWords.notKept);
       });
@@ -181,6 +182,7 @@ export function useReact(
         .then((outcome) => {
           if (outcome.kind === "kept") haptics.tick();
           if (outcome.kind !== "not-kept") return;
+          haptics.refused();
           setProblem(message.id, chatWords.reactionNotKept);
           AccessibilityInfo.announceForAccessibility(chatWords.reactionNotKept);
         });
@@ -217,6 +219,7 @@ export function useChoose(writes: ConversationWrites, workspaceId: string | null
       const outcome = await writes.submit(workspaceId, write);
       if (outcome.kind === "kept") haptics.landed();
       if (outcome.kind === "not-kept") {
+        haptics.refused();
         setProblem(questionId, chatWords.notKept);
         AccessibilityInfo.announceForAccessibility(chatWords.notKept);
       }

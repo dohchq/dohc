@@ -92,6 +92,7 @@ vi.mock("./shell/lazyViews", () => ({
   LazyCollectionPage: (props: {
     collectionPath: string;
     readOnly?: boolean;
+    recordsOnly?: boolean;
     receivedShare?: boolean;
     writeRefusal?: string;
     onNewRecord?: (
@@ -106,6 +107,7 @@ vi.mock("./shell/lazyViews", () => ({
         data-testid="doc-collection"
         data-path={props.collectionPath}
         data-readonly={String(props.readOnly)}
+        data-records-only={String(props.recordsOnly)}
         data-received={String(props.receivedShare)}
       />
     );
@@ -704,6 +706,7 @@ it("renders document Collections in SharedWorkspaceView with readOnly policy and
   expect(docCollection.dataset.path).toBe("tasks");
   expect(docCollection.dataset.readonly).toBe("true");
   expect(docCollection.dataset.received).toBe("true");
+  expect(docCollection.dataset.recordsOnly).toBe("false");
 
   // Toggle View schema switches to FileInspector, then back to Collection view.
   fireEvent.click(screen.getByRole("button", { name: "View schema" }));
@@ -975,6 +978,66 @@ it("opens a Collection that a Refresh pulled in as a Collection", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
   fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
   expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
+});
+
+it("opens a list the canvas share includes on its widget, and leaves how it is set up to the owner", async () => {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const ref = (letter: string) => letter.repeat(43);
+  const cards = ["T", "U"].map((letter, n) => ({
+    id: crypto.randomUUID(),
+    reference: ref(letter),
+    z: 1,
+    bounds: { x: n * 500, y: 0, width: 400, height: 300 },
+  }));
+  files = [`${folder}/canvas.dohc.json`, "Tasks/collection.yaml", "Tasks/Ship.md"];
+  fake("readWorkspaceText").mockResolvedValue({
+    text: JSON.stringify({
+      version: 1,
+      id: canvasId,
+      title: "Fair",
+      channelName: "Fair room",
+      roomId: "room-1",
+      cards,
+    }),
+    truncated: false,
+    contentHash: "h1",
+  });
+  fake("describeWorkReferences").mockImplementation(async (input: { references: string[] }) => ({
+    links: input.references.map((reference) => ({
+      reference,
+      // The second widget's list isn't in this share, so its reference resolves to nothing.
+      open: reference === ref("T") ? { to: "file", path: "Tasks/collection.yaml" } : null,
+    })),
+  }));
+  const share = (access: "view" | "edit") => ({
+    ...withShare({ access, collectionFolders: ["Tasks"] }),
+    workspaceId: `share-list-${access}`,
+  });
+  const view = render(show(share("edit")));
+  const canvas = await screen.findByRole("region", { name: "Fair" });
+  const widget = await within(canvas).findByRole("article", { name: "Tasks" });
+  const list = await within(widget).findByTestId("doc-collection");
+  expect(list.dataset).toMatchObject({ path: "Tasks", readonly: "false", recordsOnly: "true" });
+  expect(within(canvas).getByRole("article", { name: "Not shared" })).toBeTruthy();
+
+  // Its definition opens from Files as the same list, and its source can't be edited.
+  fireEvent.click(screen.getByRole("tab", { name: "Files" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Tasks/collection.yaml" }));
+  expect((await screen.findByTestId("doc-collection")).dataset).toMatchObject({
+    readonly: "false",
+    recordsOnly: "true",
+  });
+  fireEvent.click(screen.getByRole("button", { name: "View schema" }));
+  expect(inspector().dataset).toMatchObject({ path: "Tasks/collection.yaml", editable: "false" });
+  fireEvent.click(screen.getByRole("button", { name: "Tasks/Ship.md" }));
+  expect(inspector().dataset).toMatchObject({ path: "Tasks/Ship.md", editable: "true" });
+
+  view.rerender(show(share("view")));
+  const viewed = await screen.findByRole("region", { name: "Fair" });
+  await waitFor(() =>
+    expect(within(viewed).getByTestId("doc-collection").dataset.readonly).toBe("true"),
+  );
 });
 
 it("shows a received canvas as arranged, runs none of the owner's content and writes nothing", async () => {

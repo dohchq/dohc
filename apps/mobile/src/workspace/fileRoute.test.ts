@@ -32,10 +32,14 @@ it.each([
   expect(received(fileRoute(screen, "ws-1", path))).toEqual({ workspace: "ws-1", path, ...also });
 });
 
-it("keeps the object and the heading a link names", () => {
-  expect(
-    received(fileRoute("page", "ws-1", "a.md", { objectId: "obj%2D1", heading: "50%25 off" })),
-  ).toMatchObject({ workspace: "ws-1", path: "a.md", objectId: "obj%2D1", heading: "50%25 off" });
+it("keeps the object, heading and store instance a link names", () => {
+  const to = { objectId: "obj%2D1", heading: "50%25 off", instance: 4 };
+  expect(received(fileRoute("page", "ws-1", "a.md", to))).toMatchObject({
+    workspace: "ws-1",
+    path: "a.md",
+    ...to,
+    instance: "4",
+  });
 });
 
 it.each(["Save 50%25 now", "100%", "%22", "%7B", ["a%20b"]])(

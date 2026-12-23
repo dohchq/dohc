@@ -189,6 +189,9 @@ const EffectSchema = z.union([
       recipientUserId: z.string(),
     }),
     byFormula: z.boolean().optional(),
+    // The person's operations on the list read all of this text when it was
+    // written. Without it, those operations never let the notice go.
+    readInList: z.literal(true).optional(),
   }),
   z.object({
     kind: z.literal("http"),

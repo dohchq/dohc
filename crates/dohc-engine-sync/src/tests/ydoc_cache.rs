@@ -183,10 +183,13 @@ fn cached_defer_and_drain_match_the_cold_path() {
     assert_eq!(warm_head.text, "local remote final");
 
     let stats = warm_cache.stats();
-    // A defer gate reads the lineage from its rows: it applies the update to
-    // a note of its own to judge it as the drain will, and the cache's note
-    // must not take an update that is only being asked about.
-    assert_eq!(stats.hits, 1, "the final drain projection");
+    // A defer gate applies the update to a note of its own to judge it as the
+    // drain will: the cache's note must not take an update that is only being
+    // asked about. The second defer finds the note the first one left.
+    assert_eq!(
+        stats.hits, 4,
+        "the second defer, both drained deltas and the final drain projection"
+    );
     assert_eq!(stats.misses, 1, "only the first local append reconstructs");
     assert_eq!(stats.installs, 1);
     assert_eq!(stats.advances, 2, "both committed drain deltas advance");

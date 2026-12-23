@@ -1,8 +1,9 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { NativeStackHeaderProps } from "expo-router/native-stack";
 import { ArrowLeft, type LucideIcon } from "./icons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { SpringPressable } from "./SpringPressable";
 import { useTheme } from "./theme";
 import { ripple, TOUCH } from "./touch";
 
@@ -42,7 +43,7 @@ export function HeaderButton({
 }) {
   const theme = useTheme();
   return (
-    <Pressable
+    <SpringPressable
       accessibilityRole="button"
       accessibilityLabel={label}
       onPress={onPress}
@@ -56,7 +57,7 @@ export function HeaderButton({
           {label}
         </Text>
       )}
-    </Pressable>
+    </SpringPressable>
   );
 }
 

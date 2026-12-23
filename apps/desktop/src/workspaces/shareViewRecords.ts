@@ -2,6 +2,7 @@ import {
   isShareAccessValue,
   isShareablePathList,
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   type ShareAccess,
 } from "@dohc/security-contract/share-selector";
 import {
@@ -140,6 +141,16 @@ export class SharePinInvalidError extends Error {
   }
 }
 
+/** Whether `value` is a list of folders the relay could have stated as a canvas share's Document Collections. */
+export function isSharedCollectionFolders(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.length <= MAX_CANVAS_SHARE_LISTS &&
+    isShareablePathList(value)
+  );
+}
+
 export function recordedShareSelector(value: unknown): ShareViewSelector | null {
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
     return null;
@@ -149,6 +160,7 @@ export function recordedShareSelector(value: unknown): ShareViewSelector | null 
     versionId?: unknown;
     access?: unknown;
     wholeWorkspace?: unknown;
+    collectionFolders?: unknown;
   };
   if (candidate.wholeWorkspace !== undefined) {
     if (
@@ -168,11 +180,22 @@ export function recordedShareSelector(value: unknown): ShareViewSelector | null 
   }
   if (candidate.paths.length === 0 && candidate.versionId === null) return null;
   if (!isShareAccessValue(candidate.access)) return null;
+  const { collectionFolders } = candidate;
+  if (collectionFolders !== undefined && !isSharedCollectionFolders(collectionFolders)) return null;
   return {
     paths: [...(candidate.paths as string[])],
     versionId: isValidShareVersionId(candidate.versionId) ? candidate.versionId : null,
     access: candidate.access,
+    ...(collectionFolders === undefined ? {} : { collectionFolders: [...collectionFolders] }),
   };
+}
+
+/** A file selector as the relay states it, at `access`, or null when it can't be one. */
+export function statedShareSelector(
+  selector: Readonly<Record<string, unknown>>,
+  access: unknown,
+): ShareViewSelector | null {
+  return recordedShareSelector({ ...selector, access, collectionFolders: selector.collections });
 }
 
 export type GrantedSelector = {
@@ -180,6 +203,7 @@ export type GrantedSelector = {
   readonly versionId: string | null;
   readonly access: ShareAccess;
   readonly wholeWorkspace?: true;
+  readonly collectionFolders?: readonly string[];
 };
 
 type EngineGrantedSelector = {
@@ -196,7 +220,9 @@ type EngineGrantedSelector = {
 };
 
 /**
- * The pinned grant a share RPC carries: every dimension, always. A
+ * The pinned grant a share RPC carries: every dimension, always. The lists a
+ * canvas share includes go as folders beside the canvas; the relay sends only
+ * their records and definitions, and the desktop's gates admit nothing else. A
  * membership also carries the reach it last stored, which opens its lanes
  * on the highest level it lists and tells the pull which pages it can apply.
  */
@@ -205,7 +231,7 @@ export function engineGrantedSelector(
   reach?: ListedReach | null,
 ): EngineGrantedSelector {
   return {
-    paths: [...selector.paths],
+    paths: [...selector.paths, ...(selector.collectionFolders ?? [])],
     versionId: selector.versionId,
     access: selector.access,
     ...(selector.wholeWorkspace === true ? { wholeWorkspace: true as const } : {}),
@@ -215,6 +241,11 @@ export function engineGrantedSelector(
   };
 }
 
+/**
+ * The pin at the level the relay states now, or null when nothing changed or
+ * the statement is of another scope. A copy opened by a dohc that didn't know
+ * included lists follows its level and gains no list.
+ */
 export function sharePinAtStatedLevel(pinned: unknown, stated: unknown): ShareViewSelector | null {
   const pin = recordedShareSelector(pinned);
   const statement = recordedShareSelector(stated);
@@ -225,7 +256,9 @@ export function sharePinAtStatedLevel(pinned: unknown, stated: unknown): ShareVi
     pin.versionId !== statement.versionId ||
     pin.wholeWorkspace !== statement.wholeWorkspace ||
     pin.paths.length !== statement.paths.length ||
-    pin.paths.some((path, index) => path !== statement.paths[index])
+    pin.paths.some((path, index) => path !== statement.paths[index]) ||
+    (pin.collectionFolders !== undefined &&
+      pin.collectionFolders.join("\0") !== statement.collectionFolders?.join("\0"))
   ) {
     return null;
   }

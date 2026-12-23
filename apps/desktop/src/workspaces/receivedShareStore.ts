@@ -1,6 +1,10 @@
 import { join } from "node:path";
 import { z } from "zod";
-import { isShareablePath, isValidShareVersionId } from "@dohc/security-contract/share-selector";
+import {
+  isShareablePath,
+  isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
+} from "@dohc/security-contract/share-selector";
 import {
   observationKey,
   readObservationFile,
@@ -11,12 +15,14 @@ import {
 const Id = z.string().min(1).max(256);
 const Timestamp = z.number().int().nonnegative();
 const Paths = z.array(z.string().refine(isShareablePath)).max(100);
+const Collections = z.array(z.string().refine(isShareablePath)).max(MAX_CANVAS_SHARE_LISTS);
 const Selector = z.union([
   z
     .object({
       kind: z.never().optional(),
       paths: Paths,
       versionId: z.string().refine(isValidShareVersionId).nullable(),
+      collections: Collections.optional(),
     })
     .refine((value) => value.paths.length > 0 || value.versionId !== null),
   z.object({
@@ -47,6 +53,7 @@ const Row = z.union([
       ...Base,
       selector: Selector,
       access: z.enum(["view", "comment", "edit", "read-only", "read-write"]),
+      endedCollections: Collections.optional(),
       damaged: z.never().optional(),
     })
     .refine((row) =>

@@ -117,7 +117,13 @@ export const SOCKET_SAMPLES: {
   shareDisconnect: [{ shareId: "share-1", grantId: "grant-1", connectionId: "conn-1" }],
   shareCanvas: [
     { canvas: "Shop", to: "sam@example.com", level: "view" },
-    { canvas: "Shop", to: "sam@example.com", level: "edit", lists: [{ datasetId: "stock" }] },
+    {
+      canvas: "Shop",
+      to: "sam@example.com",
+      level: "edit",
+      lists: [{ datasetId: "stock" }],
+      collections: ["Work/Leads"],
+    },
   ],
   shareLevel: [{ shareId: "share-1", grantId: "grant-1", level: "comment" }],
   shareEnd: [{ shareId: "share-1", grantId: "grant-1" }],

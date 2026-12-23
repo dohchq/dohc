@@ -8,7 +8,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Platform,
-  Pressable,
   ScrollView,
   Share,
   StyleSheet,
@@ -40,6 +39,7 @@ import { useProblemText, useView } from "../workspace/useView";
 import { CsvTable } from "./CsvTable";
 import { parseCsv } from "./csvParse";
 import { ZoomableImage } from "./ZoomableImage";
+import { SpringPressable, WIDE_GIVE } from "../SpringPressable";
 
 type Loaded = {
   uri: string;
@@ -262,7 +262,7 @@ export function FileViewerScreen() {
             ) : (
               <View style={{ flexDirection: "row", alignItems: "center" }}>
                 {canShareLink ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={shareLink}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -271,9 +271,9 @@ export function FileViewerScreen() {
                     accessibilityLabel={sharingWords.shareLink}
                   >
                     <Link2 size={20} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
-                <Pressable
+                <SpringPressable
                   onPress={() => void openExternal(loaded)}
                   hitSlop={8}
                   android_ripple={ripple(theme, true)}
@@ -282,7 +282,7 @@ export function FileViewerScreen() {
                   accessibilityLabel={actionLabel}
                 >
                   <ShareIcon size={20} color={theme.ink} strokeWidth={2} />
-                </Pressable>
+                </SpringPressable>
               </View>
             )
         : undefined,
@@ -353,6 +353,7 @@ export function FileViewerScreen() {
               : workspaceWords.filePreviewUnavailable}
           </Text>
           <RipplePressable
+            give={WIDE_GIVE}
             radius={10}
             clipStyle={styles.openBtnWrap}
             onPress={() => void openExternal(state.loaded)}

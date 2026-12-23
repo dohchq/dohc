@@ -17,7 +17,7 @@ import {
   workspaceSecretApprovalBindings,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { changedSincePressed } from "./automationButtons";
-import type { RunWrite, StoredRun } from "./automationRunStore";
+import type { RunWrite, StoredRun, StoredStep } from "./automationRunStore";
 import {
   datasetUndoDeletes,
   datasetCodeTable,
@@ -54,6 +54,8 @@ import {
   datasetFieldKey,
   personHoldsOperation,
   reachStepId,
+  readsNoticeList,
+  type ReachNoticeList,
   type ReachStep,
   type ReachRoster,
 } from "./automationReach";
@@ -65,6 +67,7 @@ import {
   groupChangedOutcome,
   groupMessage,
   newRun,
+  noticeReachStep,
   readDocumentRecord,
   readsChats,
   DEADLINE_ERROR,
@@ -130,6 +133,7 @@ export type RecordRunDependencies = Pick<
       | "isButtonField"
       | "httpWebhook"
       | "readHttpApprovals"
+      | "serverSends"
     >
   > &
   Partial<Pick<DatasetAutomationRunDependencies, "withHost" | "cachedRoster">>;
@@ -207,7 +211,14 @@ export async function prepareRecordBackend(
   source: RunSource,
 ): Promise<
   | { outcome: CollectionAutomationRunOutcome }
-  | { backend: StepBackend; ctx: RunContext; state: StoredRun; resuming: boolean }
+  | {
+      backend: StepBackend;
+      ctx: RunContext;
+      state: StoredRun;
+      resuming: boolean;
+      lastRoster: () => RecordRunInput["roster"];
+      noticeList: () => ReachNoticeList | null;
+    }
 > {
   const { automation, collection, claim, signal, roster } = input;
   const sourcePath = () => {
@@ -277,7 +288,13 @@ export async function prepareRecordBackend(
   }
   let inventory: AutomationInventory;
   try {
-    inventory = await resolveAutomationInventory(located, collection.path, deps.targets, chat);
+    inventory = await resolveAutomationInventory(
+      located,
+      collection.path,
+      deps.targets,
+      chat,
+      deps.serverSends,
+    );
   } catch (error) {
     if (error instanceof AutomationRunWait) throw error;
     return { outcome: failed(error instanceof Error ? error.message : String(error)) };
@@ -816,6 +833,8 @@ export async function prepareRecordBackend(
       )
         throw new AutomationRunWait("A Collection moved while this run was active.", "moved");
   };
+  // Who is there as last read, for the check before a planned message goes.
+  let lastRoster = roster;
   // Refresh grants and descriptor associations before reads and effects. Metadata stays local to this attempt.
   const checkNow = async (recordVerdicts = false) => {
     try {
@@ -824,6 +843,7 @@ export async function prepareRecordBackend(
       const currentRoster = (await deps.cachedRoster?.()) ?? roster;
       if (currentRoster.kind === "unknown")
         throw new AutomationRunWait("The workspace roster is unavailable.", "roster");
+      lastRoster = currentRoster;
       const allReach = [...inventory.reach, ...[...codeReach.values()].map(({ reach }) => reach)];
       const steps =
         inventory.datasets.size === 0
@@ -838,7 +858,9 @@ export async function prepareRecordBackend(
               return allReach.map((step): ReachStep =>
                 step.kind === "dataset-operation" || step.kind === "dataset-field"
                   ? { ...step, grants: grants.get(step.datasetId)! }
-                  : step,
+                  : step.kind === "notify" && step.list
+                    ? { ...step, list: { ...step.list, grants: grants.get(step.list.datasetId)! } }
+                    : step,
               );
             });
       if (steps == null && inventory.datasets.size > 0)
@@ -875,6 +897,32 @@ export async function prepareRecordBackend(
       checkLocations();
       throw error;
     }
+  };
+  // What a notice can say, with the list's grants as they are now. An archived
+  // list keeps its grants, but nobody reads through them. A field an earlier
+  // attempt read that the list's rules no longer have is not covered.
+  let lastNoticeList = inventory.noticeList;
+  const noticeListNow = async (): Promise<ReachNoticeList | null> => {
+    const list = inventory.noticeList;
+    if (list === null) return null;
+    const grants = await deps.withHost?.((host) => {
+      if (!host.resolves(sourceRules!)) throw new Error(RULES_CHANGED_ERROR);
+      const current = host.dataGrants(list.datasetId);
+      return host.active(list.datasetId) ? current : { ...current, grants: [] };
+    });
+    if (grants == null) throw new AutomationRunWait("The dataset host is unavailable.");
+    const shown = new Set(
+      list.tables.flatMap(({ tableId, fields }) =>
+        fields.map(({ fieldId }) => datasetFieldKey(list.datasetId, tableId, fieldId)),
+      ),
+    );
+    const known = state.readableFields?.every((field) => shown.has(field)) ?? false;
+    lastNoticeList = {
+      ...list,
+      grants,
+      beyond: list.beyond ?? (known ? null : "read more than it does now"),
+    };
+    return lastNoticeList;
   };
   const verifyTarget = async (path: string) => {
     const before = inventory.targets.get(path);
@@ -936,7 +984,31 @@ export async function prepareRecordBackend(
       engineWriteAttempted = false;
     },
     async step(work) {
-      await checkNow(true);
+      const stepRoster = await checkNow(true);
+      const listBefore = await noticeListNow();
+      // Marks the notices whose person could read the list through its
+      // operations both before the step read it and once the text was written.
+      const markRead = async (effects: StoredStep["effects"]): Promise<StoredStep["effects"]> => {
+        if (listBefore === null) return effects;
+        const readBefore = (effect: StoredStep["effects"][number]) =>
+          effect.kind === "notice" &&
+          readsNoticeList(stepRoster, effect.notice.recipientUserId, listBefore);
+        if (!effects.some(readBefore)) return effects;
+        const listAfter = (await noticeListNow())!;
+        const rosterAfter = (await deps.cachedRoster?.()) ?? roster;
+        // Fails before the text is saved, so the owner sees it and Try again
+        // writes it anew. A wait would last until a share or automation changes.
+        if (rosterAfter.kind === "unknown")
+          throw new Error("dohc could not check who this workspace is shared with.");
+        lastRoster = rosterAfter;
+        return effects.map((effect) =>
+          effect.kind === "notice" &&
+          readBefore(effect) &&
+          readsNoticeList(rosterAfter, effect.notice.recipientUserId, listAfter)
+            ? { ...effect, readInList: true as const }
+            : effect,
+        );
+      };
       const priorCodeReach = new Map(codeReach);
       const priorReadable = recordReadable;
       let codeOperations = new Map<
@@ -1356,7 +1428,7 @@ export async function prepareRecordBackend(
               if (rows.length > MAX_FOUND_RECORDS) return { problem: findOverflowError(ordinal) };
               return rows.map((row) => remember(path, row, table));
             },
-            effects(ordinal, planned) {
+            async effects(ordinal, planned) {
               const convert = (planned: readonly PlannedEffect[], path: string) => {
                 const dataset = inventory.datasets.get(path);
                 if (dataset === undefined && codeOrdinals.has(ordinal)) return [...planned];
@@ -1413,7 +1485,10 @@ export async function prepareRecordBackend(
                         : effect,
                     );
               };
-              if (!codeOrdinals.has(ordinal)) return convert(planned, pathOf(ordinal));
+              if (!codeOrdinals.has(ordinal)) {
+                const converted = convert(planned, pathOf(ordinal));
+                return "problem" in converted ? converted : await markRead(converted);
+              }
               const effects: StoredRun["steps"][number]["effects"] = [];
               for (const effect of planned) {
                 const path =
@@ -1908,7 +1983,10 @@ export async function prepareRecordBackend(
         return { writes: [httpSent], response: sent.response, code: codeFileHashes };
       }
       if (effect.kind === "message" || effect.kind === "notice" || effect.kind === "wake") {
-        if (current !== null && currentRoster !== null) {
+        const noticeList = effect.kind === "notice" ? await noticeListNow() : null;
+        // A fresh step was just checked before its first effect. Access to a
+        // list through operations is checked again as each notice goes.
+        if (currentRoster !== null && (current !== null || noticeList !== null)) {
           const reach: ReachStep[] =
             effect.kind === "message"
               ? [
@@ -1918,23 +1996,24 @@ export async function prepareRecordBackend(
                   },
                 ]
               : effect.kind === "notice"
-                ? [
-                    {
-                      kind: "notify",
-                      person: { userId: effect.notice.recipientUserId, name: effect.name },
-                    },
-                  ]
+                ? [noticeReachStep(effect, noticeList)]
                 : [
                     {
                       kind: "personal",
                       person: { userId: effect.person, name: deps.personName(effect.person) },
                     },
                   ];
-          if (await deps.checkReach?.(reach, currentRoster))
+          if (current !== null && (await deps.checkReach?.(reach, currentRoster)))
             return { outcome: { kind: "wait", reason: "held" } };
           const checked = await checkPlannedMessages(
             deps,
-            { automationId: claim.automationId, automation, collection, roster: currentRoster },
+            {
+              automationId: claim.automationId,
+              automation,
+              collection,
+              roster: currentRoster,
+              noticeList,
+            },
             [{ ordinal: place.ordinal, effects: [effect] }],
             chat,
           );
@@ -1960,6 +2039,7 @@ export async function prepareRecordBackend(
           deps,
           { run, signal, automationName: automation.name, depth: claim.depth + 1 },
           effect,
+          noticeList,
         );
       }
       if (
@@ -1985,5 +2065,12 @@ export async function prepareRecordBackend(
       );
     },
   };
-  return { backend, ctx, state, resuming: current !== null };
+  return {
+    backend,
+    ctx,
+    state,
+    resuming: current !== null,
+    lastRoster: () => lastRoster,
+    noticeList: () => lastNoticeList,
+  };
 }

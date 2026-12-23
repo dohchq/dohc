@@ -37,6 +37,7 @@ import {
   filterOpForShareAppend,
   isGroupSelector,
   isWorkspaceSelector,
+  statedShareScope,
   type AnyShareSelector,
 } from "./shareFilter";
 import { PROPOSAL_ORIGIN_PREFIX } from "./shareProposals";
@@ -53,13 +54,13 @@ export type NamedShareTransportRoute =
   | { route: "share-log"; shareId: string }
   | { route: "share-blob"; shareId: string; sha256: string };
 
-/** What a share reaches, without its level. */
+/** What a share reaches, without its level. A list that ended is still named: the log says it left. */
 function shareScopeKey(selector: AnyShareSelector): string {
   if (isWorkspaceSelector(selector))
     return JSON.stringify({ kind: "workspace", role: selector.role });
   if (!("access" in selector))
     return JSON.stringify({ paths: selector.paths, versionId: selector.versionId });
-  const { access: _access, ...scope } = selector;
+  const scope = { ...statedShareScope(selector), access: undefined };
   return JSON.stringify(scope);
 }
 
@@ -302,7 +303,8 @@ export function createNamedShareTransportRoutes(
           )
             throw notFound();
           if (
-            JSON.stringify(fresh.effectiveSelector) !== JSON.stringify(authorized.effectiveSelector)
+            JSON.stringify(statedShareScope(fresh.effectiveSelector)) !==
+            JSON.stringify(statedShareScope(authorized.effectiveSelector))
           ) {
             levelChanged = true;
             return page;

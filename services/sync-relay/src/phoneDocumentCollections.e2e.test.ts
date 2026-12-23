@@ -625,5 +625,84 @@ describe.skipIf(engine.missing)(
       },
       REAL_DAEMON_DEADLINE_MS * 3,
     );
+
+    it(
+      "refuses a property edit when another file takes the path after the server checked it",
+      async () => {
+        const stack = await startRealStack();
+        const desktop = await stack.connectDesktop("desktop-replaced");
+        await desktop.pull();
+        const path = "Notes/Plan.md";
+        const onDesktop = (work: (files: VersionedLiveAdapter) => Promise<unknown>) =>
+          desktop.desktop.sessions.run(desktop.desktop.workspace, async ({ client, workspace }) => {
+            await work(new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE }));
+          });
+        const write = (text: string) =>
+          onDesktop((files) =>
+            files.writeTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path,
+              text,
+              publish: true,
+              metadata: { origin: "api" },
+            }),
+          );
+        await write("---\nStatus: Draft\n---\nFile A\n");
+        await desktop.push();
+        const openedOn = stack.storage.currentFileObjectId({
+          workspaceId: WORKSPACE,
+          versionId: "main",
+          path,
+        });
+        expect(openedOn).toBeTruthy();
+
+        // The server finds file A at the path. Before it writes, its copy pulls file B from a computer.
+        const resolveFiles = VersionedLiveAdapter.prototype.resolveFiles;
+        let replaced = false;
+        const spy = vi
+          .spyOn(VersionedLiveAdapter.prototype, "resolveFiles")
+          .mockImplementation(async function (this: VersionedLiveAdapter, input) {
+            const found = await resolveFiles.call(this, input);
+            const first = found.results[0];
+            if (replaced || first?.status !== "found" || first.objectId !== openedOn) return found;
+            replaced = true;
+            await onDesktop((files) =>
+              files.deleteTextFile({
+                workspaceId: WORKSPACE,
+                versionId: "main",
+                path,
+                metadata: { origin: "api" },
+              }),
+            );
+            await rm(join(desktop.root, path), { force: true });
+            await write("---\nStatus: Final\n---\nFile B\n");
+            await desktop.push();
+            await vi.waitFor(
+              async () => {
+                const now = (await resolveFiles.call(this, input)).results[0];
+                expect(now).toEqual({ status: "found", path, objectId: expect.any(String) });
+                expect(now).not.toMatchObject({ objectId: openedOn });
+              },
+              { timeout: REAL_DAEMON_DEADLINE_MS, interval: 50 },
+            );
+            return found;
+          });
+        cleanup.push(() => spy.mockRestore());
+
+        const edited = await stack.phoneOp("editDocumentRecordFields", {
+          path,
+          expectedObjectId: openedOn!,
+          fields: { Status: "Typed on file A" },
+          requestId: "replaced-prop-1",
+        });
+        expect(replaced).toBe(true);
+        const kept = await stack.phoneOp<{ markdown?: string }>("documentRead", { path });
+        expect(kept.markdown).toContain("File B");
+        expect(kept.markdown).toContain("Status: Final");
+        expect(edited).toMatchObject({ ok: false, refusal: "stale-object" });
+      },
+      REAL_DAEMON_DEADLINE_MS * 3,
+    );
   },
 );

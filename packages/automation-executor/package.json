@@ -16,6 +16,7 @@
     "./automation-failure-reporting": "./src/automationFailureReporting.ts",
     "./automation-history": "./src/automationHistory.ts",
     "./automation-plan": "./src/automationPlan.ts",
+    "./automation-notice-list": "./src/automationNoticeList.ts",
     "./automation-reach": "./src/automationReach.ts",
     "./automation-run-store": "./src/automationRunStore.ts",
     "./automation-scheduler": "./src/automationScheduler.ts",

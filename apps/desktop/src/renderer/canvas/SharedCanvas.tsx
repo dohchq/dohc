@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from "react";
 import {
   browserCardSource,
@@ -21,7 +22,9 @@ import {
 } from "../../canvasLayout";
 import { placement } from "../../canvasPlacement";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { documentCollectionFolder } from "../collections/useCreateCollectionRecord";
 import type { HeadingTarget } from "../MarkdownView";
+import { basenameOf } from "../path";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { LazySharedCanvasList } from "../shell/lazyViews";
@@ -58,6 +61,10 @@ type Props = {
   allowsFor: (path: string) => PathAllows;
   // `heading`: the section a link names, where the file opens.
   onOpenFile: (path: string, heading?: HeadingTarget) => void;
+  // The Document Collections this share includes. A file widget on one's
+  // definition shows its records. Any other file shows as itself.
+  collectionFolders: readonly string[];
+  renderCollection: (folder: string) => ReactNode;
   report: Report;
   notice: (message: string, undo?: () => void) => void;
   // Where a granted list's changes report once its card has closed.
@@ -77,6 +84,14 @@ const LATER: Record<"room" | "browser", string> = {
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
   const { listRevision, refreshCauses, accessEnded, report, notice, changeReports } = props;
+  const { collectionFolders, renderCollection } = props;
+  const collectionAt = useCallback(
+    (path: string) => {
+      const folder = documentCollectionFolder(path);
+      return folder !== null && collectionFolders.includes(folder) ? folder : null;
+    },
+    [collectionFolders],
+  );
   const session = useWorkspaceSession();
   const canvas = useWorkspaceQuery(session, {
     key: `shared-canvas:${canvasId}`,
@@ -226,6 +241,14 @@ export function SharedCanvas(props: Props) {
             <span>Not shared</span>
           </span>
         );
+      const collection = source.kind === "file" ? collectionAt(source.path) : null;
+      if (collection !== null)
+        return (
+          <span className="cv-heading">
+            <Table2 size={16} />
+            <span>{basenameOf(collection)}</span>
+          </span>
+        );
       if (source.kind === "file")
         return (
           <span className="cv-heading">
@@ -241,7 +264,7 @@ export function SharedCanvas(props: Props) {
         </span>
       );
     },
-    [apps, available, lists, titles],
+    [apps, available, collectionAt, lists, titles],
   );
   const renderBody = useCallback(
     ({ id, source, bounds }: Placement) => {
@@ -305,6 +328,8 @@ export function SharedCanvas(props: Props) {
             </p>
           );
       }
+      const collection = source?.kind === "file" ? collectionAt(source.path) : null;
+      if (collection !== null) return <div className="cv-file">{renderCollection(collection)}</div>;
       return source?.kind === "file" ? (
         <div className="cv-file">
           <CanvasFile
@@ -332,6 +357,8 @@ export function SharedCanvas(props: Props) {
       revision,
       listRevision,
       allowsFor,
+      collectionAt,
+      renderCollection,
       refreshCauses,
       accessEnded,
       apps,

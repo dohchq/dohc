@@ -38,6 +38,7 @@ import {
 import {
   checkAutomationReach,
   type ReachCollection,
+  type ReachNoticeList,
   type ReachRoster,
   type ReachStep,
   type StepReach,
@@ -245,8 +246,16 @@ export interface CollectionAutomationRunDependencies {
   /**
    * Sends one notice from this workspace, ending at `signal` before it
    * sends; throws NoticeNotSentError when it did not reach its person.
+   * `list` is set for a person whose operations on a dataset list read all of
+   * the notice, so the sender can check them again as it sends.
    */
-  postNotice(notice: AutomationNotice, signal: AbortSignal): Promise<void>;
+  postNotice(
+    notice: AutomationNotice,
+    signal: AbortSignal,
+    list: ReachNoticeList | null,
+  ): Promise<void>;
+  /** Whether this is the workspace's server, whose `postNotice` checks `list`. */
+  serverSends?: boolean;
   /** A message's whole body, for one whose claim carried it truncated; null when the engine is unavailable. */
   readMessageBody(messageId: string): Promise<string | null>;
   /**
@@ -493,6 +502,22 @@ function hasTriggerRecord(claim: RunClaim): boolean {
   return claim.change.kind !== "message" && claim.change.kind !== "schedule";
 }
 
+/** A planned notice as the reach check sees it, with what its text can say. */
+export function noticeReachStep(
+  effect: Pick<Extract<PlannedEffect, { kind: "notice" }>, "notice" | "name" | "readInList">,
+  list: ReachNoticeList | null,
+): Extract<ReachStep, { kind: "notify" }> {
+  return {
+    kind: "notify",
+    person: { userId: effect.notice.recipientUserId, name: effect.name },
+    ...(list === null
+      ? {}
+      : {
+          list: effect.readInList ? list : { ...list, early: true as const },
+        }),
+  };
+}
+
 /**
  * Checks every message and notice of the steps under this roster, before
  * anything is sent, and answers the directory the step sends with. A person
@@ -506,6 +531,7 @@ export async function checkPlannedMessages(
     automation: Automation;
     collection: ReachCollection;
     roster: Exclude<ReachRoster, { kind: "unknown" }>;
+    noticeList: ReachNoticeList | null;
   },
   planned: readonly StoredStep[],
   chat: ChatDirectory | null,
@@ -540,10 +566,7 @@ export async function checkPlannedMessages(
           {
             ordinal,
             effect,
-            step: {
-              kind: "notify",
-              person: { userId: effect.notice.recipientUserId, name: effect.name },
-            },
+            step: noticeReachStep(effect, input.noticeList),
           },
         ];
       }
@@ -822,6 +845,7 @@ export async function applyChatEffect(
   effect:
     | Extract<PlannedEffect, { kind: "message" | "wake" | "notice" }>
     | LegacyDirectMessageEffect,
+  noticeList: ReachNoticeList | null = null,
 ): Promise<RunWrite[]> {
   const { run, signal } = context;
   if (effect.kind === "message") {
@@ -885,7 +909,8 @@ export async function applyChatEffect(
   // retry resumes with the people not yet notified. The outbox and the
   // relay drop a repeat of the same id.
   try {
-    await dependencies.postNotice(effect.notice, signal);
+    const list = effect.readInList && noticeList?.beyond === null ? noticeList : null;
+    await dependencies.postNotice(effect.notice, signal, list);
   } catch (error) {
     if (error instanceof NoticeNotSentError)
       throw new Error(`dohc could not notify ${effect.name}. ${error.message}`);

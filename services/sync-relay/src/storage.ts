@@ -186,6 +186,7 @@ import * as personalAgentStorage from "./storage/personalAgents";
 import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
 import { canvasShareOf, canvasShareRecipient } from "./storage/canvasShares";
+import { sharedCollections } from "./storage/sharedCollections";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
 import * as handoffStorage from "./storage/handoff";
@@ -2184,6 +2185,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return link?.part === "canvas" ? link.roomShareId : null;
   }
 
+  sharedCollections(shareId: string) {
+    return sharedCollections(this, shareId);
+  }
+
   canvasShareRecipient(shareId: string) {
     return canvasShareRecipient(this, shareId);
   }
@@ -2212,6 +2217,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     selectorPaths?: readonly string[];
     source?: import("./sharedLayout").BlobSource;
     outsideCanvasLists?: true;
+    everyMomentBefore?: number;
   }): SyncRelayLogRow[] {
     return objectIndexStorage.listObjectMomentLogRowsByBlob(this, input);
   }

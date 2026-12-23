@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { visibleSharePath } from "@dohc/security-contract/share-selector";
+import {
+  sharedCollectionFolders,
+  sharedCollectionOf,
+  visibleSharePath,
+} from "@dohc/security-contract/share-selector";
 import {
   AccessShareRow,
   type AccessAnswer,
@@ -126,7 +130,8 @@ export function createAccessIndex(
     if (selector.kind === "chat" || (selector.kind === "group" && row.fileScope !== "served"))
       continue;
     if (selector.paths.length === 0) add(whole, version(selector.versionId), row);
-    for (const path of selector.paths) add(paths, `${version(selector.versionId)}\0${path}`, row);
+    for (const path of [...selector.paths, ...sharedCollectionFolders(row)])
+      add(paths, `${version(selector.versionId)}\0${path}`, row);
   }
   const matched = new Map<string, AccessShareRow[]>();
   return {
@@ -146,11 +151,14 @@ export function createAccessIndex(
       const collect = (bucket: readonly AccessShareRow[] | undefined) => {
         for (const row of bucket ?? []) {
           const selector = row.selector;
+          if (!selector || selector.kind === "chat" || selector.kind === "workspace") continue;
+          const collectionFolders = sharedCollectionFolders(row);
+          // An ended list inside the canvas's own folder isn't part of the canvas either.
+          const ended = row.endedCollections?.some((folder) => input.path.startsWith(`${folder}/`));
           if (
-            selector &&
-            selector.kind !== "chat" &&
-            selector.kind !== "workspace" &&
-            visibleSharePath(selector, input.path) !== null
+            (ended
+              ? sharedCollectionOf(collectionFolders, input.path)
+              : visibleSharePath({ ...selector, collectionFolders }, input.path)) !== null
           )
             found.set(key(row), row);
         }

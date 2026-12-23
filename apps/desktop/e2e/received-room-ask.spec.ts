@@ -33,8 +33,10 @@ test("@canvas-cutover-shares a received Room reply goes only to my agent until I
       await expect(root).toBeVisible({ timeout: 30_000 });
       await expect(root.getByTestId("chats-lane-message-author")).toContainText("e2e-canvas-owner");
       const open = async (message: typeof root, expected: string) => {
-        await message.hover();
-        await message.getByRole("button", { name: "Ask my agent" }).click();
+        // Focus holds the message's actions open. A hover loses them when the list moves under it.
+        const button = message.getByRole("button", { name: "Ask my agent" });
+        await button.focus();
+        await button.click();
         await expect(ask.locator("blockquote")).toHaveText(expected);
         await expect(composer).toHaveCount(0);
         await expect(replyDraft).toHaveCount(0);

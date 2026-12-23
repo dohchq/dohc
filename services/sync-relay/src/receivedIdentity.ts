@@ -1,6 +1,7 @@
 import { createHmac } from "node:crypto";
 import {
   fileSideOf,
+  chatInCollections,
   pathVisibleThroughShare,
   type AnyShareSelector,
   type ChatShareThreadResolver,
@@ -62,7 +63,8 @@ export function tokenizeReceivedPayload(input: {
   served: Record<string, unknown>;
   projectPath?: (path: string) => string | null;
 }): void {
-  const { identity, recipient, workspaceId, selector, chat, opKind, original, served } = input;
+  const { identity, recipient, workspaceId, selector, opKind, original, served } = input;
+  const chat = chatInCollections(selector, input.chat);
   const token = (id: unknown) => identity.object(recipient, workspaceId, id);
   if (opKind === "moment.append") {
     const id = token(original.objectId);

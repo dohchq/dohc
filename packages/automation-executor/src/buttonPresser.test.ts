@@ -103,6 +103,7 @@ it("does not authorize the same operation name or id in another dataset", async 
   const inventory: AutomationInventory = {
     targets: new Map(),
     destinations: new Map(),
+    noticeList: null,
     datasets: new Map(),
     reach: [
       {
@@ -140,6 +141,7 @@ it("keeps unavailable host permissions unknown through inventory admission", asy
   const inventory: AutomationInventory = {
     targets: new Map(),
     destinations: new Map(),
+    noticeList: null,
     datasets: new Map(),
     reach: [
       {

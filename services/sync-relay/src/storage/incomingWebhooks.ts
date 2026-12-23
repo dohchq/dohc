@@ -466,6 +466,13 @@ export function collectionHasAnyActiveShareGrant(
     if (effective === null) return true;
     const fileSide = fileSideOf(effective);
     if (fileSide === null) continue;
+    // A canvas share also reaches the Document Collections it includes.
+    if (
+      storage
+        .sharedCollections(grant.shareId)
+        ?.active.some((folder) => loosePathKey(folder) === looseCollection)
+    )
+      return true;
     // Whole-version shares (`paths: []`) expose every tracked path in that version.
     if (fileSide.paths.length === 0) return true;
     for (const granted of fileSide.paths) {

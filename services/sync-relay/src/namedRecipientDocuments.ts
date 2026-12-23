@@ -5,6 +5,7 @@ import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import { authorizeNamedLiveEditShareGrant } from "./shareAuthorization";
+import { inSharedCollection } from "./shareFilter";
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import {
   parseNamedLiveBrowserHttpLimits,
@@ -101,22 +102,21 @@ export function createNamedRecipientDocuments(options: {
         )
           return refuse();
         const selector = authority.effectiveSelector;
+        const visible = (path: string) =>
+          visibleSharePath(selector, path) !== null && !inSharedCollection(selector, path);
         const snapshot = storage.readCurrentFileState({
           workspaceId: context.workspaceId,
           versionId: "main",
           selectorPaths: selector.paths,
           limit: options.maxFiles,
-          // Only files the share shows count toward the limit.
-          visible: (path) => visibleSharePath(selector, path) !== null,
+          // Only files the page shows count toward the limit. It shows the canvas's files alone:
+          // the server takes an included list's record only once the desktop app opens it.
+          visible,
         });
         if (snapshot.tooMany) return refuse();
         const files: { objectId: string; path: string }[] = [];
         for (const file of snapshot.files) {
-          if (
-            file.contentKind !== "text" ||
-            !/\.md$/i.test(file.path) ||
-            visibleSharePath(selector, file.path) === null
-          )
+          if (file.contentKind !== "text" || !/\.md$/i.test(file.path) || !visible(file.path))
             continue;
           const objectId = storage.objectIdAtPathInVersion({
             workspaceId: context.workspaceId,

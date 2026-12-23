@@ -93,6 +93,7 @@ import {
   stepsInOrder,
   subscriptionFor,
 } from "./automationPlan";
+import { noticeListOf } from "./automationNoticeList";
 import {
   checkAutomationReach,
   memberLevel,
@@ -101,6 +102,7 @@ import {
   type ReachCollection,
   type ReachRoster,
   type ReachDatasetGrants,
+  type ReachNoticeList,
   type ReachShare,
   type ReachStep,
 } from "./automationReach";
@@ -554,6 +556,8 @@ export interface CollectionAutomationsOptions {
   /** A message's whole body, for a claim that carried it truncated. */
   readMessageBody: CollectionAutomationRunDependencies["readMessageBody"];
   postNotice: CollectionAutomationRunDependencies["postNotice"];
+  /** Set on the workspace's server, which checks a person's list operations again as it sends them a notice. */
+  serverSends?: boolean;
   /**
    * A drain ran runs to their end, done or failed, an Undo put records back,
    * a press or the engine made a failed claim, or a retry cleared one: run
@@ -2894,15 +2898,21 @@ export class CollectionAutomations {
     // A run waits for the engine then too.
     if (chat === null)
       return { status: "waiting", reason: "dohc could not read this workspace's chats." };
+    const lists = await this.noticeListsAt(collectionPath);
     const people = ids.map((userId) => {
       const name = chat.person(userId);
       const recipient = chat.noticeRecipient(userId);
-      const [noticed] = checkAutomationReach(roster, {
+      const person = { userId, name };
+      const verdicts = checkAutomationReach(roster, {
         id: "",
         collection,
         codeFiles: [],
-        steps: [{ kind: "notify", person: { userId, name } }],
+        steps:
+          lists.length === 0
+            ? [{ kind: "notify", person }]
+            : lists.map((list): ReachStep => ({ kind: "notify", person, list })),
       });
+      const noticed = verdicts.find((verdict) => verdict.allowed) ?? verdicts[0];
       return {
         userId,
         name,
@@ -2919,6 +2929,36 @@ export class CollectionAutomations {
       status: "listed",
       people: people.sort((a, b) => Number(b.you) - Number(a.you) || a.name.localeCompare(b.name)),
     };
+  }
+
+  /**
+   * Each table of a dataset list the server sends notices for, on its own: a
+   * person can be picked once their operations read all of one. Which tables
+   * a notice draws on is known only from the finished automation, whose steps
+   * are checked themselves.
+   */
+  private async noticeListsAt(collectionPath: string): Promise<ReachNoticeList[]> {
+    if (this.collections.has(collectionPath)) return [];
+    const server = this.options.serverSends
+      ? null
+      : await this.onServer({ folder: collectionPath });
+    const dataset = this.options.serverSends
+      ? this.datasets.get(collectionPath)
+      : server !== null && !("unfinished" in server)
+        ? server.dataset
+        : undefined;
+    if (!dataset?.approved || !dataset.generated) return [];
+    const target = {
+      kind: "dataset" as const,
+      collection: collectionNamed(collectionPath),
+      approved: dataset.approved,
+      generated: dataset.generated,
+      grants: dataset.grants,
+    };
+    return dataset.approved.definition.tables.map((table) => ({
+      ...noticeListOf(target, [table]),
+      beyond: null,
+    }));
   }
 
   /**
@@ -6558,13 +6598,13 @@ export class CollectionAutomations {
   private buildInventory(
     collectionPath: string,
     automation: Automation,
-    datasetAt: DatasetAt = (path) => this.datasets.get(path),
+    datasetAt?: DatasetAt,
   ): AutomationInventory {
     return automationInventory(
       automation,
       collectionPath,
       (path) => {
-        const dataset = datasetAt(path);
+        const dataset = datasetAt ? datasetAt(path) : this.datasets.get(path);
         if (dataset !== undefined) {
           if (dataset.generated === null || dataset.approved === null)
             throw new AutomationRunWait(`The dataset host for ${path} is unavailable.`);
@@ -6585,6 +6625,8 @@ export class CollectionAutomations {
         return { kind: "document", collection: collectionNamed(path), fields };
       },
       this.chat,
+      // The server runs what `datasetAt` shows of it.
+      this.options.serverSends === true || datasetAt !== undefined,
     );
   }
 
@@ -8606,6 +8648,7 @@ export class CollectionAutomations {
       readMessageBody: this.options.readMessageBody,
       recipientVerdicts: (input) => this.recipientVerdicts(input),
       postNotice: this.options.postNotice,
+      serverSends: this.options.serverSends,
       ...(this.options.httpWebhook ? { httpWebhook: this.options.httpWebhook } : {}),
       ...(this.options.httpApprovals
         ? { readHttpApprovals: () => this.options.httpApprovals!.read() }

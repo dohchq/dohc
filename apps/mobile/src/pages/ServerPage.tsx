@@ -78,6 +78,7 @@ import {
 import { unwrittenText } from "./pageNotices";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
+import { propertySave } from "./propertySave";
 import {
   explanationOf,
   labelOf,
@@ -276,6 +277,8 @@ function PageScreen(props: {
   );
   const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
   const [editingProp, setEditingProp] = useState<{
+    /** The file the edit was opened on, which another may since have replaced at this path. */
+    readonly objectId: string;
     readonly key: string;
     readonly field: FieldDefinition;
     readonly value: RecordValue;
@@ -489,7 +492,12 @@ function PageScreen(props: {
     if (!editingProp || propSaving) return;
     if (nextLabels && Object.keys(nextLabels).length > 0)
       setRelationLabels((cur) => ({ ...cur, ...nextLabels }));
-    if (liveProps) {
+    const save = propertySave(editingProp.objectId, {
+      objectId,
+      live: liveProps,
+      fallback: fallbackProps,
+    });
+    if (save.to === "live") {
       const reqId = newFileRequestId();
       pendingPropReq.current = reqId;
       setPropSaving(true);
@@ -499,8 +507,8 @@ function PageScreen(props: {
       );
       return;
     }
-    if (!fallbackProps || !data || !objectId) {
-      setPropError(collectionWords.editPropertyFailed);
+    if (save.to === "nowhere" || !data) {
+      setPropError(save.to === "nowhere" ? save.reason : collectionWords.editPropertyFailed);
       return;
     }
     const active = data;
@@ -518,7 +526,7 @@ function PageScreen(props: {
         active.workspaceId,
       ).editRecordFields({
         path,
-        expectedObjectId: objectId,
+        expectedObjectId: save.expectedObjectId,
         fields: { [editingProp.key]: nextValue },
         requestId: fallbackPropReq.current.id,
       });
@@ -669,6 +677,7 @@ function PageScreen(props: {
       .catch(() => {});
   };
   const editProperty = (key: string, val: RecordValue) => {
+    if (objectId === null) return;
     const defined = propertyFields.find((f) => f.name === key);
     if (
       defined
@@ -682,7 +691,7 @@ function PageScreen(props: {
     fallbackPropReq.current = null;
     setPropError(null);
     setPropSaving(false);
-    setEditingProp({ key, field, value: val });
+    setEditingProp({ objectId, key, field, value: val });
   };
   // A relation's row opens the record it links to, or offers each record and Edit; any other row edits.
   const tapProperty = (key: string, val: RecordValue, editable: boolean) => {
