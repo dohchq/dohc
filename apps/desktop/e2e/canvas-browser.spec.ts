@@ -5,6 +5,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
+import { waitForVisibleAnimations } from "./helpers/animations";
 import { cameraStill, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 const pages: Record<string, string> = {
@@ -241,6 +242,18 @@ test("@canvas-browser opens sign-in addresses in full but saves them without the
 
     // Alt with a click opens the link beside the page rather than downloading it.
     await cameraStill(page);
+    await waitForVisibleAnimations(page);
+    // Chromium drops a press on a page that has not painted yet.
+    await expect
+      .poll(() =>
+        app.evaluate(({ webContents }) =>
+          webContents
+            .getAllWebContents()
+            .find((contents) => contents.getType() === "webview")
+            ?.executeJavaScript("performance.getEntriesByType('paint').length"),
+        ),
+      )
+      .toBeGreaterThan(0);
     const view = await cards.first().getByTestId("browser-view-webview").boundingBox();
     const link = (await app.evaluate(({ webContents }) =>
       webContents

@@ -171,6 +171,12 @@ export function useCardMotion(options: Options) {
     // Where a sliding widget is on screen.
     at: (id: string) => slides.current.get(id)?.at,
     sliding: () => slides.current as ReadonlyMap<string, Slide>,
+    // Ends a restore and says how far a slide still has to go, to measure where the widget will be.
+    ahead(id: string): Point {
+      if (grown.current?.id === id) grown.current.motion.cancel();
+      const slide = slides.current.get(id);
+      return slide ? { x: slide.to.x - slide.at.x, y: slide.to.y - slide.at.y } : { x: 0, y: 0 };
+    },
     // The stage takes the widget from here, wherever it is.
     stop(id: string) {
       slides.current.delete(id);
@@ -203,8 +209,10 @@ export function useCardMotion(options: Options) {
           if (near(bounds)) pop(element);
           continue;
         }
-        const from = slide?.at ?? was;
-        if (reduced || !(near(bounds) || near({ ...bounds, x: from.x, y: from.y }))) continue;
+        // Only the place. The size is already the new one.
+        const { x, y } = slide?.at ?? was;
+        const from = { x, y };
+        if (reduced || !(near(bounds) || near({ ...bounds, ...from }))) continue;
         slides.current.set(id, { from, at: from, to: bounds });
         frame.current ??= requestAnimationFrame(step);
       }

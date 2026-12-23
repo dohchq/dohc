@@ -5,6 +5,7 @@ import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
@@ -40,6 +41,8 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
     const garden = await placeCanvasFile(page, "Garden.md");
     const shed = await placeCanvasFile(page, "Shed.md");
     await page.getByRole("button", { name: "Fit to canvas", exact: true }).click();
+    await cameraStill(page);
+    await waitForVisibleAnimations(page);
     const modifier = process.platform === "darwin" ? "Meta" : "Control";
     const guides = page.locator("[data-current-canvas] [data-cv-guide]:not([hidden])");
     // Drag Shed until it is `off` screen pixels past one gap below Garden, level with its left edge.

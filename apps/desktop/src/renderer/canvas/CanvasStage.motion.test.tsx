@@ -154,6 +154,31 @@ it("turns around from where the widget is, and hands it over to a grab at once",
   expect(onMove.mock.calls[0]![1].x).toBeCloseTo(grabbed + 50);
 });
 
+it("keeps a new size when a grab comes before the first frame of the slide", () => {
+  const onMove = vi.fn();
+  const { show, stage, grip } = setup([card("a", 0)], { onMove });
+  show({ placements: [card("a", 400, 0, { bounds: { x: 400, y: 0, width: 260, height: 140 } })] });
+  const to = { ...press, clientX: press.clientX + 50 };
+  fireEvent.pointerDown(grip("a"), press);
+  fireEvent.pointerMove(stage, to);
+  fireEvent.pointerUp(stage, to);
+  expect(onMove).toHaveBeenCalledWith("a", { x: 50, y: 0, width: 260, height: 140 });
+});
+
+it("brings a focused widget into view where its slide ends", () => {
+  const onCamera = vi.fn();
+  const { show, grip, x, frame } = setup([card("a", 0)], { onCamera });
+  show({ placements: [card("a", 1200)] });
+  frame(2);
+  expect(x("a")).toBeLessThan(784);
+  vi.spyOn(grip("a"), "getBoundingClientRect").mockImplementation(
+    () => new DOMRect(x("a"), 100, 200, 30),
+  );
+  act(() => grip("a").focus());
+  // The stage is 1000 wide with 16 to spare, and the grip ends at 1200 to 1400.
+  expect(onCamera.mock.lastCall![0].x).toBeCloseTo(-416);
+});
+
 it("leaves a sliding widget where it was heading when a click on it slips", () => {
   const onMove = vi.fn();
   const { show, stage, grip, at, frame } = setup([card("a", 0)], { onMove });
@@ -312,10 +337,17 @@ it("grows a widget from its card and shrinks it back, turning around midway", ()
   fireEvent.pointerDown(grip("a"), press);
   expect(motions[1]!.cancel).toHaveBeenCalledOnce();
   fireEvent.pointerUp(stage, press);
+  // So does moving the keyboard to it, which measures it to bring it into view.
+  act(() => grip("a").blur());
+  show({ expandedId: "a" });
+  show({ expandedId: null });
+  expect(motions[3]!.cancel).not.toHaveBeenCalled();
+  act(() => grip("a").focus());
+  expect(motions[3]!.cancel).toHaveBeenCalledOnce();
   // Switching to a canvas with an expanded widget just shows it.
   show({ visible: false });
   show({ visible: true, expandedId: "a" });
-  expect(motions).toHaveLength(2);
+  expect(motions).toHaveLength(4);
 });
 
 it("grows a sliding widget from where it is on screen", () => {

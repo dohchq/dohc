@@ -963,11 +963,15 @@ function CanvasStageInner(props: Props) {
     if (gesture.current || !target.matches(".cv-grip, :focus-visible") || !active()) return;
     if (activeId !== id) props.onFocus(id);
     if (expandedId || !target.matches(".cv-grip, .cv-head > button, .cv-settings")) return;
-    // Measure where the camera is going. The pending frame puts back what's on screen before anyone sees it.
+    // Measure where the camera and the widget are going. The pending frame puts back what's on screen
+    // before anyone sees it.
     if (frame.current !== null) paint(live.current);
     const area = rect();
+    const ahead = cardMotion.ahead(id);
     const b = target.getBoundingClientRect();
     if (!b.width || !b.height) return;
+    b.x += ahead.x * live.current.zoom;
+    b.y += ahead.y * live.current.zoom;
     const dx = Math.max(area.left + 16 - b.left, Math.min(0, area.right - 16 - b.right));
     const floor = area.bottom - footerRoom(area.width, props.tabs) - 8;
     const dy = Math.max(area.top + 64 - b.top, Math.min(0, floor - b.bottom));
