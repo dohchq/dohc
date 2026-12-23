@@ -1,6 +1,6 @@
 import { escapeHtml } from "@dohc/workspace-core/html";
 import DOMPurify, { type Config } from "dompurify";
-import { Lexer, Marked, type Tokens } from "marked";
+import { Lexer, Marked, type Token, type Tokens } from "marked";
 
 // A link's session, or a signed-in account's `member.<grant>` or `owner.<workspace>`.
 const BLOB_IMAGE =
@@ -201,6 +201,25 @@ function stripQuotePrefix(line: string): string {
 
 function encodeSharedPath(sharedPath: string): string {
   return `/${sharedPath.split("/").map(encodeURIComponent).join("/")}`;
+}
+
+/**
+ * Visits each token before its children, in the order of marked's `walkTokens`.
+ * That one copies its growing list of results at every token, so a long note
+ * with many headings and lists took seconds.
+ */
+function walkTokens(tokens: readonly Token[], visit: (token: Token) => void): void {
+  for (const token of tokens) {
+    visit(token);
+    if (token.type === "table") {
+      const { header, rows } = token as Tokens.Table;
+      for (const cell of [header, ...rows].flat()) walkTokens(cell.tokens, visit);
+    } else if (token.type === "list") {
+      walkTokens((token as Tokens.List).items, visit);
+    } else if ("tokens" in token && token.tokens) {
+      walkTokens(token.tokens, visit);
+    }
+  }
 }
 
 export function renderSafeMarkdown(
@@ -424,7 +443,7 @@ export function renderSafeMarkdown(
     },
   });
   const tokens = parser.lexer(markdown);
-  void parser.walkTokens(tokens, (token) => {
+  walkTokens(tokens, (token) => {
     if (token.type !== "list" || token.ordered) return;
     for (const item of (token as Tokens.List).items) {
       const box = item.task ? null : EMPTY_TASK.exec(item.raw);
