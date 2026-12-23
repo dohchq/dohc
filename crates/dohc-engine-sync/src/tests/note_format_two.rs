@@ -691,6 +691,7 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
             true,
             None,
             &UnadmittedBases::new(),
+            &[],
         )
         .unwrap()
         .primary

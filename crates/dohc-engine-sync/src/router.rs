@@ -136,12 +136,14 @@ pub fn apply_replication_envelope(
         false,
         None,
         &Default::default(),
+        &[],
     )
 }
 
 /// `relay_namespace` names the feed a pull read `envelope` from, when the
 /// pull's trusted configuration names one. `unadmitted` holds the pull's
-/// documents whose base the relay can admit only after `envelope`.
+/// documents whose base the relay can admit only after `envelope`. `pulled`
+/// is the pull's work, `envelope` among it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_replication_envelope_in_batch(
     store: &mut EngineStore,
@@ -152,6 +154,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
     batch_inactive: bool,
     relay_namespace: Option<&str>,
     unadmitted: &crate::ydoc_apply::UnadmittedBases,
+    pulled: &[ReplicationEnvelope],
 ) -> Result<ApplyOutcome<RoutedApply>, SyncError> {
     if envelope
         .origin_id
@@ -291,6 +294,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
                 batch_inactive,
                 relay_namespace,
                 unadmitted,
+                pulled,
             ),
             |ydoc| RoutedApply {
                 conflicts_opened: ydoc.conflicts_opened,
@@ -316,26 +320,45 @@ pub(crate) fn apply_replication_envelope_in_batch(
         OwnedRoute::Version => plain(crate::version_apply::apply_version_envelope(
             store, envelope, faults,
         )),
-        OwnedRoute::Moment => map_applied(
-            {
-                let tails = cache.released_tails(store);
-                crate::moment_apply::apply_moment_envelope_in_batch(
-                    store,
-                    envelope,
-                    faults,
-                    leases,
-                    relay_namespace,
-                    &tails,
-                    cache.reader_resolver.as_deref(),
-                )
-            },
-            |moment| RoutedApply {
-                conflicts_opened: moment.conflicts_opened,
-                materialization_changes: moment.materialization_changes,
-                record_facts: moment.record_facts.into_iter().collect(),
-                ..RoutedApply::default()
-            },
-        ),
+        OwnedRoute::Moment => {
+            let drained = crate::ydoc_apply::drain_for_file_change(
+                store,
+                cache,
+                envelope,
+                faults,
+                leases,
+                batch_inactive,
+            )?;
+            map_applied(
+                {
+                    let tails = cache.released_tails(store);
+                    crate::moment_apply::apply_moment_envelope_in_batch(
+                        store,
+                        envelope,
+                        faults,
+                        leases,
+                        relay_namespace,
+                        &tails,
+                        cache.reader_resolver.as_deref(),
+                    )
+                },
+                |moment| RoutedApply {
+                    conflicts_opened: moment.conflicts_opened,
+                    materialization_changes: moment.materialization_changes,
+                    record_facts: moment.record_facts.into_iter().collect(),
+                    ..RoutedApply::default()
+                },
+            )
+            .map(|mut outcome| {
+                if let crate::ApplyDisposition::Applied(routed) = &mut outcome.primary {
+                    routed.conflicts_opened += drained.conflicts_opened;
+                    routed.record_facts.splice(0..0, drained.record_facts);
+                }
+                outcome.sharing_declined.extend(drained.sharing_declined);
+                outcome.refusals.extend(drained.refusals);
+                outcome
+            })
+        }
         OwnedRoute::RelayRefused => plain(crate::apply_envelope_with(
             store,
             envelope,

@@ -1863,6 +1863,9 @@ fn preserve_unreviewed_local_text(
     else {
         return Ok(());
     };
+    if crate::ydoc_apply::note_holds_only_mixed_saves_in(tx, key)? {
+        return Ok(());
+    }
     let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_local_collab_error)?;
     let local = crate::project_ydoc_with_store(tx, key, &doc, marker.content_kind)?.content;
     let sha = dohc_engine_storage::hex_sha256(local.as_bytes());
@@ -2448,6 +2451,9 @@ fn keep_unsaved_typing_in_tx(
     let Some(claim) = marker.lineage_claim_id.as_deref() else {
         return Ok(());
     };
+    if crate::ydoc_apply::note_holds_only_mixed_saves_in(tx, key)? {
+        return Ok(());
+    }
     let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_local_collab_error)?;
     let text = crate::project_ydoc_with_store(tx, key, &doc, marker.content_kind)?.content;
     if crate::ydoc_apply::projection_held_in_tx(tx, key, &text)? {

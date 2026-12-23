@@ -77,6 +77,102 @@ pub(crate) struct ConflictEffectOwner {
     pub(crate) effect_index: usize,
 }
 
+/// The file change an outside save's edit names: what the save read, when
+/// this replica holds it, and what it wrote.
+pub(crate) struct OutsideSave {
+    payload: MomentAppendPayload,
+    recorded_at_ms: i64,
+    pub(crate) before: Option<String>,
+    pub(crate) saved: String,
+}
+
+impl OutsideSave {
+    /// `op` as `key`'s text write, or None when it is anything else.
+    pub(crate) fn read(
+        tx: &rusqlite::Connection,
+        op: &ReplicationEnvelope,
+        key: &DocKey,
+    ) -> Result<Option<Self>, SyncError> {
+        // Who wrote it is the file change's own to prove. A change refused
+        // for its authors still says what the save wrote.
+        let mut fields = op.payload.clone();
+        if let Some(fields) = fields.as_object_mut() {
+            fields.remove("authors");
+        }
+        let Ok(payload) = serde_json::from_value::<MomentAppendPayload>(fields) else {
+            return Ok(None);
+        };
+        let kind = |kind: &Option<String>| ContentKind::from_wire(kind.as_deref());
+        if payload.operation != "write"
+            || payload.path != payload.payload_after_path
+            || payload.version_id != key.version_id
+            || payload.object_id != key.object_id
+            || payload.conflict_id.is_some()
+            || kind(&payload.payload_after_content_kind) != ContentKind::Text
+        {
+            return Ok(None);
+        }
+        let saved = require_blob_text(tx, &payload.payload_after_blob_sha256)?;
+        let before = match payload.before_blob_sha256.as_deref() {
+            Some(sha)
+                if payload.before_present == "present"
+                    && kind(&payload.before_content_kind) == ContentKind::Text =>
+            {
+                match require_blob_text(tx, sha) {
+                    Ok(text) => Some(text),
+                    Err(SyncError::BlobInvalid) => None,
+                    Err(error) => return Err(error),
+                }
+            }
+            _ => None,
+        };
+        Ok(Some(Self {
+            recorded_at_ms: op.recorded_at_ms,
+            payload,
+            before,
+            saved,
+        }))
+    }
+
+    /// Ask about this save and the file `key` has here, as its file change
+    /// would. The change itself becomes history when it arrives.
+    pub(crate) fn open_conflict_in_tx(
+        &self,
+        tx: &Transaction<'_>,
+        key: &DocKey,
+    ) -> Result<i64, SyncError> {
+        let local =
+            select_snapshot_by_object(tx, &key.workspace_id, &key.version_id, &key.object_id)?
+                .ok_or(SyncError::CoordinateDiverged)?;
+        let base = self.payload.before_latest_moment_id.as_deref();
+        let root = local_branch_root(tx, &key.workspace_id, &key.version_id, &key.object_id, base)?;
+        let conflict_id = sync_conflict_id(
+            &key.workspace_id,
+            &key.version_id,
+            &key.object_id,
+            base,
+            Some((root.as_deref(), Some(self.payload.moment_id.as_str()))),
+        );
+        open_or_coalesce(
+            tx,
+            &key.workspace_id,
+            OpenConflict {
+                version_id: &key.version_id,
+                anchor: CoalesceAnchor::SameObject {
+                    diverging_object_id: &key.object_id,
+                    incoming_branch_base: base,
+                },
+                conflict_id: &conflict_id,
+                path: &local.path,
+                base: &before_conflict_side(&self.payload),
+                current: &side_from_snapshot(&local),
+                incoming: &incoming_side(&self.payload),
+                recorded_at_ms: self.recorded_at_ms,
+            },
+        )
+    }
+}
+
 /// How a moment applies. An ordinary one decides released-lineage
 /// protection on the tails it carries. A conflict parent's shadow never
 /// holds for a released lineage, so it carries none.
@@ -848,7 +944,21 @@ fn apply_moment_append(
                         None => false,
                     }
             }
-        };
+        } || (!content_held
+            && payload.operation == "write"
+            && after_kind == ContentKind::Text
+            && payload.path == payload.payload_after_path
+            && conflicting_occupant.is_none()
+            && crate::ydoc_apply::outside_save_joined_in_tx(
+                tx,
+                envelope,
+                &payload.version_id,
+                &payload.object_id,
+                &payload.moment_id,
+                local
+                    .as_ref()
+                    .is_some_and(|snapshot| snapshot.path == payload.payload_after_path),
+            )?);
         if history_only {
             ensure_file_object(tx, &envelope.workspace_id, payload)?;
             insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
@@ -3147,7 +3257,7 @@ pub(crate) fn retain_refused_moment_blobs(
     Ok(())
 }
 
-fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncError> {
+fn require_blob_text(tx: &rusqlite::Connection, sha: &str) -> Result<String, SyncError> {
     let row: Option<(i64, String)> = text::with_length(tx, sha)
         .optional()
         .map_err(SyncError::corrupt)?;

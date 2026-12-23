@@ -4385,7 +4385,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     cache,
                     workspace_id,
                     identity,
-                    &ordered[index],
+                    ordered,
                     index,
                     p,
                     relay_namespace,
@@ -4656,13 +4656,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         cache: &mut dohc_engine_collab::WriterDocCache,
         workspace_id: &str,
         identity: &crate::SyncIdentity,
-        op: &ReplicationEnvelope,
+        ordered: &[ReplicationEnvelope],
         index: usize,
         p: &mut ApplyProgress,
         relay_namespace: Option<&str>,
         faults: &dyn FaultInjector,
         leases: &dyn crate::LeaseProbe,
     ) -> Result<(), RelayError> {
+        let op = &ordered[index];
         let key = p.holding.key(op);
         // Later work of a held file, or of an origin held whole, waits.
         if let (Holding::ByOrigin, Some(key)) = (&p.holding, &key)
@@ -4757,6 +4758,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     true,
                     relay_namespace,
                     &p.unadmitted_bases,
+                    ordered,
                 ),
             }
         };
@@ -7671,6 +7673,7 @@ fn retained_while_held(op: &ReplicationEnvelope, reason: &str) -> bool {
         crate::hosted::PATH_HELD_BY_DEPARTED
         | crate::moment_apply::RESOLVE_EXISTING_CONFLICT
         | crate::ydoc_apply::PATH_OCCUPIED => true,
+        crate::ydoc_apply::FILE_CHANGE_PENDING => op.op_kind == "ydoc.update",
         "ydoc-session-live" => {
             matches!(op.op_kind.as_str(), "conflict.resolve" | "moment.append")
         }

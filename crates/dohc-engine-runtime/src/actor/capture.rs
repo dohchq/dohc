@@ -1928,6 +1928,8 @@ fn capture_ingest_in_tx(
                 path: &result.snapshot.path,
                 text: &result.snapshot.text,
             };
+            // A save of the bytes the file had sends no change of its own.
+            let named = (!result.deduped).then_some(result.moment.moment_id.as_str());
             let reconciled = match recovery {
                 Some(prepared) => dohc_engine_sync::reconcile_prepared_local_head_in_tx(
                     tx,
@@ -1935,7 +1937,7 @@ fn capture_ingest_in_tx(
                     resulting,
                     actor_origin_id.as_deref(),
                     attribution.as_ref(),
-                    Some(result.moment.moment_id.as_str()),
+                    named,
                     input.now_ms,
                 )?,
                 // Capture resolved the path to a new object, not the one admitted.
@@ -1947,7 +1949,7 @@ fn capture_ingest_in_tx(
                     resulting,
                     actor_origin_id.as_deref(),
                     attribution.as_ref(),
-                    Some(result.moment.moment_id.as_str()),
+                    named,
                     input.now_ms,
                 )?,
             };

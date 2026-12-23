@@ -8,16 +8,16 @@ use dohc_engine_collab::{DocKey, Ydoc};
 use dohc_engine_domain::ResolveConflictKind::{ApplyIncoming, KeepCurrent};
 use dohc_engine_domain::{RenameTextFile, ResolveConflictKind, WriteBinaryFile, WriteText};
 
-const FILE: &str = "shared-file";
+pub(super) const FILE: &str = "shared-file";
 const PDF: &[u8] = b"%PDF-1.4\0\xff";
 const TEXT: &str = "Print 24 copies.";
-const ORIGINS: [&str; 3] = ["device-a", "device-b", "device-c"];
-const A: usize = 0;
-const B: usize = 1;
-const C: usize = 2;
+pub(super) const ORIGINS: [&str; 3] = ["device-a", "device-b", "device-c"];
+pub(super) const A: usize = 0;
+pub(super) const B: usize = 1;
+pub(super) const C: usize = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Kind {
+pub(super) enum Kind {
     Text,
     /// A note every device has open history for.
     Note,
@@ -35,10 +35,10 @@ impl Kind {
 }
 
 /// A and B change the file. The third device only listens.
-struct Devices {
+pub(super) struct Devices {
     kind: Kind,
-    stores: [EngineStore; 3],
-    relay: Vec<ReplicationEnvelope>,
+    pub(super) stores: [EngineStore; 3],
+    pub(super) relay: Vec<ReplicationEnvelope>,
     /// Recovered copies every device keeps.
     copies: usize,
     _scratch: [ScratchDir; 3],
@@ -46,6 +46,14 @@ struct Devices {
 
 /// Every device holds the same settled file as `order`.
 fn devices(kind: Kind) -> Devices {
+    let history = Ydoc::wire();
+    history.plaintext_insert(0, TEXT);
+    devices_with(kind, TEXT, "plaintext", &history)
+}
+
+/// Every device holds `text` as `order`, and a note's open history is
+/// `history` of `content_kind`.
+pub(super) fn devices_with(kind: Kind, text: &str, content_kind: &str, history: &Ydoc) -> Devices {
     let [(a_scratch, a), (b_scratch, b), (c_scratch, c)] = ORIGINS.map(device);
     let mut d = Devices {
         kind,
@@ -57,11 +65,11 @@ fn devices(kind: Kind) -> Devices {
     if kind == Kind::Pdf {
         d.replaces(A, "order", PDF, "created", 10);
     } else {
-        d.writes(A, "order", TEXT, "created", 10);
+        d.writes(A, "order", text, "created", 10);
     }
     d.sends(A);
     if kind == Kind::Note {
-        d.starts_history("order");
+        d.starts_history_as("order", content_kind, history);
     }
     d.syncs();
     assert_eq!(d.open(), [0, 0, 0]);
@@ -70,7 +78,7 @@ fn devices(kind: Kind) -> Devices {
 
 impl Devices {
     /// The same three devices again, so several answers can start here.
-    fn copy(&self) -> Devices {
+    pub(super) fn copy(&self) -> Devices {
         let [(a_scratch, a), (b_scratch, b), (c_scratch, c)] =
             self.stores.each_ref().map(|store| {
                 let scratch = ScratchDir::new().expect("scratch");
@@ -91,7 +99,7 @@ impl Devices {
     }
 
     /// Send the relay what `who` journaled since it last did.
-    fn sends(&mut self, who: usize) {
+    pub(super) fn sends(&mut self, who: usize) {
         let origin = ORIGINS[who];
         let sent = self.relay.iter().filter(|op| op.origin_id == origin);
         let after = i64::try_from(sent.count()).expect("a short log") - 1;
@@ -110,7 +118,7 @@ impl Devices {
     }
 
     /// One pull pass on `who`, which retries what an earlier pass held.
-    fn pulls(&mut self, who: usize, leases: &dyn LeaseProbe) {
+    pub(super) fn pulls(&mut self, who: usize, leases: &dyn LeaseProbe) {
         for from in (0..3).filter(|from| *from != who) {
             let [source, target] = self
                 .stores
@@ -155,7 +163,7 @@ impl Devices {
 
     /// Everyone sends, then pulls. The second round delivers what an answer in
     /// the first one let go.
-    fn syncs(&mut self) {
+    pub(super) fn syncs(&mut self) {
         for _ in 0..2 {
             for who in 0..3 {
                 self.sends(who);
@@ -170,6 +178,10 @@ impl Devices {
     fn starts_history(&mut self, name: &str) {
         let doc = Ydoc::wire();
         doc.plaintext_insert(0, TEXT);
+        self.starts_history_as(name, "plaintext", &doc);
+    }
+
+    fn starts_history_as(&mut self, name: &str, content_kind: &str, doc: &Ydoc) {
         let sha = self.stores[A]
             .put_binary_blob(&doc.encode_full_state())
             .expect("the note's history");
@@ -179,13 +191,13 @@ impl Devices {
             "ydoc.update",
             json!({
                 "versionId":"main", "objectId":FILE, "path":self.kind.path(name),
-                "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
+                "contentKind":content_kind, "updateBlobSha256":sha, "lineageClaimId":sha,
                 "isBaseState":true,
             }),
         ));
     }
 
-    fn renames(&mut self, who: usize, from: &str, to: &str, now_ms: i64) {
+    pub(super) fn renames(&mut self, who: usize, from: &str, to: &str, now_ms: i64) {
         let kind = self.kind;
         let input = RenameTextFile {
             workspace_id: "ws".into(),
@@ -218,7 +230,7 @@ impl Devices {
         });
     }
 
-    fn writes(&mut self, who: usize, name: &str, text: &str, moment: &str, now_ms: i64) {
+    pub(super) fn writes(&mut self, who: usize, name: &str, text: &str, moment: &str, now_ms: i64) {
         let path = self.kind.path(name);
         a_journals(&mut self.stores[who], moment, |tx| {
             let input = WriteText {
@@ -237,8 +249,17 @@ impl Devices {
             };
             dohc_engine_domain::write_text_in_tx(tx, &input).map_err(SyncError::corrupt)?;
             let resulting = ResultingHead::Text { path: &path, text };
-            reconcile_local_resulting_head_in_tx(
-                tx, "ws", "main", FILE, resulting, None, None, now_ms,
+            // Capture names its file change in the journaled edit.
+            crate::reconcile_local_head_in_tx(
+                tx,
+                "ws",
+                "main",
+                FILE,
+                resulting,
+                None,
+                None,
+                Some(moment),
+                now_ms,
             )
             .map(drop)
         });
@@ -309,7 +330,7 @@ impl Devices {
     }
 
     /// The path and content of each side of the question `who` has open.
-    fn sides(&self, who: usize) -> [(String, String); 2] {
+    pub(super) fn sides(&self, who: usize) -> [(String, String); 2] {
         self.sides_of(who, "open")
     }
 
@@ -332,12 +353,12 @@ impl Devices {
             .expect("one question")
     }
 
-    fn answers(&mut self, who: usize, answer: ResolveConflictKind, name: &str) {
+    pub(super) fn answers(&mut self, who: usize, answer: ResolveConflictKind, name: &str) {
         resolve_named(&mut self.stores[who], answer, name, name);
     }
 
     /// The questions each device has open.
-    fn open(&self) -> [i64; 3] {
+    pub(super) fn open(&self) -> [i64; 3] {
         self.stores.each_ref().map(|store| {
             store
                 .read_with(|conn| {
@@ -359,7 +380,7 @@ impl Devices {
     /// Nobody is asked anything, and every device holds the same recovered
     /// copies and one file. Returns its path and content.
     #[track_caller]
-    fn settled(&self, case: &str) -> (String, String) {
+    pub(super) fn settled(&self, case: &str) -> (String, String) {
         assert_eq!(self.open(), [0, 0, 0], "{case}: nobody is asked");
         let [a, b, c] = self.stores.each_ref().map(files);
         assert_eq!(a, b, "{case}: A and B");
@@ -491,8 +512,6 @@ fn both_take_the_other_name(kind: Kind) {
 fn an_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
     the_next_answer_settles(kind, &[A, B, C], |d| {
         d.answers(A, KeepCurrent, "a-answer");
-        // A's answer replaced the live note B was still editing.
-        d.copies = usize::from(kind == Kind::Note);
         d.edits_each(B, "right", texts);
     });
 }
@@ -503,7 +522,6 @@ fn an_earlier_edit_the_answer_missed(kind: Kind, texts: &[&str]) {
         d.edits_each(B, "right", texts);
         d.sends(B);
         d.answers(A, KeepCurrent, "a-answer");
-        d.copies = usize::from(kind == Kind::Note);
     });
 }
 
@@ -520,7 +538,6 @@ fn a_third_edit_the_answer_missed(kind: Kind) {
         d.edits(C, name, "Print 30.", "c-edit", 2_000);
         d.sends(C);
         d.answers(A, answer, "a-answer");
-        d.copies = usize::from(kind == Kind::Note);
     });
 }
 
@@ -529,8 +546,6 @@ fn two_edits_before_the_answer(kind: Kind) {
     the_next_answer_settles(kind, &[A, B, C], |d| {
         d.edits(A, "left", "Print 36.", "a-edit", 2_000);
         d.edits(B, "right", "Print 30.", "b-edit", 2_000);
-        // The live note merged both edits, which no saved version holds.
-        d.copies = usize::from(kind == Kind::Note);
     });
 }
 

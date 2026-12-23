@@ -10,8 +10,8 @@ use dohc_engine_collab::{
     apply_remote_update_with_guard, maybe_compact,
 };
 use dohc_engine_domain::{
-    ConflictFileState, DomainError, WriteText, enqueue_write, select_snapshot_by_path_in_tx,
-    write_replicated_projected_text_in_tx,
+    ConflictFileState, DomainError, MarkdownMergeResult, WriteText, enqueue_write, merge_markdown,
+    select_snapshot_by_path_in_tx, write_replicated_projected_text_in_tx,
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
@@ -27,6 +27,7 @@ use dohc_engine_files::{
 
 use crate::error::local_corruption;
 use crate::file_search::{search_policy_for_store, upsert_file_search_index};
+use crate::moment_apply::OutsideSave;
 use crate::refusal_notices::RetainedUpdateRefusal;
 use crate::{ApplyDisposition, ApplyOutcome, ReplicationEnvelope, SyncError};
 
@@ -505,6 +506,8 @@ pub struct YdocDrainResult {
     /// final projection's, by its last projected row, once that committed. A
     /// drain of the same rows again keys the same one.
     pub(crate) projected_moment: Option<String>,
+    /// An outside save's edit leads the queue and waits for its file change.
+    pub(crate) save_waits: bool,
 }
 
 pub(crate) fn redelivered_materialization_changes(
@@ -1106,7 +1109,7 @@ pub fn drain_deferred_ydoc_for_key(
     faults: &dyn FaultInjector,
 ) -> Result<YdocDrainResult, SyncError> {
     let (drained, cleanup) =
-        drain_deferred_ydoc(store, cache, key, DeferredDrainMode::All, faults, None)?;
+        drain_deferred_ydoc(store, cache, key, DeferredDrainMode::All, faults, None, &[])?;
     complete_drain(store, drained, cleanup, faults)
 }
 
@@ -1196,8 +1199,15 @@ pub(crate) fn drain_released_holds(
             continue;
         }
         let before = drained_head(store, &key)?;
-        let (mut drained, mut cleanup) =
-            drain_deferred_ydoc(store, cache, &key, DeferredDrainMode::Batch, faults, None)?;
+        let (mut drained, mut cleanup) = drain_deferred_ydoc(
+            store,
+            cache,
+            &key,
+            DeferredDrainMode::Batch,
+            faults,
+            None,
+            &[],
+        )?;
         if drained.waiting.is_some() {
             result.waiting = drained.waiting;
             return Ok(result);
@@ -1371,13 +1381,15 @@ fn drain_deferred_ydoc_in_batch(
     key: &DocKey,
     faults: &dyn FaultInjector,
     batch: bool,
+    pulled: &[ReplicationEnvelope],
 ) -> Result<YdocDrainResult, SyncError> {
     let (mode, before) = if batch {
         (DeferredDrainMode::Batch, drained_head(store, key)?)
     } else {
         (DeferredDrainMode::All, None)
     };
-    let (mut drained, mut cleanup) = drain_deferred_ydoc(store, cache, key, mode, faults, None)?;
+    let (mut drained, mut cleanup) =
+        drain_deferred_ydoc(store, cache, key, mode, faults, None, pulled)?;
     // Nothing else reports the files this drain changed: the pass reports
     // only the envelope's own, and the queued base's row keeps its
     // replacement only until the cleanup removes it.
@@ -1424,7 +1436,7 @@ pub fn drain_deferred_ydoc_for_key_holding_cleanup(
     key: &DocKey,
     faults: &dyn FaultInjector,
 ) -> Result<(YdocDrainResult, YdocDrainCleanup), SyncError> {
-    drain_deferred_ydoc(store, cache, key, DeferredDrainMode::All, faults, None)
+    drain_deferred_ydoc(store, cache, key, DeferredDrainMode::All, faults, None, &[])
 }
 
 /// Run the cleanup an immediate drain owes and surface its projection refusal
@@ -1593,6 +1605,7 @@ pub fn drain_deferred_ydoc_for_live_session(
         DeferredDrainMode::Live(expected_lineage_claim_id),
         faults,
         None,
+        &[],
     )?;
     complete_drain(store, drained, cleanup, faults)
 }
@@ -1623,6 +1636,7 @@ pub(crate) fn drain_ended_session_holding_cleanup(
         DeferredDrainMode::All,
         faults,
         Some(leases),
+        &[],
     )
 }
 
@@ -1697,7 +1711,11 @@ pub fn live_session_has_drainable_deferred_ydoc(
         .optional()
         .map_err(SyncError::corrupt)
     })?;
-    Ok(first.flatten().as_deref() == Some(lineage_claim_id))
+    if first.flatten().as_deref() != Some(lineage_claim_id) {
+        return Ok(false);
+    }
+    // An outside save that cannot join what the editor shows waits too.
+    first_saved_edit_joins(store, key)
 }
 
 /// One queued update a drain replays: its coordinate, relay position (none
@@ -1913,6 +1931,7 @@ fn drain_deferred_ydoc(
     mode: DeferredDrainMode<'_>,
     faults: &dyn FaultInjector,
     recovery_leases: Option<&dyn crate::LeaseProbe>,
+    pulled: &[ReplicationEnvelope],
 ) -> Result<(YdocDrainResult, YdocDrainCleanup), SyncError> {
     let tails = cache.released_tails(store);
     let idle = || {
@@ -2067,6 +2086,7 @@ fn drain_deferred_ydoc(
     // Whether released tails keep an archived lineage's rows queued.
     let mut archived_held = false;
     let mut waiting = None;
+    let mut save_waits = false;
     let mut queue: std::collections::VecDeque<DeferredRow> = pending.into();
     while let Some(row) = queue.pop_front() {
         let (origin_id, origin_seq, relay_seq, recorded_at_ms, lineage_claim_id, mut payload, _) =
@@ -2336,6 +2356,94 @@ fn drain_deferred_ydoc(
                 Err(error) => return Err(error),
             }
             continue;
+        }
+        let save = SavedEdit {
+            payload: &payload,
+            origin_id: &origin_id,
+            origin_seq,
+            recorded_at_ms,
+            bytes: &bytes,
+        };
+        let live = matches!(mode, DeferredDrainMode::Live(_));
+        let judged = judge_saved_edit(store, cache, key, &save, pulled)?;
+        // Released work that holds the row decides first, on the path below.
+        let released = !matches!(judged, Judged::Joins)
+            && !matches!(
+                store.read_with(|conn| {
+                    drain_decision(
+                        conn,
+                        key,
+                        &winner_claim_id,
+                        &row.6,
+                        &origin_id,
+                        origin_seq,
+                        relay_seq,
+                        &tails,
+                        Incoming::Update {
+                            bytes: &bytes,
+                            path: &named_path,
+                        },
+                    )
+                }),
+                Ok(ReleasedDecision::Unprotected | ReleasedDecision::Admitted(_))
+            );
+        match judged {
+            _ if released => {}
+            Judged::Joins => {}
+            // An open editor keeps its own text. Its file change waits for
+            // the session to end too, and the drain after that asks.
+            Judged::Waits => {
+                save_waits = true;
+                break;
+            }
+            _ if live => break,
+            judged => {
+                cache.remove(key);
+                let kept = store.write_with(faults, |tx| {
+                    if let Some(leases) = recovery_leases {
+                        require_recovery_closed(tx, key, leases)?;
+                    }
+                    let incoming = Incoming::Update {
+                        bytes: &bytes,
+                        path: &named_path,
+                    };
+                    let held = held_rows.first().and(released_hold.as_ref());
+                    if drain_gate(tx, key, &winner_claim_id, &row, &tails, incoming, held)?
+                        .is_some()
+                    {
+                        return Err(local_corruption("a drain's gate changed its decision"));
+                    }
+                    let taken =
+                        take_saved_edit_in_tx(tx, key, &save, &judged, search_policy.as_ref())?;
+                    if matches!(taken.outcome, ReplicationApplyOutcome::Applied { .. }) {
+                        dohc_engine_storage::count_remote_change_in_tx(tx, &key.workspace_id)?;
+                    }
+                    Ok::<_, SyncError>(taken)
+                });
+                cache.remove(key);
+                let coordinate = (origin_id.clone(), origin_seq);
+                match kept {
+                    Ok(TxnOutcome::Committed(taken)) => {
+                        applied += 1;
+                        requeue_held(&mut queue, &mut held_rows, &mut released_hold);
+                        conflicts_opened += taken.conflicts_opened;
+                        record_facts.extend(taken.record_facts);
+                        drained_coordinates.push(coordinate);
+                        continue;
+                    }
+                    Ok(TxnOutcome::Crashed { .. }) => return Err(SyncError::FaultCrash),
+                    Err(SyncError::InvalidInput { reason }) => {
+                        let refused =
+                            refuse_deferred_ydoc(store, key, &[coordinate], reason, faults)?;
+                        refusals.extend(refused);
+                        continue;
+                    }
+                    Err(SyncError::RetryableState {
+                        reason: "ydoc-author-capacity",
+                    }) => break,
+                    Err(error) => return Err(error),
+                }
+            }
         }
         let established_kind = dohc_engine_collab::read_marker(store, key)
             .map_err(map_collab_hard_error)?
@@ -2680,6 +2788,7 @@ fn drain_deferred_ydoc(
             archived_hold,
             waiting,
             projected_moment,
+            save_waits,
         },
         YdocDrainCleanup {
             key: key.clone(),
@@ -3382,7 +3491,9 @@ pub fn prepare_local_ydoc_lineage_in_tx(
 ) -> Result<PreparedLocalYdocLineage, SyncError> {
     let complete = ensure_ydoc_lineage_complete_in_tx(tx, key)?;
     let projection = match complete.state.as_ref() {
-        Some((marker, doc)) if lineage_has_content(marker) => {
+        // An open question shows the saves this note mixes. The mix is nobody's
+        // text to keep.
+        Some((marker, doc)) if lineage_has_content(marker) && !note_mixes_saves_in(tx, key)? => {
             Some(project_ydoc_with_store(tx, key, doc, marker.content_kind)?)
         }
         _ => None,
@@ -5083,9 +5194,10 @@ pub(crate) fn projection_held_in_tx(
     key: &DocKey,
     content: &str,
 ) -> Result<bool, SyncError> {
-    if dohc_engine_collab::pristine_seed_lineage_source(tx, key)
-        .map_err(map_collab_hard_error)?
-        .is_some()
+    if note_holds_only_mixed_saves_in(tx, key)?
+        || dohc_engine_collab::pristine_seed_lineage_source(tx, key)
+            .map_err(map_collab_hard_error)?
+            .is_some()
     {
         return Ok(true);
     }
@@ -5286,6 +5398,9 @@ pub(crate) fn imported_text_head_in_tx(
     if !lineage_has_content(marker) {
         return Ok(ImportedTextHead::Settle);
     }
+    if note_mixes_saves_in(tx, key)? {
+        return Ok(ImportedTextHead::Conflict(None));
+    }
     let projection = project_ydoc_with_store(tx, key, doc, marker.content_kind)?;
     if projection.content == text {
         return Ok(ImportedTextHead::Settle);
@@ -5390,7 +5505,7 @@ pub(crate) fn apply_imported_text_head_in_tx(
 
 /// Whether no owner or live device binding names the object. An archive
 /// would leave a binding naming a lineage that is gone.
-fn lineage_unbound_in_tx(tx: &rusqlite::Transaction<'_>, key: &DocKey) -> Result<bool, SyncError> {
+fn lineage_unbound_in_tx(tx: &Connection, key: &DocKey) -> Result<bool, SyncError> {
     tx.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM ydoc_owner_bindings WHERE workspace_id=?1 \
            AND main_version_id=?2 AND object_id=?3) \
@@ -5617,16 +5732,20 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
     }
     let mut record_facts = None;
     let mut recovered_sibling = false;
+    // What the rewrite discards. A note that mixes the saves an open question
+    // shows holds nothing History lacks, and may be too large to read.
     let loaded_projection;
-    let projection = if let Some(projection) = projection {
-        projection
+    let shown = if note_mixes_saves_in(tx, key)? {
+        None
+    } else if let Some(projection) = projection {
+        Some(projection.content.as_str())
     } else {
         loaded_projection = project_ydoc_with_store(tx, key, doc, marker.content_kind)?;
-        &loaded_projection
+        Some(loaded_projection.content.as_str())
     };
     // Keep this witness from before the rewrite mutates the in-memory doc.
-    let pristine_empty = projection.content.is_empty() && pristine_empty_seed_in_tx(tx, complete)?;
-    if projection.content != chosen_text {
+    let pristine_empty = shown == Some("") && pristine_empty_seed_in_tx(tx, complete)?;
+    if shown != Some(chosen_text) {
         if marker.content_kind == ContentKind::Scene {
             // A scene has no Markdown fold, and refusing here would roll
             // back the text write that carries an external edit to a closed
@@ -5646,15 +5765,16 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
         // leaves as an ordinary sibling file first, in this transaction, so
         // a rollback of the write takes the copy with it.
         if let LineageFoldCause::LocalMutation { unsettled_authors } = &cause
-            && !projection.content.is_empty()
-            && !projection_held_in_tx(tx, key, &projection.content)?
+            && let Some(shown) = shown
+            && !shown.is_empty()
+            && !projection_held_in_tx(tx, key, shown)?
         {
             recovered_sibling = crate::ydoc_recovery::recover_unsettled_local_in_tx(
                 tx,
                 key,
                 marker.lineage_claim_id.as_deref(),
                 path,
-                &projection.content,
+                shown,
                 unsettled_authors.as_deref(),
                 now_ms,
             )?
@@ -6638,7 +6758,10 @@ fn apply_archived_rows_in_tx(
         if hex_sha256(&bytes) != payload.update_blob_sha256 {
             return Err(SyncError::BlobInvalid);
         }
-        updates.push(bytes);
+        updates.push(InactiveUpdate {
+            bytes,
+            names_save: payload.moment_id.is_some(),
+        });
     }
     let outcome = apply_inactive_batch_in_tx(tx, key, &last.5, &updates, last.3, search_policy)?;
     // A projection refusal names the last update it accepted.
@@ -6805,8 +6928,12 @@ fn apply_inactive_delta_in_tx(
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<InactiveDeltaOutcome, SyncError> {
+    let update = InactiveUpdate {
+        bytes: bytes.to_vec(),
+        names_save: payload.moment_id.is_some(),
+    };
     let mut outcome =
-        apply_inactive_batch_in_tx(tx, key, payload, &[bytes.to_vec()], now_ms, search_policy)?;
+        apply_inactive_batch_in_tx(tx, key, payload, &[update], now_ms, search_policy)?;
     if let Some((_, reason)) = outcome.rejected.pop() {
         outcome.refusal = Some(reason);
     }
@@ -6816,11 +6943,18 @@ fn apply_inactive_delta_in_tx(
 /// Apply `updates` to the archived lineage `payload` names, if it has one.
 /// Its caller decides first whether released tails protect that lineage.
 /// Nothing inspects it against the active head, which is another lineage.
+/// An update of a lineage that is not the head's, and whether it is an outside
+/// save's edit, which names its file change.
+struct InactiveUpdate {
+    bytes: Vec<u8>,
+    names_save: bool,
+}
+
 fn apply_inactive_batch_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     payload: &YdocUpdatePayload,
-    updates: &[Vec<u8>],
+    updates: &[InactiveUpdate],
     now_ms: i64,
     search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<InactiveDeltaOutcome, SyncError> {
@@ -6846,11 +6980,18 @@ fn apply_inactive_batch_in_tx(
     let path = path.as_deref().unwrap_or(&payload.path);
     let kind = ContentKind::parse(&kind).map_err(map_collab_hard_error)?;
     let dohc_engine_collab::ReplayBatch { doc, outcomes } =
-        dohc_engine_collab::apply_replay_validated_batch(&prior, updates)
-            .map_err(map_collab_hard_error)?;
+        dohc_engine_collab::apply_replay_validated_batch(
+            &prior,
+            &updates
+                .iter()
+                .map(|update| update.bytes.clone())
+                .collect::<Vec<_>>(),
+        )
+        .map_err(map_collab_hard_error)?;
     let mut retained = vec![prior];
+    let mut typing = Vec::new();
     let mut rejected = Vec::new();
-    for (index, (bytes, result)) in updates.iter().zip(outcomes).enumerate() {
+    for (index, (update, result)) in updates.iter().zip(outcomes).enumerate() {
         if let Err(error) = result {
             let error =
                 map_collab_payload_error(error, "inactive Y.Doc update fails replay validation");
@@ -6860,7 +7001,10 @@ fn apply_inactive_batch_in_tx(
             }
             return Err(error);
         }
-        retained.push(bytes.clone());
+        if !update.names_save {
+            typing.push(update.bytes.clone());
+        }
+        retained.push(update.bytes.clone());
     }
     if retained.len() == 1 {
         return Ok(InactiveDeltaOutcome {
@@ -6868,6 +7012,24 @@ fn apply_inactive_batch_in_tx(
             refusal: None,
             rejected,
         });
+    }
+    // A copy keeps typing no file holds. An outside save's own file change
+    // brings its text, and a note that mixed two saves would copy the mix.
+    let copied = if typing.is_empty()
+        || mixed_saves_recorded_at(tx, key, &payload.lineage_claim_id)?.is_some()
+    {
+        None
+    } else if typing.len() + 1 == retained.len() {
+        Some(None)
+    } else {
+        let typed = dohc_engine_collab::Ydoc::wire();
+        for bytes in std::iter::once(&retained[0]).chain(&typing) {
+            typed.apply(bytes).map_err(map_collab_hard_error)?;
+        }
+        Some((!typed.has_pending_dependencies()).then_some(typed))
+    };
+    if typing.len() + 1 < retained.len() {
+        record_mixed_saves_in_tx(tx, key, &payload.lineage_claim_id, 0, now_ms)?;
     }
     let merged = dohc_engine_collab::merge_updates(&retained).map_err(map_collab_hard_error)?;
     let full_sha = dohc_engine_storage::put_binary_blob(tx, &merged).map_err(SyncError::Storage)?;
@@ -6907,7 +7069,11 @@ fn apply_inactive_batch_in_tx(
     tx.execute_batch("SAVEPOINT dohc_inactive_projection")
         .map_err(SyncError::persist)?;
     let projection = (|| {
-        let content = project_ydoc_with_store(tx, key, &doc, kind)?.content;
+        let content = match &copied {
+            Some(Some(typed)) => project_ydoc_with_store(tx, key, typed, kind)?.content,
+            Some(None) => project_ydoc_with_store(tx, key, &doc, kind)?.content,
+            None => return Ok(()),
+        };
         let sha = hex_sha256(content.as_bytes());
         if surfaced.as_deref() != Some(sha.as_str()) {
             crate::ydoc_recovery::recover_inactive_projection_in_tx(
@@ -7309,6 +7475,633 @@ pub(crate) fn asks_about_two_names_in_tx(
         |row| row.get(0),
     )
     .map_err(SyncError::corrupt)
+}
+
+/// The edit an outside save's capture wrote. It names the save's file change,
+/// which follows it in the origin's log.
+struct SavedEdit<'a> {
+    payload: &'a YdocUpdatePayload,
+    origin_id: &'a str,
+    origin_seq: i64,
+    recorded_at_ms: i64,
+    bytes: &'a [u8],
+}
+
+/// An outside save's edit waits, unacknowledged, for the file change it names.
+/// Only that says which lines the save changed.
+pub(crate) const FILE_CHANGE_PENDING: &str = "ydoc-file-change-pending";
+
+/// What an outside save's edit does here. Yjs merges two saves of one line by
+/// letters, so this is decided before the note takes the edit.
+enum Judged {
+    /// The note reads with the edit as a merge by whole lines.
+    Joins,
+    /// The file change has not arrived.
+    Waits,
+    /// The note would read as neither save. It takes the edit, which every
+    /// replica of it needs, in the transaction that asks about the save. An
+    /// open question freezes the note. None joins a question already open.
+    Keeps(Option<Box<OutsideSave>>),
+    /// Both computers made this save, under different clients, so the edit
+    /// would write its lines a second time.
+    Repeats,
+}
+
+enum NamedSave {
+    /// The edit names no file change, or one that says nothing about it: an
+    /// older build named the change before it when the save changed no bytes,
+    /// and it may never send one.
+    Absent,
+    Pending,
+    Arrived(Box<OutsideSave>),
+}
+
+/// The file change `edit` names, from this pull, from retained work, or from
+/// the journal.
+fn named_save_in(
+    conn: &Connection,
+    key: &DocKey,
+    edit: &SavedEdit<'_>,
+    pulled: &[ReplicationEnvelope],
+) -> Result<NamedSave, SyncError> {
+    let Some(moment_id) = edit.payload.moment_id.as_deref() else {
+        return Ok(NamedSave::Absent);
+    };
+    let later: Vec<&ReplicationEnvelope> = pulled
+        .iter()
+        .filter(|op| {
+            op.workspace_id == key.workspace_id
+                && op.origin_id == edit.origin_id
+                && op.origin_seq > edit.origin_seq
+        })
+        .collect();
+    let named = |op: &ReplicationEnvelope| {
+        op.op_kind == "moment.append" && op.payload["momentId"] == moment_id
+    };
+    let mut found = later.iter().find(|op| named(op)).map(|op| (*op).clone());
+    if found.is_none() {
+        found = conn
+            .query_row(
+                "SELECT envelope_json FROM relay_deferred_ops \
+                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq>?3 \
+                   AND json_extract(envelope_json,'$.opKind')='moment.append' \
+                   AND json_extract(envelope_json,'$.payload.momentId')=?4 LIMIT 1",
+                params![key.workspace_id, edit.origin_id, edit.origin_seq, moment_id],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)?
+            .map(|json| serde_json::from_str(&json).map_err(SyncError::corrupt))
+            .transpose()?;
+    }
+    if found.is_none() {
+        let logged: Option<(i64, String, i64)> = conn
+            .query_row(
+                "SELECT origin_seq,payload_json,recorded_at_ms FROM replication_log \
+                 WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq>?3 \
+                   AND op_kind='moment.append' \
+                   AND json_extract(payload_json,'$.momentId')=?4 LIMIT 1",
+                params![key.workspace_id, edit.origin_id, edit.origin_seq, moment_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)?;
+        if let Some((origin_seq, payload, recorded_at_ms)) = logged {
+            found = Some(ReplicationEnvelope {
+                settlement_admission: None,
+                admitted_author_snapshot: None,
+                workspace_id: key.workspace_id.clone(),
+                origin_id: edit.origin_id.to_owned(),
+                origin_seq,
+                op_kind: "moment.append".to_owned(),
+                payload: serde_json::from_str(&payload).map_err(SyncError::corrupt)?,
+                recorded_at_ms,
+                relay_seq: None,
+            });
+        }
+    }
+    if let Some(op) = found {
+        return Ok(OutsideSave::read(conn, &op, key)?
+            .map_or(NamedSave::Absent, |save| NamedSave::Arrived(Box::new(save))));
+    }
+    // A capture journals its edit and its file change in one transaction, at
+    // one time. A later one from the same origin shows none is coming.
+    let absent = later
+        .iter()
+        .any(|op| op.recorded_at_ms > edit.recorded_at_ms)
+        || conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?5) \
+                 OR EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 AND origin_id=?2 \
+                   AND origin_seq>?3 AND recorded_at_ms>?4) \
+                 OR EXISTS(SELECT 1 FROM relay_deferred_ops WHERE workspace_id=?1 AND origin_id=?2 \
+                   AND origin_seq>?3 AND json_extract(envelope_json,'$.recordedAtMs')>?4)",
+                params![
+                    key.workspace_id,
+                    edit.origin_id,
+                    edit.origin_seq,
+                    edit.recorded_at_ms,
+                    moment_id
+                ],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)?;
+    Ok(if absent {
+        NamedSave::Absent
+    } else {
+        NamedSave::Pending
+    })
+}
+
+/// Decide what `edit` does to the note `key` before the note takes it.
+fn judge_saved_edit(
+    store: &EngineStore,
+    cache: &WriterDocCache,
+    key: &DocKey,
+    edit: &SavedEdit<'_>,
+    pulled: &[ReplicationEnvelope],
+) -> Result<Judged, SyncError> {
+    if edit.payload.moment_id.is_none() || crate::kept_replay::replaying_now() {
+        return Ok(Judged::Joins);
+    }
+    store.read_with(|conn| judge_saved_edit_in(conn, cache, key, edit, pulled))
+}
+
+fn judge_saved_edit_in(
+    conn: &Connection,
+    cache: &WriterDocCache,
+    key: &DocKey,
+    edit: &SavedEdit<'_>,
+    pulled: &[ReplicationEnvelope],
+) -> Result<Judged, SyncError> {
+    // A live host's queue, or the ordinary path's own refusal, decides these.
+    if !lineage_unbound_in_tx(conn, key)? {
+        return Ok(Judged::Joins);
+    }
+    let path = renamed_ydoc_path_in_tx(conn, key, &edit.payload.path)?;
+    let file = match validate_ydoc_identity(conn, key, &path) {
+        Ok(current) => current.snapshot,
+        Err(SyncError::InvalidInput { .. }) => return Ok(Judged::Joins),
+        Err(error) => return Err(error),
+    };
+    let marker = dohc_engine_collab::read_marker_in(conn, key).map_err(map_collab_hard_error)?;
+    let (Some(_), Some(marker)) = (file, marker) else {
+        return Ok(Judged::Joins);
+    };
+    let kind = marker.content_kind;
+    if kind == ContentKind::Scene || kind.as_str() != edit.payload.content_kind {
+        return Ok(Judged::Joins);
+    }
+    let asked = open_sync_conflict_id(conn, key)?.is_some();
+    if asked && note_mixes_saves_in(conn, key)? {
+        return Ok(Judged::Keeps(None));
+    }
+    let save = match named_save_in(conn, key, edit, pulled)? {
+        NamedSave::Absent => return Ok(Judged::Joins),
+        NamedSave::Pending => return Ok(Judged::Waits),
+        NamedSave::Arrived(save) => save,
+    };
+    let loaded;
+    let note = match cache
+        .doc_for_consumer(conn, key)
+        .map_err(map_collab_hard_error)?
+    {
+        Some(note) => note,
+        None => {
+            loaded = dohc_engine_collab::load_doc_in(conn, key).map_err(map_collab_hard_error)?;
+            &loaded
+        }
+    };
+    if note.has_pending_dependencies() {
+        return Ok(Judged::Joins);
+    }
+    // Only the save changed the text, so the note takes it as it is.
+    let shown = projection_that_fits(conn, key, note, kind)?;
+    if let (Some(shown), Some(before)) = (&shown, &save.before)
+        && shown.content == *before
+    {
+        return Ok(Judged::Joins);
+    }
+    let with_edit = dohc_engine_collab::Ydoc::wire();
+    with_edit
+        .apply(&note.encode_full_state())
+        .map_err(map_collab_hard_error)?;
+    if with_edit.apply(edit.bytes).is_err() || with_edit.has_pending_dependencies() {
+        return Ok(Judged::Joins);
+    }
+    let joined = projection_that_fits(conn, key, &with_edit, kind)?;
+    let (Some(shown), Some(joined)) = (shown, joined) else {
+        return Ok(Judged::Keeps((!asked).then_some(save)));
+    };
+    if shown.content == save.saved {
+        return Ok(if joined.content == save.saved {
+            Judged::Joins
+        } else {
+            Judged::Repeats
+        });
+    }
+    if let Some(before) = &save.before
+        && let MarkdownMergeResult::Merged(lines) =
+            merge_markdown(before, &shown.content, &save.saved)
+        && keeps_its_spelling(&with_edit, &joined, key, &path, cache)?
+        && with_edit
+            .rewrite_content_to_markdown_for_fold(kind, &lines)
+            .is_ok()
+        && projection_that_fits(conn, key, &with_edit, kind)?
+            .is_some_and(|merged| merged.content == joined.content)
+    {
+        return Ok(Judged::Joins);
+    }
+    Ok(Judged::Keeps((!asked).then_some(save)))
+}
+
+/// What the note reads as, or None past the size one file can hold.
+fn projection_that_fits(
+    conn: &Connection,
+    key: &DocKey,
+    note: &dohc_engine_collab::Ydoc,
+    kind: ContentKind,
+) -> Result<Option<dohc_engine_collab::Projection>, SyncError> {
+    match project_ydoc_with_store(conn, key, note, kind) {
+        Ok(projection) => Ok(Some(projection)),
+        Err(SyncError::ProjectionTooLarge { .. }) => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Whether writing the note keeps what the saves' own spelling means.
+fn keeps_its_spelling(
+    note: &dohc_engine_collab::Ydoc,
+    projection: &dohc_engine_collab::Projection,
+    key: &DocKey,
+    path: &str,
+    cache: &WriterDocCache,
+) -> Result<bool, SyncError> {
+    use dohc_engine_collab::markdown_write_safety::{MarkdownWriteSafety, check_witness};
+    if projection.markdown_write_safety != MarkdownWriteSafety::UnsafeWitness {
+        return Ok(true);
+    }
+    check_witness(note, key, path, cache.reader_resolver.as_deref()).map_err(map_collab_hard_error)
+}
+
+struct TakenEdit {
+    outcome: ReplicationApplyOutcome,
+    conflicts_opened: i64,
+    record_facts: Option<dohc_engine_domain::CollectionRecordApplyFacts>,
+}
+
+/// Take an edit [`judge_saved_edit`] kept out of the file. The note takes it
+/// and the question about it opens in this one transaction, so nothing can
+/// open or settle the note between them.
+fn take_saved_edit_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    edit: &SavedEdit<'_>,
+    judged: &Judged,
+    search_policy: Option<&SearchPolicySnapshot>,
+) -> Result<TakenEdit, SyncError> {
+    let now_ms = edit.recorded_at_ms;
+    require_resolved_local_settlement(tx, key, now_ms)?;
+    let marker = dohc_engine_collab::read_marker_in(tx, key)
+        .map_err(map_collab_hard_error)?
+        .ok_or_else(|| local_corruption("an outside save's note has no marker"))?;
+    let note = dohc_engine_collab::load_doc_in(tx, key).map_err(map_collab_hard_error)?;
+    let shown = projection_that_fits(tx, key, &note, marker.content_kind)?;
+    let Judged::Keeps(save) = judged else {
+        let claim = marker
+            .lineage_claim_id
+            .as_deref()
+            .ok_or_else(|| local_corruption("an outside save's note has no lineage"))?;
+        // The file holds this text already. The next open starts a new
+        // lineage from it, as both computers' files do.
+        dohc_engine_collab::archive_active_lineage_in_tx(
+            tx,
+            key,
+            claim,
+            &hex_sha256(&note.encode_state_vector()),
+            shown
+                .map(|shown| hex_sha256(shown.content.as_bytes()))
+                .as_deref(),
+            now_ms,
+        )
+        .map_err(map_collab_hard_error)?;
+        return Ok(TakenEdit {
+            outcome: ReplicationApplyOutcome::Deduped {
+                seq: marker.head_update_seq,
+            },
+            conflicts_opened: 0,
+            record_facts: None,
+        });
+    };
+    let path = renamed_ydoc_path_in_tx(tx, key, &edit.payload.path)?;
+    let file = validate_ydoc_identity(tx, key, &path)?
+        .snapshot
+        .ok_or_else(|| local_corruption("an outside save's note has no file"))?;
+    // Typing the file does not hold yet is this computer's side of the
+    // question, or a copy beside a question that already shows its sides.
+    if let Some(shown) = shown.map(|shown| shown.content)
+        && shown != file.text
+        && !projection_held_in_tx(tx, key, &shown)?
+    {
+        let complete = CompleteYdocLineage {
+            key: key.clone(),
+            state: Some((marker, note)),
+        };
+        if save.is_some() {
+            record_lineage_side_in_tx(
+                tx,
+                &complete,
+                &file.path,
+                &shown,
+                edit.origin_id,
+                edit.origin_seq,
+                now_ms,
+                search_policy,
+            )?;
+        } else {
+            recover_lineage_side_in_tx(tx, &complete, &file.path, &shown, now_ms)?;
+        }
+    }
+    let admitted = admit_remote_update_in(
+        tx,
+        &WriterDocCache::new(),
+        &mut RemoteAppendProbe::default(),
+        key,
+        &RemoteUpdate {
+            origin_id: edit.origin_id.to_owned(),
+            origin_seq: edit.origin_seq,
+            bytes: edit.bytes.to_vec(),
+        },
+        edit.payload.actor_origin_id.as_deref(),
+        edit.payload.attribution.as_ref(),
+        now_ms,
+    )
+    .map_err(|error| map_collab_payload_error(error, "ydoc.update could not be applied"))?;
+    record_mixed_note_in_tx(tx, key, now_ms)?;
+    // The saves' own History moments name their authors.
+    let covered = Settlement {
+        sha256: None,
+        moment_order: None,
+        path: None,
+        coverage: Coverage::Head,
+    };
+    settlement::record_settlement_in(tx, key, &covered, now_ms).map_err(map_collab_hard_error)?;
+    let conflicts_opened = match save {
+        Some(save) => save.open_conflict_in_tx(tx, key)?,
+        None => {
+            if let Some(conflict_id) = open_sync_conflict_id(tx, key)? {
+                tx.execute(
+                    "DELETE FROM engine_requests WHERE request_id=?1",
+                    [ydoc_current_side_request_id(&conflict_id)],
+                )
+                .map_err(SyncError::persist)?;
+            }
+            0
+        }
+    };
+    if conflicts_opened > 0 {
+        record_ydoc_conflict_count(
+            tx,
+            &key.workspace_id,
+            edit.origin_id,
+            edit.origin_seq,
+            now_ms,
+            conflicts_opened,
+        )?;
+    }
+    Ok(TakenEdit {
+        outcome: admitted.outcome,
+        conflicts_opened,
+        record_facts: admitted.record_facts,
+    })
+}
+
+/// The record that `claim`, a lineage of the note `key`, mixes saves by
+/// letters. It holds the head update it was last recorded at.
+fn mixed_saves_request_id(key: &DocKey, claim: &str) -> String {
+    format!(
+        "sync-ydoc-mixed-saves:{}",
+        serde_json::json!([key.workspace_id, key.version_id, key.object_id, claim])
+    )
+}
+
+fn mixed_saves_recorded_at(
+    conn: &Connection,
+    key: &DocKey,
+    claim: &str,
+) -> Result<Option<i64>, SyncError> {
+    conn.query_row(
+        "SELECT result_seq FROM engine_requests WHERE request_id=?1",
+        [mixed_saves_request_id(key, claim)],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
+fn record_mixed_saves_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    claim: &str,
+    head_update_seq: i64,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    tx.execute(
+        "INSERT INTO engine_requests (request_id,payload_hash,result_seq,committed_at,kind) \
+         VALUES (?1,?2,?3,?4,'sync-ydoc-mixed-saves') ON CONFLICT(request_id) DO UPDATE \
+         SET result_seq=excluded.result_seq,committed_at=excluded.committed_at",
+        params![
+            mixed_saves_request_id(key, claim),
+            claim,
+            head_update_seq,
+            now_ms
+        ],
+    )
+    .map_err(SyncError::persist)?;
+    Ok(())
+}
+
+/// Record that the note `key` mixes saves, as it stands at its head.
+fn record_mixed_note_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let marker = dohc_engine_collab::read_marker_in(tx, key)
+        .map_err(map_collab_hard_error)?
+        .ok_or_else(|| local_corruption("a note that mixes saves has no marker"))?;
+    let claim = marker
+        .lineage_claim_id
+        .ok_or_else(|| local_corruption("a note that mixes saves has no lineage"))?;
+    record_mixed_saves_in_tx(tx, key, &claim, marker.head_update_seq, now_ms)
+}
+
+/// The note's lineage and head update, when a record says it mixes saves.
+fn mixed_note_in(conn: &Connection, key: &DocKey) -> Result<Option<(String, i64, i64)>, SyncError> {
+    let Some(marker) =
+        dohc_engine_collab::read_marker_in(conn, key).map_err(map_collab_hard_error)?
+    else {
+        return Ok(None);
+    };
+    let Some(claim) = marker.lineage_claim_id else {
+        return Ok(None);
+    };
+    let recorded = mixed_saves_recorded_at(conn, key, &claim)?;
+    Ok(recorded.map(|recorded| (claim, marker.head_update_seq, recorded)))
+}
+
+/// Whether the note mixes saves that its open question shows apart.
+pub(crate) fn note_mixes_saves_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
+    Ok(open_sync_conflict_id(conn, key)?.is_some() && mixed_note_in(conn, key)?.is_some())
+}
+
+/// Whether the note holds exactly the saves it mixed, each of which History
+/// has. Answering a question closes it before the note is replaced.
+pub(crate) fn note_holds_only_mixed_saves_in(
+    conn: &Connection,
+    key: &DocKey,
+) -> Result<bool, SyncError> {
+    Ok(mixed_note_in(conn, key)?.is_some_and(|(_, head, recorded)| head == recorded))
+}
+
+/// Whether the outside save's edit that leads the queue can join what an open
+/// editor shows. Any other update can.
+fn first_saved_edit_joins(store: &EngineStore, key: &DocKey) -> Result<bool, SyncError> {
+    let first: Option<(String, i64, i64, String)> = store.read_with(|conn| {
+        conn.query_row(
+            "SELECT log.origin_id,log.origin_seq,log.recorded_at_ms,log.payload_json \
+             FROM ydoc_deferred_updates AS deferred JOIN replication_log AS log \
+               ON log.workspace_id=deferred.workspace_id AND log.origin_id=deferred.origin_id \
+              AND log.origin_seq=deferred.origin_seq \
+             WHERE deferred.workspace_id=?1 AND deferred.version_id=?2 \
+               AND deferred.object_id=?3 AND log.op_kind='ydoc.update' \
+             ORDER BY deferred.relay_seq,log.origin_id,log.origin_seq LIMIT 1",
+            params![key.workspace_id, key.version_id, key.object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)
+    })?;
+    let Some((origin_id, origin_seq, recorded_at_ms, payload)) = first else {
+        return Ok(true);
+    };
+    let payload: YdocUpdatePayload = serde_json::from_str(&payload)
+        .map_err(|_| local_corruption("parked ydoc.update payload is malformed"))?;
+    if payload.moment_id.is_none() || payload.is_base_state {
+        return Ok(true);
+    }
+    let bytes = store
+        .get_binary_blob(&payload.update_blob_sha256)?
+        .ok_or(SyncError::BlobInvalid)?;
+    let edit = SavedEdit {
+        payload: &payload,
+        origin_id: &origin_id,
+        origin_seq,
+        recorded_at_ms,
+        bytes: &bytes,
+    };
+    let judged = judge_saved_edit(store, &WriterDocCache::new(), key, &edit, &[])?;
+    Ok(matches!(judged, Judged::Joins))
+}
+
+/// Whether the note already took the edit that names the file change
+/// `moment_id`, so the change adds only its History. Either the file reads
+/// with the save, or a question shows the save. `same_path` says the change
+/// names the file where this device has it.
+pub(crate) fn outside_save_joined_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    envelope: &ReplicationEnvelope,
+    version_id: &str,
+    object_id: &str,
+    moment_id: &str,
+    same_path: bool,
+) -> Result<bool, SyncError> {
+    let on_head: Option<bool> = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ydoc_docs d WHERE d.workspace_id=?1 AND d.version_id=?2 \
+               AND d.object_id=?3 AND d.lineage_claim_status='exact' \
+               AND d.lineage_claim_id=json_extract(r.payload_json,'$.lineageClaimId')) \
+             FROM replication_log r WHERE r.workspace_id=?1 AND r.origin_id=?4 AND r.origin_seq=(\
+               SELECT MAX(origin_seq) FROM replication_log INDEXED BY replication_ydoc_origin_document \
+               WHERE workspace_id=?1 AND origin_id=?4 AND origin_seq<?5 AND op_kind='ydoc.update' \
+                 AND json_extract(payload_json,'$.versionId')=?2 AND json_extract(payload_json,'$.objectId')=?3) \
+               AND r.apply_disposition='applied' AND json_extract(r.payload_json,'$.momentId')=?6 \
+               AND NOT EXISTS(SELECT 1 FROM ydoc_deferred_updates q WHERE q.workspace_id=?1 \
+                 AND q.origin_id=r.origin_id AND q.origin_seq=r.origin_seq)",
+            params![
+                envelope.workspace_id,
+                version_id,
+                object_id,
+                envelope.origin_id,
+                envelope.origin_seq,
+                moment_id
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let Some(on_head) = on_head else {
+        return Ok(false);
+    };
+    let asks_about_it: Option<bool> = tx
+        .query_row(
+            "SELECT MAX(incoming_latest_moment_id IS ?4) FROM conflicts WHERE workspace_id=?1 \
+               AND target_version_id=?2 AND incoming_object_id=?3 AND metadata_origin='sync' \
+               AND (status='open' OR incoming_latest_moment_id IS ?4)",
+            params![envelope.workspace_id, version_id, object_id, moment_id],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)?;
+    Ok(asks_about_it.unwrap_or(on_head && same_path))
+}
+
+/// Drain a closed note whose queue holds the edit that names the file change
+/// `envelope`, before the change itself applies.
+pub(crate) fn drain_for_file_change(
+    store: &mut EngineStore,
+    cache: &mut WriterDocCache,
+    envelope: &ReplicationEnvelope,
+    faults: &dyn FaultInjector,
+    leases: &dyn LeaseProbe,
+    batch: bool,
+) -> Result<YdocDrainResult, SyncError> {
+    let field = |name: &str| envelope.payload[name].as_str().unwrap_or_default();
+    let Ok(key) = DocKey::new(
+        envelope.workspace_id.as_str(),
+        field("versionId"),
+        field("objectId"),
+    ) else {
+        return Ok(YdocDrainResult::default());
+    };
+    let queued: bool = store.read_with(|conn| {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates q JOIN replication_log l \
+               ON l.workspace_id=q.workspace_id AND l.origin_id=q.origin_id \
+                 AND l.origin_seq=q.origin_seq \
+             WHERE q.workspace_id=?1 AND q.version_id=?2 AND q.object_id=?3 AND q.origin_id=?4 \
+               AND json_extract(l.payload_json,'$.momentId')=?5)",
+            params![
+                key.workspace_id,
+                key.version_id,
+                key.object_id,
+                envelope.origin_id,
+                field("momentId")
+            ],
+            |row| row.get(0),
+        )
+        .map_err(SyncError::corrupt)
+    })?;
+    if !queued || leases.is_live(&key) {
+        return Ok(YdocDrainResult::default());
+    }
+    drain_deferred_ydoc_in_batch(
+        store,
+        cache,
+        &key,
+        faults,
+        batch,
+        std::slice::from_ref(envelope),
+    )
 }
 
 /// Store projected content for the conflict UI to hydrate from `blobs`.
@@ -7922,6 +8715,12 @@ pub fn project_and_write_in_tx(
     if let Some(conflict_id) = open_sync_conflict_id(tx, key)? {
         if ydoc_holds_current_side_in_tx(tx, &conflict_id)? {
             ydoc_current_side = Some(conflict_id);
+        } else if note_mixes_saves_in(tx, key)? {
+            // The question shows both saves. The note's mix of them is
+            // neither, and an answer replaces it. Typing that arrives now has
+            // its own saved version on its way.
+            record_mixed_note_in_tx(tx, key, now_ms)?;
+            return Ok(false);
         } else {
             let projected_sha = dohc_engine_storage::hex_sha256(projection.content.as_bytes());
             put_projection_text_blob(tx, &projection.content, &projected_sha)?;
@@ -8164,12 +8963,14 @@ pub fn apply_ydoc_envelope(
         false,
         None,
         &UnadmittedBases::new(),
+        &[],
     )
 }
 
 /// `relay_namespace` names the feed a pull read `envelope` from, when the
 /// pull's trusted configuration names one. `unadmitted` holds the pull's
-/// documents whose base the relay can admit only after `envelope`.
+/// documents whose base the relay can admit only after `envelope`. `pulled`
+/// is the pull's other work, where an outside save's edit finds its file change.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_ydoc_envelope_in_batch(
     store: &mut EngineStore,
@@ -8180,6 +8981,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
     batch_inactive: bool,
     relay_namespace: Option<&str>,
     unadmitted: &UnadmittedBases,
+    pulled: &[ReplicationEnvelope],
 ) -> Result<ApplyOutcome<YdocApplyResult>, SyncError> {
     const REDELIVERY_PROBE: &str = "ydoc-redelivery-probe";
     let tails = &cache.released_tails(store);
@@ -8846,7 +9648,8 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 .map_err(map_collab_hard_error)?
                 .is_some_and(|marker| marker.regime == dohc_engine_collab::Regime::Replicated)
         {
-            let drain = drain_deferred_ydoc_in_batch(store, cache, &key, faults, batch_inactive)?;
+            let drain =
+                drain_deferred_ydoc_in_batch(store, cache, &key, faults, batch_inactive, pulled)?;
             let mut outcome = merge_drained(
                 merge_lineage_replacements(
                     outcome,
@@ -8870,10 +9673,17 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             .map_err(map_collab_hard_error)?
             .is_some_and(|marker| marker.regime == dohc_engine_collab::Regime::Replicated)
     {
-        drain_deferred_ydoc_in_batch(store, cache, &key, faults, batch_inactive)?
+        drain_deferred_ydoc_in_batch(store, cache, &key, faults, batch_inactive, pulled)?
     } else {
         YdocDrainResult::default()
     };
+    let acknowledged = crate::apply::is_acknowledged_envelope(store, envelope)?;
+    // What arrives behind an outside save's edit waits for its file change too.
+    if drain.save_waits && !acknowledged {
+        return Err(SyncError::RetryableState {
+            reason: FILE_CHANGE_PENDING,
+        });
+    }
     // What arrives behind queued work the drain held queues behind it, in
     // order, so nothing changes the head the hold names before its turn.
     if drain.released_hold.is_some() {
@@ -9090,6 +9900,68 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             outcome.sharing_declined.extend(drain.sharing_declined);
             outcome.refusals.extend(drain.refusals);
             return Ok(outcome);
+        }
+    }
+    if !acknowledged {
+        let edit = SavedEdit {
+            payload: &payload,
+            origin_id: &envelope.origin_id,
+            origin_seq: envelope.origin_seq,
+            recorded_at_ms: envelope.recorded_at_ms,
+            bytes: &bytes,
+        };
+        let judged = judge_saved_edit(store, cache, &key, &edit, pulled)?;
+        if !matches!(judged, Judged::Joins) {
+            // Released work that holds the update decides first.
+            store.read_with(|conn| {
+                hold_released_lineage(
+                    conn,
+                    &key,
+                    &payload.lineage_claim_id,
+                    envelope,
+                    Some(relay_seq),
+                    relay_namespace,
+                    tails,
+                    Incoming::Update {
+                        bytes: &bytes,
+                        path: &payload.path,
+                    },
+                )
+            })?;
+        }
+        match judged {
+            Judged::Joins => {}
+            Judged::Waits => {
+                return Err(SyncError::RetryableState {
+                    reason: FILE_CHANGE_PENDING,
+                });
+            }
+            judged => {
+                cache.remove(&key);
+                let outcome = crate::apply_envelope_with(store, envelope, faults, |tx, _op| {
+                    let taken =
+                        take_saved_edit_in_tx(tx, &key, &edit, &judged, search_policy.as_ref())?;
+                    Ok(YdocApplyResult {
+                        deferred: false,
+                        reason: Some("ydoc-save-kept-apart"),
+                        conflicts_opened: taken.conflicts_opened,
+                        lineage_replacement: None,
+                        record_facts: taken.record_facts.into_iter().collect(),
+                    })
+                })?;
+                cache.remove(&key);
+                let mut outcome = merge_drained_first(
+                    merge_lineage_replacements(
+                        outcome,
+                        drain.lineage_replacements,
+                        drain.conflicts_opened,
+                    ),
+                    drain.record_facts,
+                );
+                outcome.sharing_declined.extend(drain.sharing_declined);
+                outcome.refusals.extend(drain.refusals);
+                return Ok(outcome);
+            }
         }
     }
     let remote = RemoteUpdate {

@@ -176,3 +176,83 @@ async fn recovery_after_pruning_and_reenrollment_never_exports_private_typing() 
         assert_eq!(private, 0);
     });
 }
+
+/// A save of the bytes the file already had sends no file change, so its edit
+/// names none for another computer to wait for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_a_save_that_sends_its_file_change_names_it() {
+    let scratch = ScratchDir::new().unwrap();
+    let db = engine_db_path(&scratch).unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    capture(&actor, "base\n").await;
+    supervisor.close(&db).unwrap();
+    inspect(&db, |store| {
+        let object: String = store
+            .read_with(|conn| {
+                conn.query_row("SELECT object_id FROM snapshots", [], |row| row.get(0))
+            })
+            .unwrap();
+        store.write_with(&NoFaults, |tx| {
+            tx.execute("INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES (?1,'local','epoch','stream',1)",[WS]).map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        }).unwrap();
+        dohc_engine_sync::commit_relay_cursor(
+            store,
+            WS,
+            &dohc_engine_sync::RelayCursor {
+                cursor: 0,
+                replication_epoch: "epoch".into(),
+                stream_identity: "stream".into(),
+                bootstrap_complete: true,
+                settlement_report_id: None,
+                ordinary_pull: None,
+            },
+            &NoFaults,
+            &LeaseRegistry::new(),
+            20,
+        )
+        .unwrap();
+        let key = DocKey::new(WS, "main", object).unwrap();
+        let doc = Ydoc::wire();
+        doc.plaintext_insert(0, "base\n");
+        dohc_engine_collab::claim_base_at_relay(
+            store,
+            &key,
+            ContentKind::Plaintext,
+            &doc.encode_full_state(),
+            &dohc_engine_collab::BaseRelayCoordinate::new("other", 0, 1).unwrap(),
+            &NoFaults,
+            20,
+        )
+        .unwrap();
+        let typed = doc.plaintext_insert(0, "typed\n");
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute("UPDATE ydoc_docs SET path=?1", [FILE])
+                    .map_err(StorageError::persist_public)?;
+                dohc_engine_collab::record_update_in_tx(tx, &key, &typed, None, None, 21)
+            })
+            .unwrap();
+    });
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    capture(&actor, "base\n").await;
+    capture(&actor, "outside\n").await;
+    supervisor.close(&db).unwrap();
+    let edits: Vec<(Option<String>, bool)> = inspect(&db, |store| {
+        store.read_with(|conn| {
+            conn.prepare(
+                "SELECT json_extract(e.payload_json,'$.momentId'), EXISTS(SELECT 1 FROM replication_log m \
+                   WHERE m.op_kind='moment.append' AND m.origin_seq>e.origin_seq \
+                     AND json_extract(m.payload_json,'$.momentId')=json_extract(e.payload_json,'$.momentId')) \
+                 FROM replication_log e WHERE e.op_kind='ydoc.update' ORDER BY e.origin_seq",
+            )?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()
+        })
+        .unwrap()
+    });
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    assert_eq!(edits[0], (None, false), "the file kept its bytes");
+    assert!(edits[1].0.is_some() && edits[1].1, "{edits:?}");
+}
