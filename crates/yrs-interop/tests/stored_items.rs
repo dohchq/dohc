@@ -119,6 +119,8 @@ fn an_update_around_clocks_the_document_has_leaves_no_gap() {
     assert_eq!(txn.state_vector().get(&ClientID::new(1)), 8);
 }
 
+/// Before the fix this read freed memory, which a normal run can miss.
+/// AddressSanitizer reports it.
 #[test]
 fn a_text_whose_end_the_document_has_keeps_its_start() {
     let doc = keeping(OffsetKind::Utf16);
@@ -129,6 +131,30 @@ fn a_text_whose_end_the_document_has_keeps_its_start() {
     assert_eq!(text.get_string(&txn), "abcde");
     assert!(!has_skipped_clocks(&txn));
     assert_eq!(first_inexact_item(&txn), None);
+}
+
+/// Like the test above, this needs AddressSanitizer to catch the old fault.
+#[test]
+fn a_text_whose_middle_the_document_has_keeps_both_sides() {
+    let doc = keeping(OffsetKind::Utf16);
+    let text = doc.get_or_insert_text("t");
+    apply(&doc, &collected(2, 3));
+    apply(&doc, &typed(1, "abcdefgh"));
+    let txn = doc.transact();
+    // The right side's neighbour is collected, so only what is kept is
+    // checked, not where it lands.
+    let mut kept: Vec<char> = text.get_string(&txn).chars().collect();
+    kept.sort_unstable();
+    assert_eq!(kept, ['a', 'b', 'f', 'g', 'h']);
+    assert!(!has_skipped_clocks(&txn));
+    assert_eq!(first_inexact_item(&txn), None);
+}
+
+#[test]
+fn a_block_without_a_length_is_refused() {
+    // Collected clocks, then a Skip, each of length zero.
+    assert!(Update::decode_v1(&collected(0, 0)).is_err());
+    assert!(Update::decode_v1(&[1, 1, 1, 0, 10, 0, 0]).is_err());
 }
 
 #[test]

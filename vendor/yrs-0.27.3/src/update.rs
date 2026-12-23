@@ -549,11 +549,19 @@ impl Update {
         match info {
             BLOCK_SKIP_REF_NUMBER => {
                 let len: u32 = decoder.read_var()?;
-                Ok(Some(Block::Skip(BlockRange::new(id, len))))
+                if len == 0 {
+                    Err(Error::UnexpectedValue)
+                } else {
+                    Ok(Some(Block::Skip(BlockRange::new(id, len))))
+                }
             }
             BLOCK_GC_REF_NUMBER => {
                 let len: u32 = decoder.read_len()?;
-                Ok(Some(Block::GC(BlockRange::new(id, len))))
+                if len == 0 {
+                    Err(Error::UnexpectedValue)
+                } else {
+                    Ok(Some(Block::GC(BlockRange::new(id, len))))
+                }
             }
             info => {
                 let cant_copy_parent_info = info & (HAS_ORIGIN | HAS_RIGHT_ORIGIN) == 0;
