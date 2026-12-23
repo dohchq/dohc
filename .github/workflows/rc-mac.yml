@@ -1,0 +1,55 @@
+# Release-candidate Mac build from one pinned commit of main, unsigned. This file lives only on the
+# drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
+name: Release candidate Mac build
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-mac.yml']
+permissions:
+  contents: read
+  actions: read
+env:
+  RC: 8bdcefa54e9b96070a815b5b1985249764cd5160
+jobs:
+  mac:
+    name: Mac app, unsigned
+    runs-on: macos-15
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with:
+          ref: ${{ env.RC }}
+          fetch-depth: 2
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Free runner disk
+        run: |
+          df -g /System/Volumes/Data
+          selected="$(xcode-select -p)"; selected="$(realpath "${selected%/Contents/Developer}")"
+          for app in /Applications/Xcode*.app; do
+            [[ -L "$app" || "$(realpath "$app")" == "$selected" ]] || sudo rm -rf "$app"
+          done
+          sudo rm -rf /Library/Developer/CoreSimulator/Volumes/* ~/Library/Android/sdk || true
+          df -g /System/Volumes/Data
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - name: Build and check the Mac files without signing or uploading
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          pnpm install --frozen-lockfile
+          node scripts/release-desktop-macos.mjs --version v0.4.0 --channel latest --dry-run --rehearse
+      - name: Record the files
+        if: always()
+        run: |
+          find ~/dohc-release -maxdepth 4 -not -path '*/node_modules*' | head -40
+          find ~/dohc-release -path '*files/*' -type f -exec shasum -a 256 {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rc-mac-arm64
+          path: ~/dohc-release/v0.4.0-dry-run/files
+          if-no-files-found: error
