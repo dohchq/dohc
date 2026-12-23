@@ -135,6 +135,8 @@ export async function startSharedDatasetBrowser(input: {
   // HTTP/2, as a self-hosted server's Caddy answers browsers. The live editor's socket still connects over HTTP/1.1.
   const options = { ...tls, allowHTTP1: true };
   const server = http2.createSecureServer(options, async (request, response) => {
+    // Node can hand over a request from a connection that is already closed.
+    if (away) return;
     try {
       const host = request.headers.host ?? request.headers[":authority"]!;
       const chunks: Buffer[] = [];
