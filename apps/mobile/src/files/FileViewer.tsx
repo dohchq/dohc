@@ -186,6 +186,8 @@ export function FileViewerScreen() {
         }
         const cause = shownProblem(error);
         if (cause !== null) setState({ status: "failed", cause });
+        // A server restore deletes the workspace's pictures, and those on their way, while it stays open.
+        else if (data?.isOpen()) setAttempt((n) => n + 1);
       }
     })();
     return () => {
