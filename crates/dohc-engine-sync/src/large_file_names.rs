@@ -2,59 +2,69 @@
 //! file at its name without knowing about it. The other device's file takes
 //! the name, as it does everywhere else, and the large file moves beside it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use dohc_engine_domain::{
     DomainError, RenameTextFile, binary_rename_delete_job_id, binary_rename_write_job_id,
     enqueue_binary_rename, rename_text_in_tx,
 };
-use dohc_engine_storage::hex_sha256;
-use rusqlite::{Transaction, params};
+use dohc_engine_storage::{EngineStore, NoFaults, Preimage, hex_sha256};
+use rusqlite::{Connection, Transaction, params};
 
 use crate::{ReplicationEnvelope, SyncError};
 
 /// The longest file name every common file system takes, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
-/// The files that [`free_claimed_name_in_tx`] renamed, for [`Self::run_in_tx`]
-/// to move on disk.
+/// A longer ending is part of the name, which can then be cut to fit.
+const MAX_EXTENSION_BYTES: usize = 64;
+
+/// The large files that give way to one op, first in the store and then in
+/// the workspace folder.
+///
+/// The folder and the store cannot change together, so [`Self::plan`] commits
+/// the moves before the first one runs and [`Self::run_in_tx`] clears them
+/// with the op. [`settle_file_moves`] moves back what an op that did not
+/// commit had moved, also after a crash.
 #[derive(Default)]
-pub(crate) struct DiskMoves {
-    planned: Vec<DiskMove>,
-    done: Vec<(PathBuf, PathBuf)>,
+pub(crate) struct NameMoves {
+    /// Each file's path and the one it moves to.
+    names: Vec<(String, String)>,
+    renamed: Vec<Renamed>,
+    recorded: bool,
+    cleared: bool,
 }
 
-struct DiskMove {
+/// A file renamed in the store that is still to move in the folder.
+struct Renamed {
     moment_id: String,
     from_path: String,
     to_path: String,
+    /// What a write that waited at the old path expects to replace.
+    waiting: Option<Preimage>,
     now_ms: i64,
 }
 
-/// Rename each tracked large file at the path `op` claims, in any case or
-/// normalization, or at a folder above it. The rename stays off the relay,
-/// like every change to a large file.
-///
-/// One that cannot be renamed keeps its name, and `op` then meets it as it
-/// would any other file.
-pub(crate) fn free_claimed_name_in_tx(
-    tx: &Transaction<'_>,
+/// A new name for each tracked large file at the path `op` claims, in any case
+/// or normalization, or at a folder above it.
+fn names_beside(
+    conn: &Connection,
     op: &ReplicationEnvelope,
-    moves: &mut DiskMoves,
-) -> Result<(), SyncError> {
+    folder: Option<&Path>,
+) -> Result<Vec<(String, String)>, SyncError> {
     let Some((claimed, version_id)) = taken_path(op) else {
-        return Ok(());
+        return Ok(Vec::new());
     };
     let workspace_id = &op.workspace_id;
-    let large = dohc_engine_storage::large_file_paths(tx, workspace_id, version_id)?;
+    let large = dohc_engine_storage::large_file_paths(conn, workspace_id, version_id)?;
     let in_the_way: Vec<&String> = large
         .iter()
         .filter(|held| dohc_engine_files::path_is_held(held, claimed))
         .collect();
     if in_the_way.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let mut taken: Vec<String> = tx
+    let mut taken: Vec<String> = conn
         .prepare_cached("SELECT path FROM path_aliases WHERE workspace_id=?1 AND version_id=?2")
         .and_then(|mut select| {
             select
@@ -64,16 +74,35 @@ pub(crate) fn free_claimed_name_in_tx(
         .map_err(SyncError::corrupt)?;
     // The op writes to a file already there, beside the large one.
     if !large.iter().any(|held| held == claimed) && taken.iter().any(|path| path == claimed) {
-        return Ok(());
+        return Ok(Vec::new());
     }
     taken.push(claimed.to_owned());
-    let folder = crate::journal::workspace_folder();
+    let mut names = Vec::new();
     for held in in_the_way {
         let to_path = free_name_beside(held, &taken, |path| {
-            folder
-                .as_ref()
-                .is_some_and(|folder| std::fs::symlink_metadata(folder.join(path)).is_ok())
+            folder.is_some_and(|folder| std::fs::symlink_metadata(folder.join(path)).is_ok())
         });
+        taken.push(to_path.clone());
+        names.push((held.clone(), to_path));
+    }
+    Ok(names)
+}
+
+/// Rename each large file in the way of `op`. The rename stays off the relay,
+/// like every change to a large file.
+///
+/// One that cannot be renamed keeps its name, and `op` then meets it as it
+/// would any other file.
+pub(crate) fn free_claimed_name_in_tx(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    moves: &mut NameMoves,
+) -> Result<(), SyncError> {
+    let Some((_, version_id)) = taken_path(op) else {
+        return Ok(());
+    };
+    let workspace_id = &op.workspace_id;
+    for (held, to_path) in &moves.names {
         let moment_id = format!(
             "large-file-moved_{}",
             hex_sha256(
@@ -84,6 +113,8 @@ pub(crate) fn free_claimed_name_in_tx(
                 .as_bytes()
             )
         );
+        // The rename cancels a write that waits at the old path.
+        let waiting = dohc_engine_storage::pending_write_preimage(tx, workspace_id, held)?;
         let mut on_disk = false;
         let renamed = rename_text_in_tx(
             tx,
@@ -108,17 +139,14 @@ pub(crate) fn free_claimed_name_in_tx(
             },
         );
         match renamed {
-            Ok(_) => {
-                taken.push(to_path.clone());
-                if on_disk {
-                    moves.planned.push(DiskMove {
-                        moment_id,
-                        from_path: held.clone(),
-                        to_path,
-                        now_ms: op.recorded_at_ms,
-                    });
-                }
-            }
+            Ok(_) if on_disk => moves.renamed.push(Renamed {
+                moment_id,
+                from_path: held.clone(),
+                to_path: to_path.clone(),
+                waiting,
+                now_ms: op.recorded_at_ms,
+            }),
+            Ok(_) => {}
             Err(error @ (DomainError::Storage(_) | DomainError::StateCorrupt { .. })) => {
                 return Err(crate::ydoc_apply::map_domain_hard_error(error));
             }
@@ -128,70 +156,144 @@ pub(crate) fn free_claimed_name_in_tx(
     Ok(())
 }
 
-impl DiskMoves {
+impl NameMoves {
+    pub(crate) fn plan(
+        store: &mut EngineStore,
+        op: &ReplicationEnvelope,
+    ) -> Result<Self, SyncError> {
+        if taken_path(op).is_none() {
+            return Ok(Self::default());
+        }
+        settle_file_moves(store)?;
+        let folder = crate::journal::workspace_folder();
+        let names = store.read_with(|conn| names_beside(conn, op, folder.as_deref()))?;
+        let recorded = folder.is_some() && !names.is_empty();
+        if recorded {
+            store.write_durable_with(&NoFaults, |tx| {
+                dohc_engine_storage::record_file_moves(tx, &names).map_err(SyncError::from)
+            })?;
+        }
+        Ok(Self {
+            names,
+            recorded,
+            ..Self::default()
+        })
+    }
+
+    /// The op's changes were rolled back, and the renames with them.
+    pub(crate) fn forget_renames(&mut self) {
+        self.renamed.clear();
+    }
+
     /// Move each file to its new name and mark the rename's file jobs done.
     /// The file itself moves, so an edit that capture has not recorded stays
-    /// with it. A file that is not on disk keeps its jobs, which write
-    /// History's copy at the new name.
+    /// with it. A write that was waiting for the file still waits. A file that
+    /// is not on disk leaves one job, which writes History's copy at the new
+    /// name.
     ///
     /// A file that cannot move, as when a program has it open, holds the op.
     /// The other device's file must not reach disk while this one has its name.
     pub(crate) fn run_in_tx(&mut self, tx: &Transaction<'_>) -> Result<(), SyncError> {
-        if self.planned.is_empty() {
-            return Ok(());
-        }
-        let Some(folder) = crate::journal::workspace_folder() else {
+        let Some(folder) = crate::journal::workspace_folder().filter(|_| self.recorded) else {
             return Ok(());
         };
-        crate::journal::check_store()?;
-        for planned in self.planned.drain(..) {
-            let from = folder.join(&planned.from_path);
-            let to = folder.join(&planned.to_path);
-            let moved = is_file_in(&folder, &from).and_then(|on_disk| {
-                if on_disk {
-                    dohc_engine_files::move_file_no_replace(&from, &to)?;
-                }
-                Ok(on_disk)
-            });
-            match moved {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(error) => {
-                    eprintln!("engine: a large file could not move: {error}");
-                    return Err(SyncError::RetryableState {
-                        reason: "large-file-cannot-move",
-                    });
-                }
-            }
-            self.done.push((from, to));
-            for job in [
-                binary_rename_write_job_id(&planned.moment_id),
-                binary_rename_delete_job_id(&planned.moment_id),
-            ] {
-                dohc_engine_storage::mark_job_complete(tx, &job, planned.now_ms)?;
+        if !self.renamed.is_empty() {
+            crate::journal::check_store(true)?;
+        }
+        for file in self.renamed.drain(..) {
+            let from = folder.join(&file.from_path);
+            let moved = is_file_in(&folder, &from)
+                .and_then(|on_disk| {
+                    if on_disk {
+                        move_file(&from, &folder.join(&file.to_path))?;
+                    }
+                    Ok(on_disk)
+                })
+                .map_err(cannot_move)?;
+            // Only the move takes the old name off the disk. Another device's
+            // file has it next.
+            let delete = binary_rename_delete_job_id(&file.moment_id);
+            dohc_engine_storage::mark_job_complete(tx, &delete, file.now_ms)?;
+            let write = binary_rename_write_job_id(&file.moment_id);
+            match file.waiting {
+                _ if !moved => {}
+                Some(preimage) => dohc_engine_storage::set_job_preimage(tx, &write, &preimage)?,
+                None => dohc_engine_storage::mark_job_complete(tx, &write, file.now_ms)?,
             }
         }
+        dohc_engine_storage::clear_file_moves(tx)?;
+        self.cleared = true;
         Ok(())
     }
 
-    /// Undo every move, for a transaction that did not commit.
-    pub(crate) fn put_back(self) {
-        for (from, to) in self.done.into_iter().rev() {
-            if let Err(error) = dohc_engine_files::move_file_no_replace(&to, &from) {
-                eprintln!("engine: a large file could not move back: {error}");
-            }
+    /// Settle the moves of an op that did not commit, or never ran them.
+    pub(crate) fn finish(self, store: &mut EngineStore, committed: bool) {
+        if !self.recorded || committed && self.cleared {
+            return;
         }
+        // Otherwise the next op that claims a name, or the next start, does.
+        if let Err(error) = settle_file_moves(store) {
+            eprintln!("engine: a large file could not move back: {error}");
+        }
+    }
+}
+
+/// Move back each file that moved for an op that did not commit. Runs when a
+/// workspace opens, before anything reads its folder, and before each op that
+/// could move another file.
+pub fn settle_file_moves(store: &mut EngineStore) -> Result<(), SyncError> {
+    let Some(folder) = crate::journal::workspace_folder() else {
+        return Ok(());
+    };
+    let moves = store.read_with(dohc_engine_storage::unfinished_file_moves)?;
+    if moves.is_empty() {
+        return Ok(());
+    }
+    crate::journal::check_store(true)?;
+    for (from, to) in moves {
+        let (from, to) = (folder.join(from), folder.join(to));
+        let moved = !exists(&from).map_err(cannot_move)?
+            && is_file_in(&folder, &to).map_err(cannot_move)?;
+        if moved {
+            move_file(&to, &from).map_err(cannot_move)?;
+        }
+    }
+    store.write_with(&NoFaults, |tx| {
+        dohc_engine_storage::clear_file_moves(tx).map_err(SyncError::from)
+    })?;
+    Ok(())
+}
+
+fn cannot_move(error: std::io::Error) -> SyncError {
+    eprintln!("engine: a large file could not move: {error}");
+    SyncError::RetryableState {
+        reason: "large-file-cannot-move",
+    }
+}
+
+/// Rename a file within its folder, before anything the store commits next.
+fn move_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    dohc_engine_files::move_file_no_replace(from, to)?;
+    #[cfg(unix)]
+    if let Some(folder) = to.parent() {
+        std::fs::File::open(folder)?.sync_all()?;
+    }
+    Ok(())
+}
+
+fn exists(path: &Path) -> std::io::Result<bool> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(false),
+        Err(error) => Err(error),
     }
 }
 
 /// Whether `path` is a file, and no link in its folders leads out of `folder`.
 fn is_file_in(folder: &Path, path: &Path) -> std::io::Result<bool> {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
-    match std::fs::symlink_metadata(path) {
-        Ok(file) if file.is_file() => {}
-        Ok(_) => return Ok(false),
-        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return Ok(false),
-        Err(error) => return Err(error),
+    if !exists(path)? || !std::fs::symlink_metadata(path)?.is_file() {
+        return Ok(false);
     }
     let parent = path.parent().unwrap_or(folder);
     Ok(std::fs::canonicalize(parent)?.starts_with(std::fs::canonicalize(folder)?))
@@ -222,7 +324,7 @@ fn free_name_beside(path: &str, taken: &[String], on_disk: impl Fn(&str) -> bool
     let name_start = path.rfind('/').map_or(0, |slash| slash + 1);
     let stem_end = path[name_start..]
         .rfind('.')
-        .filter(|dot| *dot > 0)
+        .filter(|dot| *dot > 0 && path.len() - name_start - dot <= MAX_EXTENSION_BYTES)
         .map_or(path.len(), |dot| name_start + dot);
     let (stem, extension) = path.split_at(stem_end);
     let folder = path[..name_start].trim_end_matches('/');
@@ -274,6 +376,12 @@ mod tests {
             format!("cuts/{} (this computer).mov", "\u{e9}".repeat(117))
         );
         assert_eq!(beside.len() - "cuts/".len(), 254);
+
+        let long_ending = format!("x.{}", "y".repeat(240));
+        assert_eq!(
+            free_name_beside(&long_ending, &[], |_| false),
+            format!("x.{} (this computer)", "y".repeat(237))
+        );
     }
 
     #[test]

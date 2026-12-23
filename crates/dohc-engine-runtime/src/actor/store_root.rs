@@ -37,8 +37,8 @@ pub(super) fn begin_command() {
     CHECKED.set(false);
 }
 
-fn check() -> Result<(), SyncError> {
-    if CHECKED.get() {
+fn check(again: bool) -> Result<(), SyncError> {
+    if CHECKED.get() && !again {
         return Ok(());
     }
     let moved = STORE.with(|store| {
@@ -56,5 +56,5 @@ fn check() -> Result<(), SyncError> {
 }
 
 pub(super) fn check_root() -> Result<(), RuntimeError> {
-    check().map_err(RuntimeError::from)
+    check(false).map_err(RuntimeError::from)
 }

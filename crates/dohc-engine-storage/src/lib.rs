@@ -87,8 +87,9 @@ pub use flush::{FileFlusher, Flushed};
 #[cfg(feature = "fault-injection")]
 pub use flush::{FlushEvent, FlushKind};
 pub use large_file::{
-    FILE_PART_BYTES, copy_binary_blob, has_large_file_tables, is_deleted_large_file, is_large_file,
-    is_stored_in_parts, large_file_ids, large_file_paths, put_file_blob, track_large_file,
+    FILE_PART_BYTES, clear_file_moves, copy_binary_blob, has_large_file_tables,
+    is_deleted_large_file, is_large_file, is_stored_in_parts, large_file_ids, large_file_paths,
+    put_file_blob, record_file_moves, track_large_file, unfinished_file_moves,
 };
 pub use limits::{
     ENGINE_BUILD, ENGINE_SCHEMA_VERSION, ENGINE_SQLITE_BUSY_TIMEOUT_MS,
@@ -100,8 +101,8 @@ pub use materialize::{
     MaterializationJob, MaterializationJobSpec, MaterializationOperation, Preimage,
     RetainedDisplacement, RetainedSummary, StagedDacl, cancel_pending_jobs_for_path,
     enqueue_delete_job, enqueue_job, holds_content, mark_complete as mark_job_complete,
-    pending_switch_jobs_in, record_completed_job, stamp_secret_capture_owned,
-    upsert_projection_job,
+    pending_switch_jobs_in, pending_write_preimage, record_completed_job, set_job_preimage,
+    stamp_secret_capture_owned, upsert_projection_job,
 };
 pub use page_check::PagesDamaged;
 pub use recovery::{PreparedRecovery, RecoveryError, open_for_recovery};

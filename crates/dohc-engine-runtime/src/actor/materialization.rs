@@ -159,6 +159,10 @@ impl ActorHandle {
         #[cfg(unix)]
         self.retained_root.set(root_dir.clone());
         self.run(move |store, _cache| {
+            // A crash can leave a large file at a name History does not have.
+            if let Err(error) = dohc_engine_sync::settle_file_moves(store) {
+                eprintln!("engine: a large file could not move back: {error}");
+            }
             // Open-time replay runs before the files layer starts. The
             // switch path calls the same tolerant per-job executor with a
             // selected durable job set and watcher suppression enabled.

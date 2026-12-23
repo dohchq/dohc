@@ -408,3 +408,103 @@ async fn a_large_file_that_moves_twice_ends_at_its_last_name() {
     assert_eq!(here.disk(&inside), Some(inside.clone().into_bytes()));
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
 }
+
+/// The other device's file has the bytes the film had, and dohc has not seen
+/// that the film is gone. Bringing the film back leaves that file alone.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_missing_large_file_does_not_take_the_same_bytes_with_it() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    save(&here, FILM, FILM.as_bytes()).await;
+    std::fs::remove_file(here.root().join(FILM)).unwrap();
+    pull(&here).await;
+    here.close().await;
+    here.reopen().await;
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
+    assert_eq!(here.disk(BESIDE), Some(FILM.as_bytes().to_vec()));
+}
+
+/// dohc stopped after it moved the film and before it recorded the move.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_dohc_did_not_finish_is_undone_when_it_opens() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    // Small enough to sync under a name dohc does not know.
+    let edit = b"\xffcut down";
+    let stopped = |here: &Home| {
+        crate::capture_after_switch::store(here)
+            .execute(
+                "INSERT INTO unfinished_file_moves VALUES (?1, ?2)",
+                [FILM, BESIDE],
+            )
+            .unwrap();
+    };
+    let film = here.root().join(FILM);
+    let beside = here.root().join(BESIDE);
+    here.close().await;
+    stopped(&here);
+    std::fs::rename(&film, &beside).unwrap();
+    std::fs::write(&beside, edit).unwrap();
+    here.reopen().await;
+    here.look().await;
+    assert_eq!(here.listing(), [FILM]);
+    assert_eq!(head(&here, "main", FILM), Some(sha(edit)));
+    assert_eq!(head(&here, "main", BESIDE), None);
+
+    // It stopped before the move, and someone has since used the other name.
+    here.close().await;
+    stopped(&here);
+    std::fs::write(&beside, b"\xffanother file").unwrap();
+    here.reopen().await;
+    here.look().await;
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(head(&here, "main", FILM), Some(sha(edit)));
+    std::fs::remove_file(&beside).unwrap();
+    here.look().await;
+
+    // A pull settles one too, before it moves the film itself.
+    stopped(&here);
+    std::fs::rename(&film, &beside).unwrap();
+    pull(&here).await;
+    assert_edit_stayed_with_the_film(&here, &relay, edit).await;
+}
+
+/// The film still has older bytes, because a player had it open when History
+/// wanted to write newer ones. They are not an edit, under either name.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_that_moves_still_gets_the_version_it_waits_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_READ: u32 = 1;
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    here.create_version("Edited").await;
+    save(&here, FILM, &content(2)).await;
+    here.switch("main").await.unwrap();
+    here.close().await;
+    let waits = crate::capture_after_switch::store(&here)
+        .execute(
+            "UPDATE materialization_jobs SET status = 'pending' \
+             WHERE rowid = (SELECT MAX(rowid) FROM materialization_jobs \
+               WHERE target_path = ?1 AND job_id GLOB 'version-switch-*')",
+            [FILM],
+        )
+        .unwrap();
+    assert_eq!(waits, 1);
+    std::fs::write(here.root().join(FILM), content(2)).unwrap();
+    let in_use = std::fs::File::options()
+        .read(true)
+        .share_mode(SHARE_READ)
+        .open(here.root().join(FILM))
+        .unwrap();
+    here.reopen().await;
+    drop(in_use);
+    pull(&here).await;
+    assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(1))));
+    here.close().await;
+    here.reopen().await;
+    assert_eq!(here.disk(BESIDE), Some(content(1)));
+    assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(1))));
+    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
+}

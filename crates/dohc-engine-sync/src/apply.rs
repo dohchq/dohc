@@ -351,7 +351,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
     crate::settlement_publication::validate(envelope)?;
     let payload_json = envelope.payload_json()?;
     let passive = store.is_passive();
-    let mut moves = crate::large_file_names::DiskMoves::default();
+    let mut moves = crate::large_file_names::NameMoves::plan(store, envelope)?;
     let result = store.write_with(faults, |tx| {
         if passive && let Some(cursor) = envelope.relay_seq {
             dohc_engine_storage::replica::advance_frontiers(tx, &envelope.workspace_id, cursor, 0)?;
@@ -450,7 +450,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
                      RELEASE dohc_replication_mutation",
                 )
                 .map_err(SyncError::persist)?;
-                moves = crate::large_file_names::DiskMoves::default();
+                moves.forget_renames();
                 let reason = match refusal_reason(&error) {
                     Some(reason) => {
                         recovered = crate::live_audit::refused_before(tx, envelope)?;
@@ -582,12 +582,13 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         moves.run_in_tx(tx)?;
         Ok(admission)
     });
-    if !matches!(
-        &result,
-        Ok(TxnOutcome::Committed(_) | TxnOutcome::Crashed { committed: true })
-    ) {
-        moves.put_back();
-    }
+    moves.finish(
+        store,
+        matches!(
+            &result,
+            Ok(TxnOutcome::Committed(_) | TxnOutcome::Crashed { committed: true })
+        ),
+    );
     let primary = match result {
         Ok(TxnOutcome::Committed(Admission::Applied(value))) => ApplyDisposition::Applied(value),
         Ok(TxnOutcome::Committed(Admission::Refused(refusal))) => {

@@ -528,6 +528,43 @@ pub(crate) fn has_pending_job_for_path(
     }
 }
 
+/// What the first write still waiting at `path` expects to replace.
+pub fn pending_write_preimage(
+    conn: &Connection,
+    workspace_id: &str,
+    path: &str,
+) -> Result<Option<Preimage>, StorageError> {
+    let sql = format!(
+        "SELECT {JOB_COLUMNS} FROM materialization_jobs \
+         WHERE workspace_id IN (?1, '') AND target_path = ?2 \
+           AND status = 'pending' AND operation = 'write' \
+         ORDER BY created_at_ms, rowid LIMIT 1"
+    );
+    conn.query_row(&sql, [workspace_id, path], row_to_job)
+        .optional()
+        .map(|job| job.map(|job| job.preimage))
+        .map_err(StorageError::corrupt)
+}
+
+/// Change what a waiting job expects to find at its path.
+pub fn set_job_preimage(
+    tx: &Transaction<'_>,
+    job_id: &str,
+    preimage: &Preimage,
+) -> Result<(), StorageError> {
+    let sha256 = match preimage {
+        Preimage::Absent => None,
+        Preimage::Present(sha256) => Some(sha256),
+    };
+    tx.execute(
+        "UPDATE materialization_jobs SET preimage_present = ?2, preimage_sha256 = ?3 \
+         WHERE job_id = ?1",
+        rusqlite::params![job_id, sha256.is_some(), sha256],
+    )
+    .map(drop)
+    .map_err(StorageError::persist)
+}
+
 /// Load a single job by id.
 pub fn load_job(
     conn: &Connection,

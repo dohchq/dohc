@@ -109,6 +109,42 @@ pub fn large_file_paths(
     .map_err(StorageError::corrupt)
 }
 
+/// Record that files are about to move, as pairs of their old and new paths.
+/// Commit it before the first one moves, and [`clear_file_moves`] with the
+/// change they belong to. Whatever is still recorded then has to move back.
+pub fn record_file_moves(
+    tx: &rusqlite::Transaction<'_>,
+    moves: &[(String, String)],
+) -> Result<(), StorageError> {
+    let mut insert = tx
+        .prepare_cached("INSERT INTO unfinished_file_moves (from_path, to_path) VALUES (?1, ?2)")
+        .map_err(StorageError::persist)?;
+    for (from, to) in moves {
+        insert.execute([from, to]).map_err(StorageError::persist)?;
+    }
+    Ok(())
+}
+
+/// The moves [`record_file_moves`] recorded that no change has cleared.
+pub fn unfinished_file_moves(conn: &Connection) -> Result<Vec<(String, String)>, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(Vec::new());
+    }
+    conn.prepare_cached("SELECT from_path, to_path FROM unfinished_file_moves")
+        .and_then(|mut select| {
+            select
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                .collect()
+        })
+        .map_err(StorageError::corrupt)
+}
+
+pub fn clear_file_moves(tx: &rusqlite::Transaction<'_>) -> Result<(), StorageError> {
+    tx.execute("DELETE FROM unfinished_file_moves", [])
+        .map(drop)
+        .map_err(StorageError::persist)
+}
+
 /// The tracked large files of a workspace.
 pub fn large_file_ids(
     conn: &Connection,

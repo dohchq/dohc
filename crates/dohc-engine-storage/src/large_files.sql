@@ -17,3 +17,9 @@ CREATE TABLE large_files (
     FOREIGN KEY (workspace_id, object_id)
         REFERENCES file_objects(workspace_id, object_id) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
+
+-- Moves in the workspace folder whose change here has not committed.
+CREATE TABLE unfinished_file_moves (
+    from_path TEXT NOT NULL PRIMARY KEY,
+    to_path   TEXT NOT NULL
+) STRICT, WITHOUT ROWID;
