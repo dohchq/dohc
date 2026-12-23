@@ -99,6 +99,7 @@ import {
   isYdocRemoteUpdatesPendingRefusal,
   isYdocUnsettledCloseRefusal,
   isWorkspaceUpdatingRefusal,
+  VersionFilesError,
   YdocReleasedWithSettleFailureError,
   YdocOwnerDraftPendingError,
   type EngineStoreRefusal,
@@ -688,6 +689,9 @@ export interface WorkspaceEngineCapture {
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
   switchVersion(versionId: string): Promise<WorkspaceVersionSwitchResult>;
+  // Writes the files the last switch to the active version could not. Null
+  // when versionId is not active.
+  finishVersionSwitch(versionId: string): Promise<WorkspaceVersionSwitchResult | null>;
   // One page of changed files between a version and a target (default Main),
   // with text sides hydrated for diffing. The first page (no afterPath)
   // captures the latest disk edits first so the answer is never stale; later
@@ -2724,6 +2728,16 @@ export function createWorkspaceEngineCapture(
     return active?.id ?? ENGINE_MAIN_VERSION_ID;
   }
 
+  // The engine writes what the last switch to the active version could not,
+  // and names each file that still does not show it.
+  async function finishSwitchTo(
+    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    versionId: string,
+  ): Promise<WorkspaceVersionSwitchResult> {
+    await engine.setActiveVersion({ workspaceId, versionId });
+    return { activeVersionId: versionId, changedFileCount: 0 };
+  }
+
   async function listTextFileMetadata(
     engine: CaptureVersionedTextStore,
     versionId: string,
@@ -3145,6 +3159,22 @@ export function createWorkspaceEngineCapture(
       return { kind: "write-binary", path: snapshot.path, bytes };
     }
     return { kind: "write", path: snapshot.path, text: snapshot.text };
+  }
+
+  // A version change closes the open notes before the engine checks the
+  // files, so a note's own file can stop it first. Name that file too.
+  function blockedByNoteFile(path: string, error: unknown): unknown {
+    if (!(error instanceof DaemonRefusalError)) return error;
+    const reason = isFileLockedRefusal(error)
+      ? "open"
+      : error.message === "file-write-incomplete"
+        ? "unwritten"
+        : null;
+    if (reason === null) return error;
+    return new VersionFilesError(
+      { kind: "blocked", files: [{ reason, count: 1, files: [{ path }] }] },
+      error,
+    );
   }
 
   function versionRefusalError(error: unknown, fallbackName?: string): Error | null {
@@ -7563,7 +7593,9 @@ export function createWorkspaceEngineCapture(
           // so a session still live on the old version would settle a stale
           // projection into a version it no longer owns. Vacate live sessions
           // first, exactly as switchVersion does.
-          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version");
+          await liveDocuments.closeSessions("all", "Saved latest edits before creating a version", {
+            failure: blockedByNoteFile,
+          });
           await prepareVersionCopy(engine, fromVersionId);
           const version = await engine.createNamedVersion({
             workspaceId,
@@ -7580,9 +7612,23 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          await engine.setActiveVersion({ workspaceId, versionId: version.id });
+          try {
+            await engine.setActiveVersion({ workspaceId, versionId: version.id });
+          } catch (error) {
+            if (error instanceof VersionFilesError) error.versionMade = true;
+            throw error;
+          }
           return versionsSnapshot(engine, true);
         });
+      });
+    },
+
+    finishVersionSwitch(versionId) {
+      return enqueueResult("finish version switch", async () => {
+        const engine = await engineStore();
+        return versionId === (await activeVersionIdOf(engine))
+          ? await finishSwitchTo(engine, versionId)
+          : null;
       });
     },
 
@@ -7590,9 +7636,7 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("switch version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
-        if (versionId === fromVersionId) {
-          return { activeVersionId: fromVersionId, changedFileCount: 0 };
-        }
+        if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
         // Fail closed before any mutation: an unknown target throws here.
         await listTextFileMetadata(engine, versionId);
         const target = (await engine.listVersions({ workspaceId, includeArchived: true })).find(
@@ -7610,7 +7654,9 @@ export function createWorkspaceEngineCapture(
           // now-active version (two-canonical / two-lineage corruption). Flush +
           // release every live session first so the switch starts from a quiesced,
           // single-canonical folder. A teardown failure fails the switch.
-          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions");
+          await liveDocuments.closeSessions("all", "Saved latest edits before switching versions", {
+            failure: blockedByNoteFile,
+          });
           // The daemon watcher owns the source version. Force it to settle
           // before comparing heads, otherwise both the changed-file count and
           // the version being left can be based on pre-save state.
@@ -7633,14 +7679,20 @@ export function createWorkspaceEngineCapture(
           for (const path of changedPaths) {
             if (beforeByPath.get(path) !== afterByPath.get(path)) changedFileCount += 1;
           }
+          const adoptRecords = () => {
+            // A cursor from the previous version can skip this version's first notes.
+            backgroundAdoption = null;
+            scheduleCollectionAdoptions(engine);
+          };
           try {
             await engine.setActiveVersion({ workspaceId, versionId });
           } catch (error) {
+            // This one changed the version, and only some files stayed behind.
+            if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
+              adoptRecords();
             throw versionRefusalError(error, target?.name) ?? error;
           }
-          // A cursor from the previous version can skip this version's first notes.
-          backgroundAdoption = null;
-          scheduleCollectionAdoptions(engine);
+          adoptRecords();
           return { activeVersionId: versionId, changedFileCount };
         });
       });

@@ -31,7 +31,11 @@ import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directDocumentProjection } from "../workspaces/documentProjection";
-import { WORKSPACE_METHOD, type VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import {
+  VersionFilesError,
+  WORKSPACE_METHOD,
+  type VersionedLiveAdapter,
+} from "@dohc/workspace-engine-client";
 import { executeCli } from "@dohc/cli";
 import {
   CLI_PROTOCOL_VERSION,
@@ -50,6 +54,7 @@ import {
 } from "../ipc/workspaceVersionActions";
 import { handleCliRequestLine } from "./cliServer";
 import type { CliServerOptions, CliServerHandle } from "./cliServer";
+import { versionFilesWords } from "./versionFilesWords";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import type { JoinedSharedChannel, RegistryEntry } from "../workspaces/registryStore";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
@@ -73,6 +78,7 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
     | "undoAgentRun"
     | "createVersion"
     | "switchVersion"
+    | "finishVersionSwitch"
     | "mergeVersionIntoMain"
     | "updateVersionFromMain"
     | "setVersionArchived"
@@ -165,6 +171,7 @@ function fixture(
       activeVersionId: versionId,
       changedFileCount: 2,
     })),
+    finishVersionSwitch: vi.fn<Capture["finishVersionSwitch"]>(async () => null),
     mergeVersionIntoMain: vi.fn<Capture["mergeVersionIntoMain"]>(async () => ({
       mergedFileCount: 3,
       unchangedFileCount: 1,
@@ -1733,4 +1740,75 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
   const shareRefused = await cli(f.workspace.rootPath, "workspace", "search", "tokyo");
   expect(shareRefused.exitCode).not.toBe(0);
   expect(searchRead).not.toHaveBeenCalled();
+});
+
+it("tells the CLI and an agent which file stopped a version change", async () => {
+  const f = fixture(await createTestScratch("dohc-cli-version-files-"));
+  await f.create().startDesktopCliServer();
+  const token = "a".repeat(64);
+  const request = async (sent: CliRequestWithoutToken) => {
+    const response = cliTransportResponseSchema.parse(
+      JSON.parse(
+        await handleCliRequestLine(JSON.stringify({ ...sent, token }), token, f.options()),
+      ),
+    );
+    if (!response.ok) throw new Error(response.error);
+    return response.result;
+  };
+  const cwd = f.workspace.rootPath;
+  const cli = async (...argv: string[]) =>
+    await executeCli({ argv: ["version", ...argv], cwd, env: {}, request });
+  const { switchVersion } = await import("@dohc/mcp/tools");
+  const agentSwitch = (version: string) =>
+    switchVersion({ root: cwd, home: "state", request }, { version });
+
+  const version = (id: string, name: string) => ({
+    id,
+    workspaceId: f.workspace.workspaceId,
+    kind: id === "main" ? ("main" as const) : ("named" as const),
+    name,
+    createdAtMs: 1,
+  });
+  const versions = [version("main", "Main"), version("draft", "Draft")];
+  f.capture.listVersions.mockImplementation(async () => ({
+    versions: [...versions],
+    activeVersionId: "draft",
+  }));
+  // A name outside the shapes a path-free reason lets through.
+  const path = "Q4 (draft)/held.md";
+  const files = [{ path }];
+  const open = new VersionFilesError({
+    kind: "blocked",
+    files: [{ reason: "open", count: 1, files }],
+  });
+  const left = new VersionFilesError({
+    kind: "unwritten",
+    files: [{ reason: "old-text", count: 1, files }],
+  });
+
+  f.capture.switchVersion.mockRejectedValue(open);
+  const refused = versionFilesWords(open.outcome, "switch", "Main", "Draft");
+  expect(refused).toContain(path);
+  expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused });
+  const printed = await cli("switch", "Main");
+  expect(printed.exitCode).not.toBe(0);
+  expect(printed.stdout + printed.stderr).toContain(refused);
+
+  // The active version is asked for too: its last switch may owe files.
+  f.capture.finishVersionSwitch.mockRejectedValue(left);
+  expect(await agentSwitch("Draft")).toEqual({
+    ok: false,
+    reason: versionFilesWords(left.outcome, "switch", "Draft", null),
+  });
+  expect(f.capture.finishVersionSwitch).toHaveBeenLastCalledWith("draft");
+
+  f.capture.createVersion.mockRejectedValue(open);
+  const create = async () => JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason;
+  const notCreated = versionFilesWords(open.outcome, "create", "Ideas", "Draft");
+  expect(await create()).toBe(notCreated);
+  // An open note can stop it before the engine finds the name taken.
+  versions.push(version("ideas", "Ideas"));
+  expect(await create()).toBe(notCreated);
+  open.versionMade = true;
+  expect(await create()).toBe(versionFilesWords(open.outcome, "created", "Ideas", "Draft"));
 });

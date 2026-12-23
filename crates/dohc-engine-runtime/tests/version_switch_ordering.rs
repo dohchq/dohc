@@ -1,10 +1,11 @@
 use dohc_engine_crypto::create_key_file;
 use dohc_engine_domain::{CreateNamedVersion, SecretWrite, WriteText};
 use dohc_engine_runtime::{
-    ActiveVersionSwitch, CancellationToken, NoFaults, RuntimeError, SecretWriteDisk,
-    WorkspaceSupervisor,
+    ActiveVersionSwitch, BlockedFile, CancellationToken, LeftHolding, NoFaults, RuntimeError,
+    SecretWriteDisk, SwitchBlock, UnwrittenFile, VersionSwitch, WorkspaceSupervisor,
 };
-use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
+use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
+use dohc_engine_storage::{EngineStore, FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_testkit::{EngineDbScan, ScratchDir, engine_db_path};
 use rusqlite::Connection;
 use std::path::PathBuf;
@@ -196,7 +197,9 @@ async fn plaintext_never_leaks_across_a_version_switch_and_back() {
                 CancellationToken::new(),
             )
             .await
-            .unwrap_or_else(|error| panic!("switch to {version_id}: {error}"));
+            .unwrap_or_else(|error| panic!("switch to {version_id}: {error}"))
+            .complete()
+            .expect("every file switched");
         assert_eq!(
             std::fs::read_to_string(&env_path).expect("projected secret"),
             **expected,
@@ -233,7 +236,7 @@ impl FolderToFile {
         self.scratch.path().join("plans")
     }
 
-    async fn switch(&self, faults: Arc<dyn FaultInjector>) -> Result<(), RuntimeError> {
+    async fn switch(&self, faults: Arc<dyn FaultInjector>) -> VersionSwitch {
         self.actor
             .set_active_version(
                 ActiveVersionSwitch {
@@ -247,7 +250,7 @@ impl FolderToFile {
                 CancellationToken::new(),
             )
             .await
-            .map(drop)
+            .expect("switch")
     }
 
     /// Close the workspace, which releases the database to read its jobs.
@@ -367,16 +370,16 @@ async fn a_crash_between_the_folder_deletes_and_the_write_finishes_at_the_next_s
         inner: plans.join("trip.md"),
         fired: AtomicBool::new(false),
     });
-    let error = fixture
-        .switch(faults.clone())
-        .await
-        .expect_err("the crash fails the switch");
-    assert!(
-        matches!(
-            error,
-            RuntimeError::ActiveVersionMaterializationIncomplete { .. }
-        ),
-        "{error:?}"
+    let VersionSwitch::Active { version, unwritten } = fixture.switch(faults.clone()).await else {
+        panic!("nothing stops the switch before it starts");
+    };
+    assert_eq!(version.version_id, "later");
+    assert_eq!(
+        unwritten,
+        [UnwrittenFile {
+            path: "plans".into(),
+            holds: LeftHolding::Nothing,
+        }]
     );
     assert!(
         faults.fired.load(Ordering::Acquire),
@@ -397,10 +400,114 @@ async fn a_crash_between_the_folder_deletes_and_the_write_finishes_at_the_next_s
     assert_eq!(pending_switch_jobs(&fixture.database, "plans"), 0);
 }
 
+/// Saves a file into the folder as the switch starts to empty it.
+struct SavesInto(PathBuf);
+
+impl FaultInjector for SavesInto {
+    fn poll(&self, point: FaultPoint) -> FaultAction {
+        if point == FaultPoint::MaterializeAfterJobCommit && !self.0.exists() {
+            std::fs::write(&self.0, "came in\n").expect("save into the folder");
+        }
+        FaultAction::Continue
+    }
+}
+
+impl FolderToFile {
+    /// The folder stayed, so its file is missing, however often one asks.
+    async fn assert_folder_stays(&self, switched: VersionSwitch) {
+        let missing = [UnwrittenFile {
+            path: "plans".into(),
+            holds: LeftHolding::Nothing,
+        }];
+        for switched in [switched, self.switch(Arc::new(NoFaults)).await] {
+            let VersionSwitch::Active { version, unwritten } = switched else {
+                panic!("nothing stops the switch before it starts");
+            };
+            assert_eq!(version.version_id, "later");
+            assert_eq!(unwritten, missing);
+        }
+        assert!(self.plans().is_dir());
+    }
+
+    async fn assert_finishes(&self) {
+        let switched = self.switch(Arc::new(NoFaults)).await;
+        assert!(switched.complete().is_some(), "the folder can go now");
+        let plans = std::fs::read_to_string(self.plans()).expect("plans");
+        assert_eq!(plans, "target\n");
+        self.close();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_that_fills_during_the_switch_leaves_its_file_missing() {
+    let fixture = folder_to_file("ws-folder-fills").await;
+    let came_in = fixture.plans().join("new.md");
+    let switched = fixture.switch(Arc::new(SavesInto(came_in.clone()))).await;
+    fixture.assert_folder_stays(switched).await;
+    assert!(came_in.is_file(), "the new file stays");
+    std::fs::remove_file(&came_in).expect("move it out");
+    fixture.assert_finishes().await;
+}
+
+/// A person decides about the file in the folder, so dohc does not call the
+/// write that waits for it missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_a_file_dohc_holds_keeps_the_write_waiting() {
+    let mut fixture = folder_to_file("ws-folder-holds").await;
+    fixture.close();
+    let mut store = EngineStore::open(&fixture.database, 5).expect("store");
+    let hold = CaptureFileHold {
+        workspace_id: fixture.workspace_id.clone(),
+        source_version_id: "main".into(),
+        object_id: "switch-object-ws-folder-holds-plans/trip.md".into(),
+        path: "plans/trip.md".into(),
+        observed_sha256: "f".repeat(64),
+        observed_size: 1,
+        reason: capture_file_holds::NOT_REPRESENTABLE.into(),
+        observed_at_ms: 5,
+        attempt_count: 1,
+        retry_requested: false,
+    };
+    store
+        .write_with(&NoFaults, |tx| capture_file_holds::record_in(tx, &hold))
+        .expect("hold");
+    drop(store);
+    fixture.actor = fixture
+        .supervisor
+        .open(&fixture.database, 5)
+        .expect("reopen")
+        .actor;
+    let switched = fixture.switch(Arc::new(NoFaults)).await;
+    assert!(switched.complete().is_some(), "the write only waits");
+    assert!(fixture.plans().join("trip.md").is_file(), "the file stays");
+    fixture.close();
+    assert_eq!(pending_switch_jobs(&fixture.database, "plans"), 1);
+}
+
+/// As a terminal keeps the folder it is in.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_another_program_is_in_leaves_its_file_missing() {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let fixture = folder_to_file("ws-folder-in-use").await;
+    let inside = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(SHARE_READ_WRITE)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(fixture.plans())
+        .expect("sit in the folder");
+    let switched = fixture.switch(Arc::new(NoFaults)).await;
+    fixture.assert_folder_stays(switched).await;
+    drop(inside);
+    fixture.assert_finishes().await;
+}
+
 // A link never clears a folder. Windows gets a junction, which needs no
 // privilege to make.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_link_keeps_its_folder_and_the_file_unwritten() {
+async fn a_link_that_keeps_a_folder_refuses_the_switch() {
     let fixture = folder_to_file("ws-folder-keeps-link").await;
     // An empty target, so a switch that followed the link would find nothing
     // there to keep the folder.
@@ -420,10 +527,16 @@ async fn a_link_keeps_its_folder_and_the_file_unwritten() {
             .success(),
         "junction"
     );
-    fixture.switch(Arc::new(NoFaults)).await.expect("switch");
+    assert_eq!(
+        fixture.switch(Arc::new(NoFaults)).await,
+        VersionSwitch::Blocked(vec![BlockedFile {
+            path: "plans".into(),
+            block: SwitchBlock::Unsaveable,
+        }])
+    );
     fixture.close();
     let plans = fixture.plans();
-    assert!(plans.is_dir(), "a folder with a link stays");
+    assert!(plans.join("trip.md").is_file(), "nothing was deleted");
     assert!(
         std::fs::symlink_metadata(&link)
             .expect("link")
@@ -517,7 +630,9 @@ async fn an_archived_version_cannot_become_active_and_the_active_one_cannot_be_a
     assert_eq!(restored.archived_at_ms, None);
     switch("feature")
         .await
-        .expect("switch to the restored version");
+        .expect("switch to the restored version")
+        .complete()
+        .expect("every file switched");
     assert_eq!(
         reason(archive("feature", Some(20)).await.expect_err("active")),
         "version-is-active"

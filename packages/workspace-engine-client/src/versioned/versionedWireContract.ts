@@ -433,10 +433,14 @@ type VersionedTextReadBlobResult =
 
 export type VersionRecord = typeof VersionRecordSchema.Type;
 
-type VersionsCreateNamedResult = VersionRecord;
+type VersionsCreateNamedResult = typeof VersionsCreateNamedResultSchema.Type;
 
 type VersionsListResult = typeof VersionsListResultSchema.Type;
-type VersionsSetActiveResult = VersionRecord;
+type VersionsSetActiveResult = typeof VersionsSetActiveResultSchema.Type;
+/** The files that stop a version change, by reason. `files` lists only the first few of `count`. */
+export type VersionBlockedFiles = typeof VersionBlockedFilesSchema.Type;
+/** The files the active version does not show, by what each still holds. */
+export type VersionUnwrittenFiles = typeof VersionUnwrittenFilesSchema.Type;
 type VersionsEnsureMainResult = VersionRecord;
 type VersionsActiveResult = VersionRecord | null;
 
@@ -835,7 +839,7 @@ const TextRollbackResultSchema = mutableStruct({
   materializeOutcome: MaterializeOutcomeSchema,
 });
 
-const VersionRecordSchema = mutableStruct({
+const VersionRecordFields = {
   id: Schema.String,
   workspaceId: Schema.String,
   kind: VersionKindSchema,
@@ -848,7 +852,45 @@ const VersionRecordSchema = mutableStruct({
   ),
   createdAtMs: Schema.Int,
   archivedAtMs: Schema.optionalKey(Schema.Int),
+};
+const VersionRecordSchema = mutableStruct(VersionRecordFields);
+const VersionBlockedFilesSchema = mutableStruct({
+  reason: Schema.Literals([
+    "open",
+    "denied",
+    "too-large",
+    "unsaveable",
+    "held-change",
+    "just-saved",
+    "unwritten",
+  ]),
+  count: Schema.Int,
+  files: Schema.mutable(
+    Schema.Array(
+      mutableStruct({
+        path: Schema.String,
+        byteLength: Schema.optionalKey(Schema.Int),
+        limitBytes: Schema.optionalKey(Schema.Int),
+      }),
+    ),
+  ),
 });
+const VersionUnwrittenFilesSchema = mutableStruct({
+  reason: Schema.Literals(["old-text", "new-edit", "missing"]),
+  count: Schema.Int,
+  files: Schema.mutable(Schema.Array(mutableStruct({ path: Schema.String }))),
+});
+const VersionBlockedSchema = mutableStruct({
+  blocked: Schema.mutable(Schema.Array(VersionBlockedFilesSchema)),
+});
+const VersionsCreateNamedResultSchema = Schema.Union([VersionRecordSchema, VersionBlockedSchema]);
+const VersionsSetActiveResultSchema = Schema.Union([
+  mutableStruct({
+    ...VersionRecordFields,
+    unwritten: Schema.optionalKey(Schema.mutable(Schema.Array(VersionUnwrittenFilesSchema))),
+  }),
+  VersionBlockedSchema,
+]);
 const VersionsListEntrySchema = mutableStruct({
   versionId: Schema.String,
   kind: VersionKindSchema,
@@ -1177,8 +1219,8 @@ const VersionedResultSchemas = {
   [VERSIONED_METHOD.binaryWriteBlob]: BinaryWriteResultWireSchema,
   [VERSIONED_METHOD.binaryRead]: BinaryReadResultSchema,
   [VERSIONED_METHOD.binaryReadBlob]: BlobReadResultSchema,
-  [VERSIONED_METHOD.versionsCreateNamed]: VersionRecordSchema,
-  [VERSIONED_METHOD.versionsSetActive]: VersionRecordSchema,
+  [VERSIONED_METHOD.versionsCreateNamed]: VersionsCreateNamedResultSchema,
+  [VERSIONED_METHOD.versionsSetActive]: VersionsSetActiveResultSchema,
   [VERSIONED_METHOD.versionsSetArchived]: VersionRecordSchema,
   [VERSIONED_METHOD.versionsEnsureMain]: VersionRecordSchema,
   [VERSIONED_METHOD.versionsList]: VersionsListResultSchema,

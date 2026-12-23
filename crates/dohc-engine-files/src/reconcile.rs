@@ -3296,7 +3296,8 @@ mod scoped_reconcile_tests {
         ));
     }
 
-    // A look at settled files never scans the whole folder.
+    // A look at settled files never scans the whole folder, except on Windows
+    // when one of them is a hard link.
     #[test]
     fn settled_files_are_looked_at_only_in_scoped_scans() {
         for hard_linked in [false, true] {
@@ -3335,8 +3336,18 @@ mod scoped_reconcile_tests {
                     .acknowledge_capture(&look, &ack_all_applied(&look))
                     .unwrap();
             }
-            assert_eq!(looks, if hard_linked { 0 } else { 2 });
-            assert_eq!(controller.scoped_scan_count(), looks);
+            // Unix sees a hard link in the listing and leaves every look to a full
+            // scan. Windows sees it only on opening the file, so that look becomes
+            // one full scan.
+            let (expected_looks, expected_scoped) = match hard_linked {
+                false => (2, 2),
+                true if cfg!(windows) => (1, 0),
+                true => (0, 0),
+            };
+            assert_eq!(looks, expected_looks);
+            assert_eq!(controller.scoped_scan_count(), expected_scoped);
+            // The first full scan is the baseline.
+            assert_eq!(controller.full_scan_count(), 1 + looks - expected_scoped);
         }
     }
 

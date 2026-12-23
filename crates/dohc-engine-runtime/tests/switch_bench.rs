@@ -122,7 +122,9 @@ async fn switch_many_files_cost() {
                 CancellationToken::new(),
             )
             .await
-            .expect("switch");
+            .expect("switch")
+            .complete()
+            .expect("every file switched");
         let elapsed = started.elapsed();
         eprintln!(
             "[switch-bench] round {round} to {target}: {elapsed:?} ({:.2} ms/file)",
