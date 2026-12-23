@@ -216,15 +216,15 @@ describe("dataset CSV transfers", () => {
       "pending",
       "pending",
     ]);
+    const done = ["accepted", "failed", "failed", "accepted", "accepted", "accepted"];
     const report = parseCsvImportReport(JSON.stringify(stopped), scope, fields, create);
-    expect(outcomes(await runCsvImport(report, invokeMany, signal()))).toEqual([
-      "accepted",
-      "failed",
-      "failed",
-      "accepted",
-      "accepted",
-      "accepted",
-    ]);
+    expect(outcomes(await runCsvImport(report, invokeMany, signal()))).toEqual(done);
+    // Nor can they hold back rows a lost connection left unconfirmed.
+    const lost = await runCsvImport(captured, () => Promise.reject(Error("lost")), signal());
+    lost.rows[0]!.outcome = "accepted";
+    const once = await runCsvImport(lost, invokeMany, signal());
+    expect(outcomes(once).slice(3)).toEqual(["uncertain", "uncertain", "uncertain"]);
+    expect(outcomes(await runCsvImport(once, invokeMany, signal()))).toEqual(done);
   });
   it("names a row too large for one save before the import, and in an older report", () => {
     const [row] = previewDatasetCsv(

@@ -38,8 +38,8 @@ export interface CsvPreview {
   rows: CsvPreviewRow[];
 }
 export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "failed" | "uncertain";
-/** Rows an import sends again. */
-export const RETRYABLE: ReadonlySet<CsvOutcome> = new Set(["pending", "failed", "uncertain"]);
+/** Rows an import sends, in this order. Failed ones go last, so rows that always fail cannot hold back the rest. */
+export const RETRYABLE: ReadonlySet<CsvOutcome> = new Set(["pending", "uncertain", "failed"]);
 export interface CsvImportRow extends CsvPreviewRow {
   idempotencyKey: string;
   outcome: CsvOutcome;
@@ -384,13 +384,9 @@ export async function runCsvImport(
   checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  const having = (match: (outcome: CsvOutcome) => boolean) =>
-    next.rows.flatMap(({ outcome }, index) => (match(outcome) ? [index] : []));
-  // Rows that went wrong before go last, so ones that always fail cannot hold back the rest.
-  let queue = [
-    ...having((outcome) => outcome === "pending"),
-    ...having((outcome) => outcome !== "pending" && RETRYABLE.has(outcome)),
-  ];
+  let queue = [...RETRYABLE].flatMap((wanted) =>
+    next.rows.flatMap(({ outcome }, index) => (outcome === wanted ? [index] : [])),
+  );
   let failures = 0;
   while (queue.length && failures < 2 && !signal.aborted) {
     const rows: Parameters<CsvInvokeMany>[0]["rows"] = [];
