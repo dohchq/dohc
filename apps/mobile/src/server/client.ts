@@ -10,7 +10,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
  * - `signed-out`: the server answered 401, so this sign-in has ended;
  * - `not-found`: 404, which the server also answers for something this account doesn't own;
  * - `server-busy`: 429, or any 5xx: the server failed for now, and the same request may work later;
- * - `offline`: no answer, or none in time;
+ * - `offline`: no answer, or none in time. `status` is set when a download's answer began and then broke off;
  * - `refused`: any other status, such as a 400 for a request the server won't take;
  * - `invalid`: an answer the phone could not read;
  * - `cancelled`: the sign-in or the request was superseded first.
@@ -79,6 +79,7 @@ export type Fetch = (
 export const REQUEST_TIMEOUT_MS = 15_000;
 export const SLOW_REQUEST_TIMEOUT_MS = 25_000;
 export const BODY_STALL_TIMEOUT_MS = 15_000;
+const BOUNDED_BODY_STALL_TIMEOUT_MS = 60_000;
 export const BODY_TOTAL_TIMEOUT_MS = 180_000;
 const BODY_FALLBACK_TIMEOUT_MS = 60_000;
 
@@ -323,6 +324,11 @@ export interface SendOptions {
   readonly held?: boolean;
 }
 
+export interface BytesOptions extends SendOptions {
+  readonly maxBytes?: number;
+  readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
+}
+
 /** What the phone uses of React Native's WebSocket. */
 export interface LiveSocket {
   binaryType: string;
@@ -398,15 +404,14 @@ export interface ServerClient {
    * Sends a request with the sign-in's Bearer token and returns raw response bytes, bounded by `maxBytes`. With
    * `onChunk`, each part goes there as it arrives and the answer is empty.
    */
-  bytes(
+  bytes(method: Method, path: string, body?: unknown, options?: BytesOptions): Promise<Uint8Array>;
+  /** `bytes` with optional `If-None-Match`, returning `notModified` on 304 or the bytes and `etag`. */
+  bytesConditional(
     method: Method,
     path: string,
     body?: unknown,
-    options?: SendOptions & {
-      readonly maxBytes?: number;
-      readonly onChunk?: (chunk: Uint8Array) => Promise<void>;
-    },
-  ): Promise<Uint8Array>;
+    options?: BytesOptions & { readonly ifNoneMatch?: string | null },
+  ): Promise<ConditionalResult<Uint8Array>>;
   /** True when recent non-held requests observed high latency or network timeouts. */
   slowLink?(): boolean;
   /** Fires whenever `slowLink()` flips between normal and slow. */
@@ -524,7 +529,7 @@ export function createServerClient(options: {
       if (value === null) throw new ServerError("invalid", answer.status);
       return { notModified: false, value, etag: answer.etag };
     });
-  return {
+  const client: ServerClient = {
     origin: options.origin,
     slowLink: () => slow,
     onLinkChange(listener) {
@@ -584,7 +589,11 @@ export function createServerClient(options: {
         return value;
       });
     },
-    bytes(method, path, body, request) {
+    bytes: (method, path, body, request) =>
+      client
+        .bytesConditional(method, path, body, request)
+        .then((res) => (res as { value: Uint8Array }).value),
+    bytesConditional(method, path, body, request) {
       return withScopedSignals([options.signal, request?.signal], async (signal) => {
         const started = Date.now();
         const headerTimeout = effectiveTimeout(request?.timeoutMs);
@@ -596,6 +605,7 @@ export function createServerClient(options: {
             headers: {
               ...(body === undefined ? {} : { "content-type": "application/json" }),
               authorization: `Bearer ${options.token}`,
+              ...(request?.ifNoneMatch ? { "if-none-match": request.ifNoneMatch } : {}),
             },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           },
@@ -608,12 +618,17 @@ export function createServerClient(options: {
         });
         observe(Date.now() - started, false, request?.held);
         try {
+          const etag = response.headers?.get("etag") ?? null;
+          if (response.status === 304 && request?.ifNoneMatch) {
+            void response.body?.cancel().catch(() => undefined);
+            return { notModified: true, etag: etag ?? request.ifNoneMatch };
+          }
           if (response.status < 200 || response.status > 299) {
-            const errBody = await response.json().catch(() => undefined);
-            if (signal.aborted) throw new ServerError("cancelled");
+            // What was kept may have to go, so this neither waits for the body nor yields to a screen that has closed.
+            void response.body?.cancel().catch(() => undefined);
             const problem = statusProblem(response.status);
             if (problem === "signed-out") options.onSignedOut?.();
-            throw new ServerError(problem, response.status, refusalCode(errBody));
+            throw new ServerError(problem, response.status);
           }
           const limit = request?.maxBytes;
           const rawLen = response.headers?.get("content-length") ?? null;
@@ -628,35 +643,43 @@ export function createServerClient(options: {
             const read = await readStreamBody(response.body, {
               signal,
               abortRequest: abort,
-              stallMs: Math.max(BODY_STALL_TIMEOUT_MS, request?.timeoutMs ?? 0),
+              stallMs: Math.max(
+                limit === undefined ? BODY_STALL_TIMEOUT_MS : BOUNDED_BODY_STALL_TIMEOUT_MS,
+                request?.timeoutMs ?? 0,
+              ),
               totalMs: Math.max(BODY_TOTAL_TIMEOUT_MS, request?.timeoutMs ?? 0, transferMs),
               maxBytes: limit,
               onChunk: request?.onChunk,
             }).catch((error) => {
               if (error instanceof ServerError) throw error;
-              throw new ServerError(signal.aborted ? "cancelled" : "offline");
+              throw signal.aborted
+                ? new ServerError("cancelled")
+                : new ServerError("offline", response.status);
             });
             if (read.oversized) throw new ServerError("refused", 413, "payload_too_large");
-            if (read.timedOut || timedOut()) throw new ServerError("offline");
+            if (read.timedOut || timedOut()) throw new ServerError("offline", response.status);
             if (signal.aborted) throw new ServerError("cancelled");
-            return read.bytes;
+            return { notModified: false, value: read.bytes, etag };
           }
           if (!response.arrayBuffer) throw new ServerError("invalid", response.status);
           const raw = await response.arrayBuffer().catch(() => {
-            throw new ServerError(signal.aborted ? "cancelled" : "offline");
+            throw signal.aborted
+              ? new ServerError("cancelled")
+              : new ServerError("offline", response.status);
           });
           if (signal.aborted) throw new ServerError("cancelled");
           if (limit !== undefined && raw.byteLength > limit)
             throw new ServerError("refused", 413, "payload_too_large");
-          if (!request?.onChunk) return new Uint8Array(raw);
+          if (!request?.onChunk) return { notModified: false, value: new Uint8Array(raw), etag };
           await request.onChunk(new Uint8Array(raw));
-          return new Uint8Array(0);
+          return { notModified: false, value: new Uint8Array(0), etag };
         } finally {
           done();
         }
       });
     },
   };
+  return client;
 }
 
 /** Shares one upstream request per key across concurrent callers, aborting upstream only when every waiter aborts. */

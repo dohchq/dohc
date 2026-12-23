@@ -34,6 +34,7 @@ import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
 import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
+import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
   clearNoticeListsOnSignInChange,
@@ -129,7 +130,7 @@ const noOpen = { subscribe: () => () => undefined, state: () => NONE };
 // Switching workspace, signing out and a new sign-in each make another and stop the last, so nothing the last one
 // started can reach the screen. Its feed runs while the app is in the foreground. The read cache keeps a copy in
 // cache.db, saved before the app goes to the background, so a relaunch shows what was read last. Whenever the sign-in
-// changes or ends, it empties and deletes cache.db; at Sign out, that comes after kept.db's commit.
+// changes or ends, it empties and deletes cache.db and the kept pictures; at Sign out, that comes after kept.db's commit.
 //
 // The account's Notices live in their own store, beside the list, so they outlive the open workspace
 // (src/server/noticeStore.ts). It reads while the app is in the foreground, and reads the whole list again on each
@@ -155,7 +156,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [kept] = useState(createKeptDatabase);
   const [cacheFile] = useState(createCacheDatabase);
   const [cacheRows] = useState(() => createCacheRows(cacheFile));
-  const [cache] = useState(() => createReadCache(cacheRows));
+  const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(createDraftStore);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));

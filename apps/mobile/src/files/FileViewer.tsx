@@ -24,10 +24,13 @@ import {
   downloadCollectionAttachment,
   downloadWorkspaceFile,
   formatByteSize,
+  isPictureName,
+  MAX_WORKSPACE_DOWNLOAD_BYTES,
   writeCachedBinary,
   type FilePreview,
 } from "../server/binaryFiles";
 import { ServerError, shownProblem } from "../server/client";
+import { pictureFiles } from "../server/pictureFiles";
 import { offerFileShareLink } from "../server/phoneShareLinks";
 import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
@@ -131,21 +134,35 @@ export function FileViewerScreen() {
               ? params.objectId
               : (data?.state(views.files).value?.find((file) => file.path === filePath)?.objectId ??
                 null);
-          const bytes = await downloadWorkspaceFile(
-            signIn.client,
-            workspaceId,
-            filePath,
-            controller.signal,
-            pinnedObjectId ?? undefined,
-          );
-          if (controller.signal.aborted || !signIn.isCurrent()) return;
-          const cached = await writeCachedBinary(title, bytes);
-          loaded = cached && {
-            ...cached,
-            size: bytes.byteLength,
-            preview: classifyFilePreview(title, bytes),
-            pinnedObjectId,
-          };
+          if (data && isPictureName(title)) {
+            const picture = await pictureFiles.open(signIn, data, filePath, {
+              signal: controller.signal,
+              maxBytes: MAX_WORKSPACE_DOWNLOAD_BYTES,
+              expectedObjectId: pinnedObjectId ?? undefined,
+            });
+            loaded = {
+              ...picture,
+              remove: picture.release,
+              preview: { kind: "image" },
+              pinnedObjectId,
+            };
+          } else {
+            const bytes = await downloadWorkspaceFile(
+              signIn.client,
+              workspaceId,
+              filePath,
+              controller.signal,
+              pinnedObjectId ?? undefined,
+            );
+            if (controller.signal.aborted || !signIn.isCurrent()) return;
+            const cached = await writeCachedBinary(title, bytes);
+            loaded = cached && {
+              ...cached,
+              size: bytes.byteLength,
+              preview: classifyFilePreview(title, bytes),
+              pinnedObjectId,
+            };
+          }
         } else {
           loaded = await downloadCollectionAttachment(
             signIn.client,

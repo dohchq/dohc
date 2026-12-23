@@ -12,7 +12,7 @@ import {
 } from "react";
 import { Image, StyleSheet, Text, View } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
-import { createPictureCache, type PictureCache } from "../server/binaryFiles";
+import { createPictureCache, type PictureCache } from "../server/pictureFiles";
 import { views } from "../server/workspaceData";
 import { fileRoute } from "../workspace/fileRoute";
 import { useView } from "../workspace/useView";
@@ -37,17 +37,16 @@ const FilePaths = createContext<{
 
 export function PicturesProvider({ children }: { children: ReactNode }) {
   const { signIn, data } = useAccountStores();
-  const client = signIn?.client ?? null;
   const [cache, setCache] = useState<PictureCache | null>(null);
   useEffect(() => {
-    if (!client || !data) return;
-    const next = createPictureCache(client, data.workspaceId);
+    if (!signIn || !data) return;
+    const next = createPictureCache(signIn, data);
     setCache(next);
     return () => {
       next.close();
       setCache(null);
     };
-  }, [client, data]);
+  }, [signIn, data]);
   const instance = data?.instance ?? null;
   const [neededFor, setNeededFor] = useState<number | null>(null);
   const needed = instance !== null && neededFor === instance;
@@ -185,14 +184,14 @@ export function FilePicture({
     if (!pictures) return;
     let current = true;
     setPicture({ status: "loading" });
-    pictures.picture(path).then(
+    pictures.picture(path, objectId).then(
       (uri) => current && setPicture({ status: "ready", uri, aspect: null }),
       () => current && setPicture({ status: "failed" }),
     );
     return () => {
       current = false;
     };
-  }, [pictures, path]);
+  }, [pictures, path, objectId]);
   if (picture.status === "failed" || pictures === undefined)
     return <FileButtons files={[{ path, ...(objectId ? { objectId } : {}) }]} theme={theme} />;
   const name = nameOf(path);

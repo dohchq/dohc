@@ -41,7 +41,7 @@ import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
 import { useShowToast } from "../notices/Toast";
 import { openWebLink } from "../openWebLink";
-import { createPictureCache } from "../server/binaryFiles";
+import { createPictureCache } from "../server/pictureFiles";
 import { shownProblem } from "../server/client";
 import {
   canWriteFiles,
@@ -360,7 +360,7 @@ function PageScreen(props: {
   const images = useRef<ReturnType<typeof createPageImages> | null>(null);
   useEffect(() => {
     if (!data) return;
-    const pictures = createPictureCache(signIn.client, data.workspaceId);
+    const pictures = createPictureCache(signIn, data);
     const loader = createPageImages({
       path,
       data,

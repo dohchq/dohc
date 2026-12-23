@@ -637,7 +637,8 @@ export interface LazyCached {
 /**
  * Views read for each server, account and workspace, in memory and, given `files`, in cache.db (cacheRows.ts), with
  * each account's workspace list there too. It empties whenever the sign-in changes or ends, deleting cache.db. Each
- * change is saved soon after; dropping a scope deletes its row.
+ * change is saved soon after; dropping a scope deletes its row. The workspaces' pictures (pictureFiles.ts) are deleted
+ * with it.
  */
 export interface ReadCache {
   entries(scope: string): readonly Cached[];
@@ -677,6 +678,14 @@ export interface ReadCache {
   }): () => void;
 }
 
+/** Files kept by the cache's scopes, which go when it drops them (pictureFiles.ts). */
+interface ScopedFiles {
+  drop(scope: string): void;
+  keep(scopes: ReadonlySet<string>): void;
+  clear(): void;
+  flush(): void;
+}
+
 /** Reads saved under one role never show under another: a joined workspace's scope names the role. */
 export const cacheScope = (
   signIn: Pick<SignIn, "origin" | "userId">,
@@ -695,7 +704,7 @@ const listScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
 const choiceScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify([signIn.origin, signIn.userId, "chosen"]);
 
-export function createReadCache(files?: CacheRows): ReadCache {
+export function createReadCache(files?: CacheRows, pictures?: ScopedFiles): ReadCache {
   const scopes = new Map<string, Map<string, Cached>>();
   const lazyScopes = new Map<string, Map<string, LazyCached>>();
   const watermarks = new Map<string, string>();
@@ -920,6 +929,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
       return done;
     },
     drop(scope) {
+      pictures?.drop(scope);
       forget(scope);
       if (!files) return;
       const expected = generation(scope);
@@ -933,6 +943,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
       });
     },
     clear() {
+      pictures?.clear();
       epoch += 1;
       scopes.clear();
       lazyScopes.clear();
@@ -1065,6 +1076,7 @@ export function createReadCache(files?: CacheRows): ReadCache {
           ]))
             if (!kept.has(known)) forget(known);
           void files.keep([...kept]);
+          pictures?.keep(kept);
           return saved;
         },
         loadChosen() {
@@ -1076,7 +1088,10 @@ export function createReadCache(files?: CacheRows): ReadCache {
         chose: (workspaceId) => void files.writeList(choiceScope(signIn), workspaceId),
       };
     },
-    flush: () => void files?.flush(),
+    flush() {
+      pictures?.flush();
+      void files?.flush();
+    },
     follow(account) {
       const signInOf = (state: AccountState) =>
         state.status === "signed-in" ? state.signIn : null;

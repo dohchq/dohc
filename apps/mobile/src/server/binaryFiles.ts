@@ -47,6 +47,9 @@ const extensionOf = (name: string): string => {
   return dot > 0 && dot < name.length - 1 ? name.slice(dot + 1).toLowerCase() : "";
 };
 
+/** Whether a file by this name shows as a picture. */
+export const isPictureName = (name: string): boolean => IMAGE_EXTS.has(extensionOf(name));
+
 /** `bytes` may be only the first ones of a file of `size` past the text preview's limit. */
 export function classifyFilePreview(
   name: string,
@@ -54,7 +57,7 @@ export function classifyFilePreview(
   size = bytes.byteLength,
 ): FilePreview {
   const ext = extensionOf(name);
-  if (IMAGE_EXTS.has(ext)) return { kind: "image" };
+  if (isPictureName(name)) return { kind: "image" };
   if (ext === "pdf") return isPdfMagic(bytes) ? { kind: "pdf" } : { kind: "other" };
   if (NON_TEXT_EXTS.has(ext)) return { kind: "other" };
   if (size > MAX_TEXT_PREVIEW_BYTES)
@@ -116,6 +119,10 @@ export function clearBinaryFileCache(): void {
   } catch {}
 }
 
+/**
+ * Clears at launch too, when the saved sign-in is read: these files last only as long as the screen showing them, so
+ * any there were left by a run that ended first. Pictures are kept apart (pictureFiles.ts).
+ */
 export function clearBinaryCacheOnSignInChange(
   account: Pick<Account, "state" | "subscribe">,
   clear: () => void = clearBinaryFileCache,
@@ -198,66 +205,6 @@ export async function writeCachedBinary(
     return null;
   }
   return { uri: file.uri, file, remove };
-}
-
-const PICTURE_DOWNLOADS = 3;
-let picturesLoading = 0;
-const pictureQueue: (() => void)[] = [];
-
-async function picturesTurn<T>(run: () => Promise<T>): Promise<T> {
-  if (picturesLoading >= PICTURE_DOWNLOADS)
-    await new Promise<void>((resolve) => pictureQueue.push(resolve));
-  picturesLoading += 1;
-  try {
-    return await run();
-  } finally {
-    picturesLoading -= 1;
-    pictureQueue.shift()?.();
-  }
-}
-
-export interface PictureCache {
-  picture(path: string): Promise<string>;
-  close(): void;
-}
-
-export function createPictureCache(client: ServerClient, workspaceId: string): PictureCache {
-  const controller = new AbortController();
-  const pictures = new Map<string, Promise<string>>();
-  const removers: (() => void)[] = [];
-  return {
-    picture(path) {
-      const kept = pictures.get(path);
-      if (kept) return kept;
-      const loading = picturesTurn(async () => {
-        controller.signal.throwIfAborted();
-        const bytes = await client.bytes(
-          "GET",
-          `/sync/${segment(workspaceId)}/ops/fileBytes?path=${encodeURIComponent(path)}`,
-          undefined,
-          { signal: controller.signal, timeoutMs: 60_000, maxBytes: MAX_WORKSPACE_UPLOAD_BYTES },
-        );
-        const cached = await writeCachedBinary(path, bytes);
-        if (!cached) throw new Error("The file cache was cleared.");
-        if (controller.signal.aborted) {
-          cached.remove();
-          throw controller.signal.reason;
-        }
-        removers.push(cached.remove);
-        return cached.uri;
-      });
-      pictures.set(path, loading);
-      loading.catch(() => {
-        if (pictures.get(path) === loading) pictures.delete(path);
-      });
-      return loading;
-    },
-    close() {
-      controller.abort();
-      pictures.clear();
-      for (const remove of removers.splice(0)) remove();
-    },
-  };
 }
 
 export const downloadWorkspaceFile = (
