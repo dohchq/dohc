@@ -1,0 +1,27 @@
+# Runs one server test at the pinned commit: what an empty list costs in storage.
+# This file lives only on the drive/release-candidate branch and never merges.
+name: Release candidate list storage
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-listtest.yml', 'services/sync-relay/src/rcListStorage.test.ts']
+permissions:
+  contents: read
+jobs:
+  lists:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { path: branch, sparse-checkout: services/sync-relay/src, persist-credentials: false }
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { ref: 8bdcefa54e9b96070a815b5b1985249764cd5160, path: dohc, persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: dohc/.node-version }
+      - working-directory: dohc
+        run: |
+          corepack enable && corepack prepare pnpm@11.20.0 --activate
+          pnpm install --frozen-lockfile --filter "@dohc/sync-relay..."
+          pnpm --filter @dohc/app-backend-runtime build
+          cp ../branch/services/sync-relay/src/rcListStorage.test.ts services/sync-relay/src/
+          cd services/sync-relay && pnpm exec vitest run src/rcListStorage.test.ts --retry=0
