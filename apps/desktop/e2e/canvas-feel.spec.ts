@@ -217,10 +217,14 @@ test("@canvas-feel Undo with nothing typed in the focused field leaves the note 
     await page.getByRole("button", { name: "Search", exact: true }).click();
     const search = page.getByPlaceholder("Search this home");
     await expect(search).toBeFocused();
+    await page.keyboard.type("a");
     await undoFromMenu();
-    // Typing after it shows that the undo has been and gone.
-    await search.fill("garlic");
-    await expect(search).toHaveValue("garlic");
+    await expect(search).toHaveValue("");
+    // Nothing of its own is left now. The next undo in the field shows that this one has run.
+    await undoFromMenu();
+    await page.keyboard.type("b");
+    await undoFromMenu();
+    await expect(search).toHaveValue("");
     await expect(note).toContainText("Plant garlic. Water it.");
     await page.keyboard.press("Escape");
 
