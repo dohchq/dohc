@@ -622,6 +622,7 @@ fn an_absence_retire_is_refused_while_the_file_is_on_disk_or_displaced() {
             )),
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
+            Arc::new(()),
         )
         .expect("capture");
     std::fs::create_dir_all(scratch.path().join("notes")).expect("notes dir");
@@ -671,4 +672,141 @@ fn an_absence_retire_is_refused_while_the_file_is_on_disk_or_displaced() {
     let retired = retire_absent(&handle).expect("a confirmed absence retires");
     assert!(retired.retired.is_some(), "the head was intact until now");
     supervisor.close(&db).expect("close actor");
+}
+
+/// Notes the thread each recorder call runs on.
+#[derive(Default)]
+struct CallThreads(std::sync::Mutex<Vec<(&'static str, std::thread::ThreadId)>>);
+
+impl CallThreads {
+    fn note(&self, call: &'static str) {
+        let thread = std::thread::current().id();
+        self.0.lock().expect("calls").push((call, thread));
+    }
+}
+
+impl dohc_engine_runtime::SelfWriteRecorder for CallThreads {
+    fn record(&self, _: &str, _: &str, _: &str) {
+        self.note("record");
+    }
+    fn retract(&self, _: &str, _: &str, _: &str) {
+        self.note("retract");
+    }
+    fn forget(&self, _: &str, _: &str) {
+        self.note("forget");
+    }
+}
+
+/// A capture forgets dohc's earlier writes on the thread that records new
+/// ones, before that thread takes its next command. Forgetting after the reply
+/// could drop a write dohc made in between, and its bytes would then be
+/// captured as someone else's edit.
+#[test]
+fn captures_forget_earlier_writes_before_the_next_command() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("engine db path");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    let calls = Arc::new(CallThreads::default());
+    let leases = dohc_engine_collab::LeaseRegistry::new;
+    let policy = Arc::new(dohc_engine_runtime::search::read_engine_search_policy(
+        scratch.path(),
+    ));
+    let [first, second, written] = <[CaptureIngest; 3]>::try_from(capture_batch_inputs())
+        .unwrap_or_else(|_| panic!("three inputs"));
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime")
+        .block_on(async {
+            let token = CancellationToken::new;
+            actor
+                .ensure_main_version(BATCH_WORKSPACE_ID.into(), 1, Arc::new(NoFaults), token())
+                .await
+                .expect("main version");
+            let input = dohc_engine_domain::WriteText {
+                workspace_id: written.workspace_id,
+                version_id: written.version_id,
+                object_id: "object".into(),
+                path: written.path,
+                text: written.text,
+                moment_id: "moment".into(),
+                metadata_origin: "api".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 10,
+                request_id: None,
+            };
+            actor
+                .versioned_text_publish(
+                    input,
+                    scratch.path().into(),
+                    dohc_engine_runtime::WriteConditions::default(),
+                    None,
+                    calls.clone(),
+                    Arc::new(NoFaults),
+                    token(),
+                )
+                .await
+                .expect("write from dohc");
+        });
+    let binary = dohc_engine_domain::CaptureIngestBinary {
+        workspace_id: BATCH_WORKSPACE_ID.into(),
+        version_id: "main".into(),
+        path: "media/photo.png".into(),
+        bytes: vec![0, 255],
+        metadata_origin: "capture".into(),
+        metadata_summary: None,
+        metadata_correlation_id: None,
+        author_json: None,
+        now_ms: 11,
+        request_id: None,
+        claim_foreign_head: false,
+    };
+
+    actor
+        .capture_ingest_with_search_policy_blocking(
+            &first,
+            scratch.path().into(),
+            policy.clone(),
+            leases(),
+            Arc::new(NoFaults),
+            calls.clone(),
+        )
+        .expect("capture text");
+    actor
+        .capture_ingest_batch_reusing_reads_blocking(
+            vec![second],
+            policy,
+            leases(),
+            Arc::new(NoFaults),
+            scratch.path().into(),
+            Arc::new(ExistingRootGuard),
+            calls.clone(),
+            &mut dohc_engine_runtime::CaptureBatchReads::default(),
+        )
+        .expect("capture batch")
+        .remove(0)
+        .expect("capture batch item");
+    actor
+        .capture_ingest_binary_blocking(
+            Arc::new(binary),
+            leases(),
+            Arc::new(NoFaults),
+            calls.clone(),
+        )
+        .expect("capture binary");
+
+    let calls = calls.0.lock().expect("calls");
+    let engine = calls[0].1;
+    assert_ne!(engine, std::thread::current().id());
+    assert_eq!(
+        *calls,
+        [
+            ("record", engine),
+            ("forget", engine),
+            ("forget", engine),
+            ("forget", engine)
+        ]
+    );
 }

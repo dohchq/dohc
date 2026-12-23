@@ -295,6 +295,8 @@ impl<F: Fn() + Send + Sync> SelfWriteRecorder for AsItWrites<F> {
     }
 
     fn retract(&self, _workspace_id: &str, _path: &str, _sha256: &str) {}
+
+    fn forget(&self, _workspace_id: &str, _path: &str) {}
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

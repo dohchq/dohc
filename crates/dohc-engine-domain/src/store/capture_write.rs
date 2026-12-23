@@ -378,8 +378,9 @@ pub fn capture_ingest_in_tx(
 /// Admission returns `E` directly; domain errors convert through `E: From<DomainError>`.
 ///
 /// A head with a different `metadata_origin` is refused unless
-/// `claim_foreign_head` is set or the head is a recovered Y.Doc copy the
-/// materializer refused to place, see [`refused_recovery_occupies`]. The
+/// `claim_foreign_head` is set, the head is a recovered Y.Doc copy the
+/// materializer refused to place (see [`refused_recovery_occupies`]) or the
+/// file was edited after dohc placed it (see [`edited_since_placed`]). The
 /// request payload hashes the caller's flag only. Equal bytes return the
 /// existing head, even a binary one; a claimed equal head can still update its
 /// stored origin. The caller supplies the disk observation and owns lease policy and
@@ -484,6 +485,7 @@ where
     }
 
     let existing_alias = alias_object_id(tx, &input.workspace_id, &input.version_id, &input.path)?;
+    let content_sha256 = text_blob_sha256(&input.text);
     let claim_foreign_head = input.claim_foreign_head
         || refused_recovery_occupies(
             tx,
@@ -491,6 +493,14 @@ where
             &input.version_id,
             existing_alias.as_deref(),
             &input.path,
+        )?
+        || edited_since_placed(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
+            existing_alias.as_deref(),
+            &input.path,
+            &content_sha256,
         )?;
     refuse_unclaimable_head(
         tx,
@@ -534,7 +544,6 @@ where
     {
         return Err(DomainError::CaptureNotOwned.into());
     }
-    let content_sha256 = text_blob_sha256(&input.text);
     if let Some(before) = &before
         && head_sha256(before) == Some(content_sha256.as_str())
     {
@@ -989,7 +998,8 @@ pub fn capture_ingest_binary_in_tx(
 /// object id or stable capture id, before object resolution and disambiguation.
 /// Admission returns `E` directly; domain errors convert through `E: From<DomainError>`.
 ///
-/// A differing head origin is refused unless `claim_foreign_head` is set.
+/// A differing head origin is refused as for text, see
+/// [`capture_ingest_with_admission_in_tx`].
 /// Equal binary content retains the existing head and origin. Both an equal-content
 /// observation and a new binary head record a completed materialization job for
 /// the observed generation. This evidence lets older pending jobs be superseded;
@@ -1064,6 +1074,14 @@ where
             &input.version_id,
             existing_alias.as_deref(),
             &path,
+        )?
+        || edited_since_placed(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
+            existing_alias.as_deref(),
+            &path,
+            &binary_sha256,
         )?;
     refuse_unclaimable_head(
         tx,
@@ -2672,6 +2690,35 @@ fn refused_recovery_occupies(
         params![workspace_id, version_id, object_id, path],
         |row| row.get(0),
     )
+    .map_err(DomainError::sql_corrupt)
+}
+
+/// Whether bytes first seen at `path` are an edit made after dohc placed the
+/// head there: dohc's own record shows that head on disk (see
+/// [`placed_head_sql`]) and the store holds the new bytes nowhere. Another
+/// program can save a file before capture first looks at the path dohc just
+/// moved or wrote it to. Bytes the store does hold may be older ones, read
+/// before dohc wrote this head, so they keep the ordinary first-sight refusal.
+fn edited_since_placed(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    existing_alias: Option<&str>,
+    path: &str,
+    sha256: &str,
+) -> Result<bool, DomainError> {
+    if existing_alias.is_none() || dohc_engine_storage::holds_content(tx, sha256)? {
+        return Ok(false);
+    }
+    let sql = format!(
+        "SELECT EXISTS (SELECT 1 FROM path_aliases a JOIN snapshots s \
+           USING (workspace_id, version_id, object_id) \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3 AND {})",
+        placed_head_sql()
+    );
+    tx.query_row(&sql, params![workspace_id, version_id, path], |row| {
+        row.get(0)
+    })
     .map_err(DomainError::sql_corrupt)
 }
 

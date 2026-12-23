@@ -1008,3 +1008,71 @@ async fn a_protected_file_it_cannot_record_refuses_a_version_change() {
         home.close().await;
     }
 }
+
+/// Move a file as the app does: with capture held, on disk, then in History.
+async fn move_in_dohc(home: &Home, from: &str, to: &str) {
+    home.call("capture.flush", json!({})).await;
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    let moved = home
+        .call(
+            "capture.moveFile",
+            json!({"holdId": hold, "fromPath": from, "toPath": to}),
+        )
+        .await;
+    assert_eq!(moved["moved"], true, "{moved}");
+    home.call(
+        "versionedText.rename",
+        json!({"versionId": "main", "origin": "api", "fromPath": from, "toPath": to,
+            "captureHoldId": hold}),
+    )
+    .await;
+    home.call("capture.release", json!({"holdId": hold})).await;
+}
+
+/// Another program can save a file before capture first looks at the path
+/// dohc just moved it to or wrote it at. The running watcher records that
+/// save, and then its undo, by itself. The save used to wait for a rescan or
+/// a restart.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_save_straight_after_dohc_moves_or_writes_a_file_reaches_history() {
+    let home = Home::new().await;
+    write_file(home.root(), "old.txt", b"before\n");
+    write_file(home.root(), "old.md", b"before\n");
+    std::fs::create_dir(home.root().join("sub")).expect("create sub");
+    home.settle(&["old.txt", "old.md"]);
+    home.look().await;
+
+    let mut missed = Vec::new();
+    for path in ["sub/new.txt", "sub/new.md", "written.md", "written.bin"] {
+        let (before, saved) = if path == "written.bin" {
+            (vec![0, 1], vec![0, 1, 2, 3])
+        } else {
+            let saved = format!("{path} saved straight after\n");
+            (b"before\n".to_vec(), saved.into_bytes())
+        };
+        match path {
+            "sub/new.txt" => move_in_dohc(&home, "old.txt", path).await,
+            "sub/new.md" => move_in_dohc(&home, "old.md", path).await,
+            "written.md" => home.write_text("main", path, "before\n", "api").await,
+            _ => home.write_binary("main", path, &before).await,
+        }
+        for (what, bytes) in [("save", saved), ("undo", before)] {
+            write_file(home.root(), path, &bytes);
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            while home.head("main", path) != captured(&bytes) {
+                if tokio::time::Instant::now() > deadline {
+                    missed.push(format!("{path} {what}"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            assert_eq!(
+                home.disk(path).as_deref(),
+                Some(&bytes[..]),
+                "{path} {what}"
+            );
+        }
+    }
+    assert!(missed.is_empty(), "not in History: {missed:?}");
+    home.close().await;
+}

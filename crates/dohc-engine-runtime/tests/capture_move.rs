@@ -76,6 +76,7 @@ impl Fixture {
                 )),
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
+                Arc::new(()),
             )
             .expect("capture")
             .deduped
@@ -399,6 +400,7 @@ fn a_binary_move_writes_nothing_to_disk() {
             }),
             LeaseRegistry::new(),
             Arc::new(NoFaults),
+            Arc::new(()),
         )
         .expect("capture binary");
     fixture.put("archive/photo.png", &bytes);

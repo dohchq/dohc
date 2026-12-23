@@ -251,6 +251,10 @@ impl dohc_engine_runtime::SelfWriteRecorder for SelfWriteSuppression {
         SelfWriteSuppression::record(self, workspace_id, path, sha256);
     }
 
+    fn forget(&self, workspace_id: &str, path: &str) {
+        self.clear_path(workspace_id, path);
+    }
+
     fn retract(&self, workspace_id: &str, path: &str, sha256: &str) {
         // Remove one matching identity (the failed settle's own) — every
         // other pending settle's entry must survive a stale retract.
@@ -818,6 +822,7 @@ impl StoreCaptureSink {
                 Arc::clone(&self.search_policy),
                 self.leases.clone(),
                 Arc::new(NoFaults),
+                Arc::new(self.self_writes.clone()),
             )
         });
         match result {
@@ -891,6 +896,7 @@ impl StoreCaptureSink {
                 Arc::clone(&input),
                 self.leases.clone(),
                 Arc::new(NoFaults),
+                Arc::new(self.self_writes.clone()),
             )
         });
         match result {
@@ -1669,6 +1675,7 @@ impl StoreCaptureSink {
                 Arc::new(NoFaults),
                 self.shadow_root.clone(),
                 Arc::clone(&root_guard),
+                Arc::new(self.self_writes.clone()),
                 &mut reads,
             )
         });
@@ -1855,7 +1862,8 @@ impl CaptureSink for StoreCaptureSink {
         // e.g. a fresh or reset manifest) stale disk bytes are
         // indistinguishable from a genuine edit, so a foreign head is left
         // intact — the path is still tracked (so the next real edit is seen
-        // as `Changed` and captured), just not overwritten now.
+        // as `Changed` and captured), just not overwritten now. The store
+        // still records bytes it holds nowhere over a head dohc placed there.
         let claim_foreign_head = matches!(reason, IngestReason::Changed);
         let provenance = self.provenance.for_path(path).for_ingest(reason);
         // Plan hashes and sizes describe the scan observation only. Re-read the
