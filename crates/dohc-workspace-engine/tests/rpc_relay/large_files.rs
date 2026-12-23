@@ -526,6 +526,47 @@ async fn an_outdated_write_does_not_follow_a_large_file_that_moves() {
     assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(2))));
 }
 
+/// Two writes still wait for the film. The first expects the bytes on disk. The
+/// second puts back what a rolled back edit replaced, and expects that edit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_that_moves_gets_its_version_after_a_waiting_edit_is_rolled_back() {
+    use dohc_engine_storage::{MaterializationJobSpec, Preimage, enqueue_job};
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    for bytes in [content(2), content(3), content(1)] {
+        save(&here, FILM, &bytes).await;
+    }
+    let mut db = crate::capture_after_switch::store(&here);
+    let tx = db.transaction().unwrap();
+    for (now_ms, job_id, expects) in [
+        (1, "waits-first", content(2)),
+        (2, "rollback-restore_1", content(3)),
+    ] {
+        let spec = MaterializationJobSpec {
+            job_id: job_id.to_owned(),
+            workspace_id: WS.to_owned(),
+            target_path: FILM.to_owned(),
+            content_sha256: sha(&content(1)),
+            preimage: Preimage::Present(sha(&expects)),
+            target_generation: i64::from(u32::MAX),
+            now_ms,
+        };
+        enqueue_job(&tx, &spec).unwrap();
+    }
+    tx.commit().unwrap();
+    drop(db);
+    std::fs::write(here.root().join(FILM), content(2)).unwrap();
+    pull(&here).await;
+    here.close().await;
+    here.reopen().await;
+    here.look().await;
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(
+        here.disk(BESIDE).map(|bytes| sha(&bytes)),
+        Some(sha(&content(1)))
+    );
+}
+
 /// The film still has older bytes, because a player had it open when History
 /// wanted to write newer ones. They are not an edit, under either name.
 #[cfg(windows)]

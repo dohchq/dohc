@@ -40,9 +40,35 @@ struct Renamed {
     moment_id: String,
     from_path: String,
     to_path: String,
-    /// What a write that waited at the old path expects to replace.
-    waiting: Option<Preimage>,
+    /// What the writes that waited at the old path expect to replace.
+    waiting: Vec<Preimage>,
     now_ms: i64,
+}
+
+impl Renamed {
+    /// What the write that still waits replaces at the new name, if one waits.
+    /// That is the file on disk when a waiting write expects it. Any other file
+    /// is an edit, which the write then keeps beside History's bytes.
+    fn replaces(&self, folder: &Path) -> Option<Preimage> {
+        use dohc_engine_files::ProjectionTargetState::{Binary, Text};
+        let first = self.waiting.first()?;
+        if self.waiting.len() == 1 {
+            return Some(first.clone());
+        }
+        let on_disk = match dohc_engine_files::probe_projection_target(
+            folder,
+            &self.to_path,
+            dohc_engine_files::ProjectionTargetKind::LargeFile,
+        ) {
+            Binary { sha256 } | Text { sha256 } => Some(Preimage::Present(sha256)),
+            _ => None,
+        };
+        let expected = self
+            .waiting
+            .iter()
+            .find(|one| on_disk.as_ref() == Some(*one));
+        Some(expected.unwrap_or(first).clone())
+    }
 }
 
 /// A new name for each tracked large file at the path `op` claims, in any case
@@ -116,9 +142,9 @@ pub(crate) fn free_claimed_name_in_tx(
         // The rename cancels a write that waits at the old path.
         let waiting = match large_file_sha256(tx, workspace_id, version_id, held)? {
             Some(head) => {
-                dohc_engine_storage::pending_write_preimage(tx, workspace_id, held, &head)?
+                dohc_engine_storage::pending_write_preimages(tx, workspace_id, held, &head)?
             }
-            None => None,
+            None => Vec::new(),
         };
         let mut on_disk = false;
         let renamed = rename_text_in_tx(
@@ -237,8 +263,10 @@ impl NameMoves {
             let delete = binary_rename_delete_job_id(&file.moment_id);
             dohc_engine_storage::mark_job_complete(tx, &delete, file.now_ms)?;
             let write = binary_rename_write_job_id(&file.moment_id);
-            match file.waiting {
-                _ if !moved => {}
+            if !moved {
+                continue;
+            }
+            match file.replaces(&folder) {
                 Some(preimage) => dohc_engine_storage::set_job_preimage(tx, &write, &preimage)?,
                 None => dohc_engine_storage::mark_job_complete(tx, &write, file.now_ms)?,
             }

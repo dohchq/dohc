@@ -3822,15 +3822,17 @@ function engineForWorkspace(
     // A replicated chat message can mark a live bookmark pending without
     // touching the file watcher. Project immediately after the pull commits;
     // the periodic worker remains only a crash/retry backstop.
-    afterSuccessfulPull: ({ recovered, applied }) => {
+    afterSuccessfulPull: ({ recovered, applied, uploadRefused }) => {
       void roomRosters.pulled(workspace.workspaceId, recovered, applied);
       if (applied) notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
-      backgroundLiveStart.retry(workspace.workspaceId);
+      // Work that uploads waits for room on the server. Trying it now would
+      // start another pass, and that pass would end here again.
+      if (!uploadRefused) backgroundLiveStart.retry(workspace.workspaceId);
       // A deferred wake's message or decision may have arrived. An empty pull brought nothing to wait for.
       void chatWakes.pulled({ applied, recovered });
       void noticeStore().sync();
       if (recovered) receivedShareAcquisition.relayAnswered();
-      if (recovered) void resumeShareMoves(workspace);
+      if (recovered && !uploadRefused) void resumeShareMoves(workspace);
       refreshShareLabels();
       automationHosts.relayAnswered(workspace.workspaceId);
       collectionAutomationsOf(workspace.workspaceId)?.relayAnswered();
@@ -3841,7 +3843,7 @@ function engineForWorkspace(
           { workspaceId: workspace.workspaceId },
           (lease) => lease.state.relayedPresses,
         )?.start();
-      phoneAppSender?.pulled(workspace.workspaceId, !!applied);
+      phoneAppSender?.pulled(workspace.workspaceId, !!applied, uploadRefused);
       return withWorkspaceAttachmentAsync(workspace, () =>
         projectPendingChatBookmarks(workspace.workspaceId),
       );
@@ -9535,6 +9537,8 @@ const backgroundLiveStart = createBackgroundLiveStart({
   },
   showsOnPhone: (workspaceId) => showOnPhone.shows(workspaceId),
   catchUp: async (workspaceId, signal) => {
+    // A full server refuses the note too. It waits for the next upload that gets through.
+    if (activity.syncSnapshot(workspaceId)?.syncFailure?.cause === "limit-reached") return false;
     await activity.catchUpCloudSync(workspaceId, signal);
     return !signal.aborted && !activity.cloudSyncOffline(workspaceId);
   },

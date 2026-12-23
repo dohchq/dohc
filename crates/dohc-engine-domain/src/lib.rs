@@ -164,12 +164,12 @@ pub use merge::{
 pub use normalize::NormalizedState;
 pub use records::{
     ApplySecretFileFromVersion, BinaryBlobRead, BinaryHead, BinaryWriteResult, CaptureIngest,
-    CaptureIngestBinary, CaptureIngestBinaryResult, CaptureMove, CaptureMoveOutcome,
-    CaptureMoveRefusal, CaptureRetire, CaptureRetireResult, CreateNamedVersion, DeleteResult,
-    DeleteTextFile, FileObjectRecord, InbandBinary, InbandSecret, InbandText, ListMomentsQuery,
-    MomentOp, MomentPage, MomentRecord, RenameResult, RenameTextFile, RollbackTextFileMutation,
-    SnapshotContent, SnapshotMetadata, SnapshotView, TextBlobRead, TextSnapshot, VersionKind,
-    VersionRecord, WriteBinary, WriteResult, WriteText,
+    CaptureIngestBinary, CaptureIngestBinaryResult, CaptureMove, CaptureMoveKind,
+    CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire, CaptureRetireResult, CreateNamedVersion,
+    DeleteResult, DeleteTextFile, FileObjectRecord, InbandBinary, InbandSecret, InbandText,
+    ListMomentsQuery, MomentOp, MomentPage, MomentRecord, RenameResult, RenameTextFile,
+    RollbackTextFileMutation, SnapshotContent, SnapshotMetadata, SnapshotView, TextBlobRead,
+    TextSnapshot, VersionKind, VersionRecord, WriteBinary, WriteResult, WriteText,
 };
 pub use secrets::{
     CaptureSecret, CaptureSecretRetire, SecretCompareEntry, SecretComparePage, SecretDelete,

@@ -90,8 +90,11 @@ type ShareAuthorizationInput = {
   action: ShareAction;
 };
 
+// A storage that can't list a person's grants refuses every grant opened from
+// a link (`namedOnShare`).
 type ShareGrantAuthorizationInput = {
-  storage: Omit<ShareAuthorizationStorage, "listActiveShareGrantsForRecipient">;
+  storage: Omit<ShareAuthorizationStorage, "listActiveShareGrantsForRecipient"> &
+    Partial<Pick<SyncRelayStorage, "listActiveShareGrantsForRecipient">>;
   grantId: string;
   action: ShareAction;
   principal: CurrentShareGrantPrincipal;
@@ -276,6 +279,16 @@ function validateCurrentShareGrant(
   if (selectorTargetsBlockedChannel(storage, share.workspaceId, storedSelector, use)) {
     return { ok: false, reason: "gauntlet" };
   }
+  // A link someone opened in dohc gives nothing while the owner names them on
+  // the same share: the named grant alone decides their level and what only a
+  // named person gets. Ending the name leaves the link's copy.
+  if (
+    grant.parentGrantId !== null &&
+    grant.principalUserId !== null &&
+    namedOnShare(storage, share.shareId, grant.principalUserId, use)
+  ) {
+    return { ok: false, reason: "gauntlet" };
+  }
   const effectiveSelector = effectiveShareSelector(
     // Read at most once, when this selector first judges a path in a canvas.
     () => storage.canvasListFolders(share.workspaceId),
@@ -290,6 +303,26 @@ function validateCurrentShareGrant(
   if (!effectiveSelector) return { ok: false, reason: "gauntlet" };
 
   return { ok: true, share, grant, effectiveSelector };
+}
+
+// Whether the person holds a current grant the owner gave them by name on
+// this share. A named grant has no parent, so this check never recurses. A
+// storage that can't list their grants can't rule one out, so it says yes.
+function namedOnShare(
+  storage: ShareGrantAuthorizationInput["storage"],
+  shareId: string,
+  userId: string,
+  use: "received" | "stream",
+): boolean {
+  if (!storage.listActiveShareGrantsForRecipient) return true;
+  return storage.listActiveShareGrantsForRecipient(shareId, userId).some((named) => {
+    if (named.parentGrantId !== null) return false;
+    const current = readCurrentShareGrant(storage, {
+      grantId: named.grantId,
+      principal: { kind: "user", userId },
+    });
+    return current !== null && validateCurrentShareGrant(storage, current, use).ok;
+  });
 }
 
 function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): boolean {

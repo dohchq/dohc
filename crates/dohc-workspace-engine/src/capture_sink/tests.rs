@@ -216,14 +216,17 @@ mod root_binding;
 mod secrets;
 
 #[test]
-fn a_file_reached_only_by_a_link_or_another_spelling_is_neither_stored_nor_gone() {
+fn a_file_reached_only_by_a_link_or_a_folders_other_spelling_is_neither_stored_nor_gone() {
     let scratch = ScratchDir::new().expect("scratch");
     let outside = ScratchDir::new().expect("folder outside the root");
     let root = scratch.path();
-    for path in ["docs/here.md", "file", "Leaf.md", "Folder/a.md"] {
+    for path in ["docs/here.md", "file", "Leaf.md", "Two.md", "Folder/a.md"] {
         write_file(root, path, b"text");
     }
     write_file(outside.path(), "a.md", b"text");
+    std::fs::File::create(root.join("Large.md"))
+        .and_then(|file| file.set_len(ScanBounds::default().max_file_bytes + 1))
+        .expect("a file too large to scan");
     #[cfg(unix)]
     std::os::unix::fs::symlink(outside.path(), root.join("linked")).expect("link the folder");
     #[cfg(windows)]
@@ -236,11 +239,23 @@ fn a_file_reached_only_by_a_link_or_another_spelling_is_neither_stored_nor_gone(
             .expect("run mklink");
         assert!(made.status.success(), "{made:?}");
     }
-    let mut kept = vec!["docs/here.md", "docs/gone.md", "gone/a.md", "file/a.md"];
+    let mut kept = vec![
+        "docs/here.md",
+        "docs/gone.md",
+        "gone/a.md",
+        "file/a.md",
+        "leaf.md",
+    ];
     let entries = kept
         .iter()
         .copied()
-        .chain(["leaf.md", "folder/a.md", "linked/a.md", "linked/gone.md"])
+        .chain([
+            "two.md",
+            "large.md",
+            "folder/a.md",
+            "linked/a.md",
+            "linked/gone.md",
+        ])
         .map(|path| CaptureManifestSeedEntry {
             path: path.to_owned(),
             size: 4,
@@ -249,9 +264,11 @@ fn a_file_reached_only_by_a_link_or_another_spelling_is_neither_stored_nor_gone(
         .collect();
     if !root.join("leaf.md").exists() {
         // This disk keeps spellings apart, so both files are gone.
-        kept.extend(["leaf.md", "folder/a.md"]);
+        kept.extend(["two.md", "large.md", "folder/a.md"]);
     }
-    let mut left: Vec<String> = stored_or_gone(root, entries)
+    // History has another file at the new spelling of `two.md`.
+    let heads = HashSet::from(["Two.md".to_owned()]);
+    let mut left: Vec<String> = stored_or_gone(root, entries, &heads)
         .into_iter()
         .map(|entry| entry.path)
         .collect();

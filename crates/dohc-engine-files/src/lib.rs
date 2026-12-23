@@ -78,7 +78,7 @@ pub use policy::{
 pub use reconcile::{
     AbsenceProbe, CaptureOp, DEGRADED_RESCAN_BACKOFF, IngestReason, MAX_QUARANTINED_PATHS,
     ReconcileController, ReconcilePlan, ReconcileRun, Respelling, ScanGeneration, StatHintEntry,
-    StdAbsenceProbe, disk_spelling, may_share_entry, stored_under_other_spelling,
+    StdAbsenceProbe, disk_spelling, may_share_entry, stored_spelling, stored_under_other_spelling,
 };
 pub use reconcile::{is_access_marker, marker_step_order};
 pub use scan::{

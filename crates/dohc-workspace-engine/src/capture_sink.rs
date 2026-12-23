@@ -3,12 +3,13 @@
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_crypto::{SecretDataKey, create_key_file, load_key_file};
 use dohc_engine_domain::{AutomationClaim, CaptureManifestSeedEntry, DomainError};
-use dohc_engine_files::media::is_text_media_type;
+use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use dohc_engine_files::{
-    BatchIngestResult, CaptureError, CaptureOp, CaptureSink, IngestOutcome, IngestReason,
-    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, MoveOutcome, MovePair, RespelledRetire,
-    Respelling, RetireOutcome, StatHintEntry, move_apart, stored_under_other_spelling,
+    AbsenceProbe, BatchIngestResult, CaptureError, CaptureOp, CaptureSink, IngestOutcome,
+    IngestReason, MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, MoveOutcome, MovePair,
+    RespelledRetire, Respelling, RetireOutcome, ScanBounds, StatHintEntry, StdAbsenceProbe,
+    move_apart, stored_spelling, stored_under_other_spelling,
 };
 use dohc_engine_runtime::actor::CapturePlacementPath;
 use dohc_engine_runtime::search::{
@@ -16,9 +17,9 @@ use dohc_engine_runtime::search::{
 };
 use dohc_engine_runtime::{
     ActorHandle, CaptureBatchReads, CaptureIngest, CaptureIngestBinary, CaptureMove,
-    CaptureMoveOutcome, CaptureRetire, CaptureSecret, CaptureSecretRetire,
-    CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES, MAX_CAPTURE_INGEST_BATCH_OPS,
-    NoFaults, RuntimeError, WorkspaceRootGuard,
+    CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire, CaptureSecret,
+    CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    MAX_CAPTURE_INGEST_BATCH_OPS, NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -46,6 +47,9 @@ const BINARY_INGEST_FAILED: CaptureError = CaptureError {
 /// A respelled path's retire that must wait, as while an editor holds it.
 const RESPELLED_RETIRE_WAITS: CaptureError = CaptureError {
     reason: "respelled-retire-waits",
+};
+const RENAME_FAILED: CaptureError = CaptureError {
+    reason: "capture rename failed",
 };
 const RETIRE_FAILED: CaptureError = CaptureError {
     reason: "capture retire failed",
@@ -787,20 +791,21 @@ impl StoreCaptureSink {
     /// privilege; identity-by-handle needs APIs std does not expose) —
     /// candidate hardening for the composition driver.
     fn read_current(&self, path: &str, media_type: &str) -> Result<CurrentContent, CaptureError> {
-        self.read_current_of(path, media_type, None)
+        self.read_current_of(path, media_type, path, None)
     }
 
     /// [`Self::read_current`] of a move's new path. It reads as absent once
     /// the path names another file than the one the scan found there, or
     /// that file changed.
     fn read_moved(&self, pair: &MovePair) -> Result<CurrentContent, CaptureError> {
-        self.read_current_of(&pair.to, &pair.media_type, Some(pair))
+        self.read_current_of(&pair.to, &pair.media_type, &pair.from, Some(pair))
     }
 
     fn read_current_of(
         &self,
         path: &str,
         media_type: &str,
+        tracked_as: &str,
         moved: Option<&MovePair>,
     ) -> Result<CurrentContent, CaptureError> {
         match self.path_containment(path) {
@@ -816,7 +821,6 @@ impl StoreCaptureSink {
             media_type,
             moved,
             || {
-                let tracked_as = moved.map_or(path, |pair| pair.from.as_str());
                 self.actor
                     .captures_large_file_blocking(
                         self.workspace_id.clone(),
@@ -1273,7 +1277,8 @@ impl StoreCaptureSink {
         }
     }
 
-    /// Retire the head at a spelling the disk proves respelled to `to`. The
+    /// Retire the head at a spelling the disk proves respelled to `to`, when
+    /// History can't record a rename (see [`Self::record_respelling`]). The
     /// file is still there under the new spelling, so this is not a deletion;
     /// the actor lets it retire a head capture does not own, such as one a
     /// peer synced, while that head still holds the bytes found at `to`.
@@ -1406,16 +1411,75 @@ impl StoreCaptureSink {
         if sha256 != pair.sha256 {
             return Ok(false);
         }
+        let kind = CaptureMoveKind::Moved {
+            content_kind: content_kind.to_owned(),
+        };
+        let author_json = self.author_for_write(&pair.to, &pair.sha256);
+        let outcome = self.rename_head(&pair.from, &pair.to, sha256, kind, author_json)?;
+        Ok(matches!(outcome, CaptureMoveOutcome::Moved(_)))
+    }
+
+    /// Record the head at `path` as renamed to `to`, a new spelling of its
+    /// name, so it stays one file whatever its text is by now. The new
+    /// spelling's ingest then records new text on it.
+    ///
+    /// It waits for what settles by itself, because a retire then fails, and
+    /// the new spelling would become a second file for good. `None` when the
+    /// old spelling can only retire.
+    fn record_respelling(
+        &self,
+        path: &str,
+        to: &Respelling,
+    ) -> Result<Option<RespelledRetire>, CaptureError> {
+        use CaptureMoveRefusal as Refusal;
+        let Some(seen) = &to.seen_sha256 else {
+            return Ok(None);
+        };
+        if !self.policy_tracks(path)? || !self.policy_tracks(&to.path)? {
+            return Ok(None);
+        }
+        // The rename makes the head capture's, and capture deletes its own
+        // file once it can't take in the content.
+        let media_type = media_type_for_path(&to.path);
+        match self.read_current_of(&to.path, media_type, path, None) {
+            Ok(CurrentContent::Text(_) | CurrentContent::Binary(_)) => {}
+            Ok(CurrentContent::Absent | CurrentContent::NonOwnable) => return Ok(None),
+            Err(_) => return Ok(Some(RespelledRetire::Waits)),
+        }
+        let author_json = self.author_for_write(&to.path, &to.sha256);
+        let kind = CaptureMoveKind::Respelled;
+        let outcome = self.rename_head(path, &to.path, seen.clone(), kind, author_json);
+        Ok(match outcome {
+            Ok(CaptureMoveOutcome::Moved(_)) => {
+                self.self_writes.clear_path(&self.workspace_id, path);
+                Some(RespelledRetire::Retired)
+            }
+            Ok(CaptureMoveOutcome::NotPaired(
+                Refusal::Pending | Refusal::FromPresent | Refusal::LiveSession,
+            ))
+            | Err(_) => Some(RespelledRetire::Waits),
+            Ok(CaptureMoveOutcome::NotPaired(_)) => None,
+        })
+    }
+
+    fn rename_head(
+        &self,
+        from: &str,
+        to: &str,
+        sha256: String,
+        kind: CaptureMoveKind,
+        author_json: Option<String>,
+    ) -> Result<CaptureMoveOutcome, CaptureError> {
         let root_guard = self.root_guard()?;
         let input = CaptureMove {
             workspace_id: self.workspace_id.clone(),
             version_id: self.version_id.clone(),
-            from_path: pair.from.clone(),
-            to_path: pair.to.clone(),
+            from_path: from.to_owned(),
+            to_path: to.to_owned(),
             sha256,
-            content_kind: content_kind.to_owned(),
-            metadata_correlation_id: self.provenance.for_path(&pair.from).correlation_id,
-            author_json: self.author_for_write(&pair.to, &pair.sha256),
+            kind,
+            metadata_correlation_id: self.provenance.for_path(from).correlation_id,
+            author_json,
             now_ms: self.now_ms,
         };
         let result = self.batch_retry.run_single(|| {
@@ -1427,7 +1491,7 @@ impl StoreCaptureSink {
                 Arc::clone(&root_guard),
             )
         });
-        Ok(matches!(result, Ok(CaptureMoveOutcome::Moved(_))))
+        result.map_err(|_| RENAME_FAILED)
     }
 }
 
@@ -2117,10 +2181,12 @@ impl CaptureSink for StoreCaptureSink {
             && std::fs::symlink_metadata(self.shadow_root.join(path))
                 .is_ok_and(|metadata| metadata.file_type().is_file())
             && stored_under_other_spelling(&self.shadow_root, path);
-        if respelled {
-            self.retire_respelled_head(path, to)
-        } else {
-            self.retire(path).map(RespelledRetire::from)
+        if !respelled {
+            return self.retire(path).map(RespelledRetire::from);
+        }
+        match self.record_respelling(path, to)? {
+            Some(settled) => Ok(settled),
+            None => self.retire_respelled_head(path, to),
         }
     }
 
@@ -2170,6 +2236,57 @@ fn read_wiped(mut reader: impl Read, size_hint: usize) -> std::io::Result<Zeroiz
     }
     bytes.truncate(filled);
     Ok(bytes)
+}
+
+pub(crate) enum LargeFileRead {
+    Bytes(Vec<u8>),
+    Missing,
+    /// `.dohc/files.toml` leaves it out, or can't be read.
+    Excluded,
+    /// Text keeps its own cap.
+    Text,
+    TooLarge {
+        byte_length: u64,
+    },
+}
+
+/// Read a file that a person asked dohc to keep, as the scan reads a tracked
+/// large file: never through a link, and never outside the workspace.
+pub(crate) fn read_large_file(root: &Path, path: &str) -> Result<LargeFileRead, CaptureError> {
+    let media_type = dohc_engine_files::media::media_type_for_path(path);
+    if is_text_media_type(media_type, path) {
+        return Ok(LargeFileRead::Text);
+    }
+    let captured_root = CapturedRoot::bind(root)?;
+    match path_containment_with_root(root, path, || Ok(captured_root.canonical_path.as_path())) {
+        Containment::Contained => {}
+        Containment::Absent => return Ok(LargeFileRead::Missing),
+        Containment::Escaped => return Err(ESCAPES_ROOT),
+    }
+    let byte_length = match std::fs::symlink_metadata(root.join(path)) {
+        Ok(metadata) => metadata.len(),
+        Err(error) if absent_error(&error) => return Ok(LargeFileRead::Missing),
+        Err(_) => return Err(READ_FAILED),
+    };
+    if byte_length > dohc_engine_storage::MAX_BLOB_BYTES as u64 {
+        return Ok(LargeFileRead::TooLarge { byte_length });
+    }
+    let content = read_contained_current(
+        root,
+        &captured_root.canonical_path,
+        path,
+        media_type,
+        None,
+        || Ok(true),
+    )?;
+    if !captured_root.still_names(root) {
+        return Err(ESCAPES_ROOT);
+    }
+    match content {
+        CurrentContent::Binary(bytes) => Ok(LargeFileRead::Bytes(bytes)),
+        CurrentContent::Absent | CurrentContent::NonOwnable => Ok(LargeFileRead::Missing),
+        CurrentContent::Text(_) => Ok(LargeFileRead::Text),
+    }
 }
 
 enum CurrentContent {
@@ -2353,12 +2470,15 @@ fn path_containment_with_root<'a>(
     contained_parent(canonical_root, rel_path, &canonical_parent)
 }
 
-/// The entries whose file the disk stores under exactly that path or no longer
-/// has. One it still reaches through a link or another spelling was moved or
-/// renamed, and the scan can't always prove that its old path is gone.
+/// The entries whose file the disk stores under that path, or another spelling
+/// of its name, or no longer has. One it still reaches through a link or a
+/// folder's other spelling was moved, and the scan can't prove that its old
+/// path is gone. Nor can it when one of `heads` has the file's new spelling, or
+/// the file is now too large to scan.
 pub(crate) fn stored_or_gone(
     root: &Path,
     entries: Vec<CaptureManifestSeedEntry>,
+    heads: &HashSet<String>,
 ) -> Vec<CaptureManifestSeedEntry> {
     let mut by_folder: BTreeMap<String, Vec<CaptureManifestSeedEntry>> = BTreeMap::new();
     for entry in entries {
@@ -2367,6 +2487,14 @@ pub(crate) fn stored_or_gone(
     }
     let folders: Vec<&String> = by_folder.keys().collect();
     let spellings = dohc_engine_files::reconcile::PageDiskSpellings::new(&folders);
+    let max_bytes = ScanBounds::default().max_file_bytes;
+    let provable = |path: &str| {
+        stored_spelling(root, path).is_none_or(|to| {
+            !heads.contains(&to)
+                && std::fs::symlink_metadata(root.join(&to))
+                    .is_ok_and(|metadata| metadata.len() <= max_bytes)
+        })
+    };
     let mut kept = Vec::new();
     // One listing a folder: asking the disk how it spells each file costs
     // several times what the scan does.
@@ -2377,8 +2505,7 @@ pub(crate) fn stored_or_gone(
         kept.extend(entries.into_iter().filter(|entry| {
             let name = entry.path.rsplit('/').next().unwrap_or_default();
             names.contains(OsStr::new(name))
-                || std::fs::symlink_metadata(root.join(&entry.path))
-                    .is_err_and(|error| absent_error(&error))
+                || StdAbsenceProbe.confirms_absent(root, &entry.path) && provable(&entry.path)
         }));
     }
     kept

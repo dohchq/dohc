@@ -59,10 +59,14 @@ export interface CloudSyncEngineOptions {
   // work such as live chat bookmarks must be prompt, but is ancillary: a
   // failure is logged and contained so it cannot put relay sync into backoff.
   // `recovered` is true for the first successful pass after a failed one,
-  // which is when the relay answers again.
+  // which is when the relay answers again. `uploadRefused` is true when the
+  // relay had no room for this pass's upload, so nothing else sent now gets
+  // through. Such a pass counts as recovered only if the failure before it was
+  // another one, because each retry at the limit ends the same way.
   afterSuccessfulPull?: (pass: {
     recovered: boolean;
     applied: boolean;
+    uploadRefused: boolean;
     fastForwardedPaths: readonly RelayMaterializedPath[];
   }) => Promise<void>;
   pagePulled?: (paths: readonly RelayMaterializedPath[]) => void;
@@ -197,6 +201,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   let authExpired = false;
   let syncFailure: CloudSyncFailure | null = null;
   let retrying = false;
+  // The current pass's upload, refused at one of the relay's limits. The pass
+  // still pulls, then fails with this.
+  let uploadRefused: RelayLimitReachedError | null = null;
   let sharingDeclined: SharingDeclined[] = [];
   let ownerAdmissionPending: OwnerAdmissionPending[] = [];
   let stopped = false;
@@ -534,6 +541,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       emitChange();
       return;
     }
+    // A live edit or a reopened journal can have work this session never counted.
+    if (uploadRefused || error instanceof RelayLimitReachedError)
+      pendingChangeCount = Math.max(1, pendingChangeCount);
     const claimRefused = error instanceof RelayClaimRefusedError;
     if (claimRefused) {
       claimRefusal = error;
@@ -592,7 +602,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     guard?: { signal: AbortSignal },
   ): Promise<boolean> {
     const beforePending = pendingChangeCount;
-    const recovered = syncFailure !== null;
+    const failureBefore = syncFailure;
     const bootstrapPass = bootstrapPullPending;
     // This pass pulls whatever change the relay reported before it started.
     const servedChange = changeReported;
@@ -601,11 +611,19 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     let pushHasMore = false;
     let rebased = false;
     const push = async () => {
+      uploadRefused = null;
       if (retryClaim) {
         retryClaim = false;
         await claim();
       }
-      const result = await pushOnce();
+      let result: Awaited<ReturnType<typeof pushOnce>>;
+      try {
+        result = await pushOnce();
+      } catch (error) {
+        if (!(error instanceof RelayLimitReachedError)) throw error;
+        uploadRefused = error;
+        return;
+      }
       passSharingDeclined.push(...result.sharingDeclined);
       passOwnerPending = result.ownerAdmissionPending;
       pushHasMore = result.hasMore;
@@ -655,6 +673,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // pull-only, and the change it would have served waits for the next pull.
     const skipPull = () => {
       changeReported ??= servedChange;
+      if (uploadRefused) throw uploadRefused;
       return rebased;
     };
     if (guard?.signal.aborted) return skipPull();
@@ -678,6 +697,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.
     bootstrapPullPending = false;
+    const recovered =
+      failureBefore !== null && !(uploadRefused && failureBefore.cause === "limit-reached");
     pulled = { cursor: pullResult.nextCursor, servedChange, recovered };
     // Before anything reads the open conflicts, so nobody is asked about two
     // changes to different widgets. The next pass uploads the result. A page
@@ -702,6 +723,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await options.afterSuccessfulPull({
           recovered,
           applied,
+          uploadRefused: uploadRefused !== null,
           fastForwardedPaths: pullResult.fastForwardedPaths,
         });
       } catch (error) {
@@ -721,8 +743,13 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     }
     passSharingDeclined.push(...(pullResult.sharingDeclined ?? []));
     conflictCount = await options.capture.countOpenConflicts();
-    sharingDeclined = mergeSharingDeclined(passSharingDeclined);
     ownerAdmissionPending = passOwnerPending;
+    if (uploadRefused) {
+      // Only an upload that got through says which declines have cleared.
+      sharingDeclined = mergeSharingDeclined([...sharingDeclined, ...passSharingDeclined]);
+      throw uploadRefused;
+    }
+    sharingDeclined = mergeSharingDeclined(passSharingDeclined);
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(
@@ -860,8 +887,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         } catch (error) {
           failed = !(error instanceof EngineWorkspaceShuttingDownError);
           handleFailure(error, displacedDueAtMs, retry?.countsAsAttempt ?? true);
-          if (rethrow) throw error;
+          // The status names a pull that failed after a refused upload, but
+          // whoever waits here waits on the upload, and sync still retries.
+          if (rethrow) throw stopped || !failed ? error : (uploadRefused ?? error);
         } finally {
+          uploadRefused = null;
           statusChanged = await afterPass(failed);
           syncing = false;
           retrying = false;

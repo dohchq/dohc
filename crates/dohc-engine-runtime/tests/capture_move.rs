@@ -4,8 +4,8 @@
 use dohc_engine_collab::{DocKey, Lease, LeaseRegistry};
 use dohc_engine_domain::{CaptureIngestBinary, VersionedTextStore, derive_capture_object_id};
 use dohc_engine_runtime::{
-    ActorHandle, CaptureIngest, CaptureMove, CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire,
-    NoFaults, RuntimeError, WorkspaceSupervisor,
+    ActorHandle, CaptureIngest, CaptureMove, CaptureMoveKind, CaptureMoveOutcome,
+    CaptureMoveRefusal, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
 };
 use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, StorageError, hex_sha256};
 use dohc_engine_testkit::capture::ExistingRootGuard;
@@ -250,6 +250,12 @@ fn initialize_replicating_workspace(db: &std::path::Path) {
         .expect("seed sync state");
 }
 
+fn moved_as(content_kind: &str) -> CaptureMoveKind {
+    CaptureMoveKind::Moved {
+        content_kind: content_kind.to_owned(),
+    }
+}
+
 fn text_move(from: &str, to: &str, text: &str) -> CaptureMove {
     CaptureMove {
         workspace_id: WS.to_owned(),
@@ -257,7 +263,7 @@ fn text_move(from: &str, to: &str, text: &str) -> CaptureMove {
         from_path: from.to_owned(),
         to_path: to.to_owned(),
         sha256: hex_sha256(text.as_bytes()),
-        content_kind: "text".to_owned(),
+        kind: moved_as("text"),
         metadata_correlation_id: Some("pass-1".to_owned()),
         author_json: None,
         now_ms: 20,
@@ -418,7 +424,7 @@ fn a_binary_move_writes_nothing_to_disk() {
 
     let outcome = fixture.moved(CaptureMove {
         sha256: hex_sha256(&bytes),
-        content_kind: "binary".to_owned(),
+        kind: moved_as("binary"),
         ..text_move("media/photo.png", "archive/photo.png", "")
     });
     assert!(
@@ -468,6 +474,18 @@ fn a_move_history_cannot_keep_changes_nothing() {
                 None
             },
             text_move(FROM, TO, "alpha"),
+            CaptureMoveRefusal::FromPresent,
+        ),
+        case(
+            "a new spelling the disk does not store",
+            |fixture, _| {
+                fixture.put(FROM, b"alpha");
+                None
+            },
+            CaptureMove {
+                kind: CaptureMoveKind::Respelled,
+                ..text_move(FROM, "notes/A.md", "alpha")
+            },
             CaptureMoveRefusal::FromPresent,
         ),
         case(
@@ -525,7 +543,7 @@ fn a_move_history_cannot_keep_changes_nothing() {
             "another kind",
             none,
             CaptureMove {
-                content_kind: "binary".to_owned(),
+                kind: moved_as("binary"),
                 ..text_move(FROM, TO, "alpha")
             },
             CaptureMoveRefusal::ContentChanged,

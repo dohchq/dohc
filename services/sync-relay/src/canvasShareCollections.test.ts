@@ -607,6 +607,34 @@ describe("a Document Collection in a canvas share", () => {
     expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
   });
 
+  it("keeps the list files for the person it names, after they open its link too", async () => {
+    const { h, storage } = await setup();
+    const ids = await shared(h, "view");
+    const reach = async () => {
+      const { text } = await log(h, ids);
+      return {
+        lists: text.includes("Tasks/"),
+        record: await blob(h, ids, "record a"),
+        definition: await blob(h, ids, DEFINITION[1]),
+        canvas: await blob(h, ids, "the plan"),
+      };
+    };
+    expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
+    // Ben opens an Edit link to the same canvas in dohc, after the owner named him at View.
+    // By hand, because the relay refuses a link on a canvas share today.
+    const grant = storage.db.prepare(
+      `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+        VALUES(?,?,?,?,NULL,'edit',1,'active',?,NULL,?)`,
+    );
+    const later = Number.MAX_SAFE_INTEGER - 1;
+    grant.run("link-grant", ids.shareId, "link", null, later, null);
+    grant.run("ben-link-grant", ids.shareId, "user", BEN, later, "link-grant");
+    expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
+    // At View, as the owner named him: no change to a record, nor to the canvas.
+    expect(await propose(h, ids, { base: RECORDS[0], afterPath: RECORDS[0][0] })).toBe(403);
+    expect(await propose(h, ids, { base: PLAN, afterPath: PLAN[0] })).toBe(403);
+  });
+
   it("takes back a record that leaves while a new copy is still reading, under each name it had", async () => {
     const { h } = await setup([DEFINITION, ...RECORDS]);
     await move(h, RECORDS[0]!, "Tasks/renamed.md");

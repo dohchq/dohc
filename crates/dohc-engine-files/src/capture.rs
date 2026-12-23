@@ -125,12 +125,13 @@ pub trait CaptureSink {
         self.retire(path)
     }
 
-    /// Retire `path`, a tracked spelling the reconcile proved respelled to
+    /// Let go of `path`, a tracked spelling the reconcile proved respelled to
     /// `to`: the old spelling still opens the file, which is stored under the
-    /// new one, and the plan ingests the new spelling. A head capture does not
-    /// own may retire when it still holds the bytes found at `to`.
-    /// [`RespelledRetire::Waits`] when it must wait, as while an editor has
-    /// the file open; the new spelling then waits too.
+    /// new one, and the plan ingests the new spelling. A sink that can keep the
+    /// file's History records a rename. Otherwise the old spelling retires, and
+    /// a head capture does not own may retire when it still holds the bytes
+    /// found at `to`. [`RespelledRetire::Waits`] when it must wait, as while an
+    /// editor has the file open; the new spelling then waits too.
     fn retire_respelled(
         &mut self,
         path: &str,

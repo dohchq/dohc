@@ -4,11 +4,14 @@ import { expect, it } from "vitest";
 import { A, B, memberVersion, version } from "../server/testApps";
 import {
   additions,
+  aligned,
+  alignments,
   appChoices,
   approvedNow,
   changes,
   fileChoices,
   fit,
+  glideRange,
   magnify,
   place,
   placedKeys,
@@ -264,4 +267,35 @@ it("offers each Document Collection, never its records or a Data Collection's en
   expect(fileChoices(files, []).map((c) => c.source.kind === "file" && c.source.path)).toContain(
     "Stops/Stop 1.md",
   );
+});
+
+it("draws a carried card to a near edge or centre and meets it once through a wobble", () => {
+  const starts = alignments(100, [{ start: 400, size: 301 }]);
+  // Left to left, left to right, right to left, right to right, and centre to centre on a whole number.
+  expect(starts).toEqual([400, 701, 300, 601, 501]);
+  let held: number | null = null;
+  let met = 0;
+  const carry = (at: number, zoom: number) => {
+    const next = aligned(at, starts, zoom, held);
+    if (next !== null && next !== held) met++;
+    held = next;
+    return next;
+  };
+  expect(carry(380, 1)).toBeNull();
+  for (const at of [393, 394, 393, 392, 394, 409]) carry(at, 1);
+  expect(held).toBe(400);
+  expect(met).toBe(1);
+  expect(carry(411, 1)).toBeNull();
+  // The reach is a distance on the screen: further on the canvas when zoomed out, nearer when zoomed in.
+  expect(aligned(380, starts, 0.25, null)).toBe(400);
+  expect(aligned(396, starts, 3, null)).toBeNull();
+});
+
+it("stops a glide while some of the canvas still shows, wherever it starts", () => {
+  const content = { start: -100, size: 1000 };
+  const [low, high] = glideRange(0, 400, content, 0.5);
+  expect(low + 900 * 0.5).toBe(48);
+  expect(high - 100 * 0.5).toBe(400 - 48);
+  // Already dragged past the edge, it may stay there but not go further.
+  expect(glideRange(900, 400, content, 0.5)).toEqual([low, 900]);
 });
