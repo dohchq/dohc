@@ -1,5 +1,6 @@
 import { once } from "node:events";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { describe, expect, it } from "vitest";
 import { initializeRelayDeployment } from "./relayDeployment";
 import {
@@ -15,22 +16,33 @@ describe.skipIf(loopbackListenDenied)("sync relay after a failed write", () => {
   it("refuses everything, exits, and serves the saved write after the next start", async () => {
     const root = await tempRoot("failed-write"),
       relayPath = join(root, "data", "relay.sqlite"),
+      continuityDirectory = join(root, "continuity"),
       configPath = join(root, "config", "deployment.json");
     initializeRelayDeployment({
       configPath,
       relayPath,
-      continuityDirectory: join(root, "continuity"),
+      continuityDirectory,
     });
     const environment = {
       SYNC_RELAY_DB_PATH: undefined,
       DOHC_RELAY_DEPLOYMENT_CONFIG: configPath,
       SYNC_RELAY_TEST_RESTART_CHECK_MS: "2000",
     };
-    const failed = await spawnRunningRelay(relayPath, environment, { failRecord: true });
+    const failed = await spawnRunningRelay(relayPath, environment);
     const exited = once(failed.child, "close");
-    failed.child.send("FAIL_RECORD");
-    const claim = () => postJson(failed.baseUrl, "/sync/workspaces", { workspaceId: WORKSPACE_ID });
-    expect((await claim()).status).toBeGreaterThanOrEqual(500);
+    // Another writer on the continuity record fails the confirmation that follows a commit.
+    const blocker = new DatabaseSync(join(continuityDirectory, "continuity.sqlite"), {
+      timeout: 5_000,
+    });
+    try {
+      blocker.exec("BEGIN IMMEDIATE");
+      const write = await postJson(failed.baseUrl, "/sync/workspaces", {
+        workspaceId: WORKSPACE_ID,
+      });
+      expect(write.status).toBe(503);
+    } finally {
+      blocker.close();
+    }
     expect((await fetch(`${failed.baseUrl}/ready`)).status).toBe(503);
     expect(await exited).toEqual([1, null]);
     expect(failed.stderr()).toContain("Exiting so the relay can restart");

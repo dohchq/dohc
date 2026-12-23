@@ -39,7 +39,7 @@ export function restartAfterFailedWrite(options: {
             words: `${folder} has ${Math.floor(disk.free / 1e6)} MB free and needs ${Math.ceil(needed / 1e6)} MB. Make room on its disk.`,
           };
       } catch (error) {
-        // A start makes a folder that is not there.
+        // A folder that is not there may never come back. The next start makes it or says what is missing.
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
         return {
           about: `unreadable ${folder}`,

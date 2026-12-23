@@ -94,7 +94,7 @@ describe("restarting after a failed write", () => {
     expect(f.exit).toHaveBeenCalledOnce();
   });
 
-  it("does not wait for a folder that is not there, because a start makes it", async () => {
+  it("does not wait for a folder that is not there", async () => {
     const f = relay();
     f.state.free = "ENOENT";
     f.start();
