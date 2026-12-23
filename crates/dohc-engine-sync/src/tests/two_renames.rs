@@ -629,6 +629,11 @@ fn the_kept_name_is_taken(kind: Kind) {
     }
 }
 
+/// A names its file again while everyone is asked. B answers about that name.
+fn a_new_name_before_the_answer(kind: Kind) {
+    the_next_answer_settles(kind, &[B], |d| d.renames(A, "left", "final", 2_000));
+}
+
 /// B edits its file and the edit travels before anyone answers. B's own
 /// question still shows its file from before, so someone else answers.
 fn an_edit_before_the_answer(kind: Kind) {
@@ -718,6 +723,11 @@ for_each_kind! {
         the_kept_name_is_taken_for_a_note,
         the_kept_name_is_taken_for_a_pdf
     ];
+    a_new_name_before_the_answer => [
+        a_new_name_before_the_answer_for_a_text_file,
+        a_new_name_before_the_answer_for_a_note,
+        a_new_name_before_the_answer_for_a_pdf
+    ];
     an_edit_before_the_answer => [
         an_edit_before_the_answer_in_a_text_file,
         an_edit_before_the_answer_in_a_note,
@@ -739,6 +749,117 @@ fn a_merged_answer_settles() {
             let [(name, _), _] = asked.sides(who);
             let sha = dohc_engine_storage::hex_sha256(b"Print both.");
             assert_eq!(d.settled(&case), (name, sha), "{case}");
+        }
+    }
+}
+
+/// C edits its file, and B's side changes too, before A's merged text arrives.
+/// C still gets to see that text.
+#[test]
+fn a_merged_answer_meets_other_edits() {
+    let merged = dohc_engine_storage::hex_sha256(b"Print both.");
+    for kind in [Kind::Text, Kind::Note] {
+        for renamed in [false, true] {
+            let case = format!("{kind:?}, B renames again: {renamed}");
+            let mut d = renamed_apart(kind, A);
+            d.edits(C, "left", "Print 36.", "c-edit", 2_000);
+            if renamed {
+                d.renames(B, "right", "final", 2_001);
+            } else {
+                d.edits(B, "right", "Print 30.", "b-edit", 2_001);
+            }
+            d.sends(B);
+            d.pulls(C, &NoLiveLeases);
+            let text = "Print both.".to_owned();
+            d.answers(A, ResolveConflictKind::ApplyMerged { text }, "a-answer");
+            d.sends(A);
+            d.pulls(C, &NoLiveLeases);
+            for when in ["at once", "after a sync"] {
+                let shown: i64 = d.stores[C]
+                    .read_with(|conn| {
+                        conn.query_row(
+                            "SELECT COUNT(*) FROM conflicts WHERE status='open' \
+                               AND ?1 IN (current_blob_sha256,incoming_blob_sha256)",
+                            [&merged],
+                            |row| row.get(0),
+                        )
+                    })
+                    .expect("open questions");
+                assert_eq!(shown, 1, "{case}: C sees the merged text {when}");
+                d.syncs();
+            }
+        }
+    }
+}
+
+/// All three devices rename the file. B has answered about A's name and is
+/// asked about C's when A's own answer arrives. It must not move B's file, and
+/// B gets to see what A kept.
+#[test]
+fn an_answer_leaves_a_question_about_a_third_name_alone() {
+    for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
+        for merges in [false, true] {
+            if merges && kind == Kind::Pdf {
+                continue;
+            }
+            let case = format!("{kind:?}, A merges: {merges}");
+            let mut d = devices(kind);
+            for (who, name) in [(A, "left"), (B, "right"), (C, "final")] {
+                d.renames(who, "order", name, 100);
+                if kind != Kind::Pdf {
+                    d.edits(who, name, &format!("Print {who}."), name, 110);
+                }
+            }
+            d.sends(A);
+            d.pulls(B, &NoLiveLeases);
+            d.sends(B);
+            d.pulls(A, &NoLiveLeases);
+            d.answers(B, KeepCurrent, "b-answer");
+            d.sends(C);
+            d.pulls(B, &NoLiveLeases);
+            assert_eq!(
+                d.sides(B).map(|side| side.0),
+                ["right", "final"].map(|name| kind.path(name))
+            );
+            let answer = if merges {
+                ResolveConflictKind::ApplyMerged {
+                    text: "Print both.".into(),
+                }
+            } else {
+                KeepCurrent
+            };
+            d.answers(A, answer, "a-answer");
+            d.sends(A);
+            d.pulls(B, &NoLiveLeases);
+
+            let file = |who: usize| {
+                let mut held = files(&d.stores[who])
+                    .into_iter()
+                    .filter(|file| file.1 == FILE);
+                let (path, _, content, named, _) = held.next().expect("the file");
+                assert_eq!(named, path, "{case}: one name");
+                (path, content)
+            };
+            assert_eq!(file(B).0, kind.path("right"), "{case}: B keeps its choice");
+            let asked = d.stores[B]
+                .read_with(|conn| {
+                    conn.prepare(
+                        "SELECT incoming_path,COALESCE(incoming_blob_sha256,incoming_binary_sha256) \
+                         FROM conflicts WHERE status='open' ORDER BY incoming_path",
+                    )?
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+                    .collect::<Result<Vec<(String, String)>, _>>()
+                })
+                .expect("open questions");
+            assert!(
+                asked.contains(&file(A)),
+                "{case}: B sees A's file: {asked:?}"
+            );
+            assert_eq!(
+                asked.len(),
+                2,
+                "{case}: B is still asked about C's: {asked:?}"
+            );
         }
     }
 }
@@ -820,12 +941,22 @@ fn a_second_answer_misses_a_name() {
         d.sends(B);
         d.pulls(C, &NoLiveLeases);
         d.syncs();
-        assert_eq!(d.open()[C], 1, "{answer:?}: C is asked");
-        let names = d.sides(C).map(|side| side.0);
-        assert!(
-            names.contains(&"final.md".to_owned()),
-            "{answer:?}: {names:?}"
-        );
+        assert_eq!(d.open()[1..], [1, 1], "{answer:?}: B and C are asked once");
+        let sides = d.sides(C);
+        assert_eq!(sides[1].0, "final.md", "{answer:?}: about B's name");
+        let own = |d: &Devices| {
+            let file = files(&d.stores[C]).into_iter().find(|file| file.1 == FILE);
+            file.map(|(path, _, content, ..)| (path, content))
+        };
+        assert_eq!(own(&d).as_ref(), Some(&sides[0]), "{answer:?}: as C has it");
+        for (last, kept) in [KeepCurrent, ApplyIncoming].into_iter().zip(sides) {
+            let case = format!("{answer:?}, then C {last:?}");
+            let mut d = d.copy();
+            d.answers(C, last, "c-answer");
+            d.syncs();
+            assert_eq!(d.open()[C], 0, "{case}");
+            assert_eq!(own(&d), Some(kept), "{case}");
+        }
     }
 }
 

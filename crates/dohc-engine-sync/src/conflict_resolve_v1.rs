@@ -1499,6 +1499,9 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         }
         disposition = ImportedHeadDisposition::ReviewedSide;
     }
+    if reviewed_names_apart(payload) {
+        show_this_file_as_it_is_in_tx(tx, payload, false)?;
+    }
     // A device that answered before an edit arrived asks again under a new id.
     let asked_here = open_question_about_the_names(tx, payload)?.map(|conflict_id| {
         let mut asked = payload.clone();
@@ -1826,6 +1829,9 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 record_facts: None,
             });
         }
+    }
+    if reviewed_names_apart(payload) {
+        show_this_file_as_it_is_in_tx(tx, payload, true)?;
     }
     if !materialization_changes.is_empty() {
         crate::moment_apply::record_materialization_changes(
@@ -2269,17 +2275,18 @@ fn reviewed_names_apart(payload: &ConflictResolveV1) -> bool {
     )
 }
 
-/// The open question here about the two names the resolution reviewed, or
-/// about one of them and a name it never saw.
+/// The open question here about the two names the resolution reviewed. Once
+/// this machine has a third name, it is the one about a version the resolution
+/// reviewed, which the result replaces.
 fn open_question_about_the_names(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
 ) -> Result<Option<String>, SyncError> {
-    let Some(current) = payload
-        .current
-        .present()
-        .filter(|_| reviewed_names_apart(payload))
-    else {
+    let (true, Some(current), Some(incoming)) = (
+        reviewed_names_apart(payload),
+        payload.current.present(),
+        payload.incoming.present(),
+    ) else {
         return Ok(None);
     };
     tx.query_row(
@@ -2287,22 +2294,71 @@ fn open_question_about_the_names(
            AND status='open' AND metadata_origin='sync' \
            AND current_exists=1 AND incoming_exists=1 \
            AND current_object_id=?3 AND incoming_object_id=?3 \
-           AND (current_path IN (?4,?5) OR incoming_path IN (?4,?5)) \
+           AND CASE WHEN current_path IN (?4,?5) THEN incoming_path IN (?4,?5) \
+             ELSE incoming_latest_moment_id IN (?7,?8) END \
            AND current_path<>incoming_path \
-         ORDER BY current_path NOT IN (?4,?5) OR incoming_path NOT IN (?4,?5), \
-           conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
+         ORDER BY current_path NOT IN (?4,?5),conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
         params![
             payload.workspace_id,
             payload.target_version_id,
             current.object_id,
             payload.paths[payload.current.path_ref()],
             payload.paths[payload.incoming.path_ref()],
-            payload.conflict_id
+            payload.conflict_id,
+            current.latest_moment_id,
+            incoming.latest_moment_id
         ],
         |row| row.get(0),
     )
     .optional()
     .map_err(SyncError::corrupt)
+}
+
+/// Show this machine's file under the name it has now in every open question
+/// about two names for it. It may have moved since. With `new_version`, also
+/// show a version made since.
+fn show_this_file_as_it_is_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    new_version: bool,
+) -> Result<(), SyncError> {
+    let Some(file) = payload.current.present() else {
+        return Ok(());
+    };
+    let stale = tx
+        .prepare(
+            "SELECT c.conflict_id,s.path FROM conflicts c JOIN snapshots s \
+               ON s.workspace_id=c.workspace_id AND s.version_id=c.target_version_id \
+               AND s.object_id=c.current_object_id \
+             WHERE c.workspace_id=?1 AND c.target_version_id=?2 AND c.status='open' \
+               AND c.metadata_origin='sync' AND c.current_exists=1 AND c.incoming_exists=1 \
+               AND c.current_object_id=?3 AND c.incoming_object_id=?3 \
+               AND c.current_path<>c.incoming_path AND s.path<>c.incoming_path \
+               AND (s.path<>c.current_path \
+                 OR ?4 AND s.latest_moment_id IS NOT c.current_latest_moment_id) \
+             ORDER BY c.conflict_id",
+        )
+        .map_err(SyncError::corrupt)?
+        .query_map(
+            params![
+                payload.workspace_id,
+                payload.target_version_id,
+                file.object_id,
+                new_version
+            ],
+            |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+        )
+        .map_err(SyncError::corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(SyncError::corrupt)?;
+    for (conflict_id, path) in stale {
+        let mut asked = payload.clone();
+        asked.conflict_id = conflict_id;
+        let path_ref = intern_path(&mut asked.paths, &path);
+        let held = imported_live_head(tx, &asked, path_ref)?;
+        show_current_side(tx, &asked, &held)?;
+    }
+    Ok(())
 }
 
 /// How the question here relates to the resolution about its two names.
@@ -3321,18 +3377,26 @@ fn commit_imported_lineage(
         )
         .map_err(map_successor_collab_error)?;
         if reviewed.is_some() {
+            // An answer about two names says nothing about a third one.
+            let names_apart = reviewed_names_apart(payload);
+            let [current_path, incoming_path] =
+                [&payload.current, &payload.incoming].map(|side| &payload.paths[side.path_ref()]);
             let review: Option<String> = tx
                 .query_row(
                     "SELECT l.open_conflict_id FROM ydoc_inactive_lineages l JOIN conflicts c \
                  ON c.workspace_id=l.workspace_id AND c.conflict_id=l.open_conflict_id \
                  WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
-                 AND l.lineage_claim_id=?4 AND c.status='open' AND c.conflict_id<>?5",
+                 AND l.lineage_claim_id=?4 AND c.status='open' AND c.conflict_id<>?5 \
+                 AND (NOT ?6 OR c.current_path IN (?7,?8) AND c.incoming_path IN (?7,?8))",
                     params![
                         key.workspace_id,
                         key.version_id,
                         key.object_id,
                         transition.predecessor_claim_id,
-                        settled_by_caller
+                        settled_by_caller,
+                        names_apart,
+                        current_path,
+                        incoming_path
                     ],
                     |row| row.get(0),
                 )
@@ -3349,7 +3413,8 @@ fn commit_imported_lineage(
                    WHEN incoming_blob_sha256=?6 THEN 'applied-incoming' ELSE 'applied-merged' END \
                  WHERE workspace_id=?1 AND conflict_id IN (SELECT open_conflict_id \
                  FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 \
-                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open' AND conflict_id<>?7",
+                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open' AND conflict_id<>?7 \
+                 AND (NOT ?8 OR current_path IN (?9,?10) AND incoming_path IN (?9,?10))",
                 params![
                     key.workspace_id,
                     key.version_id,
@@ -3357,7 +3422,10 @@ fn commit_imported_lineage(
                     transition.predecessor_claim_id,
                     now_ms,
                     successor.result_sha256,
-                    settled_by_caller
+                    settled_by_caller,
+                    names_apart,
+                    current_path,
+                    incoming_path
                 ],
             )
             .map_err(SyncError::persist)?;
@@ -3794,7 +3862,10 @@ fn open_divergent_result_review(
                 &payload.result,
             )?;
         }
-        return Ok((payload.conflict_id.clone(), false));
+        // That question can't also show text written from both sides.
+        if !missed_an_edit || payload.resolution != ResolutionV1::AppliedMerged {
+            return Ok((payload.conflict_id.clone(), false));
+        }
     }
     let seed = format!(
         "{}\0{}\0{}\0{}",

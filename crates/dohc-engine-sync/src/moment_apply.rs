@@ -1120,7 +1120,6 @@ fn apply_moment_append(
             )
             .map_err(SyncError::corrupt)?;
         let continues_current = head_fast_forward
-            && payload.operation == "write"
             && matches!(decision, ImportedTextHead::Settle)
             && crate::ydoc_apply::asks_about_two_names_in_tx(tx, &complete.key)?;
         if same_branch == Some(false) && !continues_current {
