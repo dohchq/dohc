@@ -166,6 +166,122 @@ describe("metadata-only access checks", () => {
     expect(h.reconcile).not.toHaveBeenCalled();
   });
 
+  describe("when a name ends or starts and the link gives the same level", () => {
+    const check = (h: Awaited<ReturnType<typeof harness>>) =>
+      h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);
+    const refresh = (h: Awaited<ReturnType<typeof harness>>, trigger: "background" | "manual") =>
+      h.invoke(sharedViewAccessOperations.refreshSharedView.channel, { ...payload, trigger });
+    async function openedAs(fromLink: boolean) {
+      const h = await harness();
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink });
+      h.fetchAccess.mockResolvedValue({ access: "edit", fromLink });
+      await refresh(h, "background");
+      expect(h.workspace.shareView!.fromLink).toBe(fromLink);
+      h.fetchInfo.mockClear();
+      return h;
+    }
+
+    it.each([
+      ["a name that ended", false, true],
+      ["a name given to someone who opened the link", true, false],
+    ])("has the next quiet refresh save it: %s", async (_case, before, after) => {
+      const h = await openedAs(before);
+      await check(h);
+      await refresh(h, "background");
+      expect(h.fetchInfo).not.toHaveBeenCalled();
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink: after });
+      h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: after });
+      await check(h);
+      await refresh(h, "background");
+      expect(personalAppsAllowed(h.workspace.shareView)).toBe(!after);
+      // Then quiet refreshes stay cheap, also when a relay doesn't say.
+      h.fetchAccess.mockResolvedValue({ access: "edit" });
+      await check(h);
+      await refresh(h, "background");
+      expect(h.fetchInfo).toHaveBeenCalledOnce();
+    });
+
+    it("ends on the relay's answer when a check or a refresh answers late", async () => {
+      const lateCheck = await openedAs(false);
+      const access = Promise.withResolvers<{ access: "edit"; fromLink: boolean }>();
+      lateCheck.fetchAccess.mockClear();
+      lateCheck.fetchAccess.mockReturnValueOnce(access.promise);
+      const checking = check(lateCheck);
+      await vi.waitFor(() => expect(lateCheck.fetchAccess).toHaveBeenCalledOnce());
+      lateCheck.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
+      await refresh(lateCheck, "manual");
+      access.resolve({ access: "edit", fromLink: false });
+      await checking;
+      expect(lateCheck.workspace.shareView!.fromLink).toBe(true);
+      await refresh(lateCheck, "background");
+      expect(lateCheck.workspace.shareView!.fromLink).toBe(true);
+
+      const lateRefresh = await openedAs(false);
+      const read = Promise.withResolvers<typeof info & { fromLink: boolean }>();
+      lateRefresh.fetchInfo.mockReturnValueOnce(read.promise);
+      const refreshing = refresh(lateRefresh, "manual");
+      await vi.waitFor(() => expect(lateRefresh.fetchInfo).toHaveBeenCalledOnce());
+      lateRefresh.fetchAccess.mockResolvedValue({ access: "edit", fromLink: true });
+      await check(lateRefresh);
+      read.resolve({ ...info, fromLink: false });
+      await refreshing;
+      lateRefresh.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
+      await refresh(lateRefresh, "background");
+      expect(lateRefresh.workspace.shareView!.fromLink).toBe(true);
+    });
+
+    it.each([
+      ["asks for changes", false, true],
+      ["asks for changes", true, false],
+      ["applies changes", false, true],
+      ["applies changes", true, false],
+    ] as const)(
+      "keeps a check's answer while a quiet refresh %s (from a link: %s, then %s)",
+      async (during, before, after) => {
+        const h = await openedAs(before);
+        h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: after });
+        h.fetchInfo.mockResolvedValue({ ...info, fromLink: after });
+        h.probeLog.mockImplementationOnce(async () => {
+          if (during === "asks for changes") await check(h);
+          return { unchanged: false, hasOps: true };
+        });
+        const apply = h.reconcile.getMockImplementation()!;
+        h.reconcile.mockImplementationOnce(async (...args) => {
+          if (during === "applies changes") await check(h);
+          return apply(...args);
+        });
+        await refresh(h, "background");
+        await refresh(h, "background");
+        expect(personalAppsAllowed(h.workspace.shareView)).toBe(!after);
+        await refresh(h, "background");
+        expect(h.fetchInfo).toHaveBeenCalledOnce();
+      },
+    );
+
+    it("still syncs Notices when the refresh it asks for only moves the cursor", async () => {
+      const h = await openedAs(true);
+      h.fetchAccess.mockResolvedValue({ access: "edit", fromLink: false });
+      await check(h);
+      h.reconcile.mockImplementationOnce(async (_lease, _target, _request, onPullCommitted) => {
+        onPullCommitted?.({ cursor: 43, changes: [] });
+        return { kind: "refresh", outcome: { ...outcome, changedPaths: 0, refusedOps: 0 } };
+      });
+      h.syncNotices.mockClear();
+      await refresh(h, "background");
+      expect(h.fetchInfo).toHaveBeenCalledOnce();
+      expect(h.syncNotices).toHaveBeenCalledOnce();
+    });
+
+    it("still lowers the level at once, from one read", async () => {
+      const h = await openedAs(false);
+      h.fetchAccess.mockClear();
+      h.fetchAccess.mockResolvedValue({ access: "view", fromLink: true });
+      expect(await check(h)).toEqual({ status: "current", access: "view" });
+      expect(h.fetchAccess).toHaveBeenCalledOnce();
+      expect(h.workspace.shareView!.grantedSelector.access).toBe("view");
+    });
+  });
+
   describe("when the owner raised this person's level", () => {
     const check = (h: Awaited<ReturnType<typeof harness>>) =>
       h.invoke(sharedViewAccessOperations.checkSharedViewAccess.channel, payload);

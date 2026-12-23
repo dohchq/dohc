@@ -268,7 +268,10 @@ export function createShareInventoryRoutes(
         {
           status: "current",
           access: fileAccessOf(authorized.effectiveSelector),
-          ...(role === undefined ? {} : { role }),
+          // The reader's copy follows this when the grant that decides changes at the same level.
+          ...(role === undefined
+            ? { fromLink: authorized.grant.parentGrantId !== null }
+            : { role }),
           ...(levelChangedBy === null ? {} : { levelChangedBy }),
         },
         200,

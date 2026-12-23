@@ -582,6 +582,72 @@ describe("single-use authenticated link handoff", () => {
   });
 });
 
+describe("a link opened by a person the owner also named on the share", () => {
+  // `setup` names this person at View.
+  const NAMED = "seed-recipient";
+  const opened = async (state: Setup, userId: string) =>
+    json(await state.h(redeemRequest(userId, (await mint(state)).code)));
+  const decided = async (state: Setup, userId: string) => {
+    const detail = await json(await state.h(request(userId, `/sync/shares/${SHARE_ID}`)));
+    const access = await json(await state.h(request(userId, `/sync/shares/${SHARE_ID}/access`)));
+    // The desktop follows both answers, so they never disagree.
+    expect(access).toEqual({
+      status: "current",
+      access: detail.access,
+      fromLink: detail.fromLink,
+    });
+    return { grantId: detail.grantId, access: detail.access, fromLink: detail.fromLink };
+  };
+  const owner = async (state: Setup, path: string, body: Record<string, unknown>) => {
+    const response = await state.h(
+      request(OWNER, `/sync/shares/${SHARE_ID}/grants/${path}`, jsonBody(body)),
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+
+  it.each(["view", "comment"] as const)(
+    "keeps their named level when the link gives %s, until the name ends",
+    async (linked) => {
+      const state = await setup({}, linked);
+      const named = await decided(state, NAMED);
+      expect(named).toMatchObject({ access: "view", fromLink: false });
+      state.now.value += 1_000;
+      const copy = await opened(state, NAMED);
+      expect(copy).toMatchObject({ ok: true, access: linked });
+      expect(copy.grantId).not.toBe(named.grantId);
+      expect(await decided(state, NAMED)).toEqual(named);
+
+      await owner(state, `${String(named.grantId)}/revoke`, { workspaceId: WORKSPACE });
+      expect(await decided(state, NAMED)).toEqual({
+        grantId: copy.grantId,
+        access: linked,
+        fromLink: true,
+      });
+    },
+  );
+
+  it("keeps the level the owner lowered them to when they open the link again", async () => {
+    const state = await setup({}, "comment");
+    const copy = await opened(state, RECIPIENT);
+    expect(await decided(state, RECIPIENT)).toMatchObject({ access: "comment", fromLink: true });
+    const link = state.storage.getShareGrant(String(state.link.grantId))!;
+    await owner(state, `${String(copy.grantId)}/promote`, {
+      workspaceId: WORKSPACE,
+      expectedParentGrantId: link.grantId,
+      expectedParentGeneration: link.generation,
+    });
+    await owner(state, `${String(copy.grantId)}/retune`, {
+      workspaceId: WORKSPACE,
+      access: "view",
+    });
+    const lowered = { grantId: copy.grantId, access: "view", fromLink: false };
+    expect(await decided(state, RECIPIENT)).toEqual(lowered);
+    state.now.value += 1_000;
+    expect((await opened(state, RECIPIENT)).grantId).not.toBe(copy.grantId);
+    expect(await decided(state, RECIPIENT)).toEqual(lowered);
+  });
+});
+
 describe("released Edit handoff", () => {
   it("preserves Edit dependency authority and refuses mint/replay after release is removed", async () => {
     const state = await setup(

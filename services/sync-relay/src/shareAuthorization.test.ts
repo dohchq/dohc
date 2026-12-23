@@ -180,9 +180,6 @@ describe("share authorization", () => {
         storage: receivedAuthorityStorage({
           grants: [dependent],
           otherGrants: currentParent ? [currentParent] : [],
-          onScan: () => {
-            throw new Error("live Edit must not scan other grants");
-          },
         }),
         actorUserId: "recipient-1",
         grantId: dependent.grantId,
@@ -361,6 +358,96 @@ describe("share authorization", () => {
       reason: "denied",
     });
     expect(authorize("propose", storage)).toMatchObject({ ok: true });
+  });
+
+  it("gives a grant opened from a link nothing while the same person is named", () => {
+    const parent: SyncRelayShareGrantRow = {
+      ...grant,
+      grantId: "parent-link",
+      principalKind: "link",
+      principalUserId: null,
+      access: "edit",
+    };
+    // Newer and at a higher level than the name, so it wins without the rule.
+    const dependent: SyncRelayShareGrantRow = {
+      ...grant,
+      grantId: "dependent-grant",
+      access: "edit",
+      createdAtMs: 2000,
+      parentGrantId: parent.grantId,
+    };
+    const named: SyncRelayShareGrantRow = { ...grant, access: "view" };
+    const both = receivedAuthorityStorage({
+      grants: [dependent, named],
+      otherGrants: [parent],
+    });
+    expect(authorize("read", both)).toMatchObject({
+      ok: true,
+      grant: { grantId: named.grantId },
+      effectiveSelector: { access: "view" },
+    });
+    expect(authorize("propose", both)).toEqual({ ok: false, reason: "denied" });
+    expect(authorize("live-edit", both)).toEqual({ ok: false, reason: "denied" });
+    expect(
+      authorizeNamedLiveEditShareGrant({
+        storage: both,
+        actorUserId: "recipient-1",
+        grantId: dependent.grantId,
+      }),
+    ).toMatchObject({ ok: false });
+
+    // A name that is no longer current leaves the link's copy.
+    const endedStorage: AuthorizationStorage = {
+      ...both,
+      getShareGrant: (grantId) =>
+        grantId === named.grantId
+          ? { ...named, status: "revoked", revokedAtMs: 3000 }
+          : both.getShareGrant(grantId),
+    };
+    expect(authorize("propose", endedStorage)).toMatchObject({
+      ok: true,
+      grant: { grantId: dependent.grantId },
+    });
+    // So does a named grant that authorizes nothing, such as a chat level on files.
+    const damaged = { ...named, access: "read-write" };
+    expect(
+      authorize(
+        "propose",
+        receivedAuthorityStorage({ grants: [dependent, damaged], otherGrants: [parent] }),
+      ),
+    ).toMatchObject({ ok: true, grant: { grantId: dependent.grantId } });
+
+    // A storage that can't list the person's grants can't rule a name out, so
+    // it refuses the link's copy and still serves a named grant.
+    const unlisted = (storage: AuthorizationStorage) => ({
+      getShare: storage.getShare,
+      getShareGrant: storage.getShareGrant,
+      workspaces: storage.workspaces,
+      findChannelCreateKind: storage.findChannelCreateKind,
+      canvasListFolders: storage.canvasListFolders,
+    });
+    const linkOnly = receivedAuthorityStorage({ grants: [dependent], otherGrants: [parent] });
+    expect(
+      authorizeNamedLiveEditShareGrant({
+        storage: linkOnly,
+        actorUserId: "recipient-1",
+        grantId: dependent.grantId,
+      }),
+    ).toMatchObject({ ok: true });
+    expect(
+      authorizeNamedLiveEditShareGrant({
+        storage: unlisted(linkOnly),
+        actorUserId: "recipient-1",
+        grantId: dependent.grantId,
+      }),
+    ).toMatchObject({ ok: false });
+    expect(
+      authorizeNamedLiveEditShareGrant({
+        storage: unlisted(storageFixture()),
+        actorUserId: "recipient-1",
+        grantId: grant.grantId,
+      }),
+    ).toMatchObject({ ok: true });
   });
 
   it("refuses wrong actors and lost granter ownership", () => {
