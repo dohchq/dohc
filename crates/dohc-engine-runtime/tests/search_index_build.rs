@@ -166,11 +166,13 @@ async fn a_first_search_waits_while_the_wal_is_full_but_a_cancelled_one_does_not
         .expect("fill the WAL");
 
     let (found, ()) = tokio::join!(search(&actor, scratch.path(), "firstneedle"), async {
+        // The first search is building by now, so this one can only wait.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         let token = CancellationToken::new();
         let (cancelled, ()) = tokio::join!(
             search_until(&actor, scratch.path(), "firstneedle", token.clone()),
             async {
-                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
                 token.cancel();
             }
         );

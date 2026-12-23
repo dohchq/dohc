@@ -851,6 +851,24 @@ pub(crate) fn is_search_index_certified(
     Ok(stored_state == Some((current_degraded, true)))
 }
 
+/// Whether chat rows may still be missing because a build has not finished. Chat
+/// rows are shared by all versions, so one finished version has them all.
+pub(super) fn is_chat_index_building(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<bool, SearchError> {
+    Ok(conn.query_row(
+        "SELECT COALESCE(MAX(indexed_at_ms = ?2) > MAX(indexed_at_ms = ?3), 0) \
+         FROM engine_search_index_state WHERE workspace_id = ?1",
+        params![
+            workspace_id,
+            SEARCH_INDEX_BUILDING,
+            SEARCH_INDEX_CERTIFICATION
+        ],
+        |row| row.get(0),
+    )?)
+}
+
 /// Build the whole index at once, for a caller that owns the connection. The
 /// actor builds in steps instead so that writes don't wait.
 pub fn ensure_search_index_for_version(
@@ -1196,7 +1214,13 @@ mod tests {
         };
         let quiet = Home::new();
         seed(&quiet);
-        let steps = quiet.build(|_| {});
+        let chat_search = || {
+            let query = crate::search::query_chat_messages_granular_bounded;
+            query(&quiet.conn, "w", "Sam", 100, 10_000).unwrap()
+        };
+        let steps = quiet.build(|_| assert!(chat_search().incomplete));
+        assert!(!chat_search().incomplete);
+        assert_eq!(chat_search().results.len(), 2);
         assert!(steps > 10, "a build this size takes many steps: {steps}");
 
         for at in 1..=steps {

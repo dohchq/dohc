@@ -325,7 +325,7 @@ impl EngineService {
         }
         Ok(json!({
             "results": &row_values[..included],
-            "saturated": batch.saturated_by_bytes
+            "saturated": batch.incomplete
                 || saturated_by_limit
                 || included < row_values.len(),
         }))

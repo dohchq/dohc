@@ -37,6 +37,12 @@ impl ActorHandle {
                     }
                     store
                         .read_with(|conn| {
+                            let incomplete = || {
+                                page_needs_index(conn, &root, &workspace, &version, &query, limit)
+                            };
+                            if incomplete()? {
+                                return Ok(None);
+                            }
                             let page = search_indexed_page(
                                 conn,
                                 &root,
@@ -48,11 +54,9 @@ impl ActorHandle {
                                 after,
                                 &options,
                             )?;
-                            // Asked last, so that a policy change during the
+                            // Asked again, so that a policy change during the
                             // read builds and reads again.
-                            let incomplete =
-                                page_needs_index(conn, &root, &workspace, &version, &query, limit)?;
-                            Ok::<_, SearchError>((!incomplete).then_some(page))
+                            Ok::<_, SearchError>((!incomplete()?).then_some(page))
                         })
                         .map_err(RuntimeError::from)
                 })
