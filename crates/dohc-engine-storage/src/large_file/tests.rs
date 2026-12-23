@@ -415,6 +415,29 @@ fn a_full_disk_is_named_and_leaves_the_store_as_it_was() {
     assert_eq!(read(&store, &kept).unwrap().unwrap(), b"small");
 }
 
+/// Capture goes on after damage it cannot repair. It must not when the partial
+/// repair is still in its transaction.
+#[test]
+fn a_failed_rollback_is_not_reported_as_damage() {
+    let conn = Connection::open_in_memory().unwrap();
+    let tx = conn.unchecked_transaction().unwrap();
+    let rolled_back = atomically(&tx, || Err(damaged("sha")));
+    assert!(matches!(
+        rolled_back,
+        Err(StorageError::BlobIntegrity { .. })
+    ));
+    let still_there = atomically(&tx, || {
+        // The savepoint is gone, so nothing can roll back to it.
+        tx.execute_batch("RELEASE large_file").unwrap();
+        Err(damaged("sha"))
+    });
+    assert!(!tx.is_autocommit());
+    assert!(matches!(
+        still_there,
+        Err(StorageError::PersistFailed { .. })
+    ));
+}
+
 /// Another connection changes the stored form after each step of a read in
 /// turn. The read returns the whole content or none, never a false error.
 #[test]

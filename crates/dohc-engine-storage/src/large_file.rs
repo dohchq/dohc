@@ -226,7 +226,9 @@ fn damaged(sha256: &str) -> StorageError {
 
 /// Run `write` so that it applies whole or not at all, inside the caller's
 /// transaction or without one. SQLite can end the whole transaction itself
-/// when the disk is full, and then there is nothing left to roll back.
+/// when the disk is full, and then there is nothing left to roll back. If the
+/// rollback fails, its error replaces the first one: a caller can go on after
+/// some errors, but not with part of `write` still in its transaction.
 fn atomically(
     conn: &Connection,
     write: impl FnOnce() -> Result<(), StorageError>,
@@ -238,8 +240,10 @@ fn atomically(
             .map_err(StorageError::persist)
     });
     if written.is_err() && !conn.is_autocommit() {
-        // The first error says what went wrong.
-        let _ = conn.execute_batch("ROLLBACK TO large_file; RELEASE large_file");
+        conn.execute_batch("ROLLBACK TO large_file; RELEASE large_file")
+            .map_err(|source| StorageError::PersistFailed {
+                source: Some(Box::new(source)),
+            })?;
     }
     written
 }
@@ -249,7 +253,8 @@ fn atomically(
 /// repaired. Content that does not match the claim is
 /// [`StorageError::BlobIntegrity`]. A failed put adds nothing. After any other
 /// error the caller must also stop writing in `tx`, because a full disk can
-/// end the transaction itself.
+/// end the transaction itself. [`StorageError::StateCorrupt`] is the exception
+/// while `tx.is_autocommit()` is still false.
 pub fn put_file_blob(
     tx: &Transaction<'_>,
     claimed_sha256: &str,
