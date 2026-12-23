@@ -824,11 +824,12 @@ async function kill(pc: Computer) {
   await delay(2_000);
 }
 /** Whether a value waits in the app's own file of unsent rows. */
-function waitsOnDisk(pc: Computer, text: string): boolean {
-  return readdirSync(pc.profile, { recursive: true })
+function waitsOnDisk(root: string, text: string): boolean {
+  // A Collection's copy lives in its workspace, not in the app's profile.
+  return readdirSync(join(root, ".dohc", "local"), { recursive: true })
     .map(String)
     .filter((path) => path.endsWith("offline-writes.json"))
-    .some((path) => readFileSync(join(pc.profile, path), "utf8").includes(text));
+    .some((path) => readFileSync(join(root, ".dohc", "local", path), "utf8").includes(text));
 }
 const listId = (page: Page, workspaceId: string, name: string) =>
   page.evaluate(
@@ -883,7 +884,7 @@ test(`rows survive the app dying after ${group}`, async () => {
       const names = [`New ${index + 1}`, `Edit ${index + 1}`];
       const before = `Before ${index + 1}`, fresh = `Fresh row ${index + 1}`, edited = `After ${index + 1}`;
       try {
-        await createCanvas(pc.page);
+        const canvasTitle = await createCanvas(pc.page);
         for (const name of names) await createCanvasList(pc.page, name);
         const [adds, edits] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
         // Both lists have to clear the toolbar at the bottom of the window.
@@ -913,13 +914,18 @@ test(`rows survive the app dying after ${group}`, async () => {
         result.newList = oneLine(await adds.innerText());
         result.editList = oneLine(await edits.innerText());
         if (item.server) result.hits = await Promise.all(ids.map(async (id) => (await fault(id)).hits));
-        result.newOnDisk = waitsOnDisk(pc, fresh);
-        result.editOnDisk = waitsOnDisk(pc, edited);
+        result.newOnDisk = waitsOnDisk(home.rootPath, fresh);
+        result.editOnDisk = waitsOnDisk(home.rootPath, edited);
         await kill(pc);
         if (item.server) for (const id of ids) await fault(id, "none");
         if (item.cut) network(pc, true);
         await launch(pc);
         await ready(pc.page);
+        // Ended this way, the app can open on the canvas used before.
+        result.reopenedOn = await pc.page.locator("[data-current-canvas]").getAttribute("aria-label");
+        if (result.reopenedOn !== canvasTitle)
+          await pc.page.getByRole("navigation", { name: "Open canvases" }).getByRole("button", { name: canvasTitle, exact: true }).click();
+        result.canvas = canvasTitle;
         const [addsNow, editsNow] = names.map((name) => canvasWidget(pc.page, name)) as [ReturnType<typeof canvasWidget>, ReturnType<typeof canvasWidget>];
         await expect(editsNow).toContainText(/Before|After/u, { timeout: 90_000 });
         const shows = (list: ReturnType<typeof canvasWidget>, text: string) =>

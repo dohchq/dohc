@@ -600,8 +600,13 @@ export async function createCanvas(page: Page) {
   await expect(
     page.locator(`[data-current-canvas]:not([data-current-canvas="${before}"]) .cv-stage`),
   ).toBeVisible();
-  await current.locator(".cv-welcome").getByRole("button", { name: "Room", exact: true }).click();
-  await expect(current.getByTestId("chats-lane-composer")).toBeVisible();
+  // On some Mac runners the driver calls these drawn buttons hidden, so the mouse clicks where they are.
+  const room = current.locator(".cv-welcome").getByRole("button", { name: "Room", exact: true });
+  await expect(async () => {
+    const box = (await room.count()) ? await room.evaluate((el) => el.getBoundingClientRect().toJSON() as DOMRect) : null;
+    if (box) await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+    await expect(current.getByTestId("chats-lane-composer")).toBeVisible({ timeout: 3_000 });
+  }).toPass({ timeout: 45_000 });
   return (await current.getAttribute("aria-label"))!;
 }
 
