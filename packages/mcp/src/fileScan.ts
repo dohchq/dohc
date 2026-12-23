@@ -177,6 +177,7 @@ export interface FileScan {
 function startWorker(settings: ScanSettings, probeBytes: number) {
   const worker = new Worker(workerSource(), {
     eval: true,
+    execArgv: [],
     workerData: { settings, probeBytes, binarySkip: BINARY_SKIP },
   });
   // A worker answers in the order it got the files.

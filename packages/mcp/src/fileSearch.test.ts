@@ -372,9 +372,10 @@ describe("dohc_search_files", () => {
     it("finds the same matches and skips as a search of each folder", async () => {
       const odd = {
         "photo.jpg": "needle",
-        "large.md": "needle".repeat(400),
+        "large.md": "needle".repeat(4000),
         "zeros.txt": "needle\0",
-        "late.txt": `needle ${"x".repeat(1500)}\0`,
+        "late.txt": `needle ${"x".repeat(9000)}\0`,
+        "long.md": `${"x\n".repeat(9000)}needle`,
         "none.md": "nothing here",
         "empty.md": "",
         "many.md": "needle needle\n\nNEEDLE",
@@ -391,7 +392,7 @@ describe("dohc_search_files", () => {
         { query: "Needle", caseSensitive: true },
         { query: "a" },
       ]) {
-        const args = { maxResults: 1000, maxFileBytes: 2000, ...query };
+        const args = { maxResults: 1000, maxFileBytes: 20_000, ...query };
         const each = [];
         for (const path of await readdir(ctx.root)) each.push(await found({ ...args, path }));
         expect(threads.started).toEqual([]);
