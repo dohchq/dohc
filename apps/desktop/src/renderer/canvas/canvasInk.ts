@@ -1,28 +1,23 @@
 import {
   createIncrementalSceneFold,
   insertElementRevision,
+  keysAbove,
+  putSceneAsset,
+  revisionDominates,
   validateSceneElements,
   type ElementSnapshot,
+  type SceneAsset,
 } from "@dohc/excalidraw-scene";
 import { drawingRevisions } from "@dohc/excalidraw-scene/agent";
-import type { CanvasMark, DrawingElementInput } from "@dohc/workspace-contracts/drawing";
+import type { CanvasMark } from "@dohc/workspace-contracts/drawing";
 import type * as Y from "yjs";
 import type { z } from "zod";
-import { anchorPoint, inkScene, penLine, type Mark } from "@dohc/excalidraw-scene/canvas";
+import { inkScene, type Mark } from "@dohc/excalidraw-scene/canvas";
 export { inkScene, type Mark };
 import type { Bounds, Placement, Point } from "./types";
 
-export type InkTool = "Pen" | "Arrow" | "Rectangle" | "Ellipse" | "Text" | "Erase" | "Select";
 type Binding = z.infer<typeof CanvasMark>;
 type Anchor = NonNullable<Binding["start"]>;
-export function bounds(a: Point, b: Point): Bounds {
-  return {
-    x: Math.min(a.x, b.x),
-    y: Math.min(a.y, b.y),
-    width: Math.abs(a.x - b.x),
-    height: Math.abs(a.y - b.y),
-  };
-}
 export function intersects(a: Bounds, b: Bounds) {
   return (
     a.x <= b.x + b.width && b.x <= a.x + a.width && a.y <= b.y + b.height && b.y <= a.y + a.height
@@ -52,53 +47,19 @@ export function snap(at: Point, cards: readonly Placement[], radius: number): An
   }
   return nearest;
 }
-export function createMark(
-  tool: InkTool,
-  points: Point[],
-  color: string,
-  cards: readonly Placement[],
-  folder: string,
-  radius: number,
-  text?: string,
-  fill?: string,
-  containerId?: string,
-) {
-  const first = points[0]!,
-    last = points.at(-1)!;
-  const bind: Binding = { folder, version: 1 };
-  let input: DrawingElementInput;
-  if (tool === "Arrow" || tool === "Pen") {
-    if (tool === "Arrow") {
-      const start = snap(first, cards, radius),
-        end = snap(last, cards, radius);
-      if (start) bind.start = start;
-      if (end) bind.end = end;
-      points = [anchorPoint(start, cards) ?? first, anchorPoint(end, cards) ?? last];
-    }
-    input = { ...penLine(points), type: tool === "Pen" ? "line" : "arrow" };
-  } else if (tool === "Text") {
-    input = { type: "text", x: first.x, y: first.y, text, containerId };
-  } else {
-    input = { type: tool === "Ellipse" ? "ellipse" : "rectangle", ...bounds(first, last) };
-  }
+
+export function revise(e: ElementSnapshot, base = e): ElementSnapshot {
   return {
-    input: {
-      ...input,
-      strokeColor: color,
-      ...(fill && ["Rectangle", "Ellipse"].includes(tool) ? { backgroundColor: fill } : {}),
-    },
-    bind,
+    ...e,
+    version: base.version + 1,
+    versionNonce: crypto.getRandomValues(new Uint32Array(1))[0]! >>> 1,
+    updated: Date.now(),
   };
 }
 
-type Step = { before: ElementSnapshot[]; after: ElementSnapshot[] };
-export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
+export type LiveInk = ReturnType<typeof liveInk>;
+export function liveInk(doc: Y.Doc, folder: string) {
   const fold = createIncrementalSceneFold(doc);
-  const undo: Step[] =
-      first && first.after.every((e) => fold.element(e.id)?.versionNonce === e.versionNonce)
-        ? [first]
-        : [],
-    redo: Step[] = [];
   const current = () => fold.current().elements;
   // The fold above is current. Until the first subscriber, one self-removing
   // listener notes whether a transaction made it stale, so that subscriber
@@ -122,50 +83,29 @@ export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
       for (const e of written) insertElementRevision(doc, e);
     });
   }
+  // Returns the undo, which refuses once anyone has changed what it would put back.
   function commit(after: ElementSnapshot[]) {
-    const before = after.map((e) => fold.element(e.id) ?? { ...e, isDeleted: true });
+    const before = after.map((e) => fold.element(e.id)!);
     publish(after);
-    undo.push({ before, after });
-    redo.length = 0;
-  }
-  function revise(e: ElementSnapshot, base: ElementSnapshot) {
-    return {
-      ...e,
-      version: base.version + 1,
-      versionNonce: crypto.getRandomValues(new Uint32Array(1))[0]! >>> 1,
-      updated: Date.now(),
-    };
-  }
-  function reverse(from: Step[], to: Step[]) {
-    const step = from.at(-1);
-    if (!step) return;
-    const restored = step.before.map((e, i) => {
-      const expected = step.after[i]!;
-      const now = fold.element(e.id);
-      if (!now || now.version !== expected.version || now.versionNonce !== expected.versionNonce)
-        throw Error("This mark changed elsewhere. Your undo would overwrite another edit.");
-      return revise(e, now);
-    });
-    publish(restored);
-    from.pop();
-    // Earlier steps for this mark now refer to the revision that undo just restored.
-    for (const [i, e] of restored.entries()) {
-      const prior = from.findLast((s) => s.after.some((a) => a.id === e.id));
-      const before = step.before[i]!;
-      if (prior)
-        prior.after = prior.after.map((a) =>
-          a.id === e.id && a.version === before.version && a.versionNonce === before.versionNonce
-            ? e
-            : a,
-        );
-    }
-    to.push({ before: step.after, after: restored });
+    return () =>
+      publish(
+        before.map((e, i) => {
+          const now = fold.element(e.id);
+          if (now?.version !== after[i]!.version || now.versionNonce !== after[i]!.versionNonce)
+            throw Error("This mark changed elsewhere. Your undo would overwrite another edit.");
+          return revise(e, now);
+        }),
+      );
   }
   return {
+    doc,
     current,
-    undo,
-    redo,
-    reverse,
+    // The whole Sketch, with where its images are stored.
+    scene: () => fold.current(),
+    element: (id: string) => fold.element(id),
+    addAsset(asset: SceneAsset) {
+      doc.transact(() => putSceneAsset(doc, asset));
+    },
     subscribe(notify: () => void) {
       const listener = { notify };
       if (!listeners.size) {
@@ -181,32 +121,23 @@ export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
         stale = true;
       };
     },
-    add(mark: ReturnType<typeof createMark>) {
-      const id = crypto.randomUUID();
-      const written = drawingRevisions(current(), { add: [{ ...mark.input, id }] }, Date.now());
-      commit(written.map((e) => (e.id === id ? { ...e, customData: { dohc: mark.bind } } : e)));
+    // Saves what someone drew. A revision the drawing already has, or has moved
+    // past, changes nothing, and neither does deleting what was never saved.
+    write(elements: readonly ElementSnapshot[]) {
+      const written = elements.filter((e) => {
+        const now = fold.element(e.id);
+        if (!now) return !e.isDeleted;
+        return (
+          !(now.version === e.version && now.versionNonce === e.versionNonce) &&
+          !revisionDominates(now, e.version, e.versionNonce)
+        );
+      });
+      if (written.length) publish(written);
     },
-    relabel(mark: Mark, text: string) {
-      commit(
-        drawingRevisions(
-          current(),
-          { update: [{ id: mark.id, expectedVersion: mark.version, text }] },
-          Date.now(),
-        ),
-      );
-    },
-    erase(marks: Mark[]) {
-      commit(
-        drawingRevisions(
-          current(),
-          { delete: marks.map(({ id, version }) => ({ id, expectedVersion: version })) },
-          Date.now(),
-        ),
-      );
-    },
-    review(marks: Mark[], cards: readonly Placement[], keep: boolean) {
+    // Keeps or dismisses one suggestion. Returns the undo.
+    review(marks: readonly Mark[], cards: readonly Placement[], keep: boolean) {
       const suggestion = marks[0]?.proposal;
-      if (!suggestion) return;
+      if (!suggestion) throw Error("There is no suggestion to review.");
       const members = inkScene(current(), cards, folder).filter((m) => m.proposal === suggestion);
       if (
         members.length !== marks.length ||
@@ -221,14 +152,15 @@ export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
         );
         if (written.some((e) => !members.some((m) => m.id === e.id)))
           throw Error("This suggestion is linked to other marks. Review it in the Sketch.");
-        commit(written);
-        return;
+        return commit(written);
       }
-      commit(
-        marks.map((m) => {
+      // People draw without seeing where a suggestion sits in the order, so a
+      // kept one goes on top instead of sharing a place with a newer mark.
+      const keys = keysAbove(current(), members.length);
+      return commit(
+        members.map((m, i) => {
           const e = fold.element(m.id);
-          if (!e || e.version !== m.version || e.isDeleted)
-            throw Error("This suggestion changed. Review it again.");
+          if (!e || e.isDeleted) throw Error("This suggestion changed. Review it again.");
           const bind: Binding = { folder, version: 1 };
           if (m.type === "arrow" && m.points.length > 1) {
             const start = snap(m.points[0]!, cards, 12),
@@ -237,16 +169,14 @@ export function liveInk(doc: Y.Doc, folder: string, first?: Step) {
             if (end) bind.end = end;
           }
           const extra = e.customData;
-          return revise(
-            {
-              ...e,
-              customData: {
-                ...(extra && typeof extra === "object" && !Array.isArray(extra) ? extra : {}),
-                dohc: bind,
-              },
+          return revise({
+            ...e,
+            index: keys[i]!,
+            customData: {
+              ...(extra && typeof extra === "object" && !Array.isArray(extra) ? extra : {}),
+              dohc: bind,
             },
-            e,
-          );
+          });
         }),
       );
     },

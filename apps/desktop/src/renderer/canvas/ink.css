@@ -1,32 +1,40 @@
-.cv-ink-surface{
- position:absolute; inset:0; width:100%;height:100%;pointer-events:none;
- touch-action:none;overflow:clip;
-}
-.cv-ink-surface[data-tool]{pointer-events:auto;cursor:crosshair}
-.cv-ink-surface[data-tool=Text]{cursor:text}
-.cv-ink-surface[data-tool=Erase] .cv-ink-hit {pointer-events:stroke}
-.cv-ink-world {transform-origin:0 0}
-.cv-ink-label,.cv-ink-input {font:20px/1.25 CanvasHand,sans-serif}
-.cv-ink-input {width:100%;background:var(--cv-card);color:var(--cv-ink);padding:4px 8px;border-radius:8px}
+.cv-ink-surface {position:absolute;inset:0;pointer-events:none;overflow:clip}
+.cv-ink-world {position:absolute;top:0;left:0;width:0;height:0;transform-origin:0 0}
+.cv-ink-world svg {position:absolute;top:0;left:0;overflow:visible}
+/* The editor draws the same marks, so only one of the two shows. */
+.cv-ink-surface[data-editing] .cv-ink-marks {visibility:hidden}
+.cv-ink-near {position:absolute;top:0;left:0;border:2.7px solid var(--cv-accent);border-radius:18px;box-sizing:border-box}
+
+.cv-draw-layer {position:absolute;inset:0;isolation:isolate;visibility:hidden;pointer-events:none}
+.cv-draw-layer[data-shown] {visibility:visible}
+.cv-draw {position:absolute;inset:0;touch-action:none}
+.cv-draw[data-on] {pointer-events:auto}
+.cv-stage[data-cv-ink-active]:has(.cv-draw[data-on]) :is(webview,iframe) {pointer-events:none}
+
 .cv-ink-tools {position:absolute;top:70px;left:50%;transform:translateX(-50%);display:flex;align-items:center;justify-content:center;gap:2px;padding:5px;max-width:calc(100% - 24px);width:max-content;flex-wrap:wrap;border-radius:16px}
 .cv-ink-tools .cv-btn {padding:4px 8px}
 .cv-ink-tools span {margin-inline:5px}
-.cv-ink-tools .cv-icon[aria-pressed=true]{color:light-dark(#186752,#bcecdd);background:light-dark(#d9ecdb,#344d46)}
-.cv-ink-rule {width:1px;height:19px;background:var(--cv-line)}
-.cv-ink-tools .cv-ink-color {width:23px}
-.cv-ink-tools .cv-ink-color[aria-pressed=true]{background:transparent}
-.cv-ink-color i {background:currentColor;width:15px;height:15px;border-radius:50%}
-.cv-ink-color[aria-pressed=true] i {outline:1px solid currentColor;outline-offset:2px}
-/* Marks set their ink as the SVG color attribute. The rules below still win for the palette. */
-.cv-stage :where(.cv-ink-color) [data-ink]{color:var(--mark)}
-.cv-stage [data-ink="#203b39"]{color:light-dark(#203b39,#fff6dd)}
-.cv-stage [data-ink="#186752"]{color:light-dark(#186752,#85e7c8)}
-.cv-stage [data-ink="#326eac"]{color:light-dark(#326eac,#94bffc)}
-.cv-stage [data-ink="#bf4c34"]{color:light-dark(#bf4c34,#ff9c85)}
-.cv-stage[data-cv-ink-active]:has(.cv-ink-surface[data-tool]) :is(webview,iframe){pointer-events:none}
+.cv-ink-tools[data-drawing] {left:auto;right:12px;transform:none}
 
-.cv-stage[data-cv-has-expanded] :is(.cv-ink-surface,.cv-ink-tools), [data-current-canvas]:has(.cv-ink-surface [data-mark]) > .cv-welcome { display:none }
-.cv-ink-surface [data-suggestion] text {text-decoration:underline dashed;text-underline-offset:4px}
+.cv-stage[data-cv-has-expanded] :is(.cv-ink-surface,.cv-draw-layer,.cv-ink-tools), [data-current-canvas]:has(.cv-ink-surface[data-marks]) > .cv-welcome {display:none}
 
-.cv-ink-selection {pointer-events:none}
-.cv-stage [data-ink="#1e1e1e"]{color:var(--cv-ink)}
+/* Excalidraw's own chrome, inside the canvas's. The canvas has its own zoom,
+ * menu and search, and leaves out sticky notes and web embeds. Web embeds and
+ * Mermaid share a test id, and the embed comes first. */
+.cv-draw .excalidraw .layer-ui__wrapper {inset:62px 0 1px;height:auto}
+.cv-draw .excalidraw :is(
+ .main-menu-trigger, .default-sidebar-trigger, .sidebar-trigger, .help-icon, .zoom-actions, .scroll-back-to-content,
+ [data-testid=toolbar-stickynote], .ToolIcon:has([data-testid=toolbar-stickynote]),
+ [data-testid=toolbar-embeddable]:has(+ [data-testid=toolbar-autoshape])
+) {display:none}
+/* The canvas's footer takes the bottom corner at these widths, as in shell.css. */
+@media (max-width:1100px) {.cv-draw .excalidraw .layer-ui__wrapper {bottom:62px}}
+@media (max-width:890px) {.cv-ink-tools[data-drawing] {top:auto;bottom:76px}}
+@media (max-width:660px) {
+ .cv-draw .excalidraw .layer-ui__wrapper {bottom:122px}
+ .cv-ink-tools[data-drawing] {bottom:138px}
+}
+/* The compact editor puts its toolbar at the bottom instead. */
+.cv-draw .excalidraw .App-bottom-bar {bottom:122px}
+.cv-draw .excalidraw .App-top-bar {top:62px}
+.cv-stage:has(.App-bottom-bar) > .cv-ink-tools[data-drawing] {top:70px;bottom:auto}

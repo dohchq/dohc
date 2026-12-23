@@ -4,11 +4,13 @@ import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { CanvasStage } from "./CanvasStage";
-import type { Bounds, Placement } from "./types";
+import type { Bounds, CameraLink, Placement } from "./types";
 
 const drawn = vi.hoisted(() => vi.fn());
+const ink = vi.hoisted(() => ({ camera: null as unknown }));
 vi.mock("./CanvasInkLayer", () => ({
-  CanvasInk: (props: { placements: Placement[]; sliding: boolean }) => {
+  CanvasInk: (props: { placements: Placement[]; sliding: boolean; camera: CameraLink }) => {
+    ink.camera = props.camera;
     drawn(Object.fromEntries(props.placements.map((p) => [p.id, p.bounds.x])), props.sliding);
     return null;
   },
@@ -371,4 +373,36 @@ it("grows a sliding widget from where it is on screen", () => {
   expect(motions[0]!.frames[0]).toEqual({
     transform: `translate(${from}px, -350px) scale(0.125)`,
   });
+});
+
+it("shares its camera with the drawing editor both ways", () => {
+  const onCamera = vi.fn();
+  const { stage, frame, show } = setup([card("a", 0)], { onCamera });
+  const camera = ink.camera as CameraLink;
+  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
+  const moved = vi.fn();
+  const stop = camera.subscribe(moved);
+  expect(camera.get()).toEqual({ x: 0, y: 0, zoom: 1 });
+
+  // The editor's own hand tool moves the widgets in the same frame.
+  act(() => camera.follow({ x: 40, y: -20, zoom: 1 }));
+  expect(plane.style.transform).toBe("translate(40px, -20px) scale(1)");
+  expect(moved).toHaveBeenCalled();
+  // It zooms further than the canvas does, so it gets the canvas's limit back.
+  act(() => camera.follow({ x: 40, y: -20, zoom: 20 }));
+  expect(camera.get().zoom).toBe(3);
+
+  moved.mockClear();
+  act(() => camera.follow({ x: 0, y: 0, zoom: 1 }));
+  fireEvent.wheel(stage, { deltaX: 40 });
+  frame(30);
+  expect(camera.get().x).toBeLessThan(0);
+  expect(moved.mock.calls.length).toBeGreaterThan(1);
+  stop();
+
+  // With a widget expanded, the canvas stays where it was.
+  const at = camera.get();
+  show({ expandedId: "a" });
+  act(() => camera.follow({ x: 500, y: 500, zoom: 1 }));
+  expect(camera.get()).toEqual(at);
 });

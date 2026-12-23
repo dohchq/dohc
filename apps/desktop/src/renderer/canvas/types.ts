@@ -12,6 +12,13 @@ import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
 export type Camera = Point & { zoom: number };
+// How the drawing editor shares the stage's camera.
+export type CameraLink = {
+  get(): Camera;
+  // Heard each time the stage paints, once it has moved.
+  subscribe(listener: () => void): () => void;
+  follow(camera: Camera): void;
+};
 // `identity` names a lasting problem, so its row can be taken back once it's fixed.
 // `details` go into Copy details, such as the cause a check reported and its log.
 export type Report = (

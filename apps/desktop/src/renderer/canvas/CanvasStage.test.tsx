@@ -664,6 +664,95 @@ it("saves nothing when a widget snaps back to where it started at a fractional z
   expect(onMove).not.toHaveBeenCalled();
 });
 
+// jsdom has no drag events.
+class FakeDragEvent extends MouseEvent {
+  dataTransfer: unknown;
+  constructor(type: string, init: MouseEventInit & { dataTransfer?: unknown }) {
+    super(type, init);
+    this.dataTransfer = init.dataTransfer;
+  }
+}
+beforeEach(() => vi.stubGlobal("DragEvent", FakeDragEvent));
+afterEach(() => vi.unstubAllGlobals());
+
+// Stands in for the drawing editor CanvasInk puts over the canvas.
+function editorOver(stage: HTMLElement) {
+  const draw = document.createElement("div");
+  draw.className = "cv-draw";
+  draw.dataset.on = "";
+  const [paper, panel] = [document.createElement("canvas"), document.createElement("div")];
+  draw.append(paper, panel);
+  stage.append(draw);
+  return { draw, paper, panel };
+}
+
+it("gives the drawing editor its presses and panels, and keeps the wheel over the drawing", () => {
+  vi.useFakeTimers();
+  const { stage, camera } = setup(undefined, false);
+  const { draw, paper, panel } = editorOver(stage);
+  const heard = vi.fn();
+  paper.addEventListener("wheel", heard);
+
+  fireEvent.pointerDown(paper, { ...press, clientX: 200, clientY: 200 });
+  fireEvent.pointerMove(stage, { ...press, clientX: 260, clientY: 260 });
+  fireEvent.pointerUp(stage, { ...press, clientX: 260, clientY: 260 });
+  fireEvent.wheel(panel, { deltaY: 40 });
+  act(() => vi.advanceTimersByTime(400));
+  expect(camera.current).toEqual(initial);
+
+  fireEvent.wheel(paper, { deltaX: 40 });
+  act(() => vi.advanceTimersByTime(400));
+  expect(camera.current.x).toBeLessThan(initial.x);
+  expect(heard).not.toHaveBeenCalled();
+  draw.remove();
+});
+
+it("leaves pictures dropped on the drawing to the editor and takes every other file", () => {
+  const { stage, onDropFiles } = setup();
+  const { draw, paper } = editorOver(stage);
+  const drop = (file: File) => {
+    const items = [{ kind: "file", type: file.type }];
+    fireEvent(
+      paper,
+      Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
+        dataTransfer: { types: ["Files"], files: [file], items },
+      }),
+    );
+  };
+  const picture = new File(["bytes"], "stall.png", { type: "image/png" });
+  drop(picture);
+  expect(onDropFiles).not.toHaveBeenCalled();
+  const notes = new File(["bytes"], "notes.txt", { type: "text/plain" });
+  drop(notes);
+  expect(onDropFiles).toHaveBeenLastCalledWith([notes], { x: 20, y: 480 });
+  // A drawing that can't change leaves pictures to the canvas too.
+  delete draw.dataset.on;
+  drop(picture);
+  expect(onDropFiles).toHaveBeenLastCalledWith([picture], { x: 20, y: 480 });
+  draw.remove();
+});
+
+it("adds the marks a dropped picture carries instead of opening it over the drawing", () => {
+  const { stage } = setup();
+  const { draw, paper } = editorOver(stage);
+  const heard: boolean[] = [];
+  paper.addEventListener("drop", (event) => heard.push(event.shiftKey));
+  const picture = new File(["bytes"], "stall.png", { type: "image/png" });
+  const dataTransfer = {
+    types: ["Files"],
+    files: [picture],
+    items: [{ kind: "file", type: picture.type }],
+  };
+  fireEvent(
+    paper,
+    Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
+      dataTransfer,
+    }),
+  );
+  expect(heard).toEqual([true]);
+  draw.remove();
+});
+
 it("moves only the ink layer with the plane, without restyling the whole stage", () => {
   vi.useFakeTimers();
   const { stage, ref } = setup(undefined, false);

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { modalFocusableElements, trapModalTabKey } from "./modalFocus";
+import { hasBlockingModal, modalFocusableElements, trapModalTabKey } from "./modalFocus";
 
 afterEach(() => document.body.replaceChildren());
 
@@ -68,4 +68,15 @@ describe("modal focus with native summaries", () => {
       expect(document.activeElement).toBe(second);
     },
   );
+});
+
+it("does not count the drawing editor's color rows as a dialog", () => {
+  const editor = dialogWith(
+    `<div class="color-picker-container" role="dialog" aria-modal="true"></div>`,
+  );
+  editor.className = "excalidraw";
+  expect(hasBlockingModal()).toBe(false);
+  // A real dialog of the editor's still counts.
+  editor.insertAdjacentHTML("beforeend", `<div role="dialog" aria-modal="true"></div>`);
+  expect(hasBlockingModal()).toBe(true);
 });

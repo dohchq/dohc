@@ -104,7 +104,11 @@ export function modalFocusableElements(container: HTMLElement): HTMLElement[] {
   });
 }
 
-const BLOCKING_MODAL_SELECTOR = "[aria-modal='true'], [data-dohc-modal='true']";
+// Excalidraw marks the color rows in its side panel as modal dialogs, though
+// they block nothing and stay on screen while someone draws.
+export const NOT_COLOR_ROW = ":not(.excalidraw .color-picker-container)";
+export const MODAL_SELECTOR = `[aria-modal='true']${NOT_COLOR_ROW}`;
+const BLOCKING_MODAL_SELECTOR = `${MODAL_SELECTOR}, [data-dohc-modal='true']`;
 
 export function hasBlockingModal() {
   return document.querySelector(BLOCKING_MODAL_SELECTOR) !== null;

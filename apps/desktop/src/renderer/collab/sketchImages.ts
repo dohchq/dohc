@@ -76,7 +76,7 @@ function pendingFor(doc: Y.Doc): PendingImages {
 }
 
 export function createSketchImages(input: {
-  scene: ExcalidrawSceneBinding;
+  scene: Pick<ExcalidrawSceneBinding, "doc" | "current" | "addAsset" | "apply">;
   /** The transaction origin this canvas writes with. */
   origin: unknown;
   getApi: () => ExcalidrawImperativeAPI | null;

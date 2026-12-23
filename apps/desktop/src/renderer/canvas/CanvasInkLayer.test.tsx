@@ -1,41 +1,77 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Profiler } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { useEffect, useImperativeHandle } from "react";
 import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ElementSnapshot } from "@dohc/excalidraw-scene";
+import { planDrawingEdit } from "@dohc/excalidraw-scene/agent";
 import { CanvasInk } from "./CanvasInkLayer";
-import { createMark, inkScene, liveInk } from "./canvasInk";
+import { liveInk } from "./canvasInk";
+import { ArrowEnds } from "./drawingScene";
+import { arrowMark, edit, mark } from "./drawingScene.fixture";
+import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Layout } from "../../canvasLayout";
-import type { Bounds, CanvasContext, Placement } from "./types";
+import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
 
-vi.mock("./canvasInk", async (original) => {
-  const actual = await original<typeof import("./canvasInk")>();
-  return { ...actual, inkScene: vi.fn(actual.inkScene) };
-});
-
-const asked = vi.hoisted(() => ({ image: vi.fn(async (..._: unknown[]) => new Uint8Array([1])) }));
-vi.mock("./inkGeometry", async (original) => ({
-  ...(await original<typeof import("./inkGeometry")>()),
-  selectionImage: asked.image,
+const drawing = vi.hoisted(() => ({
+  picture:
+    vi.fn<
+      (
+        elements: readonly { id: string }[],
+        theme: string,
+        files: Readonly<Record<string, { dataURL: string }>>,
+      ) => Promise<SVGSVGElement>
+    >(),
+  image: vi.fn(async (..._: unknown[]) => new Uint8Array([1])),
+}));
+vi.mock("./drawingRender", () => ({
+  drawingPicture: drawing.picture,
+  selectionImage: drawing.image,
+}));
+const editor = vi.hoisted(() => ({
+  props: null as unknown,
+  flush: vi.fn(),
+  selected: { ids: new Set<string>() } as ReturnType<DrawingEditorHandle["selected"]>,
+}));
+vi.mock("./DrawingEditor", () => ({
+  default: function FakeEditor(props: DrawingEditorProps) {
+    editor.props = props;
+    useImperativeHandle(props.ref, () => ({
+      flush: editor.flush,
+      selected: () => editor.selected,
+    }));
+    const { onReady } = props;
+    useEffect(() => onReady(), []);
+    return <div className="cv-draw" />;
+  },
 }));
 vi.mock("../workbench/chatAttachments", () => ({
   addChatFiles: async () => ({ paths: ["Fair/Selection.png"] }),
 }));
-vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: async () => {} }) }));
+const files = vi.hoisted(() => ({ create: vi.fn(async (_: { initialText: string }) => {}) }));
+vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: files.create }) }));
 vi.mock("./CanvasRoom", () => ({ appendDrawingDraft: () => true }));
 
-const engine = vi.hoisted(() => ({ doc: null as unknown }));
+const engine = vi.hoisted(() => ({
+  doc: null as unknown,
+  readAsset: vi.fn(),
+  refusal: null as string | null,
+  opening: false,
+}));
 vi.mock("../collab/useEngineDoc", () => ({
-  useEngineDoc: () => ({
-    doc: engine.doc,
-    available: true,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
+  useEngineDoc: (args: { enabled: boolean }) => ({
+    doc: args.enabled && !engine.refusal && !engine.opening ? engine.doc : null,
+    available: args.enabled && !engine.refusal && !engine.opening,
+    opening: args.enabled && engine.opening,
+    engineMayEdit: !engine.refusal && !engine.opening,
+    readOnlyReason: engine.refusal && "engine-refused-open",
+    openRefusal: engine.refusal ?? undefined,
     changedOutside: false,
     saveError: null,
     saveState: {},
     deletedWhileEditing: false,
+    readArtifactAsset: engine.readAsset,
+    addImage: async () => ({ status: "unavailable" }),
     flushPendingLocalUpdates: async () => {},
   }),
 }));
@@ -57,26 +93,37 @@ const stock: Placement = {
   bounds: { x: 10, y: 20, width: 300, height: 200 },
 };
 const orders: Placement = { ...stock, id: "orders", bounds: { ...stock.bounds, x: 500 } };
+const camera: CameraLink = {
+  get: () => ({ x: 0, y: 0, zoom: 1 }),
+  subscribe: () => () => {},
+  follow: () => {},
+};
+
+let arrow: ElementSnapshot;
+let box: ElementSnapshot;
+const ink = () => liveInk(engine.doc as Y.Doc, folder);
 
 beforeEach(() => {
-  const doc = new Y.Doc();
-  // An arrow from the right edge of Stock to the left edge of Orders.
-  liveInk(doc, folder).add(
-    createMark(
-      "Arrow",
-      [
-        { x: 308, y: 120 },
-        { x: 504, y: 40 },
-      ],
-      "#203b39",
-      [stock, orders],
-      folder,
-      10,
-    ),
-  );
-  engine.doc = doc;
-  vi.mocked(inkScene).mockClear();
-  asked.image.mockClear();
+  engine.doc = new Y.Doc();
+  // An arrow from the right edge of Stock to the left edge of Orders, and a mark on its own.
+  arrow = new ArrowEnds().attach(arrowMark([308, 120], [504, 40]), [stock, orders], folder, 10);
+  box = mark("rectangle", { x: 0, y: 600 });
+  ink().write([arrow, box]);
+  drawing.picture.mockReset();
+  drawing.picture.mockImplementation(async (elements) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.dataset.ids = elements.map((e) => e.id).join(" ");
+    return svg;
+  });
+  drawing.image.mockClear();
+  engine.readAsset.mockReset();
+  engine.refusal = null;
+  engine.opening = false;
+  files.create.mockClear();
+  editor.flush.mockClear();
+  editor.selected = { ids: new Set() };
+  vi.mocked(ctx.report).mockClear();
+  vi.mocked(ctx.notice).mockClear();
 });
 
 afterEach(() => {
@@ -90,106 +137,231 @@ function Stage(props: {
   plane?: string;
   active?: boolean;
   canAsk?: boolean;
+  exists?: boolean;
+  close?: () => void;
+  onUnsaved?: (unsaved: boolean) => void;
   cards?: Layout["cards"];
 }) {
   return (
-    <div className="cv-stage">
+    <div className="cv-stage" tabIndex={-1}>
       <div className="cv-plane" style={{ transform: props.plane }} />
       <CanvasInk
         ctx={ctx}
         active={props.active ?? false}
-        exists
+        exists={props.exists ?? true}
         canAsk={props.canAsk ?? false}
         onReady={() => {}}
-        close={() => {}}
+        close={props.close ?? (() => {})}
+        onUnsaved={props.onUnsaved ?? (() => {})}
         cards={props.cards ?? []}
         boundsRef={{ current: undefined as Bounds | undefined }}
+        camera={camera}
         placements={props.placements}
       />
     </div>
   );
 }
 
-const arrow = () => document.querySelector<SVGGElement>("[data-mark]")!;
-const line = () => arrow().querySelector("path")!.getAttribute("d");
+const pictures = (kind = "marks") => [
+  ...document.querySelectorAll<SVGSVGElement>(`.cv-ink-${kind} > svg`),
+];
+const shown = (kind?: string) => pictures(kind).map((svg) => svg.dataset.ids);
+// What the picture was last asked to draw for one element.
+const drawn = (id: string) =>
+  drawing.picture.mock.calls
+    .flatMap(([elements]) => elements as ElementSnapshot[])
+    .findLast((e) => e.id === id)!;
 
 it("starts aligned with widgets when ink mounts after the canvas has moved", () => {
   render(<Stage placements={[stock, orders]} plane="translate(120px, -40px) scale(0.75)" />);
-  expect(document.querySelector<SVGGElement>(".cv-ink-world")!.style.transform).toBe(
+  expect(document.querySelector<HTMLElement>(".cv-ink-world")!.style.transform).toBe(
     "translate(120px, -40px) scale(0.75)",
   );
 });
 
-it("keeps the drawing when the canvas re-renders with the same widget frames", () => {
+it("keeps the drawing when the canvas re-renders with the same widget frames", async () => {
   const { rerender } = render(<Stage placements={[stock, orders]} />);
-  const calls = vi.mocked(inkScene).mock.calls.length;
-  const before = line();
-  const mark = arrow();
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+  const before = pictures();
+  const calls = drawing.picture.mock.calls.length;
   // A new list with new objects, and a raised z, as the Desk rebuilds it.
   rerender(<Stage placements={[{ ...stock, z: 4 }, { ...orders }]} />);
   rerender(<Stage placements={[{ ...stock }, { ...orders, source: { ...orders.source! } }]} />);
-  expect(vi.mocked(inkScene).mock.calls.length).toBe(calls);
-  expect(arrow()).toBe(mark);
-  expect(line()).toBe(before);
+  await act(async () => {});
+  expect(drawing.picture).toHaveBeenCalledTimes(calls);
+  expect(pictures()).toEqual(before);
 });
 
-it("redraws a bound arrow when its widget moves, loses its source or leaves the canvas", () => {
+it("redraws only the arrow when its widget moves, and dashes it once the widget is gone", async () => {
   const { rerender } = render(<Stage placements={[stock, orders]} />);
-  const scene = vi.mocked(inkScene);
-  const calls = scene.mock.calls.length;
-  const before = line();
-  expect(arrow().getAttribute("stroke-dasharray")).toBeNull();
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+  const [, still] = pictures();
+  expect(drawn(arrow.id).strokeStyle).toBe("solid");
+  drawing.picture.mockClear();
 
-  const moved = { ...stock, bounds: { ...stock.bounds, y: 60 } };
-  rerender(<Stage placements={[moved, orders]} />);
-  expect(scene.mock.calls.length).toBe(calls + 1);
-  expect(line()).not.toBe(before);
-
-  const gone = { ...moved, source: null };
-  rerender(<Stage placements={[gone, orders]} />);
-  expect(scene.mock.calls.length).toBe(calls + 2);
-  expect(scene.mock.lastCall![1]).toEqual([gone, orders]);
+  rerender(<Stage placements={[{ ...stock, bounds: { ...stock.bounds, y: 60 } }, orders]} />);
+  await waitFor(() => expect(drawn(arrow.id)?.y).toBe(160));
+  await waitFor(() => expect(pictures()[1]).toBe(still));
+  expect(drawing.picture).toHaveBeenCalledOnce();
 
   rerender(<Stage placements={[orders]} />);
-  expect(scene.mock.calls.length).toBe(calls + 3);
-  expect(arrow().getAttribute("stroke-dasharray")).toBe("6 6");
+  await waitFor(() => expect(drawn(arrow.id).strokeStyle).toBe("dashed"));
+  // The saved arrow keeps its own style and place.
+  expect(ink().element(arrow.id)).toMatchObject({ strokeStyle: "solid", y: arrow.y });
 });
 
-it("shares one hatch pattern per fill color across every filled mark", () => {
-  const ink = liveInk(engine.doc as Y.Doc, folder);
-  for (let i = 0; i < 6; i++)
-    ink.add(
-      createMark(
-        i % 2 ? "Ellipse" : "Rectangle",
-        [
-          { x: i * 60, y: 300 },
-          { x: i * 60 + 50, y: 350 },
-        ],
-        "#203b39",
-        [],
-        folder,
-        0,
-        undefined,
-        i % 3 ? "#a5d8be" : "#ffd27b",
-      ),
-    );
+it("shows a change made elsewhere, and the newest one when several arrive while it draws", async () => {
   render(<Stage placements={[stock, orders]} />);
-  expect(document.querySelectorAll("[data-mark]")).toHaveLength(7);
-  const patterns = [...document.querySelectorAll("pattern")];
-  expect(patterns).toHaveLength(2);
-  const ids = new Set(patterns.map((p) => `url(#${p.id})`));
-  const hatched = [...document.querySelectorAll("[clip-path] > path")];
-  expect(hatched).toHaveLength(6);
-  for (const path of hatched) expect(ids.has(path.getAttribute("fill")!)).toBe(true);
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+  const { promise, resolve } = Promise.withResolvers<void>();
+  const plain = drawing.picture.getMockImplementation()!;
+  drawing.picture.mockImplementationOnce(async (...args) => {
+    await promise;
+    return plain(...args);
+  });
+  const first = edit(box, { x: 10 });
+  act(() => ink().write([first]));
+  act(() => ink().write([edit(first, { x: 20 })]));
+  resolve();
+  await waitFor(() => expect(drawn(box.id).x).toBe(20));
+  expect(shown()).toEqual([arrow.id, box.id]);
 });
 
-it("adds stroke hit targets only while Draw is on", () => {
+it("reports nothing on screen but keeps the last picture when a mark can't be drawn", async () => {
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  render(<Stage placements={[stock, orders]} />);
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+  drawing.picture.mockRejectedValueOnce(Error("no fonts"));
+  const next = edit(box, { x: 10 });
+  act(() => ink().write([next]));
+  await waitFor(() => expect(log).toHaveBeenCalled());
+  expect(shown()).toEqual([arrow.id, box.id]);
+  // The next change draws again.
+  act(() => ink().write([edit(next, { x: 30 })]));
+  await waitFor(() => expect(drawn(box.id).x).toBe(30));
+  log.mockRestore();
+});
+
+it("holds the editor's drawing on screen until the picture has caught up", async () => {
   const { rerender } = render(<Stage placements={[stock, orders]} />);
-  expect(document.querySelector(".cv-ink-hit")).toBeNull();
+  await waitFor(() => expect(shown()).toHaveLength(2));
+  const surface = screen.getByRole("img", { name: "Canvas drawing" });
+  expect(document.querySelector(".cv-draw")).toBeNull();
+
   rerender(<Stage placements={[stock, orders]} active />);
-  expect(document.querySelectorAll(".cv-ink-hit")).toHaveLength(1);
+  await waitFor(() => expect(surface.hasAttribute("data-editing")).toBe(true));
+  const calls = drawing.picture.mock.calls.length;
+  act(() => ink().write([mark("ellipse")]));
+  await act(async () => {});
+  expect(drawing.picture).toHaveBeenCalledTimes(calls);
+
+  const plain = drawing.picture.getMockImplementation()!;
+  const { promise, resolve } = Promise.withResolvers<void>();
+  drawing.picture.mockImplementation(async (...args) => {
+    await promise;
+    return plain(...args);
+  });
   rerender(<Stage placements={[stock, orders]} />);
-  expect(document.querySelector(".cv-ink-hit")).toBeNull();
+  await act(async () => {});
+  expect(editor.flush).toHaveBeenCalled();
+  expect(surface.hasAttribute("data-editing")).toBe(true);
+  resolve();
+  await waitFor(() => expect(surface.hasAttribute("data-editing")).toBe(false));
+  expect(surface.dataset.marks).toBe("3");
+  // The editor stays, so undo survives leaving Draw.
+  expect(document.querySelector(".cv-draw")).not.toBeNull();
+});
+
+it("makes the drawing's file from the first mark", async () => {
+  engine.doc = new Y.Doc();
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  expect(files.create).not.toHaveBeenCalled();
+  const first = mark("freedraw", {
+    points: [
+      [0, 0],
+      [9, 9],
+    ],
+    pressures: [],
+    simulatePressure: true,
+  });
+  const { onFirst } = editor.props as DrawingEditorProps;
+  await act(async () => expect(await onFirst([first], true)).toBe(true));
+  expect(files.create).toHaveBeenCalledOnce();
+  expect(files.create.mock.lastCall![0]).toMatchObject({ exclusive: true });
+  const saved = JSON.parse(files.create.mock.lastCall![0].initialText);
+  expect(saved.elements.map((e: ElementSnapshot) => e.id)).toEqual([first.id]);
+});
+
+it("shows an agent's suggestion apart from the drawing until someone keeps it", async () => {
+  render(<Stage placements={[stock, orders]} />);
+  await waitFor(() => expect(shown()).toHaveLength(2));
+  const plan = planDrawingEdit(
+    engine.doc as Y.Doc,
+    { add: [{ type: "text", x: 80, y: 60, text: "By ferry?" }] },
+    Date.now(),
+    { folder, suggestion: "reply" },
+  );
+  if (!("update" in plan) || !plan.update) throw Error("No suggestion");
+  const { update } = plan;
+  act(() => Y.applyUpdate(engine.doc as Y.Doc, update));
+  await waitFor(() => expect(shown("suggestions")).toHaveLength(1));
+  const [id] = shown("suggestions");
+  expect(shown().join(" ")).not.toContain(id);
+  expect(drawn(id!)).toMatchObject({ strokeStyle: "dashed", opacity: 75 });
+
+  fireEvent.click(screen.getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(shown("suggestions")).toEqual([]));
+  await waitFor(() => expect(shown().join(" ")).toContain(id));
+  expect(ctx.notice).toHaveBeenCalledWith("Kept the suggested marks.", expect.any(Function));
+});
+
+it("leaves Draw on Escape from the drawing's buttons, but not from a text field", async () => {
+  const close = vi.fn();
+  render(<Stage placements={[stock, orders]} active canAsk close={close} />);
+  const done = await screen.findByRole("button", { name: "Done drawing" });
+  const field = document.createElement("input");
+  done.closest(".cv-stage")!.append(field);
+  fireEvent.keyDown(field, { key: "Escape" });
+  expect(close).not.toHaveBeenCalled();
+  fireEvent.keyDown(done, { key: "Escape" });
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("draws an image once its file loads, and tries again when it can't", async () => {
+  const asset = {
+    id: "stall",
+    mimeType: "image/png",
+    created: 1,
+    ref: "assets/excalidraw/stall.png",
+    sha256: "a".repeat(64),
+  };
+  const picture = mark("image", {
+    x: 900,
+    fileId: "stall",
+    status: "saved",
+    scale: [1, 1],
+    crop: null,
+  });
+  ink().addAsset(asset);
+  ink().write([picture]);
+  engine.readAsset.mockRejectedValueOnce(Error("no answer"));
+  render(<Stage placements={[stock, orders]} />);
+  await waitFor(() =>
+    expect(screen.getByRole("status").textContent).toBe("An image couldn’t load."),
+  );
+  expect(shown()).toEqual([arrow.id, `${box.id} ${picture.id}`]);
+
+  const [still] = pictures();
+  engine.readAsset.mockResolvedValue({ descriptor: asset, bytes: new Uint8Array([1, 2, 3]) });
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() =>
+    expect(drawing.picture.mock.lastCall![2].stall?.dataURL).toBe("data:image/png;base64,AQID"),
+  );
+  expect(screen.queryByRole("status")).toBeNull();
+  // The arrow holds no image, so it isn't drawn again.
+  await waitFor(() => expect(pictures()).toHaveLength(2));
+  expect(pictures()[0]).toBe(still);
 });
 
 // Two marks far apart with a widget in the gap between them. A box around all
@@ -202,153 +374,180 @@ const cards = widgets.map((p) => ({
   bounds: p.bounds,
   reference: p.id[0]!.repeat(43),
 })) as unknown as Layout["cards"];
-function drawApart() {
-  const ink = liveInk(engine.doc as Y.Doc, folder);
-  for (const x of [0, 1000])
-    ink.add(
-      createMark(
-        "Rectangle",
-        [
-          { x, y: 600 },
-          { x: x + 50, y: 650 },
-        ],
-        "#203b39",
-        [],
-        folder,
-        0,
-      ),
-    );
-}
 const sent = () => {
-  const [marks, nearby] = asked.image.mock.lastCall! as [{ box: Bounds }[], { id: string }[]];
-  return { marks: marks.map((m) => m.box.x), nearby: nearby.map((c) => c.id) };
+  const [marks, , nearby] = drawing.image.mock.lastCall! as [
+    ElementSnapshot[],
+    Bounds[],
+    { id: string }[],
+  ];
+  return { marks: marks.map((m) => m.id), nearby: nearby.map((c) => c.id) };
 };
 
-it("asks in Room from the Pen tool with every mark and the widgets each mark touches", async () => {
-  drawApart();
+it("asks in Room with every mark and the widgets each mark touches", async () => {
+  const far = mark("rectangle", { x: 1000, y: 600 });
+  ink().write([far]);
   render(<Stage placements={widgets} cards={cards} active canAsk />);
-  expect(screen.getByRole("button", { name: "Pen" }).getAttribute("aria-pressed")).toBe("true");
-  const ask = screen.getByRole("button", { name: "Ask in Room" });
-  expect(ask.hasAttribute("disabled")).toBe(false);
-  fireEvent.click(ask);
-  await waitFor(() => expect(asked.image).toHaveBeenCalledOnce());
-  const { marks, nearby } = sent();
-  expect(marks).toHaveLength(3);
-  expect(nearby).toEqual(["stock", "orders"]);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await waitFor(() => expect(files.create).toHaveBeenCalledOnce());
+  // Marks still in the editor are saved first.
+  expect(editor.flush).toHaveBeenCalled();
+  expect(sent()).toEqual({ marks: [arrow.id, box.id, far.id], nearby: ["stock", "orders"] });
+  const details = JSON.parse(files.create.mock.lastCall![0].initialText);
+  expect(details.selection[0]).toMatchObject({ type: "arrow", from: "stock", to: "orders" });
 });
 
-// Pointer positions map one to one onto the drawing. Returns how to undo it.
-function plainPointerGeometry() {
-  const proto = SVGElement.prototype as unknown as Record<string, unknown>;
-  const element = Element.prototype as unknown as Record<string, unknown>;
-  const capture = element.setPointerCapture;
-  proto.getScreenCTM = () => ({ a: 1, inverse: () => ({}) });
-  element.setPointerCapture = () => {};
-  vi.stubGlobal(
-    "DOMPoint",
-    class {
-      constructor(
-        readonly x: number,
-        readonly y: number,
-      ) {}
-      matrixTransform() {
-        return this;
-      }
-    },
+it("asks in Room with only the selected marks and the labels inside them", async () => {
+  const label = mark("text", {
+    containerId: box.id,
+    text: "Hi",
+    originalText: "Hi",
+    fontSize: 20,
+    fontFamily: 5,
+    textAlign: "center",
+    verticalAlign: "middle",
+    lineHeight: 1.25,
+    autoResize: true,
+  });
+  ink().write([label]);
+  editor.selected = { ids: new Set([box.id]) };
+  render(<Stage placements={widgets} cards={cards} active canAsk />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await waitFor(() => expect(drawing.image).toHaveBeenCalledOnce());
+  expect(sent()).toEqual({ marks: [box.id, label.id], nearby: [] });
+});
+
+it("asks in Room with the widgets inside the box someone drew around their marks", async () => {
+  const { x, y, width, height } = stock.bounds;
+  editor.selected = {
+    ids: new Set([box.id]),
+    box: { x: x + width - 5, y, width: 10, height },
+  };
+  render(<Stage placements={widgets} cards={cards} active canAsk />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await waitFor(() => expect(drawing.image).toHaveBeenCalledOnce());
+  expect(sent()).toEqual({ marks: [box.id], nearby: ["stock"] });
+});
+
+it("keeps every mark on screen when one is brought to the front", async () => {
+  render(<Stage placements={widgets} />);
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+  act(() => ink().write([edit(arrow, { index: "b01" })]));
+  await waitFor(() => expect(shown()).toEqual([box.id, arrow.id]));
+});
+
+it("makes one file for images added together", async () => {
+  engine.doc = new Y.Doc();
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  const { onFirst } = editor.props as DrawingEditorProps;
+  await act(async () =>
+    expect(await Promise.all([onFirst([], true), onFirst([], true)])).toEqual([true, true]),
   );
-  return { proto, element, capture };
-}
-
-it("draws a Pen stroke on its own path and renders nothing until the pointer lifts", async () => {
-  const { proto, element, capture } = plainPointerGeometry();
-  try {
-    let commits = 0;
-    render(
-      <Profiler id="ink" onRender={() => (commits += 1)}>
-        <Stage placements={[stock, orders]} active />
-      </Profiler>,
-    );
-    const surface = screen.getByLabelText("Canvas drawing");
-    const stroke = () => document.querySelector(".cv-ink-world > path")!;
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: 600, clientY: 600 });
-    commits = 0;
-    for (let i = 1; i <= 30; i += 1)
-      fireEvent.pointerMove(surface, {
-        pointerId: 1,
-        clientX: 600 + i * 4,
-        clientY: 600 + (i % 2) * 6,
-      });
-    expect(commits).toBe(0);
-    // Thirty-one points so far: a curve through each of the twenty-nine between the ends.
-    expect(stroke().getAttribute("d")).toMatch(/^M600 600 Q604 606 /);
-    expect(stroke().getAttribute("d")!.split(" Q")).toHaveLength(30);
-    expect(stroke().getAttribute("d")).toMatch(/ L720 600$/);
-    // A move too short to see adds nothing.
-    fireEvent.pointerMove(surface, { pointerId: 1, clientX: 720.5, clientY: 600 });
-    expect(stroke().getAttribute("d")!.split(" Q")).toHaveLength(30);
-    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 724, clientY: 606 });
-    expect(stroke().hasAttribute("d")).toBe(false);
-    await waitFor(() => expect(document.querySelectorAll("[data-mark]")).toHaveLength(2));
-    // The saved mark holds every point of the stroke.
-    const saved = [...document.querySelectorAll("[data-mark] > path:not(.cv-ink-hit)")].at(-1)!;
-    expect(saved.getAttribute("d")!.split(" Q")).toHaveLength(31);
-
-    // Escape drops a stroke in progress and its path.
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientX: 100, clientY: 900 });
-    fireEvent.pointerMove(surface, { pointerId: 2, clientX: 140, clientY: 900 });
-    fireEvent.pointerMove(surface, { pointerId: 2, clientX: 180, clientY: 900 });
-    expect(stroke().hasAttribute("d")).toBe(true);
-    fireEvent.keyDown(surface.closest(".cv-stage")!, { key: "Escape" });
-    expect(stroke().hasAttribute("d")).toBe(false);
-    fireEvent.pointerUp(surface, { pointerId: 2, clientX: 200, clientY: 900 });
-    expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
-
-    // So does a gesture the system takes away, and nothing renders for it.
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 100, clientY: 900 });
-    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 140, clientY: 900 });
-    fireEvent.pointerMove(surface, { pointerId: 3, clientX: 180, clientY: 900 });
-    commits = 0;
-    fireEvent.pointerCancel(surface, { pointerId: 3 });
-    fireEvent.lostPointerCapture(surface, { pointerId: 3 });
-    expect(stroke().hasAttribute("d")).toBe(false);
-    expect(commits).toBe(0);
-    expect(document.querySelectorAll("[data-mark]")).toHaveLength(2);
-  } finally {
-    delete proto.getScreenCTM;
-    element.setPointerCapture = capture;
-    vi.unstubAllGlobals();
-  }
+  expect(files.create).toHaveBeenCalledOnce();
+  expect(ctx.report).not.toHaveBeenCalled();
 });
 
-it("narrows Ask in Room to the marks inside a marquee", async () => {
-  const { proto, element, capture } = plainPointerGeometry();
-  try {
-    drawApart();
-    render(<Stage placements={widgets} cards={cards} active canAsk />);
-    fireEvent.click(screen.getByRole("button", { name: "Select" }));
-    const surface = screen.getByLabelText("Canvas drawing");
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 1, clientX: -40, clientY: 560 });
-    fireEvent.pointerUp(surface, { pointerId: 1, clientX: 90, clientY: 690 });
-    fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
-    await waitFor(() => expect(asked.image).toHaveBeenCalledOnce());
-    const { marks, nearby } = sent();
-    expect(marks).toHaveLength(1);
-    expect(marks[0]).toBeLessThan(100);
-    expect(nearby).toEqual([]);
+it("says why the first drawing can't open, and offers to try again", async () => {
+  engine.refusal = "Another device is saving this file.";
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect(screen.getByRole("status").textContent).toBe(engine.refusal);
+  expect((editor.props as DrawingEditorProps).writable).toBe(false);
+  engine.refusal = null;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect((editor.props as DrawingEditorProps).writable).toBe(true);
+});
 
-    // An explicit marquee around empty space disables Ask in Room instead of sending everything.
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 2, clientX: 400, clientY: 800 });
-    fireEvent.pointerUp(surface, { pointerId: 2, clientX: 500, clientY: 900 });
-    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
+it("reports first marks as unsaved until their file opens", async () => {
+  engine.refusal = "Not yet.";
+  const onUnsaved = vi.fn();
+  render(<Stage placements={[]} exists={false} active onUnsaved={onUnsaved} />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect(onUnsaved).toHaveBeenLastCalledWith(true);
+  engine.refusal = null;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
+});
 
-    // While a Text label input is open, Ask in Room stays disabled so unfinished text isn't dropped.
-    fireEvent.click(screen.getByRole("button", { name: "Text" }));
-    fireEvent.pointerDown(surface, { button: 0, pointerId: 3, clientX: 200, clientY: 200 });
-    expect(screen.getByLabelText("Drawing text")).toBeTruthy();
-    expect(screen.getByRole("button", { name: "Ask in Room" }).hasAttribute("disabled")).toBe(true);
-  } finally {
-    delete proto.getScreenCTM;
-    element.setPointerCapture = capture;
-    vi.unstubAllGlobals();
-  }
+it("forgets a first mark that was undone before it could be saved", async () => {
+  files.create.mockRejectedValueOnce(Error("The disk is full."));
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  const { onFirst } = editor.props as DrawingEditorProps;
+  await act(async () => expect(await onFirst([box], true)).toBe(false));
+  expect(screen.getByRole("status").textContent).toBe("The first mark isn’t saved yet.");
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([], false)));
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("sends nothing to Room while a selected image is still being saved", async () => {
+  editor.selected = { ids: new Set([box.id, "pasted"]) };
+  render(<Stage placements={widgets} cards={cards} active canAsk />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  expect(ctx.report).toHaveBeenCalledWith(
+    "An image you selected is still being saved. Try again in a moment.",
+  );
+  expect(files.create).not.toHaveBeenCalled();
+});
+
+it("sends all of a turned image to Room", async () => {
+  const image = mark("image", { width: 200, height: 40, angle: Math.PI / 2, fileId: "leaf" });
+  ink().write([image]);
+  editor.selected = { ids: new Set([image.id]) };
+  render(<Stage placements={[]} active canAsk />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Ask in Room" }));
+  await waitFor(() => expect(drawing.image).toHaveBeenCalledOnce());
+  const [sentBox] = drawing.image.mock.lastCall![1] as Bounds[];
+  expect(sentBox!.width).toBeCloseTo(40);
+  expect(sentBox!.height).toBeCloseTo(200);
+});
+
+it("leaves web frames out of the picture, as the editor does", async () => {
+  ink().write([mark("iframe")]);
+  render(<Stage placements={widgets} />);
+  await waitFor(() => expect(shown()).toEqual([arrow.id, box.id]));
+});
+
+it("stays unsaved until every image is stored, though the file is open", async () => {
+  const onUnsaved = vi.fn();
+  render(<Stage placements={[]} active onUnsaved={onUnsaved} />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  act(() => (editor.props as DrawingEditorProps).onStoring(true));
+  expect(onUnsaved).toHaveBeenLastCalledWith(true);
+  act(() => (editor.props as DrawingEditorProps).onStoring(false));
+  expect(onUnsaved).toHaveBeenLastCalledWith(false);
+});
+
+it("takes no marks while a drawing made here opens again", async () => {
+  engine.doc = new Y.Doc();
+  const stage = <Stage placements={[]} exists={false} active />;
+  const { rerender } = render(stage);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect((editor.props as DrawingEditorProps).writable).toBe(true);
+  engine.opening = true;
+  rerender(<Stage placements={[stock]} exists active />);
+  expect((editor.props as DrawingEditorProps).writable).toBe(false);
+  expect(screen.getByRole("status").textContent).toBe("Opening drawing…");
+});
+
+it("makes one file when someone tries again and leaves Draw at once", async () => {
+  files.create.mockRejectedValueOnce(Error("The disk is full."));
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  files.create.mockClear();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await (editor.props as DrawingEditorProps).onFirst([box], true);
+  });
+  expect(files.create).toHaveBeenCalledOnce();
 });

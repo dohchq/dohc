@@ -179,6 +179,16 @@ function inkShape({ e, points }: InkBase, start?: Point, end?: Point): InkShape 
   if (end) points[points.length - 1] = end;
   return { points, localBox: strokeBounds(e.type, points) };
 }
+// The box around `box` once it has turned about its middle.
+export function turnedBounds(box: Bounds, angle: number | undefined): Bounds {
+  if (!angle) return box;
+  const { x, y, width: w, height: h } = box;
+  const cos = Math.abs(Math.cos(angle)),
+    sin = Math.abs(Math.sin(angle));
+  const width = w * cos + h * sin,
+    height = w * sin + h * cos;
+  return { x: x + (w - width) / 2, y: y + (h - height) / 2, width, height };
+}
 function finishMark(
   { e, bind, text }: InkBase,
   shape: InkShape,
@@ -195,15 +205,7 @@ function finishMark(
       y: parent.y + (parent.height - e.height) / 2 - (parentArrow ? 20 : 0),
     };
   // Paint in local coordinates. Select, fit and crop in canvas coordinates.
-  let box = localBox;
-  if (e.angle) {
-    const { x, y, width: w, height: h } = localBox;
-    const cos = Math.abs(Math.cos(e.angle)),
-      sin = Math.abs(Math.sin(e.angle));
-    const width = w * cos + h * sin,
-      height = w * sin + h * cos;
-    box = { x: x + (w - width) / 2, y: y + (h - height) / 2, width, height };
-  }
+  const box = turnedBounds(localBox, e.angle);
   return {
     ...e,
     localBox,

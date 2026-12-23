@@ -1,52 +1,34 @@
+import { Check, MessageCircle, X } from "lucide-react";
 import {
-  ArrowUpRight,
-  Check,
-  Circle,
-  Eraser,
-  MessageCircle,
-  PenLine,
-  Redo2,
-  Scan,
-  Square,
-  Type,
-  Undo2,
-  X,
-} from "lucide-react";
-import {
-  memo,
-  useId,
+  useCallback,
+  useEffect,
   useEffectEvent,
-  useRef,
-  useMemo,
   useLayoutEffect,
-  useSyncExternalStore,
+  useMemo,
+  useRef,
   useState,
-  type PointerEvent,
+  useSyncExternalStore,
   type RefObject,
 } from "react";
-import { isWorkCard, type Layout } from "../../canvasLayout";
 import * as Y from "yjs";
-import { exportPortableScene } from "@dohc/excalidraw-scene";
+import { exportPortableScene, type ElementSnapshot } from "@dohc/excalidraw-scene";
+import { inkBounds, turnedBounds } from "@dohc/excalidraw-scene/canvas";
+import { isWorkCard, type Layout } from "../../canvasLayout";
 import { inkPath } from "../../canvasFolder";
 import { addChatFiles } from "../workbench/chatAttachments";
+import { hasBlockingModal } from "../modalFocus";
 import { useRequestSequence } from "../useRequestSequence";
-import { drawingPalette } from "../tokens";
-import { registerCanvasHand } from "../excalidrawFonts";
+import { useColorScheme } from "../useColorScheme";
+import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
+import { preloadableLazy } from "../preloadableLazy";
 import { bridge } from "../bridge";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import { appendDrawingDraft } from "./CanvasRoom";
-import type { Bounds, CanvasContext, Placement, Point } from "./types";
-import {
-  bounds,
-  createMark,
-  inkScene,
-  intersects,
-  liveInk,
-  snap,
-  type InkTool,
-  type Mark,
-} from "./canvasInk";
-import { inkBounds, inkPathData, selectionImage } from "./inkGeometry";
+import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
+import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
+import { inkScene, intersects, liveInk, type LiveInk } from "./canvasInk";
+import { concealed, detached, followWidgets, pictureRuns, suggestionOf } from "./drawingScene";
+import { useInkFiles, type InkFiles } from "./useInkFiles";
 import "./ink.css";
 
 export type InkProps = {
@@ -54,155 +36,35 @@ export type InkProps = {
   active: boolean;
   exists: boolean;
   canAsk: boolean;
+  // Paper that stays dark in a light window.
+  dark?: boolean;
   onReady: () => void;
   close: () => void;
+  // Whether marks are waiting for the drawing's first file, or images to be
+  // stored. They are only here until then.
+  onUnsaved: (unsaved: boolean) => void;
   cards: Layout["cards"];
 };
 type Props = InkProps & {
   placements: readonly Placement[];
+  camera: CameraLink;
   boundsRef: RefObject<Bounds | undefined>;
   // Placements are on their way to where they were already drawn once.
   sliding?: boolean;
 };
-const tools = {
-  Pen: PenLine,
-  Arrow: ArrowUpRight,
-  Rectangle: Square,
-  Ellipse: Circle,
-  Text: Type,
-  Erase: Eraser,
-  Select: Scan,
+const LazyDrawingEditor = preloadableLazy<DrawingEditorProps>(() => {
+  pointExcalidrawAtAppFonts();
+  return import("./DrawingEditor").then((mod) => mod.default);
+});
+const loadRender = () => {
+  pointExcalidrawAtAppFonts();
+  return import("./drawingRender");
 };
-const { inks, fills } = drawingPalette;
-const colors = Object.entries(inks);
 const empty = () => () => {};
-const safe = (color: string | undefined) =>
-  color && /^#[a-f0-9]{6}$/i.test(color) ? color : undefined;
-
-// One hatch tile per fill color, shared by every filled mark on this drawing.
-// It uses userSpaceOnUse, so each mark still tiles it in its own coordinates.
-const hatchId = (prefix: string, fill: string) => prefix + "h" + fill.slice(1);
-function Hatches({ prefix, marks }: { prefix: string; marks: readonly Mark[] }) {
-  const used = new Set<string>();
-  for (const m of marks) {
-    const fill = m.type === "text" ? undefined : safe(m.backgroundColor);
-    if (fill) used.add(fill.toLowerCase());
-  }
-  if (!used.size) return null;
-  return (
-    <defs>
-      {[...used].map((fill) => (
-        <pattern
-          key={fill}
-          id={hatchId(prefix, fill)}
-          width="5"
-          height="5"
-          patternUnits="userSpaceOnUse"
-          patternTransform="rotate(34)"
-        >
-          <rect width="2.6" height="5" fill={fill} />
-        </pattern>
-      ))}
-    </defs>
-  );
-}
-
-const Shape = memo(function Shape({ m, hatch, hit }: { m: Mark; hatch: string; hit: boolean }) {
-  const uid = useId();
-  const { x, y, width, height } = m.localBox;
-  const d = inkPathData(m.type, m.localBox, m.points);
-  const fill = safe(m.backgroundColor);
-  const color = safe(m.strokeColor) ?? inks.Graphite;
-  const radius = Math.min(height / 4, width / 4, 15);
-  return (
-    <g
-      data-suggestion={m.proposal || undefined}
-      data-mark={m.id}
-      data-ink={color}
-      color={color}
-      transform={
-        m.angle
-          ? `rotate(${(m.angle * 180) / Math.PI} ${x + width / 2} ${y + height / 2})`
-          : undefined
-      }
-      strokeDasharray={m.proposal || m.detached ? "6 6" : undefined}
-    >
-      {m.type === "text" ? (
-        <text x={x} y={y + 20} fill="currentColor" stroke="none" className="cv-ink-label">
-          {m.text?.split("\n").map((line, i) => (
-            <tspan x={x} dy={i ? 25 : 0} key={i}>
-              {line}
-            </tspan>
-          ))}
-        </text>
-      ) : (
-        <>
-          {fill && (
-            <>
-              <defs>
-                <clipPath id={uid}>
-                  <path d={d} />
-                </clipPath>
-              </defs>
-              <path d={d} stroke="none" fill={fill} opacity={0.31} />
-              <g clipPath={`url(#${uid})`}>
-                <path
-                  d={
-                    d +
-                    " " +
-                    inkPathData(
-                      m.type,
-                      { x: x - radius * 0.55, y: y - radius * 0.55, width, height },
-                      m.points,
-                    )
-                  }
-                  fill={`url(#${hatchId(hatch, fill.toLowerCase())})`}
-                  stroke="none"
-                  fillRule="evenodd"
-                />
-              </g>
-            </>
-          )}
-          <path d={d} stroke="currentColor" />
-          {/* Only Draw mode hits marks. Without it the surface ignores the pointer. */}
-          {hit && (
-            <path
-              d={d}
-              stroke="transparent"
-              strokeWidth="14"
-              className="cv-ink-hit"
-              vectorEffect="non-scaling-stroke"
-            />
-          )}
-          {m.type === "arrow" && m.bind?.start && m.points[0] && (
-            <circle cx={m.points[0].x} cy={m.points[0].y} r={5} fill="currentColor" />
-          )}
-        </>
-      )}
-    </g>
-  );
-});
-// The committed marks. A stroke being drawn, a marquee or a tool change
-// renders the layer around them without rendering them.
-const InkMarks = memo(function InkMarks(props: {
-  marks: readonly Mark[];
-  batch: Mark["proposal"] | undefined;
-  hatch: string;
-  hit: boolean;
-}) {
-  const { marks, batch, hatch, hit } = props;
-  return (
-    <>
-      <Hatches prefix={hatch} marks={marks} />
-      {marks
-        .filter((m) => !m.proposal || m.proposal === batch)
-        .map((m) => (
-          <Shape key={m.id} m={m} hatch={hatch} hit={hit} />
-        ))}
-    </>
-  );
-});
 const noScene = () => undefined;
+const NONE: ElementSnapshot[] = [];
+// Fit to canvas includes these, and the phone's drawing leaves them out.
+const FRAMED = new Set(["frame", "image", "embeddable", "stickynote"]);
 
 // The drawing reads only each widget's id, frame and whether its source opens.
 function sameInkCards(a: readonly Placement[], b: readonly Placement[]) {
@@ -222,23 +84,128 @@ function sameInkCards(a: readonly Placement[], b: readonly Placement[]) {
   );
 }
 // Retains the previous placements array while every widget's id, bounds and
-// source presence are unchanged, so a canvas re-render doesn't rebuild every mark.
+// source presence are unchanged, so a canvas re-render doesn't redraw the drawing.
 function useStableInkPlacements(placements: readonly Placement[]) {
   const stable = useRef(placements);
   if (stable.current !== placements && !sameInkCards(stable.current, placements))
     stable.current = placements;
   return stable.current;
 }
+const sameElements = (a: readonly ElementSnapshot[], b: readonly ElementSnapshot[]) =>
+  a.length === b.length && a.every((e, i) => e === b[i]);
+// Retains the previous array while it holds the same elements.
+function useStableElements(elements: ElementSnapshot[]) {
+  const stable = useRef(elements);
+  if (!sameElements(stable.current, elements)) stable.current = elements;
+  return stable.current;
+}
+
+type Shown = {
+  elements: ElementSnapshot[];
+  theme: string;
+  files: InkFiles;
+  runs: { marks: ElementSnapshot[]; svg: SVGSVGElement }[];
+};
+// Whether none of these marks is an image that has loaded since.
+const sameFiles = (marks: readonly ElementSnapshot[], a: InkFiles, b: InkFiles) =>
+  a === b ||
+  marks.every((e) => e.type !== "image" || a[e.fileId as string] === b[e.fileId as string]);
+
+// Shows these pictures in this order, leaving alone the ones already in place.
+function place(box: HTMLElement, svgs: readonly SVGSVGElement[]) {
+  const keep = new Set<Element>(svgs);
+  for (const child of [...box.children]) if (!keep.has(child)) child.remove();
+  svgs.forEach((svg, i) => {
+    if (box.children[i] !== svg) box.insertBefore(svg, box.children[i] ?? null);
+  });
+}
+
+// The drawing as a picture, which pans and zooms with the widgets. One render
+// runs at a time, and only the newest drawing waits for it.
+function Picture(props: {
+  className: string;
+  elements: ElementSnapshot[];
+  folder: string;
+  theme: "light" | "dark";
+  files: InkFiles;
+  // While held, the picture stays as it is.
+  held?: boolean;
+  onShown?(): void;
+  onError(error: unknown): void;
+}) {
+  const { elements, folder, theme, files, held } = props;
+  const box = useRef<HTMLDivElement>(null);
+  const running = useRef(false);
+  const shown = useRef<Shown>({ elements: NONE, theme, files, runs: [] });
+  const draw = useEffectEvent(async () => {
+    if (running.current || held) return;
+    running.current = true;
+    try {
+      // Read what to draw again after each picture: the drawing may have moved on.
+      for (;;) {
+        const next = latest();
+        if (!next || !box.current) break;
+        const last = shown.current;
+        if (
+          last.elements !== next.elements ||
+          last.theme !== next.theme ||
+          last.files !== next.files
+        ) {
+          const old = last.theme === next.theme ? last.runs : [];
+          const runs: Shown["runs"] = [];
+          for (const marks of pictureRuns(next.elements, folder)) {
+            const kept = old.find(
+              (run) => sameElements(run.marks, marks) && sameFiles(marks, last.files, next.files),
+            );
+            runs.push(
+              kept ?? {
+                marks,
+                svg: await (await loadRender()).drawingPicture(marks, next.theme, next.files),
+              },
+            );
+          }
+          if (!box.current) break;
+          place(
+            box.current,
+            runs.map((run) => run.svg),
+          );
+          shown.current = { ...next, runs };
+          continue;
+        }
+        break;
+      }
+      if (box.current) shownNow();
+    } catch (error) {
+      failed(error);
+    } finally {
+      running.current = false;
+    }
+  });
+  const latest = useEffectEvent(() => (held ? null : { elements, theme, files }));
+  const shownNow = useEffectEvent(() => {
+    if (!held) props.onShown?.();
+  });
+  const failed = useEffectEvent((error: unknown) => props.onError(error));
+  useLayoutEffect(() => {
+    void draw();
+  }, [elements, theme, files, held]);
+  // A mark’s link opens from Draw, not from its picture.
+  return <div ref={box} className={props.className} inert />;
+}
 
 export function CanvasInk(props: Props) {
-  const { ctx, active, close, boundsRef, placements, cards, sliding } = props;
+  const { ctx, active, close, boundsRef, placements, cards, sliding, camera } = props;
   const { folder, workspaceId } = ctx;
-  useLayoutEffect(registerCanvasHand, []);
   const path = inkPath(folder);
+  const scheme = useColorScheme();
+  const theme = props.dark ? "dark" : scheme;
   const [retryKey, retry] = useState(0);
-  const [initial, setInitial] = useState<ReturnType<typeof liveInk>["undo"][number]>();
-  const [creating, setCreating] = useState(false);
-  const exists = props.exists || !!initial;
+  // The first marks, until the file made for them opens.
+  const [first, setFirst] = useState<ElementSnapshot[]>();
+  const [creation, setCreation] = useState<"idle" | "creating" | "created" | "opened" | "failed">(
+    "idle",
+  );
+  const exists = props.exists || creation === "created" || creation === "opened";
   const engine = useEngineDoc({
     workspaceId,
     path,
@@ -247,92 +214,126 @@ export function CanvasInk(props: Props) {
     retryKey,
     reopenKey: ctx.versionEpoch,
   });
-  // Keep the first mark visible while History records the new file.
-  const session = useMemo(
-    () => engine.doc && liveInk(engine.doc, folder, initial),
-    [engine.doc, folder, initial],
-  );
+  const session = useMemo(() => engine.doc && liveInk(engine.doc, folder), [engine.doc, folder]);
+  // From here on it is a drawing like any other, and can close and open again.
+  if (session && creation === "created") setCreation("opened");
   const scene = useSyncExternalStore(session?.subscribe ?? empty, session?.current ?? noScene);
+  const drafted = (creation !== "opened" && first) || NONE;
   const inkCards = useStableInkPlacements(placements);
+  const elements = useMemo(
+    () => followWidgets(scene ?? drafted, inkCards, folder),
+    [scene, drafted, inkCards, folder],
+  );
   const marks = useMemo(
-    () => inkScene(scene ?? initial?.after ?? [], inkCards, folder),
-    [scene, inkCards, folder, initial],
+    () => inkScene(scene ?? drafted, inkCards, folder),
+    [scene, drafted, inkCards, folder],
+  );
+  const images = useInkFiles(session, scene ?? NONE, engine.readArtifactAsset);
+  const { readArtifactAsset, addImage, flushPendingLocalUpdates } = engine;
+  const store = useMemo(
+    () => ({ readArtifactAsset, addImage, flushPendingLocalUpdates }),
+    [readArtifactAsset, addImage, flushPendingLocalUpdates],
   );
   const writable =
-    !creating &&
-    !engine.changedOutside &&
-    (!exists || (engine.engineMayEdit && !!session && engine.available));
+    !engine.changedOutside && (!exists || (engine.engineMayEdit && !!session && engine.available));
+  // Marks drawn while the first file is being made wait in the editor.
+  const making =
+    creation === "creating" || (creation === "created" && !session && !engine.readOnlyReason);
   const unavailable = exists && !engine.opening && !engine.available && !engine.readOnlyReason;
   useLayoutEffect(() => {
-    if (!initial || !unavailable || retryKey >= 4) return;
+    if (creation !== "created" || !unavailable || retryKey >= 4) return;
     const timer = window.setTimeout(() => retry((k) => k + 1), 250 * 2 ** retryKey);
     return () => window.clearTimeout(timer);
-  }, [initial, unavailable, retryKey]);
-  const creation = useRequestSequence([workspaceId, path, ctx.versionEpoch]);
-  async function firstMark(mark: ReturnType<typeof createMark>) {
-    const token = creation.next();
-    setCreating(true);
+  }, [creation, unavailable, retryKey]);
+  const creations = useRequestSequence([workspaceId, path, ctx.versionEpoch]);
+  async function createDrawing(marks: ElementSnapshot[]) {
+    const token = creations.next();
+    setCreation("creating");
     const doc = new Y.Doc();
     try {
-      const draft = liveInk(doc, folder);
-      draft.add(mark);
+      liveInk(doc, folder).write(marks);
       await bridge().createWorkspaceFile({
         workspaceId,
         relativePath: path,
         initialText: exportPortableScene(doc),
         exclusive: true,
       });
-      if (creation.isCurrent(token)) setInitial(draft.undo[0]);
+      if (!creations.isCurrent(token)) return false;
+      setCreation("created");
+      return true;
     } catch (error) {
-      if (creation.isCurrent(token)) ctx.report("Couldn’t save the first mark. Try again.", error);
+      if (creations.isCurrent(token)) {
+        setCreation("failed");
+        ctx.report("Couldn’t save the first mark. Try again.", error);
+      }
+      return false;
     } finally {
       doc.destroy();
-      if (creation.isCurrent(token)) {
-        setCreating(false);
-        ctx.refresh();
-      }
+      if (creations.isCurrent(token)) ctx.refresh();
     }
   }
-  function add(mark: ReturnType<typeof createMark>) {
-    if (session) session.add(mark);
-    else if (!exists && !creating) void firstMark(mark);
+  // The one file being made, for everything added while it is. An image needs
+  // the file before it can be a mark, so there may be no marks yet.
+  const creating = useRef<Promise<boolean>>(undefined);
+  async function firstMarks(marks: ElementSnapshot[], keep: boolean) {
+    setFirst(marks);
+    if (exists) return true;
+    if (creating.current) return creating.current;
+    if (!keep) {
+      setCreation("idle");
+      return false;
+    }
+    creating.current = createDrawing(marks);
+    try {
+      return await creating.current;
+    } finally {
+      creating.current = undefined;
+    }
   }
-  const [tool, setTool] = useState<InkTool>("Pen");
-  const [color, setColor] = useState<string>(inks.Graphite);
-  const [fill, setFill] = useState(0);
-  const labelEdit = useRef(0);
-  const [label, setLabel] = useState<Point & { edit: number; containerId?: string; mark?: Mark }>();
-  const [selected, setSelected] = useState<Bounds>();
-  const [busy, setBusy] = useState(false);
-  const [preview, setPreview] = useState<Point[]>([]);
-  const gesture = useRef<{ id: number; points: Point[] } | null>(null);
-  const surface = useRef<SVGSVGElement>(null);
-  const group = useRef<SVGGElement>(null);
-  // The Pen stroke being drawn. Each move writes its path here and renders
-  // nothing: only the stroke changes until the pointer lifts.
-  const stroke = useRef<SVGPathElement>(null);
-  function drawStroke(points: Point[] | null) {
-    if (!points) stroke.current?.removeAttribute("d");
-    else
-      stroke.current?.setAttribute(
-        "d",
-        inkPathData("pen", bounds(points[0]!, points.at(-1)!), points),
-      );
-  }
+  const [storing, setStoring] = useState(false);
+  const unsaved = storing || (!!first && !session && creation !== "idle" && creation !== "opened");
+  const tellUnsaved = useEffectEvent(props.onUnsaved);
+  useLayoutEffect(() => {
+    if (!unsaved) return;
+    tellUnsaved(true);
+    return () => tellUnsaved(false);
+  }, [unsaved]);
+
+  // The editor stays once Draw has opened, so undo survives Done. A different
+  // document gets a new one.
+  const [opened, setOpened] = useState(active);
+  if (active && !opened) setOpened(true);
+  const [editorFor, setEditorFor] = useState<{ session: LiveInk | null; key: number }>({
+    session,
+    key: 0,
+  });
+  if (session && editorFor.session !== session)
+    setEditorFor({ session, key: editorFor.session ? editorFor.key + 1 : editorFor.key });
+  const editor = useRef<DrawingEditorHandle>(null);
+  const [ready, setReady] = useState<number>();
+  // Hold the editor's drawing on screen until the picture has caught up with it.
+  const [editing, setEditing] = useState(false);
+  if (active && ready === editorFor.key && !editing) setEditing(true);
+  const [nearId, setNear] = useState<string>();
+  const near = nearId && placements.find((p) => p.id === nearId)?.bounds;
+
+  const surface = useRef<HTMLDivElement>(null);
+  const world = useRef<HTMLDivElement>(null);
   // Ink that mounts after a pan or zoom starts where the widgets already are.
   // The stage moves it from then on.
   useLayoutEffect(() => {
     const plane = surface.current
       ?.closest(".cv-stage")
       ?.querySelector<HTMLElement>(":scope > .cv-plane");
-    if (plane && group.current) group.current.style.transform = plane.style.transform;
+    if (plane && world.current) world.current.style.transform = plane.style.transform;
   }, []);
-  const request = useRequestSequence([session, active, props.canAsk, ctx.channel.id]);
-  const ready = useEffectEvent(props.onReady);
+  const opening = useEffectEvent(props.onReady);
   useLayoutEffect(() => {
     // Fit to canvas frames where the drawing ends up, not where a slide has it.
-    if (!sliding) boundsRef.current = inkBounds(marks.map((m) => m.box));
-  }, [boundsRef, marks, sliding]);
+    if (sliding) return;
+    const framed = elements.filter((e) => !e.isDeleted && FRAMED.has(e.type as string));
+    boundsRef.current = inkBounds([...marks.map((m) => m.box), ...framed.map(boundsOf)]);
+  }, [boundsRef, marks, elements, sliding]);
   useLayoutEffect(
     () => () => {
       boundsRef.current = undefined;
@@ -340,48 +341,44 @@ export function CanvasInk(props: Props) {
     [boundsRef],
   );
   useLayoutEffect(() => {
-    if (session && !initial && session.current().length) ready();
-  }, [session, initial]);
-  useLayoutEffect(() => {
-    gesture.current = null;
-    drawStroke(null);
-    setPreview([]);
-    setSelected(undefined);
-    setLabel(undefined);
-    setBusy(false);
-    if (active) surface.current?.closest<HTMLElement>(".cv-stage")?.focus({ preventScroll: true });
-  }, [session, active]);
-  const chosen = selected
-    ? marks.filter(
-        (m) =>
-          !m.proposal &&
-          m.box.x >= selected.x &&
-          m.box.y >= selected.y &&
-          m.box.x + m.box.width <= selected.x + selected.width &&
-          m.box.y + m.box.height <= selected.y + selected.height,
-      )
-    : [];
-  // Without a marquee, Ask in Room sends every non-proposal mark on the canvas.
-  const sending = selected ? chosen : marks.filter((m) => !m.proposal);
+    if (session && !first && session.current().length) opening();
+  }, [session, first]);
+  const focusStage = () =>
+    surface.current?.closest<HTMLElement>(".cv-stage")?.focus({ preventScroll: true });
+  const wasActive = useRef(false);
+  useEffect(() => {
+    if (wasActive.current && !active) {
+      editor.current?.flush();
+      // Leaving Draw by its button or by Ask in Room leaves focus where it went.
+      const focused = document.activeElement;
+      if (!focused || focused === document.body || focused.closest(".cv-draw, .cv-ink-tools"))
+        focusStage();
+    }
+    wasActive.current = active;
+  }, [active]);
+
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
-  const reviewToken = useRequestSequence([session, writable]);
-  function review(keep: boolean) {
-    if (!session || !writable) return;
-    attempt(() => {
-      session.review(proposals, placements, keep);
-      const step = session.undo.at(-1);
-      const token = reviewToken.next();
-      ctx.notice(keep ? "Kept the suggested marks." : "Dismissed the suggested marks.", () => {
-        if (!reviewToken.isCurrent(token) || step !== session.undo.at(-1)) {
-          ctx.report("The drawing changed. Open Draw to review its undo history.");
-          return;
-        }
-        undo();
-      });
-    });
-  }
-  const zoom = () => Math.abs(group.current?.getScreenCTM()?.a ?? 1);
+  const drawn = useStableElements(
+    useMemo(
+      () =>
+        elements
+          .filter((e) => e.isDeleted || !concealed(e, folder))
+          .map((e) => (detached(e, inkCards, folder) ? loose(e) : e)),
+      [elements, inkCards, folder],
+    ),
+  );
+  const suggested = useStableElements(
+    useMemo(
+      () =>
+        elements
+          .filter((e) => !e.isDeleted && batch && suggestionOf(e, folder) === batch)
+          .map(tentative),
+      [elements, folder, batch],
+    ),
+  );
+  const count = drawn.filter((e) => !e.isDeleted).length;
+
   function attempt(action: () => void) {
     try {
       action();
@@ -389,132 +386,71 @@ export function CanvasInk(props: Props) {
       ctx.report("Couldn’t change the drawing.", error);
     }
   }
-  function undo(redo = false) {
-    if (writable && session)
-      attempt(() =>
-        redo
-          ? session.reverse(session.redo, session.undo)
-          : session.reverse(session.undo, session.redo),
-      );
+  const reviews = useRequestSequence([session, writable]);
+  function review(keep: boolean) {
+    if (!session || !writable) return;
+    attempt(() => {
+      const undo = session.review(proposals, placements, keep);
+      const token = reviews.next();
+      ctx.notice(keep ? "Kept the suggested marks." : "Dismissed the suggested marks.", () => {
+        if (reviews.isCurrent(token)) attempt(undo);
+        else ctx.report("The drawing changed, so this can’t be undone here.");
+      });
+    });
   }
   const onKey = useEffectEvent((event: KeyboardEvent) => {
-    if (
-      event.defaultPrevented ||
-      event.isComposing ||
-      document.querySelector('[aria-modal="true"]')
-    )
-      return;
     const target = event.target;
     if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      event.isComposing ||
+      hasBlockingModal() ||
       !(target instanceof Element) ||
-      !surface.current?.parentElement?.contains(target) ||
-      target.closest("input,textarea,[contenteditable]")
+      target.closest(".cv-draw, input, textarea, [contenteditable]")
     )
       return;
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (gesture.current) cancel();
-      else if (selected) setSelected(undefined);
-      else close();
-    } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-      event.preventDefault();
-      undo(event.shiftKey);
-    }
+    const stage = surface.current?.closest(".cv-stage");
+    const nowhere = target === document.body || target === stage;
+    // The editor answers its own keys, and those pressed nowhere in particular.
+    if (nowhere ? editing && writable : !stage?.contains(target)) return;
+    event.preventDefault();
+    close();
   });
   useLayoutEffect(() => {
     if (!active) return;
     const key = (event: KeyboardEvent) => onKey(event);
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
+    // Before the canvas's own Escape, which leaves Focus mode.
+    window.addEventListener("keydown", key, true);
+    return () => window.removeEventListener("keydown", key, true);
   }, [active]);
-  function point(e: PointerEvent<SVGSVGElement>) {
-    const matrix = group.current?.getScreenCTM();
-    if (!matrix) return;
-    const p = new DOMPoint(e.clientX, e.clientY).matrixTransform(matrix.inverse());
-    return { x: p.x, y: p.y };
-  }
-  function finishLabel() {
-    setLabel(undefined);
-    surface.current?.closest<HTMLElement>(".cv-stage")?.focus({ preventScroll: true });
-  }
-  function down(e: PointerEvent<SVGSVGElement>) {
-    if (
-      !active ||
-      !writable ||
-      e.button !== 0 ||
-      gesture.current ||
-      busy ||
-      e.target instanceof HTMLInputElement
-    )
-      return;
-    e.preventDefault();
-    const at = point(e);
-    if (!at) return;
-    setSelected(undefined);
-    const id = (e.target as Element).closest("[data-mark]")?.getAttribute("data-mark");
-    const mark = marks.find((m) => m.id === id);
-    if (tool === "Text") {
-      const edit = ++labelEdit.current;
-      if (mark?.type === "text" && !mark.proposal) {
-        setLabel({ ...at, edit, mark });
-        return;
-      }
-      const bind =
-        mark &&
-        !mark.proposal &&
-        ["rectangle", "ellipse", "arrow"].includes(mark.type) &&
-        !marks.some((m) => m.containerId === id);
-      setLabel({ ...at, edit, containerId: bind ? mark.id : undefined });
-      return;
-    }
-    finishLabel();
-    if (tool === "Erase") {
-      if (mark && !mark.proposal && session) attempt(() => session.erase([mark]));
-      return;
-    }
-    gesture.current = { id: e.pointerId, points: [at] };
-    e.currentTarget.setPointerCapture(e.pointerId);
-  }
-  function track(e: PointerEvent<SVGSVGElement>) {
-    const g = gesture.current;
-    if (!g || g.id !== e.pointerId || !writable) return;
-    const at = point(e);
-    if (!at) return cancel();
-    const last = g.points.at(-1)!;
-    if (
-      tool === "Pen" &&
-      Math.hypot(at.x - last.x, at.y - last.y) * zoom() < 1.5 &&
-      e.type === "pointermove"
-    )
-      return;
-    if (tool === "Pen") g.points.push(at);
-    else g.points = [g.points[0]!, at];
-    const { points } = g;
-    if (e.type === "pointermove") {
-      if (tool === "Pen") drawStroke(points);
-      else setPreview(points);
-      return;
-    }
-    cancel();
-    const b = bounds(points[0]!, at);
-    if (tool === "Select") {
-      setSelected(b);
-      return;
-    }
-    if (tool !== "Pen" && Math.hypot(b.width, b.height) * zoom() < 3) return;
-    if (tool === "Pen" && points.length === 2 && b.width + b.height === 0) at.x += 0.1;
-    attempt(() =>
-      add(createMark(tool, points, color, placements, folder, 14 / zoom(), undefined, fills[fill])),
-    );
-  }
-  function cancel() {
-    gesture.current = null;
-    drawStroke(null);
-    // A Pen stroke leaves no preview, so lifting the pointer renders nothing for it.
-    setPreview((points) => (points.length ? [] : points));
-  }
+
+  const [busy, setBusy] = useState(false);
+  const request = useRequestSequence([session, active, props.canAsk, ctx.channel.id]);
+  useLayoutEffect(() => setBusy(false), [session, active]);
   async function ask() {
-    if (!props.canAsk || !sending.length || label || busy || !session) return;
+    if (!props.canAsk || busy || !session) return;
+    editor.current?.flush();
+    const { ids: chosen, box } = editor.current?.selected() ?? {};
+    const scene = followWidgets(session.current(), placements, folder).filter(
+      (e) => !e.isDeleted && !concealed(e, folder),
+    );
+    const here = new Set(scene.map((e) => e.id));
+    if ([...(chosen ?? [])].some((id) => !here.has(id)))
+      return ctx.report("An image you selected is still being saved. Try again in a moment.");
+    const picked = scene.filter(
+      (e) =>
+        chosen?.has(e.id) ||
+        chosen?.has(e.containerId as string) ||
+        chosen?.has(e.frameId as string),
+    );
+    // Without a selection, Ask in Room sends the whole drawing.
+    const sending = picked.length ? picked : scene;
+    if (!sending.length) return;
+    const ids = new Set(sending.map((e) => e.id));
+    const sent = inkScene(session.current(), placements, folder).filter((m) => ids.has(m.id));
+    const boxes = new Map<string, Bounds>(sending.map((e) => [e.id, boundsOf(e)]));
+    for (const m of sent) boxes.set(m.id, m.box);
+    const binds = new Map(sent.map((m) => [m.id, m]));
     const token = request.next();
     setBusy(true);
     try {
@@ -523,16 +459,20 @@ export function CanvasInk(props: Props) {
           isWorkCard(c) &&
           c.reference !== "room" &&
           placements.some((p) => p.id === c.id && p.source) &&
-          sending.some(
-            (m) =>
-              intersects(selected ?? m.box, c.bounds) ||
-              m.bind?.start?.id === c.id ||
-              m.bind?.end?.id === c.id,
-          ),
+          ((box && intersects(box, c.bounds)) ||
+            sending.some((e) => {
+              const bind = binds.get(e.id)?.bind;
+              return (
+                intersects(boxes.get(e.id)!, c.bounds) ||
+                bind?.start?.id === c.id ||
+                bind?.end?.id === c.id
+              );
+            })),
       );
       await engine.flushPendingLocalUpdates();
       if (!request.isCurrent(token)) return;
-      const bytes = await selectionImage(sending, nearby);
+      const { selectionImage } = await loadRender();
+      const bytes = await selectionImage(sending, [...boxes.values()], nearby, images.files);
       if (!request.isCurrent(token)) return;
       const attachment = await addChatFiles(bridge(), workspaceId, folder, [
         new File([bytes], "Selection.png", { type: "image/png" }),
@@ -546,15 +486,19 @@ export function CanvasInk(props: Props) {
         bounds,
         reference,
       }));
-      const selection = sending.map((m) => ({
-        id: m.id,
-        version: m.version,
-        type: m.type,
-        bounds: m.box,
-        ...(m.type === "arrow" ? { points: m.points } : {}),
-        from: m.bind?.start?.id,
-        to: m.bind?.end?.id,
-      }));
+      const selection = sending.map((e) => {
+        const mark = binds.get(e.id);
+        const { x, y, width, height } = boxes.get(e.id)!;
+        return {
+          id: e.id,
+          version: e.version,
+          type: e.type,
+          bounds: { x, y, width, height },
+          ...(e.type === "arrow" ? { points: mark?.points } : {}),
+          from: mark?.bind?.start?.id,
+          to: mark?.bind?.end?.id,
+        };
+      });
       const details = folder + "/Selection-" + crypto.randomUUID().slice(0, 12) + ".json";
       await bridge().createWorkspaceFile({
         workspaceId,
@@ -571,212 +515,119 @@ export function CanvasInk(props: Props) {
       if (request.isCurrent(token)) setBusy(false);
     }
   }
-  const box = preview.length ? bounds(preview[0]!, preview.at(-1)!) : undefined;
-  const highlight = tool === "Select" && box ? box : selected;
-  const near =
-    tool === "Arrow" && preview.length ? snap(preview.at(-1)!, placements, 14 / zoom()) : undefined;
-  const hatch = useId();
-  const hit = active && writable;
+
+  const saving = making && !(creation === "created" && unavailable && retryKey >= 4);
+  const missing = !images.failures
+    ? null
+    : images.failures === 1
+      ? "An image couldn’t load."
+      : `${images.failures} images couldn’t load.`;
   const message = engine.changedOutside
     ? "The Sketch changed outside dohc. Reopen it to see the saved file."
-    : creating || (initial && unavailable && retryKey < 4)
+    : saving
       ? "Saving the first mark…"
-      : engine.opening
-        ? "Opening drawing…"
-        : !writable
-          ? (engine.saveError ??
-            engine.openRefusal ??
-            (engine.deletedWhileEditing
-              ? "The Sketch was moved or deleted."
-              : "The Sketch couldn’t open for editing."))
-          : (engine.saveError ?? ("reason" in engine.saveState ? engine.saveState.reason : null));
+      : creation === "failed" && !exists
+        ? "The first mark isn’t saved yet."
+        : engine.opening
+          ? "Opening drawing…"
+          : !writable
+            ? (engine.saveError ??
+              engine.openRefusal ??
+              (engine.deletedWhileEditing
+                ? "The Sketch was moved or deleted."
+                : "The Sketch couldn’t open for editing."))
+            : (engine.saveError ??
+              ("reason" in engine.saveState ? engine.saveState.reason : null) ??
+              missing);
+  function tryAgain() {
+    if (message === missing) images.retry();
+    else if (creation === "failed" && !exists && first) void firstMarks(first, true);
+    else if (engine.retryReplacement) engine.retryReplacement();
+    else retry((k) => k + 1);
+  }
+  const pictureFailed = useCallback((error: unknown) => {
+    console.error("The canvas drawing could not be shown", error);
+  }, []);
+  const editorError = (error: unknown) => ctx.report("Couldn’t change the drawing.", error);
   return (
     <>
-      <svg
+      <div
         className="cv-ink-surface"
         ref={surface}
-        data-tool={active && writable ? tool : undefined}
+        role="img"
         aria-label="Canvas drawing"
-        onPointerDown={down}
-        onPointerMove={track}
-        onPointerUp={track}
-        onPointerCancel={cancel}
-        onLostPointerCapture={cancel}
+        data-marks={count || undefined}
+        data-suggested={proposals.length || undefined}
+        data-editing={editing ? "" : undefined}
       >
-        <g
-          ref={group}
-          className="cv-ink-world"
-          fill="none"
-          strokeWidth={2.7}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        >
-          <InkMarks marks={marks} batch={batch} hatch={hatch} hit={hit} />
-          {near &&
-            placements
-              .filter((p) => p.id === near.id)
-              .map((p) => <rect key={p.id} {...p.bounds} rx={18} stroke="var(--cv-accent)" />)}
-          {tool === "Pen"
-            ? active && <path ref={stroke} stroke="currentColor" data-ink={color} color={color} />
-            : box &&
-              tool !== "Select" && (
-                <path
-                  stroke="currentColor"
-                  data-ink={color}
-                  color={color}
-                  d={inkPathData(tool.toLowerCase(), box, preview)}
-                />
-              )}
-          {chosen.map((m) => (
-            <rect
-              key={"chosen-" + m.id}
-              {...m.box}
-              rx={5}
-              className="cv-ink-selection"
-              stroke="var(--cv-accent)"
-              strokeWidth={1}
-              vectorEffect="non-scaling-stroke"
-            />
-          ))}
-          {highlight && (
-            <rect
-              {...highlight}
-              stroke="var(--cv-accent)"
-              fill="var(--cv-accent)"
-              fillOpacity={0.07}
-              strokeWidth={1.4}
-              strokeDasharray="5 4"
+        <div ref={world} className="cv-ink-world">
+          <Picture
+            className="cv-ink-marks"
+            elements={drawn}
+            folder={folder}
+            theme={theme}
+            files={images.files}
+            held={editing && (active || making)}
+            onShown={() => {
+              if (!active) setEditing(false);
+            }}
+            onError={pictureFailed}
+          />
+          <Picture
+            className="cv-ink-suggestions"
+            elements={suggested}
+            folder={folder}
+            theme={theme}
+            files={images.files}
+            onError={pictureFailed}
+          />
+          {active && near && (
+            <div
+              className="cv-ink-near"
+              style={{
+                transform: `translate(${near.x}px, ${near.y}px)`,
+                width: near.width,
+                height: near.height,
+              }}
             />
           )}
-          {active && label && (
-            <foreignObject key={label.edit} x={label.x} y={label.y} width={310} height={48}>
-              <input
-                className="cv-ink-input"
-                aria-label="Drawing text"
-                defaultValue={label.mark?.originalText}
-                autoFocus
-                placeholder="Write a label"
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Escape") {
-                    e.preventDefault();
-                    finishLabel();
-                  }
-                  if (e.key === "Enter" && writable) {
-                    const text = e.currentTarget.value.trim();
-                    if (text)
-                      attempt(() =>
-                        label.mark && session
-                          ? session.relabel(label.mark, text)
-                          : add(
-                              createMark(
-                                "Text",
-                                [label],
-                                color,
-                                placements,
-                                folder,
-                                0,
-                                text,
-                                undefined,
-                                label.containerId,
-                              ),
-                            ),
-                      );
-                    finishLabel();
-                  }
-                }}
-              />
-            </foreignObject>
-          )}
-        </g>
-      </svg>
+        </div>
+      </div>
+      {opened && (
+        <div className="cv-draw-layer" data-shown={editing ? "" : undefined}>
+          <LazyDrawingEditor
+            key={editorFor.key}
+            ref={editor}
+            session={session}
+            store={store}
+            files={images.files}
+            onFirst={firstMarks}
+            folder={folder}
+            placements={inkCards}
+            camera={camera}
+            theme={theme}
+            active={active}
+            writable={writable || making}
+            onReady={() => setReady(editorFor.key)}
+            onNear={setNear}
+            onStoring={setStoring}
+            onError={editorError}
+            close={close}
+          />
+        </div>
+      )}
       {(active || (!engine.opening && message) || proposals.length > 0) && (
-        <div className="cv-ink-tools cv-glass" role="group" aria-label="Drawing tools">
+        <div
+          className="cv-ink-tools cv-glass"
+          role="group"
+          aria-label="Drawing"
+          data-drawing={active ? "" : undefined}
+        >
           {message && <span role="status">{message}</span>}
-          {message && !engine.opening && !creating && !(initial && unavailable && retryKey < 4) && (
-            <button
-              className="cv-btn"
-              onClick={() =>
-                engine.retryReplacement ? engine.retryReplacement() : retry((k) => k + 1)
-              }
-            >
+          {message && !engine.opening && !saving && (
+            <button className="cv-btn" onClick={tryAgain}>
               Try again
             </button>
-          )}
-          {active && writable && (
-            <>
-              {(Object.keys(tools) as InkTool[]).map((name) => {
-                const Icon = tools[name];
-                return (
-                  <button
-                    key={name}
-                    className="cv-icon"
-                    title={name}
-                    aria-label={name}
-                    aria-pressed={tool === name}
-                    onClick={() => {
-                      cancel();
-                      setLabel(undefined);
-                      setSelected(undefined);
-                      setTool(name);
-                      surface.current
-                        ?.closest<HTMLElement>(".cv-stage")
-                        ?.focus({ preventScroll: true });
-                    }}
-                  >
-                    <Icon size={17} />
-                  </button>
-                );
-              })}
-              <span className="cv-ink-rule" />
-              {colors.map(([name, value]) => (
-                <button
-                  key={name}
-                  className="cv-icon cv-ink-color"
-                  aria-label={name}
-                  title={name}
-                  aria-pressed={color === value}
-                  onClick={() => setColor(value)}
-                >
-                  <i data-ink={value} style={{ "--mark": value } as React.CSSProperties} />
-                </button>
-              ))}
-              {(tool === "Rectangle" || tool === "Ellipse") && (
-                <button className="cv-btn" onClick={() => setFill((fill + 1) % fills.length)}>
-                  {["No fill", "Mint fill", "Gold fill"][fill]}
-                </button>
-              )}
-              <span className="cv-ink-rule" />
-              <button
-                className="cv-icon"
-                title="Undo drawing"
-                aria-label="Undo drawing"
-                disabled={!session?.undo.length}
-                onClick={() => undo()}
-              >
-                <Undo2 size={17} />
-              </button>
-              <button
-                className="cv-icon"
-                title="Redo drawing"
-                aria-label="Redo drawing"
-                disabled={!session?.redo.length}
-                onClick={() => undo(true)}
-              >
-                <Redo2 size={17} />
-              </button>
-              {props.canAsk && (
-                <button
-                  className="cv-btn"
-                  disabled={!sending.length || !!label || busy || !!message}
-                  title="Add a picture of the selected marks, or your marks on the canvas, and widget outlines to a Room draft"
-                  onClick={() => void ask()}
-                >
-                  <MessageCircle size={15} />
-                  {busy ? "Preparing…" : "Ask in Room"}
-                </button>
-              )}
-            </>
           )}
           {writable && session && proposals.length > 0 && (
             <>
@@ -788,6 +639,17 @@ export function CanvasInk(props: Props) {
                 Dismiss
               </button>
             </>
+          )}
+          {active && writable && props.canAsk && (
+            <button
+              className="cv-btn"
+              disabled={!count || busy || !!message}
+              title="Add a picture of the selected marks, or the whole drawing, and widget outlines to a Room draft"
+              onClick={() => void ask()}
+            >
+              <MessageCircle size={15} />
+              {busy ? "Preparing…" : "Ask in Room"}
+            </button>
           )}
           {active && (
             <button
@@ -803,4 +665,25 @@ export function CanvasInk(props: Props) {
       )}
     </>
   );
+}
+
+const boundsOf = (e: ElementSnapshot) => turnedBounds(e as unknown as Bounds, Number(e.angle ?? 0));
+
+const looseCache = new WeakMap<ElementSnapshot, ElementSnapshot>();
+// An arrow whose widget is gone shows dashed until someone moves its end. The
+// saved arrow keeps its own style.
+function loose(e: ElementSnapshot) {
+  let shown = looseCache.get(e);
+  if (!shown) looseCache.set(e, (shown = { ...e, strokeStyle: "dashed" }));
+  return shown;
+}
+const tentativeCache = new WeakMap<ElementSnapshot, ElementSnapshot>();
+function tentative(e: ElementSnapshot) {
+  let shown = tentativeCache.get(e);
+  if (!shown)
+    tentativeCache.set(
+      e,
+      (shown = { ...e, strokeStyle: "dashed", opacity: Math.min(Number(e.opacity ?? 100), 75) }),
+    );
+  return shown;
 }

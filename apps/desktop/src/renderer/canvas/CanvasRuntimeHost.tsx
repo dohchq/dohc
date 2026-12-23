@@ -48,7 +48,7 @@ import {
 import { ExternalLinkConfirm } from "../ExternalLinkConfirm";
 import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost";
 import type { HeadingTarget } from "../MarkdownView";
-import { hasBlockingModal } from "../modalFocus";
+import { hasBlockingModal, MODAL_SELECTOR } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
@@ -1500,7 +1500,7 @@ export function CanvasRuntimeHost(props: {
     const watchBareModals = () => {
       syncModalAttr();
       const bare = document.querySelector<HTMLElement>(
-        '[aria-modal="true"]:not([data-dohc-modal="true"] *)',
+        `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
       );
       if (!bare) {
         disconnectBareObserver();
@@ -1512,7 +1512,7 @@ export function CanvasRuntimeHost(props: {
         // still clears data-modal-open immediately.
         bareModalObserver = new MutationObserver(() => {
           const remaining = document.querySelector<HTMLElement>(
-            '[aria-modal="true"]:not([data-dohc-modal="true"] *)',
+            `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
           );
           if (!remaining) {
             disconnectBareObserver();
