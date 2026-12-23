@@ -3383,7 +3383,10 @@ function Desk({
                 )}
               </p>
               {unreadable && (
-                <p>Can’t read the saved layout. Repair the canvas file and its Room to continue.</p>
+                <p>
+                  Can’t read the saved layout. It may need a newer dohc. If dohc is up to date,
+                  repair the canvas file and its Room to continue.
+                </p>
               )}
               {running.some((v) => v.canvas === id) && (
                 <p>

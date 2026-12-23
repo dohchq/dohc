@@ -178,7 +178,9 @@ export async function withRoomLayout<T>(
     };
     check();
     const record = await readRoomLayout(rootPath, room.folder, room.wireId).catch(() => {
-      throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
+      throw new CliCommandError(
+        "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
+      );
     });
     if (!record)
       throw new CliCommandError("The canvas and Room no longer match. Reopen the intended canvas.");
@@ -316,7 +318,9 @@ async function withOwnedCanvasLayout<T>(
   for (let attempt = 0; attempt < 3; attempt++) {
     check();
     const record = await readCanvasLayout(rootPath, folder).catch(() => {
-      throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
+      throw new CliCommandError(
+        "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
+      );
     });
     if (!record)
       throw new CliCommandError("The canvas layout id does not match its folder. Check the file.");
