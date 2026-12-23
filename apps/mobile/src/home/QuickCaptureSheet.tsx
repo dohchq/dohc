@@ -23,7 +23,6 @@ import {
   capturePayloadBytes,
   type QueuedCapture,
 } from "../server/captureQueue";
-import type { SignIn } from "../server/account";
 import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
 import { askDiscardEdits } from "../confirm";
 import { ENTER_MS } from "../motion";
@@ -32,23 +31,15 @@ import { SpringPressable } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
+import {
+  keepUnsent,
+  settleUnsent,
+  takeUnsent,
+  type CaptureHome,
+  type UnsentCapture,
+} from "./unsentCapture";
 
 const noSubscribe = () => () => {};
-interface Home {
-  readonly id: string;
-  readonly name: string;
-}
-/** A form as the session ended: what was typed, the home it is for, and the request ID of any try. */
-interface Unsent {
-  readonly note: string;
-  readonly title: string;
-  readonly link: string;
-  readonly home: Home | null;
-  readonly request: string | null;
-}
-const draftKey = ({ origin, userId }: Pick<SignIn, "origin" | "userId">) =>
-  JSON.stringify(["capture", origin, userId]);
-
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
@@ -114,7 +105,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   // One form is one capture, under one request ID.
   const [request, setRequest] = useState<string | null>(null);
   // It stays with the home it was typed for, whichever home opens meanwhile.
-  const [home, setHome] = useState<Home | null>(null);
+  const [home, setHome] = useState<CaptureHome | null>(null);
   if (
     open &&
     current &&
@@ -133,24 +124,23 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   // From a cold launch the note can be typed before the phone has read which home is open.
   const opening = workspaces.status === "loading" || choosingWorkspace;
 
-  const unsent: Unsent = { note, title, link, home, request };
-  const typed = useLatest(dirty ? JSON.stringify(unsent) : "");
+  const typed = useLatest<UnsentCapture | null>(
+    dirty ? { note, title, link, home, request } : null,
+  );
   const pending = useRef(false);
   const queued = useRef(false);
   useLayoutEffect(() => {
     pending.current = false;
     queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    const kept = open && !draft && signIn ? drafts.take(draftKey(signIn)) : "";
-    const start: Unsent = kept
-      ? JSON.parse(kept)
-      : {
-          note: draft?.body ?? "",
-          title: draft?.title ?? "",
-          link: draft?.url ?? "",
-          home: null,
-          request: draft?.stage === "withheld" ? draft.requestId : null,
-        };
+    const kept = open && !draft && signIn ? takeUnsent(drafts, captureQueue, signIn) : null;
+    const start: UnsentCapture = kept ?? {
+      note: draft?.body ?? "",
+      title: draft?.title ?? "",
+      link: draft?.url ?? "",
+      home: null,
+      request: draft?.stage === "withheld" ? draft.requestId : null,
+    };
     setNote(start.note);
     setTitle(start.title);
     setLink(start.link);
@@ -166,9 +156,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     return () => {
       // The server ending the session takes the form down without asking. The same account finds its note again.
       if (!signIn.isCurrent() && !queued.current && typed.current)
-        drafts.set(draftKey(signIn), typed.current, epoch);
+        keepUnsent(drafts, captureQueue, signIn, typed.current, epoch);
     };
-  }, [open, draft, signIn, drafts, typed]);
+  }, [open, draft, signIn, drafts, captureQueue, typed]);
 
   if (!open) return null;
 
@@ -212,12 +202,12 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         ...(draft ? { replaces: [draft.requestId] } : {}),
       });
       queued.current = true;
-      // The session ended while it was being kept, and the form left it to be typed again.
-      if (!stillOpen() && !draft) drafts.take(draftKey(signIn));
+      if (!stillOpen() && !draft) settleUnsent(drafts, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();
     } catch {
+      if (!stillOpen() && !draft) settleUnsent(drafts, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
       setSaving(false);

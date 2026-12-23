@@ -502,6 +502,45 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     },
   );
 
+  it("never replaces or discards another account's capture", async () => {
+    const disk = keptDisk();
+    const real = disk.launch();
+    await real.read("SELECT 1", []);
+    disk.sql(
+      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, 'u-2', 'ws-1', 'theirs', '{}', 'refused', NULL)",
+      ORIGIN,
+    );
+    let commits = 0;
+    const queue = createCaptureQueue({
+      store: {
+        ...real,
+        async transaction(body) {
+          if (++commits === 1) throw new StoreError("uncertain", "Injected uncertain");
+          return real.transaction(body);
+        },
+      },
+    });
+    const stop = queue.follow(await signedInAccount(testServer()));
+    await expect(
+      queue.enqueue({
+        workspaceId: "ws-1",
+        body: "Mine",
+        kind: "note",
+        requestId: "mine",
+        replaces: ["theirs"],
+      }),
+    ).rejects.toThrow("uncertain");
+    expect(
+      queue
+        .state()
+        .items.map((item) => item.requestId)
+        .sort(),
+    ).toEqual(["mine", "theirs"]);
+    await queue.discard("mine");
+    expect(disk.sql("SELECT request_id FROM captures")).toEqual([{ request_id: "theirs" }]);
+    stop();
+  });
+
   it("never lets a reused request ID replace or move another capture", async () => {
     const disk = keptDisk();
     const server = testServer();

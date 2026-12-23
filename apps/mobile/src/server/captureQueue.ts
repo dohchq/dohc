@@ -409,7 +409,13 @@ export function createCaptureQueue(options: {
           ...new Set([...(input.replaces ?? []), ...(earlier?.replaces ?? [])]),
         ].filter((id) => {
           const item = items.get(id);
-          return id !== requestId && item?.stage !== "queued" && item?.stage !== "sending";
+          if (id === requestId) return false;
+          return (
+            !item ||
+            ((item.stage === "withheld" || item.stage === "refused") &&
+              item.origin === signIn.origin &&
+              item.accountId === signIn.userId)
+          );
         });
         const forget = () => {
           for (const id of replaced) {
@@ -490,10 +496,12 @@ export function createCaptureQueue(options: {
     },
     async discard(requestId) {
       const at = epoch;
+      const item = items.get(requestId);
+      if (!item) return;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
-      const ids = [requestId, ...(items.get(requestId)?.replaces ?? [])];
-      const marks = ids.map(() => "?").join(", ");
-      if (await mutateDb(at, `DELETE FROM captures WHERE request_id IN (${marks})`, ids)) {
+      const ids = [requestId, ...(item.replaces ?? [])];
+      const deletes = `DELETE FROM captures WHERE origin = ? AND account_id = ? AND request_id IN (${ids.map(() => "?").join(", ")})`;
+      if (await mutateDb(at, deletes, [item.origin, item.accountId, ...ids])) {
         items.delete(requestId);
         notified.delete(requestId);
         changed();
