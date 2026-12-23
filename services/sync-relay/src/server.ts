@@ -1017,6 +1017,7 @@ export function createSyncRelayHandler({
         phoneCollections,
         listRevision: datasetHost?.offlineAccessFingerprint,
         lookupUserDisplayName,
+        refreshMentionAccountNames,
         reads: { chatResolverFor },
         activity: discussionActivity,
         linkKey,

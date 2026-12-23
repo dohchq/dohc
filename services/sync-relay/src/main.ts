@@ -482,7 +482,8 @@ let lookupVerifiedUserEmail: (userId: string) => Promise<string | null> | string
 let lookupUserDisplayName: (userId: string) => Promise<string | null> | string | null;
 let lookupUserDisplayNames: LookupUserDisplayNames;
 // The test seam has no browser sign-ins, so it serves no push subscriptions
-// and no personal agent sign-in. Its Bearer identities are desktop sign-ins.
+// and no personal agent sign-in. Its Bearer identities are desktop sign-ins, or
+// phones for `phone:<user>`.
 const accountResolvers: {
   actor: ResolveActor;
   session?: ResolveAccountSession;
@@ -649,6 +650,17 @@ function createTestActorResolver() {
 function createTestAccountSessionResolver(): ResolveAccountSession {
   const resolveActor = createTestActorResolver();
   return async (request) => {
+    // `phone:<user>` is that person's signed-in phone. Workspace routes take only `test:<user>`.
+    const phone = /^Bearer phone:([A-Za-z0-9_.:-]+)$/u.exec(
+      request.headers.get("authorization") ?? "",
+    )?.[1];
+    if (phone)
+      return {
+        userId: phone,
+        sessionId: `phone:${phone}`,
+        expiresAtMs: Number.MAX_SAFE_INTEGER,
+        clientKind: "phone",
+      };
     const { userId, signIn } = resolveActor(request, "");
     return {
       userId,

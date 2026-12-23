@@ -165,6 +165,7 @@ export const RELAY_ROUTES = {
   "phone-canvas-room": {
     tier: "handler",
     pattern: "/sync/account/received-canvases/:shareId/room",
+    streams: onPost,
   },
   "phone-canvas-file": {
     tier: "handler",
