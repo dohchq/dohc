@@ -50,21 +50,17 @@ it.each([null, { ...marker, grantedSelector: null }])(
     expect(deps.relayJson).not.toHaveBeenCalled();
   },
 );
-it("refuses a joined workspace's Collections while another account is signed in, before transport", async () => {
-  const deps = input(),
-    joined = {
-      ...marker,
-      grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
-    };
-  expect(() =>
-    createNamedDatasetData({
-      ...deps,
-      shareView: joined,
-      credentials: { ...deps.credentials, userId: "other" },
-    }),
-  ).toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+it("refuses a received share's Collections while another account is signed in, before transport", async () => {
+  const deps = input();
+  for (const credentials of [
+    { ...deps.credentials, userId: "other" },
+    { ...deps.credentials, userId: "other", relayUrl: "https://relay.example/" },
+  ])
+    expect(() => createNamedDatasetData({ ...deps, credentials })).toThrow(
+      JOINED_BY_ANOTHER_ACCOUNT,
+    );
   expect(deps.relayJson).not.toHaveBeenCalled();
-  await createNamedDatasetData({ ...deps, shareView: joined }).list({});
+  await createNamedDatasetData(deps).list({});
   expect(deps.relayJson).toHaveBeenCalledOnce();
 });
 it("leaves a Collection's access to its owner, in a share and in a joined copy", async () => {

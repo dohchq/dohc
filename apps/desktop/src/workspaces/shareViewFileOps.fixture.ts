@@ -202,12 +202,12 @@ export const JOINED_RELAY_URL = "https://relay.example";
 export function shareViewFilesOwner(
   harnessed: Pick<Harness, "workspaceId" | "rootPath">,
   store: CaptureVersionedTextStore,
-  // A joined workspace: the whole workspace at Edit, joined by recipient-a on
-  // JOINED_RELAY_URL, with `account` as the account signed in now, or main's
-  // whole credential session.
-  joined?:
+  // The account signed in now, or main's whole credential session. Without it
+  // nobody is signed in. recipient-a received this share on JOINED_RELAY_URL.
+  signedIn?:
     | { account: () => ShareViewAccount | null }
     | { signedInAccount: ShareViewSignedInAccount },
+  pin: Pick<Partial<ResolvedShareViewFilesTarget>, "grantedSelector" | "relayUrl"> = {},
 ) {
   const requested = {
     kind: "standalone" as const,
@@ -221,23 +221,18 @@ export function shareViewFilesOwner(
     shareId: SHARE_ID,
     recipientUserId: "recipient-a",
     granterEmail: "granter@example.com",
-    grantedSelector: joined
-      ? { paths: [], versionId: null, access: "edit" as const, wholeWorkspace: true }
-      : {
-          paths: ["docs"],
-          versionId: null,
-          access: "edit" as const,
-        },
-    ...(joined ? { relayUrl: JOINED_RELAY_URL } : {}),
+    grantedSelector: { paths: ["docs"], versionId: null, access: "edit" as const },
+    relayUrl: JOINED_RELAY_URL,
     ended: false,
+    ...pin,
   };
   return {
     requested,
     files: createShareViewFiles({
       signedInAccount:
-        joined && "signedInAccount" in joined
-          ? joined.signedInAccount
-          : { settle: async () => undefined, current: joined?.account ?? (() => null) },
+        signedIn && "signedInAccount" in signedIn
+          ? signedIn.signedInAccount
+          : { settle: async () => undefined, current: signedIn?.account ?? (() => null) },
       resolveTarget: (candidate) =>
         candidate.kind === requested.kind && candidate.workspaceId === requested.workspaceId
           ? resolved

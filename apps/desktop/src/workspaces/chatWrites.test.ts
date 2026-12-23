@@ -887,6 +887,25 @@ describe("chat writes", () => {
       expectNothingWritten(test, refusal === ROOM_ENDED || refusal === ROOM_READ_ONLY);
     });
 
+    it("refuses a post under another account and leaves the older ones waiting", async () => {
+      const test = recipient();
+      await post(test);
+      test.effects.sendRoomPosts.mockClear();
+      test.store.sendMessage.mockClear();
+      test.setCredentials(signedIn("user-2"));
+      // The relay is asked as the receiving account only, so no Room answers.
+      test.room.now = null;
+      await expect(post(test)).rejects.toThrow(
+        "This computer is signed in to a different account than the one the owner invited.",
+      );
+      expect(test.effects.sendRoomPosts).not.toHaveBeenCalled();
+      expect(test.store.sendMessage).not.toHaveBeenCalled();
+      test.setCredentials(signedIn("user-1"));
+      test.room.now = ROOM;
+      await post(test);
+      expect(test.store.sendMessage).toHaveBeenCalledOnce();
+    });
+
     it.each([
       ["goes to View", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
       [
@@ -1128,217 +1147,34 @@ describe("chat writes", () => {
     });
   });
 
-  describe("a joined workspace", () => {
-    const JOINED_REACH = "In a joined workspace you can post in Groups and comment on files only.";
-    function member(access: "view" | "comment" | "edit", extra: { ended?: true } = {}) {
-      const test = fixture();
-      delete test.row.remote;
-      test.row.shareView = {
-        shareId: "membership",
-        granterEmail: null,
-        genericChatWritable: false,
-        relayUrl: "https://relay.test",
-        recipientUserId: "user-1",
-        grantedSelector: { paths: [], versionId: null, access, wholeWorkspace: true },
-        ...extra,
-      };
-      return test;
-    }
-
-    it.each(["comment"] as const)(
-      "posts, replies and reacts in a Group at %s as the account that joined",
-      async (access) => {
-        for (const kind of ["send", "start", "react", "answer"] as const) {
-          const test = member(access);
-          await test.writeEach[kind]();
-          const written =
-            kind === "send" || kind === "answer"
-              ? test.store.sendMessage.mock.calls[0]?.[0]
-              : kind === "start"
-                ? test.store.startChannelThread.mock.calls[0]?.[0]
-                : undefined;
-          if (written) expect(written.authorUserId).toBe("user-1");
-          else expect(test.store.setReaction.mock.calls[0]?.[0].author.authorId).toBe("user-1");
-          await vi.waitFor(() =>
-            expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace"),
-          );
-          expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
-        }
-      },
-    );
-
-    it("keeps a member at View even where the relay names a read-write Room", async () => {
-      const test = member("view");
-      test.room.now = {
-        roomShareId: "room-share",
-        fileShareId: "canvas-share",
-        ownerWorkspaceId: `share-source:v1:${"a".repeat(64)}`,
-        channelWireId: "wire",
-        granterUserId: "owner",
-        recipientUserId: "user-1",
-        access: "read-write",
-        grant: { grantId: "room-grant", generation: 1 },
-      };
-      await expect(test.writeEach.send()).rejects.toThrow();
-      expectNothingWritten(test);
-    });
-
-    it("refuses a post in General", async () => {
-      const test = member("comment");
-      test.store.getChannelWireId.mockResolvedValue("channel_wire_general_v1");
-      for (const kind of ["send", "start", "react"] as const) {
-        await expect(test.writeEach[kind]()).rejects.toThrow(JOINED_REACH);
-      }
-      expectNothingWritten(test);
-    });
-
-    // A file's thread: no channel, and the file it is about.
-    function onFile(test: ReturnType<typeof member>, linked = true) {
-      test.store.findThreadChannelId.mockResolvedValue(null);
-      test.store.getThread.mockResolvedValue({
-        thread: {
-          id: "thread",
-          workspaceId: "workspace",
-          title: "Food",
-          createdAtMs: 1,
-          updatedAtMs: 1,
-          ...(linked
-            ? { linkedFile: { objectId: "object", pathHint: "plans/day-1.md", linkedAtMs: 1 } }
-            : {}),
-        },
-        channel: null,
-        messageCount: 1,
-      });
-    }
-
-    // The relay lists each folder's and Group's level. A file's thread takes
-    // the level at the file's current path, and a Group its own.
-    it("takes a file comment's level from the folder the file sits in now", async () => {
-      const reach = (plans: "view" | "comment", groups: "view" | "comment" = "comment") => ({
-        signature: "r1",
-        visibilitySignature: "v1",
-        rootLevel: "comment",
-        folders: [{ path: "plans", level: plans }],
-        groupDefault: groups,
-        groups: [],
-      });
-      const test = member("comment");
-      Object.assign(test.row.shareView!, { reach: reach("view") });
-      const linkedFile = async () => ({ objectId: "object", pathHint: "plans/day-1.md" });
-      await expect(
-        test.writes.createFileThread(test.place, { title: "Food", linkedFile }),
-      ).rejects.toThrow("Only people who can comment post here.");
-      onFile(test);
-      await expect(test.writeEach.send()).rejects.toThrow(JOINED_REACH);
-      expectNothingWritten(test);
-      // The file moved out of plans, so the root's level applies.
-      test.currentPathOf.mockResolvedValue("day-1.md");
-      await test.writeEach.send();
-      expect(test.store.sendMessage).toHaveBeenCalledOnce();
-
-      const group = member("view");
-      Object.assign(group.row.shareView!, { reach: reach("comment", "view") });
-      await expect(group.writeEach.send()).rejects.toThrow(JOINED_REACH);
-      onFile(group);
-      await group.writeEach.send();
-      expect(group.store.sendMessage).toHaveBeenCalledOnce();
-    });
-
-    // The level is read again where the row is written: a file that moved
-    // into a View folder, or a Group lowered to View, while the write waited
-    // for its attachments takes no comment, though another place still does.
-    it.each(["the file moves into a View folder", "the Group is lowered to View"] as const)(
-      "checks the level again at the write when %s during it",
-      async (change) => {
-        const test = member("comment");
-        Object.assign(test.row.shareView!, {
-          reach: {
-            signature: "r1",
-            visibilitySignature: "v1",
-            rootLevel: "comment",
-            folders: [{ path: "archive", level: "view" }],
-            groupDefault: "comment",
-            groups: [],
-          },
-        });
-        if (change !== "the Group is lowered to View") onFile(test);
-        const hold = test.holdAt("attachments");
-        const sent = test.writeEach.send();
-        await hold.entered.promise;
-        if (change === "the file moves into a View folder")
-          test.currentPathOf.mockResolvedValue("archive/day-1.md");
-        if (change === "the Group is lowered to View") {
-          const reach = test.row.shareView!.reach!;
-          test.row.shareView = {
-            ...test.row.shareView!,
-            reach: { ...reach, groups: [{ channelWireId: "wire", level: "view" }] },
-          };
-        }
-        hold.held.resolve();
-        await expect(sent).rejects.toThrow(JOINED_REACH);
-        expectNothingWritten(test);
-      },
-    );
-
-    // A Group's rule sets its level for members: a View only Group takes no
-    // post, while a Group with no rule still takes the member level.
-    it("refuses a post in a Group whose rule is View only, and posts in another", async () => {
-      const test = member("comment");
-      Object.assign(test.row.shareView!, {
-        reach: {
-          signature: "r1",
-          visibilitySignature: "v1",
-          rootLevel: "comment",
-          folders: [],
-          groupDefault: "comment",
-          groups: [{ channelWireId: "wire", level: "view" }],
-        },
-      });
-      for (const kind of ["send", "start", "react", "answer"] as const) {
-        await expect(test.writeEach[kind]()).rejects.toThrow(JOINED_REACH);
-      }
-      expectNothingWritten(test);
-      test.store.getChannelWireId.mockResolvedValue("wire-team");
-      await test.writeEach.send();
-      expect(test.store.sendMessage).toHaveBeenCalledOnce();
-    });
-
-    it("refuses a file comment signed out or as another account", async () => {
-      for (const credentials of [null, signedIn("user-2")]) {
-        const test = member("comment");
+  // Memberships ended, so a copy one left takes no post, whoever is signed in
+  // and whatever level it recorded.
+  it.each(["view", "comment", "edit"] as const)(
+    "refuses every post in a copy left from a membership at %s",
+    async (access) => {
+      for (const credentials of [signedIn("user-1"), signedIn("user-2"), null]) {
+        const test = fixture();
+        delete test.row.remote;
+        test.row.shareView = {
+          shareId: "membership",
+          granterEmail: null,
+          genericChatWritable: false,
+          relayUrl: "https://relay.test",
+          recipientUserId: "user-1",
+          grantedSelector: { paths: [], versionId: null, access, wholeWorkspace: true },
+        };
         test.setCredentials(credentials);
-        const linkedFile = vi.fn(async () => ({ objectId: "object", pathHint: "plans/day-1.md" }));
+        for (const kind of ["send", "start", "react", "answer"] as const)
+          await expect(test.writeEach[kind](), kind).rejects.toThrow("Your membership ended.");
+        const linkedFile = vi.fn(async () => ({ objectId: "o", pathHint: "n.md" }));
         await expect(
-          test.writes.createFileThread(test.place, { title: "Food", linkedFile }),
-        ).rejects.toThrow(
-          "This computer is signed in to a different account than the one the owner invited.",
-        );
+          test.writes.createFileThread(test.place, { title: "Notes", linkedFile }),
+        ).rejects.toThrow("Your membership ended.");
         expect(linkedFile).not.toHaveBeenCalled();
         expectNothingWritten(test);
       }
-    });
-
-    it.each(["send", "file"] as const)(
-      "refuses %s at View and after the membership ends",
-      async (kind) => {
-        for (const [test, refusal] of [
-          [member("view"), "Only people who can comment post here."],
-          [member("comment", { ended: true }), "Your membership ended."],
-        ] as const) {
-          const write =
-            kind === "file"
-              ? test.writes.createFileThread(test.place, {
-                  title: "Notes",
-                  linkedFile: async () => ({ objectId: "o", pathHint: "n.md" }),
-                })
-              : test.writeEach[kind]();
-          await expect(write).rejects.toThrow(refusal);
-          expect(test.store.findThreadChannelId).not.toHaveBeenCalled();
-          expectNothingWritten(test);
-        }
-      },
-    );
-  });
+    },
+  );
 
   it.each(["send"] as const)(
     "requires the joined account to %s in a joined channel",

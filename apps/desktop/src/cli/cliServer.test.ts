@@ -65,7 +65,6 @@ import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
@@ -7662,69 +7661,29 @@ describe("CLI socket server", () => {
     }
     const args = () => ({ cwd: workspaceRoot, actor: "agent" as const });
 
-    it("posts and replies in a Group at Comment, and refuses General and View", async () => {
-      const group = await store!.createChannel({
+    it("takes no post, and still reads", async () => {
+      await store!.createChannel({
         workspaceId: WORKSPACE_ID,
         name: "Launch team",
         kind: "channel",
         type: "both",
       });
-      const general = await store!.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
-      // The engine names General by its fixed wire id; this store numbers it.
-      const wireId = store!.getChannelWireId.bind(store);
-      vi.spyOn(store!, "getChannelWireId").mockImplementation(async (input) =>
-        input.channelId === general.id ? GENERAL_CHANNEL_WIRE_ID : await wireId(input),
-      );
-      joinAs("comment");
-      const posted = await invoke("post", {
+      const post = {
         ...args(),
         group: "Launch team",
         attachments: [],
         needsDecision: false,
         body: "Agent here",
-      });
-      expect(posted.group).toMatchObject({ name: "Launch team" });
-      const replied = await invoke("reply", {
-        ...args(),
-        thread: posted.threadId,
-        attachments: [],
-        needsDecision: false,
-        body: "And a reply",
-      });
-      expect(replied.threadId).toBe(posted.threadId);
-      expect(
-        (await store!.listChannelThreads({ workspaceId: WORKSPACE_ID, channelId: group.id }))
-          .length,
-      ).toBe(1);
-      await expect(
-        invoke("post", {
-          ...args(),
-          group: "general",
-          attachments: [],
-          needsDecision: false,
-          body: "Hi all",
-        }),
-      ).rejects.toThrow("In a joined workspace you can post in Groups and comment on files only.");
-      expect(
-        await store!.listChannelThreads({ workspaceId: WORKSPACE_ID, channelId: general.id }),
-      ).toEqual([]);
-      joinAs("view");
-      await expect(
-        invoke("post", {
-          ...args(),
-          group: "Launch team",
-          attachments: [],
-          needsDecision: false,
-          body: "At View",
-        }),
-      ).rejects.toThrow("Only people who can comment post here.");
-      // Reading stays open at every level, and marks the thread read.
+      };
+      const posted = await invoke("post", post);
+      for (const access of ["edit", "comment", "view"] as const) {
+        joinAs(access);
+        await expect(invoke("post", post), access).rejects.toThrow("Your membership ended.");
+      }
       await expect(
         invoke("show", { ...args(), target: posted.threadId, peek: false }),
       ).resolves.toMatchObject({ thread: { id: posted.threadId } });
     });
-
-    // Its links would name this computer's view, which no one else can open.
 
     it("refuses the writes a member cannot make with one reason each", async () => {
       joinAs("edit");

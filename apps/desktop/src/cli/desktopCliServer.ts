@@ -129,6 +129,7 @@ import { workspaceVersionForIpc } from "../ipc/workspaceVersionsIpc";
 import type { DocumentProjection } from "../workspaces/documentProjection";
 import { FRONTMATTER_REFUSAL, startsWithFrontmatter } from "@dohc/ydoc-projection";
 import { lossyNoteRefusal, unreadNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
+import { MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import {
   UNNAMED_AGENT_ID,
   VersionedTextStoreError,
@@ -139,12 +140,14 @@ import {
 // The engine reads at most this many accounts for one agent you run.
 const MAX_AGENT_REQUESTERS = 64;
 
-// A copy left from a membership takes no writes. The refusal says why: another
-// account is signed in, or the membership ended.
-const joinedCopyRefusal = (action: string, view: ShareViewWriteScope) =>
-  view.writer === "other"
+// A copy left from a membership takes no writes, nor does a received share while
+// another account is signed in. The refusal says why, or is null.
+const receivedCopyRefusal = (action: string, view: ShareViewWriteScope | null) =>
+  view?.writer === "other"
     ? `${action} isn't possible here. This computer is signed in to a different account than the one the owner invited.`
-    : `${action} isn't possible here. Your membership ended.`;
+    : view?.membership === true
+      ? `${action} isn't possible here. ${MEMBERSHIP_ENDED}`
+      : null;
 
 // The accounts this computer's person posts as in a workspace, as its
 // registry entry records them: the owner account sync started with, or the
@@ -635,6 +638,10 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           throw new Error("Reopen this shared canvas.");
         return dependencies.receivedFiles(operation);
       });
+    const refuseReceivedCopy = (action: string) => {
+      const refusal = receivedCopyRefusal(action, sharedViewOf(workspace.workspaceId));
+      if (refusal !== null) throw new Error(refusal);
+    };
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
     const asAgent = <Input, Result>(
@@ -960,15 +967,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       collections: {
         writes: {
           setFields: async (input) => {
-            const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership === true)
-              throw new Error(joinedCopyRefusal("Changing a Collection record", view));
+            refuseReceivedCopy("Changing a Collection record");
             return await cliCollectionEdit((context) => setCollectionRecordFields(context, input));
           },
           createRecord: async (input) => {
-            const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership === true)
-              throw new Error(joinedCopyRefusal("Adding a Collection record", view));
+            refuseReceivedCopy("Adding a Collection record");
             return await runCollectionRecordCreation(cliCollectionEdit, input);
           },
         },
@@ -1101,10 +1104,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           return { path: live.path, markdown };
         },
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {
-          // A joined workspace's page changes through its live session on the
-          // server, as its editor does, and the server decides again.
-          const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true) throw new Error(joinedCopyRefusal("Editing a page", view));
+          refuseReceivedCopy("Editing a page");
           return await liveDocuments.editDocument({
             ...(allowLossySourceSha256 ? { allowLossySourceSha256 } : {}),
             workspaceId: workspace.workspaceId,
@@ -1142,8 +1142,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // Frontmatter would land as body blocks, so it is refused before
           // anything exists.
           if (startsWithFrontmatter(markdown)) throw new Error(FRONTMATTER_REFUSAL);
-          const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true) throw new Error(joinedCopyRefusal("Adding a page", view));
+          refuseReceivedCopy("Adding a page");
           await writeNewFile(path, "", origin, "documents");
           try {
             await liveDocuments.editDocument({

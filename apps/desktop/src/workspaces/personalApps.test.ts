@@ -496,24 +496,23 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
   await expect(request("read")).rejects.toThrow("The owner removed your access.");
 }, 60_000);
 
-it("runs only read-only actions in a Personal app while the member can only view the Collection's folder", async () => {
+it("runs only read-only actions in a Personal app while the share is at View", async () => {
   const m = await memberWorkspace();
-  const viewOnly = {
-    signature: "s1",
-    visibilitySignature: "v1",
-    rootLevel: "edit",
-    folders: [{ path: "trips", level: "view" }],
-    groupDefault: "edit",
-    groups: [],
-  };
-  m.shareView.reach = viewOnly;
+  const share = (access: string) => ({
+    paths: ["trips"],
+    versionId: null,
+    access,
+    wholeWorkspace: undefined,
+  });
+  m.shareView.fromLink = false;
+  m.shareView.grantedSelector = share("view");
   await m.writeApp("trip", { operations: ["read", "edit"] });
   await expect(m.invoke({ action: "prepareLocal", appRoot: "trip" })).rejects.toThrow(
     /edit changes records, and you can only view Trips/,
   );
-  m.shareView.reach = undefined;
+  m.shareView.grantedSelector = share("edit");
   const { publicationId } = await m.approve("trip");
-  m.shareView.reach = viewOnly;
+  m.shareView.grantedSelector = share("view");
   const request = async (operation: string) =>
     m.apps.backend.request(publicationId, "invoke", {
       authorityRevision: 1,
@@ -687,16 +686,8 @@ it("refuses to verify a Personal app's view-only writes, owner actions, or anyth
   expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);
 
-it("runs a Comment member's Personal app actions at Comment access", async () => {
+it("checks a Personal app at View access in a copy left from a membership", async () => {
   const m = await memberWorkspace();
-  m.shareView.reach = {
-    signature: "s1",
-    visibilitySignature: "v1",
-    rootLevel: "edit",
-    folders: [{ path: "trips", level: "comment" }],
-    groupDefault: "edit",
-    groups: [],
-  };
   await m.writeApp("trip", { operations: ["whoami"] });
   let caller: unknown;
   m.runBrowser.mockImplementationOnce(async (input) => {
@@ -737,7 +728,7 @@ it("runs a Comment member's Personal app actions at Comment access", async () =>
   expect(
     await m.invoke({ action: "verifyFrontend", appRoot: "trip", personal: true }),
   ).toMatchObject({ ok: true });
-  expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
+  expect(caller).toMatchObject({ result: { caller: "named", access: "view" } });
 }, 60_000);
 
 const CANVAS = `canvas-${id(70)}`;

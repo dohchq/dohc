@@ -32,7 +32,7 @@ import {
   shareViewWriteScopeOf,
   type ShareViewWritePlace,
 } from "./shareWriteGate";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import type { CommentBlockedBy } from "../ipc/bridgeContract";
 import { CHAT_SESSION_HELD } from "../ipc/errorWords";
 import { AutomationChatSessionWait } from "@dohc/automation-executor/automation-chat";
@@ -338,9 +338,7 @@ export function createChatWrites(dependencies: {
       throw new SharedFileReadOnlyError(
         pin?.wholeWorkspace !== true
           ? "Chats are read-only in this shared view."
-          : workspace.shareView?.ended
-            ? "Your membership ended."
-            : "Only people who can comment post here.",
+          : MEMBERSHIP_ENDED,
       );
     }
     return workspace;
@@ -572,6 +570,13 @@ export function createChatWrites(dependencies: {
   // unsent posts there are set aside for good.
   function assertRoomTakesPosts(workspaceId: string, room: LinkedRoom | null) {
     if (room?.access === "read-write") return;
+    // The Room is another account's: its posts stay for that account to send.
+    if (
+      room === null &&
+      shareViewWriteScopeOf(findWorkspace(workspaceId)?.shareView, currentCredentials())?.writer ===
+        "other"
+    )
+      throw new SharedFileReadOnlyError(JOINED_BY_ANOTHER_ACCOUNT);
     void dependencies
       .sendRoomPosts?.(workspaceId, "setAsideOnly")
       ?.catch(logUnlessClosedCopy("[desktop] Room posts set aside:"));

@@ -66,6 +66,7 @@ import { createLargeFiles } from "./workspaces/largeFiles";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "./ipc/joinedAccountWords";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
@@ -790,6 +791,7 @@ import {
   shareViewTakesPosts,
   writableLocalHome,
   shareViewWriteLevel,
+  shareViewWriterOf,
   shareViewWriteScopeOf,
   workspaceCreateOffers,
   workspaceWriteRefusal,
@@ -890,6 +892,7 @@ import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
   RelayUnauthorizedError,
+  SharedFileReadOnlyError,
   ShareUnavailableError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
@@ -5627,6 +5630,9 @@ async function createShareViewRecord(
         await warmCredentialCache();
         operation.assertCurrent();
         const credentials = cachedCredentials;
+        // Another account is never asked about this share's access.
+        if (sharedViewOf(operation.workspace.workspaceId)?.writer === "other")
+          throw new SharedFileReadOnlyError(JOINED_BY_ANOTHER_ACCOUNT);
         if (
           !credentials?.relayUrl ||
           (resolved.relayUrl && !relayUrlsMatch(resolved.relayUrl, credentials.relayUrl))
@@ -9130,14 +9136,11 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
       });
     if (marker && !shareViewIdentityIsIntact(marker))
       throw new SharedDocumentWaitingError({ state: "failed", message: SHARE_VIEW_REOPEN_MESSAGE });
-    // A joined page edits only as the account that joined; the workspace's notice offers Switch account.
-    if (
-      marker &&
-      recordedShareSelector(marker.grantedSelector)?.wholeWorkspace === true &&
-      !joinedByAccount(marker, credentials)
-    ) {
+    // A shared page edits only as the account that received it.
+    if (marker && shareViewWriterOf(marker, credentials) === "other")
       throw new SharedDocumentWaitingError(otherAccountOpen(credentials.email));
-    }
+    if (marker && recordedShareSelector(marker.grantedSelector)?.wholeWorkspace === true)
+      throw new SharedDocumentWaitingError({ state: "access-ended", message: MEMBERSHIP_ENDED });
     if (
       !marker ||
       !marker.relayUrl ||
