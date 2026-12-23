@@ -196,6 +196,10 @@ type Rule<Request, Value> = Value | ((request: Request) => Value);
 interface VerbAdmission<Request extends CliRequest> {
   readonly share: Rule<Request, ReceivedShareRule>;
   readonly readOnly?: Rule<Request, ReadOnlyRule | undefined>;
+  // In a canvas someone shared, you, an agent you run or a private question may
+  // use it, and `readOnly` does not apply. The handler must check the path and
+  // your access. Under shared-with-me in your own home, `share` still decides.
+  readonly receivedCanvas?: true;
   // Refused for anyone but an agent, before the workspace is looked up.
   readonly agentsOnly?: string;
   // For you and agents you run only (refuseRoomAndAutomation): the command
@@ -282,17 +286,21 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   collectionQuery: { share: "anywhere" },
   collectionRecord: { share: "anywhere" },
   fileList: { share: "standalone" },
-  documentRead: { share: "anywhere" },
+  documentRead: { share: "anywhere", receivedCanvas: true },
   workspaceStatus: { share: "anywhere" },
   automationList: { share: "anywhere" },
   // These act on the paths they name, which the path rules check.
   collectionSetFields: { share: "anywhere", readOnly: { refuse: "collection", joined: "runs" } },
   collectionCreateRecord: { share: "anywhere", readOnly: { refuse: "collection", joined: "runs" } },
-  fileWrite: { share: "anywhere", readOnly: { refuse: "file" } },
+  fileWrite: { share: "anywhere", readOnly: { refuse: "file" }, receivedCanvas: true },
   fileDuplicate: { share: "anywhere", readOnly: { refuse: "file" } },
   fileMove: { share: "anywhere", readOnly: { refuse: "file" } },
   fileDelete: { share: "anywhere", readOnly: { refuse: "file" } },
-  documentEdit: { share: "anywhere", readOnly: { refuse: "document", joined: "runs" } },
+  documentEdit: {
+    share: "anywhere",
+    readOnly: { refuse: "document", joined: "runs" },
+    receivedCanvas: true,
+  },
   documentCreate: { share: "anywhere", readOnly: { refuse: "document", joined: "runs" } },
   heldNoteChange: { share: "anywhere", readOnly: { refuse: "document" } },
   automationSwitch: { share: "anywhere" },
@@ -450,6 +458,7 @@ function admissionOf(request: CliRequest) {
   return {
     share: typeof record.share === "function" ? record.share(request) : record.share,
     readOnly: typeof record.readOnly === "function" ? record.readOnly(request) : record.readOnly,
+    receivedCanvas: record.receivedCanvas === true,
     agentsOnly: record.agentsOnly,
     ownerOnly:
       (typeof record.ownerOnly === "function" ? record.ownerOnly(request) : record.ownerOnly) ===
@@ -550,17 +559,9 @@ export async function admitSocketCall(
     workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
   const found = workspace;
-  if (
-    found.readOnly &&
-    found.canvasShareId &&
-    (request.verb === "documentRead" ||
-      request.verb === "documentEdit" ||
-      request.verb === "fileWrite")
-  ) {
-    admission.share = "standalone";
-    admission.readOnly = undefined;
-  }
-  if (admission.share === "standalone" && found.readOnly) {
+  const onCanvas = admission.receivedCanvas && found.readOnly && !!found.canvasShareId;
+  if (onCanvas) admission.readOnly = undefined;
+  if (onCanvas || (admission.share === "standalone" && found.readOnly)) {
     if (found.joined) throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
     // A personal profile is never a run dispatched by a Room or an automation.
     if (!ask && caller.runSecret !== undefined)

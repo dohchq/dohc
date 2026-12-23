@@ -48,7 +48,7 @@ An app's live reload stops only for shares that reach it: an editing grant, a fo
 - The owner can include a reviewed app build for an existing named canvas recipient in Manage apps. The recipient opens it from its widget in the shared view. Each level change reissues the same approved build for the grant's new generation. A recipient needs a fresh launch and can use only the list operations that both the app and the current grant allow. See [the canvas app boundary](../security-boundaries.md#a-named-canvas-recipient-runs-an-approved-build).
 - Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.
 - The share operation grants only the canvas's own Room: a channel, not a direct message, whose folder is the canvas folder and which the owner's log names. On its own, the chat lane accepts direct messages and channels the relay hasn't seen yet.
-- In a received share today, the recipient's agent can only read: Data Collection commands, file and page writes, and chat writes from the CLI are refused. Before membership is retired, the recipient's agent gets the list operations the owner granted and, at Edit, file and page writes, through the same operations as the shared view. It still doesn't post in the Room.
+- In a canvas shared by name, the recipient's agent reads the canvas's pages and files, uses the list operations the owner granted and, at Edit, changes existing pages and saves existing text files, through the same operations as the shared view. It can't create, move or delete files, or post in the Room.
 
 ## Considered options
 
