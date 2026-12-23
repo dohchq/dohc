@@ -356,6 +356,7 @@ pub struct CollectionRecordLifecycle {
     pub kind: CollectionRecordLifecycleKind,
     pub record_id: String,
     pub collection_path: String,
+    pub file_path: String,
     pub object_id: String,
     /// A removed record's last indexed values, `(field name, value JSON)`
     /// in field-name order, read before the index drops them and only when
@@ -5238,6 +5239,7 @@ pub fn reconcile_collections_in_tx(
                 kind: CollectionRecordLifecycleKind::Removed,
                 record_id: record_id.to_owned(),
                 collection_path: collection_path.to_owned(),
+                file_path: binding.file_path.clone(),
                 object_id: binding.object_id.clone(),
                 removed_fields: if removed_values_wanted {
                     indexed_record_fields(tx, workspace_id, version_id, record_id)?
@@ -5488,6 +5490,7 @@ pub fn reconcile_collections_in_tx(
                 kind: CollectionRecordLifecycleKind::Added,
                 record_id: record_id.to_owned(),
                 collection_path: binding.collection_path.clone(),
+                file_path: binding.file_path.clone(),
                 object_id: binding.object_id.clone(),
                 removed_fields: Vec::new(),
             });

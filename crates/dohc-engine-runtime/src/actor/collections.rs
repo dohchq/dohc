@@ -12,8 +12,8 @@ use dohc_engine_collab::{
 use dohc_engine_domain::{
     CollectionAdoptionCandidate, CollectionDetails, CollectionListPage,
     CollectionPendingAdoptionCursor, CollectionPendingAdoptionPage, CollectionQuery,
-    CollectionQueryResult, CollectionRecordDetails, CollectionRelationCleanupCandidate,
-    DomainError, RECORD_ID_FRONTMATTER_KEY, VersionedTextStore,
+    CollectionQueryResult, CollectionRecordDetails, CollectionRecordLifecycleKind,
+    CollectionRelationCleanupCandidate, DomainError, RECORD_ID_FRONTMATTER_KEY, VersionedTextStore,
     collection_record_id_mismatch_in_tx, collection_record_markdown_with_id,
     decline_oversized_collection_adoption_in_tx, delete_collection_adoption_binding_in_tx,
     get_collection, get_collection_record, list_collections, list_pending_collection_adoptions,
@@ -664,7 +664,11 @@ mod collection_adoption_update_tests {
             std::fs::write(scratch.path().join(path), "Sibling\n").unwrap();
         }
         let result = reconcile(&mut store, &mut cache, scratch.path()).expect("reconcile siblings");
-        assert_eq!(result.changed_paths, ["tasks/b.md", "tasks/c.md"]);
+        assert_eq!(
+            result.changed_paths,
+            [stale, "tasks/b.md", "tasks/c.md"],
+            "every added record is reported, rewritten or not"
+        );
         let states: Vec<(String, String)> = store
             .read_with(|conn| {
                 conn.prepare(
@@ -1590,8 +1594,10 @@ pub struct CollectionReconciliation {
     )>,
     /// An adoption candidate or relation-cleanup source still has a live lease.
     pub lease_held: bool,
-    /// Workspace paths the reconciliation rewrote: record id adoptions and
-    /// relation cleanups.
+    /// Workspace paths whose record the reconciliation added, or whose file it
+    /// rewrote: record id adoptions and relation cleanups. The capture pass
+    /// that adds a record need not be the one that saw its file, so the caller
+    /// announces these itself.
     pub changed_paths: Vec<String>,
     /// Automation claims for the records it added or removed on this
     /// computer, committed with the bindings. The caller announces them.
@@ -1649,13 +1655,19 @@ fn reconcile_collections_on_store(
         TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
     };
 
+    let mut changed_paths: Vec<String> = reconciliation
+        .lifecycle
+        .iter()
+        .filter(|record| record.kind == CollectionRecordLifecycleKind::Added)
+        .map(|record| record.file_path.clone())
+        .collect();
     if let Some(committed) = committed {
         committed(&CollectionReconciliation {
+            changed_paths: changed_paths.clone(),
             automation_claims: automation_claims.clone(),
             ..Default::default()
         });
     }
-    let mut changed_paths = Vec::new();
     let mut pending_seed_objects = HashSet::new();
     let mut lease_held = false;
     let mut held_documents = Vec::new();

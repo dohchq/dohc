@@ -3949,6 +3949,7 @@ mod lifecycle_prefix_tests {
                         kind: CollectionRecordLifecycleKind::Added,
                         record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".into(),
                         collection_path: "other".into(),
+                        file_path: "other/a.md".into(),
                         object_id: "obj-1".into(),
                         removed_fields: Vec::new(),
                     },
@@ -3956,6 +3957,7 @@ mod lifecycle_prefix_tests {
                         kind: CollectionRecordLifecycleKind::Removed,
                         record_id: "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb".into(),
                         collection_path: "subscribed_extra".into(),
+                        file_path: "subscribed_extra/b.md".into(),
                         object_id: "obj-2".into(),
                         removed_fields: Vec::new(),
                     },
@@ -3968,6 +3970,7 @@ mod lifecycle_prefix_tests {
                     kind: CollectionRecordLifecycleKind::Added,
                     record_id: "rec_cccccccccccccccccccccccccc".into(),
                     collection_path: "subscribed/sub".into(),
+                    file_path: "subscribed/sub/c.md".into(),
                     object_id: "obj-3".into(),
                     removed_fields: Vec::new(),
                 }];

@@ -65,6 +65,8 @@ const RECORD_NOT_FOUND = "collection-record-not-found";
 // caller's own signal allows longer. A healthy engine adopts within one
 // Collection reconcile.
 const ADOPTION_DEADLINE_MS = 15_000;
+/** How long a wait for adoption goes without an announcement before it looks again. */
+const ADOPTION_RECHECK_MS = 500;
 
 export class AutomationCreationSkipped extends Error {
   constructor() {
@@ -840,8 +842,10 @@ async function recordPathFor(
  * Resolves once the engine has adopted the file at `path`, with the id it
  * adopted it under. The engine says when it reconciled the Collections a
  * change touched, and a new id it gives the file lands in the file itself.
- * So each check reads the file's id and looks that id up, once now and once
- * for each announcement that names the path.
+ * So each check reads the file's id and looks that id up: once now, once for
+ * each announcement that names the path, and after ADOPTION_RECHECK_MS
+ * without one. An announcement can be missed, since a full event queue drops
+ * it, and a record the engine holds must not wait out the deadline for it.
  * The wait ends at the caller's signal or ADOPTION_DEADLINE_MS, whichever
  * comes first.
  */
@@ -874,7 +878,7 @@ async function waitForRecord(
     if (context.signal.aborted) return yield* Effect.fail(expired());
     yield* Queue.offer(changes, undefined);
     while (true) {
-      yield* Queue.take(changes);
+      yield* Queue.take(changes).pipe(Effect.timeoutOption(ADOPTION_RECHECK_MS));
       const adopted = yield* Effect.gen(function* () {
         const recordId = yield* Effect.tryPromise({
           try: () => fileRecordId(context, path),
