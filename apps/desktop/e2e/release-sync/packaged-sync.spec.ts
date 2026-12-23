@@ -12,7 +12,6 @@ import {
 import { createHash } from "node:crypto";
 import { request } from "node:https";
 import { join } from "node:path";
-import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
@@ -43,7 +42,7 @@ const [appOne, appTwo, appPrevious] = need("RELEASE_SYNC_APPS").split("|") as [
   string,
   string?,
 ];
-const LISTS = 22;
+const LISTS = Number(process.env.RELEASE_SYNC_LISTS || 22);
 const say = (text: string) =>
   console.log(`  ${new Date().toISOString().slice(11, 19)} ${redact(text)}`);
 
@@ -123,27 +122,20 @@ async function typeAtEnd(page: Page, path: string, text: string) {
   await expect(editor).toContainText(text.trim());
 }
 
-/** Why a new canvas's buttons can't be pressed. */
-function welcomeState() {
-  const chain: unknown[] = [];
-  let element = document.querySelector("[data-current-canvas] .cv-welcome button");
-  for (; element; element = element.parentElement) {
-    const style = getComputedStyle(element);
-    const box = element.getBoundingClientRect();
-    if (!box.width || style.display === "none" || style.visibility !== "visible")
-      chain.push([element.className.toString().slice(0, 40), style.display, style.visibility]);
-  }
-  return { page: document.visibilityState, focus: document.hasFocus(), hidden: chain };
-}
-
-/** A log's different lines with how often each came, without stack frames. */
+/** A log's different lines with how often each came. Lines that differ only in numbers count as one. */
 function inShort(log: string): string {
-  const lines = new Map<string, number>();
-  for (const line of log.split(/\r?\n/u))
-    if (line.trim() && !/^\s+at /u.test(line)) lines.set(line, (lines.get(line) ?? 0) + 1);
-  return [...lines]
-    .slice(-60)
-    .map(([line, times]) => (times > 1 ? `${times} × ${line}` : line))
+  const lines = new Map<string, { line: string; times: number }>();
+  for (const line of log.split(/\r?\n/u)) {
+    if (!line.trim() || /^\s+at /u.test(line)) continue;
+    const kind = line.replace(/\d+/gu, "0");
+    lines.set(kind, {
+      line: lines.get(kind)?.line ?? line,
+      times: (lines.get(kind)?.times ?? 0) + 1,
+    });
+  }
+  return [...lines.values()]
+    .slice(-150)
+    .map(({ line, times }) => (times > 1 ? `${times} × ${line}` : line))
     .join("\n");
 }
 
@@ -154,7 +146,6 @@ const launch = async (pc: Computer) => {
   if (!running.includes(pc)) running.push(pc);
   const began = Date.now();
   const page = await start(pc);
-  await page.bringToFront();
   say(`${pc.name}: window after ${((Date.now() - began) / 1000).toFixed(1)} s`);
   return page;
 };
@@ -185,10 +176,6 @@ test.afterEach(async ({}, info) => {
     mkdirSync(join(folder, "evidence"), { recursive: true });
     for (const pc of running)
       if (pc.page && pc.child?.exitCode === null) {
-        // Read first: a screenshot makes a window that had stopped drawing draw again.
-        say(
-          `${pc.name}: ${JSON.stringify(await Promise.race([pc.page.evaluate(welcomeState), delay(5_000, "no answer")]).catch(() => "no answer"))}`,
-        );
         await pc.page
           .screenshot({
             path: join(folder, "evidence", `${pc.name}.png`),
@@ -409,6 +396,8 @@ test("a home synced by the previous release still syncs after the update", async
 
 test("a home with work syncs, survives an outage, and stops on a removed computer", async () => {
   test.setTimeout(15 * 60_000);
+  // The other test's account used this server first.
+  const earlier = new Set(server.bearers);
   const account = newAccount();
   const one = computer("one", appOne, folder);
   const two = computer("two", appTwo, folder);
@@ -423,6 +412,8 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     writeFileSync(join(home.rootPath, "Budget.csv"), "item,cost\nhotel,300\n");
     mkdirSync(join(home.rootPath, "Photos"));
     writeFileSync(join(home.rootPath, "Photos", "map.bin"), randomBytes(2_000_000));
+    // Until the home's own canvas is drawn, createCanvas can take it for the new one.
+    await expect(page.locator("[data-current-canvas] .cv-stage")).toBeVisible({ timeout: 60_000 });
     const title = await createCanvas(page);
     await placeCanvasFile(page, "Lisbon plan.md");
     const began = Date.now();
@@ -600,7 +591,9 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     };
     // Every credential belongs to one computer's sign-in, and works until that sign-in is removed.
     const bearers = await Promise.all(
-      server.bearers.map(async (bearer) => ({ bearer, signIn: await signInOf(bearer) })),
+      server.bearers
+        .filter((bearer) => !earlier.has(bearer))
+        .map(async (bearer) => ({ bearer, signIn: await signInOf(bearer) })),
     );
     const kept = bearers.find(({ bearer }) => firstBearers.has(bearer))!;
     const removed = bearers.filter(({ signIn }) => signIn !== kept.signIn);

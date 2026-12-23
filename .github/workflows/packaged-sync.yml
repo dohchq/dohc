@@ -14,6 +14,10 @@ on:
         description: The artifact in this run that holds the package
         required: true
         type: string
+      lists:
+        description: How many lists the home has
+        type: number
+        default: 22
 
 permissions:
   contents: read
@@ -97,6 +101,8 @@ jobs:
           "$RUNNER_TEMP/packaged" "$RUNNER_TEMP/release-sync" release-sync.test "$RUNNER_TEMP/previous"
 
       - name: Sync the packaged app
+        env:
+          RELEASE_SYNC_LISTS: ${{ inputs.lists }}
         run: bash tools/release-sync/run.sh
 
       - name: Upload what was tested

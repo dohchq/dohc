@@ -82,7 +82,7 @@ export async function start(pc: Computer): Promise<Page> {
   );
   pc.log = "";
   for (const stream of [child.stdout, child.stderr])
-    stream.on("data", (chunk) => (pc.log = (pc.log + String(chunk)).slice(-64_000)));
+    stream.on("data", (chunk) => (pc.log = (pc.log + String(chunk)).slice(-1_000_000)));
   pc.child = child;
   const portFile = join(pc.profile, "DevToolsActivePort");
   let port = 0;

@@ -720,11 +720,13 @@ The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-syn
 
 On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
 
-1. A home with notes, files, a canvas, and 22 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
-2. The server becomes unreachable. Both computers keep working. After it returns, both have all the work, and the file they changed differently shows a conflict.
-3. The home opens in Chrome, and an edit made there reaches both computers.
-4. The second computer disconnects. The server refuses the credentials it held, and nothing travels to or from it.
-5. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in.
+1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects, and nothing travels to or from it.
+2. A home with notes, files, a canvas, and 22 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
+3. The server becomes unreachable. Both computers keep working. After it returns, both have all the work, and the file they changed differently shows a conflict.
+4. The home opens in Chrome, and an edit made there reaches both computers.
+5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing, and nothing travels to or from it. The first computer keeps syncing.
+
+Disconnect makes a computer forget its credential. It does not end that credential on the server, so step 1 checks only that files stop. Step 5 checks the server.
 
 The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
 Nothing is reachable from outside the runner.
@@ -763,11 +765,12 @@ Each job records the SHA-256 of the package it started from, and `Publish` refus
 - It shows that the package syncs with an engine that differs from the shipped one in one public key. It does not show the shipped engine accepting a real public certificate. The first real sync after each release shows that.
 - The macOS job builds its own unsigned package from the release's commit. The signed files that `pnpm release:macos` uploads later are not run against a server.
 - The `.deb` and `.rpm` are not run. They are packed from the same app folder as the AppImage.
-- The update in step 5 replaces the app's files and keeps its profile. It does not use the in-app updater.
+- The update in step 1 replaces the app's files and keeps its profile. It does not use the in-app updater.
+- On macOS, the job makes the keychain entry that protects a saved sign-in, and lets both apps read it. The previous release is signed and the job's package is not, so macOS would otherwise ask first. Published versions share one signature.
 - No phone build is run.
 
 Output passes through a filter that removes codes, links, addresses, and tokens.
-After a failure, the job uploads screenshots with sign-in codes covered.
+After a failure, the job prints the app's notices and log and the requests the server refused, and uploads screenshots with sign-in codes covered.
 
 The workflow's checks do not prove code signing, installation, protocol
 registration, OS installer registration, update installation, or an upgrade

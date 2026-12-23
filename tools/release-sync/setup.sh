@@ -33,6 +33,23 @@ case "$RUNNER_OS" in
       ditto -xk "$archive" "$work/$copy"
     done
     app=dohc.app/Contents/MacOS/dohc; inside=dohc.app/Contents/Resources
+    # macOS lets an app read a saved key only with the signature that saved it, and asks the person otherwise. Published
+    # versions share one signature. The package here has none, so it and the previous release both get the same key.
+    signers="apple-tool:"
+    for copy in "${copies[@]}"; do
+      signature="$(codesign -dvvv "$work/$copy/dohc.app" 2>&1)"
+      team="$(sed -n 's/^TeamIdentifier=//p' <<< "$signature")"
+      if [[ -n "$team" && "$team" != "not set" ]]; then signers+=",teamid:$team"
+      else signers+=",cdhash:$(sed -n 's/^CDHash=//p' <<< "$signature")"; fi
+    done
+    keychain="$work/release-sync.keychain-db"
+    security create-keychain -p release-sync "$keychain"
+    security set-keychain-settings "$keychain"
+    security unlock-keychain -p release-sync "$keychain"
+    security list-keychains -d user -s "$keychain" ~/Library/Keychains/login.keychain-db
+    security default-keychain -d user -s "$keychain"
+    security add-generic-password -A -s "dohc Safe Storage" -a dohc -w "$(openssl rand -base64 16)" "$keychain"
+    security set-generic-password-partition-list -s "dohc Safe Storage" -a dohc -S "$signers" -k release-sync "$keychain" > /dev/null
     brew install --quiet postgresql@17 > /dev/null
     brew services start postgresql@17 > /dev/null
     pg="$(brew --prefix postgresql@17)/bin"

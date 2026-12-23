@@ -57,7 +57,9 @@ export async function startReleaseServer(input: {
   const upstream = (incoming: IncomingMessage) => {
     const port = target(new URL(incoming.url ?? "/", origin).pathname);
     const bearer = /^Bearer (.+)$/u.exec(incoming.headers.authorization ?? "")?.[1];
-    if (bearer && !bearers.includes(bearer)) bearers.push(bearer);
+    // The server's own copies of a home sync through this address too, with credentials no computer holds.
+    const own = /^dohc-(?:automation|service)-v1\./u.test(bearer ?? "");
+    if (bearer && !own && !bearers.includes(bearer)) bearers.push(bearer);
     return port === undefined
       ? undefined
       : request({
