@@ -122,9 +122,9 @@ async function twoDevices(work: (here: Device, there: Device) => Promise<void>) 
   }
 }
 
-const renamed = (files: Record<string, string>) =>
+const renamed = (files: Record<string, string>, name: string) =>
   Object.fromEntries(
-    Object.entries(files).map(([path, id]) => [path.replace(/^docs\//u, "Docs/"), id]),
+    Object.entries(files).map(([path, id]) => [path.replace(/^docs\//u, `${name}/`), id]),
   );
 
 describe.skipIf(engine.missing)("a folder renamed only in case on one of two devices", () => {
@@ -136,21 +136,19 @@ describe.skipIf(engine.missing)("a folder renamed only in case on one of two dev
     async (_by, rename) => {
       await twoDevices(async (here, there) => {
         const before = await inHistory(here);
-        await rename(here, "docs", "Docs");
-        await sync(here, there);
-        const after = renamed(before);
-        expect(Object.keys(after).sort()).toEqual(["Docs/a.md", "Docs/b.md", "Docs/sub/c.md"]);
-        for (const device of [here, there]) {
-          expect(await inHistory(device)).toEqual(after);
-          expect(await onDisk(device.root)).toEqual(Object.keys(after).sort());
-        }
-
-        // The other device can rename it back.
-        await rename(there, "Docs", "docs");
-        await sync(there, here);
-        for (const device of [here, there]) {
-          expect(await inHistory(device)).toEqual(before);
-          expect(await onDisk(device.root)).toEqual(Object.keys(before).sort());
+        expect(Object.keys(before).sort()).toEqual(["docs/a.md", "docs/b.md", "docs/sub/c.md"]);
+        // Each device can rename it.
+        for (const [from, to, device, other] of [
+          ["docs", "Docs", here, there],
+          ["Docs", "DOCS", there, here],
+        ] as const) {
+          await rename(device, from, to);
+          await sync(device, other);
+          const after = renamed(before, to);
+          for (const each of [here, there]) {
+            expect(await inHistory(each)).toEqual(after);
+            expect(await onDisk(each.root)).toEqual(Object.keys(after).sort());
+          }
         }
       });
     },

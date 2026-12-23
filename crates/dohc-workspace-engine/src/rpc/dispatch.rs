@@ -303,13 +303,19 @@ impl EngineService {
             .actor
             .history_paths(workspace_id, version_id, root, asked);
         for (field, found) in fields.iter().zip(found.await.unwrap_or_default()) {
-            let Some(path) = found.into_iter().next() else {
+            let Some(mut path) = found.into_iter().next() else {
                 continue;
             };
             if let Some((from, to)) = &only_case
                 && field == "/fromPath"
             {
-                request.params["toPath"] = keep_unchanged_folders(from, to, &path).into();
+                let renamed = keep_unchanged_folders(from, to, &path);
+                // The file has its new name already, as when a request is sent
+                // again. It must read as it did the first time to be answered.
+                if path == renamed {
+                    path = keep_unchanged_folders(to, from, &path);
+                }
+                request.params["toPath"] = renamed.into();
             }
             if let Some(named) = request.params.pointer_mut(field) {
                 *named = Value::String(path);

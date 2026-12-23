@@ -231,6 +231,7 @@ async fn wait_for_history(home: &Home, expected: &[&str]) {
 
 /// Forget what the disk called its folders when dohc last looked. The
 /// workspace is closed.
+#[cfg(windows)]
 fn forget_disk_names(home: &Home) {
     std::fs::remove_file(home.root().join(".dohc/engine/capture-stat-hints")).expect("the record");
 }
@@ -292,6 +293,56 @@ async fn a_folder_renamed_in_the_app_has_its_new_name_on_every_device() {
     }
     here.close().await;
     there.close().await;
+}
+
+/// Rename a file in History, and again with the same request, as when the first
+/// answer was lost.
+async fn rename_twice(home: &Home, id: u64, from: &str, to: &str) {
+    let ask = |again: u64| {
+        call_keyed(
+            &home.transport,
+            &home.handle,
+            id + again,
+            "versionedText.rename",
+            from,
+            json!({"versionId": "main", "fromPath": from, "toPath": to, "origin": "api"}),
+        )
+    };
+    let first = ask(0).await;
+    let again = ask(1).await;
+    assert_eq!(again["moment"], first["moment"], "{from}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rename_asked_for_again_is_answered_as_before() {
+    let home = Home::new().await;
+    fill(&home).await;
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    rename_on_disk(&home, "docs", "Docs");
+    for (id, (from, to)) in (20_000..).step_by(2).zip(pairs()) {
+        rename_twice(&home, id, from, to).await;
+    }
+    home.call("capture.release", json!({"holdId": hold})).await;
+    settled(&home).await;
+    assert_history(&home, "main", &RENAMED);
+    if !disk_ignores_case(&home) {
+        return;
+    }
+
+    // And inside a folder the disk names otherwise.
+    rename_on_disk(&home, "Docs", "DOCS");
+    look(&home).await;
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    rename_on_disk(&home, "DOCS/sub", "DOCS/Sub");
+    rename_twice(&home, 21_000, "DOCS/sub/c.md", "DOCS/Sub/c.md").await;
+    home.call("capture.release", json!({"holdId": hold})).await;
+    settled(&home).await;
+    assert_history(
+        &home,
+        "main",
+        &["Docs/Sub/c.md", "Docs/a.md", "Docs/b.md", "Docs/pic.png"],
+    );
+    home.close().await;
 }
 
 /// The folder is new since capture last read the names, and has a file changed
