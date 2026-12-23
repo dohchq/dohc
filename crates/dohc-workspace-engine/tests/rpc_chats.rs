@@ -1746,9 +1746,10 @@ async fn thread_list_pages_reach_every_thread_of_a_large_workspace() {
                     "WITH RECURSIVE thread(n) AS ( \
                        SELECT 0 UNION ALL SELECT n + 1 FROM thread WHERE n + 1 < ?1) \
                      INSERT INTO chat_threads \
-                       (workspace_id, thread_id, title, created_at_ms, updated_at_ms) \
+                       (workspace_id, thread_id, title, created_at_ms, updated_at_ms, \
+                        linked_object_id, linked_at_ms) \
                      SELECT 'rpc-chat-many', printf('thread-%05d', n), 'Thread', \
-                       100 + n / 7, 100 + n / 7 FROM thread",
+                       100 + n / 7, 100 + n / 7, 'commented-file', 100 + n / 7 FROM thread",
                     [THREADS as i64],
                 )
                 .map_err(dohc_engine_storage::StorageError::persist_public)
