@@ -86,6 +86,10 @@ export function insertShareProposal(
       };
     }
     assertProposedFilesFit(storage, input.workspaceId, input.ops);
+    assertBasedOnSharedFiles(storage, input.workspaceId, input.versionId, input.ops);
+    const taken = nameTakenByLargeFile(storage, input.workspaceId, input.versionId, input.ops);
+    if (taken !== null)
+      throw relayError("conflict", `There is already a file at ${taken}. Use another name.`);
     storage.db
       .prepare(
         `INSERT INTO sync_relay_share_proposals (
@@ -152,6 +156,56 @@ function assertProposedFilesFit(
           `${afterPath} is ${bytes} bytes.`,
       );
   }
+}
+
+/** A share leaves a file kept in parts out, so there is nothing there to change. */
+function assertBasedOnSharedFiles(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  ops: readonly ShareProposalOpRow[],
+): void {
+  if (!storage.largeFiles.present) return;
+  for (const { basedOnObjectId: objectId, basedOnBlobSha256, basedOnPath } of ops) {
+    if (objectId === null) continue;
+    const now = storage.objectMoment({ workspaceId, objectId, versionId })?.blobSha256;
+    if (
+      [now, basedOnBlobSha256].some(
+        (sha256) => sha256 && storage.largeFiles.holds(workspaceId, sha256),
+      )
+    )
+      throw badRequest(
+        `no file is shared at ${basedOnPath} any more, so this change ` +
+          `has nothing to build on; refresh the share and send again`,
+      );
+  }
+}
+
+/**
+ * The first name a change would give a file that a file kept in parts has, in any
+ * spelling a disk may take for the same. The sender can't see that file.
+ */
+function nameTakenByLargeFile(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  ops: readonly ShareProposalOpRow[],
+): string | null {
+  if (!storage.largeFiles.present) return null;
+  const holders = storage.db.prepare(
+    `SELECT f.blob_sha256 FROM sync_relay_current_file_keys k
+       JOIN sync_relay_current_files f
+         ON f.workspace_id=k.workspace_id AND f.version_id=k.version_id AND f.path=k.path
+      WHERE k.workspace_id=? AND k.version_id=? AND k.collision_key=?`,
+  );
+  for (const { afterPath, basedOnPath } of ops) {
+    if (afterPath === null || afterPath === basedOnPath) continue;
+    const held = holders
+      .all(workspaceId, versionId, pathCollisionKey(afterPath))
+      .some((row) => storage.largeFiles.holds(workspaceId, String(row.blob_sha256)));
+    if (held) return afterPath;
+  }
+  return null;
 }
 
 export function getShareProposal(
@@ -332,22 +386,26 @@ function clashingPath(added: readonly string[], owned: readonly string[]): strin
   return null;
 }
 
-// If something took one of an offered app's names after it was sent, accepting
-// would put two files in one place, so the owner clears it or declines.
-function assertOfferedAppFits(
+// If something took one of an offered app's names after it was sent, or a file
+// too large to share has any name in the changes, accepting would put two files
+// in one place, so the owner clears it or declines.
+function assertNamesFree(
   storage: StorageContext,
   workspaceId: string,
+  versionId: string,
   allOps: readonly ShareProposalOpRow[],
   selectedOps: readonly ShareProposalOpRow[],
 ): void {
   const folder = offeredAppFolder(allOps);
-  if (folder === null) return;
-  const taken = folderNameTaken(storage, workspaceId, folder)
-    ? folder
-    : clashingPath(
-        selectedOps.flatMap((op) => op.afterPath ?? []),
-        pathsUnder(storage, workspaceId, folder),
-      );
+  const taken =
+    folder === null
+      ? nameTakenByLargeFile(storage, workspaceId, versionId, selectedOps)
+      : folderNameTaken(storage, workspaceId, folder)
+        ? folder
+        : clashingPath(
+            selectedOps.flatMap((op) => op.afterPath ?? []),
+            pathsUnder(storage, workspaceId, folder),
+          );
   if (taken !== null)
     throw relayError(
       "conflict",
@@ -401,9 +459,9 @@ export function acceptShareProposalOps(
       selectedOps = openOps.filter((op) => selectedSet.has(op.opIndex));
     }
 
-    assertOfferedAppFits(storage, input.workspaceId, proposal.ops, selectedOps);
-
     const versionId = proposal.versionId;
+    assertNamesFree(storage, input.workspaceId, versionId, proposal.ops, selectedOps);
+
     const originId = `share:${proposal.shareId}:${PROPOSAL_ORIGIN_PREFIX}${input.proposalId}`;
     let originSeq = maxOriginSeq(storage, input.workspaceId, originId);
     const logOps: SyncRelayLogInput[] = [];

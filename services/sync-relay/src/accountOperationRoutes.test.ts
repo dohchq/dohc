@@ -1668,6 +1668,38 @@ describe("a Member's phone reads in a workspace they joined", () => {
     expect(await read("documentRead")).toMatchObject({ ok: true });
   });
 
+  it("lists and opens a file kept in parts only for the owner", async () => {
+    const { engine, storage, h } = await joined();
+    const path = "docs/film.mov";
+    const bytes = Buffer.from("in parts");
+    engine.files.seedBinaryFile({ workspace: "trip", path, bytes: [...bytes], objectId: "film" });
+    const large = await putBlob(h, "ana", "trip", bytes);
+    await putBlob(h, "ana", "trip", "text");
+    const logged = [
+      moment(path, "in parts", { objectId: "film" }),
+      moment("docs/plan.md", "text", { objectId: "object-plan" }),
+    ];
+    await appendLog(h, "ana", "trip", logged, {
+      replicationEpoch: "epoch",
+      streamIdentity: "stream",
+    });
+    vi.spyOn(storage.largeFiles, "stored").mockImplementation(
+      (_, sha256s) => new Set([...sha256s].filter((sha256) => sha256 === large)),
+    );
+    for (const [headers, owner] of [
+      [signedIn("ana"), true],
+      [asBen, false],
+    ] as const) {
+      const list = await answer(await h(op("trip", "listFiles", {}, headers)), "listFiles");
+      if (!owner) expect(list).toMatchObject({ settled: true });
+      const listed = files(list);
+      expect(listed.includes(path)).toBe(owner);
+      expect(listed).toContain("docs/plan.md");
+      const url = `http://relay.test/sync/trip/ops/fileBytes?path=${path}`;
+      expect((await h(new Request(url, { headers }))).status).toBe(owner ? 200 : 404);
+    }
+  });
+
   it("lists, reads and comments only within the Member's reach", async () => {
     const { h, onBudget } = await joined();
     expect(files(await answer(await h(op("trip", "listFiles")), "listFiles"))).toContain(

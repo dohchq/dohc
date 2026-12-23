@@ -517,6 +517,7 @@ export function createLinkReadRoutes(
       pastHidden: true as const,
     });
     const permitted = (sha: string, source: BlobSource) => {
+      if (!owner && storage.largeFiles.holds(share.workspaceId, sha)) return null;
       const current = storage.currentFileBlobByteLength(
         blobLookup(capability.effectiveSelector, sha, source),
       );

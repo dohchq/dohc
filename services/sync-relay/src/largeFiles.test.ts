@@ -18,6 +18,7 @@ import {
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
+  SHARE_WEB_ORIGIN,
   reopenTestStorage,
   closeTestStorage,
   storagePath,
@@ -314,8 +315,16 @@ describe("access", () => {
     await f.now.store({}, "clip");
     for (const text of ["first", "last", "note"]) await putBlob(f.h, OWNER, HOME, text);
     let originSeq = 0;
-    const write = async (path: string, before: string | null, after: string, objectId = "clip") => {
-      const op = moment(path, "", { objectId, originSeq: originSeq++, beforePath: before && path });
+    const write = async (
+      path: string,
+      before: string | null,
+      after: string,
+      objectId = "clip",
+      from = path,
+    ) => {
+      const operation = from === path ? "write" : "rename";
+      const beforePath = before && from;
+      const op = moment(path, "", { objectId, originSeq: originSeq++, beforePath, operation });
       const payload = {
         ...op.payload,
         payloadBeforeBlobSha256: before,
@@ -356,8 +365,26 @@ describe("access", () => {
         payload.payloadAfterBlobSha256,
       ]);
     };
+    /** A request through a link to one of the shares. */
+    const linked = async (access: "view" | "edit") => {
+      const links = `/sync/${HOME}/shares/${shares[access]}/links`;
+      const link = await json(await f.h(request(OWNER, links, jsonBody({ access }))));
+      const exchange = await json(
+        await f.h(
+          request(null, "/sync/link-exchange", {
+            ...jsonBody({ secret: linkSecret(link.url) }),
+            headers: {
+              "content-type": "application/json",
+              "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+            },
+          }),
+        ),
+      );
+      return (path: string) =>
+        f.h(linkRequest(String(exchange.capabilityToken), `/sync/link${path}`));
+    };
     await write("docs/clip.mov", null, sha256Hex("first"));
-    return { ...f, shares, write, remove, log };
+    return { ...f, shares, write, remove, log, linked };
   }
 
   it("takes a shared file back when a large one replaces it, and serves the next small one", async () => {
@@ -374,12 +401,12 @@ describe("access", () => {
 
     // A viewer who missed the first large one still loses the outdated copy.
     await write(clip, file.sha256, file.sha256);
-    expect(await log("view")).toEqual([gone]);
+    expect(await log("view")).toEqual([gone, gone]);
 
     await write(clip, file.sha256, last);
     const next = ["write", clip, null, last];
     expect(await log("edit")).toEqual([wrote, gone, gone, next]);
-    expect(await log("view")).toEqual([next]);
+    expect(await log("view")).toEqual([gone, gone, next]);
 
     // One that was always large is never named until it goes.
     await write("docs/film.mov", null, file.sha256, "film");
@@ -387,30 +414,127 @@ describe("access", () => {
     await remove("docs/film.mov", file.sha256, "film");
     const removed = ["delete", "docs/film.mov", null, undefined];
     expect(await log("edit")).toEqual([wrote, gone, gone, next, removed]);
-    expect(await log("view")).toEqual([next, removed]);
+    expect(await log("view")).toEqual([gone, gone, next, removed]);
+  });
+
+  it("takes the small file back even when the large one has left the folder since", async () => {
+    const { write, log } = await shared();
+    const clip = "docs/clip.mov";
+    await write(clip, sha256Hex("first"), file.sha256);
+    await write("private/clip.mov", file.sha256, file.sha256, "clip", clip);
+    const gone = ["delete", clip, null, undefined];
+    expect(await log("view")).toEqual([gone]);
+    expect(await log("edit")).toEqual([["write", clip, null, sha256Hex("first")], gone]);
+  });
+
+  it("follows a small file that becomes large and then moves within the folder", async () => {
+    const { write, log } = await shared();
+    const clip = "docs/clip.mov";
+    await write(clip, sha256Hex("first"), file.sha256);
+    await write("docs/film.mov", file.sha256, file.sha256, "clip", clip);
+    const gone = ["delete", clip, null, undefined];
+    expect(await log("view")).toEqual([gone, gone]);
+  });
+
+  it("keeps a shared file when an outdated large edit loses to it", async () => {
+    const { write, log } = await shared();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    const clip = "docs/clip.mov";
+    await write(clip, first, last);
+    // Another computer of the owner still had the first one.
+    await write(clip, first, file.sha256);
+    expect(await log("edit")).toEqual([
+      ["write", clip, null, first],
+      ["write", clip, first, last],
+    ]);
+    expect(await log("view")).toEqual([["write", clip, null, last]]);
+  });
+
+  it("serves nobody else a large file that is also here whole", async () => {
+    const { h, now, write, shares, linked } = await shared();
+    const clip = "docs/clip.mov";
+    await write(clip, sha256Hex("first"), file.sha256);
+    const root = `/sync/shares/${shares.edit}/blobs/${file.sha256}`;
+    const uploaded = await h(request("edit", root, { method: "PUT", body: bytes }));
+    expect(uploaded.status, await uploaded.clone().text()).toBe(200);
+    for (const reader of ["view", "edit"] as const) {
+      const path = `/sync/shares/${shares[reader]}/blobs/${file.sha256}`;
+      expect((await h(request(reader, path))).status).toBe(404);
+    }
+    const link = await linked("view");
+    expect((await link(`/blobs/${file.sha256}`)).status).toBe(404);
+    expect((await now.call(`/blobs/${file.sha256}`)).status).toBe(200);
+  });
+
+  it("refuses a proposed change to a large file its sender can't see, or to its name", async () => {
+    const { h, write, shares } = await shared();
+    const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
+    await write("docs/note.md", null, sha256Hex("note"), "note");
+    const root = `/sync/shares/${shares.edit}`;
+    await h(request("edit", `${root}/blobs/${last}`, { method: "PUT", body: "last" }));
+    let sent = 0;
+    const propose = (op: Record<string, unknown>) => {
+      const change = {
+        basedOnPath: null,
+        basedOnBlobSha256: null,
+        operation: "write",
+        afterPath: null,
+        afterBlobSha256: null,
+        afterContentKind: null,
+        afterByteLength: null,
+        recordedAtMs: 1,
+        ...op,
+      };
+      const body = jsonBody({ submitId: `submit-${sent++}`, ops: [change] });
+      return h(request("edit", `${root}/proposals`, body));
+    };
+    const content = { afterBlobSha256: last, afterContentKind: "binary", afterByteLength: 4 };
+    const create = { afterPath: "docs/Clip.MOV", ...content };
+    const accept = async (proposal: Response) => {
+      expect(proposal.status, await proposal.clone().text()).toBe(200);
+      const { proposalId } = await json(proposal);
+      return h(
+        request(OWNER, `/sync/${HOME}/proposals/${String(proposalId)}/accept`, { method: "POST" }),
+      );
+    };
+    // Sent while the name was free, and accepted once a large file had it.
+    const early = await propose({ ...create, afterPath: "docs/film.mov" });
+    await write("docs/film.mov", null, file.sha256, "film");
+    const taken = await accept(early);
+    expect(taken.status).toBe(409);
+    expect((await json(taken)).error).toContain("docs/film.mov is already taken");
+
+    const clip = { basedOnPath: "docs/clip.mov", basedOnBlobSha256: first };
+    const edit = { ...clip, afterPath: "docs/clip.mov", ...content };
+    expect((await accept(await propose(edit))).status).toBe(200);
+    await write("docs/clip.mov", last, file.sha256);
+    for (const [op, status] of [
+      [create, 409],
+      [
+        {
+          basedOnPath: "docs/note.md",
+          basedOnBlobSha256: sha256Hex("note"),
+          afterPath: "docs/clip.mov",
+          ...content,
+        },
+        409,
+      ],
+      [edit, 400],
+      [{ ...clip, operation: "delete" }, 400],
+      [{ ...clip, basedOnBlobSha256: file.sha256, operation: "delete" }, 400],
+    ] as const) {
+      const response = await propose(op);
+      expect(response.status, await response.clone().text()).toBe(status);
+      expect(await response.text()).not.toContain(file.sha256);
+    }
   });
 
   it("leaves a large file out of a shared version, and of a link's list and feed", async () => {
-    const { h, now, write, shares } = await shared();
+    const { h, now, write, ...f } = await shared();
     await write("docs/note.md", null, sha256Hex("note"), "note");
-    const link = await json(
-      await h(
-        request(OWNER, `/sync/${HOME}/shares/${shares.view}/links`, jsonBody({ access: "view" })),
-      ),
-    );
-    const exchange = await json(
-      await h(
-        request(null, "/sync/link-exchange", {
-          ...jsonBody({ secret: linkSecret(link.url) }),
-          headers: {
-            "content-type": "application/json",
-            "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-          },
-        }),
-      ),
-    );
+    const viaLink = await f.linked("view");
     const linked = async (path: string) => {
-      const response = await h(linkRequest(String(exchange.capabilityToken), `/sync/link${path}`));
+      const response = await viaLink(path);
       expect(response.status, await response.clone().text()).toBe(200);
       return json(response);
     };
@@ -424,6 +548,23 @@ describe("access", () => {
     expect(await listed()).toEqual(before.filter((path) => path.endsWith("note.md")));
     const changed = await linked(`/log?current=true&since=${String(feed.nextCursor)}&limit=500`);
     expect(changed.ops).toMatchObject([{ opKind: "file.current", payload: { file: null } }]);
+
+    // The owner, reading their own workspace in a browser, still sees it.
+    const browser = handler(f.storage, {
+      relayExchangeKey: RELAY_EXCHANGE_KEY,
+      resolveActor: async (_incoming, workspaceId) => ({ userId: OWNER, workspaceId }),
+    });
+    for (const path of ["/current", "/log?current=true&since=0&limit=500"]) {
+      const headers = {
+        authorization: `DohcOwner ${HOME}`,
+        cookie: "session=owner",
+        origin: SHARE_WEB_ORIGIN,
+        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
+      };
+      const own = await browser(request(null, `/sync/link${path}`, { headers }));
+      expect(own.status, await own.clone().text()).toBe(200);
+      expect(await own.text()).toContain(file.sha256);
+    }
 
     const snapshot = (path: string, blobSha256: string) => ({
       path,
@@ -494,6 +635,19 @@ describe("access", () => {
     const allowed = await propose(bytes.subarray(0, 10 * MiB));
     expect(allowed.status, await allowed.clone().text()).toBe(200);
   });
+});
+
+it("names the first content it can't take, in the order the operations do", async () => {
+  const { h, now } = await home();
+  const whole = await putBlob(h, OWNER, HOME, bytes);
+  const missing = "a".repeat(64);
+  for (const order of [
+    [missing, whole],
+    [whole, missing],
+  ] as const) {
+    const ops = order.map((sha256, originSeq) => ({ ...names(sha256), originSeq }));
+    expect(await (await now.append(ops)).text()).toContain(order[0]);
+  }
 });
 
 it("changes nothing on a server that never turned large files on", async () => {

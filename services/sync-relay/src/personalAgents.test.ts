@@ -1639,6 +1639,15 @@ describe("a personal agent in a workspace its person joined", () => {
       );
     expect(await paths(WS_A)).toEqual(["video.mov"]);
     expect(await paths(COMMUNITY)).toEqual(["note.md"]);
+    // The same bytes are here whole too, which only the owner may read.
+    for (const [action, data] of [
+      ["file", { path: "video.mov" }],
+      ["blob", { sha256: large }],
+    ] as const) {
+      const read = (workspaceId: string) => tool(f, agent, action, { workspaceId, ...data });
+      expect(await (await read(WS_A)).text()).toBe("in parts");
+      await expectRefused(await read(COMMUNITY));
+    }
   });
 
   it("trims a joined canvas layout for a personal agent and keeps its owner’s copy intact", async () => {

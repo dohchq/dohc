@@ -110,10 +110,19 @@ export async function salvageRelayContent(
       return blob.content;
     };
     /** A whole file, or its parts in order, each read only when its turn comes. */
-    const chunks = (workspaceId: string, sha256: string): Iterable<Uint8Array> | null => {
-      const whole = stored(workspaceId, sha256);
-      if (whole) return [whole];
-      const file = inParts ? readFileLayout(sqlite, workspaceId, sha256) : null;
+    const chunks = (workspaceId: string, digest: string): Iterable<Uint8Array> | null => {
+      let damaged: DamagedContent | undefined;
+      try {
+        const whole = stored(workspaceId, digest);
+        if (whole && sha256(whole) !== digest) throw new DamagedContent();
+        if (whole) return [whole];
+      } catch (error) {
+        if (!(error instanceof DamagedContent)) throw error;
+        damaged = error;
+      }
+      // Beside a damaged whole copy, the parts may still be sound.
+      const file = inParts ? readFileLayout(sqlite, workspaceId, digest) : null;
+      if (!file && damaged) throw damaged;
       return (
         file && {
           *[Symbol.iterator]() {

@@ -488,6 +488,8 @@ export function createAccountOperationRoute(options: {
         });
         const found = current.files[0];
         if (found?.path !== rawPath) throw notFound();
+        if (member !== null && storage.largeFiles.holds(route.workspaceId, found.blobSha256))
+          throw notFound();
         const file = { workspaceId: route.workspaceId, versionId: "main", path: rawPath };
         if (expectedObjectId !== null && storage.currentFileObjectId(file) !== expectedObjectId)
           throw notFound();

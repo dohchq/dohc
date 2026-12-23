@@ -900,15 +900,20 @@ async function serverFileList(
     .filter((file) => pathShown(member, file.path));
   const pathOf = new Map(logged.map((file) => [file.objectId, file.path]));
   const listed = new Set(list.files.map((file) => file.path));
+  // A file kept in parts is in the log, but never in a Member's list.
+  const leftOut = (objectId: string) => {
+    const moment = member && storage.objectMoment({ workspaceId, objectId, versionId: "main" });
+    return !!moment?.blobSha256 && storage.largeFiles.holds(workspaceId, moment.blobSha256);
+  };
   return list.files.every((file) => pathOf.get(file.objectId) === file.path) &&
-    logged.every((file) => listed.has(file.path))
+    logged.every((file) => listed.has(file.path) || leftOut(file.objectId))
     ? { ...list, settled: true }
     : list;
 }
 
 /**
  * The files in the copy's active version. A hidden file, or for a Member one
- * their reach hides, is never listed, and reads as missing without asking the
+ * their reach hides or one kept in parts, is never listed, and reads as missing without asking the
  * engine. A text file over the desktop's editor limit is refused before its
  * body is fetched.
  */
@@ -929,7 +934,11 @@ function serverFiles(
       const version = await files.getActiveVersion({ workspaceId });
       if (version === null) return [];
       return (await files.listTextFileMetadata({ workspaceId, versionId: version.id }))
-        .filter((file) => pathShown(member, file.path))
+        .filter(
+          (file) =>
+            pathShown(member, file.path) &&
+            (member === null || !storage.largeFiles.holds(workspaceId, file.sha256)),
+        )
         .map(({ path, objectId, contentKind, byteLength, sha256 }) => ({
           path,
           objectId,

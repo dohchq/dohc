@@ -529,8 +529,11 @@ export function readAppCollection(
     });
     function* projectedRows() {
       for (const row of scanned.rows) {
-        if (row.byteLength === null || row.byteLength !== row.actualLength) throw notFound();
-        if (row.contentKind !== "text" || row.byteLength > APP_COLLECTION_MAX_RECORD_BYTES) {
+        // A file kept in parts has no length of its own here, and is never a record.
+        const text = row.contentKind === "text";
+        if (text && (row.byteLength === null || row.byteLength !== row.actualLength))
+          throw notFound();
+        if (!text || row.byteLength! > APP_COLLECTION_MAX_RECORD_BYTES) {
           yield { path: row.path, record: null };
           continue;
         }

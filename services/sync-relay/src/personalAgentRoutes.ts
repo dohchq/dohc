@@ -575,7 +575,7 @@ export function createPersonalAgentToolRoutes(input: {
       // Work someone shared doesn't include files kept in parts.
       visible: (path, blobSha256) =>
         pathLevel(reach, path) !== null &&
-        (access.owned || storage.largeFiles.stored(workspaceId, [blobSha256]).size === 0),
+        (access.owned || !storage.largeFiles.holds(workspaceId, blobSha256)),
     });
     const layouts = projectLayouts(storage, workspaceId, access.owned);
     const files = snapshot.files.map((file) => {
@@ -617,6 +617,7 @@ export function createPersonalAgentToolRoutes(input: {
         epochLogFloor: storage.getEpochLogFloor(workspaceId),
         visible: (path: string) =>
           current.owned === reach.owned &&
+          (current.owned || !storage.largeFiles.holds(workspaceId, sha256)) &&
           pathLevel(files, path) !== null &&
           matchesSource(storage, workspaceId, MAIN_VERSION_ID, sha256, path, source),
         pastHidden: true as const,
@@ -689,6 +690,7 @@ export function createPersonalAgentToolRoutes(input: {
       limit: 1,
     }).files;
     if (found?.path !== path) throw notFound();
+    if (!access.owned && storage.largeFiles.holds(workspaceId, found.blobSha256)) throw notFound();
     const layouts = projectLayouts(storage, workspaceId, access.owned);
     const served = layouts.project(path, found.blobSha256, MAIN_VERSION_ID);
     if (!served) throw notFound();

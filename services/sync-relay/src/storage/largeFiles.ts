@@ -59,6 +59,18 @@ export interface LargeFiles {
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
   stored(workspaceId: string, sha256s: Iterable<string>): Set<string>;
+  /** Whether this file is stored here in parts. Then only the home's owner may read it. */
+  holds(workspaceId: string, sha256: string): boolean;
+  /**
+   * Whether the operation at `relaySeq` left the path to a smaller file that was
+   * there before it. The relay logs an outdated edit without making it current.
+   */
+  leftSmaller(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+    relaySeq: number;
+  }): boolean;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -187,6 +199,18 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       );
       for (const sha256 of sha256s) if (layout.get(workspaceId, sha256)) found.add(sha256);
       return found;
+    },
+    holds(workspaceId, sha256) {
+      return this.stored(workspaceId, [sha256]).size > 0;
+    },
+    leftSmaller({ workspaceId, versionId, path, relaySeq }) {
+      const current = db
+        .prepare(
+          `SELECT blob_sha256 FROM sync_relay_current_files
+            WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<?`,
+        )
+        .get(workspaceId, versionId, path, relaySeq);
+      return current !== undefined && !this.holds(workspaceId, String(current.blob_sha256));
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];

@@ -187,7 +187,7 @@ it("exports stale snapshot files without continuity and preserves original evide
   await expect(salvageRelayContent(directory, output)).rejects.toThrow();
 });
 
-it("puts a file kept in parts back together, and skips one with a damaged part", async () => {
+it("puts a file kept in parts back together, and skips one that isn't whole", async () => {
   const f = fixture(),
     directory = join(f.root, "snapshot"),
     output = join(f.root, "salvage");
@@ -195,7 +195,11 @@ it("puts a file kept in parts back together, and skips one with a damaged part",
   const MiB = 1024 * 1024;
   const files = [
     { path: "good.mov", chunks: [Buffer.alloc(MiB, 1), Buffer.alloc(MiB, 1), Buffer.from("a")] },
-    { path: "bad.mov", chunks: [Buffer.alloc(MiB, 2), Buffer.from("b")] },
+    { path: "damaged whole copy.mov", chunks: [Buffer.alloc(MiB, 3), Buffer.from("d")] },
+    { path: "changed part.mov", chunks: [Buffer.alloc(MiB, 2), Buffer.from("b")] },
+    { path: "missing part.mov", chunks: [Buffer.alloc(MiB, 4), Buffer.from("e")] },
+    { path: "out of order.mov", chunks: [Buffer.alloc(MiB, 5), Buffer.from("f")] },
+    { path: "wrong length.mov", chunks: [Buffer.alloc(MiB, 6), Buffer.from("g")] },
   ].map((file) => ({ ...file, bytes: Buffer.concat(file.chunks) }));
   try {
     const { storage } = live;
@@ -230,21 +234,33 @@ it("puts a file kept in parts back together, and skips one with a damaged part",
         payloadJson: JSON.stringify(payload),
       })),
     });
+    const whole = files[1]!.bytes;
+    storage.putBlob({ workspaceId: "w", sha256: sha256(whole), content: whole, createdAtMs: 1 });
     const context = storage as StorageContext;
-    context.tx(() =>
-      context.db
-        .prepare("UPDATE sync_relay_blobs SET content=? WHERE sha256=?")
-        .run(Buffer.from("c"), sha256("b")),
-    );
+    context.db.exec("PRAGMA foreign_keys=OFF");
+    context.tx(() => {
+      const change = (sql: string, ...values: (string | Uint8Array)[]) =>
+        expect(Number(context.db.prepare(sql).run(...values).changes)).toBe(1);
+      const damage = "UPDATE sync_relay_blobs SET content=? WHERE sha256=?";
+      change(damage, Buffer.alloc(whole.length, 9), sha256(whole));
+      change(damage, Buffer.from("c"), sha256("b"));
+      change("DELETE FROM sync_relay_blobs WHERE sha256=?", sha256("e"));
+      const layout = "UPDATE sync_relay_file_layout_parts SET ordinal=7 WHERE part_sha256=?";
+      change(layout, sha256("f"));
+      change("UPDATE sync_relay_blobs SET byte_length=2 WHERE sha256=?", sha256("g"));
+    });
   } finally {
     live.storage.close();
   }
   await backupRelayDeployment(f.configPath, directory);
-  expect(await salvageRelayContent(directory, output)).toEqual({ exported: 1, skipped: 1 });
+  expect(await salvageRelayContent(directory, output)).toEqual({ exported: 2, skipped: 4 });
   const base = join(output, "files", sha256("w"), sha256("main"));
-  expect(readFileSync(join(base, "good.mov")).equals(files[0]!.bytes)).toBe(true);
-  expect(existsSync(join(base, "bad.mov"))).toBe(false);
-  expect(readFileSync(join(output, "files.jsonl"), "utf8")).toContain("blob-integrity-failed");
+  for (const { path, bytes } of files.slice(0, 2))
+    expect(readFileSync(join(base, path)).equals(bytes)).toBe(true);
+  for (const { path } of files.slice(2)) expect(existsSync(join(base, path))).toBe(false);
+  expect(
+    readFileSync(join(output, "files.jsonl"), "utf8").match(/"skipped":"blob-integrity-failed"/g),
+  ).toHaveLength(4);
   expect(io.events).toContainEqual({ kind: "write", path: join(base, "good.mov"), flush: true });
 });
 

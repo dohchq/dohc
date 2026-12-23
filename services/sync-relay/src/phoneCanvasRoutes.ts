@@ -186,7 +186,7 @@ export function createPhoneCanvasRoutes(
       visible: (path, blobSha256) =>
         visible(canvas, path) &&
         !storage.movedLayout(canvas.share.workspaceId, "main", path, blobSha256) &&
-        storage.largeFiles.stored(canvas.share.workspaceId, [blobSha256]).size === 0,
+        !storage.largeFiles.holds(canvas.share.workspaceId, blobSha256),
     });
     if (snapshot.tooMany)
       return previewRefusal(

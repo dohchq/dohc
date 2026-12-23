@@ -272,13 +272,22 @@ export function createShareReadQueries(
 
   // A share carries no file kept in parts. An op that leaves one becomes a delete
   // of the path it started from, so a recipient never keeps an outdated copy there.
+  // An outdated op that the relay only logged takes nothing from them.
   const withoutLargeFiles = (
     workspaceId: string,
-    row: Pick<SyncRelayLogRow, "opKind" | "payloadJson">,
+    row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
     served: Record<string, unknown>,
   ): Record<string, unknown> | null => {
     const isLarge = (sha256: unknown) =>
-      typeof sha256 === "string" && storage.largeFiles.stored(workspaceId, [sha256]).size > 0;
+      typeof sha256 === "string" && storage.largeFiles.holds(workspaceId, sha256);
+    const taken = () => {
+      const { payloadBeforePath: path, versionId } = served;
+      return typeof path === "string" &&
+        typeof versionId === "string" &&
+        storage.largeFiles.leftSmaller({ workspaceId, versionId, path, relaySeq: row.relaySeq })
+        ? null
+        : removedBefore(served);
+    };
     if (row.opKind === "version.create") {
       if (Array.isArray(served.forkSnapshots))
         served.forkSnapshots = served.forkSnapshots.filter(
@@ -289,13 +298,13 @@ export function createShareReadQueries(
     if (row.opKind !== "moment.append") return served;
     if (served.operation !== "delete")
       return isLarge(served.payloadAfterBlobSha256)
-        ? removedBefore(served)
+        ? taken()
         : isLarge(served.payloadBeforeBlobSha256)
           ? { ...served, payloadBeforeBlobSha256: null }
           : served;
     // The engine records the deleted content as a delete's after-hash.
     return isLarge(served.payloadBeforeBlobSha256) || isLarge(served.payloadAfterBlobSha256)
-      ? removedBefore(served)
+      ? taken()
       : served;
   };
 
@@ -380,6 +389,12 @@ export function createShareReadQueries(
               ? matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver)
               : null;
           if (payload === null) return null;
+          // Before a replaced write is dropped: a recipient may still hold the
+          // smaller file that this one replaced.
+          if (!currentOnly && !owner && storage.largeFiles.present) {
+            payload = withoutLargeFiles(workspaceId, row, payload as Record<string, unknown>);
+            if (payload === null) return null;
+          }
           if (currentFilesSelector) {
             payload = currentFilesOp(
               workspaceId,
@@ -392,10 +407,6 @@ export function createShareReadQueries(
           // Classify the original path before a link shortens its roots. The
           // current feed below uses the latest file, not this row's revision.
           if (!currentOnly && !owner) {
-            if (storage.largeFiles.present) {
-              payload = withoutLargeFiles(workspaceId, row, payload as Record<string, unknown>);
-              if (payload === null) return null;
-            }
             const served = payload as Record<string, unknown>;
             if (row.opKind === "moment.append" && !layouts.moment(served, row.relaySeq))
               return null;
@@ -443,7 +454,7 @@ export function createShareReadQueries(
             const projected =
               current === null ||
               visibleSharePath(fileSelector, current.path) === null ||
-              (!owner && storage.largeFiles.stored(workspaceId, [current.blobSha256]).size > 0)
+              (!owner && storage.largeFiles.holds(workspaceId, current.blobSha256))
                 ? null
                 : accountlessProjection.projectPath(current.path);
             const sha =
@@ -619,7 +630,8 @@ export function createShareReadQueries(
       return null;
     }
     const fileSelector = fileSideOf(selector);
-    if (!fileSelector) return null;
+    // A smaller upload can leave the same bytes here whole.
+    if (!fileSelector || storage.largeFiles.holds(workspaceId, sha256)) return null;
     selector = fileSelector;
     const versionId = targetVersionId(selector);
     const chatResolver = chatResolverFor(workspaceId);
