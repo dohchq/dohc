@@ -161,7 +161,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -177,7 +177,7 @@ An app can bind between 1 and 16 Collections on the same host by replacing `data
 
 ```json
 {
-  "version": 4,
+  "version": 5,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {
