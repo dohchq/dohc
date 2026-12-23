@@ -255,6 +255,9 @@ Declare those tables and operations in the dataset descriptor and schema.
 Operations read and write only their own Collection's tables. They cannot attach databases, run `PRAGMA`, change the schema, or call `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
 Name rows by the table's primary key, not `rowid`, unless that key is an `INTEGER PRIMARY KEY` that aliases `rowid`. Read affected rows from `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.
 By default, one call gets 64 KiB of input, a 256 KiB result, 1,000 rows and 256 KiB per query, 128 statements, 128 parameters per statement, 24 MiB of memory, and 1 s for the operation's code. A size or count refusal names the limit, its unit, and the actual usage; a time or memory refusal names the limit.
+Operations run in an interpreter, so long calculations can take 10 to 80 times longer than in the app's own window.
+Run simulations, optimizers, and large file parsing in the app, and use operations to read and save the data.
+The operation can't verify a number the app sends, so recompute any it must trust, such as a price or a score. Automations and agents that call an operation have no window, so what they need stays in the operation.
 Parameters are strings, finite numbers, or null. Any other value is refused as `invalid_input`, unless the operation catches the error.
 One statement's parameters may use 256 KiB as JSON, so a large document fits in one write.
 To pass a list, bind it as JSON text and read it with `json_each`, such as `WHERE id IN (SELECT value FROM json_each(?))`.
@@ -278,6 +281,10 @@ The app passes the person's zone in its input. A frontend reads it with `Intl.Da
 The caller chooses the zone, so never use the date for access. It is always a date that is today somewhere on Earth at `ctx.nowMs`.
 A zone that isn't a time zone name is refused as `invalid_input`, unless the operation catches the error.
 Automations don't have `ctx.localDate`. They use `ctx.today()`.
+`ctx.sha256(text)` returns the SHA-256 of the text's UTF-8 bytes as 64 lowercase hex characters. Use it for keys that find duplicates, not for passwords.
+A lone surrogate, half of a broken emoji, counts as its own three bytes, where `TextEncoder` would replace it.
+One text may use as many bytes as one statement's parameters. An app that uses it needs [app level](../reference/workspace-file-versions.md#app-level) 5. Automations don't have it.
+A self-hosted server doesn't check the app level, so update the server before you publish an app that uses it. On an older server, those operations fail.
 `ctx.search.fts(table, query, options)` finds records by the words in their text columns and returns `[{ id, score }]`, best match first. `id` is the record's primary key.
 It works in operations that only read, on tables with a one-column primary key, and searches the table's text columns other than the primary key, or only those `options.columns` names.
 Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `options.prefix: true` also matches words that start with each word, and `options.limit` returns 1 to 100 records, 20 by default.
@@ -303,7 +310,7 @@ They cannot send emails or payments. See [runtime limits and isolation](../../pa
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 4`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 5`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.
