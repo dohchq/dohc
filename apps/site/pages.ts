@@ -2,59 +2,73 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix } from "node:path";
 import { escapeHtml } from "@dohc/workspace-core/html";
 import { Marked, type Tokens } from "marked";
+import { kits, liveHtml, stillHtml, type Kit } from "./kits.ts";
+import { home } from "./src/canvas/content.ts";
 
 export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
 const OG_IMAGE_URL = `${SITE_ORIGIN}/og-image.png`;
 const OG_IMAGE_ALT =
-  "dohc. A home for your personal apps. A red coupe sits outside a mountain garage.";
-const BRAND_MARK =
-  '<svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>';
+  "dohc. A home for your agentic work. A red coupe outside a mountain garage at dusk.";
+const MARK_SHAPE =
+  '<path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/>';
+const BRAND_MARK = `<svg class="mark" viewBox="0 0 96 104" aria-hidden="true">${MARK_SHAPE}</svg>`;
 const GITHUB_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></svg>';
-const examples = [
+const apps = [
   {
     slug: "lightbox",
     name: "Lightbox",
     art: "coast",
     description:
-      "Send clients a photo gallery. They can pick favorites and pin comments right on the photos.",
+      "Share a photo gallery with clients. They can pick favorites and pin comments on photos.",
   },
   {
     slug: "fundraiser",
     name: "Fundraiser",
     art: "court",
     description:
-      "Take signups for a pickleball fundraiser. Keep track of players, spectators, and receipts.",
+      "Register players and spectators for a pickleball fundraiser. Check payment receipts.",
   },
   {
     slug: "accounting",
     name: "Accounting",
     art: "books",
     description:
-      "Match bank deposits to invoices and give your accountant a read-only view of your reports.",
+      "Match bank deposits to invoices and share read-only reports with your accountant.",
   },
   {
     slug: "team-roadmap",
     name: "Team roadmap",
     art: "trail",
-    description: "Plan work, estimate tasks, and check progress in three apps that share one list.",
+    description: "Estimate tasks, plan work and track progress in three apps that share one list.",
   },
   {
     slug: "quant-workbench",
     name: "SignalBook",
     art: "observatory",
     description:
-      "Compare two sets of readings over time. Start with sample sleep and heart rate data or import a CSV.",
+      "Compare readings over time. Try the sample sleep and heart rate data or import a CSV.",
   },
 ];
 
-export const exampleArchives = new Map(
-  examples.map(({ slug }) => [`/downloads/${slug}.zip`, slug]),
+/** Each download and the folders in it. */
+export const exampleArchives: ReadonlyMap<string, readonly string[]> = new Map(
+  [...kits, ...apps.map(({ slug }) => ({ slug, folders: [slug] }))].map(({ slug, folders }) => [
+    `/downloads/${slug}.zip`,
+    folders,
+  ]),
 );
 
 const groups = [
-  ["Get started", "/docs", "/docs/build-with-agents", "/docs/app-backend", "/docs/share-an-app"],
+  ["Get started", "/docs", "/docs/canvas", "/docs/troubleshooting"],
+  [
+    "Build apps",
+    "/docs/build-with-agents",
+    "/docs/runtime",
+    "/docs/app-backend",
+    "/docs/share-an-app",
+  ],
   ["Run a server", "/docs/self-host", "/docs/self-host-recovery"],
   [
     "Reference",
@@ -89,6 +103,10 @@ export interface GeneratedPageDef {
 
 export interface PageAssets {
   headTags: string;
+  /** The canvas styles, for pages that show one. */
+  canvasTags?: string;
+  /** The script that runs a live canvas. */
+  canvasScript?: string;
 }
 
 export interface RenderedPage {
@@ -115,9 +133,33 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "/docs",
     "apps/site/content/docs.md",
     "docs",
-    "Overview",
-    "Get started | dohc docs",
-    "Open a workspace, write a page, and try a personal app in dohc.",
+    "Start here",
+    "Get started with dohc | dohc docs",
+    "Try an interactive guest list, make a canvas and save your first note on your computer.",
+  ],
+  [
+    "/docs/canvas",
+    "apps/site/content/canvas.md",
+    "docs",
+    "Your first canvas",
+    "Set up your first canvas | dohc docs",
+    "Arrange notes and apps, use one list on two canvases, draw, chat and undo changes.",
+  ],
+  [
+    "/docs/troubleshooting",
+    "apps/site/content/troubleshooting.md",
+    "docs",
+    "Troubleshooting",
+    "Troubleshooting | dohc docs",
+    "Find missing widgets, recover work, reconnect an agent and check what you shared.",
+  ],
+  [
+    "/docs/runtime",
+    "apps/site/content/runtime.md",
+    "docs",
+    "How the runtime works",
+    "How the dohc runtime works | dohc docs",
+    "Follow a print sale to see how your agent, your app and the dohc runtime work with one stock list.",
   ],
   [
     "/docs/share-an-app",
@@ -125,23 +167,23 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Share an app",
     "Share an app | dohc docs",
-    "Publish an app to a link, check what other people can see, and update it.",
+    "Publish an app, check what visitors can see and update it at the same link.",
   ],
   [
     "/docs/build-with-agents",
     "docs/how-to/build-with-agents.md",
     "docs",
     "Build with an agent",
-    "Build with agents | dohc docs",
-    "Connect Claude Code, Codex, OpenCode, or OpenClaw to a local dohc workspace over MCP or the CLI.",
+    "Build an app with an agent | dohc docs",
+    "Connect your agent, build a trip planner and check that it updates your guest list.",
   ],
   [
     "/docs/app-backend",
     "docs/how-to/app-backend.md",
     "docs",
-    "Connect a Collection",
-    "Build an app connected to a Collection | dohc docs",
-    "Create transactional SQLite Collections, custom QuickJS operations, connected forms, migrations, and shared workspace apps.",
+    "Connect an app to a list",
+    "Connect an app to a list | dohc docs",
+    "Save signups in a list, connect an app and set rules for who can use the records.",
   ],
   [
     "/docs/self-host",
@@ -149,7 +191,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Set up a server",
     "Set up a dohc server | dohc docs",
-    "Self-host dohc sync, sharing, automations, website forms, and app publishing with Docker Compose over public HTTPS or Tailscale.",
+    "Run sync, sharing, automations, web forms and app publishing with Docker Compose over public HTTPS or Tailscale.",
   ],
   [
     "/docs/self-host-recovery",
@@ -157,7 +199,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Backup and recovery",
     "Back up and recover a self-hosted server | dohc docs",
-    "Take encrypted relay snapshots, verify continuity records, salvage files, and move a self-hosted dohc server to a new host.",
+    "Create encrypted snapshots, check continuity records, recover files and move dohc to a new server.",
   ],
   [
     "/docs/app-kit",
@@ -165,15 +207,15 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Built-in app kit",
     "Built-in app kit | dohc docs",
-    "Pinned React 19, UI controls, SVG charts, money and CSV helpers, typed dataset hooks, and owner-approved external requests.",
+    "Use a pinned version of React 19, UI controls, SVG charts, money and CSV helpers, typed dataset hooks and owner-approved external requests.",
   ],
   [
     "/docs/desktop-capabilities",
     "docs/reference/desktop-capabilities.md",
     "docs",
     "System requirements",
-    "Desktop capabilities and requirements | dohc docs",
-    "Platform requirements, supported architectures, app compiler bounds, and sync service limits for dohc.",
+    "Desktop system requirements | dohc docs",
+    "Check which computers run dohc and what limits apply to app compilation and sync.",
   ],
   [
     "/docs/workspace-file-versions",
@@ -181,7 +223,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "File formats",
     "Workspace file versions | dohc docs",
-    "How to set the version in app.publish.json, collection.yaml, dohc.json, .dohc/files.toml, and settings files.",
+    "Check file versions for canvas layouts, apps, Collections, file tracking rules and settings.",
   ],
   [
     "/docs/usage-and-error-reports",
@@ -189,7 +231,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Usage and error reports",
     "Usage and error reports | dohc docs",
-    "What optional desktop usage and error reports contain, where they go, and how to turn them off.",
+    "See what optional desktop reports contain, who receives them and how to turn them off.",
   ],
   [
     "/docs/cli-mcp-sdk",
@@ -197,57 +239,65 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "CLI and MCP reference",
     "CLI, MCP, and app channel reference | dohc docs",
-    "Complete reference for every desktop MCP tool, dohc CLI command, and app channel operation.",
+    "Look up any desktop MCP tool, dohc CLI command or app channel operation.",
   ],
   [
     "/docs/skill",
     "skills/dohc/SKILL.md",
     "docs",
     "Workspace guide",
-    "Public dohc Agent Skill | dohc docs",
-    "Task-oriented instructions for AI coding agents working inside a local-first dohc workspace.",
+    "dohc skill for agents | dohc docs",
+    "How coding agents can work with files, lists and apps in a dohc folder.",
   ],
   [
     "/docs/skill/collections",
     "skills/dohc/references/collections-and-datasets.md",
     "docs",
     "Collections",
-    "Collections and datasets skill reference | dohc docs",
-    "Agent reference for collection.yaml, dataset.json format versions, custom QuickJS operations, and safe migrations.",
+    "Collections and datasets for agents | dohc docs",
+    "Check collection.yaml and dataset.json versions, write custom QuickJS operations and migrate data safely.",
   ],
   [
     "/docs/skill/apps",
     "skills/dohc/references/apps-and-publishing.md",
     "docs",
     "Apps and publishing",
-    "Apps and publishing skill reference | dohc docs",
-    "Agent reference for app.publish.json, the app channel broker, staging, local approval, and share-link publishing.",
+    "Apps and publishing for agents | dohc docs",
+    "Use app.publish.json and the app channel broker, stage changes, get local approval and publish a link.",
   ],
   [
     "/docs/skill/automations",
     "skills/dohc/references/automations.md",
     "docs",
     "Automations",
-    "Automations skill reference | dohc docs",
-    "Agent reference for automations.yaml triggers, conditions, formulas, actions, and incoming webhooks.",
+    "Automations for agents | dohc docs",
+    "Set up triggers, conditions, formulas, actions and incoming webhooks in automations.yaml.",
   ],
   [
     "/engineering/sandboxed-personal-apps",
     "apps/site/content/engineering/sandboxed-personal-apps.md",
     "docs",
     "App isolation",
-    "How dohc isolates workspace apps and bounds their data access | dohc",
-    "Closed esbuild compilation with Seatbelt, Landlock, and Job Objects, sandboxed srcdoc iframes, QuickJS Wasm SQLite operations, and write-only host-pinned secrets.",
+    "How dohc isolates apps and limits data access | dohc",
+    "How dohc limits the app compiler, runs apps in sandboxed frames and controls access to data and secrets.",
   ],
   [
     "/examples",
     "apps/site/content/examples.md",
     "examples",
     "All examples",
-    "Example apps | dohc",
-    "Download a personal app, run it in dohc, and edit the source code.",
+    "Example canvases | dohc",
+    "Try nine working dohc canvases in your browser. Download any canvas and have your AI agent adapt its pages, lists and apps for you.",
   ],
-  ...examples.map(({ slug, name, description }): PageSpec => [
+  ...kits.map(({ slug, title, lead }): PageSpec => [
+    `/examples/${slug}`,
+    `examples/${slug}/README.md`,
+    "examples",
+    title,
+    `${title} | dohc examples`,
+    lead,
+  ]),
+  ...apps.map(({ slug, name, description }): PageSpec => [
     `/examples/${slug}`,
     `apps/site/content/examples/${slug}.md`,
     "examples",
@@ -272,8 +322,7 @@ export const GENERATED_PAGES: readonly GeneratedPageDef[] = PAGE_SPECS.map(
 
 const SOURCE_TO_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.sourcePath, page.route]));
 
-for (const { slug } of examples)
-  SOURCE_TO_ROUTE.set(`examples/${slug}/README.md`, `/examples/${slug}`);
+for (const { slug } of apps) SOURCE_TO_ROUTE.set(`examples/${slug}/README.md`, `/examples/${slug}`);
 
 export function stripLeadingFrontmatter(markdown: string): string {
   return markdown.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, "");
@@ -315,7 +364,8 @@ function resolveHref(
   internalLinks: RenderedPage["internalLinks"],
   missingRepoTargets: string[],
 ): string | null {
-  const href = rawHref.trim();
+  // The guide inside a download needs whole addresses for links to this site.
+  const href = rawHref.trim().replace(/^https:\/\/dohc\.computer(?=\/)/, "");
   if (!href) return null;
   if (/^https?:\/\//i.test(href) || /^mailto:/i.test(href)) return href;
   if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return null;
@@ -441,31 +491,103 @@ export function siteHeader(section?: PageSection) {
 </header>`;
 }
 
-export const siteFooter = `<footer class="footer">
+export const siteFooter = `<footer class="footer"><div class="footer-inner">
   <div class="footer-brand">${BRAND_MARK}<span class="wordmark">dohc</span></div>
   <p class="footer-tagline">Free and open source.</p>
   <nav class="footer-links" aria-label="Footer">
     <a href="/#demo">Demo</a><a href="/docs">Docs</a><a href="/examples">Examples</a><a href="/#drive">Drive</a><a href="/#downloads">Downloads</a><a href="${GITHUB_REPO}">GitHub</a><a href="/discord">Discord</a><a href="${GITHUB_REPO}/discussions">Discussions</a><a href="/privacy">Privacy</a>
   </nav>
   <p class="footer-line">© 2026 dohc</p>
-</footer>
+</div></footer>
 `;
 
-const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/">
+const searchButton = `<button class="find-guide" type="button" aria-haspopup="dialog" aria-keyshortcuts="/ Control+k Meta+k">
   <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" stroke="currentColor" fill="none" stroke-width="2"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
   Search <kbd>/</kbd></button>`;
+
+// The docs use the same four confirmed guests as the Lisbon canvas.
+function tripExercise() {
+  const coming = home.lists.Guests!.rows.filter(([, status]) => status === "Going");
+  const paid = coming.filter(([, , , paid]) => paid).length;
+  const rows = coming
+    .map(
+      ([name, , , paid]) =>
+        `<label><input type="checkbox"${paid ? " checked" : ""}><span>${escapeHtml(String(name))}</span></label>`,
+    )
+    .join("");
+  return `<div class="trip-exercise" data-demo role="group" aria-label="Lisbon trip example">
+    <fieldset disabled><legend>Guests</legend>${rows}</fieldset>
+    <div class="trip-summary">
+      <img src="/tram.png" width="544" height="344" alt="" decoding="async">
+      <div><strong>Trip planner</strong>
+      <output aria-live="polite"><b>${paid} of ${coming.length}</b> deposits paid</output>
+      <progress aria-label="Deposits paid" value="${paid}" max="${coming.length}"></progress></div>
+    </div>
+  </div>`;
+}
+
+const searchDialog = (
+  page: GeneratedPageDef,
+) => `<dialog class="doc-search" aria-label="Search docs and examples">
+    <div><input type="search" aria-label="Search docs and examples" placeholder="Search docs and examples" autocomplete="off" autofocus><button type="button">Close</button></div>
+    <header><p role="status"></p><label><input type="checkbox" value="${page.route}"> This page only</label></header><nav aria-label="Search results"></nav>
+  </dialog>`;
+
+function docMeta(page: GeneratedPageDef, source: string) {
+  return `<div class="doc-meta"><button type="button" data-copy-page="/${page.markdownPath}" aria-live="polite">Copy Markdown</button><a href="/${page.markdownPath}">View Markdown</a><a href="${GITHUB_REPO}/${source}">View source ↗</a></div>`;
+}
+
+function docPager(page: GeneratedPageDef, routes: readonly string[]) {
+  const position = routes.indexOf(page.route);
+  const neighbor = (offset: number, direction: string) => {
+    const item = GENERATED_PAGES.find((entry) => entry.route === routes[position + offset]);
+    if (!item) return "";
+    return `<a rel="${offset < 0 ? "prev" : "next"}" href="${item.route}"><span>${direction}</span>${escapeHtml(item.navLabel)}</a>`;
+  };
+  return `<nav class="doc-pager" aria-label="Guide navigation">${neighbor(-1, "← Previous")}${neighbor(1, "Next →")}</nav>`;
+}
+
+const breadcrumbs = (page: GeneratedPageDef) => {
+  const { label, hubRoute } = sectionMeta(page.section);
+  return `<nav class="doc-breadcrumbs" aria-label="Breadcrumb"><a href="${hubRoute}">${label}</a> / <span aria-current="page">${escapeHtml(page.navLabel)}</span></nav>`;
+};
+
+function galleryLayout(page: GeneratedPageDef, body: string) {
+  return `<main class="gallery"><div class="doc-prose">${body}${docMeta(page, "tree/main/examples")}</div></main>${searchDialog(page)}`;
+}
+
+// A canvas gets the full width, with its guide underneath.
+function canvasLayout(page: GeneratedPageDef, body: string, { slug, seed }: Kit) {
+  const [head, about, ...rest] = body.split(/(?=<h2 )/);
+  const data = JSON.stringify(seed).replaceAll("<", "\\u003c");
+  return `<a href="#guide-content" class="skip-guide">Skip to guide</a><main class="kit">
+  <div class="kit-top">${breadcrumbs(page)}${searchButton}</div>
+  <header class="kit-head doc-prose"><div>${head}</div><p><a class="btn btn-primary" href="#set-it-up">Set it up</a><a class="btn btn-ghost" download href="/downloads/${slug}.zip">↓ Download ${slug}.zip</a></p></header>
+  <svg class="os-symbols" aria-hidden="true"><symbol id="dohc-mark" viewBox="0 0 96 104">${MARK_SHAPE}</symbol></svg>
+  <section class="kit-canvas" data-demo aria-label="${escapeHtml(seed.canvases[0]!.name)} canvas"><h2 class="visually-hidden">Interactive canvas preview</h2>${liveHtml(seed)}</section>
+  <script type="application/json" id="canvas-seed">${data}</script>
+  <div class="kit-guide" id="guide-content" tabindex="-1"><section class="doc-prose">${about}</section><section class="doc-prose">${rest.join("")}</section></div>
+  ${docPager(
+    page,
+    kits.map((kit) => `/examples/${kit.slug}`),
+  )}
+  ${docMeta(page, `tree/main/examples/${slug}`)}
+</main>${searchDialog(page)}`;
+}
 
 function guideLayout(
   page: GeneratedPageDef,
   body: string,
   outline: { id: string; label: string }[],
 ) {
-  const { label, hubRoute } = sectionMeta(page.section);
-  const gallery = page.route === "/examples";
-  const sections =
+  const { label } = sectionMeta(page.section);
+  const sections: readonly (readonly [string, ...string[]])[] =
     page.section === "docs"
       ? groups
-      : [["Examples", "/examples", ...examples.map((item) => `/examples/${item.slug}`)] as const];
+      : [
+          ["Canvases", "/examples", ...kits.map((kit) => `/examples/${kit.slug}`)],
+          ["Apps", ...apps.map((app) => `/examples/${app.slug}`)],
+        ];
   const side = sections
     .map(
       ([title, ...routes]) =>
@@ -480,29 +602,17 @@ function guideLayout(
   const toc = outline
     .map((h) => `<a href="#${escapeHtml(h.id)}">${escapeHtml(h.label)}</a>`)
     .join("");
-  const source = gallery
-    ? `${GITHUB_REPO}/tree/main/examples`
-    : `${GITHUB_REPO}/blob/main/${page.sourcePath}`;
-  const meta = `<div class="doc-meta"><a href="/${page.markdownPath}">View Markdown</a><a href="${source}">View source ↗</a></div>`;
-  const routes: string[] = sections.flatMap(([, ...items]): string[] => items);
-  const next = GENERATED_PAGES.find(
-    (item) => item.route === routes[routes.indexOf(page.route) + 1],
-  );
-  const nextLink = next
-    ? `<a class="doc-next" href="${next.route}"><span>Next</span>${escapeHtml(next.navLabel)} →</a>`
-    : "";
-  const article = `<article class="doc-prose">
-    <nav class="doc-breadcrumbs" aria-label="Breadcrumb"><a href="${hubRoute}">${label}</a> / <span aria-current="page">${escapeHtml(page.navLabel)}</span></nav>
+  const meta = docMeta(page, `blob/main/${page.sourcePath}`);
+  const article = `<article id="guide-content" tabindex="-1" class="doc-prose">
+    ${breadcrumbs(page)}
     ${body}
-    ${nextLink}
+    ${docPager(
+      page,
+      sections.flatMap(([, ...routes]) => routes),
+    )}
     ${meta}
     </article>`;
-  const dialog = `<dialog class="doc-search" aria-label="Search docs and examples">
-    <div><input type="search" aria-label="Search docs and examples" placeholder="Search docs and examples" autocomplete="off" autofocus><button type="button">Close</button></div>
-    <p role="status"></p><nav aria-label="Search results"></nav>
-  </dialog>`;
-  if (gallery) return `<main class="gallery doc-prose">${body}${meta}</main>${dialog}`;
-  return `<main class="doc-shell">
+  return `<a href="#guide-content" class="skip-guide">Skip to guide</a><main class="doc-shell">
   <aside class="doc-sidebar">
     ${searchButton}
     <button class="guide-toggle" type="button" aria-expanded="false" aria-controls="guides">Browse ${label.toLowerCase()}</button>
@@ -513,10 +623,10 @@ function guideLayout(
     ${meta}
   </aside>
   ${article}
-</main>${dialog}`;
+</main>${searchDialog(page)}`;
 }
 
-function renderPageHtml(page: GeneratedPageDef, content: string, assets: PageAssets): string {
+function renderPageHtml(page: GeneratedPageDef, content: string, headTags: string): string {
   const canonicalUrl = `${SITE_ORIGIN}${page.route}`;
   const markdownUrl = `${SITE_ORIGIN}/${page.markdownPath}`;
   return `<!doctype html>
@@ -544,7 +654,7 @@ function renderPageHtml(page: GeneratedPageDef, content: string, assets: PageAss
 <meta name="twitter:image:alt" content="${escapeHtml(OG_IMAGE_ALT)}" />
 <script type="application/ld+json">${buildJsonLd(page)}</script>
 <link rel="icon" type="image/png" href="/favicon.png" />
-${assets.headTags}
+${headTags}
 <script>(function(){var s=null;try{s=localStorage.getItem('dohc-theme');}catch(_){}document.documentElement.dataset.theme=(s?s==='dark':matchMedia('(prefers-color-scheme: dark)').matches)?'dark':'light';})();</script>
 </head>
 <body>
@@ -563,36 +673,49 @@ export function renderGeneratedPage(
 ): RenderedPage {
   const rawSource = readFileSync(join(repoRoot, page.sourcePath), "utf8");
   let assembled = stripHtmlCommentsOutsideFences(stripLeadingFrontmatter(rawSource));
-  const example = examples.find((item) => page.route === `/examples/${item.slug}`);
-  if (page.route === "/examples") {
-    assembled = assembled.replace(
-      "{{examples}}",
-      examples
-        .map(({ slug, name, description }) => `- [${name}](/examples/${slug})\n\n  ${description}`)
-        .join("\n\n"),
-    );
+  const gallery = page.route === "/examples";
+  const kit = kits.find((item) => page.route === `/examples/${item.slug}`);
+  const app = apps.find((item) => page.route === `/examples/${item.slug}`);
+  if (gallery) {
+    const card = (slug: string, name: string, line: string) =>
+      `- [${name}](/examples/${slug})\n\n  ${line}`;
+    const canvases = (plain: boolean) =>
+      kits
+        .filter((item) => item.plain === plain)
+        .map(({ slug, title, lead }) => card(slug, title, lead))
+        .join("\n\n");
+    assembled = assembled
+      .replace("{{canvases}}", canvases(false))
+      .replace("{{plain-canvases}}", canvases(true))
+      .replace(
+        "{{apps}}",
+        apps.map(({ slug, name, description }) => card(slug, name, description)).join("\n\n"),
+      );
   }
-  if (example) {
-    const { slug, description, name } = example;
+  if (app) {
+    const { slug, description, name } = app;
+    const uses = kits
+      .filter((item) => item.apps.includes(page.route))
+      .map((item) => `[${item.title}](/examples/${item.slug})`);
     const folder = slug === "team-roadmap" ? "team-roadmap/roadmap-pm" : slug;
     const prepare =
       slug === "fundraiser"
-        ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) first. The app checks that you approved this version of its rules.\n"
+        ? "3. [Approve this version of the fundraiser list's rules](/docs/app-backend#write-custom-rules) for the app.\n"
         : "";
     assembled = `# ${name}
 
 ${description}
 
 [Download ${slug}.zip](/downloads/${slug}.zip) [Source on GitHub](${GITHUB_REPO}/tree/main/examples/${slug})
-
+${uses.length ? `\nSee it on a canvas: ${uses.join(", ")}\n` : ""}
 ## Open in dohc
 
-1. [Install dohc](/#downloads) and open an empty folder as your workspace.
-2. Unzip the download. Move the \`${slug}\` folder directly into your workspace. Keep its name so the app can find its data.
-${prepare}${prepare ? 4 : 3}. Open \`${folder}\` in dohc. Choose **Review app**, check the code and the data it can access, then select **Approve and open**.
+1. [Install dohc](/#downloads). On the welcome screen, choose **Create folder and canvas**.
+2. Unzip the file. Put the whole \`${slug}\` folder directly inside the folder dohc created. Keep its name so the app can find its data. Check the code before running it. Apps can send data they read over the internet.
+${prepare}${prepare ? 4 : 3}. Choose **+ → Apps** on the canvas. Search for \`${folder}\` and select the app. On the app, open **… → App access**. Review the lists and actions the app requests before choosing **Approve and open**.
 
 ${assembled}
-[Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
+[Read the technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
 `;
   }
 
@@ -636,18 +759,32 @@ ${assembled}
         headingCounts.set(base, suffix);
         headingIds.add(id);
         if (depth === 2) outline.push({ id, label: stripTagsAndDecode(inlineHtml) });
-        const heading = `<h${depth} id="${escapeHtml(id)}">${inlineHtml}</h${depth}>`;
-        if (depth === 1 && page.route === "/examples")
+        const linked = depth === 2 || depth === 3;
+        const title =
+          linked && !inlineHtml.includes("<a ") && !gallery
+            ? `<a class="section-link" href="#${escapeHtml(id)}">${inlineHtml}</a>`
+            : inlineHtml;
+        const heading = `<h${depth} id="${escapeHtml(id)}">${title}</h${depth}>`;
+        if (depth === 1 && gallery)
           return `<div class="gallery-head">${heading}${searchButton}</div>`;
         if (depth === 1 && page.route === "/docs")
           return `<img class="doc-art" width="720" height="180" src="/library.png" alt="" fetchpriority="high">${heading}`;
-        if (depth === 1 && example)
-          return `<img class="app-art" src="/${example.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
+        if (depth === 1 && app)
+          return `<img class="app-art" src="/${app.art}.png" width="544" height="344" alt="" fetchpriority="high">${heading}`;
         return heading + "\n";
+      },
+      paragraph({ tokens }) {
+        const first = tokens[0];
+        const exercise =
+          page.route === "/docs" && first?.type === "link" && first.href === "/#demo";
+        return `${exercise ? tripExercise() : ""}<p>${this.parser.parseInline(tokens)}</p>\n`;
       },
       code({ text, lang }) {
         const language = (lang ?? "").trim().split(/\s+/)[0] ?? "";
-        const label = escapeHtml(language || "text");
+        const label =
+          language === "text" && (kit || page.route === "/docs/build-with-agents")
+            ? "Prompt for your agent"
+            : escapeHtml(language || "text");
         const classAttr = language ? ` class="language-${escapeHtml(language)}"` : "";
         return `<div class="code-bar">${label}<button type="button" aria-live="polite">Copy</button></div><pre><code${classAttr}>${escapeHtml(text)}</code></pre>\n`;
       },
@@ -656,7 +793,7 @@ ${assembled}
       },
       table(token: Tokens.Table) {
         const head = token.header
-          .map((c) => `<th>${this.parser.parseInline(c.tokens)}</th>`)
+          .map((c) => `<th scope="col">${this.parser.parseInline(c.tokens)}</th>`)
           .join("");
         const body = token.rows
           .map(
@@ -665,6 +802,16 @@ ${assembled}
           )
           .join("");
         return `<div class="prose-table"><table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>\n`;
+      },
+      // The gallery's lists of examples become cards, outside the text so its
+      // styles stay out of the canvases. Its other lists stay as they are.
+      list({ raw, items }) {
+        const slugOf = (text: string) => /\]\(\/examples\/([\w-]+)\)/.exec(text)?.[1];
+        const first = gallery && slugOf(raw);
+        if (!first) return false;
+        const plain = kits.find((item) => item.slug === first)?.plain;
+        const kind = plain === undefined ? "apps" : plain ? "plain" : "canvases";
+        return `</div><ul class="cards" data-kind="${kind}">${items.map((item) => `<li><!--${slugOf(item.raw)}-->${this.parser.parse(item.tokens)}</li>`).join("")}</ul><div class="doc-prose">\n`;
       },
       link({ href, title, tokens }) {
         const text = this.parser.parseInline(tokens);
@@ -679,19 +826,6 @@ ${assembled}
         if (!resolved) return text;
         if (exampleArchives.has(resolved))
           return `<a class="btn btn-primary" download href="${resolved}">↓ ${text}</a>`;
-        if (page.route === "/examples") {
-          const idx = examples.findIndex((row) => resolved === `/examples/${row.slug}`);
-          const item = idx >= 0 ? examples[idx] : undefined;
-          if (item) {
-            const loading =
-              idx === 0
-                ? ' fetchpriority="high"'
-                : idx >= 3
-                  ? ' loading="lazy" decoding="async"'
-                  : "";
-            return `<a href="${resolved}"><img width="544" height="344" src="/${item.art}.png" alt=""${loading}><strong>${text}</strong></a>`;
-          }
-        }
         return `<a href="${escapeHtml(resolved)}"${title ? ` title="${escapeHtml(title)}"` : ""}>${text}</a>`;
       },
     },
@@ -700,9 +834,24 @@ ${assembled}
   const bodyHtml = parser.parse(assembled);
   if (typeof bodyHtml !== "string")
     throw new Error(`Expected sync Markdown render for ${page.route}.`);
+  let content: string;
+  const tags = [assets.headTags];
+  if (kit) {
+    content = canvasLayout(page, bodyHtml, kit);
+    tags.push(assets.canvasTags ?? "", assets.canvasScript ?? "");
+  } else if (gallery) {
+    const picture = (_: string, slug: string) => {
+      const art = apps.find((item) => item.slug === slug)?.art;
+      return art
+        ? `<img width="544" height="344" src="/${art}.png" alt="" loading="lazy" decoding="async">`
+        : stillHtml(kits.find((item) => item.slug === slug)!);
+    };
+    content = galleryLayout(page, bodyHtml.replace(/<!--([\w-]+)-->/g, picture));
+    tags.push(assets.canvasTags ?? "");
+  } else content = guideLayout(page, bodyHtml, outline);
   return {
     def: page,
-    html: renderPageHtml(page, guideLayout(page, bodyHtml, outline), assets),
+    html: renderPageHtml(page, content, tags.join("\n")),
     search: bodyHtml.split(/(?=<h[1-3] id=")/).flatMap((part) => {
       const match = /^<h([1-3]) id="([^"]+)">(.*?)<\/h[1-3]>/s.exec(part);
       if (!match) return [];
@@ -715,6 +864,7 @@ ${assembled}
             part
               .slice(match[0].length)
               .replace(/<div class="code-bar">.*?<\/div>/g, " ")
+              .replace(/<\/?(?:strong|em|code|a|b|i|mark|span|s)\b[^>]*>/g, "")
               .replace(/<[^>]+>/g, " "),
           )
             .replace(/\s+/g, " ")

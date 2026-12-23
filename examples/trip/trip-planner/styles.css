@@ -1,0 +1,40 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#17211d, #eef2ee);
+  --muted: light-dark(#5b665f, #a5afa8);
+  --line: light-dark(#e4e6e0, #34393a);
+  --bar: light-dark(#d5532b, #ff9b6b);
+  --good: light-dark(#14654a, #96dcbd);
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: light-dark(#fff, #1f2224);
+  font-size: 14px;
+  line-height: 1.45;
+}
+main { padding: 14px 18px; }
+section + section { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+p, ul { margin: 0; padding: 0; list-style: none; }
+strong { font-size: 20px; letter-spacing: -0.04em; }
+progress {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 8px 0 6px;
+  border: 0;
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--line);
+}
+progress::-webkit-progress-bar { background: var(--line); }
+progress::-webkit-progress-value { background: var(--bar); }
+progress::-moz-progress-bar { background: var(--bar); }
+label { display: flex; align-items: center; gap: 10px; padding: 4px 0; font-weight: 550; }
+input { width: 17px; height: 17px; margin: 0; accent-color: #2459c4; }
+label span { margin-left: auto; font-size: 13px; color: var(--good); }
+li { display: flex; padding: 3px 0; color: var(--muted); }
+li b { margin-left: auto; color: var(--ink); }
+[role="alert"] { margin-top: 8px; color: light-dark(#9c3326, #ffb3a4); }
+button { margin-top: 8px; font: inherit; }

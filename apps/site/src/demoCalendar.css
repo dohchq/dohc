@@ -1,4 +1,0 @@
-/* Calendar view styles loaded lazily only when a Collection opens. */
-@import "react-big-calendar/lib/css/react-big-calendar.css";
-@import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
-@import "../../../packages/collection-views/src/calendar/calendar.css";

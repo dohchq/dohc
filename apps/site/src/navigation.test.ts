@@ -31,8 +31,15 @@ it("opens the site and guide menus independently and returns focus on Escape", a
   expect(menu.getAttribute("aria-expanded")).toBe("false");
   expect(guides.getAttribute("aria-expanded")).toBe("true");
 
+  const guideLink = document.querySelector<HTMLAnchorElement>("#guides a")!;
+  guideLink.focus();
+  guideLink.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  expect(document.activeElement).toBe(guides);
+  expect(guides.getAttribute("aria-expanded")).toBe("false");
+  guides.click();
   menu.click();
   document.body.click();
+  expect(guides.getAttribute("aria-expanded")).toBe("false");
   expect(menu.getAttribute("aria-expanded")).toBe("false");
   const theme = document.querySelector<HTMLButtonElement>(".theme-toggle")!;
   expect(icon.getAttribute("href")).toBe("/favicon.png");

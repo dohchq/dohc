@@ -294,20 +294,9 @@ if (waitlist) {
   });
 }
 
-const examples = document.querySelectorAll(".idea-picker button");
-for (const choice of examples) {
-  choice.addEventListener("click", () => {
-    for (const button of examples) {
-      const selected = button === choice;
-      button.setAttribute("aria-pressed", String(selected));
-      document.getElementById(button.getAttribute("aria-controls")).hidden = !selected;
-    }
-  });
-}
-
 const bench = document.querySelector(".bench");
 bench?.addEventListener("click", () => {
-  const access = document.getElementById("access");
-  access.hidden = !access.hidden;
-  bench.setAttribute("aria-expanded", String(!access.hidden));
+  const example = document.getElementById(bench.getAttribute("aria-controls"));
+  example.hidden = !example.hidden;
+  bench.setAttribute("aria-expanded", String(!example.hidden));
 });

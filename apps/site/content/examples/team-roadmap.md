@@ -1,32 +1,38 @@
 ## Try it
 
-1. In `roadmap-pm`, choose **Load sample roadmap**.
-2. Open `eng-triage`, approve its access, and give a new item an estimate.
-3. Go back to `roadmap-pm`. Find that item and assign it a priority and a milestone.
-4. Open `exec-rollup` to see how many items are planned.
+1. In **Roadmap**, choose **Load sample roadmap**.
+2. Choose **+ → Apps** and select `team-roadmap/eng-triage`. Review **… → App access** and choose **Approve and open**.
+3. Choose **Triage** on a new item. Enter an estimate in days and choose **Mark triaged**.
+4. In **Roadmap**, choose **Plan** on that item. Pick a priority and a milestone, then choose **Save plan**.
+5. Add `team-roadmap/exec-rollup` from **+ → Apps** and approve its read access. Check how many items are planned.
 
-## What's in it
+## How the apps work together
 
-All three apps use the same **Roadmap** Collection. Each one has a different view of the work.
+All three apps use the same **Roadmap** list. Each can only use the actions you approve for it.
 
 | App | What you can do |
 | --- | --- |
-| `roadmap-pm` | Add items, plan milestones, and archive finished work. |
-| `eng-triage` | Estimate, start, finish, or reopen work. |
-| `exec-rollup` | Check progress by status, milestone, and area. |
+| **Roadmap** (`roadmap-pm`) | Add items, plan milestones and archive finished work. |
+| **Triage** (`eng-triage`) | Estimate, start, finish or reopen work. |
+| **Progress** (`exec-rollup`) | Check progress by status, milestone and area. |
 
-## The rules
+## When work can start
 
-An engineer estimates an item before a product manager can plan it. Work can start once the item has a priority and a milestone.
+An engineer must estimate an item before a product manager can plan it. Work can start once it has a priority and a milestone.
 
-If two people change the same item, the second person needs to reload it and check the first change before trying again.
+If someone else edits the same item first, reload it and check their change before trying again.
 
 ## Who can do what
 
-Share `eng-triage` with each engineer by name. Give them access to `listItems`, `triageItem`, and `updateStatus`. The [setup guide](https://github.com/dohchq/dohc/blob/main/examples/team-roadmap/README.md#try-it) lists the commands.
+To let an engineer estimate work, [connect a server and sync](/docs/share-an-app#connect-a-server).
 
-[Share a link](/docs/share-an-app) to `exec-rollup` for a read-only summary. People with that link see counts. Titles, notes, and names stay private. Choose **Refresh** for new totals.
+1. Start a new canvas. Add `team-roadmap/eng-triage` from **+ → Apps** and **Items** from **+ → Table**.
+2. Right-click the canvas tab, choose **Share canvas…** and enter the engineer's email. Choose **Can edit**.
+3. Choose **Include** beside **Roadmap**. Select only **List roadmap items**, **Triage a new item** and **Start, finish, or reopen planned work**. Check the files and the full chat history in the Room before you choose **Share**.
+4. Open the engineer's access menu and choose **Manage apps…**. Choose **Review** for `eng-triage`, check the actions and choose **Include app**.
+
+[Share a link](/docs/share-an-app) to `exec-rollup` for a read-only summary. Anyone with the link sees counts. Titles, notes and names stay private. Choose **Refresh** for new totals.
 
 ## Benchmark
 
-The [benchmark](https://github.com/dohchq/dohc/blob/main/examples/team-roadmap/README.md#benchmark) runs against 5,000 items so you can test how the roadmap handles a busy team.
+The [benchmark](https://github.com/dohchq/dohc/blob/main/examples/team-roadmap/README.md#benchmark) tests the roadmap with 5,000 items.

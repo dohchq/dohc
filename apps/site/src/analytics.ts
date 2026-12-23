@@ -57,13 +57,12 @@ function loadAnalytics(): Promise<PostHog> {
       // the browser refuses storage.
       cookieless_mode: "always",
       persistence: "memory",
-      // Only the site's own pages, so file names a visitor types in the demo
-      // stay in the browser. PostHog drops a click when any element from the
-      // target up, through shadow roots, matches the ignore list. The allow
-      // list leaves out demo menus that open directly on <body>.
+      // What a visitor does or types in the demo stays in the browser. PostHog
+      // drops a click when any element from the target up matches the ignore
+      // list.
       autocapture: {
         css_selector_allowlist: ["body > header *", "body > main *", "body > footer *"],
-        css_selector_ignorelist: ["#desktop-demo", "#trip-actions"],
+        css_selector_ignorelist: ["[data-demo]"],
       },
       capture_pageview: true,
       capture_pageleave: true,
@@ -150,8 +149,15 @@ function ignore() {}
 
 function whenIdle() {
   const load = () => loadAnalytics().catch(ignore);
-  if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 5000 });
-  else setTimeout(load, 1000);
+  const idle = () => {
+    if ("requestIdleCallback" in window) requestIdleCallback(load, { timeout: 5000 });
+    else setTimeout(load, 1000);
+  };
+  // A browser can be idle before it has painted anything, so wait for the first paint.
+  new PerformanceObserver((_, observer) => {
+    observer.disconnect();
+    idle();
+  }).observe({ type: "paint", buffered: true });
 }
 
 if (document.readyState === "complete") whenIdle();

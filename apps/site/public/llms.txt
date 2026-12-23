@@ -1,57 +1,63 @@
 # dohc
 
-> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app and runtime for small personal apps. Open any ordinary folder on disk as a workspace to build, run, and share web apps alongside plain Markdown pages, Excalidraw sketches, structured Collections, automations, version history, and chat with your own coding agents (Claude Code, Codex, OpenCode, OpenClaw, or any CLI/MCP tool). Every hosted page under `/docs`, `/examples`, and `/engineering/sandboxed-personal-apps` also serves clean Markdown when requested with `Accept: text/markdown` or a `.md` extension.
+> dohc (`https://dohc.computer`, `https://github.com/dohchq/dohc`) is a free, open-source, local-first desktop app. It keeps your canvases in one ordinary folder on your computer. A canvas is a space to arrange notes, lists, files, web pages, small apps and agent threads. Draw across them and chat in the Room, the canvas's group chat. Work alone, invite people or ask your own agent to build with the same files and lists.
+
+Every hosted page under `/docs`, `/examples` and `/engineering/sandboxed-personal-apps` serves clean Markdown with `Accept: text/markdown` or a `.md` extension.
 
 ## Key facts
 
-- **Status:** Early alpha, shipped as nightly builds. Expect rough edges and breaking changes. Saving a note can rewrite Markdown syntax dohc does not keep yet, so try dohc on a copy of a notes folder first.
-- **License:** AGPL-3.0-only for the desktop app, Rust engine, and services; shared libraries carry MIT licenses. Your files, documents, data, and independently authored apps keep their own licenses.
-- **Platforms:** Windows x64, macOS Apple silicon (arm64; macOS 13.5 or later required for the app compiler), and Linux x64 (`.deb`, `.rpm`, AppImage; Linux 5.13 or later with Landlock required for the app compiler). There is no Intel Mac build.
-- **Local first:** Local work requires no account, server, or network connection. Files live in an ordinary folder on your computer.
-- **Sync and sharing:** Client-server (not peer-to-peer). Run a self-hosted Docker Compose server (`ghcr.io/dohchq/dohc-self-host`, public HTTPS or private Tailscale). The managed dohc Drive service is paused. See https://dohc.computer/#drive for updates.
-- **App isolation and limits:** Apps compile through a closed esbuild bundler with pinned React 19 and `@dohc/app-kit`, then run inside an opaque-origin `srcdoc` iframe over a `MessageChannel` broker. Official workspace apps require explicit owner approval pinning code and Collection operations; when Member app sharing is enabled, other viewers review a member's app before opening it, capped by both the author's and the viewer's reach. Approval bounds workspace data and operations; browser frontends can still make ordinary network requests, so review what an app does.
-- **Current limits:** A public mobile app store release is not available yet (the phone app is in early development), and shared transactional Collections require the authoritative host online for writes (collaborators can read cached pages offline).
+- **Status:** Early alpha with nightly builds. Expect rough edges and breaking changes. Use a copy of your notes folder first. Saving a note can rewrite Markdown syntax dohc doesn't yet preserve.
+- **License:** AGPL-3.0-only for the desktop app, Rust engine, and services. Shared libraries use MIT licenses. Your files, documents, data, and independently authored apps keep their own licenses.
+- **Platforms:** Windows x64, Apple silicon Macs (macOS 13.5 or later for the app compiler), and Linux x64 (`.deb`, `.rpm`, AppImage). The Linux app compiler requires kernel 5.13 or later with Landlock enabled. There is no Intel Mac build.
+- **Local first:** Work locally without an account, server, network or agent. Notes are Markdown files. App source stays in the folder. Show the same list (a Collection) on several canvases as a table, board or calendar. Edits update every view. Removing an item (a widget) from a canvas keeps the original work.
+- **Sync and sharing:** Invite someone with View, Comment or Edit access. They get the canvas files, the lists you include and the full Room history. Anyone with a canvas link can open the files and layout without an account. Links exclude the Room and lists. Sync and sharing require a server. Run your own with Docker Compose (`ghcr.io/dohchq/dohc-self-host`, public HTTPS or private Tailscale). The managed dohc Drive service is paused. See https://dohc.computer/#drive for updates.
+- **App isolation and limits:** A closed esbuild bundler compiles apps with pinned React 19 and `@dohc/app-kit`. Apps run in an opaque-origin `srcdoc` iframe and communicate through a `MessageChannel` broker. The owner approves the code and Collection operations for each published app. An app can send data it reads over the internet.
+- **Current limits:** Signed-in owners with a working copy can queue list changes offline. The server checks those changes when they reconnect. Shared copies are read-only offline. T3 Code thread widgets stay on the device. Canvas shares exclude them.
 
 ## When dohc fits
 
-- You use coding agents such as Claude Code, Codex, or OpenCode to build small personal or small-group tools and want local SQLite Collections, history, chat, and browser share links without wiring up Supabase, Postgres, auth, and cloud hosting.
-- You want plain Markdown files on disk alongside transactional tables, boards, calendars, forms, and sandboxed web apps.
-- You want to self-host sync and sharing on Docker or Tailscale under AGPL-3.0.
+- Plan a trip with friends. Keep a guest list beside the group chat and use a small app to mark deposits paid in that list.
+- Work with Markdown notes, Excalidraw sketches and local SQLite Collections on your own or with an agent such as Claude Code, Codex, OpenCode or OpenClaw.
+- Self-host sync and sharing under AGPL-3.0 with Docker, optionally over Tailscale.
 
-## When another tool is a better fit
+## When to use another tool
 
-- You need a mature public phone app or Intel Mac support today.
-- You are building a public high-scale SaaS product that needs custom backend networking, arbitrary server packages, or a dedicated cloud stack.
-- You need pure peer-to-peer sync with no server at all.
+- You need Intel Mac support today.
+- You need a large public SaaS product with custom backend networking, arbitrary server packages or a dedicated cloud stack.
+- You need peer-to-peer sync without a server.
 
-## Start here for agents
+## Agent setup
 
 - [Agent quickstart](https://dohc.computer/docs/build-with-agents): Connect Claude Code, Codex, OpenClaw, or another agent to a local dohc workspace via MCP or CLI.
-- [Public dohc Agent Skill](https://dohc.computer/docs/skill): Concise, task-oriented instructions covering the core building tools, data model choices, and pitfalls.
+- [Public dohc Agent Skill](https://dohc.computer/docs/skill): Core tools, data model choices and common mistakes.
 - [Collections and datasets reference](https://dohc.computer/docs/skill/collections): `collection.yaml`, `dataset.json` rules, `dohc_dataset` actions, custom QuickJS operations, and safe schema migrations.
 - [Apps and publishing reference](https://dohc.computer/docs/skill/apps): `app.publish.json`, `dohc-app-channel` MessagePort protocol, local launch, and share-link publishing.
 - [Collection automations reference](https://dohc.computer/docs/skill/automations): `automations.yaml` triggers, steps, formulas vs. conditions, and message templates.
 
-## Core everyday building tools (MCP)
+## Common MCP tools
 
-The desktop MCP server registers over 75 tools, including sync recovery and sharing administration. Start with these core building tools:
+The desktop MCP server registers over 75 tools, including tools to recover sync and manage sharing.
 
 - Recall and files: `dohc_search_workspace`, `dohc_list_files`, `dohc_read_file`, `dohc_search_files`, `dohc_write_file`, `dohc_create_document`, `dohc_read_document`, `dohc_edit_document`
 - Structured data: `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset`, `dohc_import_data`, `dohc_query_database`
 - Apps: `dohc_create_app`, `dohc_test_app`, `dohc_publish_app`
 - Automations, chat, and safety: `dohc_list_automations`, `dohc_switch_automation`, `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat`, `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version`
 
-## Complete documentation
+## Documentation
 
-- [Documentation overview](https://dohc.computer/docs): Open a workspace and try the trip planner.
+- [Documentation overview](https://dohc.computer/docs): Set up your first canvas.
+- [Use a canvas](https://dohc.computer/docs/canvas): Add widgets, reuse lists, draw, chat in a Room and undo changes.
+- [How the dohc runtime works](https://dohc.computer/docs/runtime): Follow a print sale through an app, its permissions and the underlying stock list.
+- [Troubleshooting](https://dohc.computer/docs/troubleshooting): Find missing work, undo edits and check app, agent or sharing access.
 - [Share an app](https://dohc.computer/docs/share-an-app): Publish a link and check what other people can see.
-- [Desktop capabilities and platform matrix](https://dohc.computer/docs/desktop-capabilities): Platform requirements and limits by feature.
-- [Build an app connected to a Collection](https://dohc.computer/docs/app-backend): End-to-end guide for Collections, forms, custom rules, migrations, and sharing.
+- [Desktop requirements and features](https://dohc.computer/docs/desktop-capabilities): Platform requirements and limits by feature.
+- [Build an app connected to a Collection](https://dohc.computer/docs/app-backend): Set up Collections, forms, custom rules, migrations and sharing.
 - [Built-in app kit](https://dohc.computer/docs/app-kit): Pinned React 19, `dohc/app`, `dohc/ui`, `dohc/charts`, `dohc/icons`, `dohc/money`, `dohc/csv`, and owner-approved `external` requests.
-- [CLI, MCP, and app channel reference](https://dohc.computer/docs/cli-mcp-sdk): Generated reference for every desktop MCP tool, `dohc` CLI command, and app channel operation.
+- [CLI, MCP, and app channel reference](https://dohc.computer/docs/cli-mcp-sdk): Generated list of all desktop MCP tools, `dohc` CLI commands and app channel operations.
 - [Workspace file versions](https://dohc.computer/docs/workspace-file-versions): Version rules for `app.publish.json`, `collection.yaml`, `dohc.json`, and `.dohc/files.toml`.
 - [Self-hosting guide](https://dohc.computer/docs/self-host): Run your own sync and sharing server.
 - [Self-hosted backup and recovery](https://dohc.computer/docs/self-host-recovery): Encrypted snapshots, continuity checks, salvage, and host migration.
-- [Usage and error reports](https://dohc.computer/docs/usage-and-error-reports): Optional desktop telemetry disclosures and opt-out settings.
-- [How dohc isolates workspace apps](https://dohc.computer/engineering/sandboxed-personal-apps): Compiler containment (Seatbelt, Landlock + seccomp, Windows Job Objects), sandboxed `srcdoc` iframes, QuickJS Wasm SQLite operations, Member app dual-reach rules, and write-only host-pinned secrets.
-- [Runnable examples](https://dohc.computer/examples): Working workspace apps including [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox), and [SignalBook](https://dohc.computer/examples/quant-workbench).
+- [Usage and error reports](https://dohc.computer/docs/usage-and-error-reports): What optional desktop reports send and how to turn them off.
+- [How dohc isolates workspace apps](https://dohc.computer/engineering/sandboxed-personal-apps): Compiler containment (Seatbelt, Landlock + seccomp, Windows Job Objects), sandboxed `srcdoc` iframes, QuickJS Wasm SQLite operations and write-only secrets tied to specific hosts.
+- [Example canvases](https://dohc.computer/examples): Nine canvases, each with a preview, download and setup prompt: [Plan a trip](https://dohc.computer/examples/trip), [Run a print shop](https://dohc.computer/examples/print-shop), [Manage a photoshoot](https://dohc.computer/examples/photoshoot), [Organize a fundraiser](https://dohc.computer/examples/pickleball-day), [Build a product](https://dohc.computer/examples/product), [Keep your books](https://dohc.computer/examples/bookkeeping), [Move house](https://dohc.computer/examples/house-move), [Plan your content](https://dohc.computer/examples/content-calendar) and [Find a job](https://dohc.computer/examples/job-search).
+- [Example apps](https://dohc.computer/examples#example-apps): Try [Accounting](https://dohc.computer/examples/accounting), [Fundraiser](https://dohc.computer/examples/fundraiser), [Team roadmap](https://dohc.computer/examples/team-roadmap), [Lightbox](https://dohc.computer/examples/lightbox), and [SignalBook](https://dohc.computer/examples/quant-workbench).

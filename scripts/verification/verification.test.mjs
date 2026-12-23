@@ -473,6 +473,7 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     "examples/hex-tactics/index.tsx",
     "examples/quant-workbench/workbench.tsx",
     "examples/team-roadmap/roadmap/operations.js",
+    "examples/trip/canvas.json",
   ]) {
     assert.deepEqual(localGates([file], workflow), { rust: false, js: true }, file);
   }

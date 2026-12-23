@@ -4,20 +4,20 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Privacy | dohc</title>
-<meta name="description" content="What the dohc website and desktop app send, and where it goes." />
+<meta name="description" content="What data the dohc website and desktop app send and who receives it." />
 <link rel="canonical" href="https://dohc.computer/privacy" />
 <meta property="og:title" content="Privacy | dohc" />
-<meta property="og:description" content="What the dohc website and desktop app send, and where it goes." />
+<meta property="og:description" content="What data the dohc website and desktop app send and who receives it." />
 <meta property="og:type" content="website" />
 <meta property="og:url" content="https://dohc.computer/privacy" />
 <meta property="og:site_name" content="dohc" />
 <meta property="og:image" content="https://dohc.computer/og-image.png" />
-<meta property="og:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
+<meta property="og:image:alt" content="dohc. A home for your agentic work. A red coupe outside a mountain garage at dusk." />
 <meta name="twitter:card" content="summary_large_image" />
 <meta name="twitter:title" content="Privacy | dohc" />
-<meta name="twitter:description" content="What the dohc website and desktop app send, and where it goes." />
+<meta name="twitter:description" content="What data the dohc website and desktop app send and who receives it." />
 <meta name="twitter:image" content="https://dohc.computer/og-image.png" />
-<meta name="twitter:image:alt" content="dohc. A home for your personal apps. A red coupe sits outside a mountain garage." />
+<meta name="twitter:image:alt" content="dohc. A home for your agentic work. A red coupe outside a mountain garage at dusk." />
 <link rel="icon" type="image/png" href="/favicon.png" />
 <link rel="preload" href="/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
 <link rel="stylesheet" href="styles.css" />
@@ -40,37 +40,37 @@
 <!-- site-header -->
 <main class="privacy">
   <h1>Privacy</h1>
-  <p class="privacy-lede">What this website and the dohc desktop app send, and where it goes.</p>
+  <p class="privacy-lede">What data this site and the desktop app send and who receives it.</p>
 
   <h2>This website</h2>
-  <p>Search runs in your browser. Your search terms stay there. This website sets no cookies of its own and shows no ads. It keeps two things in your browser's storage: your light or dark theme, and the files you edit in the demo. Neither leaves your browser. If you add an image from another website to a demo file, your browser loads that image from that website.</p>
+  <p>Search runs in your browser. Your search terms stay there. This site sets no cookies of its own and shows no ads. Your browser remembers your light or dark theme. The demo runs on this page. Nothing you type in it is saved or sent. Reload the page to clear your changes.</p>
 
   <h2>Hosting</h2>
-  <p>Cloudflare hosts this website. Each page you open passes through Cloudflare, which sees your IP address and the request your browser sends, so it can deliver the page and block attacks. If Cloudflare asks your browser to pass a security check, it sets a cookie that records the check. If a page fails to load, your browser may report the error to Cloudflare. We have not turned on request logs. Cloudflare's dashboard shows us traffic totals for the site. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a> covers what Cloudflare does with this data.</p>
+  <p>Cloudflare hosts this site. It sees your IP address and each page request so it can deliver pages and block attacks. If Cloudflare runs a security check in your browser, it sets a cookie to record the check. Your browser may report page load errors to Cloudflare. We leave request logs off. Cloudflare's dashboard shows us traffic totals. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a> explains how it uses this data.</p>
 
   <h2>Analytics</h2>
-  <p>We use two services to count visits: PostHog and Cloudflare Web Analytics.</p>
-  <p>PostHog shows us which pages people read and what they click. After a page loads, it loads PostHog's script from this website. The script reports each page you open, when you leave it, how long you stayed, the links and buttons you click, which download you choose, and whether a Drive waitlist request succeeded, failed, or was rate-limited. When you change or submit a form, it reports the action, not what you typed. Click and form reports describe the element you interacted with and the elements that contain it: their type, text, and attributes such as link addresses and class names. The script reports nothing you do in the interactive workspace or which shortcuts you use to open its apps and guest list.</p>
-  <p>Each PostHog report includes the page address and, if your browser shares it, the referring page, both stripped of anything after ? or #. If you arrived from a link carrying a recognized value for <code>utm_source</code>, <code>utm_medium</code>, or <code>utm_campaign</code>, the report includes that tag and drops all other query values. It also includes your browser language, device type, screen and window sizes, time zone, and user agent, which names your browser, operating system, and on some phones your device model. Page-open reports also include the page title.</p>
-  <p>The PostHog script sets no cookies and stores nothing in your browser, so it keeps no browser identifier. It sends reports to dohc.computer, which forwards them with your IP address to PostHog in the United States. Each report asks PostHog not to look up your location from your IP address. To count visitors without an identifier, PostHog combines your IP address, user agent, and this website's name with a daily random value, and keeps the result. PostHog removes your IP address before storing a report. We do not record sessions or make heatmaps. Blocking dohc.computer/ingest stops these reports and leaves this website working. <a href="https://posthog.com/privacy">PostHog's privacy policy</a> covers what PostHog does with this data.</p>
-  <p>Cloudflare Web Analytics counts visits and page timings. Each page loads a small script from Cloudflare. On load, the script sends Cloudflare the page address stripped of anything after ? or #, load timings, and your browser and operating system versions. When you leave the page or switch tabs, it sends a second report with more timings, including which part of the page you clicked or typed in. Jumping to another section on the page can send both reports again. If your browser shares the referring page, the script reports it.</p>
-  <p>Cloudflare sees your IP address when your browser downloads the script and sends these reports. It derives your country from your IP address and your device type from your browser's request. Its dashboard shows us totals by country, browser, operating system, device type, page, and referring page, along with timings for the reported parts of the page.</p>
-  <p>Cloudflare's script sets no cookies and stores nothing in your browser. Cloudflare states that Web Analytics does not identify you by your IP address or browser details, and does not track individuals across its customers' websites. Cloudflare keeps every report for 7 days, then keeps a sample of about one in ten, or more for low-traffic sites. We can see the last 6 months. Blocking static.cloudflareinsights.com stops the script and leaves this website working. <a href="https://www.cloudflare.com/web-analytics/">Cloudflare Web Analytics</a> describes the service.</p>
+  <p>We count visits with PostHog and Cloudflare Web Analytics.</p>
+  <p>Your browser gets PostHog's script from this site after each page loads. It reports which page you open, when you leave, how long you stay, which links and buttons you click and which download you choose. It reports whether a Drive waitlist request succeeded, failed or hit a rate limit. For forms, it reports changes and submissions without sending what you typed. For clicks and forms, it describes the element you used and the elements that contain it. It includes each element's type, text and attributes, such as link addresses and class names. The script skips activity inside the demo.</p>
+  <p>Each PostHog report includes the page address and, if your browser shares it, the page you came from. The script removes everything after ? or # from both addresses. It reports recognized <code>utm_source</code>, <code>utm_medium</code> and <code>utm_campaign</code> tags from the link you followed and drops other query values. It also sends your browser language, device type, screen and window sizes, time zone and user agent. The user agent identifies your browser, operating system and, on some phones, device model. When you open a page, the report also includes its title.</p>
+  <p>The PostHog script sets no cookies and stores nothing in your browser. It keeps no browser ID. It sends reports to dohc.computer, which forwards them with your IP address to PostHog in the United States. Each report asks PostHog to skip location lookups based on your IP address. To count visitors, PostHog combines your IP address, user agent and this site's name with a random value that changes daily. It keeps the result and removes your IP address before storing the report. We don't record sessions or make heatmaps. Block dohc.computer/ingest to stop these reports. The site will still work. <a href="https://posthog.com/privacy">PostHog's privacy policy</a> explains how it uses this data.</p>
+  <p>Cloudflare Web Analytics counts visits and measures page speed. Each page loads a script from Cloudflare. On load, it sends Cloudflare the page address without anything after ? or #, load times and your browser and operating system versions. When you leave or switch tabs, it sends more timing data in a second report. This includes which part of the page you clicked or typed in. Jumping to another section can send both reports again. The script also reports the page you came from if your browser shares it.</p>
+  <p>Cloudflare sees your IP address when your browser downloads the script and when it sends reports. It uses your IP address to find your country and your browser's request to identify your device type. We see totals by country, browser, operating system, device type, page and referring page. We also see timings for the reported parts of the page.</p>
+  <p>Cloudflare's script sets no cookies and stores nothing in your browser. Cloudflare says Web Analytics doesn't use your IP address or browser details to identify you. It also says it doesn't track people across its customers' sites. Cloudflare keeps every report for 7 days. Then it keeps about one in ten, or more for sites with fewer visits. We can see the last 6 months. Block static.cloudflareinsights.com to stop the script. The site will still work. See <a href="https://www.cloudflare.com/web-analytics/">Cloudflare Web Analytics</a> for details.</p>
 
   <h2>Downloads</h2>
-  <p>Example ZIP files come from this website. When you download the desktop app, your browser asks GitHub which build is the newest. The file then downloads from GitHub. GitHub sees your IP address for both requests, under <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
+  <p>Example ZIP files come from this site. For desktop downloads, your browser asks GitHub for the latest build, then downloads it from GitHub. GitHub sees your IP address on both requests. See <a href="https://docs.github.com/site-policy/privacy-policies/github-general-privacy-statement">GitHub's privacy statement</a>.</p>
 
   <h2 id="drive-updates">Drive updates</h2>
-  <p>When you sign up for Drive updates, your browser sends your email address and the label “Drive waitlist” to Loops. Loops sends our updates and includes an unsubscribe link in each email. <a href="https://loops.so/privacy">Loops’ privacy policy</a> explains how it handles your address.</p>
-  <p>If you previously requested a Drive invite, our team may also have a copy of your address in a private list and alerts chat. Write to <a href="mailto:sup@dohc.computer">sup@dohc.computer</a> to have us remove your address from Loops and any earlier copies.</p>
+  <p>When you sign up for Drive updates, your browser sends your email address and the label “Drive waitlist” to Loops. Loops sends the updates. Each email has an unsubscribe link. <a href="https://loops.so/privacy">Loops’ privacy policy</a> explains how it handles your address.</p>
+  <p>If you asked for a Drive invite before, our team may also have your address in a private list and alerts chat. Email <a href="mailto:sup@dohc.computer">sup@dohc.computer</a> to have us remove it from Loops and delete any earlier copies.</p>
 
   <h2>The desktop app</h2>
-  <p>The desktop app can send usage and error reports to dohc's developers. <a href="/docs/usage-and-error-reports">Usage and error reports</a> lists what each report holds, where it goes, and how to turn it off. A crash report leaves your computer only when you choose to send it.</p>
+  <p>The desktop app can send usage and error reports to dohc's developers. See <a href="/docs/usage-and-error-reports">Usage and error reports</a> for what they contain, where they go and how to turn them off. A crash report leaves your computer only if you choose to send it.</p>
 
   <h2>Questions</h2>
-  <p>Write to <a href="mailto:sup@dohc.computer">sup@dohc.computer</a>.</p>
+  <p>Email <a href="mailto:sup@dohc.computer">sup@dohc.computer</a>.</p>
 
-  <p class="privacy-updated">Last changed December 21, 2026.</p>
+  <p class="privacy-updated">Last changed December 23, 2026.</p>
 </main>
 
 <!-- site-footer -->

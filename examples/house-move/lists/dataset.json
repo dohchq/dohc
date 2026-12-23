@@ -1,0 +1,196 @@
+{
+  "formatVersion": 2,
+  "datasetId": "d6a9558d-a52c-4e9e-81a7-2af7aae8bae6",
+  "name": "House move",
+  "tables": [
+    {
+      "name": "Jobs",
+      "sqlName": "jobs",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Job",
+          "sqlColumn": "job",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Who",
+          "sqlColumn": "who",
+          "type": "text"
+        },
+        {
+          "name": "Due",
+          "sqlColumn": "due",
+          "type": "date"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "To do",
+            "Doing",
+            "Done"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "Boxes",
+      "sqlName": "boxes",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Box",
+          "sqlColumn": "box",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Room",
+          "sqlColumn": "room",
+          "type": "select",
+          "options": [
+            "Kitchen",
+            "Bedroom",
+            "Living room",
+            "Bathroom"
+          ]
+        },
+        {
+          "name": "Fragile",
+          "sqlColumn": "fragile",
+          "type": "checkbox"
+        },
+        {
+          "name": "Unpacked",
+          "sqlColumn": "unpacked",
+          "type": "checkbox"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listJobs",
+      "label": "Read jobs",
+      "table": "jobs",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "job",
+        "who",
+        "due",
+        "status"
+      ]
+    },
+    {
+      "name": "addJob",
+      "label": "Add a job",
+      "table": "jobs",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "job",
+        "who",
+        "due",
+        "status"
+      ]
+    },
+    {
+      "name": "editJob",
+      "label": "Change a job",
+      "table": "jobs",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "job",
+        "who",
+        "due",
+        "status"
+      ]
+    },
+    {
+      "name": "deleteJob",
+      "label": "Delete a job",
+      "table": "jobs",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listBoxes",
+      "label": "Read boxes",
+      "table": "boxes",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "box",
+        "room",
+        "fragile",
+        "unpacked"
+      ]
+    },
+    {
+      "name": "addBox",
+      "label": "Add a box",
+      "table": "boxes",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "box",
+        "room",
+        "fragile",
+        "unpacked"
+      ]
+    },
+    {
+      "name": "editBox",
+      "label": "Change a box",
+      "table": "boxes",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "box",
+        "room",
+        "fragile",
+        "unpacked"
+      ]
+    },
+    {
+      "name": "deleteBox",
+      "label": "Delete a box",
+      "table": "boxes",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

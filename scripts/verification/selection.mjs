@@ -57,12 +57,12 @@ export function affectedPackages(files, packages, references = []) {
   if (!files.length) return null;
   const owners = new Set();
   for (const file of files) {
-    // Hosted marketing docs, site content, and example READMEs are rendered by @dohc/site.
+    // Hosted marketing docs, site content, and the READMEs and notes in examples are rendered by @dohc/site.
     if (
       file === "docs/README.md" ||
       file.startsWith("docs/how-to/") ||
       file.startsWith("apps/site/content/") ||
-      /^examples\/[^/]+\/README\.md$/u.test(file)
+      /^examples\/[^/]+\/[^/]+\.md$/u.test(file)
     ) {
       if (packages.some((pkg) => pkg.name === "@dohc/site")) owners.add("@dohc/site");
       continue;

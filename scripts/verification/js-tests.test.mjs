@@ -263,11 +263,12 @@ test("a change affects its own packages and every package that depends on them",
         "docs/how-to/self-host.md",
         "apps/site/content/examples.md",
         "examples/accounting/README.md",
+        "examples/trip/Trip plan.md",
       ],
       packages,
     ),
     ["@dohc/site"],
-    "hosted docs, site content, and example READMEs select @dohc/site",
+    "hosted docs, site content, and example READMEs and notes select @dohc/site",
   );
   assert.equal(
     affectedPackages(["docs/reference/cli-mcp-sdk.md"], packages),

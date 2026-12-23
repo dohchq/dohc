@@ -1,32 +1,44 @@
 # Share an app
 
-Publish a link so someone else can use your app in a browser. They don't need to install dohc.
+Give someone a link to use your app in a browser. They don't need to install dohc. To work together on the canvas itself, [invite them to the canvas](/docs/canvas#invite-someone).
 
 ## Connect a server
 
 [dohc Drive](/#drive) is paused. To publish now, [set up a server](/docs/self-host) and [enable app publishing](/docs/self-host#publish-apps). Keep the server online so people can open the app and save changes.
 
-To collect text responses without syncing your workspace, follow the [local form instructions](/docs/self-host#publish-apps) if your desktop and server support them.
+For a local form with text fields, you can [collect responses without syncing your folder](/docs/self-host#publish-apps).
 
-For other apps, connect your workspace and turn on sync, then follow the steps below.
+> **Before you sign in:** connecting the desktop app turns on sync. It uploads your whole home, including other canvases, Rooms, lists and file history. Keep private work you don't want on the server in a separate home that doesn't sync.
+
+For other apps, [connect the desktop app](/docs/self-host#connect-the-desktop-app). Choose **+ → Apps** to add the app to your canvas.
 
 ## Choose what to share
 
-A share link covers files as well as the app. Check the folder for anything you want to keep private.
+> **Check the app folder for private files first.** Choosing **Create link** gives anyone with the link access to the files in that folder, even if you cancel before publishing.
 
-For example, [Lightbox](/examples/lightbox) has a photographer's studio and a client gallery. Share only the `lightbox/portal` folder with clients. The rest of the shoot stays outside the link.
+For example, [Lightbox](/examples/lightbox) has a photographer's studio and a client gallery. Share only the gallery folder, `lightbox/portal`. This keeps the rest of the shoot private.
 
 ## Publish a link
 
-1. On the app widget, choose **…** and then **Publish app**. In dohc 0.4.0, open the app and choose **Review app**.
-2. Under **Anyone with the link**, choose **Create link**. If you already have a view link for this folder, choose **Publish**.
-3. Check the files and the Collection operations the app requests. A view link can still let someone submit data through the app.
-4. Confirm with **Publish** and choose **Copy app link**.
+1. On the app, choose **… → Publish app**.
+2. Under **Anyone with the link**, choose **Create link**. To reuse an existing view link for this folder, choose **Publish**.
+3. Review the files and the actions under **Workspace data access**. Even a view link can let visitors submit data through the app.
+4. Confirm with **Publish**, then choose **Copy app link**.
 
-Open the link in a private browser window before you send it. Check that you can do what you intended and that private files stay hidden.
+## Check what visitors can do
+
+Open the link in a private browser window before sending it. For a client gallery, check that you can open the photos and leave a comment. Make sure you can't reach the studio or see other clients' files.
 
 ## Update the app
 
-After editing the source, choose **Publish changes** and confirm with **Publish**. People can reopen the link you already sent to get the update.
+After editing the code, open **… → Publish app** again. Choose **Publish changes**, review the update and confirm with **Publish**. People can reopen the same link to see the update.
+
+## Stop sharing
+
+Unpublishing the app leaves the file link active. Take both steps to stop file access too.
+
+1. Open **dohc → Settings → Published apps**, select the app and unpublish it.
+2. Open **Settings → Sync and sharing → Sharing** and end the link.
+3. Try the link again in a private browser window.
 
 See [how to publish from the command line](/docs/app-backend#share-the-app) or [how dohc checks access](/engineering/sandboxed-personal-apps).
