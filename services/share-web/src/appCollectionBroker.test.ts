@@ -15,7 +15,7 @@ function harness(
   send: (
     body: unknown,
     signal: AbortSignal,
-    request: { activated: boolean },
+    request: { activated: boolean; pageRows?: number },
   ) => Promise<Response> = async (body) => Response.json(body),
   limits?: AppBrokerLimits,
   hostActions?: AppBrokerHostActions,
@@ -528,5 +528,169 @@ it("asks the agent only with the host's action, after a click, and one message a
   } finally {
     f.close();
     clock.mockRestore();
+  }
+});
+
+/** A relay-like list of `total` rows of `width` characters, fifty a page unless asked for more. */
+function listHost(total: number, width = 200) {
+  const requests: Array<{ after: number | undefined; pageRows: number | undefined }> = [];
+  let refusals = 0;
+  return {
+    requests,
+    refuse: (count: number) => void (refusals = count),
+    async send(body: unknown, _signal: AbortSignal, { pageRows }: { pageRows?: number }) {
+      const { input, readOnly } = body as { input: { after?: number }; readOnly?: true };
+      if (!readOnly) return Response.json({ result: null, revision: 1, replayed: false });
+      requests.push({ after: input.after, pageRows });
+      if (refusals > 0) {
+        refusals--;
+        return new Response(null, { status: 429 });
+      }
+      const start = input.after ?? 0,
+        end = Math.min(total, start + (pageRows ?? 50));
+      return Response.json({
+        result: {
+          rows: Array.from({ length: end - start }, () => "x".repeat(width)),
+          nextCursor: end < total ? end : null,
+        },
+        revision: 1,
+        replayed: false,
+      });
+    },
+  };
+}
+type ListReply = {
+  ok: boolean;
+  status?: number;
+  value: { result: { nextCursor: number | null } };
+};
+let listCall = 0;
+const readPage = (f: ReturnType<typeof harness>, input: object) =>
+  f.request({
+    id: `list-${++listCall}`,
+    op: "backend.invoke",
+    operation: "list",
+    idempotencyKey: "read",
+    readOnly: true,
+    input,
+  }) as Promise<ListReply>;
+const readList = async (f: ReturnType<typeof harness>) => {
+  let after: number | null = null;
+  do {
+    const reply: ListReply = await readPage(f, after === null ? {} : { after });
+    expect(reply).toMatchObject({ ok: true });
+    after = reply.value.result.nextCursor;
+  } while (after !== null);
+};
+
+it("asks for long pages once an app reads a whole list, as long as its rows allow", async () => {
+  for (const { width, least } of [
+    { width: 100, least: 900 },
+    { width: 1000, least: 200 },
+  ]) {
+    const host = listHost(1000, width);
+    const f = harness(host.send);
+    try {
+      await readList(f);
+      expect(host.requests.slice(0, 3)).toMatchObject([
+        { after: undefined, pageRows: undefined },
+        { after: 50, pageRows: undefined },
+        { after: 100 },
+      ]);
+      const long = host.requests[2]!.pageRows!;
+      expect(long).toBeGreaterThanOrEqual(least);
+      expect(long).toBeLessThanOrEqual(900);
+      expect(long * width).toBeLessThan(256 * 1024);
+      // The next time, from its second page.
+      host.requests.length = 0;
+      await readList(f);
+      expect(host.requests[0]).toEqual({ after: undefined, pageRows: undefined });
+      expect(host.requests[1]!.pageRows).toBeGreaterThan(50);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+it("keeps an app's own page size when a person turns the pages", async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const host = listHost(1000);
+  const f = harness(host.send);
+  try {
+    // The app loads one page ahead of the person.
+    await readPage(f, {});
+    await readPage(f, { after: 50 });
+    for (const after of [100, 150, 200]) {
+      vi.setSystemTime(Date.now() + 1000);
+      await readPage(f, { after });
+    }
+    // A cursor that isn't the last page's.
+    for (const after of [0, 0, 0]) await readPage(f, { after });
+    expect(host.requests.map(({ pageRows }) => pageRows)).toEqual(Array(8).fill(undefined));
+  } finally {
+    f.close();
+    vi.useRealTimers();
+  }
+});
+
+it("waits out a limit for a read, and answers a save's refusal at once", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const host = listHost(10);
+  const f = harness(host.send);
+  const read = (id: string) => ({
+    id,
+    op: "backend.invoke",
+    operation: "list",
+    idempotencyKey: "read",
+    readOnly: true,
+    input: { filter: id },
+  });
+  const answers: Array<{ id: string; ok: boolean; status?: number }> = [];
+  f.port.on("message", (value) => answers.push(value));
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const until = async (count: number) => {
+    for (let turn = 0; turn < 200 && answers.length < count; turn++) await settle();
+    expect(answers).toHaveLength(count);
+  };
+  try {
+    // The host's own limit.
+    host.refuse(2);
+    f.port.postMessage(read("host"));
+    for (let turn = 0; turn < 20; turn++) await settle();
+    expect(answers).toEqual([]);
+    for (let step = 0; step < 60 && !answers.length; step++) {
+      await vi.advanceTimersByTimeAsync(100);
+      await settle();
+    }
+    expect(answers).toMatchObject([{ id: "host", ok: true }]);
+    expect(host.requests).toHaveLength(3);
+    // This page's own limit: every call is spent, so reads wait their turn, two at most.
+    answers.length = 0;
+    const save = (id: string) => {
+      const { readOnly: _readOnly, ...body } = read(id);
+      return body;
+    };
+    for (let call = 0; call < 31; call++) {
+      f.port.postMessage(save(`burst-${call}`));
+      await until(call + 1);
+      if (!answers[call]!.ok) break;
+    }
+    expect(answers.at(-1)).toMatchObject({ ok: false, status: 429 });
+    answers.length = 0;
+    for (const id of ["wait-1", "wait-2", "wait-3"]) f.port.postMessage(read(id));
+    f.port.postMessage(save("save"));
+    for (let turn = 0; turn < 20; turn++) await settle();
+    expect(answers.map(({ id, status }) => [id, status])).toEqual([
+      ["wait-3", 429],
+      ["save", 429],
+    ]);
+    for (let step = 0; step < 80; step++) {
+      await vi.advanceTimersByTimeAsync(100);
+      await settle();
+    }
+    expect(answers.filter(({ ok }) => ok).map(({ id }) => id)).toEqual(["wait-1", "wait-2"]);
+  } finally {
+    f.close();
+    vi.useRealTimers();
   }
 });

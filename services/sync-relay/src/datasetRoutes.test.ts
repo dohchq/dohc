@@ -1639,8 +1639,7 @@ it("enrolls a first-time link participant only once its upload is admitted", asy
   await held.reading;
   const participants = () =>
     f.storage.db.prepare("SELECT count(*) AS n FROM sync_relay_dataset_participants").get()!.n;
-  // Link callers learn only that the upload was refused.
-  expect((await f.app("upload", { ...upload, idempotencyKey: "refused" })).status).toBe(404);
+  expect((await f.app("upload", { ...upload, idempotencyKey: "refused" })).status).toBe(429);
   expect(participants()).toBe(0);
   held.controller().enqueue(png.subarray(4));
   held.controller().close();

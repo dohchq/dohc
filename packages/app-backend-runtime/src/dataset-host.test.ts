@@ -1454,7 +1454,13 @@ async function linkReadFixture(overrides: Partial<DatasetHostOptions<Context>> =
     ...binding,
     linkReads: [{ operationId: id(7), fieldIds: generated.operations[1]!.fieldIds }],
   };
-  const invoke = (context: Context, operationId: string, input: JsonValue = {}, app = true) =>
+  const invoke = (
+    context: Context,
+    operationId: string,
+    input: JsonValue = {},
+    app = true,
+    pageRows?: number,
+  ) =>
     f.host.invoke(context, {
       ...scope,
       revision: 1,
@@ -1462,6 +1468,7 @@ async function linkReadFixture(overrides: Partial<DatasetHostOptions<Context>> =
       operationId,
       input,
       idempotencyKey: crypto.randomUUID(),
+      ...(pageRows === undefined ? {} : { pageRows }),
       ...(app ? { access: { kind: "app" as const, appId: "form" } } : {}),
     });
   return { ...f, generated, revision, binding, approved, invoke };
@@ -1479,6 +1486,62 @@ it("confines approved reads to their own table after a full-table operation", as
   await expect(f.invoke("friend", id(7))).resolves.toMatchObject({
     result: { rows: [{ values: { [id(4)]: "First" } }] },
   });
+});
+
+it("ends a generated page early, with its cursor, when the rows asked for hold too many bytes", async () => {
+  const f = await linkReadFixture();
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
+  const written = Array.from({ length: 60 }, (_, index) => `${index} `.padEnd(6_000, "x"));
+  for (const value of written)
+    await f.invoke("owner", id(6), { values: { [id(4)]: value } }, false);
+  type Page = {
+    rows: Array<{ id: string; values: Record<string, string> }>;
+    nextCursor: JsonValue;
+  };
+  const read: string[] = [],
+    lengths: number[] = [];
+  let after: JsonValue = null;
+  do {
+    const { result } = await f.invoke("friend", id(7), after === null ? {} : { after });
+    const page = result as unknown as Page;
+    lengths.push(page.rows.length);
+    read.push(...page.rows.map((row) => row.values[id(4)]!));
+    after = page.nextCursor;
+  } while (after !== null);
+  // Half of 50 fits, and then the 35 left do.
+  expect(lengths).toEqual([25, 35]);
+  expect(read.sort()).toEqual(written.sort());
+  // A long page that is too long, too.
+  const { result } = await f.invoke("friend", id(7), {}, true, 900);
+  expect((result as unknown as Page).rows).toHaveLength(28);
+});
+
+it("answers a long page of a generated read only when the host asks, with the same access", async () => {
+  const f = await linkReadFixture();
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
+  for (let row = 0; row < 130; row++)
+    await f.invoke("owner", id(6), { values: { [id(4)]: `Row ${row}` } }, false);
+  type Page = { rows: Array<{ values: Record<string, unknown> }>; nextCursor: JsonValue };
+  const read = async (input: JsonValue, pageRows?: number) =>
+    (await f.invoke("friend", id(7), input, true, pageRows)).result as unknown as Page;
+  const short = await read({});
+  expect(short.rows).toHaveLength(50);
+  const rest = await read({ after: short.nextCursor }, 900);
+  expect(rest.rows).toHaveLength(80);
+  expect(rest.nextCursor).toBeNull();
+  expect(Object.keys(rest.rows[0]!.values).sort()).toEqual(
+    Object.keys(short.rows[0]!.values).sort(),
+  );
+  // An app cannot ask for one itself, and a host's ask leaves shorter and refused reads alone.
+  await expect(read({ limit: 101 })).rejects.toMatchObject({ refusal: { code: "invalid_input" } });
+  await expect(read({ limit: 101 }, 900)).rejects.toMatchObject({
+    refusal: { code: "invalid_input" },
+  });
+  expect((await read({ limit: 60 }, 55)).rows).toHaveLength(60);
+  expect((await read({})).rows).toHaveLength(50);
+  // Access ends for a long page as for any other.
+  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.binding });
+  await expect(read({}, 900)).rejects.toMatchObject({ code: "not_authorized" });
 });
 
 it("seeks to the cursor on generated Collection pages, including ties and search", async () => {

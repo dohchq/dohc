@@ -253,3 +253,30 @@ it("preserves refusals and conflicts while hiding authentication details and ser
     ).status,
   ).toBe(404);
 });
+
+it("asks the relay for a long page of a read alone", async () => {
+  const sent: Array<string | null> = [];
+  const ask = (body: object, rows: string) =>
+    forwardAppBackend({
+      request: new Request("https://app.example.net/backend", {
+        method: "POST",
+        body: JSON.stringify(body),
+        headers: { "content-type": "application/json", "x-dohc-app-page-rows": rows },
+      }),
+      relayUrl: "https://relay.example.org",
+      publicationId: "a".repeat(64),
+      authorityRevision: 3,
+      capability: "capability",
+      profileSecret: "secret",
+      fileRoute: false,
+      signal: new AbortController().signal,
+      fetchRelay: async (request) => {
+        sent.push(request.headers.get("x-dohc-app-page-rows"));
+        return Response.json({ result: null, revision: 1, replayed: false });
+      },
+    });
+  const read = { ...invoke, readOnly: true };
+  for (const rows of ["900", "901", "0", "1e2"]) await ask(read, rows);
+  await ask(invoke, "900");
+  expect(sent).toEqual(["900", null, null, null, null]);
+});

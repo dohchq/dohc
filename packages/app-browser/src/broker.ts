@@ -105,7 +105,8 @@ function attachBroker(
     body: unknown,
     signal: AbortSignal,
     // `bodyJson`, when present, is `JSON.stringify(body)`, already made for the size check.
-    request: { activated: boolean; bodyJson?: string },
+    // `pageRows` says the app is reading this whole list, so the answer may hold that many rows.
+    request: { activated: boolean; bodyJson?: string; pageRows?: number },
   ) => Promise<Response>,
   lifetime: AbortSignal,
   observe?: (event: AppBrokerObservation) => void,
@@ -125,6 +126,12 @@ function attachBroker(
     collectionBurst = 12,
     collectionRefillMs = 5000,
     maxCopyBytes = 65_536,
+    maxLists = 16,
+    maxWaitingReads = 2,
+    readWaitMs = 10_000,
+    quickMs = 500,
+    maxPageRows = 900,
+    pageBytes = 230_000,
     copyCooldownMs = 1000,
     printCooldownMs = 5500,
     maxPrintHeight = 50_000;
@@ -135,6 +142,7 @@ function attachBroker(
     fileTokens = fileBurst,
     collectionTokens = collectionBurst,
     updated = Date.now(),
+    waitingReads = 0,
     copying = false,
     nextCopyAt = 0,
     printing = false,
@@ -144,6 +152,53 @@ function attachBroker(
     controller = new AbortController(),
     encoder = new TextEncoder(),
     ids = new Set<string>();
+  // The lists the app read lately, by operation and input without `after`.
+  const lists = new Map<
+    string,
+    {
+      /** The cursor the last page ended at, as JSON, and when it arrived. */
+      next: string;
+      at: number;
+      /** How many pages in a row the app asked for straight after the one before. */
+      quick: number;
+      /** How many rows the size of the last page's rows leaves room for in one answer. */
+      fit: number;
+    }
+  >();
+  const listOf = (body: Record<string, unknown>, input: Record<string, unknown>) => {
+    const { after = null, ...rest } = input,
+      key = JSON.stringify([body.dataset ?? "", body.operation, rest]),
+      list = lists.get(key) ?? { next: "", at: 0, quick: 0, fit: 0 };
+    lists.delete(key);
+    lists.set(key, list);
+    if (lists.size > maxLists) lists.delete(lists.keys().next().value!);
+    if (after !== null)
+      list.quick =
+        JSON.stringify(after) === list.next && Date.now() - list.at < quickMs ? list.quick + 1 : 0;
+    return list;
+  };
+  const pause = (ms: number) =>
+    new Promise<void>((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        controller.signal.removeEventListener("abort", done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      controller.signal.addEventListener("abort", done, { once: true });
+    });
+  const refill = () => {
+    const now = Date.now();
+    backendTokens = Math.min(backendBurst, backendTokens + (now - updated) / backendRefillMs);
+    fileTokens = Math.min(fileBurst, fileTokens + (now - updated) / fileRefillMs);
+    collectionTokens = Math.min(
+      collectionBurst,
+      collectionTokens + (now - updated) / collectionRefillMs,
+    );
+    updated = now;
+  };
+  // Refilling adds fractions, so a call waited out in full can sit a rounding error below one.
+  const spendable = (tokens: number) => tokens >= 1 - 1e-9;
   const emit = (event: AppBrokerObservation) => {
     try {
       observe?.(event);
@@ -234,6 +289,7 @@ function attachBroker(
   const close = () => {
     closed = true;
     controller.abort();
+    lists.clear();
     channel.port1.close();
     channel.port2.close();
     ids.clear();
@@ -504,14 +560,14 @@ function attachBroker(
                     ? keys === "id,input,op,operation"
                     : false);
     if (!valid) return rejectLocal("invalid_keys", 400);
-    const now = Date.now();
-    backendTokens = Math.min(backendBurst, backendTokens + (now - updated) / backendRefillMs);
-    fileTokens = Math.min(fileBurst, fileTokens + (now - updated) / fileRefillMs);
-    collectionTokens = Math.min(
-      collectionBurst,
-      collectionTokens + (now - updated) / collectionRefillMs,
-    );
-    updated = now;
+    const read = body.op === "backend.invoke" && body.readOnly === true;
+    const list = read && record(body.input) ? listOf(body, body.input) : undefined;
+    // Only code follows two pages in a row this fast, so the app wants the whole list.
+    const pageRows =
+      list && record(body.input) && (body.input.after ?? null) !== null && list.quick > 1
+        ? list.fit
+        : 0;
+    refill();
     if (pending >= maxPending)
       return rejectLocal("rate_limited", 429, {
         code: "rate_limited",
@@ -519,7 +575,8 @@ function attachBroker(
       });
     const fileRead = body.op === "backend.file";
     const activeTokens = fileRead ? fileTokens : backend ? backendTokens : collectionTokens;
-    if (activeTokens < 1) {
+    // A read costs nothing to wait for, so it waits for its call. Two at most, so saves keep the other slots.
+    if (!spendable(activeTokens) && !(read && waitingReads < maxWaitingReads)) {
       const burst = fileRead ? fileBurst : backend ? backendBurst : collectionBurst;
       const refillMs = fileRead ? fileRefillMs : backend ? backendRefillMs : collectionRefillMs;
       const retryAfterMs = Math.max(1, Math.ceil((1 - activeTokens) * refillMs));
@@ -531,8 +588,8 @@ function attachBroker(
       });
     }
     if (fileRead) fileTokens--;
-    else if (backend) backendTokens--;
-    else collectionTokens--;
+    else if (!backend) collectionTokens--;
+    else if (!read) backendTokens--;
     pending++;
     ids.add(id);
     emit({ kind: "started", id, op, ...opMeta });
@@ -549,13 +606,43 @@ function attachBroker(
         ...(refusalCode ? { refusalCode } : {}),
       });
     };
+    const sendRead = async (): Promise<Response> => {
+      const until = Date.now() + readWaitMs;
+      for (;;) {
+        refill();
+        let waitMs = Math.ceil((1 - backendTokens) * backendRefillMs);
+        if (spendable(backendTokens)) {
+          backendTokens--;
+          const response = await send(body, controller.signal, {
+            activated,
+            bodyJson: encoded,
+            ...(pageRows ? { pageRows } : {}),
+          });
+          // The host's own limits count other tabs and people too, so spread the retries out.
+          waitMs = Math.max(250, backendRefillMs) * (1 + Math.random() / 4);
+          if (
+            response.status !== 429 ||
+            waitingReads >= maxWaitingReads ||
+            Date.now() + waitMs > until
+          )
+            return response;
+          await response.body?.cancel().catch(() => {});
+        } else if (Date.now() + waitMs > until) return new Response(null, { status: 429 });
+        waitingReads++;
+        await pause(waitMs);
+        waitingReads--;
+        if (closed) return new Response(null, { status: 503 });
+      }
+    };
     try {
       // An upload names its length ahead of its bytes.
-      const response = await send(
-        upload ? { ...body, byteLength: (body.bytes as ArrayBuffer).byteLength } : body,
-        controller.signal,
-        upload ? { activated } : { activated, bodyJson: encoded },
-      );
+      const response = read
+        ? await sendRead()
+        : await send(
+            upload ? { ...body, byteLength: (body.bytes as ArrayBuffer).byteLength } : body,
+            controller.signal,
+            upload ? { activated } : { activated, bodyJson: encoded },
+          );
       if (closed || controller.signal.aborted) {
         await response.body?.cancel().catch(() => {});
         return;
@@ -740,6 +827,14 @@ function attachBroker(
         return finish(200, true);
       }
       const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (!refusal && list && record(value) && record(value.result)) {
+        const { rows, nextCursor = null } = value.result;
+        list.next = JSON.stringify(nextCursor);
+        list.at = Date.now();
+        list.fit = Array.isArray(rows)
+          ? Math.min(maxPageRows, Math.floor((pageBytes * rows.length) / size))
+          : 0;
+      }
       if (refusal) {
         if (
           !record(value) ||

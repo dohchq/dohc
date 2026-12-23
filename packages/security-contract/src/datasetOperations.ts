@@ -1,7 +1,8 @@
 import { datasetColumnFields, parseDatasetDefinition, type DatasetDefinition } from "./dataset";
 
 /** Display names, source paths and buttons do not change executable rules. */
-export function generateDatasetOperations(value: DatasetDefinition): string {
+/** `maxReadRows` is for a host's own longer pages. Stored and approved rules always use the default. */
+export function generateDatasetOperations(value: DatasetDefinition, maxReadRows = 100): string {
   const definition = parseDatasetDefinition(value);
   definition.name = definition.datasetId;
   definition.schemaPath = "schema.sql";
@@ -24,6 +25,7 @@ export function generateDatasetOperations(value: DatasetDefinition): string {
   if (definition.operations.some((operation) => operation.rowFilter || operation.rowStamp))
     for (const [anchor, replacement] of ROW_RULES)
       source = source.replace(anchor, () => replacement);
+  if (maxReadRows !== 100) source = source.replace("limit > 100)", `limit > ${maxReadRows})`);
   return `const definition = ${JSON.stringify(definition)};\n${source}`;
 }
 

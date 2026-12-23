@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { createAppLaunchHandler } from "./appLaunch";
 
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" };
@@ -7,6 +7,9 @@ const publicationId = "a".repeat(64);
 function fixture() {
   let probes = 0,
     relayStatus = 200,
+    invokes = 0,
+    relayInvokes = (): Promise<Response> =>
+      Promise.resolve(Response.json({ result: null, revision: 1, replayed: false })),
     relayEvents = (_request: Request): Promise<Response> =>
       Promise.resolve(Response.json({ changed: [] }));
   const bytes = Buffer.from("console.log('loaded')");
@@ -48,9 +51,11 @@ function fixture() {
         ? new Response(null, { status: relayStatus })
         : new URL(request.url).pathname.endsWith("/backend/events")
           ? relayEvents(request)
-          : new URL(request.url).pathname.includes("/blobs/")
-            ? new Response(bytes, { headers: { "content-type": file.contentType } })
-            : Response.json({ publicationId, authorityRevision: 1, files: [file] }),
+          : new URL(request.url).pathname.endsWith("/backend/invoke")
+            ? (invokes++, relayInvokes().then((answer) => answer.clone()))
+            : new URL(request.url).pathname.includes("/blobs/")
+              ? new Response(bytes, { headers: { "content-type": file.contentType } })
+              : Response.json({ publicationId, authorityRevision: 1, files: [file] }),
   });
   const issue = (
     profile: string,
@@ -82,6 +87,11 @@ function fixture() {
     relayEvents(answer: (request: Request) => Promise<Response>) {
       relayEvents = answer;
     },
+    relayInvokes(answer: () => Promise<Response>) {
+      relayInvokes = answer;
+      invokes = 0;
+    },
+    invoking: (count: number) => vi.waitFor(() => expect(invokes).toBe(count)),
     async open(profile: string) {
       const handoff = await (await issue(profile)).json();
       const origin = new URL(handoff.action).origin;
@@ -198,4 +208,32 @@ it("reserves issue capacity for other addresses and document builds, and release
   for (const controller of controllers) controller.abort();
   expect((await Promise.all(stalled)).every((response) => response.status === 404)).toBe(true);
   expect((await f.issue("profile-recovered")).status).toBe(200);
+});
+
+it("tells an open link app it called too fast, and any app that this server is busy", async () => {
+  const f = fixture();
+  const app = await f.open("profile-fast");
+  const read = {
+    id: "one",
+    op: "backend.invoke",
+    operation: "list",
+    idempotencyKey: "read",
+    input: {},
+    readOnly: true,
+  };
+  const spent = [];
+  for (let call = 0; call < 31; call++) spent.push((await app.call("/backend", read)).status);
+  expect(spent.slice(0, 30)).not.toContain(429);
+  expect(spent[30]).toBe(429);
+
+  const busy = fixture();
+  const apps: Array<Awaited<ReturnType<typeof busy.open>>> = [];
+  for (let index = 0; index < 5; index++) apps.push(await busy.open(`profile-${index}`));
+  const held = Promise.withResolvers<Response>();
+  busy.relayInvokes(() => held.promise);
+  const waiting = Array.from({ length: 16 }, (_, index) => apps[index % 4]!.call("/backend", read));
+  await busy.invoking(16);
+  expect((await apps[4]!.call("/backend", read)).status).toBe(429);
+  held.resolve(Response.json({ result: null, revision: 1, replayed: false }));
+  await Promise.all(waiting);
 });

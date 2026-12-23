@@ -5,6 +5,8 @@ import {
   parseDatasetAttemptResult,
 } from "@dohc/security-contract/dataset-attempts";
 import {
+  APP_BACKEND_PAGE_ROWS_HEADER,
+  appBackendPageRows,
   APP_BACKEND_REQUEST_BYTES,
   APP_BACKEND_RESULT_BYTES,
   APP_BACKEND_REFUSAL_BYTES,
@@ -186,6 +188,10 @@ export async function forwardAppBackend(input: {
     return readError(cause);
   }
 
+  const pageRows =
+    action === "invoke" && body.readOnly === true
+      ? appBackendPageRows(input.request.headers)
+      : undefined;
   const url = new URL(
     `/sync/link/app-publications/${input.publicationId}/backend/${action}`,
     input.relayUrl,
@@ -207,6 +213,7 @@ export async function forwardAppBackend(input: {
                 "x-dohc-app-meta": encodeURIComponent(JSON.stringify(payload)),
               }
             : { "content-type": "application/json" }),
+          ...(pageRows === undefined ? {} : { [APP_BACKEND_PAGE_ROWS_HEADER]: String(pageRows) }),
           ...(input.capability && input.profileSecret
             ? {
                 authorization: `LinkCapability ${input.capability}`,

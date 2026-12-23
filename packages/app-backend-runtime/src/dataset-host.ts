@@ -10,6 +10,7 @@ import {
   AppBackendLimitError,
   appBackendLimit,
   parseAppBackendCaller,
+  APP_BACKEND_LONG_PAGE_ROWS,
   parseAppBackendJson,
   type AppBackendCaller,
 } from "@dohc/security-contract/app-backend";
@@ -63,7 +64,7 @@ import type {
   createDatasetSupervisor,
   DatasetMigrationCandidate,
 } from "./supervisor.js";
-import type { AppOperationRefusal, JsonValue } from "./protocol.js";
+import { isAppBackendRuntimeError, type AppOperationRefusal, type JsonValue } from "./protocol.js";
 import type { PersistentSqlParam, PersistentSqlResult } from "./persistent-protocol.js";
 import {
   createDatasetTraceBuffer,
@@ -409,6 +410,8 @@ export interface InvokeDatasetInput extends DatasetScope {
   input: unknown;
   idempotencyKey: string;
   access?: DatasetAccess;
+  /** Answer a generated read with up to this many rows in place of its own `limit`. The app never sets it. */
+  pageRows?: number;
   signal?: AbortSignal;
 }
 export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacityBytes"> {
@@ -481,6 +484,43 @@ export function missingUndo(
     message: `${operation.label} is reversed by ${operation.reversedBy}, so it must return undo: the input ${operation.reversedBy} takes to reverse it, at most 16 KB.`,
   };
 }
+/**
+ * The input of half as long a page, when `error` refused a page for its bytes.
+ * A generated read answers any length with a cursor, so its caller pages on.
+ */
+function shorterPage(error: unknown, input: JsonValue): JsonValue | null {
+  if (
+    !isAppBackendRuntimeError(error) ||
+    error.refusal.code !== "resource_limit" ||
+    !/^(Query result|Operation result|Collection action JSON) exceeded its limit of /.test(
+      error.refusal.message,
+    ) ||
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.hasOwn(input, "groupBy")
+  )
+    return null;
+  const limit = typeof input.limit === "number" ? input.limit : 50;
+  return limit > 1 ? { ...input, limit: Math.floor(limit / 2) } : null;
+}
+
+/** The same page of a list with more rows, or null when it is no list page or already asks for as many. */
+function longerPage(input: JsonValue, rows: number): JsonValue | null {
+  if (
+    !input ||
+    typeof input !== "object" ||
+    Array.isArray(input) ||
+    Object.hasOwn(input, "groupBy")
+  )
+    return null;
+  const { limit = 50 } = input;
+  // Anything else the read itself refuses.
+  if (typeof limit !== "number" || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+    return null;
+  return rows > limit ? { ...input, limit: Math.min(rows, APP_BACKEND_LONG_PAGE_ROWS) } : null;
+}
+
 function remember<K, V>(cache: Map<K, V>, key: K, value: V, limit = 64): V {
   if (cache.size >= limit) cache.delete(cache.keys().next().value!);
   cache.set(key, value);
@@ -2624,22 +2664,34 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const pinnedFieldCeiling =
         approvedOperation !== undefined &&
         approvedOperation.fieldIds.some((fieldId) => !effectiveFieldIds.includes(fieldId));
-      let pinnedSource: string | undefined;
-      if (pinnedFieldCeiling) {
-        if (
-          !hasGeneratedDatasetRevision(permitted.revision, generatedRevision) ||
-          hash(artifacts(key).operationSource) !== permitted.revision.operationsSha256
-        )
-          denied();
-        pinnedSource = generateDatasetOperations({
-          ...permitted.revision.definition,
-          operations: permitted.revision.definition.operations.map((candidate) =>
-            candidate.operationId === operationId
-              ? { ...candidate, fieldIds: effectiveFieldIds }
-              : candidate,
-          ),
-        });
-      }
+      const generated =
+        (pinnedFieldCeiling || (operation.kind === "read" && operation.readOnly)) &&
+        hasGeneratedDatasetRevision(permitted.revision, generatedRevision);
+      const unchangedSource =
+        generated && (pinnedFieldCeiling || raw.pageRows !== undefined)
+          ? hash(artifacts(key).operationSource) === permitted.revision.operationsSha256
+          : false;
+      if (pinnedFieldCeiling && !unchangedSource) denied();
+      const longPage =
+        unchangedSource && raw.pageRows !== undefined && operation.kind === "read"
+          ? longerPage(input, raw.pageRows)
+          : null;
+      const hostSource =
+        pinnedFieldCeiling || longPage
+          ? generateDatasetOperations(
+              pinnedFieldCeiling
+                ? {
+                    ...permitted.revision.definition,
+                    operations: permitted.revision.definition.operations.map((candidate) =>
+                      candidate.operationId === operationId
+                        ? { ...candidate, fieldIds: effectiveFieldIds }
+                        : candidate,
+                    ),
+                  }
+                : permitted.revision.definition,
+              longPage ? APP_BACKEND_LONG_PAGE_ROWS : undefined,
+            )
+          : undefined;
       const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
         const current = permissions(context, key, through);
@@ -2686,46 +2738,58 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const recordTrace = traces.start(key);
       let response: DatasetInvocationResult;
       try {
-        response = await options.supervisor.invoke({
-          scope: key,
-          tables: approvedLinkRead
-            ? [table.sqlName]
-            : permitted.revision.definition.tables.map((table) => table.sqlName),
-          restrictTables: approvedLinkRead || undefined,
-          ...(pinnedSource === undefined ? {} : { source: pinnedSource }),
-          operation: operation.name,
-          profile,
-          caller: approvedLinkRead
-            ? { ...permitted.authority.caller, approvedRead: operationId }
-            : permitted.authority.caller,
-          callerKey,
-          input,
-          idempotencyKey,
-          payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
-          readOnly: operation.readOnly,
-          files: resources.files,
-          accountAndAttach: resources.accountAndAttach,
-          signal: raw.signal,
-          authorize,
-          ...(permitted.authority.beforeCommit
-            ? { beforeCommit: permitted.authority.beforeCommit }
-            : {}),
-          recordCommit: (commit) =>
-            automations.recordCommit({
-              ...commit,
-              approved: permitted.revision,
-              actor: committedBy,
-            }),
-          ...(operation.reversedBy === undefined
-            ? {}
-            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
-        });
+        const run = (page: JsonValue) =>
+          options.supervisor.invoke({
+            scope: key,
+            tables: approvedLinkRead
+              ? [table.sqlName]
+              : permitted.revision.definition.tables.map((table) => table.sqlName),
+            restrictTables: approvedLinkRead || undefined,
+            ...(hostSource === undefined ? {} : { source: hostSource }),
+            operation: operation.name,
+            profile,
+            caller: approvedLinkRead
+              ? { ...permitted.authority.caller, approvedRead: operationId }
+              : permitted.authority.caller,
+            callerKey,
+            input: page,
+            idempotencyKey,
+            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
+            readOnly: operation.readOnly,
+            files: resources.files,
+            accountAndAttach: resources.accountAndAttach,
+            signal: raw.signal,
+            authorize,
+            ...(permitted.authority.beforeCommit
+              ? { beforeCommit: permitted.authority.beforeCommit }
+              : {}),
+            recordCommit: (commit) =>
+              automations.recordCommit({
+                ...commit,
+                approved: permitted.revision,
+                actor: committedBy,
+              }),
+            ...(operation.reversedBy === undefined
+              ? {}
+              : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+          });
+        let page = longPage ?? input;
+        for (;;)
+          try {
+            response = await run(page);
+            break;
+          } catch (error) {
+            const shorter =
+              generated && operation.kind === "read" ? shorterPage(error, page) : null;
+            if (!shorter) throw error;
+            page = shorter;
+          }
         if (approvedLinkRead)
           response = {
             ...response,
             result: validateDatasetReadResult(
               response.result,
-              input,
+              page,
               permitted.revision.definition,
               operation,
             ),

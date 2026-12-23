@@ -15,6 +15,18 @@ export const APP_BACKEND_UPLOAD_BYTES = 100 * 1024 * 1024;
 /** Maximum file metadata entries admitted to one operation by local and shared hosts. */
 export const APP_BACKEND_OPERATION_FILES = 32;
 export const APP_BACKEND_REFUSAL_BYTES = 8 * 1024;
+/** The most rows a generated read answers when the page around an app asks for a long page. */
+export const APP_BACKEND_LONG_PAGE_ROWS = 900;
+/**
+ * The page around an app sends this header with a read once the app follows a list page after page.
+ * It holds how many rows to answer, in place of the read's own `limit`. Only generated reads heed it.
+ */
+export const APP_BACKEND_PAGE_ROWS_HEADER = "x-dohc-app-page-rows";
+export function appBackendPageRows(headers: Headers): number | undefined {
+  const value = headers.get(APP_BACKEND_PAGE_ROWS_HEADER);
+  const rows = value !== null && /^[1-9]\d{0,2}$/.test(value) ? Number(value) : 0;
+  return rows > 0 && rows <= APP_BACKEND_LONG_PAGE_ROWS ? rows : undefined;
+}
 export const APP_BACKEND_JSON_MAX_DEPTH = 32;
 export const APP_BACKEND_JSON_MAX_NODES = 16_384;
 export const APP_BACKEND_BULK_LIMITS = Object.freeze({

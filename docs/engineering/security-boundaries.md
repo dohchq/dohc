@@ -999,6 +999,22 @@ on one share link.
 See the [generated operation tests](../../apps/desktop/src/workspaces/datasetGenerator.test.ts)
 and the [contract tests](../../packages/security-contract/src/dataset.test.ts).
 
+## A shared app reads a whole list in long pages
+
+When an app follows a list page after page, the page dohc runs around it sends
+`x-dohc-app-page-rows` with the read. For a generated read, the relay then
+answers up to 900 rows, 256 KiB in all, instead of the 100 an app can ask for.
+It runs its own copy of the approved read, the same but for that number, with
+the same access, revision, and row checks. Stored and approved rules stay as
+they are, and hand-written reads ignore the header. A long page counts as one
+call against every limit, as a hand-written read of the same size does.
+
+A link learns that it called too fast (`429`) only for an operation, file read,
+or upload it may make now. Anything else it asks for while over a limit answers
+`404`, as if it did not exist. See the
+[Collection host tests](../../packages/app-backend-runtime/src/dataset-host.test.ts)
+and the [admission test](../../services/sync-relay/src/datasetLinkRefusal.test.ts).
+
 ## A link visitor signs in to its apps on dohc's own page
 
 A share-link visitor signs in to the link's apps with a code emailed to them,
