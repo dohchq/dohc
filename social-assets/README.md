@@ -15,4 +15,4 @@ README_SHOT_DIR="$PWD/.agent-artifacts/readme" pnpm qa:e2e -- --grep "@readme-sh
   cp .agent-artifacts/readme/desktop-{light,dark}.png social-assets/readme/
 ```
 
-Look at both images in [readme/](readme/) and check the alt text in the root README.
+Look at both images in [readme/](readme/) for private information and check the alt text in the root README.

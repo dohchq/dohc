@@ -46,7 +46,7 @@ async function setTheme(desktop: Desktop, theme: Theme): Promise<void> {
     theme,
   );
   await expect.poll(() => desktop.page.evaluate(settledIn(theme))).toBe(true);
-  await expect.poll(() => inApp(desktop, settledIn(theme))).not.toBe("false");
+  await expect.poll(() => inApp(desktop, settledIn(theme))).toBe("true");
   await desktop.page.evaluate(
     () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
   );
@@ -210,7 +210,13 @@ test("@readme-shots capture the README screenshots", async () => {
       "Can you make a planner from our guest list?",
     );
     await cli(
-      ...["chat", "reply", asked.threadId, "--as-agent", "--agent", "Nova", "--"],
+      "chat",
+      "reply",
+      asked.threadId,
+      "--as-agent",
+      "--agent",
+      "Nova",
+      "--",
       `Done. Tick Paid in ${planner.link} to update ${guests.link}.`,
     );
 
