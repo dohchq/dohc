@@ -717,9 +717,11 @@ Each account is unlimited by default. To cap what one account keeps on the serve
 
 Leave a setting empty for no limit. The relay refuses to start when a value is not a whole number, and names the setting.
 
-An account at its storage limit keeps reading, syncing existing history, deleting files or messages, settling live pages, and exporting what it already has.
+An account at its storage limit keeps reading, deleting files or messages, settling live pages, and exporting what it already has.
 The server refuses new uploads and new content writes with `quota_exceeded` and tells the owner the limit, the unit and the current usage.
 People the owner shares with only see that the workspace has reached its storage limit.
+After a refused upload, that computer also stops downloading changes from other devices until the upload goes through.
+Deleting files may not lower usage, because sync history keeps their contents. To let uploads continue, raise the limit.
 Desktop Settings shows the account's usage against its limits.
 
 To link Settings to the page where people change plan, set `DOHC_SERVER_BILLING_URL` to an `https://` address (`http://` is accepted for local testing).
