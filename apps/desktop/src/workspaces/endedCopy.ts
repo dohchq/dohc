@@ -11,7 +11,7 @@ import { randomUUID } from "node:crypto";
 import { basename, join, resolve } from "node:path";
 import type { UnsentFiles } from "./endedCopyFiles";
 import type { ForgottenShareViews } from "./forgottenShareViews";
-import { folderIsMissing, type createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
+import type { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
 import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
 import { recordedShareSelector } from "./shareViewRecords";
 import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
@@ -27,6 +27,10 @@ import type { WorkspaceAuthorityBinding } from "./workspaceAuthorityOwner";
 // Each action needs the preview's token and looks at the copy again first, so
 // what goes is what the person saw. Nothing here deletes a file: the trash
 // holds the whole copy, or its `.dohc` when the files stay.
+//
+// Before any file moves, the saved record says what the folder opens as later:
+// the share for a copy in the trash, nothing for kept files. Then the row is
+// marked. So wherever dohc stops, Remove from list has nothing to work out.
 
 const PREVIEW_MS = 10 * 60_000;
 
@@ -159,10 +163,8 @@ export function createEndedCopies(dependencies: {
     }
   }
 
-  // The move failed, so the copy is whole again.
-  async function reattach(workspaceId: string): Promise<void> {
-    const view = dependencies.findWorkspace(workspaceId)?.shareView;
-    if (!view) return;
+  // The copy is whole and still the share's.
+  async function unmark(workspaceId: string, view: ShareViewIdentity): Promise<void> {
     const { detached: _detached, ...rest } = view;
     await dependencies
       .setShareView(workspaceId, rest)
@@ -171,33 +173,9 @@ export function createEndedCopies(dependencies: {
       );
   }
 
-  // Takes back the mark of a move that dohc stopped before the files left.
-  async function undoInterrupted(workspaceId: string): Promise<void> {
-    const interrupted = () => {
-      const workspace = dependencies.findWorkspace(workspaceId);
-      return workspace?.shareView?.detached === "moving" ? workspace : null;
-    };
-    const workspace = interrupted();
-    if (!workspace) return;
-    const { rootPath } = workspace;
-    const whole = await dependencies
-      .folderIdentity({ workspaceId, rootPath })
-      .catch((error: unknown) => {
-        if (folderIsMissing(error)) return null;
-        throw error;
-      });
-    if (whole !== null && interrupted()) await reattach(workspaceId);
-  }
-
   async function act(
     input: EndedCopyActionInput,
-    what: string,
-    // Moves the files. It runs once the copy is closed, before its row goes.
-    move: (
-      workspace: { workspaceId: string; rootPath: string },
-      nativeRoot: string,
-      view: ShareViewIdentity,
-    ) => Promise<void>,
+    action: "trash" | "keep",
   ): Promise<EndedCopyActionResult> {
     const workspaceId = input.copyId;
     return exclusive(workspaceId, async (): Promise<EndedCopyActionResult> => {
@@ -234,17 +212,25 @@ export function createEndedCopies(dependencies: {
             if (view?.ended !== true || view.shareId !== observed.shareId)
               throw stop(refuse("preview-changed", CHANGED));
             step = "moving";
-            // Marked first, so nothing that fails after the move leaves a row
-            // the share could come back to.
-            await dependencies.setShareView(workspaceId, { ...view, detached: "moving" });
+            // Files the person once chose to keep never go back to the share.
+            const detached = view.detached === "keep" ? "keep" : action;
+            if (detached === "keep") await dependencies.forgottenShareViews.drop(workspaceId);
+            else if (
+              !(await dependencies.forgottenShareViews.remember({ workspaceId, rootPath }, view))
+            )
+              throw new Error("This copy's share record could not be saved.");
+            await dependencies.setShareView(workspaceId, { ...view, detached });
             try {
-              await move({ workspaceId, rootPath }, nativeRoot, view);
+              await dependencies.trashItem(
+                action === "trash" ? nativeRoot : join(nativeRoot, ".dohc"),
+              );
             } catch (error) {
-              await reattach(workspaceId);
+              // The copy is whole. Its record can stay: only a folder outside
+              // the list opens by it, and the next action replaces it.
+              if (view.detached !== "keep") await unmark(workspaceId, view);
               throw error;
             }
             step = "moved";
-            await dependencies.setShareView(workspaceId, { ...view, detached: "moved" });
             // While the row is there, Remove from list can try this again.
             await dependencies.removeSecrets(workspaceId);
           },
@@ -255,7 +241,8 @@ export function createEndedCopies(dependencies: {
       } catch (error) {
         dependencies.logError("[desktop] could not finish an ended copy's removal", error);
         if (stopped) return stopped;
-        if (step === "moving") return refuse("failed", failed(what));
+        if (step === "moving")
+          return refuse("failed", failed(action === "trash" ? "this copy" : "this copy's History"));
         if (step === "closing")
           return refuse("failed", "dohc couldn't close this copy, so nothing changed. Try again.");
         return {
@@ -272,24 +259,31 @@ export function createEndedCopies(dependencies: {
   }
 
   return {
-    /** Undoes, at startup, the marks of moves that dohc stopped before the files left. */
+    /**
+     * Undoes, at startup, the mark of a move to the trash when the copy is
+     * whole: dohc stopped before it left, or the person put it back. Keeping
+     * the files is a choice to leave the share, so its mark stays.
+     */
     async restoreInterrupted(): Promise<void> {
-      for (const { workspaceId } of dependencies.listWorkspaces())
-        await exclusive(workspaceId, () => undoInterrupted(workspaceId)).catch((error: unknown) =>
-          dependencies.logError("[desktop] could not check an ended copy's folder", error),
-        );
+      for (const { workspaceId, rootPath } of dependencies.listWorkspaces()) {
+        const marked = () => {
+          const view = dependencies.findWorkspace(workspaceId)?.shareView;
+          return view?.detached === "trash" ? view : null;
+        };
+        if (!marked()) continue;
+        await exclusive(workspaceId, async () => {
+          const whole = await dependencies
+            .folderIdentity({ workspaceId, rootPath })
+            .catch(() => null);
+          const view = marked();
+          if (whole !== null && view) await unmark(workspaceId, view);
+        });
+      }
     },
 
-    /**
-     * Lets Remove from list wait its turn, so one copy never leaves twice at
-     * once. A copy still whole after an interrupted move, such as one whose
-     * drive came back later, leaves the way any copy does.
-     */
+    /** Lets Remove from list wait its turn, so one copy never leaves twice at once. */
     async removeFromList(workspaceId: string, forget: () => Promise<void>): Promise<void> {
-      const refused = await exclusive(workspaceId, async () => {
-        await undoInterrupted(workspaceId);
-        await forget();
-      });
+      const refused = await exclusive(workspaceId, forget);
       if (refused) throw new Error(refused.reason);
     },
 
@@ -318,31 +312,14 @@ export function createEndedCopies(dependencies: {
     },
 
     /** Moves the whole folder. */
-    trash: (input: EndedCopyActionInput) =>
-      act(input, "this copy", async (workspace, nativeRoot, view) => {
-        await dependencies.forgottenShareViews.remember(workspace, view);
-        try {
-          await dependencies.trashItem(nativeRoot);
-        } catch (error) {
-          await dependencies.forgottenShareViews
-            .drop(workspace.workspaceId)
-            .catch((dropError: unknown) =>
-              dependencies.logError("[desktop] could not drop a copy's record", dropError),
-            );
-          throw error;
-        }
-      }),
+    trash: (input: EndedCopyActionInput) => act(input, "trash"),
 
     /**
      * Leaves every file and takes away what made the folder a copy: its
      * `.dohc`, its record and its place in the list. Opened again, the folder
      * is a new workspace with its own id.
      */
-    keep: (input: EndedCopyActionInput) =>
-      act(input, "this copy's History", async (workspace, nativeRoot) => {
-        await dependencies.forgottenShareViews.drop(workspace.workspaceId);
-        await dependencies.trashItem(join(nativeRoot, ".dohc"));
-      }),
+    keep: (input: EndedCopyActionInput) => act(input, "keep"),
   };
 }
 

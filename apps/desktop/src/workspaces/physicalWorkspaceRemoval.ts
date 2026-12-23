@@ -14,7 +14,7 @@ export interface MissingWorkspace {
   assertMissing(): void;
 }
 
-export const folderIsMissing = (error: unknown): boolean =>
+const folderIsMissing = (error: unknown): boolean =>
   ["ENOENT", "ENOTDIR"].includes((error as NodeJS.ErrnoException | null)?.code ?? "");
 
 export function createPhysicalWorkspaceRemoval<
@@ -77,7 +77,7 @@ export function createWorkspaceForget<
   currentBinding(workspaceId: string): WorkspaceAuthorityBinding<Workspace>;
   findWorkspace(workspaceId: string): Workspace | null;
   removePhysicalWorkspace: ReturnType<typeof createPhysicalWorkspaceRemoval<Workspace>>;
-  forgottenShareViews: Pick<ForgottenShareViews, "remember" | "has">;
+  forgottenShareViews: Pick<ForgottenShareViews, "remember">;
   // What the server says now about the grant of a copy whose folder is gone.
   shareStanding(workspaceId: string, view: ShareViewIdentity): Promise<ShareStanding>;
   removeSecrets(workspaceId: string): Promise<void>;
@@ -103,11 +103,8 @@ export function createWorkspaceForget<
     // the person answered: the share can open again while they decide.
     const confirmEnded = async () => {
       const view = dependencies.findWorkspace(workspaceId)?.shareView;
-      // Files that left by the person's choice need no second answer. When dohc
-      // stopped while moving them, they may still be whole on a drive that
-      // comes back. A saved record lets them open as the share again.
-      if (!view || view.detached === "moved") return;
-      if (view.detached && (await dependencies.forgottenShareViews.has(workspaceId))) return;
+      // Moving or keeping a copy settled its record before any file moved.
+      if (!view || view.detached) return;
       const standing =
         view.ended === true ? await dependencies.shareStanding(workspaceId, view) : "open";
       if (standing !== "removed")
@@ -134,7 +131,7 @@ export function createWorkspaceForget<
   return async function forgetWorkspace(workspaceId: string): Promise<void> {
     // The person agreed to delete these when they moved or kept the copy. Only
     // this row still names them, so it stays until they are gone.
-    if (dependencies.findWorkspace(workspaceId)?.shareView?.detached === "moved")
+    if (dependencies.findWorkspace(workspaceId)?.shareView?.detached)
       await dependencies.removeSecrets(workspaceId);
     const binding = bindingOf(workspaceId);
     // A forgotten share view's folder opens as that share again. Its record
@@ -143,9 +140,8 @@ export function createWorkspaceForget<
     // workspace listed.
     const rememberShareView = async () => {
       const shareView = dependencies.findWorkspace(workspaceId)?.shareView;
-      // A copy that left keeps the record its action chose: none for kept files.
-      // What is at its path now is those files or another folder. A whole copy
-      // lost its mark before this ran.
+      // Moving or keeping a copy already chose its record: none for kept files.
+      // Another folder can be at its path by now.
       if (!shareView || shareView.detached) return;
       await dependencies.forgottenShareViews.remember(
         { workspaceId, rootPath: binding!.canonicalRootPath },
