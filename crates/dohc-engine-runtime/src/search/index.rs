@@ -961,8 +961,14 @@ mod tests {
             let path = scratch.path().join("engine.db");
             drop(dohc_engine_storage::EngineStore::open(&path, 1).unwrap());
             let conn = Connection::open(path).unwrap();
-            conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF; BEGIN")
+                .unwrap();
             Self { scratch, conn }
+        }
+
+        /// Empty the home again, which is much faster than opening another one.
+        fn reset(&self) {
+            self.conn.execute_batch("ROLLBACK; BEGIN").unwrap();
         }
 
         fn policy(&self, text: &str) {
@@ -1212,19 +1218,19 @@ mod tests {
             )
             .unwrap();
         };
-        let quiet = Home::new();
-        seed(&quiet);
+        let home = Home::new();
+        seed(&home);
         let chat_search = || {
             let query = crate::search::query_chat_messages_granular_bounded;
-            query(&quiet.conn, "w", "Sam", 100, 10_000).unwrap()
+            query(&home.conn, "w", "Sam", 100, 10_000).unwrap()
         };
-        let steps = quiet.build(|_| assert!(chat_search().incomplete));
+        let steps = home.build(|_| assert!(chat_search().incomplete));
         assert!(!chat_search().incomplete);
         assert_eq!(chat_search().results.len(), 2);
         assert!(steps > 10, "a build this size takes many steps: {steps}");
 
         for at in 1..=steps {
-            let home = Home::new();
+            home.reset();
             seed(&home);
             home.build(|step| {
                 if step == at {
@@ -1257,18 +1263,19 @@ mod tests {
 
     #[test]
     fn a_policy_that_breaks_or_changes_during_a_build_starts_it_over() {
+        let home = Home::new();
         let seed = || {
-            let home = Home::new();
+            home.reset();
             home.policy(VALID_POLICY);
             for name in ["a", "b", "c"] {
                 home.put("snapshots", name, &format!("{name}.md"), Some(name));
             }
-            home
         };
-        let steps = seed().build(|_| {});
+        seed();
+        let steps = home.build(|_| {});
         for at in 1..steps {
             // Broken for one write, which leaves no row, then valid again.
-            let home = seed();
+            seed();
             home.build(|step| {
                 if step == at {
                     home.policy("not a policy [");
@@ -1283,7 +1290,7 @@ mod tests {
             );
 
             // Still broken at the end: certified as such, and repaired later.
-            let home = seed();
+            seed();
             home.build(|step| {
                 if step == at {
                     home.policy("not a policy [");
