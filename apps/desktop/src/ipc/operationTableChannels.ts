@@ -267,6 +267,7 @@ export const OPERATION_TABLE_CHANNELS = {
   settleShareProposal: "desktop:settle-share-proposal",
   shareChatChannel: "desktop:share-chat-channel",
   sharedRoom: "desktop:shared-room",
+  moveSharedWidgets: "desktop:move-shared-widgets",
   startChannelThread: "desktop:start-channel-thread",
   startT3CodeThread: "desktop:start-t3-code-thread",
   startUsageRecord: "desktop:start-usage-record",

@@ -11,7 +11,7 @@ const names: EngineMomentAuthorNames = {
     automationId.startsWith("collection:")
       ? { name: `Named ${automationId}`, collection: "Tasks" }
       : null,
-  automationPerson: (userId) => (userId === "owner" ? null : `${userId}@example.com`),
+  accountPerson: (userId) => (userId === "owner" ? null : `${userId}@example.com`),
   named: (author) => `${author.userId}@example.com (Edit)`,
   presentations: (authors) =>
     authors.map((author, index) => ({ group: `${author.kind}-${index}`, hue: null, self: false })),

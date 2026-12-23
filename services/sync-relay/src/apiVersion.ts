@@ -28,6 +28,7 @@ const ENGINE_ROUTES: ReadonlySet<SyncRelayRoute["route"]> = new Set([
   "share-blob",
   "share-proposals",
   "share-collection-writes",
+  "share-canvas-moves",
   "live-notes",
 ]);
 

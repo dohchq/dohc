@@ -38,7 +38,7 @@ The person invited sees the Room's whole history, including messages that quote 
 
 The owner chose on 2026-12-22 to keep saved searches, filters and web widgets out of recipient copies, including earlier layouts that Edit can read. This applies to new deliveries on existing shares too. Recipients can filter for themselves. Two views of the same list can start with the same rows. A saved filter never restricts the records a person may read. The owner keeps the original layout and its history. Older servers and copies already delivered can still show those details.
 
-The person invited can't rearrange the canvas in the first version, even at Edit: the relay refuses a recipient's change to the layout file, because a raw layout edit can cut the owner's canvas off from its Room. Edit recipients still edit pages on the canvas and rows in included lists.
+The person invited at Edit can move and resize the widgets open to them, including the Room's, and nothing else in the layout. The relay still refuses their change to the layout file, because a raw layout edit can cut the owner's canvas off from its Room. See [moving widgets](../security-boundaries.md#edit-can-move-widgets-on-a-shared-canvas). Edit recipients still edit pages on the canvas and rows in included lists.
 
 A recipient can build a personal app on an included list. The app runs only the operations the owner granted. Building your own app on someone else's list moves from membership onto Share. At Edit, they can offer that app to the canvas's owner as a change proposal of its source. The offer runs nothing and grants nothing. The owner sees which lists it asks for, accepts or declines, and reviews the app before it opens.
 
@@ -69,7 +69,7 @@ A Document Collection's records are the `.md` files directly in its folder. The 
 - The owner can include a reviewed app build for an existing named canvas recipient in Manage apps. The recipient opens it from its widget in the shared view. Each level change reissues the same approved build for the grant's new generation. A recipient needs a fresh launch and can use only the list operations that both the app and the current grant allow. See [the canvas app boundary](../security-boundaries.md#a-named-canvas-recipient-runs-an-approved-build).
 - Rows a list stamps with a grant's id belong to that grant. Ending a share and sharing again mints a new grant, and operations that filter rows by the caller's grant no longer reach rows stamped with the old one.
 - The share operation grants only the canvas's own Room: a channel, not a direct message, whose folder is the canvas folder and which the owner's log names. On its own, the chat lane accepts direct messages and channels the relay hasn't seen yet.
-- In a canvas shared by name, the recipient's agent reads the canvas's pages and files, uses the list operations the owner granted and, at Edit, changes existing pages and saves existing text files, through the same operations as the shared view. It can't create, move or delete files, or post in the Room.
+- In a canvas shared by name, the recipient's agent reads the canvas's pages and files, uses the list operations the owner granted and, at Edit, changes existing pages, saves existing text files and moves widgets open to it, through the same operations as the shared view. It can't create, move or delete files, move the Room's widget, or post in the Room.
 
 ## Considered options
 
@@ -90,5 +90,4 @@ A Document Collection's records are the `.md` files directly in its folder. The 
   - Lists on a canvas shared by link.
   - Images in an included Document Collection's records, and changing which lists a share includes.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.
-  - Rearranging a shared canvas as a recipient, through a narrow arrange operation rather than raw layout edits.
   - A way to remove or detach a copy whose share or membership ended.

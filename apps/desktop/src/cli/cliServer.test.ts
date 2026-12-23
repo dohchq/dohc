@@ -104,6 +104,7 @@ import {
   type CliOpenedWorkspace,
   type CliWorkspaceContext,
 } from "./cliServer";
+import { receivedRevision } from "./canvas";
 import { resolveCliWorkspace, secretHash } from "./socketAdmission";
 import { agentWriteAuthor, workspaceRequesters } from "./desktopCliServer";
 import {
@@ -2861,7 +2862,7 @@ describe("CLI socket server", () => {
     };
     context.writeFiles = vi.fn();
     await expect(invokeAny("canvasUpdate", { ...widget, view: { kind: "table" } })).rejects.toThrow(
-      /read-only/,
+      /only a widget's bounds/,
     );
     await expect(invokeAny("canvasRemove", widget)).rejects.toThrow(/read-only/);
     expect(context.writeFiles).not.toHaveBeenCalled();
@@ -2870,6 +2871,68 @@ describe("CLI socket server", () => {
     };
     await expect(invokeAny("canvasRead", reader)).rejects.toThrow(/ended/);
     await expect(invokeAny("canvasList", reader)).rejects.toThrow(/ended/);
+  });
+
+  it("moves a received widget through the server, from the bounds its revision names", async () => {
+    callerRunSecret = undefined;
+    registryWorkspace.readOnly = context.readOnly = true;
+    const id = "311cc01e-efad-4dd1-8f21-78ed4ec9492f";
+    const folder = `canvas-${id}`;
+    const widgetId = "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71";
+    const bounds = { x: -12.5, y: 0.1, width: 540, height: 560 };
+    const to = { ...bounds, x: 300 };
+    const reference = "A".repeat(43);
+    context.receivedCanvas = async () => ({
+      title: "Market",
+      folder,
+      references: [reference],
+      widgets: [{ id: widgetId, bounds, reference, revision: receivedRevision(bounds) }],
+    });
+    const move = vi.fn(async () => true);
+    context.moveReceivedWidgets = move;
+    context.writeFiles = vi.fn();
+    const request = { cwd: workspaceRoot, actor: "agent" as const, widgetId, bounds: to };
+    const revision = receivedRevision(bounds);
+    const moved = await invokeAny("canvasUpdate", { ...request, revision });
+    expect(moved).toEqual({
+      title: "Market",
+      widgetId,
+      bounds: to,
+      revision: receivedRevision(to),
+    });
+    expect(move).toHaveBeenCalledExactlyOnceWith({
+      canvasId: id,
+      moves: [{ id: widgetId, from: bounds, to }],
+    });
+    // The local copy can lag, so the next move starts from the answer.
+    await invokeAny("canvasUpdate", { ...request, revision: receivedRevision(to), bounds });
+    expect(move).toHaveBeenLastCalledWith({
+      canvasId: id,
+      moves: [{ id: widgetId, from: to, to: bounds }],
+    });
+    move.mockClear();
+    for (const refused of [
+      { ...request, revision, widgetId: "00000000-0000-4000-8000-000000000000" },
+      { ...request, revision: "f".repeat(64) },
+    ])
+      await expect(invokeAny("canvasUpdate", refused)).rejects.toThrow(
+        /wasn't found or has changed/,
+      );
+    await expect(
+      invokeAny("canvasUpdate", { ...request, revision, view: { kind: "table" } }),
+    ).rejects.toThrow(/only a widget's bounds/);
+    expect(move).not.toHaveBeenCalled();
+    move.mockResolvedValueOnce(false);
+    await expect(invokeAny("canvasUpdate", { ...request, revision })).rejects.toThrow(
+      /wasn't found or has changed/,
+    );
+    registryWorkspace.joined = context.joined = true;
+    move.mockClear();
+    await expect(invokeAny("canvasUpdate", { ...request, revision })).rejects.toThrow(
+      /in a folder others share with you/,
+    );
+    expect(move).not.toHaveBeenCalled();
+    expect(context.writeFiles).not.toHaveBeenCalled();
   });
 
   it("keeps a received save off the owner file writer and refuses create, batch and unpinned requests", async () => {

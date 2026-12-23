@@ -146,7 +146,7 @@ export {
   UpdateCheckResult,
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
-import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
+import { CanvasFolder, MoveWidgets } from "@dohc/workspace-contracts/canvas";
 import type { OperationBridge, OperationTable } from "./operationTable";
 import type { OperationTablesBridge } from "./operationTables";
 import type { WindowEventBridge, WindowEventTable } from "./windowEventTable";
@@ -4585,6 +4585,8 @@ export const WorkspaceActivityEvent = z
     summaryChanged: z.literal(true).optional(),
     chatChanged: z.literal(true).optional(),
     liveDocumentStopped: z.string().min(1).optional(),
+    // The server holds a change this person's agent made to a share: pull it.
+    pullShare: z.literal(true).optional(),
   })
   .strict();
 export type WorkspaceActivityEvent = z.infer<typeof WorkspaceActivityEvent>;
@@ -7159,6 +7161,12 @@ export type SharedRoom = z.infer<typeof SharedRoom>;
 export const SharedRoomResult = z.object({ room: SharedRoom.nullable() });
 export type SharedRoomResult = z.infer<typeof SharedRoomResult>;
 
+export const MoveSharedWidgetsPayload = MoveWidgets.extend({ workspaceId: WORKSPACE_ID });
+export type MoveSharedWidgetsPayload = z.infer<typeof MoveSharedWidgetsPayload>;
+// False: a widget changed since the bounds the request named, so nothing moved.
+export const MoveSharedWidgetsResult = z.object({ moved: z.boolean() });
+export type MoveSharedWidgetsResult = z.infer<typeof MoveSharedWidgetsResult>;
+
 export const sharedViewAccessOperations = {
   openSharedView: {
     capabilityId: "share.view.open",
@@ -7242,6 +7250,16 @@ export const sharedViewAccessOperations = {
     scope: "workspace",
     channel: "desktop:send-shared-room-posts",
     payload: WorkspaceIdPayload,
+    guard: "active-workspace",
+    inactiveMessage: "This shared canvas is no longer open in this window.",
+  },
+  // Moves widgets on the owner's canvas. The server checks each one.
+  moveSharedWidgets: {
+    capabilityId: "canvas.widget.update",
+    scope: "workspace",
+    channel: "desktop:move-shared-widgets",
+    payload: MoveSharedWidgetsPayload,
+    result: MoveSharedWidgetsResult,
     guard: "active-workspace",
     inactiveMessage: "This shared canvas is no longer open in this window.",
   },

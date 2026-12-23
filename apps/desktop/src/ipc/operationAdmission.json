@@ -173,6 +173,7 @@
   "desktop:check-shared-view-access": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "sharedViewsIpc.withRendererWorkspaceOperation" }, "capability": "share.access.read" },
   "desktop:shared-room": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "share.access.read" },
   "desktop:send-shared-room-posts": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.reply" },
+  "desktop:move-shared-widgets": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "canvas.widget.update" },
   "desktop:take-workspace-path-open-failures": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.open.failures.take" },
   "desktop:retry-workspace-path-open": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "workspace.open.retry" },
   "desktop:engine-ydoc-wait-admission": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "engineYDocSessionIpc.waitForAdmission" }, "capability": "document.shared.admission.wait" },

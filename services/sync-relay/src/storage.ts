@@ -171,6 +171,7 @@ import * as accountWorkspaceStorage from "./storage/accountWorkspaces";
 import * as operationRecordStorage from "./storage/operationRecords";
 import * as chatWakeStorage from "./storage/chatWakes";
 import * as accountFeedStorage from "./storage/accountFeed";
+import * as canvasMoveStorage from "./storage/canvasMoves";
 import * as collectionWriteStorage from "./storage/collectionWrites";
 import * as ownerCollectionWriteStorage from "./storage/ownerCollectionWrites";
 import * as automationPressStorage from "./storage/automationPresses";
@@ -1626,6 +1627,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   commitCollectionWrite(input: collectionWriteStorage.CommitCollectionWriteInput) {
     return collectionWriteStorage.commitCollectionWrite(this, input);
+  }
+
+  commitCanvasMoves(input: canvasMoveStorage.CommitCanvasMovesInput) {
+    return canvasMoveStorage.commitCanvasMoves(this, input);
   }
 
   checkPersonalCollectionWriter(

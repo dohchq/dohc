@@ -7,6 +7,7 @@ import { ShareUnavailableError } from "@dohc/workspace-contracts/relay";
 import { describe, expect, it, vi } from "vitest";
 import { relayApiFetch } from "../workspaces/sharedChannels";
 import { fetchShareViewInfo } from "../workspaces/shareViewInfo";
+import { receivedRevision } from "./canvas";
 import { readReceivedCanvas } from "./receivedCanvas";
 
 it.each(["view", "comment", "edit"] as const)(
@@ -87,7 +88,14 @@ it.each(["view", "comment", "edit"] as const)(
         title: "Market",
         folder,
         references: [references[0]],
-        widgets: [{ id: cards[1]!.id, bounds, reference: references[0] }],
+        widgets: [
+          {
+            id: cards[1]!.id,
+            bounds,
+            reference: references[0],
+            ...(access === "edit" ? { revision: receivedRevision(bounds) } : {}),
+          },
+        ],
       });
       expect(result.links.map((link) => link.open)).toEqual([
         { to: "file", path: page },
@@ -152,7 +160,12 @@ it.each(["view", "comment", "edit"] as const)(
       session.describeList.mockResolvedValue(list);
       const selected = await readReceivedCanvas(lists, references.slice(0, 2));
       expect(selected.canvas.widgets).toEqual(
-        [1, 2].map((i) => ({ id: cards[i]!.id, bounds, reference: references[i - 1] })),
+        [1, 2].map((i) => ({
+          id: cards[i]!.id,
+          bounds,
+          reference: references[i - 1],
+          ...(access === "edit" ? { revision: receivedRevision(bounds) } : {}),
+        })),
       );
       expect(session.describeList).toHaveBeenCalledTimes(1);
       expect(selected.lists.get(datasetId)).toEqual({

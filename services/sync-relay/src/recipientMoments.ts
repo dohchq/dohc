@@ -21,8 +21,9 @@ export interface ProposalMomentContext {
   // record.
   summary: string | null;
   // The named recipient or Edit link of a direct write, which only the
-  // relay's collection-file origin may carry, or the personal agent its
-  // personal-collection origin carries. Null for an accepted proposal.
+  // relay's collection-file origin may carry, the personal agent its
+  // personal-collection origin carries, or the person who moved a shared
+  // canvas's widgets. Null for an accepted proposal.
   author: DirectWriteMomentAuthor | null;
 }
 
@@ -55,7 +56,18 @@ export interface PersonalMomentAuthor {
   onBehalfOf: string;
 }
 
-export type DirectWriteMomentAuthor = NamedMomentAuthor | LinkMomentAuthor | PersonalMomentAuthor;
+// A person by account id alone. Engines take a name only from the relay's own
+// record of the row, so the log entry carries none.
+export interface HumanMomentAuthor {
+  kind: "human";
+  humanId: string;
+}
+
+export type DirectWriteMomentAuthor =
+  | NamedMomentAuthor
+  | LinkMomentAuthor
+  | PersonalMomentAuthor
+  | HumanMomentAuthor;
 
 export type ProposalMomentResult =
   | { ok: true; payload: Record<string, unknown>; blobSha256: string }

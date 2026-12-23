@@ -253,6 +253,8 @@ import { localStateOpened, LocalStateUnavailableError } from "./workspaces/works
 import { createRemoteDatasetReplicaSource } from "./workspaces/remoteDatasetReplica";
 import { createDatasetHandler } from "./ipc/datasetIpc";
 import { numberMarks } from "@dohc/workspace-contracts/typed-number";
+import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
+import { moveReceivedWidgets } from "./workspaces/moveReceivedWidgets";
 import { datasetOperations } from "./ipc/datasetOperations";
 import { type DatasetPlace, runDesktopDataset } from "@dohc/cli/dataset";
 import { createHash } from "node:crypto";
@@ -8285,6 +8287,26 @@ async function withReceivedRelay<Result>(
   });
 }
 
+async function moveWidgetsInShare(
+  workspaceId: string,
+  moves: MoveWidgets,
+  signal: AbortSignal,
+): Promise<boolean> {
+  await warmCredentialCache();
+  return await workspaceAuthorities.withAuthority(workspaceId, async (lease) => {
+    const view = canonicalWorkspaceFor(lease).shareView;
+    const credentials = cachedCredentials;
+    if (!view || view.ended || !joinedByAccount(view, credentials))
+      throw new Error("Open the shared canvas with the account that received it.");
+    return await moveReceivedWidgets(
+      (path, init) => relayShareJsonWithCredentials(credentials, path, init),
+      view.shareId,
+      moves,
+      signal,
+    );
+  });
+}
+
 const pushShareViewChat = (workspaceId: string): Promise<unknown> =>
   withReceivedRelay<unknown>(workspaceId, shareViewChatPush);
 
@@ -8734,6 +8756,12 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
 const cliOptions = (doors: AgentDoors): CliOptions => ({
   appOpen: (workspaceId, widgetId) => appViews?.placementOpen(workspaceId, widgetId),
   receivedCanvas: async (operation) => (await receivedCanvasForAgent(operation)).canvas,
+  moveReceivedWidgets: async (operation, moves) => {
+    const { workspaceId } = operation.workspace;
+    const moved = await moveWidgetsInShare(workspaceId, moves, operation.signal);
+    if (moved) sendRendererActivity({ workspaceId, paths: [], pullShare: true });
+    return moved;
+  },
   receivedFiles: receivedFilesForAgent,
   saveReceivedFile: async (operation, file) => {
     const result = await saveReceivedText(
@@ -14150,6 +14178,7 @@ function registerIpcHandlers(): AgentDoors {
         linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
       ),
     sendLinkedRoomPosts: linkedRoomSync.send,
+    moveReceivedWidgets: moveWidgetsInShare,
     fetchShareViewReach,
     probeShareViewLog,
     usableRoot,

@@ -40,6 +40,7 @@ export const WidgetBounds = z.strictObject({
   width: z.number().min(240).max(8000),
   height: z.number().min(160).max(8000),
 });
+export type WidgetBounds = z.infer<typeof WidgetBounds>;
 const placed = {
   z: z.int().nonnegative(),
   bounds: WidgetBounds,
@@ -238,10 +239,13 @@ export const CanvasListResult = z.strictObject({
 export const CanvasReadInput = z.strictObject({
   canvas: CanvasFolder.optional(),
 });
-/** A hash of the saved card, so an edit can tell when someone changed it. */
+/**
+ * Says which state of a widget an edit was made from, so it can tell when someone changed it: a
+ * hash of the saved card at home, and only its bounds on a canvas received from someone else.
+ */
 export const WidgetRevision = z.string().regex(/^[a-f\d]{64}$/);
-// A canvas received from someone else never carries `view`, `revision` or
-// `occupied`: a saved search or filter is its owner's.
+// A canvas received from someone else never carries `view` or `occupied`: a
+// saved search or filter is its owner's. It has `revision` only with Edit.
 export const CanvasReadResult = z.strictObject({
   title: z.string(),
   folder: z.string(),
@@ -437,6 +441,45 @@ export const ArrangeCanvas = CanvasEdit.extend({
   return ids.length > 0 && new Set(ids).size === ids.length;
 });
 export type ArrangeCanvas = z.infer<typeof ArrangeCanvas>;
+
+/**
+ * What a person invited to a canvas may ask of its layout: new bounds for
+ * widgets already on it, each with the bounds they last saw. It names nothing
+ * else, so it can't add, remove or repoint a widget, or reach the Room's link.
+ */
+export const MoveWidgets = z.strictObject({
+  canvasId: z.uuid(),
+  moves: z
+    .array(z.strictObject({ id: z.uuid(), from: WidgetBounds, to: WidgetBounds }))
+    .min(1)
+    .max(256)
+    .refine((moves) => new Set(moves.map((move) => move.id)).size === moves.length),
+});
+export type MoveWidgets = z.infer<typeof MoveWidgets>;
+
+const sameBounds = (a: WidgetBounds, b: WidgetBounds) =>
+  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+
+/**
+ * The layout with every move made, the same layout when each was made already,
+ * or a conflict when a widget is gone or has other bounds now. Only `bounds`
+ * changes, so a caller can pass the owner's own saved copy.
+ */
+export function moveWidgets(disk: Layout, moves: MoveWidgets["moves"]): Layout {
+  const wanted = new Map(moves.map((move) => [move.id, move]));
+  let changed = false;
+  const cards = disk.cards.map((card) => {
+    const move = wanted.get(card.id);
+    if (!move) return card;
+    wanted.delete(card.id);
+    if (sameBounds(card.bounds, move.to)) return card;
+    if (!sameBounds(card.bounds, move.from)) throw new LayoutConflict();
+    changed = true;
+    return { ...card, bounds: move.to };
+  });
+  if (disk.deleted || wanted.size) throw new LayoutConflict();
+  return changed ? { ...disk, cards } : disk;
+}
 
 /** A single Add can offer Undo only for the placement this write inserted.
  * A duplicate or replay also succeeds, but leaves the layout alone. */

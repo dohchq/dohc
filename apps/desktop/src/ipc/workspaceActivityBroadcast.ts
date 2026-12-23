@@ -13,6 +13,7 @@ export interface WorkspaceActivityScope {
   summaryChanged?: true;
   chatChanged?: true;
   liveDocumentStopped?: string;
+  pullShare?: true;
 }
 
 /** Independent capture and observation wakes share one bounded IPC window. */
@@ -125,6 +126,7 @@ export function workspaceActivityPayload(scope?: WorkspaceActivityScope): Worksp
     ...(scope.summaryChanged ? { summaryChanged: true } : {}),
     ...(scope.chatChanged ? { chatChanged: true } : {}),
     ...(scope.liveDocumentStopped ? { liveDocumentStopped: scope.liveDocumentStopped } : {}),
+    ...(scope.pullShare ? { pullShare: true } : {}),
   };
 }
 

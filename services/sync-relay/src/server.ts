@@ -48,6 +48,7 @@ import {
 import type { ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
+import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
 import {
   createCollectionWriteRateLimiter,
   createCollectionWriteRoutes,
@@ -207,7 +208,7 @@ import {
   type AuthorizedShareAction,
   type ShareAction,
 } from "./shareAuthorization";
-import { errorResponse, invalidLinkCapability, notFound, relayError } from "./errors";
+import { errorResponse, invalidLinkCapability, notFound, RelayError, relayError } from "./errors";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { serverLogLine } from "./serverLogWords";
 
@@ -1231,6 +1232,35 @@ export function createSyncRelayHandler({
     requireShareAction,
     shareActionGuard,
   );
+
+  const respondToCanvasMoves = createCanvasMoveRoutes({
+    storage,
+    lookupUserDisplayName,
+    nowMs,
+    newId,
+    claimPendingShares,
+    // The checks that open the app's own page, so a widget moves only while its app opens.
+    opensApp(at, reference) {
+      const publicationId = canvasAppFor(storage as StorageContext, at.grantId, reference);
+      if (!publicationId || !datasetHost || !respondToCanvasApp) return false;
+      try {
+        const app = datasetHost.servedPublication(
+          {
+            kind: "named",
+            ...at,
+            canvas: { reference, sessionId: "" },
+            launch: { authorizeOperation() {}, async recheck() {} },
+          },
+          publicationId,
+        );
+        return !!app && !app.local && app.authority.caller.kind === "named";
+      } catch (error) {
+        if (error instanceof DatasetHostError) return false;
+        if (error instanceof RelayError && error.statusCode < 500) return false;
+        throw error;
+      }
+    },
+  });
 
   const respondToCollectionWrites = createCollectionWriteRoutes({
     storage,
@@ -2303,6 +2333,8 @@ export function createSyncRelayHandler({
       respondToShareProposals(request, route, actor.userId),
     "share-collection-writes": (request, route, actor) =>
       respondToCollectionWrites(request, route, actor.userId),
+    "share-canvas-moves": (request, route, actor) =>
+      respondToCanvasMoves(request, route, actor.userId),
     "share-automation-presses": (request, route, actor) =>
       automationPresses.respondToSharePress(request, route.shareId, actor.userId),
     "share-presence": (request, route, actor) =>

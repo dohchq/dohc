@@ -601,18 +601,11 @@ export async function resolveWorkReferencesInWorkspace(
   },
 ): Promise<Map<string, { target: WorkTarget; path: string | null }>> {
   const references = input.references.filter(validReference);
-  const rows = references.length
-    ? storage.db
-        .prepare(
-          `SELECT target_json FROM sync_relay_work_references WHERE workspace_id=? AND reference IN (${references.map(() => "?").join(",")})`,
-        )
-        .all(input.workspaceId, ...references)
-    : [];
-  const datasetAccess = await prepareDatasetAccess(
+  const datasetAccess = await prepareReferences(
     storage,
     input.workspaceId,
     input.reader,
-    rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
+    references,
   );
   await input.recheck();
   return storage.readLiveAuthority(() => {
@@ -624,6 +617,48 @@ export async function resolveWorkReferencesInWorkspace(
     }
     return found;
   });
+}
+
+/**
+ * Prepares the check of which files and lists on a canvas one grant of a
+ * signed-in person opens as widgets. Dataset proofs load here, so the check
+ * itself can run inside the write that relies on it.
+ */
+export async function prepareReferenceAccess(
+  storage: StorageContext,
+  input: { workspaceId: string; userId: string; grantId: string; references: readonly string[] },
+): Promise<(reference: string) => boolean> {
+  const { workspaceId, userId, grantId, references } = input;
+  const reader = { kind: "user", userId, grantId } as const;
+  const datasetAccess = await prepareReferences(storage, workspaceId, reader, references);
+  return (reference) => {
+    const read = authorizedReference(storage, reference, reader, datasetAccess);
+    return (
+      read?.workspaceId === workspaceId &&
+      (read.target.kind === "file" || read.target.kind === "transactionalCollection")
+    );
+  };
+}
+
+function prepareReferences(
+  storage: StorageContext,
+  workspaceId: string,
+  reader: WorkReferenceReader,
+  references: readonly string[],
+): Promise<DatasetReferenceAccess> {
+  const rows = references.length
+    ? storage.db
+        .prepare(
+          `SELECT target_json FROM sync_relay_work_references WHERE workspace_id=? AND reference IN (${references.map(() => "?").join(",")})`,
+        )
+        .all(workspaceId, ...references)
+    : [];
+  return prepareDatasetAccess(
+    storage,
+    workspaceId,
+    reader,
+    rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
+  );
 }
 
 function resolveIn(

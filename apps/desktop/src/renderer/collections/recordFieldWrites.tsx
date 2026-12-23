@@ -18,6 +18,7 @@ import { CopyButton } from "../ui/CopyButton";
 import { OpenExternallyLink } from "../fileInspectorUi";
 import { ShellErrorReporter } from "../shell/useShellError";
 import { addSelectOption } from "./schemaAuthoring";
+import { settleSharedMoves } from "../canvas/unsentSharedMoves";
 import { rewriteCollectionSchema } from "./schemaWrite";
 
 // The global host keeps accepted edits alive when navigation unmounts a page.
@@ -986,8 +987,10 @@ function unsavedValueText(value: unknown): string {
       );
 }
 
-// Opening another workspace revokes the session its queued document edits still need.
+// Opening another workspace revokes the session its queued document edits and moved
+// widgets still need.
 export async function settlePreviousWorkspace(workspaceId: string, cancelled: () => boolean) {
+  await settleSharedMoves(COLLECTION_WRITE_STALL_MS);
   const settled = await settleCollectionFieldWrites(workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });

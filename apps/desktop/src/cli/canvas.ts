@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstat, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetColumnFields } from "@dohc/security-contract/dataset";
-import { WorkCard } from "@dohc/workspace-contracts/canvas";
+import { WidgetBounds, WorkCard } from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import {
@@ -372,6 +372,47 @@ async function receivedCanvas(context: CliWorkspaceContext, requested?: string) 
   return canvas;
 }
 
+/**
+ * A widget's revision on a canvas someone shared: its bounds, packed as four doubles. An agent
+ * there can change only the bounds, and a revision made from the owner's whole card would show
+ * that something hidden changed. The server compares these bounds with the owner's own.
+ */
+export function receivedRevision({ x, y, width, height }: Bounds): string {
+  const bytes = Buffer.alloc(32);
+  [x, y, width, height].forEach((value, i) => bytes.writeDoubleBE(value, i * 8));
+  return bytes.toString("hex");
+}
+
+function receivedBounds(revision: string): Bounds | undefined {
+  const bytes = Buffer.from(revision, "hex");
+  const [x, y, width, height] = [0, 8, 16, 24].map((at) => bytes.readDoubleBE(at));
+  return WidgetBounds.safeParse({ x, y, width, height }).data;
+}
+
+async function moveReceivedWidget(
+  context: CliWorkspaceContext,
+  target: ExistingWidget & { view?: CanvasView; bounds?: Bounds },
+): Promise<CliResultByVerb["canvasUpdate"]> {
+  const { widgetId, bounds } = target;
+  const { title, folder, widgets } = await receivedCanvas(context, target.canvas);
+  if (target.view || !bounds)
+    throw new CliCommandError(
+      "On a canvas someone shared with you, you can change only a widget's bounds. Its owner sets the view.",
+    );
+  if (!context.moveReceivedWidgets) throw new CliCommandError("Reopen this shared canvas.");
+  const from = receivedBounds(target.revision);
+  if (
+    !from ||
+    !widgets.some(({ id }) => id === widgetId) ||
+    !(await context.moveReceivedWidgets({
+      canvasId: folder.slice("canvas-".length),
+      moves: [{ id: widgetId, from, to: bounds }],
+    }))
+  )
+    throw new CliCommandError("This widget wasn't found or has changed. Read the canvas again.");
+  return { title, widgetId, bounds, revision: receivedRevision(bounds) };
+}
+
 export async function listCanvases(
   context: CliWorkspaceContext,
   options: CliServerOptions,
@@ -529,6 +570,7 @@ export async function updateWidget(
 ): Promise<CliResultByVerb["canvasUpdate"]> {
   if (!target.view && !target.bounds)
     throw new CliCommandError("Nothing to change. Pass view, bounds or both.");
+  if (context.readOnly) return moveReceivedWidget(context, target);
   return withOwnedCanvasLayout(context, options, target.canvas, async (layout, _folder, check) => {
     const card = savedWidget(layout, target);
     const view = target.view

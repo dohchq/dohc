@@ -13,6 +13,7 @@ import {
 } from "./bridgeContract";
 import { registerOperations } from "./operationTable";
 import type { LinkedRoom } from "../workspaces/linkedRoom";
+import type { MoveWidgets } from "@dohc/workspace-contracts/canvas";
 import {
   engineStoreRefusalDetailOf,
   engineStoreRefusalOf,
@@ -112,6 +113,12 @@ export function registerSharedViewsIpcHandlers<
   // Pushes this view's Room: Try again sends its unsent posts while the Room
   // takes them.
   sendLinkedRoomPosts(workspaceId: string, mode: RoomPushMode): Promise<unknown>;
+  // False when a widget changed since the bounds a move names.
+  moveReceivedWidgets(
+    workspaceId: string,
+    moves: MoveWidgets,
+    signal: AbortSignal,
+  ): Promise<boolean>;
   fetchShareViewReach: typeof fetchShareViewReach;
   probeShareViewLog: typeof probeShareViewLog;
   usableRoot(path: string): string;
@@ -1490,6 +1497,12 @@ export function registerSharedViewsIpcHandlers<
       sendSharedRoomPosts: async (input, { operation }) => {
         operation.assertCurrent();
         await dependencies.sendLinkedRoomPosts(input.workspaceId, "send");
+      },
+      moveSharedWidgets: async ({ workspaceId, ...moves }, { operation }) => {
+        operation.assertCurrent();
+        const moved = await dependencies.moveReceivedWidgets(workspaceId, moves, operation.signal);
+        operation.assertCurrent();
+        return { moved };
       },
       checkSharedViewAccess: async (input, { event }): Promise<CheckSharedViewAccessResult> => {
         if (checks.has(event.sender)) return { status: "unverified" };

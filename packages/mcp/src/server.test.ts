@@ -78,6 +78,7 @@ const PROFILE_TOOLS = {
     "dohc_create_record",
     "dohc_create_group",
     "dohc_switch_automation",
+    "dohc_update_widget",
   ],
 } as const;
 

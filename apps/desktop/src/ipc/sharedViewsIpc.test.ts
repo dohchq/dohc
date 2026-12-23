@@ -120,6 +120,24 @@ describe("a received canvas's Room", () => {
   });
 });
 
+it("sends a move of this canvas's widgets and says when one changed", async () => {
+  const h = await harness();
+  const bounds = { x: 0, y: 0, width: 400, height: 300 };
+  const moves = {
+    canvasId: "311cc01e-efad-4dd1-8f21-78ed4ec9492f",
+    moves: [{ id: "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71", from: bounds, to: { ...bounds, x: 40 } }],
+  };
+  const { channel } = sharedViewAccessOperations.moveSharedWidgets;
+  const payload = { workspaceId: "existing", ...moves };
+  h.moveWidgets.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  expect(await h.invoke(channel, payload)).toEqual({ moved: true });
+  expect(h.moveWidgets).toHaveBeenCalledWith("existing", moves, expect.any(AbortSignal));
+  expect(await h.invoke(channel, payload)).toEqual({ moved: false });
+  h.moveWidgets.mockClear();
+  await expect(h.invoke(channel, { ...payload, roomId: "another-room" })).rejects.toThrow();
+  expect(h.moveWidgets).not.toHaveBeenCalled();
+});
+
 describe("metadata-only access checks", () => {
   const payload = { workspaceId: "existing" };
   it("narrows Edit to View without expanding the pinned paths or version", async () => {
@@ -201,6 +219,7 @@ describe("registered received-view handlers", () => {
       sharedViewAccessOperations.checkSharedViewAccess.channel,
       sharedViewAccessOperations.sharedRoom.channel,
       sharedViewAccessOperations.sendSharedRoomPosts.channel,
+      sharedViewAccessOperations.moveSharedWidgets.channel,
     ]);
     for (const channel of h.handlers.keys())
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");

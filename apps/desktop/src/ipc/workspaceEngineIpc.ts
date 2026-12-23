@@ -482,17 +482,21 @@ export function createWorkspaceEngineIpc<
     sender: Sender,
     presentations: EngineMomentAuthorNames["presentations"],
   ): EngineMomentAuthorNames {
-    const people = namedAuthorLabels(workspaceId, sender);
+    const labels = namedAuthorLabels(workspaceId, sender);
     return {
       prepare: (authors) => {
-        people.prepare?.(authors);
-        const ranFor = authors.flatMap((author) =>
+        labels.prepare?.(authors);
+        const people = authors.flatMap((author) =>
           author.kind === "automation" && author.onBehalfOf !== undefined
             ? [author.onBehalfOf]
-            : [],
+            : author.kind === "human" &&
+                !("humanName" in author) &&
+                author.humanId !== localPersonId()
+              ? [author.humanId]
+              : [],
         );
-        if (ranFor.length > 0)
-          dependencies.prepareRecordHistoryPeople(workspaceId, [...new Set(ranFor)], sender);
+        if (people.length > 0)
+          dependencies.prepareRecordHistoryPeople(workspaceId, [...new Set(people)], sender);
       },
       agent: (author) =>
         author.onBehalfOf === localPersonId()
@@ -502,10 +506,9 @@ export function createWorkspaceEngineIpc<
             : (shownAgentName(author.agentId) ?? "Agent"),
       person: (author) => (author.humanId === localPersonId() ? localPersonName() : undefined),
       automation: (automationId) => automationAuthor(workspaceId, automationId),
-      automationPerson: (userId) =>
-        dependencies.recordHistoryPersonName(workspaceId, userId, sender),
+      accountPerson: (userId) => dependencies.recordHistoryPersonName(workspaceId, userId, sender),
       presentations,
-      named: people.named,
+      named: labels.named,
     };
   }
 

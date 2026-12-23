@@ -24,6 +24,9 @@ export const MAX_HELD_READ_KNOWN_ROWS = 1024;
 // the contract constant, and the engine's security_contract.rs test holds the
 // engine's ceiling at or below that constant.
 export const MAX_BLOB_BYTES = APP_PUBLICATION_MAX_BLOB_BYTES;
+// The most text a desktop's engine takes in one file, for the text the relay writes itself
+// (MAX_TEXT_BYTES in crates/dohc-engine-domain/src/store.rs).
+export const MAX_TEXT_BYTES = 10 * 1024 * 1024;
 export const MAX_ORIGIN_ID_CHARS = 256;
 
 // One PAGE of the continuous replication lane, for the two log routes. It is

@@ -16,6 +16,7 @@ import type { ShareViewInfo } from "../workspaces/shareViewInfo";
 import { resolveWorkspaceFile } from "../workspaces/workspaceAssets";
 import type { ReceivedFileReferenceScope } from "../workspaces/workspaceFileReferenceScopes";
 import { workReferenceView } from "../workspaces/workReferenceViews";
+import { receivedRevision } from "./canvas";
 import { CliCommandError } from "./socketAdmission";
 
 interface ReceivedCanvasSession {
@@ -197,7 +198,14 @@ export async function readReceivedCanvas(
     lists.set(id, projectCanvasList(descriptions.get(id)!, tables, selector.access === "edit"));
   const widgets = cards.flatMap((card) =>
     isWorkCard(card) && visible.has(card.reference)
-      ? [{ id: card.id, bounds: card.bounds, reference: card.reference }]
+      ? [
+          {
+            id: card.id,
+            bounds: card.bounds,
+            reference: card.reference,
+            ...(selector.access === "edit" ? { revision: receivedRevision(card.bounds) } : {}),
+          },
+        ]
       : [],
   );
   const drawing = inkPath(folder);

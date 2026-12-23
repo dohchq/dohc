@@ -432,7 +432,7 @@ export function commitCollectionWrite(
     };
     const pathsJson = JSON.stringify(paths);
     const receiptJson = JSON.stringify(receipt);
-    const authorId = author.kind === "named" ? author.userId : author.principalId;
+    const authorId = current.kind === "named" ? current.userId : principalId!;
     const storageBytes =
       Buffer.byteLength(pathsJson) +
       Buffer.byteLength(receiptJson) +
@@ -457,8 +457,8 @@ export function commitCollectionWrite(
         input.shareId,
         input.grantGeneration,
         author.kind,
-        author.kind === "named" ? author.userId : null,
-        author.kind === "link" ? author.principalId : null,
+        current.kind === "named" ? current.userId : null,
+        current.kind === "named" ? null : principalId,
         payloadSha256,
         originId,
         firstOriginSeq,
@@ -987,8 +987,8 @@ function replayed(
   return JSON.parse(String(row.receipt_json)) as CollectionWriteReceipt;
 }
 
-// The bytes a link sent that the workspace does not hold yet.
-function newBlobBytes(
+// The bytes of a write's own content that the workspace does not hold yet.
+export function newBlobBytes(
   storage: StorageContext,
   workspaceId: string,
   content: ReadonlyMap<string, Uint8Array>,
@@ -999,10 +999,10 @@ function newBlobBytes(
   return bytes;
 }
 
-// Stores a link's content inside the write's transaction, so a refused or
+// Stores a write's own content inside its transaction, so a refused or
 // rolled-back write leaves no blob behind. A blob the workspace holds under
 // that hash already is the same bytes: the relay computed the hash.
-function insertNewBlobs(
+export function insertNewBlobs(
   storage: StorageContext,
   workspaceId: string,
   content: ReadonlyMap<string, Uint8Array>,
@@ -1017,7 +1017,7 @@ function insertNewBlobs(
   }
 }
 
-function currentFile(
+export function currentFile(
   storage: StorageContext,
   workspaceId: string,
   path: string,
@@ -1311,13 +1311,13 @@ function spellingTaken(storage: StorageContext, workspaceId: string, path: strin
 // The owner's moment for one change: an edit builds on the owner's own
 // head, which the compare-and-swap proved holds the base the recipient
 // read, and a create mints a new object. Both carry the named author.
-function momentFor(
+export function momentFor(
   storage: StorageContext,
   workspaceId: string,
   change: ProposedChange,
   index: number,
   author: DirectWriteMomentAuthor,
-  input: Pick<CommitCollectionWriteInput, "nowMs" | "newId">,
+  input: Pick<CommitCollectionWriteInput, "nowMs" | "newId"> & { summary?: string },
 ): Record<string, unknown> {
   const stale = () =>
     new CollectionWriteStaleError(
@@ -1350,7 +1350,7 @@ function momentFor(
     base: head,
     currentPath: head?.path ?? null,
     momentId: input.newId(),
-    summary: null,
+    summary: input.summary ?? null,
     author,
   });
   if (!built.ok || built.payload.operation !== "write" || built.payload.path !== change.afterPath)

@@ -30,6 +30,7 @@ import type { WorkspaceShareCreationRoute, ShareGrantTransitionRoute } from "./s
 import type { ShareInventoryRoute } from "./shareInventoryRoutes";
 import type { NamedShareTransportRoute } from "./namedShareTransportRoutes";
 import type { ShareProposalRoute, WorkspaceProposalRoute } from "./proposalRoutes";
+import type { CanvasMoveRoute } from "./canvasMoveRoutes";
 import type { CollectionWriteRoute, OwnerCollectionWriteRoute } from "./collectionWriteRoutes";
 import { parsePersonalAgentRoute, type PersonalAgentRoute } from "./personalAgents";
 import type { WorkspaceSecretRoute } from "./workspaceSecretRoutes";
@@ -109,6 +110,7 @@ export type SyncRelayRoute =
   | { route: "share-discussion-moderation"; shareId: string }
   | ShareProposalRoute
   | CollectionWriteRoute
+  | CanvasMoveRoute
   | OwnerCollectionWriteRoute
   | WorkspaceProposalRoute
   | { route: "presence"; workspaceId: string }
@@ -400,6 +402,9 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
     }
     if (parts.length === 4 && parts[3] === "collection-writes") {
       return { route: "share-collection-writes", shareId };
+    }
+    if (parts.length === 4 && parts[3] === "canvas-moves") {
+      return { route: "share-canvas-moves", shareId };
     }
     if (parts.length === 4 && parts[3] === "automation-presses") {
       return { route: "share-automation-presses", shareId };
