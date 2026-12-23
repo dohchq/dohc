@@ -285,7 +285,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was replaced outside do
 
     await replaceWithCopy(workspace.rootPath, "Price list.txt", "Prices.txt");
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
-    await expect(widget).toContainText("If you moved or renamed it, choose it again");
+    await expect(widget).toContainText("If you moved or renamed this item, choose it again");
     // A second missing file must also go straight to Unavailable.
     await replaceWithCopy(workspace.rootPath, "Flyer.pdf", "Poster.pdf");
     await expect(flyer).toHaveAttribute("data-cv-kind", "unavailable");
