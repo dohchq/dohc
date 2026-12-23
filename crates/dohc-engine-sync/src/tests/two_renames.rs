@@ -310,17 +310,26 @@ impl Devices {
 
     /// The path and content of each side of the question `who` has open.
     fn sides(&self, who: usize) -> [(String, String); 2] {
+        self.sides_of(who, "open")
+    }
+
+    /// The same for the question `who` had answered.
+    fn answered(&self, who: usize) -> [(String, String); 2] {
+        self.sides_of(who, "resolved")
+    }
+
+    fn sides_of(&self, who: usize, status: &str) -> [(String, String); 2] {
         self.stores[who]
             .read_with(|conn| {
                 conn.query_row(
                     "SELECT current_path,COALESCE(current_blob_sha256,current_binary_sha256), \
                        incoming_path,COALESCE(incoming_blob_sha256,incoming_binary_sha256) \
-                     FROM conflicts WHERE status='open'",
-                    [],
+                     FROM conflicts WHERE status=?1",
+                    [status],
                     |row| Ok([(row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)]),
                 )
             })
-            .expect("one open question")
+            .expect("one question")
     }
 
     fn answers(&mut self, who: usize, answer: ResolveConflictKind, name: &str) {
@@ -384,17 +393,19 @@ fn files(store: &EngineStore) -> Vec<(String, String, String, String, Option<Str
         .expect("files")
 }
 
-/// The name each answered question says was kept.
-fn decisions(store: &EngineStore) -> Vec<String> {
+/// The path and content each answered question says was kept.
+fn decisions(store: &EngineStore) -> Vec<(String, String)> {
     store
         .read_with(|conn| {
             conn.prepare(
-                "SELECT CASE WHEN chosen_from='current' AND resolution='kept-current' THEN current_path \
-                   WHEN chosen_from='incoming' AND resolution='applied-incoming' THEN incoming_path \
-                   ELSE resolution END FROM conflicts WHERE status='resolved' \
+                "SELECT CASE chosen_from WHEN 'current' THEN current_path ELSE incoming_path END, \
+                   CASE chosen_from WHEN 'current' THEN COALESCE(current_blob_sha256,current_binary_sha256) \
+                     ELSE COALESCE(incoming_blob_sha256,incoming_binary_sha256) END \
+                 FROM conflicts WHERE status='resolved' \
+                   AND (chosen_from,resolution) IN (VALUES ('current','kept-current'),('incoming','applied-incoming')) \
                  ORDER BY updated_at_ms,created_at_ms",
             )?
-            .query_map([], |row| row.get(0))?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect()
         })
         .expect("decisions")
@@ -419,10 +430,11 @@ fn one_answer_settles(kind: Kind) {
             let mut d = renamed_apart(kind, first);
             d.answers(A, answer, "answer");
             d.syncs();
-            d.settled_as(kept, &case);
+            let file = d.settled(&case);
+            assert_eq!(file.0, kind.path(kept), "{case}");
             for (who, store) in d.stores.iter().enumerate() {
                 let case = format!("{case}, {} records the decision", ORIGINS[who]);
-                assert_eq!(decisions(store), [kind.path(kept)], "{case}");
+                assert_eq!(decisions(store), [file.clone()], "{case}");
             }
 
             // The file still syncs both ways.
@@ -455,7 +467,7 @@ fn the_next_answer_settles(kind: Kind, answering: &[usize], meanwhile: impl Fn(&
             for (who, store) in d.stores.iter().enumerate() {
                 let last = decisions(store).pop();
                 let case = format!("{case}, {} records the decision", ORIGINS[who]);
-                assert_eq!(last.as_ref(), Some(&kept.0), "{case}");
+                assert_eq!(last.as_ref(), Some(&kept), "{case}");
             }
         }
     }
@@ -668,7 +680,7 @@ fn b_answers_and_c_agrees(kind: Kind, name: &str, asked_again: bool) {
         assert_eq!(d.settled(&case), kept, "{case}");
         for (store, origin) in d.stores.iter().zip(ORIGINS) {
             let last = decisions(store).pop();
-            assert_eq!(last.as_ref(), Some(&kept.0), "{case}: {origin} records it");
+            assert_eq!(last.as_ref(), Some(&kept), "{case}: {origin} records it");
         }
     }
 }
@@ -690,6 +702,7 @@ fn the_first_name_again_before_the_answer() {
             d.pulls(C, &NoLiveLeases);
         }
         d.pulls(A, &NoLiveLeases);
+        let [kept, _] = d.sides(A);
         d.answers(A, KeepCurrent, "answer");
         d.sends(A);
         d.pulls(C, &NoLiveLeases);
@@ -699,7 +712,64 @@ fn the_first_name_again_before_the_answer() {
         }
         assert_eq!(d.open()[C], 0, "{kind:?}: A's answer settles it");
         let last = decisions(&d.stores[C]).pop();
-        assert_eq!(last, Some(kind.path("left")), "{kind:?}: C records it");
+        assert_eq!(last, Some(kept), "{kind:?}: C records it");
+    }
+}
+
+/// A edits its file and gives it B's name before it answers. The third device
+/// records the version A kept, not B's version of the same name.
+#[test]
+fn an_edit_and_the_other_name_before_the_answer() {
+    for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
+        let mut d = devices(kind);
+        d.renames(A, "order", "left", 100);
+        d.edits(A, "left", "Print 30.", "a-edit", 110);
+        d.renames(B, "order", "right", 100);
+        d.sends(A);
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        d.renames(A, "left", "right", 2_000);
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        d.pulls(A, &NoLiveLeases);
+        let [kept, other] = d.sides(A);
+        assert_ne!(kept.1, other.1, "{kind:?}: about two versions");
+        d.answers(A, KeepCurrent, "answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        if kind == Kind::Note {
+            assert_eq!(d.open()[C], 1, "{kind:?}: C is still asked");
+            continue;
+        }
+        assert_eq!(d.open()[C], 0, "{kind:?}: A's answer settles it");
+        let last = decisions(&d.stores[C]).pop();
+        assert_eq!(last, Some(kept), "{kind:?}: C records it");
+    }
+}
+
+/// Two devices edit one file, then B renames it. A keeps B's version under the
+/// first name, and the third device records that version.
+#[test]
+fn a_rename_before_the_answer_about_two_edits() {
+    for kind in [Kind::Text, Kind::Pdf] {
+        let mut d = devices(kind);
+        d.edits(A, "order", "Print 30.", "a-edit", 100);
+        d.edits(B, "order", "Print 36.", "b-edit", 100);
+        d.sends(A);
+        d.sends(B);
+        d.pulls(A, &NoLiveLeases);
+        d.pulls(C, &NoLiveLeases);
+        let [other, kept] = d.sides(A);
+        d.renames(B, "order", "right", 2_000);
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        d.answers(A, ApplyIncoming, "answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        assert_eq!(d.open()[C], 0, "{kind:?}: A's answer settles it");
+        let last = decisions(&d.stores[C]).pop();
+        assert_eq!(last, Some(kept), "{kind:?}: C records it");
+        assert_eq!(d.answered(C)[0], other, "{kind:?}: with the other version");
     }
 }
 
@@ -737,6 +807,7 @@ fn the_kept_name_before_the_answer() {
         assert_eq!(d.sides(C)[1].0, kind.path("left"), "{kind:?}");
         d.renames(C, "final", "left", 2_600);
         d.pulls(A, &NoLiveLeases);
+        let [kept, _] = d.sides(A);
         d.answers(A, KeepCurrent, "a-answer");
         d.sends(A);
         d.pulls(C, &NoLiveLeases);
@@ -746,7 +817,7 @@ fn the_kept_name_before_the_answer() {
         }
         assert_eq!(d.open()[C], 0, "{kind:?}: C has the kept name");
         let last = decisions(&d.stores[C]).pop();
-        assert_eq!(last, Some(kind.path("left")), "{kind:?}: C records it");
+        assert_eq!(last, Some(kept), "{kind:?}: C records it");
     }
 }
 

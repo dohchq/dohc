@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{cmp::Ordering, collections::BTreeSet};
 
 use dohc_engine_collab::{
     ContentKind, DocKey, IncomingBase, LineageClaimStatus, SuccessorAuthor, SuccessorBase,
@@ -24,7 +24,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ConflictApplyResult, LeaseProbe, MAX_PAYLOAD_JSON_BYTES, MAX_WIRE_INTEGER, MomentApplyResult,
-    ReplicationEnvelope, SyncError,
+    ReplicationEnvelope, SyncError, moment_apply::ConflictRole,
 };
 
 pub(crate) mod note_format_two;
@@ -3563,19 +3563,14 @@ fn close_imported_conflict(
     let mut closing = vec![(payload.conflict_id.clone(), named_mirrored)];
     closing.extend(local_reviews_of_same_heads(tx, payload)?);
     for (conflict_id, mirrored) in closing {
-        let (choice, resolution) = match (payload.resolution, mirrored) {
-            (ResolutionV1::KeptCurrent, false) | (ResolutionV1::AppliedIncoming, true) => {
-                ("current", "kept-current")
-            }
-            (ResolutionV1::AppliedIncoming, false) | (ResolutionV1::KeptCurrent, true) => {
-                ("incoming", "applied-incoming")
-            }
-            (ResolutionV1::AppliedMerged, _) => ("merged", "applied-merged"),
-        };
         let (choice, resolution) = if payload.resolution == ResolutionV1::AppliedMerged {
-            (choice, resolution)
+            ("merged", "applied-merged")
         } else {
-            side_with_the_kept_name(tx, payload, &conflict_id)?.unwrap_or((choice, resolution))
+            let takes_incoming = (payload.resolution == ResolutionV1::AppliedIncoming) != mirrored;
+            match show_the_kept_side(tx, payload, &conflict_id, takes_incoming)? {
+                ConflictRole::Current => ("current", "kept-current"),
+                ConflictRole::Incoming => ("incoming", "applied-incoming"),
+            }
         };
         let changed = tx
             .execute(
@@ -3597,42 +3592,57 @@ fn close_imported_conflict(
     close_reviews_of_the_same_merge(tx, payload)
 }
 
-/// How a question whose sides don't both have the kept name was answered. This
-/// machine's side takes that name if neither has it.
-fn side_with_the_kept_name(
+/// The side of a question that holds the version that was kept, else the side
+/// the answer names. It shows the kept file if its name or content was behind.
+fn show_the_kept_side(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
     conflict_id: &str,
-) -> Result<Option<(&'static str, &'static str)>, SyncError> {
-    let Some(result) = payload.result.present() else {
-        return Ok(None);
+    takes_incoming: bool,
+) -> Result<ConflictRole, SyncError> {
+    let answered = if takes_incoming {
+        ConflictRole::Incoming
+    } else {
+        ConflictRole::Current
     };
-    let kept = &payload.paths[result.path_ref];
-    let asked: Option<(String, String)> = tx
+    let Some(result) = payload.result.present() else {
+        return Ok(answered);
+    };
+    let sides: Option<[(bool, bool); 2]> = tx
         .query_row(
-            "SELECT current_path,incoming_path FROM conflicts \
+            "SELECT COALESCE(current_blob_sha256,current_binary_sha256) IS ?4,current_path=?5,\
+                    COALESCE(incoming_blob_sha256,incoming_binary_sha256) IS ?4,incoming_path=?5 \
+             FROM conflicts \
              WHERE workspace_id=?1 AND conflict_id=?2 AND status='open' \
                AND current_exists=1 AND incoming_exists=1 \
                AND current_object_id=?3 AND incoming_object_id=?3",
-            params![payload.workspace_id, conflict_id, result.object_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            params![
+                payload.workspace_id,
+                conflict_id,
+                result.object_id,
+                result.blob_sha256,
+                payload.paths[result.path_ref]
+            ],
+            |row| Ok([(row.get(0)?, row.get(1)?), (row.get(2)?, row.get(3)?)]),
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    let Some((current, incoming)) = asked else {
-        return Ok(None);
+    let Some([current, incoming]) = sides else {
+        return Ok(answered);
     };
-    Ok(match (current == *kept, incoming == *kept) {
-        (true, true) => None,
-        (false, true) => Some(("incoming", "applied-incoming")),
-        (true, false) => Some(("current", "kept-current")),
-        (false, false) => {
-            let mut asked = payload.clone();
-            conflict_id.clone_into(&mut asked.conflict_id);
-            show_current_side(tx, &asked, &payload.result)?;
-            Some(("current", "kept-current"))
-        }
-    })
+    // Content first: a version can be renamed after it was asked about.
+    let (kept, shown) = match current.cmp(&incoming) {
+        Ordering::Greater if current.0 => (ConflictRole::Current, current),
+        Ordering::Less if incoming.0 => (ConflictRole::Incoming, incoming),
+        _ if takes_incoming => (answered, incoming),
+        _ => (answered, current),
+    };
+    if shown != (true, true) {
+        let mut asked = payload.clone();
+        conflict_id.clone_into(&mut asked.conflict_id);
+        show_side(tx, &asked, kept, &payload.result)?;
+    }
+    Ok(kept)
 }
 
 fn close_reviews_of_the_same_merge(
@@ -3802,19 +3812,14 @@ fn show_current_side(
     if refreshed == 0 {
         return Ok(false);
     }
-    show_side(
-        tx,
-        payload,
-        crate::moment_apply::ConflictRole::Current,
-        live,
-    )?;
+    show_side(tx, payload, ConflictRole::Current, live)?;
     Ok(true)
 }
 
 fn show_side(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
-    role: crate::moment_apply::ConflictRole,
+    role: ConflictRole,
     head: &HeadV1,
 ) -> Result<(), SyncError> {
     crate::moment_apply::coalesce_conflict_side(
@@ -3899,12 +3904,7 @@ fn open_divergent_result_review(
     if reviewed_names_apart(payload) && show_current_side(tx, payload, live)? {
         // An edit the answer missed is newer than the text it kept.
         if !missed_an_edit {
-            show_side(
-                tx,
-                payload,
-                crate::moment_apply::ConflictRole::Incoming,
-                &payload.result,
-            )?;
+            show_side(tx, payload, ConflictRole::Incoming, &payload.result)?;
         }
         // That question can't also show text written from both sides.
         if !missed_an_edit || payload.resolution != ResolutionV1::AppliedMerged {
