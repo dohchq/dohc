@@ -27,6 +27,7 @@ it("leaves out what a canvas can't place, and large files the person declined", 
 it("asks once for the files of one drop, and not again for placing them", async () => {
   const { ask, track, large } = setup();
   await expect(large.allow(home, "window")).resolves.toBe(true);
+  large.copied(home, ["film.mp4", "b.mp4"]);
   await Promise.all([
     large.keep(home, film, "window"),
     large.keep(home, { ...film, path: "b.mp4" }, "window"),
@@ -42,6 +43,26 @@ it("changes nothing when the person says no", async () => {
   await expect(large.keep(home, film, "window")).rejects.toThrow(
     "film.mp4 is over 10 MB and was not added.",
   );
+  expect(track).not.toHaveBeenCalled();
+});
+
+it("asks again when the files a yes was for never came in", async () => {
+  const { ask, large } = setup();
+  await large.allow(home, "window");
+  await large.keep(home, film, "window");
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+it("changes nothing when the window left the workspace before the answer", async () => {
+  const { ask, track, large } = setup();
+  const left = new AbortController();
+  ask.mockImplementationOnce(async () => {
+    left.abort();
+    return true;
+  });
+  await expect(large.keep(home, film, "window", left.signal)).rejects.toThrow();
+  await expect(large.keep(home, film, "window", left.signal)).rejects.toThrow();
+  expect(ask).toHaveBeenCalledTimes(1);
   expect(track).not.toHaveBeenCalled();
 });
 

@@ -77,7 +77,7 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isWorkFileTooLarge, readError } from "../../ipc/errorWords";
+import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate, removedCalendar } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -1032,15 +1032,20 @@ function Desk({
     // answer replaces the entire cache, including unavailable references.
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
+  // A file becomes large when it is placed, so a new list of placed files asks again.
+  const placedFiles = [...(resolved?.values() ?? [])]
+    .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
+    .sort()
+    .join("\n");
   const large = useWorkspaceQuery(session, {
-    key: "large-files",
-    load: () => bridge().listLargeFiles({ workspaceId }),
+    key: "large-files\n" + placedFiles,
+    load: async () => (placedFiles ? await bridge().listLargeFiles({ workspaceId }) : null),
   });
-  useEffect(() => {
-    void large.retry();
-  }, [resolved, revision, large.retry]);
-  const largeList = JSON.stringify(large.value?.paths ?? []);
-  const largeFiles = useMemo(() => new Set<string>(JSON.parse(largeList)), [largeList]);
+  const stableLarge = useRef<readonly string[]>([]);
+  if (large.value && !sameStringList(stableLarge.current, large.value.paths))
+    stableLarge.current = large.value.paths;
+  const largePaths = stableLarge.current;
+  const largeFiles = useMemo(() => new Set(largePaths), [largePaths]);
   // Only the canvas on screen keeps asking: a missing widget on a hidden warm
   // canvas shouldn't poll while someone works on another one.
   const unresolved =
@@ -1978,14 +1983,14 @@ function Desk({
           const source = batch[j]!;
           const identity = addNoticeIdentity(canvas, source);
           if (result.status === "rejected") {
-            // A file too large to place stays too large, so there is no Try again.
-            const tooLarge = isWorkFileTooLarge(result.reason);
+            // Trying again repeats the refusal, so there is no Try again.
+            const refused = isWorkFileRefused(result.reason);
             report(
-              tooLarge
+              refused
                 ? (readError(result.reason).words ?? "")
                 : "Couldn’t add " + sourceName(source) + " to " + layout.title + ".",
               result.reason,
-              tooLarge
+              refused
                 ? null
                 : () => void open(source, at, intent === "openApp" ? undefined : intent),
               identity,

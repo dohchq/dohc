@@ -62,6 +62,7 @@ import {
   IMPORT_SKIPS_LISTED,
 } from "../ipc/channels";
 import { isInside, isInsideOrUnknown } from "../security/pathContainment";
+import { MAX_CANVAS_FILE_BYTES } from "./workspaceEngineCaptureLimits";
 import { absentAsNull, diskSpelling } from "./diskSpelling";
 import { storedEntryPath } from "./storedEntryPath";
 import type { LocalStateWorkspace } from "./workspaceLocalState";
@@ -1016,7 +1017,9 @@ export async function copyIntoWorkspace(
     let landed: Awaited<ReturnType<typeof copyWithoutOverwrite>>;
     try {
       if (typeof source === "string") {
-        landed = await copyWithoutOverwrite(sourcePath, absDir, name);
+        landed = await copyWithoutOverwrite(sourcePath, absDir, name, (target) =>
+          copyPickedFile(sourcePath, target),
+        );
       } else if (source.entries === null) {
         landed = await copyWithoutOverwrite(sourcePath, absDir, name, (target) =>
           copyDroppedFile(sourcePath, source.identity, target, undefined),
@@ -1228,26 +1231,52 @@ async function copyDroppedFile(
   const from = await openDroppedFile(path, identity, parent);
   try {
     await assertRealParent(target);
-    const to = await open(target, "wx");
-    const created = await to.stat({ bigint: true }).catch(() => null);
-    try {
-      const buffer = Buffer.allocUnsafe(1024 * 1024);
-      for (let read; (read = (await from.read(buffer, 0, buffer.length)).bytesRead) > 0;) {
-        // A write can take fewer bytes than it was given.
-        for (let written = 0; written < read;) {
-          written += (await to.write(buffer, written, read - written)).bytesWritten;
-        }
+    await copyOpenedFile(from, target);
+  } finally {
+    await from.close();
+  }
+}
+
+// Copies an open file into one this creates.
+async function copyOpenedFile(from: FileHandle, target: string): Promise<void> {
+  const to = await open(target, "wx");
+  const created = await to.stat({ bigint: true }).catch(() => null);
+  try {
+    // The folder scan can look before the copy ends. At its full size, a file
+    // too large to sync never passes for a small one.
+    const { size } = await from.stat();
+    const large = size > MAX_CANVAS_FILE_BYTES;
+    if (large) await to.truncate(size);
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    let copied = 0;
+    for (let read; (read = (await from.read(buffer, 0, buffer.length)).bytesRead) > 0;) {
+      // A write can take fewer bytes than it was given.
+      for (let written = 0; written < read;) {
+        written += (await to.write(buffer, written, read - written)).bytesWritten;
       }
-      await to.chmod(Number((await from.stat()).mode) & 0o777);
-      await to.close();
-    } catch (error) {
-      await to.close().catch(() => undefined);
-      // Only the file this copy created, never one put at its path since.
-      const now = await lstat(target, { bigint: true }).catch(() => null);
-      if (created && now && sameFsEntry(created, now) === "same")
-        await unlink(target).catch(() => undefined);
-      throw error;
+      copied += read;
     }
+    // The source can shrink while it is copied.
+    if (large && copied < size) await to.truncate(copied);
+    await to.chmod(Number((await from.stat()).mode) & 0o777);
+    await to.close();
+  } catch (error) {
+    await to.close().catch(() => undefined);
+    // Only the file this copy created, never one put at its path since.
+    const now = await lstat(target, { bigint: true }).catch(() => null);
+    if (created && now && sameFsEntry(created, now) === "same")
+      await unlink(target).catch(() => undefined);
+    throw error;
+  }
+}
+
+// A picked file's link is followed, as copyFile follows it.
+async function copyPickedFile(path: string, target: string): Promise<void> {
+  if ((await stat(path)).size <= MAX_CANVAS_FILE_BYTES)
+    return copyFile(path, target, constants.COPYFILE_EXCL);
+  const from = await open(path);
+  try {
+    await copyOpenedFile(from, target);
   } finally {
     await from.close();
   }

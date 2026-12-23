@@ -11622,7 +11622,7 @@ function registerIpcHandlers(): AgentDoors {
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock: withActiveVersionLock,
-    allowLargeFiles: largeFiles.allow,
+    largeFiles,
     importAsPerson: async (workspace, copy, landed) => {
       const person = await localPerson();
       const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
@@ -14607,7 +14607,12 @@ function registerIpcHandlers(): AgentDoors {
         const { path } = target;
         const bytes = await noteFileBytes(operation.workspace.rootPath, path);
         if (bytes !== null)
-          await largeFiles.keep(operation.workspace, { path, bytes }, event.sender);
+          await largeFiles.keep(
+            operation.workspace,
+            { path, bytes },
+            event.sender,
+            operation.signal,
+          );
         operation.signal.throwIfAborted();
       }
       // One capture scan serves every item of a drop.

@@ -116,9 +116,12 @@ export function createWorkspaceFilesIpc<
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,
   ) => Promise<Result>;
-  // Whether files too large to sync may come in, asking the person when this
-  // workspace has none yet. Left out: they may not.
-  allowLargeFiles?: (workspace: Workspace, sender: Sender) => Promise<boolean>;
+  // Files too large to sync. Left out: they may not come in.
+  largeFiles?: {
+    // Asks the person when this workspace has none yet.
+    allow(workspace: Workspace, sender: Sender): Promise<boolean>;
+    copied(workspace: Workspace, paths: readonly string[]): void;
+  };
   // Runs an import's copy so History credits the files that landed to the
   // person who imported them, even while an agent runs.
   importAsPerson?: <Result>(
@@ -147,7 +150,7 @@ export function createWorkspaceFilesIpc<
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock,
-    allowLargeFiles,
+    largeFiles,
     importAsPerson = (_workspace, copy) => copy(),
   } = dependencies;
   const previews = documentPreviews<Sender>();
@@ -461,7 +464,7 @@ export function createWorkspaceFilesIpc<
         const workspace = operation.workspace;
         // Asked before the import takes the workspace, so nothing waits on the answer.
         let allowLarge = false;
-        if (input.canvas && allowLargeFiles && !shareViewIsPresent(workspace.shareView)) {
+        if (input.canvas && largeFiles && !shareViewIsPresent(workspace.shareView)) {
           // A drop the import refuses is refused below, with its own words.
           const sources =
             screenAgainstRoots === null
@@ -475,7 +478,7 @@ export function createWorkspaceFilesIpc<
                   () => [],
                 );
           if (await importHolds(sources, staysHere)) {
-            allowLarge = await allowLargeFiles(workspace, event.sender);
+            allowLarge = await largeFiles.allow(workspace, event.sender);
             operation.assertCurrent();
           }
         }
@@ -494,7 +497,7 @@ export function createWorkspaceFilesIpc<
                 storedShareMounts(currentWorkspace),
                 shareMountRegistryIsPresent(currentWorkspace),
               );
-              return await importAsPerson(
+              const outcome = await importAsPerson(
                 currentWorkspace,
                 async () => {
                   if (screenAgainstRoots === null) {
@@ -517,6 +520,8 @@ export function createWorkspaceFilesIpc<
                 },
                 (outcome) => outcome.imported,
               );
+              if (allowLarge) largeFiles?.copied(workspace, outcome.imported);
+              return outcome;
             }
             return shareViewImportResult(
               workspace.workspaceId,

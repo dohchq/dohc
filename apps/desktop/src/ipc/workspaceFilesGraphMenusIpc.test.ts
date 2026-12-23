@@ -180,7 +180,10 @@ async function harness(history?: OperationHistory) {
   const reveal = vi.fn();
   const renderPdf = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array([37, 80, 68, 70]));
   const notify = vi.fn();
-  const allowLargeFiles = vi.fn(async (_workspace: Workspace, _sender: Sender) => true);
+  const largeFiles = {
+    allow: vi.fn(async (_workspace: Workspace, _sender: Sender) => true),
+    copied: vi.fn((_workspace: Workspace, _paths: readonly string[]) => {}),
+  };
   const listings = new WorkspaceFileListingCache();
   let allowCachedListings = true;
   const fileOwner = createWorkspaceFilesIpc<Sender, Event, Workspace, Operation>({
@@ -204,7 +207,7 @@ async function harness(history?: OperationHistory) {
     ensureOwnedProjectionCurrent: repair,
     renderHtmlToPdf: renderPdf,
     notifyRenderer: notify,
-    allowLargeFiles,
+    largeFiles,
   });
   registerOperations<typeof workspaceFileOperations, Event, Operation>(
     {
@@ -270,7 +273,7 @@ async function harness(history?: OperationHistory) {
     reveal,
     renderPdf,
     notify,
-    allowLargeFiles,
+    largeFiles,
     retireRenderer: () => {
       rendererCurrent = false;
     },
@@ -306,7 +309,7 @@ describe("registered workspace file handlers", () => {
         droppedPaths: [join(stage, "Shoot")],
         ...fields,
       });
-    h.allowLargeFiles.mockImplementationOnce(async () => {
+    h.largeFiles.allow.mockImplementationOnce(async () => {
       expect(await readdir(h.workspace.rootPath)).not.toContain("Shoot");
       return false;
     });
@@ -316,11 +319,14 @@ describe("registered workspace file handlers", () => {
         { path: "Shoot/film.mp4", reason: "large-declined", bytes: 11 * 1024 * 1024 },
       ],
     });
+    expect(h.largeFiles.copied).not.toHaveBeenCalled();
     await expect(drop({ canvas: true })).resolves.toMatchObject({ skipped: 0 });
-    expect(h.allowLargeFiles).toHaveBeenCalledTimes(2);
+    expect(h.largeFiles.allow).toHaveBeenCalledTimes(2);
+    const [[, copied]] = h.largeFiles.copied.mock.calls as [[Workspace, string[]]];
+    expect(copied.toSorted()).toEqual(["Shoot (2)/film.mp4", "Shoot (2)/notes.md"]);
     // Only a canvas places what it imports.
     await expect(drop({})).resolves.toMatchObject({ skipped: 0 });
-    expect(h.allowLargeFiles).toHaveBeenCalledTimes(2);
+    expect(h.largeFiles.allow).toHaveBeenCalledTimes(2);
   });
 
   it("reads the current owner's PDF and never falls back to a stale shared copy", async () => {

@@ -625,9 +625,11 @@ export function withErrorWords(sentence: string, error: unknown): string {
     : words || sentence;
 }
 
-/** Whether a file was refused as too large to place or link. Its words name the file, its size and the limit. */
-export function isWorkFileTooLarge(error: unknown): boolean {
-  return parse(error).name === "WorkFileTooLargeError";
+/** Whether a file can't go on a canvas, or the person chose not to add it. Its words name the file and say why. */
+export function isWorkFileRefused(error: unknown): boolean {
+  return ["WorkFileTooLargeError", "LargeFileExcludedError", "LargeFileDeclinedError"].includes(
+    parse(error).name,
+  );
 }
 
 export class AppInspectionError extends Error {

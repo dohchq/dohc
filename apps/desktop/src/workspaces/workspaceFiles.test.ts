@@ -82,6 +82,37 @@ const rejectingTrash = async () => {
   throw new Error("g_file_trash: Unable to find or create trash directory");
 };
 
+it("gives a file too large to sync its full size before its bytes arrive", async () => {
+  const stage = await createTestScratch("large-copy-");
+  const source = join(stage, "film.mp4");
+  await writeFile(source, "film");
+  const bytes = 11 * 1024 * 1024;
+  await truncate(source, bytes);
+  const sizes: number[] = [];
+  fsHooks.opened = (path, handle) => {
+    if (path !== source) return handle;
+    const read = handle.read.bind(handle) as (...args: unknown[]) => Promise<never>;
+    return Object.assign(handle, {
+      read: async (...args: unknown[]) => {
+        const [name] = (await readdir(root)).toSorted((a, b) => b.length - a.length);
+        sizes.push((await stat(join(root, name!))).size);
+        return await read(...args);
+      },
+    });
+  };
+  await expect(copyIntoWorkspace(root, [source])).resolves.toMatchObject({
+    imported: ["film.mp4"],
+  });
+  await expect(importDroppedPaths(root, [source], [])).resolves.toMatchObject({
+    imported: ["film (2).mp4"],
+  });
+  expect(sizes.length).toBeGreaterThan(20);
+  expect(new Set(sizes)).toEqual(new Set([bytes]));
+  const original = await readFile(source);
+  for (const name of ["film.mp4", "film (2).mp4"])
+    expect((await readFile(join(root, name))).equals(original)).toBe(true);
+});
+
 describe("createFile", () => {
   it("never overwrites an existing file", async () => {
     await writeFile(join(root, "keep.md"), "original");

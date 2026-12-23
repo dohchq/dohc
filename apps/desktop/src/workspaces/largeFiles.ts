@@ -60,8 +60,9 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
   capture(workspace: Workspace): Promise<unknown>;
   ask(window: Window): Promise<boolean>;
 }) {
-  // A yes covers the placement that follows the copy it was given for.
+  // Files copied in after a yes, which then go on a canvas without a second question.
   const agreed = new Set<string>();
+  const copy = ({ rootPath }: Workspace, path: string) => `${rootPath}\0${path}`;
   const asking = new Map<string, Promise<boolean>>();
 
   async function read(workspace: Workspace): Promise<LargeFiles> {
@@ -72,16 +73,9 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
 
   // A drop places its files at once, so they share one question.
   function agree({ rootPath }: Workspace, window: Window): Promise<boolean> {
-    if (agreed.has(rootPath)) return Promise.resolve(true);
     let answer = asking.get(rootPath);
     if (!answer) {
-      answer = deps
-        .ask(window)
-        .then((yes) => {
-          if (yes) agreed.add(rootPath);
-          return yes;
-        })
-        .finally(() => asking.delete(rootPath));
+      answer = deps.ask(window).finally(() => asking.delete(rootPath));
       asking.set(rootPath, answer);
     }
     return answer;
@@ -93,19 +87,30 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       return (await read(workspace)).enabled || (await agree(workspace, window));
     },
 
-    /** Has the engine keep a large file before a widget points to it. */
+    /** The files an import brought in after `allow` said yes. */
+    copied(workspace: Workspace, paths: readonly string[]): void {
+      for (const path of paths) agreed.add(copy(workspace, path));
+    },
+
+    /**
+     * Has the engine keep a large file before a widget points to it. Nothing
+     * changes once `signal` aborts, even when the answer was yes.
+     */
     async keep(
       workspace: Workspace,
       { path, bytes }: { path: string; bytes: number },
       window: Window,
+      signal?: AbortSignal,
     ): Promise<void> {
       if (bytes <= MAX_CANVAS_FILE_BYTES) return;
       if (!staysHere(path, bytes))
         throw new WorkFileTooLargeError(basename(path), bytes, isText(path));
       const { enabled, paths } = await read(workspace);
       if (paths.includes(path)) return;
-      if (!enabled && !(await agree(workspace, window)))
+      signal?.throwIfAborted();
+      if (!enabled && !agreed.delete(copy(workspace, path)) && !(await agree(workspace, window)))
         throw new LargeFileDeclinedError(basename(path));
+      signal?.throwIfAborted();
       const track = () => deps.track(workspace, { path, upgrade: !enabled });
       try {
         await track();
