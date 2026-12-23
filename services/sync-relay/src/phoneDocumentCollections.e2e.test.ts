@@ -791,7 +791,7 @@ describe.skipIf(engine.missing)(
               versionId: "main",
               path: gone,
             }),
-          ).toBeNull();
+          ).toBeUndefined();
       },
       REAL_DAEMON_DEADLINE_MS * 3,
     );
