@@ -251,7 +251,8 @@ export function createWriteScope() {
  * What became of a submit. `kept`: the outbox keeps it, so the composer clears the text it sent. `withheld`: the outbox
  * may keep it, withheld under `operationId`, and its row offers Send, so the composer clears that text too and never
  * sends it again as another message. `not-kept`: nothing was kept, so the text stays, and Try again submits it.
- * `blocked`: nothing was asked, or the outbox wasn't open. `stale`: the account or workspace changed meanwhile.
+ * `blocked`: nothing was asked, or the outbox wasn't open. `stale`: the account or workspace changed meanwhile, or the
+ * screen closed; `unsent` when the outbox kept nothing.
  * `parent-gone`: a reply's outbox post or send was refused or is gone, so it can't wait for it; the text stays.
  */
 export type SubmitOutcome =
@@ -260,7 +261,7 @@ export type SubmitOutcome =
   | { readonly kind: "not-kept" }
   | { readonly kind: "parent-gone" }
   | { readonly kind: "blocked" }
-  | { readonly kind: "stale" };
+  | { readonly kind: "stale"; readonly unsent?: true };
 
 /** Why the composer's last submit kept nothing. `parent-gone` holds the reply it was for, as the composer named it. */
 export type SubmitFailure =
@@ -355,8 +356,9 @@ export function createConversationWrites(options: {
   }
 
   return {
-    submit: (workspaceId, write, dependsOn) =>
-      once<SubmitOutcome>("submit", async (box) => {
+    submit: async (workspaceId, write, dependsOn) => {
+      if (!isCurrent()) return { kind: "stale", unsent: true };
+      return once<SubmitOutcome>("submit", async (box) => {
         try {
           await box.enqueue({
             workspaceId,
@@ -365,8 +367,9 @@ export function createConversationWrites(options: {
           });
           return isCurrent() ? { kind: "kept" } : { kind: "stale" };
         } catch (error) {
-          if (!isCurrent()) return { kind: "stale" };
-          if (error instanceof OutboxError && error.kind === "indeterminate" && error.operationId)
+          const withheld = error instanceof OutboxError && error.kind === "indeterminate";
+          if (!isCurrent()) return withheld ? { kind: "stale" } : { kind: "stale", unsent: true };
+          if (withheld && error.operationId)
             return { kind: "withheld", operationId: error.operationId };
           if (error instanceof OutboxError && error.kind === "closed") return { kind: "blocked" };
           // The outbox checks a waiting reply's post or send as it keeps it: refused or gone, it refuses the reply.
@@ -374,7 +377,8 @@ export function createConversationWrites(options: {
             return { kind: "parent-gone" };
           return { kind: "not-kept" };
         }
-      }),
+      });
+    },
 
     react: (scope, target, emoji, state, cancels) =>
       once<ReactOutcome>(`react:${target.messageId}:${emojiKey(emoji)}`, async (box) => {
