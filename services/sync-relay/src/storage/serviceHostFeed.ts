@@ -147,8 +147,9 @@ function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHos
       departed.add(row.objectId);
     // A Pause cuts reads at once, like a revoked grant, while the enabled
     // enrollment takes the host's settled work until the host releases it.
-    // Recorded demand keeps it shared.
-    else if (row.ownerStop === null) {
+    // Recorded demand keeps it shared. A note that once held a large file is cut
+    // too: this feed carries its whole history, and can't carry that file.
+    else if (row.ownerStop === null && !storage.largeFiles.wasLarge(workspaceId, row.objectId)) {
       const edit = covered(row.path);
       if (edit) editShared.add(row.objectId);
       if (edit || (row.ownerDemand && isServerSeedRequested(storage, row)))

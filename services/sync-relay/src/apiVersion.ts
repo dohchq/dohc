@@ -24,6 +24,8 @@ const ENGINE_ROUTES: ReadonlySet<SyncRelayRoute["route"]> = new Set([
   "keys",
   "blob",
   "blob-have",
+  "large-files",
+  "large-file",
   "share-log",
   "share-blob",
   "share-proposals",

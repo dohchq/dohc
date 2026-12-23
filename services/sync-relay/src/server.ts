@@ -2430,6 +2430,11 @@ export function createSyncRelayHandler({
     "canvas-shares-create": respondToCanvasShares,
     blob: (request, route) => respondToWorkspaceBlobs(request, route),
     "blob-have": (request, route) => respondToWorkspaceBlobs(request, route),
+    "large-files": (request, route) => respondToWorkspaceBlobs(request, route),
+    "large-file": (request, route, actor) =>
+      respondToWorkspaceBlobs(request, route, () => {
+        if (!storage.workspaces.isOwnedBy(route.workspaceId, actor.userId)) throw notFound();
+      }),
     keys: (request, route) => respondToKeyEnvelopes(request, route.workspaceId),
     log: respondToWorkspaceLog,
     "log-coordinate": respondToWorkspaceLog,

@@ -329,6 +329,8 @@ export const RELAY_ROUTES = {
   "live-notes": { tier: "bearer", pattern: "/sync/:workspaceId/live-notes/*" },
   "blob-have": { tier: "owner", pattern: "/sync/:workspaceId/blobs/have" },
   blob: { tier: "owner", pattern: "/sync/:workspaceId/blobs/:sha256", body: MAX_BODY_BYTES },
+  "large-files": { tier: "owner", pattern: "/sync/:workspaceId/files" },
+  "large-file": { tier: "owner", pattern: "/sync/:workspaceId/files/:sha256" },
   gc: { tier: "owner", pattern: "/sync/:workspaceId/maintenance/gc" },
   log: { tier: "owner", pattern: "/sync/:workspaceId/log", body: MAX_BODY_BYTES },
   "log-coordinate": { tier: "owner", pattern: "/sync/:workspaceId/log/:originId/:originSeq" },
