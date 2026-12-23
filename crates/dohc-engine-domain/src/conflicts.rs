@@ -938,12 +938,14 @@ impl VersionedTextStore<'_> {
                 ResolveConflictKind::ApplyIncoming => {
                     if conflict.incoming.is_present() {
                         let destination = conflict.incoming.path.clone();
+                        let revived = revived_incoming_object_id(&conflict);
                         if destination != conflict.path {
                             // A divergent move only reaches here from a
-                            // replicated open. Its source-side removal runs
-                            // through the TEXT delete seam, so keep it closed
-                            // when either live side holds bytes.
-                            if live_sides_binary {
+                            // replicated open. A side that holds bytes moves
+                            // only when both sides are the same file.
+                            if live_sides_binary
+                                && (revived.is_none() || !conflict.current.is_present())
+                            {
                                 return Err(DomainError::InvalidInput {
                                     reason: "a binary conflict side cannot be applied to a \
                                              different path",
@@ -962,7 +964,7 @@ impl VersionedTextStore<'_> {
                             {
                                 return Err(DomainError::TargetPathExists);
                             }
-                            if conflict.current.snapshot.is_some() {
+                            if conflict.current.is_present() {
                                 let delete_input = delete_input(
                                     input,
                                     &conflict.target_version_id,
@@ -970,12 +972,18 @@ impl VersionedTextStore<'_> {
                                 );
                                 validate_delete_input(&delete_input)?;
                                 let result = delete_text_in_tx(tx, &delete_input)?;
-                                enqueue_delete(tx, &result, "resolve")?;
+                                if !enqueue_binary_delete(tx, &result)? {
+                                    enqueue_delete(tx, &result, "resolve")?;
+                                }
                                 deletion = Some(result);
                             }
                         }
+                        let preimage = if destination == conflict.path {
+                            conflict_state_preimage(&conflict.current)
+                        } else {
+                            Preimage::Absent
+                        };
                         if let Some(binary_sha256) = conflict.incoming.binary_sha256.clone() {
-                            let revived = revived_incoming_object_id(&conflict);
                             let binary_input = WriteBinaryFile {
                                 workspace_id: conflict.workspace_id.clone(),
                                 version_id: conflict.target_version_id.clone(),
@@ -987,7 +995,7 @@ impl VersionedTextStore<'_> {
                                 metadata_summary: input.metadata_summary.clone(),
                                 metadata_correlation_id: input.metadata_correlation_id.clone(),
                                 author_json: input.author_json.clone(),
-                                materialize: Some(conflict_state_preimage(&conflict.current)),
+                                materialize: Some(preimage),
                                 now_ms: input.now_ms,
                             };
                             // A tracked file stays tracked in the version it is chosen for.
@@ -1035,7 +1043,6 @@ impl VersionedTextStore<'_> {
                                 &incoming.text,
                                 &input.write_moment_id,
                             );
-                            let revived = revived_incoming_object_id(&conflict);
                             if let Some(object_id) = revived {
                                 object_id.clone_into(&mut write_input.object_id);
                             }
@@ -1044,11 +1051,6 @@ impl VersionedTextStore<'_> {
                                 write_revived_text_in_tx(tx, &write_input)?
                             } else {
                                 write_text_in_tx(tx, &write_input)?
-                            };
-                            let preimage = if destination == conflict.path {
-                                conflict_state_preimage(&conflict.current)
-                            } else {
-                                Preimage::Absent
                             };
                             enqueue_write(tx, &result, preimage, "resolve")?;
                             write = Some(result);
@@ -1151,19 +1153,25 @@ impl VersionedTextStore<'_> {
 }
 
 /// The object "apply incoming" writes under when this machine deleted its
-/// side of a sync conflict: the other machine's own object, so both machines
-/// close the conflict on one object. `None` means the request's new object.
+/// side of a sync conflict, or both machines moved one file: the other
+/// machine's own object, so both machines close the conflict on one object.
+/// `None` means the request's new object.
 #[doc(hidden)]
 pub fn revived_incoming_object_id(conflict: &TextConflict) -> Option<&str> {
-    if conflict.metadata.origin != "sync" || conflict.current.is_present() {
+    if conflict.metadata.origin != "sync" {
         return None;
     }
-    conflict
-        .incoming
-        .snapshot
+    let incoming = side_object_id(&conflict.incoming)?;
+    let moved = conflict.current.path != conflict.incoming.path
+        && side_object_id(&conflict.current) == Some(incoming);
+    (moved || !conflict.current.is_present()).then_some(incoming)
+}
+
+fn side_object_id(side: &ConflictFileState) -> Option<&str> {
+    side.snapshot
         .as_ref()
-        .map(|incoming| incoming.object_id.as_str())
-        .or(conflict.incoming.binary_object_id.as_deref())
+        .map(|snapshot| snapshot.object_id.as_str())
+        .or(side.binary_object_id.as_deref())
 }
 
 pub(crate) type ConflictHeadIdentity<'a> = Option<(&'static str, &'a str, &'a str, &'a str)>;

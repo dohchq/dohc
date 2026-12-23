@@ -2,7 +2,7 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import { DOCUMENT_END } from "./helpers/keys";
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
@@ -1244,3 +1244,115 @@ test("@two-client a server that lost everything gets each computer's work back i
     }
   }
 });
+
+for (const kind of ["keep-current", "keep-incoming"] as const)
+  test(`@two-client one answer settles files two desktops renamed apart offline, ${kind}`, async () => {
+    test.setTimeout(240_000);
+    const first = await createTempWorkspace();
+    const second = await createTempWorkspace();
+    const workspaceId = "two-desktop-renames";
+    let left: Desktop | null = null;
+    let right: Desktop | null = null;
+    let relay: Relay | null = null;
+    const names = (side: string) => ({ "order.txt": `${side}.txt`, "shared.md": `${side}.md` });
+    const contents = {
+      "order.txt": "Print 24 copies.\n",
+      "shared.md": "# Shared\n\nStarting together.\n",
+    };
+    const originals = Object.keys(contents) as (keyof typeof contents)[];
+    const rows = (root: string) =>
+      Object.fromEntries(
+        (
+          withEngineDb(root, (db) => db.prepare("SELECT path, object_id FROM snapshots").all()) ??
+          []
+        )
+          .filter((row) => /^[^/]+\.(txt|md)$/.test(String(row.path)))
+          .map((row) => [String(row.path), String(row.object_id)]),
+      );
+    const state = async (root: string, desktop: Desktop) => ({
+      files: Object.fromEntries(
+        await Promise.all(
+          (await readdir(root))
+            .filter((name) => /\.(txt|md)$/.test(name))
+            .sort()
+            .map(async (name) => [name, await readFile(join(root, name), "utf8")] as const),
+        ),
+      ),
+      rows: rows(root),
+      questions: (await syncState(desktop.page, workspaceId)).conflicts.conflicts.length,
+    });
+    try {
+      relay = await seedSharedWorkspace(workspaceId, first, second, [
+        { path: "order.txt", contents: contents["order.txt"] },
+      ]);
+      left = await joinWorkspace(first, workspaceId, relay.baseUrl);
+      right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+      for (const desktop of [left, right])
+        await waitForWorkspaceFile(desktop.page, workspaceId, "order.txt");
+      const before = rows(first.rootPath);
+      expect(rows(second.rootPath)).toEqual(before);
+      const { port, dbPath } = relay;
+      await relay.stop();
+      relay = null;
+      // Capture follows a rename once the file's last write is a few seconds old.
+      await left.page.waitForTimeout(5_000);
+      for (const [root, side] of [
+        [first.rootPath, "left"],
+        [second.rootPath, "right"],
+      ] as const) {
+        const renamed = names(side);
+        for (const path of originals) await rename(join(root, path), join(root, renamed[path]));
+        await expect
+          .poll(() => rows(root), { timeout: 30_000 })
+          .toMatchObject(
+            Object.fromEntries(originals.map((path) => [renamed[path], before[path]])),
+          );
+      }
+
+      relay = await spawnSyncRelay({ dbPath, port });
+      const open = async (desktop: Desktop) =>
+        (await syncState(desktop.page, workspaceId)).conflicts.conflicts;
+      await expect
+        .poll(async () => [(await open(left!)).length, (await open(right!)).length], {
+          timeout: 60_000,
+        })
+        .toEqual([originals.length, originals.length]);
+      for (const { conflictId } of await open(left))
+        await left.page.evaluate(
+          async (answer) =>
+            (
+              window as unknown as { dohcDesktop: DohcDesktopBridge }
+            ).dohcDesktop.resolveWorkspaceVersionConflict(answer),
+          { workspaceId, conflictId, resolution: { kind } },
+        );
+
+      const kept = names(kind === "keep-current" ? "left" : "right");
+      const settled = (text: typeof contents) => ({
+        files: Object.fromEntries(originals.map((path) => [kept[path], text[path]])),
+        rows: Object.fromEntries(originals.map((path) => [kept[path], before[path]])),
+        questions: 0,
+      });
+      const bothAre = (text: typeof contents) =>
+        expect(async () => {
+          expect(await state(first.rootPath, left!)).toEqual(settled(text));
+          expect(await state(second.rootPath, right!)).toEqual(settled(text));
+        }).toPass({ timeout: 60_000 });
+      await bothAre(contents);
+
+      const edited = {
+        "order.txt": `${contents["order.txt"]}From the left.\n`,
+        "shared.md": `${contents["shared.md"]}\nFrom the right.\n`,
+      };
+      await appendFile(join(first.rootPath, kept["order.txt"]), "From the left.\n");
+      await appendFile(join(second.rootPath, kept["shared.md"]), "\nFrom the right.\n");
+      await bothAre(edited);
+    } finally {
+      await logSyncStatus(workspaceId, [
+        ["left", left],
+        ["right", right],
+      ]);
+      await cleanupDesktopWorkspace(right, second);
+      await cleanupDesktopWorkspace(left, first);
+      await relay?.stop();
+    }
+  });

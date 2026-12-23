@@ -1097,7 +1097,8 @@ fn apply_moment_append(
     // One conflict per object, so resolution meets the head it shows. A file
     // from another branch than an open conflict on an object with a lineage
     // waits for the person to resolve it, whatever the lineage decides. A
-    // file that continues the conflict's incoming side goes on.
+    // file that continues the conflict's incoming side goes on, and so does
+    // one that continues this machine's side of a question about two names.
     let mut ydoc_holds_current = false;
     if !content_fast_forward
         && let (Some(snapshot), Some((complete, decision))) =
@@ -1118,7 +1119,11 @@ fn apply_moment_append(
                 |row| row.get(0),
             )
             .map_err(SyncError::corrupt)?;
-        if same_branch == Some(false) {
+        let continues_current = head_fast_forward
+            && matches!(decision, ImportedTextHead::Settle)
+            && payload.operation == "write"
+            && crate::ydoc_apply::asks_about_two_names_in_tx(tx, &complete.key)?;
+        if same_branch == Some(false) && !continues_current {
             return Err(SyncError::RetryableState {
                 reason: RESOLVE_EXISTING_CONFLICT,
             });
@@ -1300,6 +1305,15 @@ fn apply_moment_append(
                 .unwrap_or(require_binary_blob(tx, &payload.payload_after_blob_sha256)?),
         };
         upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
+        if mode.ordinary() {
+            show_this_name_in_tx(
+                tx,
+                &envelope.workspace_id,
+                &payload.version_id,
+                &incoming_side(payload),
+                envelope.recorded_at_ms,
+            )?;
+        }
         // The audited host settlement is now this owner's committed head.
         // Complete its matching binding even while the editor retains its lease.
         if owner_settlement.is_some()
@@ -1656,6 +1670,45 @@ fn apply_moment_append(
     })
 }
 
+/// Show `current` in a question about this file's two names. A question about
+/// an older version of this machine's own file can't be answered.
+fn show_this_name_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    version_id: &str,
+    current: &ConflictSide,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    // This file may be asked about once for each other name it has.
+    let asked = tx
+        .prepare(
+            "SELECT conflict_id FROM conflicts WHERE workspace_id=?1 AND target_version_id=?2 \
+               AND status='open' AND metadata_origin='sync' \
+               AND current_exists=1 AND incoming_exists=1 \
+               AND current_object_id=?3 AND incoming_object_id=?3 \
+               AND current_path=?4 AND incoming_path<>?4",
+        )
+        .map_err(SyncError::corrupt)?
+        .query_map(
+            params![workspace_id, version_id, current.object_id, current.path],
+            |row| row.get::<_, String>(0),
+        )
+        .map_err(SyncError::corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(SyncError::corrupt)?;
+    for conflict_id in asked {
+        coalesce_conflict_side(
+            tx,
+            workspace_id,
+            &conflict_id,
+            ConflictRole::Current,
+            current,
+            now_ms,
+        )?;
+    }
+    Ok(())
+}
+
 fn recorded_preimage_matches(
     tx: &Transaction<'_>,
     workspace: &str,
@@ -1677,7 +1730,7 @@ fn recorded_preimage_matches(
     // An open conflict still holds the predecessor for the person to review.
     tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2 \
-         AND m.version_id=?3 AND m.object_id=?4 AND m.operation='write' AND m.sync_record_only=1 \
+         AND m.version_id=?3 AND m.object_id=?4 AND m.operation IN ('write','rename') AND m.sync_record_only=1 \
          AND m.payload_after_path=?5 AND m.payload_after_content_kind=?6 AND m.payload_after_blob_sha256=?7 \
          AND NOT EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=m.workspace_id \
            AND c.status='open' AND c.incoming_latest_moment_id=m.moment_id))",
@@ -2414,7 +2467,7 @@ fn is_ydoc_settlement_moment_id(moment_id: &str) -> bool {
         })
 }
 
-fn is_active_version(
+pub(crate) fn is_active_version(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
@@ -3418,7 +3471,7 @@ fn insert_moment(
 }
 
 /// Bind `path` to `object_id`, as a written file's head needs.
-fn bind_path_alias(
+pub(crate) fn bind_path_alias(
     tx: &Transaction<'_>,
     workspace: &str,
     version: &str,
@@ -3671,6 +3724,14 @@ pub(crate) fn open_or_coalesce(
             &conflict_id,
             ConflictRole::Incoming,
             conflict.incoming,
+            conflict.recorded_at_ms,
+        )?;
+        // This machine may have edited its own file since the question opened.
+        show_this_name_in_tx(
+            tx,
+            workspace_id,
+            conflict.version_id,
+            conflict.current,
             conflict.recorded_at_ms,
         )?;
         return Ok(0);
