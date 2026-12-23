@@ -3165,16 +3165,19 @@ fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncErro
 }
 
 fn require_binary_blob(tx: &Transaction<'_>, sha: &str) -> Result<i64, SyncError> {
-    // The pull that brought this content read every part of it. Reading a large
-    // file again here would hold it all in memory.
+    // The pull that brought this content read every part of it. Reading a file
+    // over the ordinary limit again here would hold it all in memory.
     if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
-        return tx
+        let byte_length: i64 = tx
             .query_row(
                 "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
                 [sha],
                 |row| row.get(0),
             )
-            .map_err(SyncError::corrupt);
+            .map_err(SyncError::corrupt)?;
+        if byte_length > MAX_CAPTURE_BINARY_FILE_BYTES as i64 {
+            return Ok(byte_length);
+        }
     }
     get_binary_blob(tx, sha)?
         .map(|bytes| bytes.len() as i64)

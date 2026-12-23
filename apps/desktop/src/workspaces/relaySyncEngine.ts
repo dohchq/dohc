@@ -634,13 +634,16 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (pushed) {
         pushed.ran = true;
         pushed.hasMore = result.hasMore;
-        pushed.sent = result.pushed;
+        pushed.sent = (pushed.sent ?? 0) + result.pushed;
         pushed.held = result.ownerAdmissionPending.length;
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
     const passSharingDeclined: PushWorkspaceToRelayResult["sharingDeclined"] = [];
-    const pull = async () => {
+    let pageWritten = false;
+    const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
+    // Undefined when a move stopped waiting before everything had arrived.
+    const pull = async (): Promise<PullWorkspaceFromRelayResult | undefined> => {
       const ended = options.pullStarting?.();
       try {
         return await operations.pull(
@@ -650,6 +653,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
                 try {
                   await materializePage(changed);
                 } finally {
+                  pageWritten = true;
                   options.pagePulled?.(changed);
                 }
               }),
@@ -657,9 +661,13 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           // Large files can take many minutes. Edits made meanwhile don't wait for them.
           async () => {
             if (stopped) throw new EngineWorkspaceShuttingDownError();
+            if (guard?.signal.aborted) throw stoppedWaiting;
             if (!bootstrapPass) await push();
           },
         );
+      } catch (error) {
+        if (error !== stoppedWaiting) throw error;
+        return undefined;
       } finally {
         ended?.();
       }
@@ -678,16 +686,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await push();
       }
     }
-    // A move that stopped waiting needs no pull. Unless it recovered the origin,
-    // the pass then changes nothing a person sees. A bootstrap engine stays
-    // pull-only, and the change it would have served waits for the next pull.
+    // A move that stopped waiting needs no pull. Unless it recovered the origin
+    // or wrote a page, the pass then changes nothing a person sees. A bootstrap
+    // engine stays pull-only, and the change it would have served waits for the
+    // next pull.
     const skipPull = () => {
       changeReported ??= servedChange;
       if (uploadRefused) throw uploadRefused;
-      return rebased;
+      return rebased || pageWritten;
     };
     if (guard?.signal.aborted) return skipPull();
-    let pullResult: PullWorkspaceFromRelayResult;
+    let pullResult: PullWorkspaceFromRelayResult | undefined;
     try {
       pullResult = await pull();
     } catch (error) {
@@ -703,6 +712,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (guard?.signal.aborted) return skipPull();
       pullResult = await pull();
     }
+    if (!pullResult) return skipPull();
     // Only a fully successful pull (materialized + cursor committed inside
     // runRelaySync) completes the bootstrap; a throw above leaves the next
     // retry pull-only.

@@ -1,6 +1,8 @@
 //! Files over the ordinary limit, which a relay holds in parts.
 use super::*;
-use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_large_file, is_stored_in_parts};
+use dohc_engine_storage::{
+    FILE_PART_BYTES, has_large_file_tables, hex_sha256, is_large_file, is_stored_in_parts,
+};
 
 const PARTS: usize = 12;
 
@@ -131,6 +133,33 @@ fn read(engine: &EngineStore, bytes: &[u8]) -> Vec<u8> {
     read
 }
 
+fn damage(engine: &mut EngineStore, part: &[u8]) {
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE file_parts SET bytes=zeroblob(length(bytes)) WHERE sha256=?1",
+                [hex_sha256(part)],
+            )
+            .map_err(dohc_engine_storage::StorageError::persist_public)
+        })
+        .unwrap();
+}
+
+/// Each file's object and path, and the two files of each open conflict.
+fn files_and_conflicts(engine: &EngineStore) -> (Option<String>, Option<String>) {
+    engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT (SELECT group_concat(object_id||' '||path) FROM path_aliases), \
+                 (SELECT group_concat(current_object_id||' '||incoming_object_id) \
+                  FROM conflicts WHERE status='open')",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap()
+}
+
 #[test]
 fn a_received_file_is_whole_tracked_and_shares_its_unchanged_parts() {
     let versions = [film(&[]), film(&[(3, 1)])];
@@ -195,6 +224,8 @@ fn a_wrong_part_is_never_kept() {
         fetch(&client, &mut engine),
         Err(RelayError::BlobInvalid)
     ));
+    // Until a part is here, an older dohc can still open the home.
+    assert!(!engine.read_with(has_large_file_tables).unwrap());
     parts_asked(&client);
     let page = fetch(&client, &mut engine).unwrap();
     assert_eq!(parts_asked(&client), (0..PARTS).collect::<Vec<_>>());
@@ -210,17 +241,10 @@ fn a_part_damaged_here_is_downloaded_again_when_the_file_is_needed() {
     let client = RelaySyncClient::new(relay_with(&versions[..2]));
     let page = fetch(&client, &mut engine).unwrap();
     apply(&client, &mut engine, &page, 2);
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE file_parts SET bytes=zeroblob(length(bytes)) WHERE sha256=?1",
-                [hex_sha256(
-                    &versions[0][7 * FILE_PART_BYTES..8 * FILE_PART_BYTES],
-                )],
-            )
-            .map_err(dohc_engine_storage::StorageError::persist_public)
-        })
-        .unwrap();
+    damage(
+        &mut engine,
+        &versions[0][7 * FILE_PART_BYTES..8 * FILE_PART_BYTES],
+    );
     let client = RelaySyncClient::new(relay_with(&versions));
     let page = fetch(&client, &mut engine).unwrap();
     assert_eq!(parts_asked(&client), [7]);
@@ -249,35 +273,152 @@ fn a_list_of_parts_that_cannot_be_the_file_is_refused() {
     }
 }
 
-#[test]
-fn a_file_that_synced_keeps_its_name_when_another_file_wants_it() {
-    let versions = [film(&[]), film(&[])];
+/// Applies a log where the film arrives and then a photo at its name: in main,
+/// or in a version the film was in from the start.
+fn a_synced_film_keeps_its_name(version: Option<&str>) {
+    let versions = vec![film(&[]); if version.is_some() { 3 } else { 2 }];
+    let last = versions.len() as i64 - 1;
     let (_scratch, _path, mut engine) = home();
     let mut relay = relay_with(&versions);
+    let written = relay.pages[&0].ops[0].clone();
+    if let Some(version) = version {
+        let snapshot = json!({
+            "objectId": "film", "objectCreatedAtMs": 1, "path": "film.mov",
+            "contentKind": "binary", "blobSha256": hex_sha256(&versions[0]),
+            "byteLength": versions[0].len(), "updatedAtMs": 2_000,
+            "latestMomentId": "film-0", "metadata": {"origin": "sync"},
+        });
+        let op = &mut relay.pages.get_mut(&1).unwrap().ops[0];
+        op.op_kind = "version.create".into();
+        op.payload = json!({
+            "versionId": version, "name": "Draft", "kind": "named", "forkVersionId": "main",
+            "forkMomentId": "film-0", "createdAtMs": 2_000, "forkSnapshots": [snapshot],
+        });
+    }
     let photo = b"\xff a photo".to_vec();
-    let mut op = relay.pages[&0].ops[0].clone();
+    let op = &mut relay.pages.get_mut(&last).unwrap().ops[0];
     op.origin_id = "photo-peer".into();
-    op.relay_seq = relay.pages[&1].ops[0].relay_seq;
+    op.origin_seq = 0;
+    op.payload = written.payload;
+    op.payload["versionId"] = json!(version.unwrap_or("main"));
     op.payload["momentId"] = json!("photo");
     op.payload["objectId"] = json!("photo");
     op.payload["payloadAfterBlobSha256"] = json!(hex_sha256(&photo));
-    relay.pages.get_mut(&1).unwrap().ops[0] = op;
     relay.blobs.insert(hex_sha256(&photo), photo);
 
     let client = RelaySyncClient::new(relay);
     let page = fetch(&client, &mut engine).unwrap();
-    apply(&client, &mut engine, &page, 2);
-    let (names, asked): (String, String) = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT (SELECT group_concat(object_id||' '||path) FROM path_aliases), \
-                 (SELECT group_concat(current_object_id||' '||incoming_object_id) \
-                  FROM conflicts WHERE status='open')",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+    apply(&client, &mut engine, &page, versions.len());
+    let (files, conflicts) = files_and_conflicts(&engine);
+    let files = files.unwrap();
+    assert!(
+        files.split(',').all(|file| file == "film film.mov"),
+        "{files}"
+    );
+    assert_eq!(conflicts.as_deref(), Some("film photo"));
+    assert!(read(&engine, &versions[0]) == versions[0]);
+}
+
+#[test]
+fn a_file_that_synced_keeps_its_name_when_another_file_wants_it() {
+    a_synced_film_keeps_its_name(None);
+}
+
+#[test]
+fn a_file_that_synced_with_a_version_keeps_its_name_there() {
+    a_synced_film_keeps_its_name(Some("draft"));
+}
+
+#[test]
+fn the_same_file_added_on_two_computers_is_one_file() {
+    let versions = [film(&[]), film(&[])];
+    let (_scratch, _path, mut engine) = home();
+    let mut relay = relay_with(&versions);
+    let mut op = relay.pages[&0].ops[0].clone();
+    op.origin_id = "other-peer".into();
+    op.relay_seq = relay.pages[&1].ops[0].relay_seq;
+    op.payload["momentId"] = json!("film-there");
+    relay.pages.get_mut(&1).unwrap().has_more = false;
+    relay.pages.get_mut(&1).unwrap().ops[0] = op;
+    let first = RelaySyncClient::new(relay_with(&versions[..1]));
+    let page = fetch(&first, &mut engine).unwrap();
+    apply(&first, &mut engine, &page, 1);
+    // As if this computer had added its copy itself, which no server has.
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute("DELETE FROM replication_log", [])
+                .map_err(dohc_engine_storage::StorageError::persist_public)
+        })
+        .unwrap();
+
+    let client = RelaySyncClient::new(relay);
+    let page = fetch(&client, &mut engine).unwrap();
+    apply(&client, &mut engine, &page, 1);
+    assert_eq!(
+        files_and_conflicts(&engine),
+        (Some("film film.mov".into()), None)
+    );
+}
+
+#[test]
+fn a_damaged_file_in_parts_that_a_relay_sends_whole_is_downloaded_again() {
+    let small = [film(&[])[..9 * FILE_PART_BYTES].to_vec()];
+    let (_scratch, _path, mut engine) = home();
+    engine.enable_large_files(1_000).unwrap();
+    engine
+        .write_with(&NoFaults, |tx| {
+            dohc_engine_storage::put_file_blob(
+                tx,
+                &hex_sha256(&small[0]),
+                small[0].len() as u64,
+                &mut &small[0][..],
             )
         })
         .unwrap();
-    assert_eq!((&*names, &*asked), ("film film.mov", "film photo"));
-    assert!(read(&engine, &versions[0]) == versions[0]);
+    damage(&mut engine, &small[0][FILE_PART_BYTES..2 * FILE_PART_BYTES]);
+    let mut relay = relay_with(&small);
+    relay.blobs = std::mem::take(&mut relay.large_files);
+    let client = RelaySyncClient::new(relay);
+    fetch(&client, &mut engine).unwrap();
+    assert!(read(&engine, &small[0]) == small[0]);
+
+    // It is small enough to check once more before it is used.
+    let page = fetch(&client, &mut engine).unwrap();
+    damage(&mut engine, &small[0][FILE_PART_BYTES..2 * FILE_PART_BYTES]);
+    let applied = client.apply_pull(
+        &mut engine,
+        &mut Default::default(),
+        "ws",
+        &page,
+        &NoFaults,
+        &NoLiveLeases,
+        2_000,
+    );
+    assert!(applied.is_err(), "{applied:?}");
+    let page = fetch(&client, &mut engine).unwrap();
+    apply(&client, &mut engine, &page, 1);
+    assert!(read(&engine, &small[0]) == small[0]);
+}
+
+#[test]
+fn parts_are_refused_for_anything_but_a_files_own_content() {
+    let versions = [film(&[])];
+    let (_scratch, _path, mut engine) = home();
+    let mut relay = relay_with(&versions);
+    let secret = envelope(
+        "film-peer",
+        1,
+        "secret.file.put",
+        json!({"ciphertextSha256": hex_sha256(&versions[0])}),
+    );
+    let page = relay.pages.get_mut(&0).unwrap();
+    page.ops.push(secret);
+    page.next_cursor = 2;
+    assign_fixture_relay_sequences(page);
+    let client = RelaySyncClient::new(relay);
+    assert!(matches!(
+        fetch(&client, &mut engine),
+        Err(RelayError::InvalidResponse)
+    ));
+    assert!(parts_asked(&client).is_empty());
 }

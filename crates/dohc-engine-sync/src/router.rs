@@ -438,17 +438,12 @@ mod tests {
                 payload: vector.payload,
                 recorded_at_ms: vector.recorded_at_ms,
             };
-            let refs = collect_blob_refs(&[envelope]).expect(&vector.name);
+            let ops = [envelope];
+            let refs = collect_blob_refs(&ops).expect(&vector.name);
             assert_eq!(refs, expected, "{}", vector.name);
-            // A pull takes only a file's own content in parts.
-            for sha in &files {
-                assert_eq!(
-                    refs[sha],
-                    BTreeSet::from([BlobKind::Binary]),
-                    "{}",
-                    vector.name
-                );
-            }
+            // A pull takes only these in parts.
+            let uses = crate::relay::BlobUses::of(&ops).expect(&vector.name);
+            assert_eq!(uses.files, files, "{}", vector.name);
         }
     }
 }

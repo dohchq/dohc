@@ -144,7 +144,7 @@ pub use relay::{
     ShareReplicationEnvelope, ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal,
     ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush,
     SharedChannelPushOutcome, SharedChannelRejection, SharedChannelRequest, SharedChannelResponse,
-    SharedPost, SharedPostState, SyncPassOutcome, WorkReferenceMapping, collision_key,
+    SharedPost, SharedPostState, SyncPassOutcome, WholeFiles, WorkReferenceMapping, collision_key,
     hosted_feed_only, no_hosted_feed, read_direct_write_status, read_direct_writes_waiting,
     read_record_creation_statuses,
 };

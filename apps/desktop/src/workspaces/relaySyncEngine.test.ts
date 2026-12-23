@@ -686,6 +686,65 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("counts everything a pass sent, so a drain doesn't take it for a stuck one", async () => {
+      const operations = mockOperations();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      const sent = {
+        hasMore: true,
+        originsPushed: [],
+        ownerAdmissionPending: [],
+        sharingDeclined: [],
+      };
+      for (let pass = 0; pass < 8; pass += 1)
+        pushMock
+          .mockResolvedValueOnce({ ...sent, pushed: 1 })
+          .mockResolvedValueOnce({ ...sent, pushed: 0 });
+      await sync.drainRecorded();
+      await sync.stop();
+    });
+
+    it.each([0, 1])("ends once a move stopped waiting, after writing %i pages", async (pages) => {
+      const operations = mockOperations();
+      const onChange = vi.fn();
+      let move = new AbortController();
+      const sync = engine({
+        capture: capture(),
+        onChange,
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            for (let page = 0; page < pages; page += 1)
+              await runBatch(async (materializePage) => {
+                await materializePage([]);
+                return pullResult();
+              });
+            move.abort();
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      pullMock.mockClear();
+      onChange.mockClear();
+      move = new AbortController();
+      await sync.catchUp({ signal: move.signal });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(onChange.mock.calls.map(([change]) => change.files)).toEqual(pages ? [true] : []);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
     it("ends at the next fetch once sync stopped, and reports no failure", async () => {
       const operations = mockOperations();
       const between = Promise.withResolvers<void>();

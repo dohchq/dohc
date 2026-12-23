@@ -400,6 +400,8 @@ struct DeferredRelayState {
 #[derive(Clone, Default)]
 pub(super) struct PullPermit {
     held: Arc<tokio::sync::Mutex<()>>,
+    /// What the fetches of one page have read so far.
+    whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
     #[cfg(feature = "test-support")]
     pub(super) waited: Arc<tokio::sync::Notify>,
@@ -1481,6 +1483,7 @@ impl ActorHandle {
     {
         let transport = DeferredRelayTransport {
             native_settlements,
+            continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
             ..DeferredRelayTransport::default()
         };
         let _pull = match &operation {

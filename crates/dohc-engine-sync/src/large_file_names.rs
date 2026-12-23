@@ -88,7 +88,7 @@ fn names_beside(
     let mut in_the_way = Vec::new();
     for held in &large {
         if dohc_engine_files::path_is_held(held, claimed)
-            && !is_synced(conn, workspace_id, version_id, held)?
+            && !is_known_elsewhere(conn, op, version_id, held)?
         {
             in_the_way.push(held);
         }
@@ -120,31 +120,45 @@ fn names_beside(
     Ok(names)
 }
 
-/// Whether the log has a change to the file at `path`, from this computer or
-/// another one. Then other devices know the file.
-fn is_synced(
+/// Whether other devices know the file at `path`: `op` is about that file, or
+/// the log has a change to it or a version that began with it, from this
+/// computer or another one. A version's own record here is not enough, because
+/// what is sent of a version leaves out the large files no server has.
+fn is_known_elsewhere(
     conn: &Connection,
-    workspace_id: &str,
+    op: &ReplicationEnvelope,
     version_id: &str,
     path: &str,
 ) -> Result<bool, SyncError> {
-    let synced: bool = conn
+    let known: bool = conn
         .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
                ON r.workspace_id=a.workspace_id AND r.op_kind='moment.append' \
                AND json_extract(r.payload_json,'$.versionId')=a.version_id \
                AND json_extract(r.payload_json,'$.objectId')=a.object_id \
              WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
-             OR EXISTS(SELECT 1 FROM path_aliases a JOIN fork_base_snapshots f \
-               ON f.workspace_id=a.workspace_id AND f.version_id=a.version_id \
-               AND f.object_id=a.object_id \
-             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)",
+             OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
+               ON r.workspace_id=a.workspace_id AND r.op_kind='version.create' \
+               AND json_extract(r.payload_json,'$.versionId')=a.version_id \
+               JOIN json_each(r.payload_json,'$.forkSnapshots') f \
+               ON json_extract(f.value,'$.objectId')=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3) \
+             OR EXISTS(SELECT 1 FROM path_aliases a \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 AND a.object_id=?4)",
         )
         .and_then(|mut select| {
-            select.query_row(params![workspace_id, version_id, path], |row| row.get(0))
+            select.query_row(
+                params![
+                    op.workspace_id,
+                    version_id,
+                    path,
+                    op.payload["objectId"].as_str()
+                ],
+                |row| row.get(0),
+            )
         })
         .map_err(SyncError::corrupt)?;
-    Ok(synced)
+    Ok(known)
 }
 
 /// Rename each large file in the way of `op`. The rename stays off the relay,

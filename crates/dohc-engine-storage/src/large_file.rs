@@ -406,7 +406,8 @@ pub fn put_file_part(
 
 /// Store a file whose parts are already here, in the order given. The answer
 /// lists the positions of parts that are missing or damaged, and then nothing
-/// changed. When it is empty the file is stored whole. Parts that are each
+/// changed. In a store without the large file tables every part is missing.
+/// When the answer is empty the file is stored whole. Parts that are each
 /// whole but don't make up the claimed file are
 /// [`StorageError::BlobIntegrity`].
 pub fn put_file_from_parts(
@@ -423,6 +424,9 @@ pub fn put_file_from_parts(
     let length = usize::try_from(byte_length).map_err(|_| damaged(sha256))?;
     if length <= FILE_PART_BYTES || parts.len() != length.div_ceil(FILE_PART_BYTES) {
         return Err(damaged(sha256));
+    }
+    if !has_large_file_tables(tx)? {
+        return Ok((0..parts.len()).collect());
     }
     let mut absent = Vec::new();
     let mut whole = Sha256::new();

@@ -25,8 +25,12 @@ struct Relay {
     delay: Duration,
     /// The parts asked for since the last fetch began.
     asked: Mutex<Vec<usize>>,
+    /// How often a list of parts was asked for since the last fetch began.
+    lists: Mutex<usize>,
     /// Fails the download that asks for this part, once.
     cut_off_at: Mutex<Option<usize>>,
+    /// Records other work here during each download.
+    busy: Mutex<Option<ActorHandle>>,
 }
 
 impl Relay {
@@ -40,12 +44,18 @@ impl Relay {
             deleted,
             delay,
             asked: Mutex::default(),
+            lists: Mutex::default(),
             cut_off_at: Mutex::default(),
+            busy: Mutex::default(),
         })
     }
 
     fn asked(&self) -> Vec<usize> {
         std::mem::take(&mut *self.asked.lock().unwrap())
+    }
+
+    fn lists(&self) -> usize {
+        std::mem::take(&mut *self.lists.lock().unwrap())
     }
 
     fn change(&self, at: usize) -> ReplicationEnvelope {
@@ -103,6 +113,7 @@ impl Relay {
         request: &BlobDownloadBatchRequest,
     ) -> Result<BlobDownloadBatchResponse, RelayError> {
         let asked: Vec<usize> = request.blobs.iter().filter_map(|blob| blob.part).collect();
+        *self.lists.lock().unwrap() += usize::from(asked.is_empty());
         self.asked.lock().unwrap().extend(&asked);
         let mut cut_off_at = self.cut_off_at.lock().unwrap();
         if cut_off_at.is_some_and(|part| asked.contains(&part)) {
@@ -149,6 +160,16 @@ impl Relay {
             RelayIoRequest::Pull(request) => Ok(RelayIoResponse::Pull(self.pull(request.cursor))),
             RelayIoRequest::DownloadBlobs(request) => {
                 tokio::time::advance(self.delay).await;
+                let busy = self.busy.lock().unwrap().clone();
+                if let Some(actor) = busy {
+                    write(
+                        &actor,
+                        "CREATE TEMP TABLE IF NOT EXISTS other_work (id);
+                         INSERT INTO other_work VALUES (1);"
+                            .to_owned(),
+                    )
+                    .await;
+                }
                 self.download(&request).map(RelayIoResponse::DownloadBlobs)
             }
             other => panic!("unexpected request: {other:?}"),
@@ -187,6 +208,19 @@ async fn run(
             },
         )
         .await
+}
+
+async fn write(actor: &ActorHandle, sql: String) {
+    actor
+        .run(move |store, _cache| {
+            store.write_with(&NoFaults, |tx| {
+                tx.execute_batch(&sql)
+                    .map_err(dohc_engine_storage::StorageError::persist_public)
+            })?;
+            Ok(())
+        })
+        .await
+        .unwrap();
 }
 
 fn fetch() -> RelayOperation {
@@ -335,6 +369,90 @@ async fn a_fetch_never_stops_before_it_stored_a_part() {
         );
         assert_eq!(relay.asked(), [part]);
     }
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_whose_parts_keep_going_missing_fails() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    actor
+        .run(|store, _cache| Ok(store.enable_large_files(1_100)?))
+        .await
+        .unwrap();
+    let lost = hex_sha256(film(0).chunks(FILE_PART_BYTES).nth(3).unwrap());
+    write(
+        &actor,
+        format!(
+            "CREATE TEMP TRIGGER lose_a_part AFTER INSERT ON main.file_parts \
+             WHEN NEW.sha256 = '{lost}' \
+             BEGIN DELETE FROM file_parts WHERE sha256 = '{lost}'; END"
+        ),
+    )
+    .await;
+    let relay = Relay::new(Duration::from_secs(6));
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    for _ in 0..PARTS {
+        if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+            break;
+        }
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    assert!(
+        matches!(fetched, Err(RuntimeError::Relay(RelayError::BlobInvalid))),
+        "{fetched:?}"
+    );
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_fetches_of_one_page_read_a_stored_file_once() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let stored = film(0);
+    // No part of it is stored yet.
+    let new: Vec<u8> = stored.iter().map(|byte| byte ^ 0x80).collect();
+    let films = [stored.clone(), new, stored.clone()];
+    pull(&actor, &films[..1], false).await;
+
+    let relay = Relay::with(films[..2].to_vec(), false, MAX_FILES_FETCH * 2);
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    // Only another read could find this.
+    write(
+        &actor,
+        format!(
+            "UPDATE file_parts SET bytes = zeroblob(length(bytes)) WHERE sha256 = '{}'",
+            hex_sha256(&stored[..FILE_PART_BYTES])
+        ),
+    )
+    .await;
+    while matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    assert_eq!(relay.asked(), (0..PARTS).collect::<Vec<_>>());
+    apply(&actor, &relay, fetched, 1).await;
+
+    // The next page needs it, and reads it again.
+    let relay = Relay::with(films.to_vec(), false, Duration::ZERO);
+    let fetched = run(&actor, &relay, fetch()).await;
+    assert_eq!(relay.asked(), [0]);
+    apply(&actor, &relay, fetched, 1).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn other_work_during_a_download_does_not_repeat_it() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::ZERO);
+    *relay.busy.lock().unwrap() = Some(actor.clone());
+    let fetched = run(&actor, &relay, fetch()).await;
+    assert_eq!(relay.asked(), (0..PARTS).collect::<Vec<_>>());
+    assert_eq!(relay.lists(), 1);
+    arrives(&actor, &relay, fetched).await;
     supervisor.close(&path).unwrap();
 }
 
