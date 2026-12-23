@@ -39,4 +39,12 @@ if (mode === "seal") {
 } else if (mode === "note") {
   const missing = await until(["rc-note"], 60, (_, dir) => writeFileSync(join(out, "note.sealed"), readFileSync(join(dir, `note-${names[0]}.sealed`))));
   if (missing.length) throw new Error("The server's note never came.");
+} else if (mode === "pushed") {
+  // The lane pushes the sealed note to the branch, under this run's id.
+  const path = `repos/${process.env.GITHUB_REPOSITORY}/contents/rc/notes/${process.env.GITHUB_RUN_ID}-${names[0]}.sealed?ref=drive/release-candidate`;
+  const end = Date.now() + 40 * 60_000;
+  for (;;) {
+    try { writeFileSync(join(out, "note.sealed"), Buffer.from(JSON.parse(execFileSync("gh", ["api", path], { stdio: ["ignore", "pipe", "ignore"] })).content, "base64")); break; }
+    catch { if (Date.now() > end) throw new Error("The lane never pushed the note."); await delay(8_000); }
+  }
 }

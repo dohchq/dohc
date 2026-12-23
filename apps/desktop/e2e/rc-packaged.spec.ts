@@ -186,21 +186,40 @@ async function foldedPassword(page: Page) {
   const fold = page.locator("details.password:not([open]) > summary");
   if (await fold.isVisible()) await fold.click();
 }
+/** A server open only to listed people: the form asks for an email, and the emailed link sets name and password. */
 async function signUp(page: Page, who: ReturnType<typeof person>) {
   const before = await mailCount(who.email);
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
   await expect(page).toHaveURL(/\/account\/sign-up/);
   await foldedPassword(page);
-  await page.getByLabel(/^name$/i).fill(who.name);
-  await page.getByLabel(/^email$/i).fill(who.email);
-  await page.getByLabel(/^password$/i).fill(note.password);
-  await page.getByRole("button", { name: /create account|sign up/i }).click();
+  await page.getByLabel("Email", { exact: true }).fill(who.email);
+  await page.getByRole("button", { name: "Create account", exact: true }).click();
   await expect(page).toHaveURL(/\/account\/verify-email\?next=/);
   const mail = await mailTo(who.email, before);
-  const link = /https:\/\/\S*verify-email\S*/u.exec(mail.text)?.[0];
-  if (!link) throw new Error("The email holds no confirmation link.");
+  const link = /https:\/\/\S*\/account\/reset-password\S*/u.exec(mail.text)?.[0];
+  if (!link) throw new Error("The email holds no link to finish the account.");
   await page.goto(link);
-  await page.getByRole("link", { name: "Continue connecting your device" }).click();
+  await page.getByLabel("Name", { exact: true }).fill(who.name);
+  await page.getByLabel("Password", { exact: true }).fill(note.password);
+  await page.getByLabel("Confirm password", { exact: true }).fill(note.password);
+  await page.getByRole("button", { name: "Finish setup", exact: true }).click();
+  await page.getByRole("link", { name: "Sign in with your new password" }).click();
+  await expect(page).toHaveURL(/\/account\/sign-in/);
+}
+
+/** Signs in if the page asks, then approves the computer. */
+async function approveIn(page: Page, who: ReturnType<typeof person>) {
+  const password = page.getByLabel(/^password$/i);
+  const approve = page.getByRole("button", { name: /^approve|allow/i });
+  await expect(password.or(approve).or(page.locator("details.password > summary")).first()).toBeVisible();
+  await foldedPassword(page);
+  if (await password.isVisible()) {
+    await page.getByLabel("Email", { exact: true }).fill(who.email);
+    await password.fill(note.password);
+    await page.getByRole("button", { name: /^sign in$/i }).click();
+  }
+  await approve.click();
+  await expect(page.getByText(/approved|connected|return to dohc/i).first()).toBeVisible();
 }
 
 /** Signs this computer in from its sign-in card: address, code, the browser, approval. */
@@ -215,17 +234,7 @@ async function connect(pc: Computer, who: ReturnType<typeof person>, page: Page,
   await expect(code).toBeVisible({ timeout: 60_000 });
   await page.goto(`${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`);
   if (isNew) await signUp(page, who);
-  const password = page.getByLabel(/^password$/i);
-  const approve = page.getByRole("button", { name: /^approve|allow/i });
-  await expect(password.or(approve).or(page.locator("details.password > summary")).first()).toBeVisible();
-  await foldedPassword(page);
-  if (await password.isVisible()) {
-    await page.getByLabel(/^email$/i).fill(who.email);
-    await password.fill(note.password);
-    await page.getByRole("button", { name: /^sign in$/i }).click();
-  }
-  await approve.click();
-  await expect(page.getByText(/approved|connected|return to dohc/i).first()).toBeVisible();
+  await approveIn(page, who);
 }
 
 // --- What the app and the disk say -------------------------------------------
@@ -702,9 +711,7 @@ test("an emailed invitation opens dohc from a real browser", async () => {
     const account = await (await browserFor()).newPage();
     await account.goto(`${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`);
     await signUp(account, ben);
-    const approve = account.getByRole("button", { name: /^approve|allow/i });
-    await expect(approve).toBeVisible();
-    await approve.click();
+    await approveIn(account, ben);
     const invitation = guest.page.getByTestId("canvas-invitation");
     await expect(invitation).toContainText(ana.email, { timeout: 60_000 });
     await expect(invitation).toContainText(title);

@@ -1,0 +1,92 @@
+# Runs packaged apps against a disposable server that an earlier "Release candidate tests" run still keeps up.
+# The lane seals that server's address to this run's one-time key. Never merges, holds no secrets.
+name: Release candidate clients
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['rc/clients.json']
+permissions:
+  contents: read
+  actions: read
+env:
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      clients: ${{ steps.plan.outputs.clients }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - id: plan
+        run: echo "clients=$(jq -c . rc/clients.json)" >> "$GITHUB_OUTPUT"
+  client:
+    needs: plan
+    if: needs.plan.outputs.clients != '[]'
+    name: Packaged app on ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.clients) }}
+    defaults: { run: { shell: bash } }
+    env:
+      RC_WHERE: ${{ matrix.where }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: .node-version }
+      - name: Make a one-time key
+        run: node rc/seal.mjs keygen "$RUNNER_TEMP/key" && mkdir "$RUNNER_TEMP/pub" && cp "$RUNNER_TEMP/key/key.pub.pem" "$RUNNER_TEMP/pub/"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: 'rc-key-${{ matrix.name }}', path: '${{ runner.temp }}/pub/key.pub.pem', if-no-files-found: error }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ matrix.artifact }}
+          run-id: ${{ matrix.run }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/new
+      - name: Install the test driver
+        run: |
+          corepack enable && corepack prepare pnpm@11.20.0 --activate
+          pnpm install --frozen-lockfile --filter "@dohc/desktop..."
+      - name: Install dohc 0.4.0 from its public release
+        run: bash rc/client-install.sh old
+      - name: Get the server's address
+        run: |
+          node rc/share-note.mjs pushed "$RUNNER_TEMP/note" "${{ matrix.name }}"
+          node rc/seal.mjs open "$RUNNER_TEMP/key/key.pem" "$RUNNER_TEMP/note/note.sealed" "$RUNNER_TEMP/note/note.json"
+          node -e 'const n=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));const h=new URL(n.origin).host;for(const v of [n.origin,h,h.split(".")[0],n.mail.split("/").pop(),n.password])console.log("::add-mask::"+v)' "$RUNNER_TEMP/note/note.json"
+      - name: Update a 0.4.0 home
+        if: contains(matrix.parts, 'update')
+        continue-on-error: true
+        run: RC_OLD=1 bash rc/client-test.sh update "made with 0.4.0"
+      - name: Install this version
+        run: bash rc/client-install.sh new
+      - name: Two computers and a browser
+        if: contains(matrix.parts, 'sync')
+        continue-on-error: true
+        run: bash rc/client-test.sh sync "two computers and a browser"
+      - name: A full account
+        if: contains(matrix.parts, 'full')
+        continue-on-error: true
+        run: bash rc/client-test.sh full "a full account"
+      - name: The invitation link
+        if: contains(matrix.parts, 'link')
+        continue-on-error: true
+        run: RC_LINK=1 bash rc/client-test.sh link "emailed invitation"
+      - name: Seal the evidence
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out" "$RUNNER_TEMP/sealed"
+          (cd "$RUNNER_TEMP" && tar -czf evidence.tgz --exclude='out/computers' out)
+          node rc/seal.mjs seal rc/lane.pub.pem "$RUNNER_TEMP/evidence.tgz" "$RUNNER_TEMP/sealed/evidence.sealed"
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: 'rc-result-${{ matrix.name }}', path: '${{ runner.temp }}/sealed' }
+      - name: Results
+        if: always()
+        run: node rc/results.mjs "$RUNNER_TEMP/out"
