@@ -434,7 +434,7 @@ fn one_answer_settles(kind: Kind) {
             assert_eq!(file.0, kind.path(kept), "{case}");
             for (who, store) in d.stores.iter().enumerate() {
                 let case = format!("{case}, {} records the decision", ORIGINS[who]);
-                assert_eq!(decisions(store), [file.clone()], "{case}");
+                assert_eq!(decisions(store), std::slice::from_ref(&file), "{case}");
             }
 
             // The file still syncs both ways.
