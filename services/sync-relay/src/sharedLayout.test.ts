@@ -15,6 +15,10 @@ it.each([
   ["a layout quoted in a string", Buffer.from(JSON.stringify(layout))],
   ["a layout with curly quotes", Buffer.from(layout.replaceAll('"', "\u201d"))],
   ["a layout without quotes", Buffer.from(layout.replaceAll('"', ""))],
+  ["a layout escaped for a web page", Buffer.from(layout.replaceAll('"', "&quot;"))],
+  ["one list's view", Buffer.from('{"kind":"board","search":"private name"}')],
+  ["one list's filters", Buffer.from('"filters": [{ "fieldId": "f", "value": "private" }]')],
+  ["one web widget's address", Buffer.from('"url": "https://example.org", "profile": "default"')],
 ])("reads %s as a layout", (_, bytes) => {
   expect(readsAsLayout(bytes)).toBe(true);
 });

@@ -900,8 +900,13 @@ function serverFiles(
           path,
           objectId,
           contentKind,
-          // The size of a shared copy isn't known until it is read.
-          byteLength: readsSharedLayout(path, objectId, sha256) ? null : byteLength,
+          // The size of a shared copy isn't known until it is read. Neither is whether a file that
+          // was a layout still reads as one, when the relay has no revision of it yet.
+          byteLength:
+            readsSharedLayout(path, objectId, sha256) ||
+            (member !== null && storage.wasLayout(workspaceId, objectId))
+              ? null
+              : byteLength,
         }));
     },
     async readText(path) {

@@ -138,7 +138,7 @@ function memberHit(
   storage: LayoutHistory,
   workspaceId: string,
   versionId: string,
-  hit: { path: string; objectId?: string; title: string; snippet: string },
+  hit: PhoneSearchHit & { objectId: string | undefined },
 ): PhoneSearchHit | null {
   const { path, title, snippet } = hit;
   const objectId =
@@ -222,7 +222,7 @@ export async function searchWorkspacePages(
               path,
               title,
               snippet,
-              ...(objectId ? { objectId } : {}),
+              objectId,
             });
       if (!shown) {
         dropped = true;

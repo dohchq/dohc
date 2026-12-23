@@ -1,6 +1,8 @@
+import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { hashLinkBearer } from "./linkSecurity";
+import { sharedLayout } from "./sharedLayout";
 import { type SyncRelayHandler } from "./server";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
@@ -483,6 +485,36 @@ describe("the owner's read of a grant's direct writes", () => {
 });
 
 describe("direct writes through an Edit share link", () => {
+  it("names a canvas layout in the way by its shared copy, for a person and a link", async () => {
+    const r = await linkRelay();
+    const { id, ...canvas } = newCanvas("Shop");
+    const card = { id, z: 0, bounds: { x: 0, y: 0, width: 440, height: 320 } };
+    const layout = print({
+      id,
+      ...canvas,
+      cards: [
+        { ...card, reference: "r".repeat(43), view: { kind: "board", search: "private name" } },
+      ],
+    });
+    const path = `${PACKING}/old.md`;
+    await r.owner.write("object-layout", marker(id), layout);
+    await r.owner.write("object-layout", path, layout);
+    const mine = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
+    await upload(r, mine);
+    const shown = sha256(sharedLayout(Buffer.from(layout)).toString());
+    expect(shown).not.toBe(sha256(layout));
+    for (const response of [
+      await write(r, [create(path, mine)]),
+      await linkWrite(r, [linkCreate(path, mine)]),
+    ])
+      expect(await expectCode(response, 409, "stale")).toMatchObject({
+        path,
+        currentBlobSha256: shown,
+      });
+    const read = await r.h(request(RECIPIENT, `/sync/shares/${r.shareId}/blobs/${shown}`));
+    expect(read.status).toBe(200);
+  });
+
   it("creates a record with link-principal provenance and obeys the owner's pause control", async () => {
     const r = await linkRelay();
     const path = `${PACKING}/One.md`;

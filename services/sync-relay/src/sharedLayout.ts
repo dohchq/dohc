@@ -44,7 +44,7 @@ export function sharedLayout(bytes: Uint8Array) {
 }
 
 const layoutField =
-  /\b(cards|channelName|roomId|reference|bounds|view|search|filters|browser|url)\b[^\w:]{0,8}:/g;
+  /\b(cards|channelName|roomId|reference|bounds|view|kind|search|filters|fieldId|browser|url|profile)\b(?:&#?\w{1,6};|[^\w:]){0,8}:/g;
 
 /**
  * Whether a file that was a canvas layout still reads as one, valid or broken.

@@ -1,5 +1,6 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
 import { readsAsLayout, type BlobSource } from "../sharedLayout";
+import { reusePreparedStatements } from "./preparedStatements";
 import type { SqliteDb } from "./types";
 
 /** Whether the file has been a canvas layout, wherever it is now. */
@@ -63,7 +64,9 @@ export function layoutSourceSql(alias: string, source?: BlobSource) {
       AND r.blob_sha256=${alias}.blob_sha256 AND r.object_id=${alias}.object_id)`;
 }
 
-export function initializeLayoutRevisions(db: SqliteDb) {
+export function initializeLayoutRevisions(raw: SqliteDb) {
+  // These steps ask the same questions of every stored revision.
+  const db = reusePreparedStatements(raw);
   db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_layout_revisions (
     workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
     blob_sha256 TEXT NOT NULL, object_id TEXT NOT NULL,

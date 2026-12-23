@@ -19,10 +19,12 @@ import { accountDisplayName } from "./accountDisplayName";
 import {
   collectionEditSelector,
   filterCollectionWriteForShare,
+  MAIN_VERSION_ID,
   MAX_COLLECTION_WRITE_BYTES,
   MAX_NEW_COLLECTION_RECORDS,
   pathVisibleThroughShare,
 } from "./shareFilter";
+import { projectLayouts } from "./sharedLayout";
 import {
   CollectionWriteStaleError,
   type CommitCollectionWriteInput,
@@ -162,10 +164,21 @@ function commit(
   input: CommitCollectionWriteInput,
   headers: Record<string, string> = {},
 ): Response {
-  return answer(() => storage.commitCollectionWrite(input), headers);
+  // A canvas layout is named by the copy the share serves, as every read names it.
+  const served = (path: string, sha256: string) => {
+    const layouts = projectLayouts(storage, storage.getShare(input.shareId)!.workspaceId);
+    const hash = layouts.project(path, sha256, MAIN_VERSION_ID);
+    layouts.save();
+    return hash;
+  };
+  return answer(() => storage.commitCollectionWrite(input), headers, served);
 }
 
-function answer(write: () => CommittedCollectionWrite, headers: Record<string, string>): Response {
+function answer(
+  write: () => CommittedCollectionWrite,
+  headers: Record<string, string>,
+  served: (path: string, sha256: string) => string | null = (_, sha256) => sha256,
+): Response {
   let committed: CommittedCollectionWrite;
   try {
     committed = write();
@@ -177,7 +190,7 @@ function answer(write: () => CommittedCollectionWrite, headers: Record<string, s
         error: error.message,
         code: RELAY_ERRORS.stale.code,
         path: error.path,
-        currentBlobSha256: error.currentBlobSha256,
+        currentBlobSha256: error.currentBlobSha256 && served(error.path, error.currentBlobSha256),
       },
       RELAY_ERRORS.stale.status,
       headers,
