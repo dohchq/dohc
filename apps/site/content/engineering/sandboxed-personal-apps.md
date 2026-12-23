@@ -15,7 +15,7 @@ For implementation details, see [App compiler containment](../../../../docs/engi
 | Build (`apps/desktop`, `crates/dohc-compiler-owner`) | Closed esbuild bundle against SHA-256-pinned React 19 and `@dohc/app-kit`; Seatbelt on macOS, Landlock + seccomp on Linux, Job Object on Windows | Arbitrary `package.json` scripts, `node_modules`, build hooks, app-provided plugins, computed imports, compiler network/file egress on macOS and Linux | Windows Job Object enforces memory and process ceilings (owner enforces 60 s wall-clock deadline) with no OS file or network isolation; macOS and Linux memory/process caps sample every 10 ms |
 | Browser frontend (`services/share-web`) | Sandboxed `srcdoc` iframe with opaque origin, strict CSP, and typed `MessageChannel` broker (`dohc/app`) | Same-origin access to viewer cookies or credentials, top-level navigation, nested frames, form posts, workers, camera/mic/location | Frontends can still make ordinary browser network requests with data they already received; withdrawal stops future dohc reads and writes, not an open tab's external traffic |
 | Collection operations (`packages/app-backend-runtime`) | Fresh `quickjs-emscripten-core@0.32.0` (`@jitl/quickjs-wasmfile-release-sync`) Wasm instance per call (24 MiB default memory) inside a child process + SQLite authorizer + host-committed journal | Access to filesystem, network, host environment, undeclared SQL tables, transaction control, schema edits, and unsafe SQL functions | No OS filesystem sandbox around the child process itself; confinement rests on Wasm and explicit host callbacks |
-| Capabilities and workspace files (`packages/security-contract`, `crates/dohc-engine-files`) | Immutable Owner-approved publications, Member apps limited to what both author and viewer can access, protected `.env` path floor | Undeclared Collection reads/writes, `.env` leakage to shares, apps, or dohc agent tools | Collection-create form responses are ordinary shared Markdown files; private responses require a dataset with explicitly authorized reads |
+| Capabilities and workspace files (`packages/security-contract`, `crates/dohc-engine-files`) | Immutable Owner-approved publications, protected `.env` path floor | Undeclared Collection reads/writes, `.env` leakage to shares, apps, or dohc agent tools | Collection-create form responses are ordinary shared Markdown files; private responses require a dataset with explicitly authorized reads |
 | Secrets and outside HTTPS (`packages/service-http`) | Write-only secrets outside the workspace folder + Owner-approved `external` operations in `app.publish.json` + `safeOutboundHttps` | Raw secrets entering bundles, app frames, renderer, CLI, MCP, or echoed responses; SSRF to private/loopback/non-global IPs | Hosted relays still need host or network egress isolation, because IP classification cannot tell whether a public-looking IP routes internally |
 
 ## 1. Closed app build and OS containment
@@ -81,16 +81,9 @@ The worker never has authority to commit a write. The host handles each write in
 
 Recovery and replication replay committed SQLite changesets without running the author's JavaScript again.
 
-## 4. Official publications, Member apps, and protected `.env` files
+## 4. Published apps and protected `.env` files
 
-An app manifest (`app.publish.json`) only requests capabilities. Official Workspace Publications and share-link apps need immutable Owner approval before they run for viewers. Changing source files, dependencies or declared capabilities changes the candidate digest and requires a new Owner review.
-
-A Member or Admin can share a Personal app without waiting for Owner approval or changing the synced workspace tree. The shared copy is called a Member app. "Members can share apps" is on by default. When an Owner or Admin turns it off, Members can't share new apps, but existing ones keep working until someone withdraws them.
-
-- **No viewer approval:** Teammates can open a Member app without approving it first. Check who made it and what it does before you use it.
-- **Collection access:** The app must declare each operation it uses, and the author's and viewer's current Collection grants must both allow it. If either person's folder level on that Collection is below Edit, only read-only operations run. This applies even when the viewer is the workspace Owner or an Admin.
-- **Private rows:** When the viewer isn't the author, the app can't use any operation with a `rowFilter`.
-- **No outside calls:** Member apps cannot declare workspace secrets or outside HTTPS operations.
+An app manifest (`app.publish.json`) only requests capabilities. Share-link apps need immutable Owner approval before they run for viewers. Changing source files, dependencies or declared capabilities changes the candidate digest and requires a new Owner review.
 
 dohc protects `.env`, `.env.*`, `*.env` and everything under `.env/` across the workspace. The exceptions are the templates `.env.example`, `.env.template` and `.env.sample`. The Rust engine encrypts its stored records for protected files under `.dohc/engine/secret.key`. It excludes protected files from shares, app publications, search results and dohc agent tools.
 
@@ -103,7 +96,7 @@ Only Desktop Settings lets you add, replace or delete workspace secrets. Saved v
 - **Local-only workspaces** seal secrets in the desktop profile (`0700`/`0600`) with AES-256-GCM under a random data key wrapped by Electron `safeStorage` (requiring a real OS keyring on Linux; `basic_text` is refused).
 - **Synced workspaces** seal secrets on `sync-relay` with AES-256-GCM using HKDF-SHA256 keys and AAD bound to workspace, owner, secret name, usage, allowed hosts, generation, and key ID.
 
-Each `http-header` secret is pinned to 1 to 10 exact lowercase public hostnames. An app sends a host-executed request carrying a workspace secret only through a named operation in `app.publish.json`'s `external` map approved by the workspace Owner in Desktop (refused via CLI, MCP, Personal apps, and Member apps). Typed app inputs fill only whole path segments (rejecting `/`, `.`, and `..`), query values, header values, or body values, never hosts or header names.
+Each `http-header` secret is pinned to 1 to 10 exact lowercase public hostnames. An app sends a host-executed request carrying a workspace secret only through a named operation in `app.publish.json`'s `external` map approved by the workspace Owner in Desktop (refused via CLI, MCP and Personal apps). Typed app inputs fill only whole path segments (rejecting `/`, `.`, and `..`), query values, header values, or body values, never hosts or header names.
 
 Each call starts with `safeOutboundHttps` resolving and validating the destination.
 
