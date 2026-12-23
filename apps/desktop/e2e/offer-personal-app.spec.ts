@@ -104,7 +104,7 @@ test("@canvas-cutover-shares a recipient offers the canvas's owner an app they b
 
         // Accepting ran nothing. The owner adds the app and allows it like any other.
         const widget = await placeCanvasApp(home, `${folder}/Stock board`);
-        await expect(widget.getByTestId("app-access")).toContainText("read records from Stock");
+        await expect(widget.getByTestId("app-access")).toContainText("Read records from Stock");
         await home.screenshot({ path: info.outputPath("owner-access.png") });
         await widget.getByRole("button", { name: "Allow and open", exact: true }).click();
         await expect
