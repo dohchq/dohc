@@ -160,7 +160,11 @@ export function relayApiFetch(baseFetch: typeof fetch = fetch): typeof fetch {
     const body: unknown = await response
       .clone()
       .json()
-      .catch(() => null);
+      .catch(() => {
+        // A caller that stopped waiting hears that, not the unfinished refusal.
+        init?.signal?.throwIfAborted();
+        return null;
+      });
     const code =
       typeof body === "object" && body !== null && "code" in body ? body.code : undefined;
     const update: RelayApiUpdate | undefined =

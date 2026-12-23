@@ -524,7 +524,7 @@ export function registerSharedViewsIpcHandlers<
     const openGeneration = dependencies.currentCredentialGeneration();
     const assertOpenIdentity = () => {
       if (openGeneration !== dependencies.currentCredentialGeneration())
-        throw new Error("The server session changed.");
+        throw new Error("Your server session changed. Try again.");
     };
     const relay = { baseUrl: credentials.relayUrl, token: credentials.token };
     // Pre-flight against the relay before creating anything locally; also
@@ -533,7 +533,12 @@ export function registerSharedViewsIpcHandlers<
     // A membership's levels, which its first pull already gates by.
     let reach: ListedReach | null = null;
     try {
-      info = await fetchShareViewInfo({ relay, shareId });
+      // Later presses wait for this open, so its lookup can't wait forever.
+      info = await fetchShareViewInfo({
+        relay,
+        shareId,
+        signal: AbortSignal.timeout(SHARE_INFO_READ_TIMEOUT_MS),
+      });
       if (info.selector?.wholeWorkspace === true) {
         reach = await dependencies.fetchShareViewReach({ relay, shareId });
       }
@@ -556,6 +561,9 @@ export function registerSharedViewsIpcHandlers<
       // fetch rejects with a TypeError when no answer arrives.
       if (error instanceof TypeError) {
         throw new Error("dohc could not reach the server. Check your connection.");
+      }
+      if (error instanceof DOMException && error.name === "TimeoutError") {
+        throw new Error("The server did not answer in time. Try again.");
       }
       throw error;
     }
