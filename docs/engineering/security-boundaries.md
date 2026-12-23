@@ -18,6 +18,8 @@ Every link route, the live routes included, takes that capability as
 another kind of credential.
 The [operations reference](../../services/share-web/README.md) defines deployment controls.
 
+A person the owner named on a share may also open its link in dohc, which gives them a grant under the link. While their named grant is current, the grant under the link authorizes nothing. The named grant alone sets their level and gives what only a named person gets, even when the link's level is higher. Once the name ends, the grant under the link counts again, with no list, Personal app, Document Collection record, rearranging or offer (`validateCurrentShareGrant` in `services/sync-relay/src/shareAuthorization.ts`).
+
 ## An owner reads their workspace in a browser with their own sign-in
 
 The owner signs in on share-web with their email and password. That makes a

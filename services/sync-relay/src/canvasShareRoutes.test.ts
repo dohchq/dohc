@@ -11,6 +11,7 @@ import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { appBuild, limits } from "./datasetTestFixture";
 import { relayError } from "./errors";
+import { authorizeShareAction } from "./shareAuthorization";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import { readAccountUsage, writeAccountPlan } from "./storage/accountPlans";
@@ -952,6 +953,107 @@ describe("sharing a canvas", () => {
     grantList();
     expect(f.host.describe(cara, scope).operations.map((op) => op.name)).toEqual(["read", "edit"]);
     expect((await described()).status).toBe(200);
+  });
+
+  describe("when the person the owner named also opens the canvas's link", () => {
+    // Ben, named at `named`, opens a link at `linked` in dohc afterwards.
+    async function both(named: string, linked: string) {
+      const f = await setup();
+      const ids = await shared(f.h, {
+        access: named,
+        lists: [list(named === "edit" ? [READ, EDIT] : [READ])],
+      });
+      // Ben's account claims the invitation.
+      expect((await f.h(request(BEN, `/sync/shares/${ids.shareId}`))).status).toBe(200);
+      const grant = f.storage.db.prepare(
+        `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
+          VALUES(?,?,?,?,NULL,?,1,'active',?,NULL,?)`,
+      );
+      // Newer than the invitation, so it would win a tie on level.
+      const later = Number.MAX_SAFE_INTEGER - 1;
+      grant.run("link-grant", ids.shareId, "link", null, linked, later, null);
+      grant.run("ben-link-grant", ids.shareId, "user", BEN, linked, later, "link-grant");
+      const received = async () => json(await f.h(request(BEN, `/sync/shares/${ids.shareId}`)));
+      const described = async () =>
+        (await f.h(request(BEN, `/sync/shares/${ids.shareId}/datasets/${definition.datasetId}`)))
+          .status;
+      const allows = (action: "read" | "propose" | "live-edit") => {
+        const result = authorizeShareAction({
+          storage: f.storage,
+          actorUserId: BEN,
+          shareId: ids.shareId,
+          action,
+        });
+        return result.ok ? result.grant.grantId : result.reason;
+      };
+      return { f, ids, received, described, allows };
+    }
+
+    it("keeps the lists and Personal apps his name gives him", async () => {
+      const { f, ids, received, described, allows } = await both("edit", "edit");
+      const detail = await received();
+      // `fromLink: false` is what lets his desktop build Personal apps on the canvas.
+      expect(detail.fromLink).toBe(false);
+      expect(detail.grantId).toBe(ids.grantId);
+      expect(detail.access).toBe("edit");
+      expect(await described()).toBe(200);
+      expect(allows("read")).toBe(ids.grantId);
+      expect(allows("propose")).toBe(ids.grantId);
+      expect(allows("live-edit")).toBe(ids.grantId);
+      const listed = (await json(await f.h(request(BEN, "/sync/shares?received=true")))) as {
+        received: Array<Record<string, unknown>>;
+      };
+      expect(listed.received.find((row) => row.shareId === ids.shareId)).toMatchObject({
+        grantId: ids.grantId,
+        fromLink: false,
+      });
+    });
+
+    it("gives him his named level when the link gives more", async () => {
+      const { ids, received, described, allows } = await both("view", "edit");
+      const detail = await received();
+      expect(detail.fromLink).toBe(false);
+      expect(detail.grantId).toBe(ids.grantId);
+      expect(detail.access).toBe("view");
+      expect(await described()).toBe(200);
+      expect(allows("read")).toBe(ids.grantId);
+      // The Edit link adds nothing to the View the owner named him at.
+      expect(allows("propose")).toBe("denied");
+      expect(allows("live-edit")).toBe("denied");
+    });
+
+    it("gives him his named level when the link gives less", async () => {
+      const { ids, received, described, allows } = await both("edit", "view");
+      const detail = await received();
+      expect(detail.fromLink).toBe(false);
+      expect(detail.grantId).toBe(ids.grantId);
+      expect(detail.access).toBe("edit");
+      expect(await described()).toBe(200);
+      expect(allows("propose")).toBe(ids.grantId);
+      expect(allows("live-edit")).toBe(ids.grantId);
+    });
+
+    it("leaves him the link's copy, and nothing named, once his name is taken off", async () => {
+      const { f, ids, received, described, allows } = await both("view", "edit");
+      f.storage.db
+        .prepare(
+          "UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=1 WHERE grant_id=?",
+        )
+        .run(ids.grantId);
+      const detail = await received();
+      expect(detail.fromLink).toBe(true);
+      expect(detail.grantId).toBe("ben-link-grant");
+      expect(detail.access).toBe("edit");
+      expect(await described()).toBe(404);
+      expect(() =>
+        f.host.describe(
+          { kind: "named", workspaceId: WS, userId: BEN, grantId: "ben-link-grant" },
+          scope,
+        ),
+      ).toThrow();
+      expect(allows("read")).toBe("ben-link-grant");
+      expect(allows("propose")).toBe("ben-link-grant");
+    });
   });
 
   it("tells its recipient which share is its Room, and nothing about the owner's home", async () => {
