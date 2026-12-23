@@ -46,7 +46,7 @@ CREATE INDEX "idx_ece27349598a515d88a7270bdcbf9bf0" ON "expenses" ("paid_by","id
 
 CREATE INDEX "idx_e4603f1d5c875000ad6e326966fa54c8" ON "expenses" ("amount","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "guests" ("id", "name", "status", "arrives", "paid") VALUES
   ('guest-01', 'Maya', 'Going', '2027-05-07', 1),

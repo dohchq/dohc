@@ -35,7 +35,7 @@ CREATE INDEX "idx_013156bb9d1a5ac6ad8da998ef64b9f4" ON "bills" ("amount","id");
 
 CREATE INDEX "idx_213efa475ec4574197108647a0734f21" ON "bills" ("status","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "receipts" ("id", "receipt", "category", "amount", "date", "in_the_books") VALUES
   ('receipt-01', 'Paper and ink', 'Supplies', 84.5, '2027-04-03', 1),

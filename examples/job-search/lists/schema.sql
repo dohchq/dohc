@@ -32,7 +32,7 @@ CREATE INDEX "idx_2807c2a88e8e506e85bc4d01a207164d" ON "people" ("company","id")
 
 CREATE INDEX "idx_7faa028ba2f7515faeb54d10b6f2b006" ON "people" ("how_we_met","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "applications" ("id", "company", "role", "status", "next_step", "next_date") VALUES
   ('application-01', 'Kite & Thimble', 'Product designer', 'Interview', 'Portfolio review', '2027-02-10'),

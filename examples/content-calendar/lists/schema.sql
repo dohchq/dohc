@@ -15,7 +15,7 @@ CREATE INDEX "idx_7e1b2cdddea65e28acee686788c3858c" ON "posts" ("date","id");
 
 CREATE INDEX "idx_f05f2481bcc25473bd725981533aeb79" ON "posts" ("status","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "posts" ("id", "post", "where", "date", "status") VALUES
   ('post-01', 'Studio tour', 'YouTube', '2027-03-02', 'Posted'),

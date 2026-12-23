@@ -32,7 +32,7 @@ CREATE INDEX "idx_aa6d5e7cd852559980ef15e5eb0118ef" ON "boxes" ("fragile","id");
 
 CREATE INDEX "idx_33254bf6cce050d8a74425a64bcada0d" ON "boxes" ("unpacked","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "jobs" ("id", "job", "who", "due", "status") VALUES
   ('job-01', 'Book the van', 'Sam', '2027-06-01', 'Done'),

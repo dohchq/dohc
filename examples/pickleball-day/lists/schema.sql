@@ -26,7 +26,7 @@ CREATE INDEX "idx_e43722bd86d553a9bc285811605bbe71" ON "volunteers" ("job","id")
 
 CREATE INDEX "idx_acd6245f06f856e7bb4611ff53fc3c48" ON "volunteers" ("status","id");
 
--- Sample rows. Replace them with yours.
+-- Sample rows. dohc adds them once, when you first approve this list.
 
 INSERT INTO "schedule" ("id", "what", "time", "who") VALUES
   ('slot-01', 'Set up courts', '07:30', 'Marco'),
