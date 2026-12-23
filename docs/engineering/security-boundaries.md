@@ -1482,6 +1482,14 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   works for asks. That is guidance, not a check. The run refusal reads dohc's own run state, so it
   doesn't stop another process running as the same OS user from calling the CLI (including a runner
   still exiting after its slot clears, a process a run left behind, or a workspace being forgotten).
+- **A received copy's account.** A received share's copy records the account that opened it. While a
+  different account is signed in, the copy is read-only and its banner says so. The main process
+  decides from its own saved sign-in and that record, and asks again when a change commits. The rule
+  covers files, live pages, list records and operations, Room posts, widget moves, sent changes,
+  offered apps, agents, the CLI and MCP. Unsent changes stay on the computer and go out only as the
+  recorded account. Signed out or offline, that person's changes to files stay on the computer until
+  they are back. At startup dohc reads the saved sign-in from disk before it takes a file change,
+  which needs no network. A copy left from an ended membership only reads, whoever is signed in.
 - **Ended copies.** A person, or an agent they run, can move a received copy to the trash or keep its
   files once its share or membership ended. The registry's `ended` flag is not proof. dohc asks the
   server with the account that opened the copy, and only its answer now that the grant was removed
