@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, mkdtemp, open, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import type { DatasetCursor } from "./journal.js";
 
 export const RECOVERY_CHUNK_BYTES = 1024 * 1024;
@@ -133,7 +134,9 @@ function manifest(value: unknown, bounds: RecoveryLimits): DatasetRecoveryManife
     ids.add(id);
     total += byteLength;
     if (!Number.isSafeInteger(total) || total > max.maxTotalBytes)
-      fail("host storage reservation exceeded.");
+      throw new AppBackendLimitError(
+        `This Collection is larger than the ${max.maxTotalBytes} bytes this host can store.`,
+      );
     if (!["checkpoint", "events", "history", "artifact", "attachment"].includes(String(e.kind)))
       fail("unknown entry kind.");
     const entry: RecoveryEntry = { id, kind: e.kind as RecoveryEntry["kind"], byteLength, sha256 };
