@@ -102,6 +102,8 @@ describe("the owner's Collection reads", () => {
     const cancelled = json(credentials, list, { signal: closing.signal });
     closing.abort(new Error("closed"));
     await expect(cancelled).rejects.toThrow("closed");
+    // Nobody is left to hear a second refusal, so one would end up unhandled and fail this run.
+    await expect(json(credentials, list, { signal: closing.signal })).rejects.toThrow("closed");
     await settle();
     for (const answer of waiting.splice(0)) answer();
     await Promise.all(reads);

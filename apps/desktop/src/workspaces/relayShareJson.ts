@@ -108,7 +108,8 @@ export type RelayShareJsonOptions =
 // Every open Collection reads again when a workspace starts to sync, so those
 // reads take turns here. What a person does is never held back: it is sent at once.
 const COLLECTION_READS_AT_ONCE = 4;
-// A read the server hasn't answered by then goes on, but lets the next one start.
+// A read the server hasn't answered by then goes on, but lets the next one start. A server that
+// slow can hold more than 4 at once: better than one stalled read keeping every Collection waiting.
 const COLLECTION_READ_TURN_MS = 5_000;
 
 /** A short read of the owner's Collections, not an export, a move or a saved copy's download. */
@@ -140,6 +141,7 @@ export function createRelayShareJson(dependencies: {
   ): Promise<unknown> {
     if (!takesTurns(path, init?.method)) return request(credentials, path, init, options);
     const signal = init?.signal;
+    signal?.throwIfAborted();
     const turn = inTurn(async () => {
       signal?.throwIfAborted();
       const answer = request(credentials, path, init, options);
