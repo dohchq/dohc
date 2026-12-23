@@ -1,3 +1,4 @@
+import { RelayLimitReachedError } from "./engineRelayClient";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -741,6 +742,47 @@ describe("workspaceActivity cloud sync nudge", () => {
       expect(sendWorkspaceName).toHaveBeenCalledTimes(3);
       await service.stop(state);
     });
+  });
+
+  it("keeps the engine when a home turned on at a limit is refused, but not a failed join", async () => {
+    const stop = vi.fn(async () => undefined);
+    const refused = {
+      start: vi.fn(async () => {
+        throw new RelayLimitReachedError();
+      }),
+      stop,
+      snapshot: () => ({
+        syncFailure: { cause: "limit-reached", detail: "", sinceMs: 1, attempts: 1 },
+        retrying: false,
+        syncing: false,
+        lastSyncedAtMs: null,
+        pendingChangeCount: 0,
+        conflictCount: 0,
+        authExpired: false,
+        sharingDeclined: [],
+      }),
+    };
+    let signedIn = false;
+    const service = createPhysicalWorkspaceActivity(() => {}, {
+      observationFor: idleObservation,
+      cloudStateFor: () => ({}),
+      engineFor: () => (signedIn ? (refused as never) : null),
+    });
+    const state = new WorkspaceActivityState();
+    await service.open(workspace(), state);
+    signedIn = true;
+    await expect(
+      service.enableCloud(workspace(), state, { joinBootstrap: true }),
+    ).rejects.toBeInstanceOf(RelayLimitReachedError);
+    expect(stop).toHaveBeenCalledTimes(1);
+
+    await service.enableCloud(workspace(), state);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(service.getStatus(workspace(), state)).toMatchObject({
+      state: "sync-failed",
+      syncFailure: { cause: "limit-reached" },
+    });
+    await service.stop(state);
   });
 
   it("stops the capture and forgets the entry when an engine stop rejects", async () => {

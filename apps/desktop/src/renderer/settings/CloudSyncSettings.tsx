@@ -585,7 +585,16 @@ export function CloudSyncSettings(props: {
       {status.connected ? (
         <CloudUsageRow
           sessionKey={
-            status.sessionKey ? `${status.sessionKey}|${sync.workspaceSynced ? "1" : "0"}` : null
+            // Read again once this home is on the server, when the figures count
+            // it, and once a limit stops sync or there is room again.
+            status.sessionKey
+              ? [
+                  status.sessionKey,
+                  sync.workspaceSynced,
+                  !!props.cloud.syncStatus?.lastSyncedAtMs,
+                  props.cloud.syncStatus?.syncFailure?.cause === "limit-reached",
+                ].join("|")
+              : null
           }
         />
       ) : null}

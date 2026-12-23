@@ -1824,6 +1824,7 @@ const SYNC_STATUS_BASE_FIELDS = {
       cause: z.enum([
         "server-unreachable",
         "server-busy",
+        "limit-reached",
         "claim-refused",
         "workspace-unavailable",
         "unknown",

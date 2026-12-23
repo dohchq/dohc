@@ -5,6 +5,7 @@ import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { SyncStatusResult } from "../ipc/bridgeContract";
 import { HistoryStillPausedError } from "../ipc/errorWords";
+import { RelayLimitReachedError } from "./engineRelayClient";
 import type { CloudSyncEngine } from "./relaySyncEngine";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type {
@@ -906,6 +907,12 @@ export function createWorkspaceActivity(
       // swallowed while the UI claims sync is enabled.
       await engine.start();
     } catch (error) {
+      // Sync is on and the server is at a limit. The engine keeps that failure
+      // and tries again, so the workspace's status can say so.
+      if (error instanceof RelayLimitReachedError && !engineOptions.joinBootstrap) {
+        notify({ workspaceId: workspace.workspaceId });
+        return;
+      }
       // Roll back so a retry can re-attach a fresh engine.
       await engine.stop().catch(() => undefined);
       entry.engine = null;

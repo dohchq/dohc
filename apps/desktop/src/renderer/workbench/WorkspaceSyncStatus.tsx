@@ -152,6 +152,9 @@ function syncWaitsOnBusyServer(syncStatus: SyncStatusResult | null | undefined):
   return syncStatus?.state === "sync-failed" && syncStatus.syncFailure?.cause === "server-busy";
 }
 const SERVER_BUSY_LABEL = "Server busy";
+// Trying again can't make room, so the mark opens the Notice with the figures.
+const LIMIT_REACHED_LABEL = "Server limit reached";
+const LIMIT_REACHED_DESCRIPTION = "Server limit reached. Sync is paused.";
 // A joined workspace that another account on this computer can't sync. The
 // toast and Notices row name the account and offer Switch account.
 const OTHER_ACCOUNT_LABEL = "Another account signed in";
@@ -333,6 +336,8 @@ export function WorkspaceSyncStatus({
     if (state === "sync-failed") {
       if (syncWaitsOnBusyServer(syncStatus))
         return mark("ring", SERVER_BUSY_LABEL, undefined, SERVER_BUSY_DESCRIPTION);
+      if (syncStatus?.syncFailure?.cause === "limit-reached")
+        return mark("attention", LIMIT_REACHED_LABEL, onOpenNotices, LIMIT_REACHED_DESCRIPTION);
       // Being offline is nobody's fault, and dohc keeps trying by itself.
       if (syncNamesServer(syncStatus))
         return mark(

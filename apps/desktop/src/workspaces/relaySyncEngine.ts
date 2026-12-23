@@ -16,7 +16,7 @@ import {
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
-import { RelayBusyError } from "./engineRelayClient";
+import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
@@ -114,6 +114,7 @@ export interface CloudSyncFailure {
   cause:
     | "server-unreachable"
     | "server-busy"
+    | "limit-reached"
     | "claim-refused"
     | "workspace-unavailable"
     | "unknown";
@@ -546,7 +547,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
             ? "server-busy"
             : error instanceof RelayWorkspaceUnavailableError && error.answered
               ? "workspace-unavailable"
-              : "unknown",
+              : error instanceof RelayLimitReachedError
+                ? "limit-reached"
+                : "unknown",
       detail: claimRefused
         ? error.message
         : error instanceof Error

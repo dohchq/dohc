@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { CloudStatusResult, CloudStopSyncResult } from "../../ipc/bridgeContract";
+import type {
+  CloudStatusResult,
+  CloudStopSyncResult,
+  SyncStatusResult,
+} from "../../ipc/bridgeContract";
 import { ipcWireError, readError } from "../../ipc/errorWords";
 import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
@@ -29,7 +33,12 @@ vi.mock("../bridge", () => ({
   bridge: () => bridgeMock,
 }));
 // The usage row reads in a workspace session, which these tests don't open.
-vi.mock("./CloudUsageRow", () => ({ CloudUsageRow: () => null }));
+// It reads again whenever its key changes.
+vi.mock("./CloudUsageRow", () => ({
+  CloudUsageRow: (props: { sessionKey: string | null }) => (
+    <i data-testid="usage-key" data-key={props.sessionKey} />
+  ),
+}));
 const opened = vi.hoisted(() => vi.fn());
 vi.mock("../linkActivation", () => ({ openLinkExternally: opened }));
 const lease = vi.hoisted(() => ({ keepAgain: vi.fn(), stop: vi.fn() }));
@@ -139,6 +148,24 @@ describe("CloudSyncSettings", () => {
     );
     // Any other failure has its own Notice, so this line claims nothing.
     expect(line({ ...failed, syncFailure: { ...failure, cause: "unknown" } })).toBeNull();
+  });
+
+  it("reads the usage again when a limit stops sync and when there is room", () => {
+    const base = { ...stopped("ws-1").status, syncPause: undefined, lastSyncedAtMs: PAUSED_AT };
+    const syncFailure = { cause: "limit-reached" as const, detail: "", sinceMs: 1, attempts: 1 };
+    const page = (syncStatus: CloudSettings["syncStatus"]) => (
+      <CloudSyncSettings
+        workspaceId="ws-1"
+        cloud={cloud({ ...SYNCED, sessionKey: "a" }, { syncStatus })}
+      />
+    );
+    const key = () => screen.getByTestId("usage-key").dataset.key;
+    const { rerender } = render(page({ ...base, state: "synced" } as SyncStatusResult));
+    const roomy = key();
+    rerender(page({ ...base, state: "sync-failed", syncFailure } as SyncStatusResult));
+    expect(key()).not.toBe(roomy);
+    rerender(page({ ...base, state: "synced" } as SyncStatusResult));
+    expect(key()).toBe(roomy);
   });
 
   // Main refuses to enroll a shared view, so the page offers no switch that

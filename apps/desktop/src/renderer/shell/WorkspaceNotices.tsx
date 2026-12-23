@@ -67,6 +67,7 @@ import {
 } from "./useShellError";
 import { useStatusNotices } from "./useStatusNotices";
 import { NOT_ON_SERVER } from "../../workspaces/syncFailureWords";
+import { limitReachedWords, useStorageUse, useWithStorageNotice } from "./useStorageUse";
 import { useSyncFailureNotice } from "./useSyncFailureNotice";
 import { useTypingRecoveryNotices } from "./useTypingRecoveryNotices";
 import { useWindowNotices } from "./useWindowNotices";
@@ -126,6 +127,8 @@ export interface WorkspaceNoticesProps {
   userSettings: DesktopUserSettingsResult | null;
   // The workspace's newest sync status. Null until the first one arrives.
   syncStatus: SyncStatusResult | null;
+  // The signed-in server session. Null or absent while signed out or unread.
+  sessionKey?: string | null | undefined;
   // The workspace finished opening, so reads that need it can start.
   ready: boolean;
   // The sync status reads a live-editing step waits on before it runs again.
@@ -674,8 +677,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       ),
     [reportSyncFailure, openSyncSettings],
   );
+  const storageUse = useStorageUse(workspaceId, syncStatus, props.sessionKey ?? null);
   const { retry: retrySyncFailure, noteDismissed } = useSyncFailureNotice({
     workspaceId,
+    limitWords: limitReachedWords(storageUse),
     failure: syncStatus === null ? undefined : (syncStatus.syncFailure ?? null),
     retryCloudSync,
     report: reportSyncProblem,
@@ -693,7 +698,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     () => ({ steps: liveSteps.runningSteps, pages: liveSteps.busyPages }),
     [liveSteps.runningSteps, liveSteps.busyPages],
   );
-  const statusNotices = useStatusNotices({
+  const workspaceStatusNotices = useStatusNotices({
     workspaceId,
     status: syncStatus,
     failedSaves,
@@ -721,6 +726,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
           ? { label: updateStep.label, onClick: () => void desktopUpdate.run(updateAction) }
           : undefined,
     },
+  });
+  const statusNotices = useWithStorageNotice(workspaceStatusNotices, {
+    workspaceId,
+    usage: storageUse,
+    refused: syncStatus?.syncFailure?.cause === "limit-reached",
+    onOpenSyncSettings: props.onOpenSyncSettings,
   });
 
   // Reading a refusal's row stores its read mark. Closing its toast alone
