@@ -323,7 +323,12 @@ describe("sharing a canvas", () => {
     ).toBe(datasetPrincipalKey(WS, ids.grantId, BEN));
     const canvas = "/" + ids.shareId;
     expect((await json(await phone(canvas))).files).toEqual([
-      { path: "notes.md", contentKind: "text" },
+      {
+        path: "notes.md",
+        contentKind: "text",
+        fileId: expect.any(String),
+        revision: expect.any(String),
+      },
     ]);
     expect((await phone("/" + ids.roomShareId)).status).toBe(404);
     expect((await phone(canvas, OWNER)).status).toBe(404);
@@ -360,20 +365,22 @@ describe("sharing a canvas", () => {
     expect((await json(await phone())).canvases).toEqual([]);
   });
 
-  it("keeps a renamed layout off the phone but lists a separate file with the same bytes", async () => {
+  it("keeps a renamed layout off the phone but opens a separate file with the same bytes", async () => {
     const { h } = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,
       linkCurrentFileLimit: 1,
     });
     const { shareId } = await shared(h, {});
-    const files = async () => {
-      const response = await h(
-        request(null, "/sync/account/received-canvases/" + shareId, {
+    const phone = (suffix = "") =>
+      h(
+        request(null, "/sync/account/received-canvases/" + shareId + suffix, {
           headers: { authorization: "Bearer phone:" + BEN },
         }),
       );
+    const files = async () => {
+      const response = await phone();
       expect(response.status).toBe(200);
-      return (await json(response)).files as { path: string }[];
+      return (await json(response)).files as { path: string; revision: string }[];
     };
     const layout = "x".repeat(150000);
     const layoutPath = CANVAS + "/canvas.dohc.json";
@@ -391,7 +398,143 @@ describe("sharing a canvas", () => {
         beforeContent: layout,
       }),
     ]);
-    expect((await files()).map((file) => file.path)).toEqual(["copy.json"]);
+    const listed = await files();
+    expect(listed.map((file) => file.path)).toEqual(["copy.json"]);
+    const url = "/files/" + listed[0]!.revision;
+    const reader = (await phone(url)).body!.getReader();
+    expect((await reader.read()).value!.length).toBe(64 * 1024);
+    // One save removes the separate file and moves the layout to its path, with the same bytes.
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/copy.json", layout, {
+        objectId: "copy",
+        operation: "delete",
+        beforePath: CANVAS + "/copy.json",
+        beforeContent: layout,
+        afterPath: null,
+        afterContent: null,
+      }),
+      moment(CANVAS + "/copy.json", layout, {
+        objectId: "layout",
+        operation: "rename",
+        beforePath: CANVAS + "/backup.json",
+        beforeContent: layout,
+      }),
+    ]);
+    await expect(reader.read()).rejects.toThrow();
+    expect(await files()).toEqual([]);
+    expect((await phone(url)).status).toBe(404);
+  });
+
+  it("guards every chunk of a named phone preview and refreshes its revision on a save", async () => {
+    const { h } = await setup({ resolvePhoneCapableAccountSession: resolveTestAccountSession });
+    const ids = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + ids.shareId;
+    const phone = (suffix = "", user = BEN) =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + user } }));
+    const path = CANVAS + "/plan.txt";
+    const write = async (text: string, beforeContent?: string) => {
+      await putBlob(h, OWNER, WS, text);
+      await appendLog(h, OWNER, WS, [
+        moment(path, text, {
+          objectId: "file",
+          beforePath: beforeContent ? path : null,
+          beforeContent,
+        }),
+      ]);
+      return ((await json(await phone())).files as { fileId: string; revision: string }[])[0]!;
+    };
+    const first = await write("First");
+    const url = "/files/" + first.revision;
+    const response = await phone(url);
+    expect(response.status).toBe(200);
+    expect(response.headers.get("cache-control")).toContain("no-store");
+    expect(await response.text()).toBe("First");
+    expect((await phone(url, "cara")).status).toBe(404);
+    const saved = await write("x".repeat(150000), "First");
+    expect(saved.fileId).toBe(first.fileId);
+    expect(saved.revision).not.toBe(first.revision);
+    expect((await phone(url)).status).toBe(404);
+    const next = "/files/" + saved.revision;
+    const stream = await phone(next);
+    const reader = stream.body!.getReader();
+    expect((await reader.read()).value!.length).toBe(64 * 1024);
+    expect((await post(h, OWNER, `/sync/shares/${ids.shareId}/revoke`)).status).toBe(200);
+    await expect(reader.read()).rejects.toThrow();
+    expect((await phone(next)).status).toBe(404);
+  });
+
+  it("reports only a lower bound on visible files, including overflow after a phone opens the canvas", async () => {
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      linkCurrentFileLimit: 2,
+    });
+    const { shareId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId;
+    const phone = (suffix = "", user = BEN) =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + user } }));
+    const add = async (...names: string[]) => {
+      await appendLog(
+        h,
+        OWNER,
+        WS,
+        names.map((name) => moment(CANVAS + "/" + name, "text")),
+      );
+    };
+    await putBlob(h, OWNER, WS, "text");
+    await add("a.txt", "b.txt", "canvas.dohc.json");
+    const files = (await json(await phone())).files as { revision: string }[];
+    expect(files).toHaveLength(2);
+    const suffix = "/files/" + files[0]!.revision;
+    await add("c.txt", "d.txt");
+    for (const path of ["", suffix]) {
+      const denied = await phone(path, "cara");
+      expect(denied.status).toBe(404);
+      expect(await json(denied)).not.toHaveProperty("previewLimit");
+      const refusal = await phone(path);
+      expect(refusal.status).toBe(413);
+      expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+      expect(await json(refusal)).toEqual({
+        ok: false,
+        code: "payload_too_large",
+        error: expect.any(String),
+        previewLimit: { unit: "files", limit: 2, atLeast: 3 },
+      });
+    }
+  });
+
+  it("stops a preview at a change of phone session and refuses oversized text", async () => {
+    let replaced = false;
+    const { h } = await setup({
+      resolvePhoneCapableAccountSession: async (request) => {
+        const session = await resolveTestAccountSession(request);
+        return replaced ? { ...session, sessionId: "new-session" } : session;
+      },
+    });
+    const { shareId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId;
+    const phone = (suffix = "") =>
+      h(request(null, root + suffix, { headers: { authorization: "Bearer phone:" + BEN } }));
+    const small = "x".repeat(150000);
+    const large = "y".repeat(512 * 1024 + 1);
+    for (const text of [small, large]) await putBlob(h, OWNER, WS, text);
+    await appendLog(h, OWNER, WS, [
+      moment(CANVAS + "/a.txt", small),
+      moment(CANVAS + "/b.txt", large),
+    ]);
+    const files = (await json(await phone())).files as { revision: string }[];
+    const refusal = await phone("/files/" + files[1]!.revision);
+    expect(refusal.status).toBe(413);
+    expect(refusal.headers.get("cache-control")).toBe("private, no-store");
+    expect(await json(refusal)).toEqual({
+      ok: false,
+      code: "payload_too_large",
+      error: expect.any(String),
+      previewLimit: { unit: "bytes", limit: 524288, actual: 524289 },
+    });
+    const reader = (await phone("/files/" + files[0]!.revision)).body!.getReader();
+    expect((await reader.read()).done).toBe(false);
+    replaced = true;
+    await expect(reader.read()).rejects.toThrow();
   });
 
   it("leaves a revoked canvas and Room unclaimed", async () => {

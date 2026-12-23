@@ -1,8 +1,10 @@
+import { sharingWords } from "@dohc/interface-words/sharing";
 import { z } from "zod";
 import { parse, segment } from "./api";
 import { ServerError, type ServerClient } from "./client";
 
-const path = "/sync/account/received-canvases";
+export const receivedPath = "/sync/account/received-canvases";
+const reference = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 const shareId = z
   .string()
   .max(128)
@@ -24,6 +26,8 @@ const opened = summary.extend({
     z.object({
       path: z.string().min(1),
       contentKind: z.enum(["text", "binary"]),
+      fileId: reference.optional(),
+      revision: reference.optional(),
     }),
   ),
 });
@@ -31,12 +35,21 @@ const opened = summary.extend({
 export type ReceivedCanvas = z.infer<typeof summary>;
 export type OpenedCanvas = z.infer<typeof opened>;
 
+export function previewLimitMessage(error: ServerError) {
+  const detail = error.previewLimit;
+  return detail?.unit === "files"
+    ? sharingWords.canvasFileLimit(detail.atLeast, detail.limit)
+    : sharingWords.tooManyFiles;
+}
+
 export async function receivedCanvases(client: ServerClient, signal: AbortSignal) {
   const canvases: ReceivedCanvas[] = [];
   const cursors = new Set<string>();
   let cursor: string | null = null;
   do {
-    const url: string = cursor ? path + "?cursor=" + encodeURIComponent(cursor) : path;
+    const url: string = cursor
+      ? receivedPath + "?cursor=" + encodeURIComponent(cursor)
+      : receivedPath;
     const result = await client.send("GET", url, (body) => parse(page, body), undefined, {
       signal,
     });
@@ -52,7 +65,7 @@ export function openReceivedCanvas(client: ServerClient, id: string, signal: Abo
   if (!shareId.safeParse(id).success) throw new ServerError("invalid");
   return client.send(
     "GET",
-    path + "/" + segment(id),
+    receivedPath + "/" + segment(id),
     (body) => {
       const value = parse(opened, body);
       return value?.shareId === id ? value : null;

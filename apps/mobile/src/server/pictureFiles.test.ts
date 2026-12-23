@@ -434,28 +434,34 @@ describe("a refusal", () => {
     await expect(show(launch(), signIn)).rejects.toMatchObject({ problem: "offline" });
   });
 
-  it("counts before its body arrives, and once the screen has closed", async () => {
-    const { serve, signIn, server, files } = setup();
-    serve(PHOTO, () => picture(1));
-    await show(files, signIn);
-    const closing = new AbortController();
-    const client = createServerClient({
-      origin: server.origin,
-      token: "tok",
-      signal: new AbortController().signal,
-      fetch: async () => {
-        closing.abort();
-        return { status: 404, json: () => new Promise(() => {}) };
-      },
-    });
-    await expect(
-      files.open({ ...signIn, client }, workspace(), PHOTO, {
-        maxBytes: 1000,
-        signal: closing.signal,
-      }),
-    ).rejects.toMatchObject({ problem: "not-found" });
-    expect(onDisk()).toEqual([]);
-  });
+  it.each([
+    [404, "not-found"],
+    [413, "refused"],
+  ])(
+    "counts as a %i before its body arrives, and once the screen has closed",
+    async (status, problem) => {
+      const { serve, signIn, server, files } = setup();
+      serve(PHOTO, () => picture(1));
+      await show(files, signIn);
+      const closing = new AbortController();
+      const client = createServerClient({
+        origin: server.origin,
+        token: "tok",
+        signal: new AbortController().signal,
+        fetch: async () => {
+          closing.abort();
+          return { status, json: () => new Promise(() => {}) };
+        },
+      });
+      await expect(
+        files.open({ ...signIn, client }, workspace(), PHOTO, {
+          maxBytes: 1000,
+          signal: closing.signal,
+        }),
+      ).rejects.toMatchObject({ problem, status });
+      expect(onDisk()).toEqual([]);
+    },
+  );
 
   it("holds after the app ends, even when deleting the file failed", async () => {
     const { serve, signIn, files, launch } = setup();
