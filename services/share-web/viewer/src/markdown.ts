@@ -206,14 +206,16 @@ function encodeSharedPath(sharedPath: string): string {
 /**
  * Visits each token before its children, in the order of marked's `walkTokens`.
  * That one copies its growing list of results at every token, so a long note
- * with many headings and lists took seconds.
+ * with many headings and lists took seconds. Our callouts keep their children in
+ * `tokens`, so `childTokens` is not read.
  */
 function walkTokens(tokens: readonly Token[], visit: (token: Token) => void): void {
   for (const token of tokens) {
     visit(token);
     if (token.type === "table") {
       const { header, rows } = token as Tokens.Table;
-      for (const cell of [header, ...rows].flat()) walkTokens(cell.tokens, visit);
+      for (const cell of header) walkTokens(cell.tokens, visit);
+      for (const row of rows) for (const cell of row) walkTokens(cell.tokens, visit);
     } else if (token.type === "list") {
       walkTokens((token as Tokens.List).items, visit);
     } else if ("tokens" in token && token.tokens) {

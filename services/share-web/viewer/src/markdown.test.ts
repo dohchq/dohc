@@ -141,13 +141,15 @@ Plain paragraph text.
   it("copies no more array items per section as a note grows", () => {
     const copied = (sections: number) => {
       const concat = vi.spyOn(Array.prototype, "concat");
-      renderSafeMarkdown("## Topic\n\nSome **bold** words.\n\n- one\n- two\n\n".repeat(sections));
-      const items = concat.mock.contexts.reduce<number>(
-        (total, list) => total + (list as unknown[]).length,
-        0,
-      );
-      concat.mockRestore();
-      return items;
+      try {
+        renderSafeMarkdown("## Topic\n\nSome **bold** words.\n\n- one\n- two\n\n".repeat(sections));
+        return concat.mock.contexts.reduce<number>(
+          (total, list) => total + (list as unknown[]).length,
+          0,
+        );
+      } finally {
+        concat.mockRestore();
+      }
     };
     expect(copied(200)).toBeLessThanOrEqual(copied(100) * 2);
   });
