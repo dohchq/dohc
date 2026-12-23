@@ -464,7 +464,10 @@ test("canvas Undo brings back a removed table beside another table of the same l
     const names = await fieldCells(searched, "Name");
     await expect(names).toHaveText(["Blue shirt", "Red shirt"]);
     await settings(searched, "Search and filter");
-    await searched.getByRole("searchbox", { name: "Search records" }).fill("Blue");
+    // Each pause sends the search, so later letters are typed while it reads.
+    const search = searched.getByRole("searchbox", { name: "Search records" });
+    await search.pressSequentially("Blue", { delay: 210 });
+    await expect(search).toHaveValue("Blue");
     await expect(names).toHaveText(["Blue shirt"]);
 
     // The same list added as a board, then switched to a table, has no saved search.
