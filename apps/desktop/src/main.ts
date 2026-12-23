@@ -9537,6 +9537,8 @@ const backgroundLiveStart = createBackgroundLiveStart({
   },
   showsOnPhone: (workspaceId) => showOnPhone.shows(workspaceId),
   catchUp: async (workspaceId, signal) => {
+    // A full server refuses the note too. It waits for the next upload that gets through.
+    if (activity.syncSnapshot(workspaceId)?.syncFailure?.cause === "limit-reached") return false;
     await activity.catchUpCloudSync(workspaceId, signal);
     return !signal.aborted && !activity.cloudSyncOffline(workspaceId);
   },

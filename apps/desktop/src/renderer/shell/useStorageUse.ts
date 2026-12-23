@@ -11,7 +11,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 
 // Storage only grows with a sync, so a finished sync asks again, no more often than this.
 export const STORAGE_READ_MS = 5 * 60_000;
-// Early enough to act on before sync pauses.
+// Early enough to act on before uploads stop.
 const NEARLY_FULL = 0.9;
 
 // The signed-in account's storage while this home syncs with it, or null when

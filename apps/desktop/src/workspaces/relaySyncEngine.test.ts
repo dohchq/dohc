@@ -445,9 +445,9 @@ describe("relaySyncEngine", () => {
       pushMock.mockRejectedValue(new RelayLimitReachedError());
       pullMock.mockRejectedValue(new Error("disk full"));
       await expect(sync.start()).rejects.toBeInstanceOf(RelayLimitReachedError);
-      expect(sync.snapshot().syncFailure).toMatchObject({
-        cause: "unknown",
-        detail: "Error: disk full",
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: { cause: "unknown", detail: "Error: disk full" },
       });
       pullMock.mockRejectedValue(new RelayUnauthorizedError());
       await expect(sync.pushRecorded()).rejects.toBeInstanceOf(RelayUnauthorizedError);
@@ -466,7 +466,10 @@ describe("relaySyncEngine", () => {
       });
       await sync.catchUp({ signal: waiting.signal });
       expect(pullMock).not.toHaveBeenCalled();
-      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "limit-reached" });
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 1,
+        syncFailure: { cause: "limit-reached" },
+      });
       await sync.stop();
     });
   });

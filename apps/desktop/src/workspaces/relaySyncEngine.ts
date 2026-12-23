@@ -541,6 +541,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       emitChange();
       return;
     }
+    // A live edit or a reopened journal can have work this session never counted.
+    if (uploadRefused || error instanceof RelayLimitReachedError)
+      pendingChangeCount = Math.max(1, pendingChangeCount);
     const claimRefused = error instanceof RelayClaimRefusedError;
     if (claimRefused) {
       claimRefusal = error;
@@ -607,7 +610,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     let passOwnerPending = ownerAdmissionPending;
     let pushHasMore = false;
     let rebased = false;
-    uploadRefused = null;
     const push = async () => {
       uploadRefused = null;
       if (retryClaim) {
@@ -745,7 +747,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (uploadRefused) {
       // Only an upload that got through says which declines have cleared.
       sharingDeclined = mergeSharingDeclined([...sharingDeclined, ...passSharingDeclined]);
-      pendingChangeCount = Math.max(1, pendingChangeCount);
       throw uploadRefused;
     }
     sharingDeclined = mergeSharingDeclined(passSharingDeclined);
@@ -888,8 +889,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           handleFailure(error, displacedDueAtMs, retry?.countsAsAttempt ?? true);
           // The status names a pull that failed after a refused upload, but
           // whoever waits here waits on the upload, and sync still retries.
-          if (rethrow) throw stopped ? error : (uploadRefused ?? error);
+          if (rethrow) throw stopped || !failed ? error : (uploadRefused ?? error);
         } finally {
+          uploadRefused = null;
           statusChanged = await afterPass(failed);
           syncing = false;
           retrying = false;

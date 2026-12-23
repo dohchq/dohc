@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine } from "./relaySyncEngine";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import type {
@@ -93,6 +94,25 @@ it("does not start a watched window for work already covered by an ordinary pass
   f.edit();
   await vi.advanceTimersByTimeAsync(0);
   expect(f.push).toHaveBeenCalledTimes(calls + 1);
+  await f.sync.stop();
+});
+
+it("counts a watched edit as not sent when the server refuses it at a limit", async () => {
+  vi.useFakeTimers();
+  const f = fixture();
+  await f.sync.start();
+  await vi.advanceTimersByTimeAsync(0);
+  f.answer(true);
+  await vi.advanceTimersByTimeAsync(0);
+  f.push.mockRejectedValueOnce(new RelayLimitReachedError());
+  f.edit();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(f.sync.snapshot()).toMatchObject({
+    pendingChangeCount: 1,
+    syncFailure: { cause: "limit-reached" },
+  });
+  await f.sync.retryNow({ countsAsAttempt: true });
+  expect(f.sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
   await f.sync.stop();
 });
 
