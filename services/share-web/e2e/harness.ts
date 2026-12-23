@@ -21,6 +21,7 @@ const RELAY_STARTUP_TIMEOUT_MS = 45_000;
 const SHARE_WEB_STARTUP_TIMEOUT_MS = 45_000;
 const CHILD_STOP_TIMEOUT_MS = 15_000;
 const FORCED_STOP_TIMEOUT_MS = 2_000;
+const STACK_START_ATTEMPTS = 3;
 const BUILD_VIEWER_COMMAND = "pnpm --filter @dohc/share-web build";
 
 interface ServiceProcess {
@@ -311,7 +312,27 @@ async function startHttpsFront(
   return { server, url: `https://${LOOPBACK_HOST}:${String(address.port)}` };
 }
 
+// The relay and share-web each need the other's address before they start, so share-web's port is picked first and
+// another process can take it before share-web listens. Only that failure starts the stack again, on a new port.
 async function startStack(options: { httpsFront: boolean }): Promise<RunningStack> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await startStackOnce(options);
+    } catch (error) {
+      if (attempt === STACK_START_ATTEMPTS || !lostShareWebPort(error)) throw error;
+    }
+  }
+}
+
+function lostShareWebPort(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.message.startsWith("share-web exited before listening") &&
+    error.message.includes(`listen EADDRINUSE: address already in use ${LOOPBACK_HOST}:`)
+  );
+}
+
+async function startStackOnce(options: { httpsFront: boolean }): Promise<RunningStack> {
   const roots = packageRoots();
   const viewerIndex = join(roots.shareWeb, "viewer", "dist", "index.html");
   try {
