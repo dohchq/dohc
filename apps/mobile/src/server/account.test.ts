@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createAccount, type Account, type StoredSignIn } from "./account";
+import { createAccount, parseSignIn, type Account, type StoredSignIn } from "./account";
 import { listWorkspaces } from "./api";
 import { ServerError } from "./client";
 import { type PendingSignOuts } from "./pushRegistration";
@@ -215,7 +215,13 @@ describe("signing in", () => {
       await expect(listWorkspaces(signedIn(account).client)).rejects.toMatchObject({
         problem: "signed-out",
       });
-      await vi.waitFor(async () => expect(await store.load()).toBeNull());
+      await vi.waitFor(async () =>
+        expect(await store.load()).toEqual({
+          origin: SAVED.origin,
+          userId: SAVED.userId,
+          home: "home-b",
+        }),
+      );
     };
     await end(await launch());
     const relaunched = await launch();
@@ -224,11 +230,25 @@ describe("signing in", () => {
     serveSignIn(server, { status: 200, body: { user: { id: "u-1", email: SAVED.email } } });
     await relaunched.signIn(SAVED.origin, vi.fn());
     expect(signedIn(relaunched).resumeHome).toBe("home-b");
-    expect(await store.loadEnded()).toBeNull();
 
     await end(relaunched);
     await (await launch()).signOut();
     expect((await launch()).state()).toMatchObject({ origin: null, ended: false });
+  });
+
+  it("reads back a saved or ended sign-in, and nothing damaged", () => {
+    const ended = { origin: SAVED.origin, userId: "u-1", home: null };
+    expect(parseSignIn(JSON.stringify(SAVED))).toEqual(SAVED);
+    expect(parseSignIn(JSON.stringify(ended))).toEqual(ended);
+    for (const damaged of [
+      "{",
+      "null",
+      JSON.stringify({ ...SAVED, email: undefined }),
+      JSON.stringify({ ...ended, origin: "not an address" }),
+      JSON.stringify({ ...ended, origin: SAVED.origin + "/path" }),
+      JSON.stringify({ ...ended, userId: 1 }),
+    ])
+      expect(parseSignIn(damaged)).toBeNull();
   });
 
   it("saves the token with its server and account, then signs in", async () => {

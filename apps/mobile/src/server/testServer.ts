@@ -86,8 +86,7 @@ export function deferred<T>() {
 
 export function memoryStore(initial: StoredSignIn | null = null) {
   const log: string[] = [];
-  let value = initial;
-  let ended: EndedSignIn | null = null;
+  let value: StoredSignIn | EndedSignIn | null = initial;
   let saving: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
   let failingClears = 0;
@@ -97,7 +96,10 @@ export function memoryStore(initial: StoredSignIn | null = null) {
       return value;
     },
     async save(next) {
-      log.push("save");
+      if (!("token" in next)) {
+        log.push("end");
+        if (failingClears > 0) throw new Error("keychain refused the write");
+      } else log.push("save");
       if (saving) await saving;
       value = next;
     },
@@ -109,10 +111,6 @@ export function memoryStore(initial: StoredSignIn | null = null) {
       }
       value = null;
     },
-    loadEnded: async () => ended,
-    async saveEnded(next) {
-      ended = next;
-    },
   };
   const hold = () => {
     const held = deferred<void>();
@@ -121,7 +119,8 @@ export function memoryStore(initial: StoredSignIn | null = null) {
   return {
     store,
     log,
-    current: () => value,
+    /** The sign-in with its token, or null once the token is gone. */
+    current: () => (value && "token" in value ? value : null),
     /** Holds every save until the returned function runs. */
     holdSaves() {
       const held = hold();

@@ -8,6 +8,7 @@ import {
 } from "./client";
 import { retryConnection, sleep, startDeviceSignIn, waitForDeviceToken } from "./deviceFlow";
 import { StoreError } from "./keptStore";
+import { checkServerAddress } from "./origin";
 import type { PendingSignOuts } from "./pushRegistration";
 
 // The phone's sign-in to one server, as the desktop's cloud login keeps its (apps/desktop/src/workspaces/cloudLogin.ts).
@@ -34,12 +35,30 @@ export interface EndedSignIn {
   readonly home: string | null;
 }
 
+/** Holds one of the two, so an ended sign-in replaces its token in a single write. */
 export interface SignInStore {
-  load(): Promise<StoredSignIn | null>;
-  save(signIn: StoredSignIn): Promise<void>;
+  load(): Promise<StoredSignIn | EndedSignIn | null>;
+  save(signIn: StoredSignIn | EndedSignIn): Promise<void>;
   clear(): Promise<void>;
-  loadEnded(): Promise<EndedSignIn | null>;
-  saveEnded(ended: EndedSignIn | null): Promise<void>;
+}
+
+/** What the store holds as text, or null when it is damaged. */
+export function parseSignIn(value: string): StoredSignIn | EndedSignIn | null {
+  let saved: Readonly<Record<string, unknown>> | null;
+  try {
+    saved = JSON.parse(value) as typeof saved;
+  } catch {
+    return null;
+  }
+  const { origin, token, userId, email, home } = saved ?? {};
+  if (typeof origin !== "string" || typeof userId !== "string") return null;
+  if (typeof token === "string")
+    return typeof email === "string" ? { origin, token, userId, email } : null;
+  // The sign-in screen names this server as it opens, so an address it can't read must not reach it.
+  const checked = checkServerAddress(origin, { developmentServer: true });
+  return "origin" in checked && checked.origin === origin
+    ? { origin, userId, home: typeof home === "string" ? home : null }
+    : null;
 }
 
 export interface SignIn {
@@ -183,18 +202,17 @@ export function createAccount(options: {
     return next;
   }
 
-  /** Keeps `ended` for a relaunch. Without it, the person only has to enter the server again. */
-  function keepEnded(ended: EndedSignIn | null) {
-    previous = ended;
-    void write(() => store.saveEnded(ended)).catch(() => undefined);
-  }
-
-  /** Deletes the stored token, unless a newer sign-in has replaced it. Records a failed delete. */
-  async function forget(origin: string, token: string): Promise<void> {
+  /**
+   * Deletes the stored token, unless a newer sign-in has replaced it. Records a failed delete. `ended` takes the
+   * token's place for a relaunch; when that fails, the person only has to enter the server again.
+   */
+  async function forget(origin: string, token: string, ended?: EndedSignIn): Promise<void> {
     try {
       await write(async () => {
         const stored = await store.load().catch(() => null);
-        if (stored === null || stored.token === token) await store.clear();
+        if (stored !== null && (!("token" in stored) || stored.token !== token)) return;
+        if (ended) await store.save(ended).catch(() => store.clear());
+        else await store.clear();
       });
       unforgotten.delete(token);
     } catch {
@@ -252,16 +270,16 @@ export function createAccount(options: {
       // The server ended the session, so there is nothing to revoke.
       onSignedOut: () => {
         if (current.id !== generation) return;
-        if (signingOut?.ending !== stored)
-          keepEnded({
-            origin: stored.origin,
-            userId: stored.userId,
-            home: options.currentOwnerHome?.() ?? null,
-          });
+        const { origin, userId } = stored;
+        const ended =
+          signingOut?.ending === stored
+            ? null
+            : { origin, userId, home: options.currentOwnerHome?.() ?? null };
+        previous = ended;
         advance();
         saved = null;
-        setState(signedOut(stored.origin, true));
-        void forget(stored.origin, stored.token);
+        setState(signedOut(origin, true));
+        void forget(origin, stored.token, ended ?? undefined);
       },
     });
     return {
@@ -289,7 +307,11 @@ export function createAccount(options: {
   let signingOut: { readonly ending: StoredSignIn | null; readonly done: Promise<void> } | null =
     null;
   function signOut(): Promise<void> {
-    keepEnded(null);
+    previous = null;
+    void write(async () => {
+      const stored = await store.load();
+      if (stored && !("token" in stored)) await store.clear();
+    }).catch(() => undefined);
     const ending = saved ?? unrevoked;
     if (signingOut !== null && signingOut.ending === ending) return signingOut.done;
     const done: Promise<void> = endSignIn().finally(() => {
@@ -360,7 +382,7 @@ export function createAccount(options: {
     const current = { id: generation, signal: controller.signal };
     const loaded = await write(() => store.load()).catch(() => null);
     // A token this phone already signed out of is never signed in with again.
-    const stored = loaded && !unforgotten.has(loaded.token) ? loaded : null;
+    const stored = loaded && "token" in loaded && !unforgotten.has(loaded.token) ? loaded : null;
     if (stored) options.onSaved?.(stored);
     const pending =
       stored && options.pendingSignOuts
@@ -379,10 +401,8 @@ export function createAccount(options: {
       return;
     }
     if (stored) return setState({ status: "signed-in", signIn: signedIn(stored, current) });
-    const ended = await write(() => store.loadEnded()).catch(() => null);
-    if (current.id !== generation) return;
-    previous = ended;
-    setState(signedOut(ended?.origin ?? null, ended !== null));
+    previous = loaded && !("token" in loaded) ? loaded : null;
+    setState(signedOut(previous?.origin ?? null, previous !== null));
   }
 
   return {
@@ -439,9 +459,7 @@ export function createAccount(options: {
         };
         await options.pendingSignOuts?.end(stored).catch(() => undefined);
         await write(async () => {
-          if (!isCurrent()) return;
-          await store.save(stored);
-          await store.saveEnded(null).catch(() => undefined);
+          if (isCurrent()) await store.save(stored);
         });
         if (!isCurrent()) throw new ServerError("cancelled");
         setState({ status: "signed-in", signIn: signedIn(stored, attempt, account.name) });
