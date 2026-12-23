@@ -45,7 +45,7 @@ function Room({ shareId }: { shareId: string }) {
   const discard = () =>
     confirm({
       title: chat.discardTitle,
-      message: pending ? chat.maySend : undefined,
+      message: sending.current ? chat.mayStillSend : pending ? chat.maySend : undefined,
       confirm: chat.discard,
       destructive: true,
     });
