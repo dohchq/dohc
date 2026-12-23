@@ -515,10 +515,10 @@ export function missingUndo(
     message: `${operation.label} is reversed by ${operation.reversedBy}, so it must return undo: the input ${operation.reversedBy} takes to reverse it, at most 16 KB.`,
   };
 }
-/** A list page's input and its row limit, or null for anything the read answers otherwise or refuses. */
 // The most history one read goes through to find what changed. Past it, the caller reads its list again.
 const CHANGES_MAX_EVENTS = 1000;
 const CHANGES_MAX_BYTES = 1024 * 1024;
+/** A list page's input and its row limit, or null for anything the read answers otherwise or refuses. */
 function listPage(input: JsonValue) {
   if (
     !input ||
