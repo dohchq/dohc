@@ -2,8 +2,8 @@ use super::ActorHandle;
 use crate::error::RuntimeError;
 use crate::search::{
     GranularChatMessageSearchBatch, SearchError, SearchIndexStep, SearchOptions, SearchPageBatch,
-    SearchResultKey, page_needs_index, query_chat_messages_granular_bounded, search_indexed_page,
-    step_search_index,
+    SearchResultKey, page_needs_index, query_chat_messages_granular_bounded,
+    read_engine_search_policy, search_indexed_page, step_search_index,
 };
 use dohc_engine_storage::{FaultInjector, NoFaults, StorageError, TxnOutcome};
 use std::path::PathBuf;
@@ -37,15 +37,16 @@ impl ActorHandle {
                     }
                     store
                         .read_with(|conn| {
-                            let incomplete = || {
-                                page_needs_index(conn, &root, &workspace, &version, &query, limit)
-                            };
-                            if incomplete()? {
+                            // One policy for both: the index must be complete
+                            // under the policy that filters the page.
+                            let policy = read_engine_search_policy(&root);
+                            if page_needs_index(conn, &policy, &workspace, &version, &query, limit)?
+                            {
                                 return Ok(None);
                             }
-                            let page = search_indexed_page(
+                            search_indexed_page(
                                 conn,
-                                &root,
+                                &policy,
                                 &workspace,
                                 &version,
                                 &query,
@@ -53,10 +54,8 @@ impl ActorHandle {
                                 expected_generation,
                                 after,
                                 &options,
-                            )?;
-                            // Asked again, so that a policy change during the
-                            // read builds and reads again.
-                            Ok::<_, SearchError>((!incomplete()?).then_some(page))
+                            )
+                            .map(Some)
                         })
                         .map_err(RuntimeError::from)
                 })

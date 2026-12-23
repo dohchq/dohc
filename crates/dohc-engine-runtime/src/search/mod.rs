@@ -476,7 +476,7 @@ fn preview_line_matches_after(
 /// first. A page that matches nothing by definition needs no index.
 pub(crate) fn page_needs_index(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     query: &str,
@@ -485,10 +485,9 @@ pub(crate) fn page_needs_index(
     if normalize_query(query).is_empty() || limit.is_some_and(|limit| limit <= 0) {
         return Ok(false);
     }
-    let policy = policy::read_engine_search_policy(root_dir);
     Ok(!index::is_search_index_certified(
         conn,
-        &policy,
+        policy,
         workspace_id,
         version_id,
     )?)
@@ -509,7 +508,8 @@ pub fn search_workspace_page(
     after: Option<SearchResultKey>,
     options: &SearchOptions,
 ) -> Result<SearchPageBatch, SearchError> {
-    if page_needs_index(conn, root_dir, workspace_id, version_id, query, limit)? {
+    let policy = read_engine_search_policy(root_dir);
+    if page_needs_index(conn, &policy, workspace_id, version_id, query, limit)? {
         index::ensure_search_index_for_version(
             conn,
             root_dir,
@@ -521,7 +521,7 @@ pub fn search_workspace_page(
     }
     search_indexed_page(
         conn,
-        root_dir,
+        &policy,
         workspace_id,
         version_id,
         query,
@@ -539,7 +539,7 @@ pub fn search_workspace_page(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn search_indexed_page(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     query: &str,
@@ -589,7 +589,7 @@ pub(crate) fn search_indexed_page(
     });
     let candidate_batch = query::query_search_index_keyset(
         conn,
-        root_dir,
+        policy,
         workspace_id,
         version_id,
         query,

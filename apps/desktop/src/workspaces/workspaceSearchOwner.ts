@@ -35,7 +35,7 @@ export type WorkspaceSearchEngineInput = Omit<
 > & {
   limit: number;
   isCurrent: () => boolean;
-  /** Aborts once this search is replaced, cancelled or disposed. */
+  /** Aborts once this search is replaced, cancelled, disposed or loses its workspace. */
   signal: AbortSignal;
 };
 
@@ -182,7 +182,7 @@ export class WorkspaceSearchOwner<
         ...search,
         limit: SEARCH_EVENT_MAX_ENTRIES,
         isCurrent,
-        signal: identity.abort.signal,
+        signal: AbortSignal.any([identity.abort.signal, authority.signal]),
       });
     } catch (error) {
       if (!isCurrent()) throw stoppedSearchError();

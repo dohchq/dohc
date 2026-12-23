@@ -542,10 +542,10 @@ impl Builder<'_> {
                 "SELECT k.c2, \
                     EXISTS(SELECT 1 FROM snapshots \
                       WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
-                    OR EXISTS(SELECT 1 FROM fork_base_snapshots \
+                    OR (EXISTS(SELECT 1 FROM fork_base_snapshots \
                       WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
                     AND EXISTS(SELECT 1 FROM path_aliases \
-                      WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2) \
+                      WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = k.c2)) \
                  FROM (SELECT DISTINCT c2 FROM engine_search_files_fts_content \
                          WHERE c0 = ?1 AND c1 = ?2 AND c2 > ?3 ORDER BY c2 LIMIT ?4) k \
                  ORDER BY k.c2",

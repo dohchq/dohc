@@ -20,14 +20,13 @@
 //! that way.
 
 use crate::search::index;
-use crate::search::policy::{path_is_search_indexed, read_engine_search_policy};
+use crate::search::policy::{SearchPolicySnapshot, path_is_search_indexed};
 use crate::search::{
     MAX_FTS_FETCH, MAX_GRANULAR_CHAT_RESULT_LIMIT, MAX_QUERY_CHARS, MAX_RESULT_LIMIT,
     MIN_TRIGRAM_QUERY_CHARS, SearchError, SearchOptions, THREAD_HEADER_MESSAGE_ID,
 };
 use dohc_engine_domain::is_js_trim_ws;
 use rusqlite::{Connection, OptionalExtension, params};
-use std::path::Path;
 
 /// Whether the live head for `object_id` in this version is a binary head. Used
 /// by the file-search reader to filter a stale text FTS row whose path has since
@@ -163,7 +162,7 @@ fn fetch_size(limit: usize, multiplier: usize) -> i64 {
 #[allow(clippy::too_many_arguments)]
 pub fn query_search_index_keyset(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     query: &str,
@@ -174,7 +173,6 @@ pub fn query_search_index_keyset(
     short_query_page_row_budget: usize,
     options: &SearchOptions,
 ) -> Result<SearchCandidateBatch, SearchError> {
-    let policy = read_engine_search_policy(root_dir);
     let Some(limit) = clamp_limit(limit, MAX_RESULT_LIMIT) else {
         return Ok(SearchCandidateBatch {
             candidates: Vec::new(),
@@ -303,7 +301,7 @@ pub fn query_search_index_keyset(
             let path: String = row.get(path_column)?;
             // Live re-check: a policy changed after indexing still applies. A
             // degraded policy makes this false for every path (file half closed).
-            if !path_is_search_indexed(&policy, &path) || !options.allows_file(&path) {
+            if !path_is_search_indexed(policy, &path) || !options.allows_file(&path) {
                 resume_after = Some(scanned_anchor);
                 continue;
             }
