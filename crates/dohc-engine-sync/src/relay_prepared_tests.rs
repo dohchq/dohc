@@ -287,3 +287,56 @@ fn prepared_push_keeps_private_owner_bytes_pending_admission() {
     assert_eq!(crate::read_pushed_seq(&store, "ws", "local").unwrap(), 0);
     assert!(client.transport().0.pushed_requests().is_empty());
 }
+
+/// A pull that waits partway through its apply lets local work in. A first
+/// edit made in that wait is on no list the pull checked, yet the relay can
+/// only order it after what the pull already holds.
+#[test]
+fn a_page_first_edited_while_a_pull_waits_opens_again_before_its_edit_is_sent() {
+    use crate::tests::relay_pull::{
+        edit_page_unsent, relay_with_another_devices_edit, synced_store,
+    };
+    let (_other_scratch, _, mut other_device) = synced_store();
+    let (relay, other_sha) = relay_with_another_devices_edit(&edit_page_unsent(&mut other_device));
+    let (_scratch, _, mut store) = synced_store();
+    let client = RelaySyncClient::new(relay);
+    let prepared = client.fetch_pull(&mut store, "ws", &NoFaults).unwrap();
+    let (fetch, progress) = client
+        .begin_prepared_pull(&mut store, "ws", &prepared, &NoFaults)
+        .unwrap();
+    client
+        .continuation
+        .keep("ws", Fetched::Ordinary(fetch), progress);
+    edit_page_unsent(&mut store);
+    client
+        .resume_ordinary_pull(
+            &mut store,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            "ws",
+            &NoFaults,
+            &crate::AlwaysLive,
+            1_200,
+        )
+        .expect("the open page queues the other device's edit");
+
+    let drained = crate::drain_deferred_ydoc_for_key(
+        &mut store,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        &dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap(),
+        &NoFaults,
+    )
+    .expect("the page opens again");
+    assert_eq!((drained.drained, drained.conflicts_opened), (1, 1));
+    let (lineage, unsent): (String, i64) = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT lineage_claim_id,(SELECT COUNT(*) FROM replication_log
+                   WHERE origin_id='local' AND origin_seq=1 AND op_kind='ydoc.update')
+                 FROM ydoc_docs",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
+        .unwrap();
+    assert_eq!((lineage, unsent), (other_sha, 1));
+}

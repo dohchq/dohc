@@ -698,6 +698,11 @@ fn apply_deferred_base(
         if already_preserved {
             return Ok(None);
         }
+        if let Some(unadmitted) =
+            queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)?
+        {
+            order_unadmitted_base_last_in_tx(tx, &key, &unadmitted, recorded_at_ms)?;
+        }
         let claim = claim_relay_base_in_tx(
             tx,
             &RelayBase {
@@ -4456,6 +4461,126 @@ pub(crate) struct UnadmittedBase {
 }
 
 pub(crate) type UnadmittedBases = std::collections::HashMap<DocKey, UnadmittedBase>;
+
+/// Record the active base's absence before an arriving base claims the
+/// document, when that base is still `unadmitted` and has no relay position.
+/// The relay admits it only after the arriving base. Call this only in the
+/// transaction that claims the arriving base, so the absence lasts only when
+/// that base installs.
+fn order_unadmitted_base_last_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    unadmitted: &UnadmittedBase,
+    now_ms: i64,
+) -> Result<(), SyncError> {
+    let waiting = dohc_engine_collab::read_marker_in(tx, key)
+        .map_err(map_collab_hard_error)?
+        .is_some_and(|marker| {
+            marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
+                && marker.lineage_claim_id.as_ref() == Some(&unadmitted.lineage_claim_id)
+                && marker.base_relay_seq.is_none()
+                && !marker.base_relay_confirmed_absent
+        });
+    if waiting {
+        confirm_base_absent_in_tx(
+            tx,
+            key,
+            &unadmitted.lineage_claim_id,
+            &unadmitted.candidates,
+            now_ms,
+        )?;
+    }
+    Ok(())
+}
+
+const QUEUED_BASE_ORDER_KIND: &str = "sync-ydoc-base-order";
+
+fn queued_base_order_id(workspace_id: &str, origin_id: &str, origin_seq: i64) -> String {
+    let coordinate = format!("{workspace_id}\0{origin_id}\0{origin_seq}");
+    format!(
+        "{QUEUED_BASE_ORDER_KIND}:{}",
+        dohc_engine_storage::hex_sha256(coordinate.as_bytes())
+    )
+}
+
+/// Keep the pull's proof beside a base it queues, for the drain that claims
+/// it. The drain may run before the local base is sent, when nothing else
+/// says which of the two came first. The proof holds only for the sync
+/// identity it was made under: recovering this origin renames the local base
+/// and learns the relay's order again.
+fn keep_queued_base_order_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    op: &ReplicationEnvelope,
+    unadmitted: &UnadmittedBase,
+) -> Result<(), SyncError> {
+    let Some(identity) = base_order_identity_in_tx(tx, &op.workspace_id)? else {
+        return Ok(());
+    };
+    let proof = serde_json::json!([identity, unadmitted.lineage_claim_id, unadmitted.candidates])
+        .to_string();
+    tx.execute(
+        "INSERT INTO engine_requests \
+         (request_id,payload_hash,result_seq,committed_at,kind) \
+         VALUES (?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",
+        params![
+            queued_base_order_id(&op.workspace_id, &op.origin_id, op.origin_seq),
+            proof,
+            op.origin_seq,
+            op.recorded_at_ms,
+            QUEUED_BASE_ORDER_KIND,
+        ],
+    )
+    .map_err(SyncError::persist)?;
+    Ok(())
+}
+
+/// This device's origin, then the relay's epoch and stream.
+type BaseOrderIdentity = (String, String, String);
+
+fn base_order_identity_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+) -> Result<Option<BaseOrderIdentity>, SyncError> {
+    tx.query_row(
+        "SELECT origin_id,replication_epoch,stream_identity FROM sync_identity \
+         WHERE workspace_id=?1",
+        [workspace_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
+/// The local base a pull proved the relay orders after this queued base.
+/// `None` when the proof was made under another sync identity.
+fn queued_base_order_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+    origin_id: &str,
+    origin_seq: i64,
+) -> Result<Option<UnadmittedBase>, SyncError> {
+    let proof: Option<String> = tx
+        .query_row(
+            "SELECT payload_hash FROM engine_requests WHERE request_id=?1 AND kind=?2",
+            params![
+                queued_base_order_id(workspace_id, origin_id, origin_seq),
+                QUEUED_BASE_ORDER_KIND
+            ],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let Some(proof) = proof else {
+        return Ok(None);
+    };
+    let (proved_under, lineage_claim_id, candidates): (BaseOrderIdentity, _, _) =
+        serde_json::from_str(&proof).map_err(SyncError::corrupt)?;
+    let current = base_order_identity_in_tx(tx, workspace_id)?;
+    Ok((current == Some(proved_under)).then_some(UnadmittedBase {
+        lineage_claim_id,
+        candidates,
+    }))
+}
 
 /// Record that the relay log holds none of `candidates`, the coordinates of
 /// the active lineage's base, and drop the document's candidates. The marker
@@ -8472,7 +8597,13 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             });
         }
         let deferred_key = key.clone();
+        let base_order = unadmitted.get(&key).filter(|unadmitted| {
+            payload.is_base_state && unadmitted.lineage_claim_id != payload.lineage_claim_id
+        });
         let outcome = crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
+            if let Some(unadmitted) = base_order {
+                keep_queued_base_order_in_tx(tx, op, unadmitted)?;
+            }
             // Record which coordinate is pending in the same transaction as
             // the ack: drains replay exactly these rows, never the whole
             // imported history (which after compaction would re-append
@@ -8617,27 +8748,8 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 ],
             )
             .map_err(SyncError::persist)?;
-            // The relay admits the waiting local base only after this one.
-            // Its absence is recorded only here, so it lasts only when the
-            // claim below installs this base in the same transaction.
-            if let Some(unadmitted) = unadmitted
-                && dohc_engine_collab::read_marker_in(tx, &claim_key)
-                    .map_err(map_collab_hard_error)?
-                    .is_some_and(|marker| {
-                        marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
-                            && marker.lineage_claim_id.as_ref()
-                                == Some(&unadmitted.lineage_claim_id)
-                            && marker.base_relay_seq.is_none()
-                            && !marker.base_relay_confirmed_absent
-                    })
-            {
-                confirm_base_absent_in_tx(
-                    tx,
-                    &claim_key,
-                    &unadmitted.lineage_claim_id,
-                    &unadmitted.candidates,
-                    op.recorded_at_ms,
-                )?;
+            if let Some(unadmitted) = unadmitted {
+                order_unadmitted_base_last_in_tx(tx, &claim_key, unadmitted, op.recorded_at_ms)?;
             }
             let claim = claim_relay_base_in_tx(
                 tx,
