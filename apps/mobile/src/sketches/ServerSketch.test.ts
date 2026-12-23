@@ -750,6 +750,23 @@ it("waits for a handover under way when the web view above is replaced", async (
   expect((await page()).ids()).toEqual(["stroke", "newer"]);
 });
 
+it("gives a canvas the whole wait each time it is covered", async () => {
+  const lower = await launch();
+  holdAnswers(lower);
+  await (await openAbove(false)).back();
+  await settle(4_900);
+  lower.strokes = [{ ...STROKE, id: "stroke" }];
+  await act(async () => lower.say({ kind: "dirty", dirty: true }));
+  const { upper, back } = await openAbove();
+  // Past the end of the first wait, the page posts the stroke.
+  await settle(400);
+  await act(async () => lower.postDraft(lower.handed!.turn));
+  await settle(5_000);
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  expect(upper.ids()).toEqual(["stroke"]);
+  await back();
+});
+
 it("pauses a canvas that doesn't answer, and puts its strokes together with those above it", async () => {
   const lower = await launch();
   lower.strokes = [{ ...STROKE, id: "stroke" }];

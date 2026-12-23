@@ -493,11 +493,18 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   ]);
 
   const inFront = useLatest(focused);
+  const giving = useRef(false);
+  // In front again, it stops waiting for the answer, so the next time it's covered has the whole wait.
+  useEffect(() => {
+    if (focused && giving.current) cancelCollect("in-front");
+  }, [cancelCollect, focused]);
   // Rejects when this screen is in front again, and its canvas goes on.
   giveUp.current = async () => {
     // A Save that hasn't its strokes yet makes way: they stay unsaved, and are kept.
     if (pendingCollect.current) saveAbortRef.current?.abort();
+    giving.current = true;
     const draft = sceneRef.current && (await collectFromWeb().catch(() => null));
+    giving.current = false;
     if (sceneRef.current && inFront.current) throw new Error("in-front");
     saveAbortRef.current?.abort();
     if (draft) keepDraft(draft);
