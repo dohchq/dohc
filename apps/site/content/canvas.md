@@ -49,6 +49,8 @@ To ask privately about a message in your own Room, [connect your agent](/docs/bu
 
 Connect to [your own server](/docs/self-host#connect-the-desktop-app) and turn on sync. [dohc Drive](/#drive) is paused.
 
+Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History. To keep some work off the server, keep it in a separate home that doesn't sync.
+
 1. Right-click the canvas tab and choose **Share canvas…**.
 2. Enter their email address and choose **Can view**, **Can comment** or **Can edit**.
 3. To share a list, choose **Include** under **Lists on this canvas**. Check which actions they can use.
