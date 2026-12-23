@@ -6147,9 +6147,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     }
 
     /// Upload the after-blob of every change that names one, before the submit
-    /// that references it. `appendLogBatch` refuses a batch naming a blob the
-    /// relay does not hold, and the submit route runs the same check, so
-    /// content travels first — the ordering the owner's own drain uses.
+    /// that references it. The relay takes only blobs this person uploaded, and
+    /// refuses any other whether or not it holds them, so every blob is sent
+    /// and content travels first — the ordering the owner's own drain uses.
     ///
     /// The blob is also where a missing byte length comes from. A moment whose
     /// stored `payloadAfterByteLength` is null would otherwise be offered with

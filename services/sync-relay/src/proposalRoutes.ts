@@ -11,7 +11,7 @@ import {
 } from "./shareFilter";
 import { destinationPath, proposalBase } from "./recipientMoments";
 import { assertMemberChanges } from "./memberActions";
-import { type ShareProposalOpRow, type SyncRelayStorage } from "./storage";
+import type { ShareProposalOpRow, SyncRelayStorage } from "./storage";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 export type ShareProposalRoute =

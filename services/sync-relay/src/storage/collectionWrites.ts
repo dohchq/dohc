@@ -1359,7 +1359,7 @@ export function momentFor(
 type ContentBytes = (sha256: string, byteLength: number) => Uint8Array | null;
 
 // A named recipient's content is the blobs they uploaded before the write.
-// A link's is in its request.
+// A link's or an agent's is in its request.
 function writtenBytes(
   storage: StorageContext,
   workspaceId: string,

@@ -564,6 +564,9 @@ export function createNamedShareTransportRoutes(
       if (actual !== route.sha256) {
         throw badRequest("blob content does not match sha256 path");
       }
+      // Re-check the grant now the body is in: a revoke or an account's
+      // deletion that landed while it was sent stores nothing.
+      requireShareAction(route.shareId, actor.userId, "propose");
       const put = storage.putShareBlob({
         workspaceId: share.workspaceId,
         sha256: route.sha256,
@@ -571,10 +574,6 @@ export function createNamedShareTransportRoutes(
         createdAtMs: nowMs(),
         userId: actor.userId,
       });
-      // Re-check the grant immediately before answering, mirroring the read
-      // routes: a revoke that raced this upload aborts rather than
-      // confirming a write into the granter's workspace.
-      requireShareAction(route.shareId, actor.userId, "propose");
       return jsonResponse({
         ok: true,
         shareId: route.shareId,

@@ -434,11 +434,13 @@ describe("direct writes to a Collection's own files", () => {
     expect(answers.size).toBe(1);
     expect(await r.owner.directMoments()).toEqual([]);
 
-    await upload(r, stored);
+    // Their upload counts whichever of the workspace's shares it came through.
+    const another = { recipientUserId: RECIPIENT, paths: ["photos"], access: "edit" as const };
+    await upload({ ...r, shareId: await createShare(r.h, OWNER, WORKSPACE, another) }, stored);
     expect((await write(r, [create(`${PACKING}/Socks.md`, stored)])).status).toBe(200);
   });
 
-  it("asks again for an upload that clean-up took or an older relay did not record, then answers a retry", async () => {
+  it("asks again for an upload the relay has no record of, then answers a retry", async () => {
     const r = await relay({ storage: { blobGraceMs: 0 } });
     const body = record();
     const changes = [create(`${PACKING}/Socks.md`, body)];

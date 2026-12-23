@@ -526,6 +526,27 @@ function narrowToComment(storage: SyncRelayStorage, shareId: string): void {
 }
 
 describe("the recipient's blob route", () => {
+  it("stores nothing for an upload whose share ends while it is sent", async () => {
+    const storage = await testStorage();
+    const h = handler(storage);
+    await claimWorkspace(h);
+    const shareId = await createShare(h, "edit");
+    const body = new ReadableStream<Uint8Array>(
+      {
+        pull(controller) {
+          storage.revokeShare(shareId, 6000);
+          controller.enqueue(new TextEncoder().encode("recipient two"));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+    const path = `/sync/shares/${shareId}/blobs/${sha256("recipient two")}`;
+    const init = { method: "PUT", body, duplex: "half" } as RequestInit;
+    expect((await h(request(RECIPIENT, path, init))).status).toBe(404);
+    expect(storage.getBlob(WORKSPACE, sha256("recipient two"))).toBeNull();
+  });
+
   it("gates the single-proposal route exactly as the listing is gated", async () => {
     const storage = await testStorage();
     const h = handler(storage);
