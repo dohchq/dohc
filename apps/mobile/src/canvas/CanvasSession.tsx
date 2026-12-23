@@ -1,4 +1,5 @@
 import { canvasWords } from "@dohc/interface-words/workspace";
+import { marker } from "@dohc/workspace-contracts/canvas";
 import * as Crypto from "expo-crypto";
 import { Stack, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import {
@@ -7,6 +8,7 @@ import {
   useContext,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from "react";
@@ -112,6 +114,15 @@ export function RoomScreen() {
   const mounted = phase === "mounted";
   const files = useView(mounted ? views.files : null).state;
   const chats = useView(mounted ? views.chats : null).state;
+  const canvasId = opened?.pin.canvasId;
+  const path = canvasId && marker(canvasId);
+  const objectId = files.value?.find((file) => file.path === path)?.objectId;
+  const canvas = useView(
+    useMemo(
+      () => (canvasId && objectId ? views.canvas(canvasId, objectId) : null),
+      [canvasId, objectId],
+    ),
+  ).state;
   useFocusEffect(
     useCallback(() => {
       // A cold link already has the canvas underneath it. Replacing Room would duplicate it.
@@ -126,7 +137,7 @@ export function RoomScreen() {
     signIn.isCurrent() &&
     data.instance === home.instance &&
     data.workspaceId === home.workspaceId
-      ? roomBinding(opened.pin, home, mounted ? { files, chats } : undefined)
+      ? roomBinding(opened.pin, home, mounted ? { files, chats, canvas } : undefined)
       : null;
   const next = match ? "mounted" : "lost";
   useLayoutEffect(() => setPhase(next), [next]);

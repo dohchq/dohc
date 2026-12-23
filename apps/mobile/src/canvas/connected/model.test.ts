@@ -796,7 +796,11 @@ it("pauses a mounted Room for an upload refresh, never for a reset or a stale Gr
     channelName: layout.channelName,
     canvasTitle: layout.title,
   };
-  const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
+  const listings = () => ({
+    files: data.state(views.files),
+    chats: data.state(views.chats),
+    canvas: data.state(views.canvas(id, "a")),
+  });
   const mounted = () => roomBinding(pin, model.snapshot(), listings());
   const markerRead = deferred<Answer>();
   server.on("POST", prefix + "readText", () => markerRead.promise, read(layout));
@@ -848,7 +852,12 @@ it.each<[string, Answer]>([
     channelName: layout.channelName,
     canvasTitle: layout.title,
   };
-  const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
+  let object = "a";
+  const listings = () => ({
+    files: data.state(views.files),
+    chats: data.state(views.chats),
+    canvas: data.state(views.canvas(id, object)),
+  });
   const mounted = () => roomBinding(pin, model.snapshot(), listings());
   const seen = new Set<unknown>();
   const stop = model.subscribe(() => seen.add(mounted() && "kept"));
@@ -887,6 +896,37 @@ it.each<[string, Answer]>([
   server.on("POST", prefix + "groupsFull", chats({ ...group, archived: true }));
   await data.refresh(views.chats);
   expect(mounted()).toBeNull();
+
+  // So is one about the canvas itself, while the file list still fails.
+  server.on("POST", prefix + "groupsFull", chats(group));
+  await data.refresh(views.chats);
+  expect(mounted()).toEqual(pin);
+  for (const answer of [
+    { status: 403 },
+    read({ ...layout, deleted: true }),
+    read({ ...layout, roomId: "other" }),
+    op({ ok: false, reason: "not-found" }),
+  ]) {
+    server.on("POST", prefix + "readText", answer);
+    await data.refresh(views.canvas(id, "a"));
+    expect(data.state(views.files).problem).not.toBeNull();
+    expect(mounted()).toBeNull();
+    server.on("POST", prefix + "readText", read(layout));
+    await data.refresh(views.canvas(id, "a"));
+    expect(mounted()).toEqual(pin);
+  }
+
+  // A replaced file whose first read goes unanswered says nothing yet.
+  server.on("POST", prefix + "readText", down);
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  object = "b";
+  server.on("POST", prefix + "groupsFull", down);
+  await model.refresh();
+  await expect.poll(() => listings().canvas.problem).not.toBeNull();
+  expect(listings().canvas.value).toBeNull();
+  expect(model.snapshot().status).toBe("error");
+  expect(mounted()).toEqual(pin);
   close();
   data.stop();
 });
