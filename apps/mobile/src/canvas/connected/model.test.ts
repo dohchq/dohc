@@ -225,14 +225,14 @@ it("keeps repeated placements and binds only the exact wire, folder and chat Gro
   ]) {
     server.on("POST", prefix + "groupsFull", chats({ ...group, ...different }));
     await model.refresh();
-    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+    expect(rows()).toEqual([{ id, status: "room-unavailable", title: layout.title }]);
   }
   server.on("POST", prefix + "groupsFull", chats(group, { ...group, id: "other" }));
   await model.refresh();
-  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  expect(rows()).toEqual([{ id, status: "room-unavailable", title: layout.title }]);
   server.on("POST", prefix + "groupsFull", chats({ ...group, fileFolder: null }));
   await model.refresh();
-  expect(rows()).toEqual([{ id, status: "locked" }]);
+  expect(rows()).toEqual([{ id, status: "locked", title: layout.title }]);
 });
 
 it("reads only the Groups on a return, plus what failed, and everything on a refresh", async () => {
@@ -249,7 +249,7 @@ it("reads only the Groups on a return, plus what failed, and everything on a ref
   // Sharing the Room's folder with nobody locks the canvas, and no feed reports it.
   server.on("POST", prefix + "groupsFull", chats({ ...group, fileFolder: null }), chats(group));
   await reads(model.recheck);
-  expect(rows()).toEqual([{ id, status: "locked" }]);
+  expect(rows()).toEqual([{ id, status: "locked", title: layout.title }]);
   // A read already on its way can hold an answer from before the change.
   const old = deferred<Answer>();
   server.on(
@@ -263,7 +263,7 @@ it("reads only the Groups on a return, plus what failed, and everything on a ref
   await model.recheck();
   old.resolve(chats(group));
   await new Promise<void>((resolve) => setImmediate(resolve));
-  expect(rows()).toEqual([{ id, status: "locked" }]);
+  expect(rows()).toEqual([{ id, status: "locked", title: layout.title }]);
   server.on("POST", prefix + "readText", "offline", read(layout));
   expect(await reads(model.refresh)).toEqual(["listFiles", "groupsFull", "readText"]);
   expect(rows()[0]?.status).toBe("error");
@@ -379,10 +379,10 @@ it("rejects archived, incomplete, malformed and inaccessible entries", async () 
   await model.refresh();
   expect(rows()).toEqual([{ id, status: "missing" }]);
   await model.refresh();
-  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  expect(rows()).toEqual([{ id, status: "room-unavailable", title: layout.title }]);
   server.on("POST", prefix + "groupsFull", chats({ ...group, archived: true }));
   await model.refresh();
-  expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+  expect(rows()).toEqual([{ id, status: "room-unavailable", title: layout.title }]);
 });
 
 it("never reads a joined home or exposes an old sign-in, stopped store or cached binding", async () => {
@@ -745,13 +745,13 @@ it("offers to finish a phone canvas only when its Room is absent, then reuses it
   for (const other of [chats({ ...room, archived: true }), chats(group), chats(room, room)]) {
     server.on("POST", prefix + "groupsFull", other);
     await model.refresh();
-    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+    expect(rows()).toEqual([{ id, status: "room-unavailable", title: "Canvas" }]);
   }
   server.on("POST", prefix + "groupsFull", chats());
   for (const marker of [layout, { ...saved, title: "bad\nname" }]) {
     server.on("POST", prefix + "readText", read(marker));
     await model.refresh();
-    expect(rows()).toEqual([{ id, status: "room-unavailable" }]);
+    expect(rows()).toEqual([{ id, status: "room-unavailable", title: marker.title }]);
   }
   server.on("POST", prefix + "readText", read(saved));
   await model.refresh();

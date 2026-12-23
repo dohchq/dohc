@@ -167,8 +167,11 @@ function sortFolder(
     closed,
     opened: { ...closed, open: true },
     folders: [...folder.folders]
-      .map(([childName, child]) => [names?.get(child.path) ?? childName, child] as const)
-      .sort(([a], [b]) => collator.compare(a, b))
+      .map(
+        ([childName, child]) =>
+          [child.path === childName ? folderName(childName, names) : childName, child] as const,
+      )
+      .sort(([a, x], [b, y]) => collator.compare(a, b) || collator.compare(x.path, y.path))
       .map(([childName, child]) => sortFolder(childName, child, depth + 1)),
     pages: folder.pages
       .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))

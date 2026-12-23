@@ -1,3 +1,4 @@
+import { canvasWords } from "@dohc/interface-words/workspace";
 import {
   canvasFolder,
   CreateCanvas,
@@ -41,7 +42,12 @@ export type ConnectedCanvas =
     }
   | {
       readonly id: string;
-      readonly status: "invalid" | "missing" | "locked" | "room-unavailable" | "loading" | "error";
+      readonly status: "locked" | "room-unavailable";
+      readonly title: string;
+    }
+  | {
+      readonly id: string;
+      readonly status: "invalid" | "missing" | "loading" | "error";
     };
 
 type DeletedCanvas = { readonly id: string; readonly status: "deleted"; readonly title: string };
@@ -62,7 +68,7 @@ export function nextCanvasTitle(home: Pick<Inventory, "canvases" | "deleted" | "
   for (const entry of home.canvases) {
     if (entry.status === "loading" || entry.status === "error") return null;
     if (entry.status === "ready") titles.push(entry.layout.title);
-    if (entry.status === "unfinished") titles.push(entry.title);
+    if ("title" in entry) titles.push(entry.title);
   }
   return starterTitle(titles);
 }
@@ -72,16 +78,17 @@ export function canvasNames(home: Pick<Inventory, "canvases" | "deleted">) {
   const names = new Map<string, string>();
   for (const entry of home.canvases) {
     if (entry.status === "ready") names.set(canvasFolder(entry.id), entry.layout.title);
-    if (entry.status === "unfinished") names.set(canvasFolder(entry.id), entry.title);
+    if ("title" in entry) names.set(canvasFolder(entry.id), entry.title);
   }
   for (const entry of home.deleted) names.set(canvasFolder(entry.id), entry.title);
   return names;
 }
 
-/** A folder path as a person reads it, with a canvas's title in place of its ID. */
+/** A folder path as a person reads it, with a canvas's title in place of its ID, or only "Canvas" until it is read. */
 export function folderName(folder: string, names?: ReadonlyMap<string, string>) {
   const [first = "", ...rest] = folder.split("/");
-  return [names?.get(first) ?? first, ...rest].join("/");
+  const canvas = /^canvas-[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12}$/u.test(first);
+  return [names?.get(first) ?? (canvas ? canvasWords.canvas : first), ...rest].join("/");
 }
 
 const unavailable: Inventory = {
@@ -139,10 +146,10 @@ function bind(
     group.archived ||
     groups.some((other) => other !== group && other.id === group.id)
   )
-    return { id, status: "room-unavailable" };
+    return { id, status: "room-unavailable", title };
   // fileFolder is the channel folder only when the owner's attachment scope covers it.
-  if (group.fileFolder === undefined) return { id, status: "locked" };
-  if (group.fileFolder !== canvasFolder(id)) return { id, status: "room-unavailable" };
+  if (group.fileFolder === undefined) return { id, status: "locked", title };
+  if (group.fileFolder !== canvasFolder(id)) return { id, status: "room-unavailable", title };
   return { id, objectId, status: "ready", layout, roomId, groupId: group.id };
 }
 

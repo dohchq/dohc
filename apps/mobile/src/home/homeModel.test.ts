@@ -33,7 +33,7 @@ describe("Home's rows", () => {
     const id = crypto.randomUUID();
     const folder = canvasFolder(id);
     const titles = canvasNames({
-      canvases: [{ id, status: "unfinished", title: "Porto trip" }],
+      canvases: [{ id, status: "locked", title: "Porto trip" }],
       deleted: [],
     });
     const listed = [
@@ -55,9 +55,11 @@ describe("Home's rows", () => {
     expect(folderName(folder + "/stays", titles)).toBe("Porto trip/stays");
   });
 
-  it("keeps the folder's own name until its canvas is known", () => {
+  it("calls a canvas's folder Canvas until its title is read", () => {
     const folder = canvasFolder(crypto.randomUUID());
-    expect(folderName(folder, new Map())).toBe(folder);
+    expect(folderName(folder + "/stays", new Map())).toBe("Canvas/stays");
+    expect(names(homeRows([file(folder + "/days.md")], new Set()).pages)).toEqual(["Canvas"]);
+    expect(folderName("canvas-notes")).toBe("canvas-notes");
     expect(folderName("trip/stays")).toBe("trip/stays");
     expect(folderName("")).toBe("");
   });
