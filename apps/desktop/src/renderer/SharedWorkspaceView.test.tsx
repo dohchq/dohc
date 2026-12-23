@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
@@ -1965,6 +1965,25 @@ describe("moving widgets on a received canvas", () => {
     h.nudge("Plan");
     await waitFor(() => expect(h.moves()).toHaveLength(2), { timeout: 3_000 });
     expect(h.moves()[1]).toEqual([8, 16]);
+  });
+
+  it("brings the whole canvas back into view with the owner's own zoom controls", async () => {
+    const area = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 1000, height: 800 } as DOMRect);
+    onTestFinished(() => area.mockRestore());
+    const h = await openCanvas();
+    const tools = within(screen.getByRole("navigation", { name: "Canvas tools" }));
+    const zoom = () => tools.getByTitle("Reset zoom").textContent;
+    const fitted = zoom();
+    fireEvent.click(tools.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(tools.getByRole("button", { name: "Zoom in" }));
+    await waitFor(() => expect(zoom()).not.toBe(fitted));
+    fireEvent.click(tools.getByRole("button", { name: "Fit to canvas" }));
+    await waitFor(() => expect(zoom()).toBe(fitted));
+    // A widget opened full size covers the canvas these controls move.
+    fireEvent.doubleClick(within(h.widget("Plan")).getByRole("group", { name: "Plan" }));
+    expect(screen.queryByRole("navigation", { name: "Canvas tools" })).toBeNull();
   });
 
   it("saves waiting moves when the person leaves the canvas", async () => {

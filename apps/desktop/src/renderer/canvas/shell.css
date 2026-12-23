@@ -85,7 +85,7 @@
 [data-cv-paper=Dusk] .cv-add-button {color-scheme:dark}
 [data-cv-paper=Lakeside] .cv-saving:not(:empty) {background:var(--cv-glass);border-radius:12px;padding:5px 9px}
 [data-cv-paper=Lakeside] .cv-welcome {background:var(--cv-glass);inset:50% auto auto 50%;transform:translate(-50%,-50%);padding:24px;width:max-content;max-width:90%;height:auto;border-radius:20px}
-.cv-shell :where(.cv-icon,button.cv-brand,.cv-row,.cv-add-button,.cv-dock button,.cv-primary,.cv-btn), .cv-shared :where(.cv-btn) {
+.cv-shell :where(.cv-icon,button.cv-brand,.cv-row,.cv-add-button,.cv-dock button,.cv-primary,.cv-btn), .cv-shared :where(.cv-btn,.cv-dock button) {
   color:inherit;cursor:pointer;min-height:30px;
   border-radius:10px;font-weight:500;line-height:1.2;
   transition:background-color 110ms ease,transform 120ms ease;
@@ -178,7 +178,9 @@
   .cv-shell .cv-tabs .cv-btn {padding-inline:7px;gap:6px}
 }
 .cv-dock {gap:4px;padding:5px;color:var(--cv-muted);font-size:13px}
-.cv-dock .cv-icon {width:34px;min-height:34px}
+.cv-dock .cv-icon {width:34px;min-height:34px;justify-content:center}
+/* Clear of the shared view's Notices bell in the corner. */
+.cv-shared .cv-footer {right:56px}
 .cv-zoom {gap:2px}
 .cv-launch {position:relative}
 .cv-more-tabs {display:none}
