@@ -1521,6 +1521,7 @@ export function registerSharedViewsIpcHandlers<
         const timeout = setTimeout(() => controller.abort(), 4_000);
         const unsubscribe = dependencies.onSenderClosed(event.sender, () => controller.abort());
         let outcome: CheckSharedViewAccessResult = { status: "unverified" };
+        let fromLinkUnsettled = false;
         try {
           outcome = await withRendererWorkspaceOperation(
             event.sender,
@@ -1569,6 +1570,8 @@ export function registerSharedViewsIpcHandlers<
                 ) {
                   scoped.assertCurrent();
                   levelAtRead = pinnedLevel();
+                  fromLinkUnsettled =
+                    fromLinkStatementsFor(workspace.workspaceId) !== fromLinkBefore;
                   fromLinkBefore = fromLinkStatementsFor(workspace.workspaceId);
                   stated = await readAccess();
                 }
@@ -1749,9 +1752,12 @@ export function registerSharedViewsIpcHandlers<
               // A name can end while the link they opened still gives the same
               // level. No pull reports that, so this check keeps it current,
               // unless a newer answer went in while it saved the level.
+              fromLinkUnsettled =
+                stated.fromLink !== undefined &&
+                fromLinkStatement !== fromLinkStatementsFor(workspace.workspaceId);
               if (
-                fromLinkStatement !== null &&
-                fromLinkStatement === fromLinkStatementsFor(workspace.workspaceId) &&
+                stated.fromLink !== undefined &&
+                !fromLinkUnsettled &&
                 committed.fromLink !== stated.fromLink
               ) {
                 await setWorkspaceShareView(workspace.workspaceId, {
@@ -1803,6 +1809,10 @@ export function registerSharedViewsIpcHandlers<
         } catch {
           return outcome;
         } finally {
+          // Answers crossed and this check couldn't say which is newer, so the
+          // next background refresh reads the share in full.
+          if (fromLinkUnsettled && pullCache.get(event.sender)?.workspaceId === input.workspaceId)
+            clearCache(event.sender);
           if (outcome.status === "unverified") {
             const pulling = pullCache.get(event.sender);
             if (

@@ -227,6 +227,36 @@ describe("metadata-only access checks", () => {
       expect(h.workspace.shareView!.fromLink).toBe(true);
     });
 
+    it.each([
+      [
+        "another refresh answered while it asked again",
+        { access: "edit" as const, fromLink: true },
+      ],
+      ["asking again failed", new Error("offline")],
+    ])("reads in full next time when %s", async (_case, again) => {
+      const h = await harness();
+      h.workspace.shareView!.fromLink = false;
+      const first = Promise.withResolvers<{ access: "edit"; fromLink: boolean }>();
+      const second = Promise.withResolvers<{ access: "edit"; fromLink: boolean }>();
+      h.fetchAccess.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink: false });
+      const checking = check(h);
+      await vi.waitFor(() => expect(h.fetchAccess).toHaveBeenCalledOnce());
+      await refresh(h, "background");
+      first.resolve({ access: "edit", fromLink: false });
+      await vi.waitFor(() => expect(h.fetchAccess).toHaveBeenCalledTimes(2));
+      // Asked before the name ended, and answered after.
+      await refresh(h, "manual");
+      if (again instanceof Error) second.reject(again);
+      else second.resolve(again);
+      await checking;
+      const reads = h.fetchInfo.mock.calls.length;
+      h.fetchInfo.mockResolvedValue({ ...info, fromLink: true });
+      await refresh(h, "background");
+      expect(h.fetchInfo).toHaveBeenCalledTimes(reads + 1);
+      expect(personalAppsAllowed(h.workspace.shareView)).toBe(false);
+    });
+
     it("keeps the later answer when two windows check at once", async () => {
       const h = await harness();
       h.workspace.shareView!.fromLink = true;
