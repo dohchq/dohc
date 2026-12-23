@@ -25,6 +25,7 @@ import {
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_CATCH_UP_HEADER,
   parseAppBackendJson,
+  appBackendPageRows,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
   type AppBackendFile,
@@ -1234,6 +1235,33 @@ export function createDatasetAppRoutes(
         targetCapability = matched;
       }
     }
+    const pageRows = appBackendPageRows(request.headers);
+    const linkMayRun = () => {
+      // An upload was authorized above.
+      if (meta) return true;
+      if (!targetCapability || !raw || typeof raw !== "object") return false;
+      const asked = raw as Record<string, unknown>;
+      const operation = targetCapability.operations.find(({ name }) => name === asked.operation);
+      if (!operation || asked.authorityRevision !== authorityRevision) return false;
+      if (route.action === "file" || (route.action === "invoke" && asked.readOnly === true)) {
+        if (!operation.readOnly) return false;
+      } else if (route.action === "attempt") {
+        if (operation.readOnly) return false;
+      } else if (route.action !== "invoke") return false;
+      try {
+        host.authorize(auth, {
+          workspaceId,
+          datasetId: targetCapability.datasetId,
+          revision: targetCapability.revision,
+          revisionSha256: targetCapability.revisionSha256,
+          operationId: operation.operationId,
+          access: { kind: "app", appId: route.publicationId },
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const admissionDatasetId = targetCapability?.datasetId ?? published.datasetId;
     let upload: ReturnType<RelayDatasetHost["upload"]> | undefined;
     if (meta) {
@@ -1263,8 +1291,8 @@ export function createDatasetAppRoutes(
         options.nowMs(),
       );
     } catch (error) {
-      // The publication is known here, but its requested operation or file is not yet authorized.
-      if (auth.kind === "link") throw notFound();
+      // A link learns that it asked too fast only for an operation it may run, so a refusal never says what exists.
+      if (auth.kind === "link" && !linkMayRun()) throw notFound();
       throw error;
     }
     try {
@@ -1487,6 +1515,7 @@ export function createDatasetAppRoutes(
             requestBytes,
             idempotencyKey: body.idempotencyKey,
             access: { kind: "app", appId: route.publicationId },
+            ...(readOnly ? { pageRows } : {}),
             signal,
           }),
         );

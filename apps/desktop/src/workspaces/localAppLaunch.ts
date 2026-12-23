@@ -819,7 +819,8 @@ export async function createLocalAppLaunchHost(options: {
                 code: "rate_limited",
                 message: `Rate limit reached: at most ${maxPending} concurrent requests allowed (${pending} currently in flight). Wait for an active request to finish, then try again.`,
               });
-            if (lane.tokens < 1) {
+            // A call waited out in full can sit a rounding error below one.
+            if (lane.tokens < 1 - 1e-9) {
               const retryAfterMs = Math.max(1, Math.ceil((1 - lane.tokens) * lane.refillMs));
               return reply(
                 response,

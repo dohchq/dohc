@@ -1,5 +1,9 @@
 import type { AppNamedBrowserMaterial } from "./appLaunch";
 import { createHash } from "node:crypto";
+import {
+  APP_BACKEND_PAGE_ROWS_HEADER,
+  appBackendPageRows,
+} from "@dohc/security-contract/app-backend";
 import { namedAccountCookie } from "./namedAccountCookie";
 
 type MaterialOptions = {
@@ -103,6 +107,8 @@ function relayFetcher(
       body = request.body;
     } else if (request.method === "POST") {
       headers.set("content-type", "application/json");
+      const pageRows = path.endsWith("/invoke") ? appBackendPageRows(request.headers) : undefined;
+      if (pageRows !== undefined) headers.set(APP_BACKEND_PAGE_ROWS_HEADER, String(pageRows));
       body = await request.text();
     }
     request.signal.throwIfAborted();
