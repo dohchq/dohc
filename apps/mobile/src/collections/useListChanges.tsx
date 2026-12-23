@@ -168,7 +168,7 @@ export function useListChanges(
   const page = tableResult?.page?.status === "ready" ? tableResult.page : null;
   const conflict = form?.conflict;
   const current = page?.rows.find((row) => row.id === form?.edit?.recordId);
-  if (form?.edit && conflict && page) {
+  if (valid && form?.edit && conflict && page) {
     const next = seeConflict(conflict, current, form.edit.field, page.files);
     if (next !== conflict) setForm({ ...form, conflict: next });
   }
@@ -225,7 +225,7 @@ export function useListChanges(
         ) : draft && !valid && problem !== fields.rulesChanged ? (
           <Text style={{ color: theme.danger }}>{fields.rulesChanged}</Text>
         ) : null}
-        {pending && (busy || valid || typeof result === "string") ? (
+        {pending ? (
           <Text accessibilityRole="alert" style={{ color: theme.ink }}>
             {busy ? fields.saving : valid ? words.pendingListChange : words.discardListBody}
           </Text>
@@ -258,8 +258,8 @@ export function useListChanges(
               );
             })}
           </>
-        ) : form && !valid ? (
-          // The change can't be saved as it is. Keep what was entered on screen to copy.
+        ) : form ? (
+          // The change can't be saved as it is, or may already have been. Keep what was entered on screen to copy.
           form.inputs.map((field) => {
             const typed = draftText(field, form.drafts[field.fieldId]!);
             return typed ? (
