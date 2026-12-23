@@ -2716,9 +2716,7 @@ function Desk({
       {!current && !starting && (
         <div className="cv-empty cv-start">
           <h1>{firstCanvas ? "No canvases here yet" : "Ready for another canvas?"}</h1>
-          {firstCanvas && hasFiles && (
-            <p>Your files, lists and apps are still here. Make a canvas to put them on.</p>
-          )}
+          {firstCanvas && hasFiles && <p>Your work is still here. Make a canvas to put it on.</p>}
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}
@@ -2734,7 +2732,11 @@ function Desk({
             </button>
           )}
           {firstCanvas && (
-            <EarlierChatsButton workspaceId={workspaceId} open={() => show("earlier")} />
+            <EarlierChatsButton
+              workspaceId={workspaceId}
+              revision={revision}
+              open={() => show("earlier")}
+            />
           )}
           {!settledCount && unavailableIds.length > 0 && (
             <button className="cv-btn" onClick={() => openGroup("Settled")}>

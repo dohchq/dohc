@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 
@@ -27,7 +27,8 @@ const HOME: WorkspaceSummary = {
   kind: "personal",
   mode: "local-first",
 };
-const STILL_HERE = "Your files, lists and apps are still here. Make a canvas to put them on.";
+type ActivityListener = (event: { workspaceId: string; chatChanged: true }) => void;
+const STILL_HERE = "Your work is still here. Make a canvas to put it on.";
 
 afterEach(() => {
   cleanup();
@@ -45,7 +46,8 @@ async function openHome({ files = [] as string[], threadCount = 0 }) {
     createdAtMs: 1,
     threadCount,
   };
-  const listChatChannels = vi.fn(async () => ({ channels: [team], fileThreads: [] }));
+  const listChatChannels = vi.fn(async () => ({ channels: [{ ...team }], fileThreads: [] }));
+  const listeners = new Set<ActivityListener>();
   const named: Record<string, unknown> = {
     platform: "win32",
     openWorkspace: async () => ({ workspace: HOME }),
@@ -55,9 +57,10 @@ async function openHome({ files = [] as string[], threadCount = 0 }) {
       folders: [],
       visibility: { status: "ready", rules: [] },
     }),
-    listChatUnread: async () => ({
-      chats: [{ channelId: team.id, kind: "channel", unreadCount: 0, title: team.name }],
-    }),
+    onWorkspaceActivity: (listener: ActivityListener) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
   };
   vi.stubGlobal(
     "dohcDesktop",
@@ -82,7 +85,23 @@ async function openHome({ files = [] as string[], threadCount = 0 }) {
     </PendingSendsProvider>,
   );
   await screen.findByRole("heading", { name: "No canvases here yet" });
-  return { listChatChannels };
+  // The read behind the button, which also asks for chats about files.
+  await waitFor(() =>
+    expect(listChatChannels).toHaveBeenCalledWith({
+      workspaceId: HOME.workspaceId,
+      localOnly: true,
+    }),
+  );
+  await act(async () => undefined);
+  return {
+    async firstChatArrives() {
+      team.threadCount = 1;
+      await act(async () => {
+        for (const listener of listeners)
+          listener({ workspaceId: HOME.workspaceId, chatChanged: true });
+      });
+    },
+  };
 }
 
 it("says a home's work is still here, and opens its earlier chats, before the first canvas", async () => {
@@ -93,9 +112,10 @@ it("says a home's work is still here, and opens its earlier chats, before the fi
   await waitFor(() => expect(earlier.textContent).toContain("Fair team"));
 });
 
-it("offers no earlier work in a home that has none", async () => {
-  const { listChatChannels } = await openHome({});
-  await waitFor(() => expect(listChatChannels.mock.calls.length).toBeGreaterThan(1));
+it("offers no earlier work in a home that has none, until its first chat arrives", async () => {
+  const home = await openHome({});
   expect(screen.queryByText(STILL_HERE)).toBeNull();
   expect(screen.queryByRole("button", { name: "Earlier chats" })).toBeNull();
+  await home.firstChatArrives();
+  expect(await screen.findByRole("button", { name: "Earlier chats" })).toBeTruthy();
 });

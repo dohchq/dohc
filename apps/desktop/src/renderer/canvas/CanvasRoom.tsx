@@ -514,12 +514,17 @@ function useEarlier(workspaceId: string) {
 // A home from before canvases can hold chats that no Room shows.
 export function EarlierChatsButton({
   workspaceId,
+  revision,
   open,
 }: {
   workspaceId: string;
+  revision: number;
   open: () => void;
 }) {
-  const { value } = useEarlier(workspaceId);
+  const { value, retry } = useEarlier(workspaceId);
+  useEffect(() => {
+    if (revision) void retry();
+  }, [revision, retry]);
   if (!value?.fileThreads.length && !value?.channels.some((entry) => entry.threadCount > 0))
     return null;
   return (
