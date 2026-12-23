@@ -9,12 +9,21 @@ import { isCanvasDrawing, isCanvasLayoutPath } from "./canvasPaths";
 import { badRequest, notFound, relayError } from "./errors";
 import { guardedStreamResponse, type createLinkResponseStreams } from "./linkResponseStreams";
 import { cursorCodec } from "./requestInputs";
+import {
+  accountNames,
+  asDeletedLine,
+  type createNamedRecipientChat,
+  namedByAccount,
+  readSharedChannelPage,
+} from "./namedRecipientChat";
+import { deletedMessageKey } from "./storage/messageDeletes";
 import { authorizeShareAction } from "./shareAuthorization";
 import type { SyncRelayStorage } from "./storage";
 
 export type PhoneCanvasRoute =
   | { route: "phone-canvases" }
   | { route: "phone-canvas"; shareId: string }
+  | { route: "phone-canvas-room"; shareId: string }
   | { route: "phone-canvas-file"; shareId: string; revision: string };
 
 const cursor = cursorCodec<{ shareId: string }>({ shareId: "id" }, "cursor");
@@ -54,6 +63,45 @@ function received(storage: SyncRelayStorage, userId: string, shareId: string) {
 
 type Canvas = NonNullable<ReturnType<typeof received>>;
 
+function roomFor(storage: SyncRelayStorage, userId: string, shareId: string) {
+  const canvas = received(storage, userId, shareId);
+  const roomId = storage.canvasRoomShareId(shareId);
+  if (!canvas || !roomId) throw notFound();
+  const room = authorizeShareAction({
+    storage,
+    actorUserId: userId,
+    shareId: roomId,
+    action: "read",
+  });
+  const { workspaceId, granterUserId } = canvas.share;
+  if (
+    !room.ok ||
+    room.grant.parentGrantId !== null ||
+    room.grant.principalUserId !== userId ||
+    room.share.workspaceId !== workspaceId ||
+    room.share.granterUserId !== granterUserId
+  )
+    throw notFound();
+  const selector = room.effectiveSelector;
+  if (!("kind" in selector) || selector.kind !== "chat") throw notFound();
+  const { channelWireId } = selector;
+  if (
+    storage.findChannelCreateKind(workspaceId, channelWireId) !== "channel" ||
+    storage.findChannelCreateFolderPath(workspaceId, channelWireId) !== canvas.root ||
+    storage.listChannelCreates(workspaceId).find((group) => group.channelWireId === channelWireId)
+      ?.type !== "chat"
+  )
+    throw notFound();
+  const revision = JSON.stringify([
+    canvas.grant.grantId,
+    canvas.grant.generation,
+    room.grant.grantId,
+    room.grant.generation,
+    channelWireId,
+  ]);
+  return { room, revision, channelWireId };
+}
+
 function visible({ root, selector }: Canvas, path: string) {
   return (
     path.startsWith(root + "/") &&
@@ -68,16 +116,20 @@ export function createPhoneCanvasRoutes(
   options: Pick<
     ReturnType<typeof createLinkResponseStreams>,
     "registerLinkStream" | "admitLinkBlobBytes"
-  > & {
-    storage: SyncRelayStorage;
-    linkKey?: string | Uint8Array;
-    resolveAccountSession: ResolveAccountSession;
-    lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
-    sender(userId: string): Promise<string>;
-    limiter: TokenBucketLimiter;
-    maxFiles: number;
-    nowMs(): number;
-  },
+  > &
+    Pick<
+      Parameters<typeof createNamedRecipientChat>[0],
+      "reads" | "activity" | "lookupUserDisplayName"
+    > & {
+      storage: SyncRelayStorage;
+      linkKey?: string | Uint8Array;
+      resolveAccountSession: ResolveAccountSession;
+      lookupVerifiedUserEmail?: (userId: string) => Promise<string | null> | string | null;
+      sender(userId: string): Promise<string>;
+      limiter: TokenBucketLimiter;
+      maxFiles: number;
+      nowMs(): number;
+    },
 ) {
   const { storage } = options;
   const key = options.linkKey ?? randomBytes(32);
@@ -190,7 +242,77 @@ export function createPhoneCanvasRoutes(
       }
     });
   }
+  async function roomRequest(
+    request: Request,
+    userId: string,
+    shareId: string,
+    query: URLSearchParams,
+    recheck: () => Promise<void>,
+  ) {
+    if ([...query.keys()].some((key) => key !== "before") || query.getAll("before").length > 1)
+      throw badRequest("Invalid Room request.");
+    const current = () => roomFor(storage, userId, shareId);
+    const initial = storage.readShareTx(current);
+    const authorize = () => {
+      request.signal.throwIfAborted();
+      const fresh = current();
+      if (fresh.revision !== initial.revision) throw notFound();
+      return fresh.room;
+    };
+    const { workspaceId, shareId: roomId } = initial.room.share;
+    const target = {
+      storage,
+      workspaceId,
+      shareId: roomId,
+      channelWireId: initial.channelWireId,
+      signal: request.signal,
+    };
+    query.set("limit", "40");
+    const maxResponseBytes = 1024 * 1024;
+    const page = await readSharedChannelPage({
+      ...target,
+      query,
+      resolver: options.reads.chatResolverFor(workspaceId),
+      authorize: () => authorize().effectiveSelector,
+      activity: options.activity,
+      waiter: "phone:" + userId,
+      maxResponseBytes,
+      busyCode: "share_access_rate_limited",
+      personOf: accountNames(options.lookupUserDisplayName),
+      project: (message) => message,
+    });
+    const named = await namedByAccount(page.messages, options.lookupUserDisplayName);
+    await recheck();
+    return storage.readShareTx(() => {
+      authorize();
+      const deleted = storage.deletedMessageTimes(workspaceId, named);
+      const messages = named.map((row) => {
+        const at = deleted.get(deletedMessageKey(row));
+        const m = at === undefined ? row : asDeletedLine(row, at);
+        return {
+          messageId: m.messageId,
+          relaySeq: m.relaySeq,
+          authorDisplayName: m.authorDisplayName,
+          authorKind: m.authorKind,
+          authorOwnerDisplayName: m.authorOwnerDisplayName,
+          linkAgent: m.linkAgent,
+          createdAtMs: m.createdAtMs,
+          body: m.body,
+          deletedAtMs: m.deletedAtMs,
+        };
+      });
+      const result = {
+        messages,
+        olderCursor: "olderCursor" in page ? page.olderCursor : null,
+      };
+      if (Buffer.byteLength(JSON.stringify(result)) > maxResponseBytes)
+        throw relayError("payload_too_large");
+      return answer(result);
+    });
+  }
+
   return async (request: Request, route: PhoneCanvasRoute) => {
+    const room = route.route === "phone-canvas-room";
     if (request.method !== "GET") throw relayError("method_not_allowed");
     const session = async () => {
       const current = await bearerAccountSession(storage, options.resolveAccountSession, request);
@@ -199,13 +321,16 @@ export function createPhoneCanvasRoutes(
       return current;
     };
     const { userId, sessionId } = await session();
-    if (!options.limiter.allow("received:" + sessionId, options.nowMs()))
+    if (
+      !options.limiter.allow((room ? "received-room:" : "received:") + sessionId, options.nowMs())
+    )
       throw relayError("server_busy");
     const recheck = async () => {
       const current = await session();
       if (userId !== current.userId || sessionId !== current.sessionId) throw notFound();
     };
     const query = new URL(request.url).searchParams;
+    if (room) return roomRequest(request, userId, route.shareId, query, recheck);
     const listing = route.route === "phone-canvases";
     if (
       [...query.keys()].some((key) => !listing || key !== "cursor") ||

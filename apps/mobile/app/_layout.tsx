@@ -205,6 +205,18 @@ export default function RootLayout() {
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="received" options={utility} />
+          <Stack.Screen
+            name="received-room"
+            options={{
+              title: canvasWords.room,
+              header: Platform.OS === "android" ? AndroidHeader : undefined,
+              headerTransparent: false,
+              headerLargeTitle: false,
+              headerStyle: { backgroundColor: theme.bg },
+              headerTintColor: theme.ink,
+              scrollEdgeEffects: { top: "hidden", bottom: "hidden" },
+            }}
+          />
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}

@@ -19,6 +19,8 @@ import { pendingCanvasDataKey } from "./storage/canvasShares";
 import {
   appendLog,
   chatChannelCreate,
+  chatMessageAppend,
+  chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
   createShare,
@@ -196,7 +198,7 @@ async function setup(overrides: HandlerOverrides = {}): Promise<Setup> {
     OWNER,
     WS,
     [
-      chatChannelCreate(ROOM, { folderPath: CANVAS }),
+      chatChannelCreate(ROOM, { folderPath: CANVAS, type: "chat" }),
       chatChannelCreate("dm-wire", { kind: "dm" }),
       chatChannelCreate("other-room", { folderPath: OTHER_CANVAS }),
     ].map((op) => logOp(op.opKind, op.payload)),
@@ -269,6 +271,133 @@ const dataGrantCount = (storage: StorageContext) =>
   Number(storage.db.prepare("SELECT count(*) AS n FROM dohc_dataset_data_grants").get()!.n);
 
 describe("sharing a canvas", () => {
+  async function phoneRoom() {
+    let pending: (() => Promise<void>) | undefined;
+    const { h, storage } = await setup({
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+      lookupUserDisplayName: async (userId) => {
+        const run = pending;
+        pending = undefined;
+        await run?.();
+        return userId === OWNER ? "Ada" : "Ben";
+      },
+    });
+    await appendLog(
+      h,
+      OWNER,
+      WS,
+      [
+        chatThreadCreate("fair", ROOM, { lane: "chat" }),
+        chatMessageAppend("announcement", "fair", "Bring @[private/stock.csv]", {
+          authorUserId: OWNER,
+        }),
+        chatThreadCreate("outside", "other-room"),
+        chatMessageAppend("not-for-ben", "outside", "Private", { authorUserId: OWNER }),
+      ].map((op) => logOp(op.opKind, op.payload)),
+    );
+    const { shareId, roomShareId, grantId } = await shared(h, {});
+    const root = "/sync/account/received-canvases/" + shareId + "/room";
+    const call = (body?: unknown, url = root, user = BEN) =>
+      h(
+        request(null, url, {
+          ...(body === undefined ? {} : jsonBody(body)),
+          headers: { authorization: "Bearer phone:" + user, "content-type": "application/json" },
+        }),
+      );
+    const change = async (access: string) => {
+      expect(
+        (
+          await post(h, OWNER, `/sync/shares/${shareId}/grants/${grantId}/retune`, {
+            workspaceId: WS,
+            access,
+          })
+        ).status,
+      ).toBe(200);
+    };
+    return {
+      call,
+      change,
+      root,
+      h,
+      storage,
+      roomShareId,
+      shareId,
+      duringLookup: (run: () => Promise<void>) => {
+        pending = run;
+      },
+    };
+  }
+
+  it("reads only the linked phone Room and takes no posts", async () => {
+    const { call, root, h, storage, shareId, roomShareId, change } = await phoneRoom();
+    const later = chatMessageAppend("later", "fair", "Bring ink", { authorUserId: OWNER });
+    await appendLog(h, OWNER, WS, [logOp(later.opKind, later.payload)]);
+    const first = await call();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect(first.headers.get("cache-control")).toContain("no-store");
+    const page = await json(first);
+    expect(page).toMatchObject({
+      olderCursor: null,
+      messages: [
+        { authorDisplayName: "Ada", authorKind: "human", messageId: "later" },
+        { authorDisplayName: "Ada", messageId: "announcement" },
+      ],
+    });
+    for (const privateField of [
+      roomShareId,
+      "private/stock",
+      "threadId",
+      "channelWireId",
+      "authorUserId",
+      "not-for-ben",
+    ])
+      expect(JSON.stringify(page)).not.toContain(privateField);
+    expect((await call(undefined, root, "cara")).status).toBe(404);
+    expect((await call(undefined, root, OWNER)).status).toBe(404);
+    expect((await h(request(BEN, root))).status).toBe(404);
+    expect((await call(undefined, root.replace(shareId, roomShareId))).status).toBe(404);
+    expect((await call(undefined, root + "?since=1")).status).toBe(400);
+    expect((await call({ id: "first", body: "I'll bring ink" })).status).toBe(405);
+    expect(await json(await call())).toEqual(page);
+    expect(
+      (
+        await json(
+          await call(
+            undefined,
+            root + "?before=" + (page.messages as { relaySeq: number }[])[0]!.relaySeq,
+          ),
+        )
+      ).messages,
+    ).toMatchObject([{ messageId: "announcement" }]);
+    expect(storage.members.roleOf(WS, BEN)).toBeNull();
+    await change("view");
+    expect((await call()).status).toBe(200);
+    await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
+    expect((await call()).status).toBe(404);
+  });
+
+  it("rechecks phone Room rights and deleted text after account name lookups", async () => {
+    const { call, h, change, duringLookup, shareId } = await phoneRoom();
+    duringLookup(async () => {
+      expect(
+        (
+          await post(h, OWNER, `/sync/${WS}/chat/messages/announcement/delete`, {
+            threadId: "fair",
+          })
+        ).status,
+      ).toBe(200);
+    });
+    expect((await json(await call())).messages).toMatchObject([
+      { body: null, deletedAtMs: expect.any(Number) },
+    ]);
+    duringLookup(() => change("view"));
+    expect((await call()).status).toBe(404);
+    duringLookup(async () => {
+      await post(h, OWNER, "/sync/shares/" + shareId + "/revoke");
+    });
+    expect((await call()).status).toBe(404);
+  });
+
   it("opens only the named canvas on a phone without joining another workspace", async () => {
     const f = await setup({
       resolvePhoneCapableAccountSession: resolveTestAccountSession,

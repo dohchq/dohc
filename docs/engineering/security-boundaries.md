@@ -708,6 +708,13 @@ It does not open web content, resolve links, or write to the owner's files.
 An authorized recipient can see the preview limit and the saved file's byte
 count or a lower bound on visible files. Neither reports the owner's quota.
 
+The phone reads the Room at
+`/sync/account/received-canvases/:shareId/room`. The relay resolves the linked
+chat grant and checks both grants for the same named recipient, owner and
+workspace. The channel must be the ordinary chat in this canvas folder. View
+allows reading. This route takes no posts. The phone clears history on
+backgrounding.
+
 ## A Member reads a joined workspace on their phone
 
 The phone lists the workspaces its account owns and the ones it joined as a
