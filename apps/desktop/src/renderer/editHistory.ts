@@ -58,3 +58,20 @@ export function onEditHistory(
     for (const [type, listener] of menu) scope.removeEventListener(type, listener);
   };
 }
+
+/**
+ * Chromium keeps one undo stack for the whole page. With nothing left to undo
+ * in the field that has focus, it goes on to the last typing anywhere else,
+ * such as a note, and changes it out of sight. It names the editor it is about
+ * to change as the event's target, so only the one with focus lets it.
+ */
+export function initFieldUndo(): () => void {
+  const keepOthers = (event: InputEvent) => {
+    if (event.inputType !== "historyUndo" && event.inputType !== "historyRedo") return;
+    if (event.target instanceof Node && event.target.contains(document.activeElement)) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  window.addEventListener("beforeinput", keepOthers, true);
+  return () => window.removeEventListener("beforeinput", keepOthers, true);
+}
