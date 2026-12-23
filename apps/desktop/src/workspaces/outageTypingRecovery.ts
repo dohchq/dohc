@@ -153,6 +153,8 @@ function brokenRecord(content: string): Record<string, unknown> {
     // Scanned by hand: a pattern overflows on the megabytes a text can hold.
     let end = start;
     while (end < content.length && content[end] !== '"') end += content[end] === "\\" ? 2 : 1;
+    // Cut off inside the value. A part of it must not pass for all of it.
+    if (end >= content.length) return undefined;
     try {
       return JSON.parse(`"${content.slice(start, end)}"`);
     } catch {

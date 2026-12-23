@@ -3895,12 +3895,10 @@ function recoverOutageTyping(
     workspaceAuthorities.isCurrentAttachment(workspace.workspaceId, workspace.attachmentId);
   const existing = typingRecoveryImports.get(workspace.attachmentId);
   if (existing) return existing;
-  // A failure that names no record is told again only if it happens again.
-  if (typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:"))
-    notifyRenderer({ workspaceId: workspace.workspaceId });
   const pending = (async () => {
     await testCaptureSeams().beforeTypingImport?.();
-    return importTypingCheckpoints(
+    let unread = false;
+    await importTypingCheckpoints(
       join(stateDir(), "live-draft-recovery"),
       workspace.workspaceId,
       async (input) => {
@@ -3919,6 +3917,7 @@ function recoverOutageTyping(
         return result;
       },
       (failure) => {
+        if (!failure.checkpointId) unread = true;
         if (current()) reportTypingRecoveryFailure(workspace.workspaceId, failure);
       },
       (path, checkpointId, result) => {
@@ -3929,6 +3928,9 @@ function recoverOutageTyping(
         }
       },
     );
+    // Every file could be read this time, so an earlier failure to read one ends.
+    if (!unread && typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:"))
+      notifyRenderer({ workspaceId: workspace.workspaceId });
   })()
     .catch((error) => {
       if (current())

@@ -81,8 +81,10 @@ it("copies and discards a damaged record by its file's name", async () => {
   await actOnTypingCopy({ ...damaged, action: "copy" });
   expect(input.copyText.mock.calls).toEqual([["KEPT_TYPING"], ["KEPT_TYPING"]]);
 
-  await writeFile(row!.file, row!.content.slice(0, row!.content.indexOf('"text"')));
+  // Cut off inside it, part of the text never passes for all of it.
+  await writeFile(row!.file, row!.content.slice(0, row!.content.indexOf("_TYPING")));
   await expect(actOnTypingCopy({ ...damaged, action: "copy" })).rejects.toThrow();
+  expect(input.copyText).toHaveBeenCalledTimes(2);
   expect(await readFile(row!.file, "utf8")).not.toBe("");
   await expect(actOnTypingCopy({ ...damaged, action: "discard" })).resolves.toEqual({
     outcome: "discarded",
