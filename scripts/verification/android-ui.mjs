@@ -1,7 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
 // It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the app icon's
-// shortcut, and taps a wikilink in a page. When a page's
+// shortcut and a link another app shares, and taps a wikilink in a page. When a page's
 // words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
@@ -637,7 +637,26 @@ async function wikilink() {
   shot("wikilink-back");
   return back && `after Back from the packing list, ${back}`;
 }
+// A link another app shares opens in a capture of its own, from a cold launch, and Add saves it.
+async function shareLink() {
+  shell(`am force-stop ${app}`);
+  shell(
+    "am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT 'https://example.com/stall-map'" +
+      ` -n ${app}/app.dohc.captureshortcut.ShareTextActivity > /dev/null`,
+  );
+  const shown = await waitFor("example.com/stall-map");
+  writeFileSync(
+    `${out}/shared.png`,
+    execFileSync("adb", ["exec-out", "screencap", "-p"], { maxBuffer: 64 << 20 }),
+  );
+  if (shown) return shown;
+  tap('text="Add"');
+  return (await waitFor("Saved to Incoming", 10_000)) || waitGone(noteField);
+}
 shell("cmd uimode night no");
+const shared = await shareLink().catch((error) => String(error));
+console.log(`${shared ? "FAIL" : "PASS"} shared${shared ? `\n  ${shared}` : ""}`);
+if (shared) failed += 1;
 const linked = await wikilink().catch((error) => String(error));
 console.log(`${linked ? "FAIL" : "PASS"} wikilink${linked ? `\n  ${linked}` : ""}`);
 if (linked) failed += 1;
@@ -658,7 +677,7 @@ writeFileSync(`${out}/logcat.txt`, log);
 shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {
   console.error(
-    `${failed} of ${screens.length * 2 + 1} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
+    `${failed} of ${screens.length * 2 + 2} checks failed${late.length ? ", and the app logged an error after the last" : ""}.`,
   );
   process.exit(1);
 }

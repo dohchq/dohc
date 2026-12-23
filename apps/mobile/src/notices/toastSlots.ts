@@ -72,7 +72,7 @@ export function clearWorkspaceToasts({ shown, waiting }: ToastSlots): ToastSlots
   return shown?.workspaceId !== undefined ? { shown: waiting, waiting: null } : { shown, waiting };
 }
 
-/** Only the open home shows a toast. A refusal still needs an unread Notice across the account. */
+/** Another home's save shows a toast that names it. A refusal still needs an unread Notice across the account. */
 export function captureFeedback(
   event: CaptureEvent,
   currentWorkspaceId: string | null,
@@ -82,8 +82,22 @@ export function captureFeedback(
   const { workspaceId, kind, seq } = event;
   const here = workspaceId === currentWorkspaceId;
   const id = `capture:${kind}:${seq}`;
+  const home =
+    list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
   if (event.kind !== "refused") {
-    if (!here) return {};
+    // Saved to a home chosen in the form, which isn't the open one.
+    if (!here)
+      return event.kind === "saved" && home
+        ? {
+            toast: {
+              id,
+              tone: "success",
+              title: event.title,
+              titleLines: 2,
+              body: workspaceWords.captureSavedIn(workspaceName(home)),
+            },
+          }
+        : {};
     return {
       toast: {
         id,
@@ -103,8 +117,6 @@ export function captureFeedback(
       },
     };
   }
-  const home =
-    list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
   const title = workspaceWords.captureFailed(event.title);
   const body = [event.reason, workspaceWords.captureRecovery].filter(Boolean).join(" ");
   return {

@@ -284,6 +284,17 @@ See the [personal live route tests](../../services/sync-relay/src/personalLiveRo
 the [held open tests](../../services/sync-relay/src/personalLiveDocumentRoutes.test.ts),
 and the [share-web tool tests](../../services/share-web/src/personalLiveDocument.test.ts).
 
+## What another app shares waits for the person
+
+On Android any app can hand dohc text or a link (`ShareTextActivity` in
+`apps/mobile/modules/capture-shortcut`). It reads only the text and its subject,
+never a file, takes at most 256 KiB, and keeps at most 8 in memory. It says
+nothing about being saved. The person sees the text and its home, and Add saves it.
+
+A share belongs to the sign-in it arrived in and goes when that sign-in ends, by
+Sign out or a 401. One that arrives signed out waits for the next sign-in, and no
+home is chosen for it (`apps/mobile/src/home/sharedText.ts`).
+
 ## A phone edits a page only with its sign-in's ticket
 
 A phone sign-in reaches a page for editing in two steps. Each one checks the
