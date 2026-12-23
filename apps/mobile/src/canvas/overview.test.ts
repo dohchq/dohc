@@ -45,7 +45,7 @@ describe("phone canvas overview", () => {
     }
   });
   it("starts on open work, respects a selected failure and never silently switches an open Room", () => {
-    const locked = { id: "other", status: "locked" } as const;
+    const locked = { id: "other", status: "locked", title: "Other" } as const;
     expect(selectedCanvas([locked, ready], null)).toBe(ready);
     expect(selectedCanvas([locked, ready], "other")).toBe(locked);
     expect(selectedCanvas([], null)).toBeUndefined();

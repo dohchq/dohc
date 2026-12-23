@@ -1,5 +1,6 @@
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
+import { folderName } from "../canvas/connected/model";
 import { sameFields } from "../sameFields";
 import type { QueuedCapture } from "../server/captureQueue";
 import type { PhoneApp } from "../server/phoneApps";
@@ -147,7 +148,12 @@ export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): st
   return fresh;
 }
 
-function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
+function sortFolder(
+  name: string,
+  folder: Folder,
+  depth: number,
+  names?: ReadonlyMap<string, string>,
+): SortedFolder {
   const closed: FolderRow = {
     kind: "folder",
     key: `folder:${folder.path}`,
@@ -161,7 +167,11 @@ function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
     closed,
     opened: { ...closed, open: true },
     folders: [...folder.folders]
-      .sort(([a], [b]) => collator.compare(a, b))
+      .map(
+        ([childName, child]) =>
+          [child.path === childName ? folderName(childName, names) : childName, child] as const,
+      )
+      .sort(([a, x], [b, y]) => collator.compare(a, b) || collator.compare(x.path, y.path))
       .map(([childName, child]) => sortFolder(childName, child, depth + 1)),
     pages: folder.pages
       .map((page) => ({ path: page.path, objectId: page.objectId, name: pageTitle(page.path) }))
@@ -211,6 +221,7 @@ export function ownedByCollection(
 export function buildHomeTree(
   files: readonly WorkspaceFile[],
   documentCollections?: ReadonlySet<string>,
+  names?: ReadonlyMap<string, string>,
 ): HomeTree {
   const owned = ownedByCollection(files, documentCollections);
   const root: Folder = { path: "", folders: new Map(), pages: [] };
@@ -247,12 +258,12 @@ export function buildHomeTree(
         path: file.path,
         objectId: file.objectId,
         name: basename(file.path),
-        folder: dirname(file.path),
+        folder: folderName(dirname(file.path), names),
       }));
   const sketchesAll = sortedRows("sketch", sketches);
   return {
     // The root has no row of its own; its children sit at depth 0.
-    root: sortFolder("", root, -1),
+    root: sortFolder("", root, -1, names),
     sketches: { shown: sketchesAll.slice(0, FILES_SHOWN), count: sketchesAll.length },
     othersSorted: sortedRows("other", others),
   };
@@ -290,10 +301,11 @@ export function homeRows(
   options?: {
     readonly showAllOthers?: boolean;
     readonly documentCollections?: ReadonlySet<string>;
+    readonly names?: ReadonlyMap<string, string>;
   },
 ): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   return flattenHomeTree(
-    buildHomeTree(files, options?.documentCollections),
+    buildHomeTree(files, options?.documentCollections, options?.names),
     expanded,
     options?.showAllOthers,
   );

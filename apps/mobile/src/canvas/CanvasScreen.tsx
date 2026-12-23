@@ -131,7 +131,7 @@ function Menu() {
 }
 
 function nameOf(entry: ConnectedCanvas, index: number) {
-  if (entry.status === "unfinished") return entry.title;
+  if ("title" in entry) return entry.title;
   return entry.status === "ready"
     ? entry.layout.title
     : entry.status === "loading"

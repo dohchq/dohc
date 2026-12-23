@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
+import { canvasNames, folderName } from "../canvas/connected/model";
 import { allSketchRows } from "../sketches/sketchList";
 import { isLifecycleManagedPath, buildTargetPath } from "../server/fileWrites";
 import { A, B, version } from "../server/testApps";
@@ -26,6 +27,41 @@ describe("Home's rows", () => {
     expect(allSketchRows(files).map((row) => row.path)).toEqual([other]);
     expect(isLifecycleManagedPath(path)).toBe(false);
     expect(buildTargetPath(folder, "Drawing-" + id, ".excalidraw").ok).toBe(false);
+  });
+
+  it("names a canvas's folder by its title, sorts it there and still opens it by path", () => {
+    const id = crypto.randomUUID();
+    const folder = canvasFolder(id);
+    const titles = canvasNames({
+      canvases: [{ id, status: "locked", title: "Porto trip" }],
+      deleted: [],
+    });
+    const listed = [
+      folder + "/days.md",
+      folder + "/stays/porto.md",
+      folder + "/Route.excalidraw",
+      folder + "/map.png",
+      "zoo/notes.md",
+      "archive/old.md",
+    ].map(file);
+    const rows = homeRows(listed, new Set([folder]), { names: titles });
+    expect(names(rows.pages)).toEqual(["archive", "Porto trip", "  stays", "  days", "zoo"]);
+    expect(rows.pages.find((row) => row.name === "Porto trip")?.path).toBe(folder);
+    expect(rows.sketches.shown).toMatchObject([
+      { path: folder + "/Route.excalidraw", folder: "Porto trip" },
+    ]);
+    expect(rows.others.shown).toMatchObject([{ path: folder + "/map.png", folder: "Porto trip" }]);
+    expect(allSketchRows(listed, titles)).toMatchObject([{ folder: "Porto trip" }]);
+    expect(folderName(folder + "/stays", titles)).toBe("Porto trip/stays");
+  });
+
+  it("calls a canvas's folder Canvas until its title is read", () => {
+    const folder = canvasFolder(crypto.randomUUID());
+    expect(folderName(folder + "/stays", new Map())).toBe("Canvas/stays");
+    expect(names(homeRows([file(folder + "/days.md")], new Set()).pages)).toEqual(["Canvas"]);
+    expect(folderName("canvas-notes")).toBe("canvas-notes");
+    expect(folderName("trip/stays")).toBe("trip/stays");
+    expect(folderName("")).toBe("");
   });
 
   const files = [
