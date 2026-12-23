@@ -118,3 +118,11 @@ such an item. Tests: `crates/yrs-interop/tests/stored_items.rs`.
 `IdRange::subset_of`. Stop's release checks that each client's deleted ranges
 are covered without looking the client up again. The collab owner-outbox
 unsorted-delete and incomplete-checkpoint-delete tests cover it.
+
+`src/block.rs` and `src/update.rs` carry upstream commit `b748c19888`, first
+released in `yrs` 0.28.2, with its tests, and `45f3cbbb16`, which corrects its
+doc example. `src/update.rs` also refuses a Skip or GC block of length zero
+when it decodes one, as upstream does since `0de34de1e6`, because `exclude`
+now relies on every block having a length. It returns `UnexpectedValue`, since
+this copy has no `Malformed` error, and one test in `src/doc.rs` expects that.
+Drop all three when this copy moves to 0.28.2 or later.
