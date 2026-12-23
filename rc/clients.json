@@ -1,12 +1,1 @@
-[
- {
-  "name": "mac-sync",
-  "runner": "macos-15",
-  "artifact": "rc-mac-arm64",
-  "run": 51382675973,
-  "where": "mac",
-  "parts": [
-   "sync"
-  ]
- }
-]
+[{"name":"mac-sync","runner":"macos-15","artifact":"rc-mac-arm64","run":51382675973,"where":"mac","parts":["sync"]}]
