@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { createHash } from "node:crypto";
+import { request } from "node:https";
 import { join } from "node:path";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
@@ -201,6 +202,27 @@ test.afterAll(async () => {
   await chrome?.close();
   await server?.close();
 });
+
+/** Asks the server with this credential and nothing else, unlike a browser's request, which adds its cookies. */
+const statusOf = (url: string, method: "GET" | "POST", bearer: string) =>
+  new Promise<number>((resolve, reject) => {
+    const sent = request(
+      url,
+      {
+        method,
+        ca: readFileSync(join(folder, "ca.pem")),
+        headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" },
+        timeout: 30_000,
+      },
+      (answer) => {
+        answer.resume();
+        resolve(answer.statusCode!);
+      },
+    );
+    sent.on("timeout", () => sent.destroy(new Error(`${method} got no answer in 30 s.`)));
+    sent.on("error", reject);
+    sent.end(method === "POST" ? "{}" : undefined);
+  });
 
 /** Fills in the server's address and opens its approval page in the person's browser. */
 async function askToConnect(pc: Computer, browserPage: Page) {
@@ -434,27 +456,23 @@ test("a home with work syncs, survives an outage, and stops after sign-out", asy
   await test.step("a computer that signs out can no longer read or write", async () => {
     const ended = server.bearers.filter((bearer) => !firstBearers.has(bearer));
     const path = `${server.origin}/sync/${encodeURIComponent(home.workspaceId)}/log`;
-    const read401 = async (bearer: string) =>
-      (
-        await person.request.get(path, { headers: { authorization: `Bearer ${bearer}` } })
-      ).status() === 401;
+    const methods = ["GET", "POST"] as const;
     // At least one works until then, so a refusal afterwards means something.
-    const before = await Promise.all(ended.map(read401));
-    expect(before).toContain(false);
+    for (const method of methods) {
+      const before = await Promise.all(ended.map((bearer) => statusOf(path, method, bearer)));
+      expect(
+        before.some((status) => status !== 401),
+        `${method} before sign-out: ${before}`,
+      ).toBe(true);
+    }
     await openCanvasSyncSettings(two.page);
     await two.page.getByTestId("cloud-disconnect").click();
     await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
     await closeCanvasSyncSettings(two.page);
     // The credentials it held are refused by the server, not only forgotten by the app.
     for (const bearer of ended)
-      for (const method of ["GET", "POST"]) {
-        const answer = await person.request.fetch(path, {
-          method,
-          headers: { authorization: `Bearer ${bearer}` },
-          ...(method === "POST" ? { data: {} } : {}),
-        });
-        expect(answer.status(), `${method} after sign-out`).toBe(401);
-      }
+      for (const method of methods)
+        expect(await statusOf(path, method, bearer), `${method} after sign-out`).toBe(401);
     writeFileSync(join(other.rootPath, "After sign-out.md"), "Never sent.\n");
     writeFileSync(join(home.rootPath, "Still here.md"), "Never received.\n");
     await typeAtEnd(one.page, "Lisbon plan.md", " Still syncing.");

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { load } from "js-yaml";
+import { redact } from "../../apps/desktop/e2e/release-sync/redact.ts";
 import { checkSyncedPackages } from "../../scripts/check-synced-packages.mjs";
 
 const source = (name) =>
@@ -89,4 +90,20 @@ test("publish refuses a package that the sync check did not test, or that change
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+});
+
+test("the public log keeps no part of a credential", () => {
+  const secret = "q7Zk2mXw9Lr4Tb8Vn1Hs6Yc3";
+  const long = `${secret}${secret}`;
+  for (const line of [
+    `    - cookie: __Secure-better-auth.session_token=${long}.${secret}%2B${secret}%3D`,
+    `set-cookie: a=${secret}; Path=/`,
+    `authorization: Bearer ${secret}`,
+    `Bearer ${secret}`,
+    `session ${long}.${secret}%2B${secret}%3D ended`,
+    `https://release-sync.test:18443/i/${secret}#k=${secret}`,
+    `/device?user_code=${secret}`,
+  ])
+    assert.ok(!redact(line).includes(secret.slice(0, 8)), redact(line));
+  assert.equal(redact("22 lists on both: 1.0 s"), "22 lists on both: 1.0 s");
 });
