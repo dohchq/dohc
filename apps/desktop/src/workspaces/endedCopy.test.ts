@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import { createEndedCopies, type ShareStanding } from "./endedCopy";
 import type { UnsentFiles } from "./endedCopyFiles";
 import { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
-import type { RegistryEntry } from "./registryStore";
+import type { RegistryEntry, ShareViewIdentity } from "./registryStore";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -70,6 +70,12 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     calls.push("secrets");
   });
   const removed = vi.fn();
+  const setShareView = vi.fn(async (id: string, shareView: ShareViewIdentity) => {
+    calls.push(`mark ${shareView.detached ?? "none"}`);
+    world.rows = world.rows.map((each) =>
+      each.workspaceId === id ? { ...each, shareView } : each,
+    );
+  });
   const copies = createEndedCopies({
     findWorkspace: find,
     listWorkspaces: () => world.rows,
@@ -80,12 +86,7 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     hasTyping: async () => world.typing,
     hasSecrets: async () => world.secrets,
     removeSecrets,
-    setShareView: async (id, shareView) => {
-      calls.push(`mark ${shareView.detached ?? "none"}`);
-      world.rows = world.rows.map((each) =>
-        each.workspaceId === id ? { ...each, shareView } : each,
-      );
-    },
+    setShareView,
     currentBinding: (id) => owner.currentBinding(id),
     removePhysicalWorkspace: createPhysicalWorkspaceRemoval({
       retireBinding: (binding, retirement) => owner.retireBinding(binding, retirement),
@@ -107,7 +108,7 @@ function harness(entry: Partial<RegistryEntry> = {}) {
     return { copyId, previewToken: preview.previewToken };
   };
   return {
-    ...{ world, calls, copies, token, removeWorkspace, removeDrafts },
+    ...{ world, calls, copies, token, setShareView, removeWorkspace, removeDrafts },
     ...{ trashItem, remember, drop, removeSecrets, removed },
   };
 }
@@ -287,6 +288,62 @@ it("moves nothing until the record of a copy for the trash is saved", async () =
   expect(await h.copies.trash(await h.token())).toMatchObject({ ok: false, code: "failed" });
   expect(h.calls).toEqual([]);
   expect(h.world.rows[0]!.shareView).toEqual(view);
+});
+
+it.each(["trash", "keep"] as const)(
+  "stops %s when the share opens again while the copy's record is being settled",
+  async (action) => {
+    const h = harness();
+    const resume = async () => {
+      h.world.rows[0]!.shareView = { ...view, ended: false } as never;
+      return true;
+    };
+    h.remember.mockImplementationOnce(resume);
+    h.drop.mockImplementationOnce(async () => void (await resume()));
+    expect(await h.copies[action](await h.token())).toMatchObject({ code: "preview-changed" });
+    expect(h.calls).toEqual([]);
+    expect(h.world.rows[0]!.shareView).toEqual({ ...view, ended: false });
+  },
+);
+
+it("clears an earlier mark for the trash before keeping the files changes the record", async () => {
+  const h = harness({ shareView: { ...view, detached: "trash" } });
+  h.setShareView.mockRejectedValueOnce(new Error("disk is full"));
+  expect(await h.copies.keep(await h.token())).toMatchObject({ code: "failed" });
+  expect(h.calls).toEqual([]);
+
+  // The copy is an ordinary ended one again when only the new mark fails.
+  h.drop.mockImplementationOnce(async () => {
+    h.setShareView.mockRejectedValueOnce(new Error("disk is full"));
+  });
+  expect(await h.copies.keep(await h.token())).toMatchObject({ code: "failed" });
+  expect(h.calls).toEqual(["mark none"]);
+  expect(h.world.rows[0]!.shareView).toEqual(view);
+});
+
+it("says whether the copy left its share when saving its mark fails after the write", async () => {
+  const h = harness();
+  const written = h.setShareView.getMockImplementation()!;
+  h.setShareView.mockImplementationOnce(async (id, next) => {
+    await written(id, next);
+    throw new Error("could not sync the folder");
+  });
+  expect(await h.copies.keep(await h.token())).toMatchObject({
+    reason: expect.stringContaining("nothing changed"),
+  });
+  expect(h.world.rows[0]!.shareView).toEqual(view);
+
+  h.setShareView.mockImplementationOnce(async (id, next) => {
+    await written(id, next);
+    h.setShareView.mockRejectedValueOnce(new Error("disk is full"));
+    throw new Error("could not sync the folder");
+  });
+  expect(await h.copies.keep(await h.token())).toMatchObject({
+    code: "failed",
+    reason: expect.stringContaining("no longer belongs to the share"),
+  });
+  expect(h.world.rows[0]!.shareView).toMatchObject({ detached: "keep" });
+  expect(h.trashItem).not.toHaveBeenCalled();
 });
 
 it("never gives kept files their record back, even when the trash refuses them later", async () => {

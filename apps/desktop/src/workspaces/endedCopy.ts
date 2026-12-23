@@ -53,6 +53,8 @@ const BUSY = "dohc is already changing this copy. Wait a moment, then try again.
 const UPDATING = "dohc is updating what you can see in this copy. Wait for it to finish.";
 const failed = (what: string) =>
   `dohc couldn't move ${what} to the trash, so nothing changed. Close programs using this folder, then try again.`;
+const left = (what: string) =>
+  `dohc couldn't move ${what} to the trash. The files are where they were, and this copy no longer belongs to the share. Close programs using this folder, then try again.`;
 
 interface Observed {
   name: string;
@@ -164,14 +166,14 @@ export function createEndedCopies(dependencies: {
   }
 
   // The copy is whole and still the share's.
-  async function unmark(workspaceId: string, view: ShareViewIdentity): Promise<void> {
+  async function unmark(workspaceId: string): Promise<void> {
+    const view = dependencies.findWorkspace(workspaceId)?.shareView;
+    if (!view?.detached) return;
     const { detached: _detached, ...rest } = view;
-    await dependencies
-      .setShareView(workspaceId, rest)
-      .catch((error: unknown) =>
-        dependencies.logError("[desktop] could not restore an ended copy's row", error),
-      );
+    await dependencies.setShareView(workspaceId, rest);
   }
+  const logUnmarked = (error: unknown) =>
+    dependencies.logError("[desktop] could not restore an ended copy's row", error);
 
   async function act(
     input: EndedCopyActionInput,
@@ -208,26 +210,37 @@ export function createEndedCopies(dependencies: {
             // and the move, as with every delete in dohc.
             const identity = await dependencies.folderIdentity({ workspaceId, rootPath });
             if (identity !== observed.identity) throw stop(refuse("folder", WRONG_FOLDER));
-            const view = dependencies.findWorkspace(workspaceId)?.shareView;
-            if (view?.ended !== true || view.shareId !== observed.shareId)
-              throw stop(refuse("preview-changed", CHANGED));
-            step = "moving";
+            const current = () => {
+              const view = dependencies.findWorkspace(workspaceId)?.shareView;
+              if (view?.ended !== true || view.shareId !== observed.shareId)
+                throw stop(refuse("preview-changed", CHANGED));
+              return view;
+            };
             // Files the person once chose to keep never go back to the share.
-            const detached = view.detached === "keep" ? "keep" : action;
+            const kept = current().detached === "keep";
+            const detached = kept ? "keep" : action;
+            step = "moving";
+            // A mark left by an earlier try goes before the record it relies on.
+            if (!kept) await unmark(workspaceId);
             if (detached === "keep") await dependencies.forgottenShareViews.drop(workspaceId);
             else if (
-              !(await dependencies.forgottenShareViews.remember({ workspaceId, rootPath }, view))
+              !(await dependencies.forgottenShareViews.remember(
+                { workspaceId, rootPath },
+                current(),
+              ))
             )
               throw new Error("This copy's share record could not be saved.");
-            await dependencies.setShareView(workspaceId, { ...view, detached });
             try {
+              // Read again: the share can open again while the record is saved,
+              // and only the mark stops it from resuming.
+              await dependencies.setShareView(workspaceId, { ...current(), detached });
               await dependencies.trashItem(
                 action === "trash" ? nativeRoot : join(nativeRoot, ".dohc"),
               );
             } catch (error) {
               // The copy is whole. Its record can stay: only a folder outside
               // the list opens by it, and the next action replaces it.
-              if (view.detached !== "keep") await unmark(workspaceId, view);
+              if (!kept) await unmark(workspaceId).catch(logUnmarked);
               throw error;
             }
             step = "moved";
@@ -241,8 +254,11 @@ export function createEndedCopies(dependencies: {
       } catch (error) {
         dependencies.logError("[desktop] could not finish an ended copy's removal", error);
         if (stopped) return stopped;
-        if (step === "moving")
-          return refuse("failed", failed(action === "trash" ? "this copy" : "this copy's History"));
+        if (step === "moving") {
+          const detached = dependencies.findWorkspace(workspaceId)?.shareView?.detached;
+          const what = action === "trash" ? "this copy" : "this copy's History";
+          return refuse("failed", detached === "keep" ? left(what) : failed(what));
+        }
         if (step === "closing")
           return refuse("failed", "dohc couldn't close this copy, so nothing changed. Try again.");
         return {
@@ -266,17 +282,14 @@ export function createEndedCopies(dependencies: {
      */
     async restoreInterrupted(): Promise<void> {
       for (const { workspaceId, rootPath } of dependencies.listWorkspaces()) {
-        const marked = () => {
-          const view = dependencies.findWorkspace(workspaceId)?.shareView;
-          return view?.detached === "trash" ? view : null;
-        };
+        const marked = () =>
+          dependencies.findWorkspace(workspaceId)?.shareView?.detached === "trash";
         if (!marked()) continue;
         await exclusive(workspaceId, async () => {
           const whole = await dependencies
             .folderIdentity({ workspaceId, rootPath })
             .catch(() => null);
-          const view = marked();
-          if (whole !== null && view) await unmark(workspaceId, view);
+          if (whole !== null && marked()) await unmark(workspaceId).catch(logUnmarked);
         });
       }
     },
