@@ -284,7 +284,8 @@ function calendarDate(ms: number, timeZone: string): string | undefined {
 const MiB = 1024 * 1024,
   WASM_PAGE_BYTES = 64 * 1024,
   MAX_SQL_PARAMETERS = 128,
-  SQLITE_NOMEM = 7;
+  SQLITE_NOMEM = 7,
+  SQLITE_CONSTRAINT_DATATYPE = 3091;
 let quickjsCode: Promise<WebAssembly.Module> | undefined;
 const compiledQuickJS = () =>
   (quickjsCode ??= readFile(
@@ -667,12 +668,20 @@ const knows = (instance: QuickJSInstance, request: GuestRequest) =>
   instance.sourceSnap?.source === request.source &&
   instance.sourceSnap.stackBytes === request.limits.stackBytes;
 
+interface Evaluated {
+  resultJson: string;
+  attachedFileIds: string[];
+  metrics: OperationMetrics;
+  /** Whether a STRICT table refused a value's type. The caller must then check indexes before saving. */
+  typeRefused: boolean;
+}
+
 // The trusted caller owns the transaction and clears authorization before host metadata writes.
 export async function evaluate(
   db: DatabaseSync,
   request: GuestRequest,
   options: GuestOptions = {},
-): Promise<{ resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics }> {
+): Promise<Evaluated> {
   if (options.persistentConnection && !persistentRowidTables.has(db)) {
     db.setAuthorizer(null);
     const tables = new Set<string>();
@@ -710,7 +719,7 @@ function run(
   request: GuestRequest,
   options: GuestOptions,
   authState: AuthorizerState,
-): { resultJson: string; attachedFileIds: string[]; metrics: OperationMetrics } {
+): Evaluated {
   const { runtime, vm, limitError, room, memoryLimit, hooks, state } = instance,
     [initContext, runOperation, describe] = hooks,
     persistent = Boolean(options.persistentConnection),
@@ -754,6 +763,7 @@ function run(
   };
   let statements = 0;
   let rowsRead = 0;
+  let typeRefused = false;
   let resourceLimit: AppBackendLimitError | undefined;
   let refusal: AppOperationRefusal | undefined;
   const attachedFileIds = new Set<string>();
@@ -907,6 +917,8 @@ function run(
       error &&
       typeof error === "object" &&
       (error as { code?: unknown }).code === "ERR_SQLITE_ERROR";
+    if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_CONSTRAINT_DATATYPE)
+      typeRefused = true;
     if (error instanceof AppBackendLimitError) resourceLimit = error;
     else if (sqlite && (error as { errcode?: unknown }).errcode === SQLITE_NOMEM) {
       resourceLimit = new AppBackendLimitError(
@@ -1088,6 +1100,7 @@ function run(
       ),
       attachedFileIds: [...attachedFileIds],
       metrics: { statementCount: statements, rowsRead },
+      typeRefused,
     };
     cleanExit = true;
     return out;

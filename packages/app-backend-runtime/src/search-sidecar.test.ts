@@ -190,12 +190,11 @@ describe("ctx.search.fts", () => {
       await s.write([["INSERT INTO tags VALUES(?,?)", ["Alpha", "v3"]]]);
       expect(ids(await s.search("tags", "v3"))).toEqual(["Alpha"]);
       expect(await index()).toBe(built);
-      // SQLite records a key's case change in one commit as an update the decoder refuses,
-      // so this one rebuilds.
+      // So does one whose case changes in one commit.
       await s.write([["UPDATE tags SET name=?, note=? WHERE name=?", ["ALPHA", "v4", "Alpha"]]]);
       expect(ids(await s.search("tags", "v4"))).toEqual(["ALPHA"]);
       expect(ids(await s.search("tags", "v3"))).toEqual([]);
-      expect(await index()).not.toBe(built);
+      expect(await index()).toBe(built);
       await held.close();
     });
   });
