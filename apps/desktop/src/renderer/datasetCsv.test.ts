@@ -140,6 +140,12 @@ describe("dataset CSV transfers", () => {
       3,
     );
   });
+  it("sends no later rows after a lost connection", async () => {
+    const invokeMany = vi.fn<CsvInvokeMany>().mockRejectedValue(new Error("Connection lost"));
+    const result = await runCsvImport(many(150), invokeMany, signal());
+    expect(invokeMany).toHaveBeenCalledOnce();
+    expect(outcomes(result).indexOf("pending")).toBe(100);
+  });
   it("sends rows the server had no time for again, in order, with progress after each chunk", async () => {
     const captured = many(250);
     const sent: string[][] = [];
