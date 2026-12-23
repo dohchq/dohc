@@ -171,7 +171,7 @@ const pageProbe = `(() => {
   const text = editor ? editor.innerText : "";
   return JSON.stringify({
     page: location.pathname.split("/").pop(),
-    warm: window.__dohcWarm === true,
+    spare: window.__dohcPage === undefined,
     ready: document.readyState,
     visibility: document.visibilityState,
     editor: Boolean(editor),
@@ -240,7 +240,7 @@ function devtools(url, calls) {
 
 // Runs calls in each of the app's web views, through the debugging socket WebView opens for every app on a userdebug
 // or eng system image, as the emulator's is. One line per web view, or why it could not. With pageOnly, it skips the
-// hidden editor the app keeps warm, so a nudge reaches only the page in front.
+// hidden spare editor, so a nudge reaches only the page in front.
 async function inWebViews(calls, pageOnly = false) {
   const pid = ask(`pidof ${app} || true`).split(/\s+/u)[0];
   const socket =
@@ -255,12 +255,12 @@ async function inWebViews(calls, pageOnly = false) {
     });
     const lines = [];
     for (const target of (await listed.json()).filter((found) => found.type === "page")) {
-      const warm = pageOnly
+      const spare = pageOnly
         ? await devtools(target.webSocketDebuggerUrl, [
-            evaluate("window.__dohcWarm === true"),
+            evaluate("window.__dohcPage === undefined"),
           ]).catch(() => ["false"])
         : [];
-      if (warm[0] === "true") continue;
+      if (spare[0] === "true") continue;
       const results = await devtools(target.webSocketDebuggerUrl, calls).catch((error) => [
         `failed: ${reason(error)}`,
       ]);
@@ -528,7 +528,7 @@ for (const mode of ["light", "dark"]) {
     if (!running) shell(`am start -W -n ${app}/.MainActivity > /dev/null`);
   }
 }
-// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names.
+// A [[wikilink]] in the budget, a page the desktop wrote, opens the packing list it names, and Back shows the budget.
 async function wikilink() {
   shell(
     `am start -W -a android.intent.action.VIEW -d 'dohc:///page?path=trip%2Fbudget.md' ${app} > /dev/null`,
@@ -557,7 +557,12 @@ async function wikilink() {
   shell(`input tap ${x} ${y}`);
   const opened = await waitFor('text="First-aid kit"');
   shot("wikilink-opened");
-  return opened && `after a tap on the wikilink, ${opened}`;
+  if (opened) return `after a tap on the wikilink, ${opened}`;
+  // Android takes a covered page's web view off the screen, and Back puts the same one there again.
+  shell("input keyevent KEYCODE_BACK");
+  const back = await waitFor(link);
+  shot("wikilink-back");
+  return back && `after Back from the packing list, ${back}`;
 }
 shell("cmd uimode night no");
 const linked = await wikilink().catch((error) => String(error));

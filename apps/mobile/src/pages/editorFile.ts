@@ -2,7 +2,7 @@ import { Asset } from "expo-asset";
 import { Directory, File, Paths } from "expo-file-system";
 import { editorAssets, pageVersion } from "./editorAssets.generated";
 
-// The page's web view loads its HTML from a file, and the HTML loads the ~690 KB script and the body's Inter files
+// The page's web view loads its HTML from a file, and the HTML loads the ~910 KB script and the body's Inter files
 // from their own files, so nothing large crosses the bridge per open and WebKit can cache the compiled script. The
 // files ship as native assets, not in the JavaScript bundle, and are copied into a folder named for a hash of every
 // file, so a new build never reads an old copy.
