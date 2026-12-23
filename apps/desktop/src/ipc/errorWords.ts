@@ -539,6 +539,10 @@ export function readError(error: unknown): ReadError {
   // A file too large to place or link: the sentence names its size and the limit.
   if (name === "WorkFileTooLargeError")
     return { words: message, mapped: false, cause: null, canRetry: false };
+  if (name === "LargeFileExcludedError")
+    return { words: message, mapped: false, cause: null, canRetry: false };
+  // The person chose not to add a file too large to sync.
+  if (name === "LargeFileDeclinedError") return { words: message, mapped: false, cause: null };
   if (name === "ReservedWorkspaceIdError") {
     return {
       title: RESERVED_WORKSPACE_ID_TITLE,
@@ -621,9 +625,11 @@ export function withErrorWords(sentence: string, error: unknown): string {
     : words || sentence;
 }
 
-/** Whether a file was refused as too large to place or link. Its words name the file, its size and the limit. */
-export function isWorkFileTooLarge(error: unknown): boolean {
-  return parse(error).name === "WorkFileTooLargeError";
+/** Whether a file can't go on a canvas, or the person chose not to add it. Its words name the file and say why. */
+export function isWorkFileRefused(error: unknown): boolean {
+  return ["WorkFileTooLargeError", "LargeFileExcludedError", "LargeFileDeclinedError"].includes(
+    parse(error).name,
+  );
 }
 
 export class AppInspectionError extends Error {

@@ -52,9 +52,12 @@ export function skipSentence(
     case "too-large-text":
       return `${name} exceeds the ${megabytes(MAX_ENGINE_CAPTURE_TEXT_BYTES)} limit for text in a shared view. Make it smaller, then import it.`;
     case "too-large-for-canvas":
+    case "too-large-text-for-canvas":
       return bytes === undefined
         ? `${name} is too large for a canvas. Make it smaller, then add it.`
-        : canvasFileTooLargeWords(name, bytes);
+        : canvasFileTooLargeWords(name, bytes, reason === "too-large-text-for-canvas");
+    case "large-declined":
+      return `${name} is over 10 MB and was not added.`;
   }
 }
 

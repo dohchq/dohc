@@ -707,7 +707,7 @@ export async function roomCanvas(
         const info = await lstat(file.realTarget).catch(() => null);
         if (!info?.isFile()) throw new CliCommandError(unavailable);
         if (info.size > MAX_CANVAS_FILE_BYTES)
-          throw new CliCommandError(canvasFileTooLargeWords("This page", info.size));
+          throw new CliCommandError(canvasFileTooLargeWords("This page", info.size, true));
       } else if (source.kind === "table") {
         if (!target?.view) await describeList(context, source);
       } else if (source.kind !== "app") {

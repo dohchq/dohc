@@ -181,6 +181,7 @@ import {
 import {
   MAX_ENGINE_CAPTURE_BINARY_BYTES,
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
+  MAX_LARGE_CANVAS_FILE_BYTES,
   overHistoryLimitWords,
 } from "./workspaceEngineCaptureLimits";
 export {
@@ -1700,7 +1701,11 @@ export async function readOpenedDiskContent(
   return diskContentOf(path, info.size, () => handle.readFile());
 }
 
-async function readDiskTextState(rootPath: string, path: string): Promise<DiskTextState> {
+async function readDiskTextState(
+  rootPath: string,
+  path: string,
+  maxBinaryBytes = MAX_ENGINE_CAPTURE_BINARY_BYTES,
+): Promise<DiskTextState> {
   const absolute = join(rootPath, path);
   try {
     // lstat, never stat: a symlink LEAF dereferences outside the workspace
@@ -1716,7 +1721,7 @@ async function readDiskTextState(rootPath: string, path: string): Promise<DiskTe
     if (!info.isFile()) {
       return { kind: "untracked-content", reason: "non-file" };
     }
-    return await diskContentOf(path, info.size, () => readFile(absolute));
+    return await diskContentOf(path, info.size, () => readFile(absolute), maxBinaryBytes);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
@@ -1731,13 +1736,14 @@ async function diskContentOf(
   path: string,
   size: number,
   read: () => Promise<Buffer>,
+  maxBinaryBytes = MAX_ENGINE_CAPTURE_BINARY_BYTES,
 ): Promise<DiskTextState> {
   if (!isTextMediaType(mediaTypeForPath(path), path)) {
-    if (size > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
+    if (size > maxBinaryBytes) {
       return { kind: "untracked-content", reason: "oversized-binary", size };
     }
     const bytes = await read();
-    if (bytes.length > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
+    if (bytes.length > maxBinaryBytes) {
       return { kind: "untracked-content", reason: "oversized-binary", size: bytes.length };
     }
     return { kind: "binary", bytes, sha256: sha256Bytes(bytes), byteLength: bytes.byteLength };
@@ -2823,8 +2829,27 @@ export function createWorkspaceEngineCapture(
     return true;
   }
 
+  // The file on disk, with the bytes of a large file its owner placed.
+  async function readTrackedDisk(
+    engine: Pick<CaptureVersionedTextStore, "largeFiles">,
+    path: string,
+  ): Promise<DiskTextState> {
+    const disk = await readDiskTextState(rootPath, path);
+    if (
+      disk.kind !== "untracked-content" ||
+      disk.reason !== "oversized-binary" ||
+      (disk.size ?? Infinity) > MAX_LARGE_CANVAS_FILE_BYTES ||
+      !(await engine.largeFiles()).paths.includes(path)
+    )
+      return disk;
+    return await readDiskTextState(rootPath, path, MAX_LARGE_CANVAS_FILE_BYTES);
+  }
+
   async function writeIfChanged(
-    engine: Pick<VersionedTextStore, "readTextFile" | "writeTextFile" | "writeBinaryFile">,
+    engine: Pick<
+      CaptureVersionedTextStore,
+      "readTextFile" | "writeTextFile" | "writeBinaryFile" | "trackLargeFile"
+    >,
     versionId: string,
     path: string,
     disk:
@@ -2840,6 +2865,12 @@ export function createWorkspaceEngineCapture(
     if (disk.kind === "binary") {
       if (current?.contentKind === "binary" && current.sha256 === disk.sha256) {
         return false;
+      }
+      // The engine reads a large file itself. It waits for a capture hold to
+      // end, so nothing that holds capture may bring one here.
+      if (disk.byteLength > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
+        await engine.trackLargeFile({ path, upgrade: false });
+        return true;
       }
       // A tracked text file whose bytes stop round-tripping as UTF-8 keeps its
       // object identity; the moment says so honestly instead of pretending it
@@ -5812,7 +5843,7 @@ export function createWorkspaceEngineCapture(
         }
         if (detachedLockedDebts.has(path) || retainedDraft) return { kind: "local-changes" };
         // A retry's disk holds the file from before or after its restore; Undo agent run's plan checked which.
-        const disk = committed ? null : await readDiskTextState(rootPath, path);
+        const disk = committed ? null : await readTrackedDisk(engine, path);
         if (
           disk &&
           (expectedAbsent
@@ -5826,7 +5857,7 @@ export function createWorkspaceEngineCapture(
       const correlationId =
         restoreOptions.correlationId ?? restoreOptions.requestId ?? `restore-${createId()}`;
       if (restoreOptions.expectedHeadMomentId === undefined) {
-        const disk = await readDiskTextState(rootPath, path);
+        const disk = await readTrackedDisk(engine, path);
         if (disk.kind === "unreadable") {
           throw new Error(`Could not read the current ${path} on disk.`);
         }
@@ -5850,7 +5881,7 @@ export function createWorkspaceEngineCapture(
           try {
             await deleteIfTracked(engine, activeVersionId, path, saveMetadata, undefined, true);
           } catch (error) {
-            const again = await readDiskTextState(rootPath, path);
+            const again = await readTrackedDisk(engine, path);
             if (again.kind !== "text" && again.kind !== "binary") throw error;
             await writeIfChanged(engine, activeVersionId, path, again, saveMetadata);
           }
@@ -6779,7 +6810,7 @@ export function createWorkspaceEngineCapture(
         ? undefined
         : (latest.payload.after.sha256 ??
           createHash("sha256").update(latest.payload.after.text).digest("hex"));
-      const disk = await readDiskTextState(rootPath, path);
+      const disk = await readTrackedDisk(engine, path);
       const diskMatchesPreRestore = expectedAbsent
         ? disk.kind === "absent"
         : (disk.kind === "text" || disk.kind === "binary") && disk.sha256 === expectedSha256;
@@ -7313,7 +7344,7 @@ export function createWorkspaceEngineCapture(
                 recordDisk: async (path, files) => {
                   const readable = async (file: string) => {
                     assertEngineWritablePath(file, policy);
-                    const disk = await readDiskTextState(rootPath, file);
+                    const disk = await readTrackedDisk(engine, file);
                     if (disk.kind === "text" || disk.kind === "binary") return disk;
                     if (disk.kind === "absent")
                       throw new Error(`${file} changed while dohc prepared the change. Try again.`);
@@ -7340,6 +7371,24 @@ export function createWorkspaceEngineCapture(
                   )) {
                     const disk = single ?? (await readable(file));
                     if (disk.kind === "untracked-content") continue;
+                    if (
+                      disk.kind === "binary" &&
+                      disk.byteLength > MAX_ENGINE_CAPTURE_BINARY_BYTES
+                    ) {
+                      // The flush before this hold recorded its latest bytes,
+                      // and recording newer ones would wait for the hold.
+                      const head = await engine.readTextFile({
+                        workspaceId,
+                        versionId,
+                        path: file,
+                      });
+                      if (head?.sha256 !== disk.sha256)
+                        throw new Error(
+                          `${file} changed while dohc prepared the change. Try again.`,
+                        );
+                      held.push(file);
+                      continue;
+                    }
                     await writeIfChanged(engine, versionId, file, disk, {
                       origin: "local-file",
                       summary: duplicating

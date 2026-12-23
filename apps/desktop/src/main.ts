@@ -62,6 +62,7 @@ import {
 import { statusStopsWorkspace, stoppedWorkspaceCall } from "./ipc/stoppedWorkspaceCalls";
 import { createWorkLinkActivations, createWorkLinks } from "./workspaces/workLinks";
 import { makeAfterCapture, makeFolderReference } from "./workspaces/folderReference";
+import { createLargeFiles } from "./workspaces/largeFiles";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
@@ -930,10 +931,6 @@ import {
 } from "./workspaces/workspaceActivity";
 import type { WorkspaceEngineCapture } from "./workspaces/workspaceEngineCapture";
 import { probeEngineStoreRefusal } from "./workspaces/workspaceEngineCapture";
-import {
-  MAX_CANVAS_FILE_BYTES,
-  WorkFileTooLargeError,
-} from "./workspaces/workspaceEngineCaptureLimits";
 import { createDesktopEngine } from "./workspaces/desktopEngine";
 import { createOwnerLiveDelivery } from "./workspaces/ownerLiveDelivery";
 import { createEngineOwnerOutbox } from "./workspaces/ownerLiveEngine";
@@ -11555,6 +11552,36 @@ function registerIpcHandlers(): AgentDoors {
       return await work(activeVersionId);
     });
 
+  const captureNow = (workspace: RegistryEntry) =>
+    withEngineAdapter(workspace, async (adapter) => {
+      await adapter.reconcileCapture();
+      await adapter.flushCapture();
+    });
+  const largeFiles = createLargeFiles<RegistryEntry, WebContents>({
+    read: (workspace) => withEngineAdapter(workspace, (adapter) => adapter.largeFiles()),
+    track: (workspace, input, signal) =>
+      withEngineAdapter(workspace, async (adapter) => {
+        signal?.throwIfAborted();
+        return await adapter.trackLargeFile(input);
+      }),
+    capture: captureNow,
+    ask: async (sender) => {
+      const { response } = await showMessageBox(
+        {
+          type: "warning",
+          message: "Add files over 10 MB to this workspace?",
+          detail:
+            "They stay on this computer and don’t sync yet. Once you add one, older versions of dohc can’t open this workspace. This can’t be undone.",
+          buttons: ["Add", "Cancel"],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+        },
+        BrowserWindow.fromWebContents(sender),
+      );
+      return response === 0;
+    },
+  });
   const workspaceFilesIpc = createWorkspaceFilesIpc<
     WebContents,
     IpcMainInvokeEvent,
@@ -11602,6 +11629,7 @@ function registerIpcHandlers(): AgentDoors {
     renderHtmlToPdf,
     notifyRenderer,
     withVersionLock: withActiveVersionLock,
+    largeFiles,
     importAsPerson: async (workspace, copy, landed) => {
       const person = await localPerson();
       const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
@@ -14555,7 +14583,12 @@ function registerIpcHandlers(): AgentDoors {
       const link = parseWorkLinkUrl(url);
       return link ? await workLinks.resolve(link, workspaceId) : null;
     },
-    makeWorkReference: async ({ workspaceId, target }, { operation }) => {
+    listLargeFiles: async (_input, { operation }) => {
+      if (shareViewIsPresent(operation.workspace.shareView)) return { paths: [] };
+      const found = await withEngineAdapter(operation.workspace, (adapter) => adapter.largeFiles());
+      return { paths: found?.paths ?? [] };
+    },
+    makeWorkReference: async ({ workspaceId, target }, { event, operation }) => {
       if (shareViewIsPresent(operation.workspace.shareView))
         throw new Error("Make links in the owning workspace.");
       const make = () =>
@@ -14576,22 +14609,24 @@ function registerIpcHandlers(): AgentDoors {
             return result.kind === "description" ? result.dataset : null;
           },
         });
-      // The engine keeps no record of a larger file: no scan finds a new one,
-      // and one grown past the limit keeps its last smaller version.
+      // No scan takes in a file too large to sync, so placing it does.
       if (target.kind === "file") {
-        const bytes = await noteFileBytes(operation.workspace.rootPath, target.path);
-        if (bytes !== null && bytes > MAX_CANVAS_FILE_BYTES)
-          throw new WorkFileTooLargeError(basename(target.path), bytes);
+        const { path } = target;
+        // Leaving the workspace in this window stops it, even while another window keeps it open.
+        const signal = AbortSignal.any([operation.signal, operation.session.signal]);
+        const bytes = await noteFileBytes(operation.workspace.rootPath, path);
+        if (bytes !== null)
+          await largeFiles.keep(operation.workspace, { path, bytes }, event.sender, signal);
+        signal.throwIfAborted();
       }
       // One capture scan serves every item of a drop.
       const made = await makeAfterCapture(target, make, async () => {
         const { workspace } = operation;
         let indexing = indexingImports.get(workspace.rootPath);
         if (!indexing) {
-          indexing = withEngineAdapter(workspace, async (adapter) => {
-            await adapter.reconcileCapture();
-            await adapter.flushCapture();
-          }).finally(() => indexingImports.delete(workspace.rootPath));
+          indexing = captureNow(workspace).finally(() =>
+            indexingImports.delete(workspace.rootPath),
+          );
           indexingImports.set(workspace.rootPath, indexing);
         }
         await indexing;

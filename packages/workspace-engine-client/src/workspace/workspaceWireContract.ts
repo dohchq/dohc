@@ -60,6 +60,8 @@ export const WORKSPACE_METHOD = {
   captureMoveFile: "capture.moveFile",
   filesReplace: "files.replace",
   filesMaterializeHeads: "files.materializeHeads",
+  filesLarge: "files.large",
+  filesTrackLarge: "files.trackLarge",
   automationsSubscribe: "automations.subscribe",
   automationsUnsubscribe: "automations.unsubscribe",
   automationsReleaseGroups: "automations.releaseGroups",
@@ -564,6 +566,13 @@ export type WorkspaceMethodParamsMap = {
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
     files: { path: string; diskSha256: string | null }[];
+  };
+  [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;
+  /** `upgrade` says the person agreed that an older dohc can't open this workspace any more. */
+  [WORKSPACE_METHOD.filesTrackLarge]: WorkspaceJsonObject & {
+    path: string;
+    upgrade?: boolean;
+    author?: WriteAuthor;
   };
   [WORKSPACE_METHOD.automationsSubscribe]: AutomationSubscribeParams;
   [WORKSPACE_METHOD.automationsUnsubscribe]: AutomationUnsubscribeParams;
@@ -1576,6 +1585,16 @@ const WorkspaceResultSchemas = {
   ]),
   [WORKSPACE_METHOD.filesReplace]: mutableStruct({ replaced: Schema.Literal(true) }),
   [WORKSPACE_METHOD.filesMaterializeHeads]: mutableStruct({ materialized: Schema.Literal(true) }),
+  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  [WORKSPACE_METHOD.filesLarge]: mutableStruct({
+    enabled: Schema.Boolean,
+    limitBytes: Schema.Number,
+    paths: Schema.mutable(Schema.Array(Schema.String)),
+  }),
+  [WORKSPACE_METHOD.filesTrackLarge]: mutableStruct({
+    objectId: Schema.String,
+    byteLength: Schema.Number,
+  }),
   /** True when the call inserted the pair or replaced its filter. */
   [WORKSPACE_METHOD.automationsSubscribe]: mutableStruct({
     subscribed: Schema.Boolean,

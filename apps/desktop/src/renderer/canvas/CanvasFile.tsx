@@ -50,6 +50,8 @@ type Props = {
   // Where a Search match that opened this file lands, until it says it has landed.
   scrollTarget?: ScrollTarget;
   onScrollConsumed?: (nonce: number) => void;
+  // The file is too large to sync.
+  staysHere?: boolean;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -192,6 +194,9 @@ export function FileWidget(props: Props) {
             },
           ]}
         />
+      )}
+      {props.staysHere && (
+        <p className="cv-stays-here">Only on this computer. Files over 10 MB don’t sync yet.</p>
       )}
       <CanvasFile {...props} />
     </>
