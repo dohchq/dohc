@@ -3,13 +3,13 @@
 // node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha>
 //   --output <new dir> [--label baseline] [--tier tiny|medium|mature] [--seed 20261218] [--runs 3]
 //   [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false]
-//   [--skip-fresh true|false] [--profile-trace true|false]
+//   [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 5]
 //
 // It measures a Fresh home (one starter page) and a Mature home (canvas-scale-fixture.mjs, seeded
 // through the running package) with trusted Playwright input over CDP: cold start to usable, New
 // canvas, canvas switching (including a return to the heavy canvas), typing alone and during an agent
 // edit burst, an ink stroke on a large sketch, pan/zoom/drag frames, Library, All canvases and Home
-// Files, idle CPU visible, minimized and visible with fixture app animation paused, memory released
+// Files, repeated cold switches by click and by Ctrl+number, idle CPU visible, minimized and visible with fixture app animation paused, memory released
 // by settling a canvas, and a bounded soak. Every launch runs on a fresh copy of a primed snapshot, in an
 // isolated profile and home, with a loopback update feed and a loopback page server for browser
 // widgets. canvas-scale-sampler.ps1 samples the app's process tree. Writes report.json and summary.md.
@@ -34,6 +34,7 @@ import {
 import { benchmarkCancellation, closeOwnedPackage, observeExit } from "./packaged-process.mjs";
 import { runSoakCycles } from "./packaged-soak.mjs";
 import { classifyProcess } from "./packaged-surfaces.mjs";
+import { mulberry32 } from "./canvas-scale-fixture.mjs";
 import { startWindowController, waitForVisibleWindow } from "./window-controller.mjs";
 import { run as runOwnedCommand } from "../../scripts/verification/process.mjs";
 
@@ -69,7 +70,7 @@ const STARTUP_MARK_NAMES = [
 ];
 const MB = 1024 * 1024;
 
-export const usage = `node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha> --output <new directory> [--label baseline] [--tier ${TIER_NAMES.join("|")}] [--seed 20261218] [--runs 3] [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false] [--skip-fresh true|false] [--profile-trace true|false]`;
+export const usage = `node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha> --output <new directory> [--label baseline] [--tier ${TIER_NAMES.join("|")}] [--seed 20261218] [--runs 3] [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false] [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 5]`;
 
 // ---------------------------------------------------------------------------------------------
 // Options
@@ -90,6 +91,7 @@ export function parseCanvasScaleOptions(argv) {
     "admission",
     "skip-fresh",
     "profile-trace",
+    "cold-launches",
   ]);
   const args = new Map();
   for (let i = 0; i < argv.length; i += 2) {
@@ -129,7 +131,9 @@ export function parseCanvasScaleOptions(argv) {
     label,
     tier,
     seed: integer("seed", 20261218, 0, 0xffffffff),
-    runs: integer("runs", 3, 1, 50),
+    // 0 skips the journeys and the settle release, to measure only cold switches.
+    runs: integer("runs", 3, 0, 50),
+    coldLaunches: integer("cold-launches", 5, 0, 50),
     soakMinutes: integer("soak-minutes", 10, 0, 24 * 60),
     idleSeconds: integer("idle-seconds", 60, 0, 3600),
     fixtureCache: args.has("fixture-cache") ? resolve(args.get("fixture-cache")) : null,
@@ -205,6 +209,25 @@ export function isolatedEnvironment(inherited, { homeRoot, updateUrl }) {
   for (const name of Object.keys(env))
     if (Object.keys(dirs).includes(name.toUpperCase()) && !(name in dirs)) delete env[name];
   return { env: { ...env, ...dirs }, dirs, stripped };
+}
+
+// The canvases Ctrl+2 to Ctrl+9 open, in a seeded order. Each launch swaps which half is clicked and
+// which half is opened by number, so an even count of launches gives both the same canvases.
+export function coldSwitchPlan(plan, { seed, launch }) {
+  const random = mulberry32((seed + launch) >>> 0);
+  return plan.canvases
+    .filter((canvas) => canvas.state === "active")
+    .slice(1, 9)
+    .map((canvas, index) => ({
+      id: canvas.id,
+      title: canvas.title,
+      cards: canvas.widgets.length,
+      number: index + 2,
+      input: (index + launch) % 2 ? "key" : "click",
+      at: random(),
+    }))
+    .sort((a, b) => a.at - b.at)
+    .map(({ at: _at, ...canvas }) => canvas);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -408,8 +431,9 @@ export function idleSummary(samples, appPid) {
 // check (or every fourth frame without mutations, for layout-only changes). Mutations only mark the
 // DOM dirty, so a burst of them costs one check in the next frame instead of one check each, and a
 // frame check that matches counts that frame as the paint. On timeout, it resolves with the missing
-// names when at least one milestone painted, and rejects otherwise.
-function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
+// names when at least one milestone painted, and rejects otherwise. With presented, a milestone also
+// gets presentedMs: the first task after that frame, once its style, layout and paint work is done.
+function observeMilestones({ trigger = null, milestones, timeoutMs = 60000, presented = false }) {
   const installedMs = performance.now();
   return new Promise((resolve, reject) => {
     const eventName =
@@ -427,7 +451,9 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
       matchedMs: null,
       matchedIn: null,
       paintedMs: null,
+      presentedMs: null,
     }));
+    const doneAt = presented ? "presentedMs" : "paintedMs";
     const all = (selector) => [...document.querySelectorAll(selector)];
     const visible = (element) => {
       if (
@@ -494,6 +520,10 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
         if (c.withoutClass) found = found.filter((el) => !el.classList.contains(c.withoutClass));
         return found.length >= (c.min ?? 1);
       }
+      if (c.each)
+        return all(c.each)
+          .filter(visible)
+          .every((el) => el.querySelector(c.has));
       if (c.absent) return !all(c.absent).some(visible);
       if (c.noText) return !all(c.noText).some((el) => containsText(el, c.text));
       if (c.textEmpty) return all(c.textEmpty).every((el) => !(el.textContent ?? "").trim());
@@ -536,7 +566,7 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
       triggerMs,
       triggerTrusted,
       milestones: state,
-      missing: state.filter((m) => m.paintedMs === null).map((m) => m.name),
+      missing: state.filter((m) => m[doneAt] === null).map((m) => m.name),
     });
     // inFrame: the check runs inside an animation-frame callback, so what it saw paints in this
     // frame and paintedMs is now. Elsewhere it is the next animation frame.
@@ -552,7 +582,17 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
           entry.matchedIn = source;
           const paint = () => {
             entry.paintedMs = performance.now();
-            if (state.every((m) => m.paintedMs !== null)) finish(null, result());
+            const done = () => {
+              if (state.every((m) => m[doneAt] !== null)) finish(null, result());
+            };
+            if (!presented) return done();
+            const { port1, port2 } = new MessageChannel();
+            port1.onmessage = () => {
+              entry.presentedMs = performance.now();
+              port1.close();
+              done();
+            };
+            port2.postMessage(null);
           };
           if (inFrame) paint();
           else requestAnimationFrame(paint);
@@ -560,7 +600,8 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
       }
     };
     const onTrigger = (event) => {
-      if (triggerMs !== null) return;
+      // The Control of Ctrl+2 is not the input that switches.
+      if (triggerMs !== null || ["Control", "Meta"].includes(event.key)) return;
       triggerMs = event.timeStamp || performance.now();
       triggerTrusted = event.isTrusted;
       check("trigger");
@@ -570,7 +611,7 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000 }) {
       dirty = true;
     });
     const deadline = setTimeout(() => {
-      if (state.some((m) => m.paintedMs !== null)) finish(null, { ...result(), timedOut: true });
+      if (state.some((m) => m[doneAt] !== null)) finish(null, { ...result(), timedOut: true });
       else
         finish(
           Error(`No milestone within ${timeoutMs}ms: ${milestones.map((m) => m.name).join(", ")}`),
@@ -1076,6 +1117,7 @@ async function main() {
     admission,
     skipFresh,
     profileTrace,
+    coldLaunches,
   } = options;
   await stat(binary).catch(() => {
     throw Error(`No packaged binary at ${binary}`);
@@ -1122,6 +1164,7 @@ async function main() {
       idleSeconds,
       skipFresh,
       profileTrace,
+      coldLaunches,
       admission,
       fixtureCache,
     },
@@ -1137,6 +1180,7 @@ async function main() {
     errors: [],
     headline: {},
     limits: [
+      "coldSwitch times run from the trusted mousedown or digit keydown to the end of the frame that showed the milestone. first is a canvas's first visit in that launch; again is its next visit, seven canvases later, after its widgets unmounted. Each switch waits 1.5 s after the last one was usable, and the pointer reaches a tab in the same instant as the click.",
       "Latencies end at the first animation frame after the DOM showed the milestone, within one frame of its paint.",
       "Typing latency runs from the trusted keydown timestamp to the first animation frame after the editor's DOM changed for that key. EventLatency traces are recorded only with --profile-trace.",
       "Windows has no per-process hardware energy counter. Idle energy is reported through proxies: CPU time, CPU cycle time, context switches and IO.",
@@ -1815,19 +1859,23 @@ async function main() {
     }
 
     // Installs the observer, runs the trusted input, and returns milestone times from the trigger.
-    async function measure(instance, { trigger, milestones, timeoutMs = 60000 }, input) {
+    async function measure(
+      instance,
+      { trigger, milestones, timeoutMs = 60000, presented = false },
+      input,
+    ) {
       await instance.page.evaluate(
-        `(() => { window.__canvasScaleObs = (${observeMilestones.toString()})(${JSON.stringify({ trigger, milestones, timeoutMs })}); window.__canvasScaleObs.catch(() => {}); })()`,
+        `(() => { window.__canvasScaleObs = (${observeMilestones.toString()})(${JSON.stringify({ trigger, milestones, timeoutMs, presented })}); window.__canvasScaleObs.catch(() => {}); })()`,
       );
       await input();
       const observed = await instance.page.evaluate(() => window.__canvasScaleObs);
       if (observed.triggerTrusted === false) throw Error("Untrusted trigger observed");
       const base = observed.triggerMs;
       const result = Object.fromEntries(
-        observed.milestones.map((m) => [
-          m.name,
-          m.paintedMs === null || base === null ? null : m.paintedMs - base,
-        ]),
+        observed.milestones.map((m) => {
+          const at = presented ? m.presentedMs : m.paintedMs;
+          return [m.name, at === null || base === null ? null : at - base];
+        }),
       );
       return { ...result, missing: observed.missing, timedOut: Boolean(observed.timedOut) };
     }
@@ -1899,6 +1947,47 @@ async function main() {
         .getAttribute("data-current-canvas")
         .catch(() => null);
       if (current !== hero.id) await switchTo(instance, hero);
+    }
+
+    // One switch, timed to the frame that changed first, the arrangement, every widget resolved, and
+    // an editor in every note on screen.
+    async function coldSwitch(instance, canvas) {
+      const scope = `[data-current-canvas="${canvas.id}"]`;
+      const arrangement = [{ exists: `${scope} .cv-card`, min: canvas.cards, visible: false }];
+      const widgets = [
+        ...arrangement,
+        { absent: `${scope} .cv-card[data-cv-kind="unavailable"]` },
+        { noText: scope, text: "Opening…" },
+      ];
+      const result = await measure(
+        instance,
+        {
+          trigger: canvas.input === "key" ? "keydown" : "click",
+          presented: true,
+          milestones: [
+            {
+              name: "response",
+              all: [{ exists: '.cv-tabs [aria-current="page"]', text: canvas.title }],
+            },
+            { name: "arrangement", all: arrangement },
+            { name: "widgets", all: widgets },
+            {
+              name: "editors",
+              all: [
+                ...widgets,
+                { each: `${scope} [data-cv-markdown]`, has: '.tiptap[contenteditable="true"]' },
+              ],
+            },
+          ],
+        },
+        () =>
+          canvas.input === "key"
+            ? instance.page.keyboard.press(`Control+${canvas.number}`)
+            : tabButton(instance.page, canvas.title).click(),
+      );
+      if (result.timedOut)
+        throw Error(`${canvas.title} never showed: ${result.missing.join(", ")}`);
+      return { title: canvas.title, input: canvas.input, ...result };
     }
 
     async function newCanvas(instance) {
@@ -2808,6 +2897,34 @@ async function main() {
       await json(reportPath, { ...report, partial: { freshRuns, matureRuns } });
     }
 
+    // ---- Cold switches -------------------------------------------------------------------------
+
+    const coldRows = [];
+    for (let launch = 1; launch <= coldLaunches; launch++) {
+      log(`cold switches: launch ${launch}`);
+      const copy = await matureCopy(`cold-${launch}`);
+      await attempt(`cold-switches-${launch}`, () =>
+        withInstance(
+          copy,
+          `cold-${launch}`,
+          join(output, "logs"),
+          heroes.primary,
+          async (instance) => {
+            await sleep(3000);
+            const canvases = coldSwitchPlan(plan, { seed, launch });
+            for (const visit of ["first", "again"])
+              for (const canvas of canvases) {
+                const row = await attempt(`cold-switch-${launch}-${visit}-${canvas.number}`, () =>
+                  traced(instance, `cold-switch-${visit}`, () => coldSwitch(instance, canvas)),
+                );
+                if (!row.error) coldRows.push({ launch, visit, ...row });
+                await sleep(1500);
+              }
+          },
+        ),
+      );
+    }
+
     // ---- Idle --------------------------------------------------------------------------------
 
     let freshIdle = null;
@@ -2833,8 +2950,8 @@ async function main() {
 
     // ---- Settle release ------------------------------------------------------------------------
 
-    log("settle release");
-    {
+    if (runs > 0) {
+      log("settle release");
       const copy = await matureCopy("mature-settle");
       report.settleRelease = await attempt("settle-release", () =>
         withInstance(
@@ -3166,7 +3283,20 @@ async function main() {
         moved: pick(matureOk, (r) => r.interaction.tidy?.moved),
       },
     };
+    const coldSummary = (rows) =>
+      Object.fromEntries(
+        COLD_SWITCH_STAGES.map((stage) => [`${stage}Ms`, stats(rows.map((row) => row[stage]))]),
+      );
+    const coldVisit = (visit) => {
+      const rows = coldRows.filter((row) => row.visit === visit);
+      return {
+        all: coldSummary(rows),
+        click: coldSummary(rows.filter((row) => row.input === "click")),
+        key: coldSummary(rows.filter((row) => row.input === "key")),
+      };
+    };
     report.mature = {
+      coldSwitch: { first: coldVisit("first"), again: coldVisit("again"), rows: coldRows },
       coldStart: { summary: startupSummary(matureOk) },
       newCanvas: { summary: newCanvasSummary(matureOk) },
       switching: {
@@ -3230,6 +3360,8 @@ export const METRIC_DEFINITIONS = {
   "mature.switch.heavyReturn.heavySettledMs": 2,
 };
 
+const COLD_SWITCH_STAGES = ["response", "arrangement", "widgets", "editors"];
+
 /** A flat map of the numbers the comparator diffs: medians across runs unless named otherwise. */
 export function headlineMetrics(report) {
   const out = {};
@@ -3291,6 +3423,14 @@ export function headlineMetrics(report) {
   }
   for (const key of ["heavy", "heavyReturn"])
     put(`mature.switch.${key}.heavySettledMs`, metric(p50(sw[key]?.heavySettledMs), "ms"));
+  for (const visit of ["first", "again"])
+    for (const stage of COLD_SWITCH_STAGES) {
+      const summary = report.mature?.coldSwitch?.[visit]?.all[`${stage}Ms`];
+      put(`mature.coldSwitch.${visit}.${stage}P50Ms`, metric(p50(summary), "ms"));
+      // With fewer samples the p95 is only the slowest one or two.
+      if (summary?.n >= 40)
+        put(`mature.coldSwitch.${visit}.${stage}P95Ms`, metric(summary.p95, "ms"));
+    }
   const i = report.mature?.interaction ?? {};
   put("mature.typing.solo.p50Ms", metric(p50(i.typingSolo?.p50Ms), "ms"));
   put("mature.typing.solo.p95Ms", metric(p50(i.typingSolo?.p95Ms), "ms"));
@@ -3379,6 +3519,19 @@ export function summaryMarkdown(report) {
       `| ${name}${entry.definition ? ` (definition ${entry.definition})` : ""} | ${Number(entry.value).toFixed(entry.unit === "ms" ? 1 : 3)} | ${entry.unit} | ${entry.better} |`,
     );
   const journeys = [];
+  for (const visit of ["first", "again"])
+    for (const input of ["click", "key"]) {
+      const cold = report.mature?.coldSwitch?.[visit][input];
+      if (cold?.responseMs.n)
+        journeys.push(
+          `- coldSwitch.${visit} by ${input}, ${cold.responseMs.n} switches, p50 / p95 / max ms: ${COLD_SWITCH_STAGES.map(
+            (stage) => {
+              const { p50, p95, max } = cold[`${stage}Ms`];
+              return `${stage} ${[p50, p95, max].map((value) => value.toFixed(0)).join(" / ")}`;
+            },
+          ).join(", ")}.`,
+        );
+    }
   const runs = (report.mature?.runs ?? []).filter((run) => run && !run.error);
   const lastLive = (key) => runs.map((run) => run.switching?.[key]?.live).findLast(Boolean);
   for (const key of ["heavy", "heavyReturn"]) {
