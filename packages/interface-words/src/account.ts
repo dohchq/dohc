@@ -62,17 +62,16 @@ export const accountWords = {
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
-   * Sign out's body: what it deletes from the phone's outbox, messages not sent and ones that may still send, or, when
-   * the phone can't read its outbox, that it can't count them.
+   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming
+   * and unsaved sketches, or, when the phone can't read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
-    captures?: number | null,
+    captures: number | null,
+    sketches: number | null,
   ): string => {
-    if (counts === null || captures === null)
-      return captures === undefined
-        ? "dohc could not check this phone for unsent messages. Signing out deletes any it has."
-        : "dohc could not check this phone for unsent messages or notes for Incoming. Signing out deletes any it has.";
+    if (counts === null || captures === null || sketches === null)
+      return "dohc could not check this phone for unsent messages, notes for Incoming or unsaved sketches. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -87,8 +86,13 @@ export const accountWords = {
           : null,
       captures === 1
         ? "1 note for Incoming hasn't been sent. Signing out deletes it."
-        : captures && captures > 1
+        : captures > 1
           ? `${captures} notes for Incoming haven't been sent. Signing out deletes them.`
+          : null,
+      sketches === 1
+        ? "1 sketch has unsaved changes. Signing out deletes them."
+        : sketches > 1
+          ? `${sketches} sketches have unsaved changes. Signing out deletes them.`
           : null,
     ].filter((line) => line !== null);
     return lines.length > 0

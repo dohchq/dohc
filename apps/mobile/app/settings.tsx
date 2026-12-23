@@ -59,8 +59,16 @@ function SettingsScreen() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const signIn = useSignIn();
-  const { account, outbox, captureQueue, workspaces, reloadWorkspaces, setShowOnPhone, alerts } =
-    useAccount();
+  const {
+    account,
+    outbox,
+    captureQueue,
+    sketchDrafts,
+    workspaces,
+    reloadWorkspaces,
+    setShowOnPhone,
+    alerts,
+  } = useAccount();
   const displayName = accountDisplayNameOf(useAccountName(signIn));
   const singleLine = useLineClamp(1);
   const initial = [...(displayName ?? signIn.email)][0]?.toUpperCase() ?? "";
@@ -98,7 +106,12 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const message = accountWords.signOutBody(outbox.signOutCounts(), captureQueue.signOutCount());
+    const sketches = await sketchDrafts.count(signIn).catch(() => null);
+    const message = accountWords.signOutBody(
+      outbox.signOutCounts(),
+      captureQueue.signOutCount(),
+      sketches,
+    );
     if (
       await confirm({
         title: accountWords.signOutTitle(server),
@@ -108,7 +121,7 @@ function SettingsScreen() {
       })
     )
       leave();
-  }, [captureQueue, leave, outbox, server]);
+  }, [captureQueue, leave, outbox, server, signIn, sketchDrafts]);
 
   return (
     <ScrollView

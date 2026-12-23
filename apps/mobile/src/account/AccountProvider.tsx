@@ -52,6 +52,7 @@ import {
   type WorkspaceList,
   type WorkspaceListStore,
 } from "../server/workspaceList";
+import { createSketchDrafts, type SketchDrafts } from "../sketches/sketchDrafts";
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
 import { keepFields } from "./accountValues";
@@ -90,6 +91,8 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' drafts, in memory; Sign out clears them. */
   readonly drafts: DraftStore;
+  /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
+  readonly sketchDrafts: SketchDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -155,6 +158,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(createDraftStore);
+  const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -421,6 +425,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    sketchDrafts,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,

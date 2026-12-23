@@ -17,6 +17,7 @@ import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
+import type { SketchDrafts } from "../sketches/sketchDrafts";
 import { AccountContexts, type AccountStatus, type AccountStores } from "./AccountProvider";
 
 // The sample build's account: signed in to no server, with one workspace open whose reads, wakes, outbox and Notices
@@ -91,6 +92,10 @@ const sampleStores = (): AccountStores => ({
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
+    read: () => Promise.resolve(null),
+    write: nothing,
+  }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
   reloadWorkspaces: nothing,

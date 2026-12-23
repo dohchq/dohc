@@ -9,6 +9,9 @@ import { fileURLToPath } from "node:url";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = resolve(root, "assets/sketch");
 const cdnFallback = /[\w$]+\.push\(new URL\([\w$]+, ?[\w$]+\.ASSETS_FALLBACK_URL\)\)/gu;
+// What Excalidraw lets a frame inside a sketch do. This page gives it nothing: only the page itself runs code.
+const framePermissions = /sandbox:\s*`[^`]*allow-scripts[^`]*`/gu;
+let framesClosed = 0;
 const excalidrawLocale = /[\\/]@excalidraw[\\/]excalidraw[\\/].*[\\/]locales[\\/].*\.js$/;
 const englishLocaleFile = /^en(?:[-.]|$)/;
 
@@ -46,15 +49,20 @@ await build({
         );
         b.onLoad({ filter: /[\\/]@excalidraw[\\/]excalidraw[\\/].*\.js$/ }, async (args) => {
           const code = await readFile(args.path, "utf8");
-          return code.includes("ASSETS_FALLBACK_URL")
-            ? { contents: code.replace(cdnFallback, "0"), loader: "js" }
-            : null;
+          if (!code.includes("ASSETS_FALLBACK_URL") && !code.includes("allow-scripts")) return null;
+          const contents = code.replace(cdnFallback, "0").replace(framePermissions, () => {
+            framesClosed += 1;
+            return 'sandbox:""';
+          });
+          return { contents, loader: "js" };
         });
       },
     },
   ],
   logLevel: "warning",
 });
+if (framesClosed !== 1)
+  throw new Error(`Expected one place where Excalidraw opens a frame, found ${framesClosed}.`);
 // Distinct stems (bundle/styles/index) avoid Android res/raw extension-stripped resource collisions.
 await rename(join(outDir, "sketch.js"), join(outDir, "bundle.sketchjs"));
 const require = createRequire(import.meta.url);

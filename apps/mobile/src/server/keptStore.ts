@@ -54,6 +54,7 @@ export const CACHE_FILE = "cache.db";
  * is deleted, but a rolled-back insert's sequence comes back: the outbox allocates past any it still holds in memory.
  * `notice_lists`: each account's last whole Notice list, as JSON. `notice_marks`: its marks the server hasn't taken,
  * in the order they were made, each with the key the phone made for it, so a retried insert finds its row.
+ * `sketch_drafts`: each sketch's unsaved changes, as JSON.
  */
 export const KEPT_SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -93,6 +94,14 @@ CREATE TABLE IF NOT EXISTS captures (
   payload TEXT NOT NULL,
   stage TEXT NOT NULL,
   reason TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS sketch_drafts (
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  object_id TEXT NOT NULL,
+  draft TEXT NOT NULL,
+  PRIMARY KEY (origin, account_id, workspace_id, object_id)
 ) STRICT`;
 
 /**
@@ -136,7 +145,7 @@ function formatOf(sql: string) {
 
 /** Deletes every row kept.db holds for the account, in the caller's transaction. Sign out runs it in one commit. */
 export async function deleteAccountRows(sql: Sql, account: { origin: string; userId: string }) {
-  for (const table of ["outbox", "notice_lists", "notice_marks", "captures"])
+  for (const table of ["outbox", "notice_lists", "notice_marks", "captures", "sketch_drafts"])
     await sql.run(`DELETE FROM ${table} WHERE origin = ? AND account_id = ?`, [
       account.origin,
       account.userId,
