@@ -160,7 +160,7 @@ impl ActorHandle {
         self.retained_root.set(root_dir.clone());
         self.run(move |store, _cache| {
             // A crash can leave a large file at a name History does not have.
-            if let Err(error) = dohc_engine_sync::settle_file_moves(store) {
+            if let Err(error) = dohc_engine_sync::settle_file_moves(store, &workspace_id) {
                 eprintln!("engine: a large file could not move back: {error}");
             }
             // Open-time replay runs before the files layer starts. The

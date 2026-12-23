@@ -5,11 +5,11 @@
 use std::path::Path;
 
 use dohc_engine_domain::{
-    DomainError, RenameTextFile, binary_rename_delete_job_id, binary_rename_write_job_id,
-    enqueue_binary_rename, rename_text_in_tx,
+    DomainError, RenameTextFile, VersionRecord, binary_rename_delete_job_id,
+    binary_rename_write_job_id, enqueue_binary_rename, rename_text_in_tx,
 };
 use dohc_engine_storage::{EngineStore, NoFaults, Preimage, hex_sha256};
-use rusqlite::{Connection, Transaction, params};
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 
 use crate::{ReplicationEnvelope, SyncError};
 
@@ -114,7 +114,12 @@ pub(crate) fn free_claimed_name_in_tx(
             )
         );
         // The rename cancels a write that waits at the old path.
-        let waiting = dohc_engine_storage::pending_write_preimage(tx, workspace_id, held)?;
+        let waiting = match large_file_sha256(tx, workspace_id, version_id, held)? {
+            Some(head) => {
+                dohc_engine_storage::pending_write_preimage(tx, workspace_id, held, &head)?
+            }
+            None => None,
+        };
         let mut on_disk = false;
         let renamed = rename_text_in_tx(
             tx,
@@ -156,6 +161,23 @@ pub(crate) fn free_claimed_name_in_tx(
     Ok(())
 }
 
+/// The bytes History has for the large file at `path`.
+fn large_file_sha256(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<Option<String>, SyncError> {
+    conn.query_row(
+        "SELECT binary_sha256 FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
+        params![workspace_id, version_id, path],
+        |row| row.get(0),
+    )
+    .optional()
+    .map(Option::flatten)
+    .map_err(SyncError::corrupt)
+}
+
 impl NameMoves {
     pub(crate) fn plan(
         store: &mut EngineStore,
@@ -164,7 +186,7 @@ impl NameMoves {
         if taken_path(op).is_none() {
             return Ok(Self::default());
         }
-        settle_file_moves(store)?;
+        settle_file_moves(store, &op.workspace_id)?;
         let folder = crate::journal::workspace_folder();
         let names = store.read_with(|conn| names_beside(conn, op, folder.as_deref()))?;
         let recorded = folder.is_some() && !names.is_empty();
@@ -227,12 +249,12 @@ impl NameMoves {
     }
 
     /// Settle the moves of an op that did not commit, or never ran them.
-    pub(crate) fn finish(self, store: &mut EngineStore, committed: bool) {
+    pub(crate) fn finish(self, store: &mut EngineStore, workspace_id: &str, committed: bool) {
         if !self.recorded || committed && self.cleared {
             return;
         }
         // Otherwise the next op that claims a name, or the next start, does.
-        if let Err(error) = settle_file_moves(store) {
+        if let Err(error) = settle_file_moves(store, workspace_id) {
             eprintln!("engine: a large file could not move back: {error}");
         }
     }
@@ -241,7 +263,10 @@ impl NameMoves {
 /// Move back each file that moved for an op that did not commit. Runs when a
 /// workspace opens, before anything reads its folder, and before each op that
 /// could move another file.
-pub fn settle_file_moves(store: &mut EngineStore) -> Result<(), SyncError> {
+///
+/// One that could not move back at first may have its new name in History by
+/// now, and then keeps it.
+pub fn settle_file_moves(store: &mut EngineStore, workspace_id: &str) -> Result<(), SyncError> {
     let Some(folder) = crate::journal::workspace_folder() else {
         return Ok(());
     };
@@ -250,7 +275,13 @@ pub fn settle_file_moves(store: &mut EngineStore) -> Result<(), SyncError> {
         return Ok(());
     }
     crate::journal::check_store(true)?;
+    let active = store
+        .read_with(|conn| dohc_engine_domain::get_active_version_in(conn, workspace_id))
+        .map_err(crate::ydoc_apply::map_domain_hard_error)?;
     for (from, to) in moves {
+        if store.read_with(|conn| is_in_history(conn, &active, &to))? {
+            continue;
+        }
         let (from, to) = (folder.join(from), folder.join(to));
         let moved = !exists(&from).map_err(cannot_move)?
             && is_file_in(&folder, &to).map_err(cannot_move)?;
@@ -262,6 +293,20 @@ pub fn settle_file_moves(store: &mut EngineStore) -> Result<(), SyncError> {
         dohc_engine_storage::clear_file_moves(tx).map_err(SyncError::from)
     })?;
     Ok(())
+}
+
+fn is_in_history(
+    conn: &Connection,
+    version: &VersionRecord,
+    path: &str,
+) -> Result<bool, SyncError> {
+    conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM path_aliases \
+         WHERE workspace_id=?1 AND version_id=?2 AND path=?3)",
+        params![version.workspace_id, version.version_id, path],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 fn cannot_move(error: std::io::Error) -> SyncError {

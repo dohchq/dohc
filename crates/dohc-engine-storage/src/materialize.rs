@@ -528,22 +528,41 @@ pub(crate) fn has_pending_job_for_path(
     }
 }
 
-/// What the first write still waiting at `path` expects to replace.
+/// What the writes still waiting at `path` expect to replace, if they end with
+/// `content_sha256` there. A write that something newer replaced waits no more.
 pub fn pending_write_preimage(
     conn: &Connection,
     workspace_id: &str,
     path: &str,
+    content_sha256: &str,
 ) -> Result<Option<Preimage>, StorageError> {
+    let done = max_completed_generation_for_path(conn, workspace_id, path)?;
     let sql = format!(
         "SELECT {JOB_COLUMNS} FROM materialization_jobs \
          WHERE workspace_id IN (?1, '') AND target_path = ?2 \
            AND status = 'pending' AND operation = 'write' \
-         ORDER BY created_at_ms, rowid LIMIT 1"
+         ORDER BY created_at_ms, rowid"
     );
-    conn.query_row(&sql, [workspace_id, path], row_to_job)
-        .optional()
-        .map(|job| job.map(|job| job.preimage))
-        .map_err(StorageError::corrupt)
+    let mut waiting: Vec<MaterializationJob> = conn
+        .prepare(&sql)
+        .and_then(|mut select| {
+            select
+                .query_map([workspace_id, path], row_to_job)?
+                .collect()
+        })
+        .map_err(StorageError::corrupt)?;
+    waiting.retain(|job| {
+        job.job_id.starts_with("version-switch-")
+            || done.is_none_or(|done| done <= job.target_generation)
+    });
+    let current = waiting
+        .last()
+        .is_some_and(|job| job.content_sha256 == content_sha256);
+    Ok(waiting
+        .into_iter()
+        .next()
+        .filter(|_| current)
+        .map(|job| job.preimage))
 }
 
 /// Change what a waiting job expects to find at its path.

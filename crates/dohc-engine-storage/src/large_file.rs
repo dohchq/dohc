@@ -22,7 +22,12 @@ use std::io::{Read, Write};
 pub const FILE_PART_BYTES: usize = 1024 * 1024;
 
 /// The tables a store has once large files are enabled.
-pub(crate) const LARGE_FILE_TABLES: &[&str] = &["file_parts", "file_part_order", "large_files"];
+pub(crate) const LARGE_FILE_TABLES: &[&str] = &[
+    "file_parts",
+    "file_part_order",
+    "large_files",
+    "unfinished_file_moves",
+];
 
 /// Whether [`crate::EngineStore::enable_large_files`] changed this store.
 pub fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageError> {

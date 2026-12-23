@@ -470,6 +470,61 @@ async fn a_move_dohc_did_not_finish_is_undone_when_it_opens() {
     assert_edit_stayed_with_the_film(&here, &relay, edit).await;
 }
 
+/// The move could not be undone, and dohc then recorded the new name itself.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_move_history_has_recorded_since_is_not_undone() {
+    let relay = FakeRelay::start(RelayState::default());
+    let here = film_and_their_files(&relay, &[FILM]).await;
+    let edit = b"\xffcut down";
+    let beside = here.root().join(BESIDE);
+    std::fs::rename(here.root().join(FILM), &beside).unwrap();
+    std::fs::write(&beside, edit).unwrap();
+    here.look().await;
+    assert_eq!(head(&here, "main", BESIDE), Some(sha(edit)));
+    crate::capture_after_switch::store(&here)
+        .execute(
+            "INSERT INTO unfinished_file_moves VALUES (?1, ?2)",
+            [FILM, BESIDE],
+        )
+        .unwrap();
+    pull(&here).await;
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(here.disk(BESIDE), Some(edit.to_vec()));
+    assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
+}
+
+/// A write still waits for the film, but the film was saved again since. What
+/// the write would replace is then an edit like any other.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outdated_write_does_not_follow_a_large_file_that_moves() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = film_and_their_files(&relay, &[FILM]).await;
+    here.create_version("Edited").await;
+    save(&here, FILM, &content(2)).await;
+    here.switch("main").await.unwrap();
+    save(&here, FILM, &content(3)).await;
+    let waits = crate::capture_after_switch::store(&here)
+        .execute(
+            "UPDATE materialization_jobs SET status = 'pending' \
+             WHERE rowid = (SELECT MAX(rowid) FROM materialization_jobs \
+               WHERE target_path = ?1 AND job_id GLOB 'version-switch-*')",
+            [FILM],
+        )
+        .unwrap();
+    assert_eq!(waits, 1);
+    std::fs::write(here.root().join(FILM), content(2)).unwrap();
+    pull(&here).await;
+    here.close().await;
+    here.reopen().await;
+    here.look().await;
+    assert_eq!(here.listing(), [BESIDE, FILM]);
+    assert_eq!(
+        here.disk(BESIDE).map(|bytes| sha(&bytes)),
+        Some(sha(&content(2)))
+    );
+    assert_eq!(head(&here, "main", BESIDE), Some(sha(&content(2))));
+}
+
 /// The film still has older bytes, because a player had it open when History
 /// wanted to write newer ones. They are not an edit, under either name.
 #[cfg(windows)]

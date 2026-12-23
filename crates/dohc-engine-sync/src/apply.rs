@@ -584,6 +584,7 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
     });
     moves.finish(
         store,
+        &envelope.workspace_id,
         matches!(
             &result,
             Ok(TxnOutcome::Committed(_) | TxnOutcome::Crashed { committed: true })
