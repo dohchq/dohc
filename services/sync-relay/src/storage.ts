@@ -184,7 +184,7 @@ import * as agentConnectionStorage from "./storage/agentConnections";
 import * as personalAgentStorage from "./storage/personalAgents";
 import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
-import { canvasShareOf, canvasShareRecipient } from "./storage/canvasShares";
+import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
@@ -1859,7 +1859,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return logStorage.appendLogBatch(this, input);
   }
 
-  createShare(input: { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow }): boolean {
+  createShare(input: Parameters<typeof sharesStorage.createShare>[1]): boolean {
     return sharesStorage.createShare(this, input);
   }
 
@@ -2207,6 +2207,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sharedCollections(shareId: string) {
     return sharedCollections(this, shareId);
+  }
+
+  namedShareRecipient(shareId: string) {
+    return namedShareRecipient(this, shareId);
   }
 
   canvasShareRecipient(shareId: string) {

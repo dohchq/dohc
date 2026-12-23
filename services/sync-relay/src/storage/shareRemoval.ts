@@ -4,7 +4,11 @@ import { randomUUID } from "node:crypto";
 import { notFound, relayError } from "../errors";
 import type { StorageContext } from "./context";
 import type { LinkGrantTransitionResult, SyncRelayShareGrantRow } from "./types";
-import { revokeShareInTransaction, revokeShareGrantInTransaction } from "./shares";
+import {
+  refuseSecondFileShare,
+  revokeShareInTransaction,
+  revokeShareGrantInTransaction,
+} from "./shares";
 import { pauseIncomingWebhooksForWorkspaceSharesInTx } from "./incomingWebhooks";
 import { parseStoredAnyShareSelectorJson } from "../shareFilter";
 import { canvasShareOf, endCanvasRoom, refuseRoomAlone, restoreCanvasRoom } from "./canvasShares";
@@ -171,7 +175,7 @@ export function undoShareRemoval(
     actorUserId: string;
     undoId: string;
     nowMs: number;
-    /** A canvas share's recipient, with the account or email the route looked up. */
+    /** The person the share was made for, with the account or email the route looked up. */
     recipient?: { userId: string | null; email: string | null };
   },
 ): void {
@@ -275,11 +279,24 @@ export function undoShareRemoval(
         .get(credential.credential_id, credential.grant_id);
       if (!retained) throw relayError("conflict", "The original link is no longer available.");
     }
-    for (const grant of grants)
+    for (const { grantId } of grants) {
+      const grant = storage.getShareGrant(grantId)!;
       storage.db
         .prepare(`UPDATE sync_relay_share_grants
       SET status = 'active', revoked_at_ms = NULL, generation = generation + 1 WHERE grant_id = ?`)
-        .run(grant.grantId);
+        .run(grantId);
+      if (grant.principalKind === "link" || grant.parentGrantId !== null) continue;
+      // Undo puts back what was removed, so only a share made since is in its way.
+      refuseSecondFileShare(
+        storage,
+        input.shareId,
+        {
+          userId: grant.principalUserId ?? input.recipient?.userId ?? null,
+          email: grant.principalEmail,
+        },
+        grant.revokedAtMs ?? 0,
+      );
+    }
     restoreCanvasRoom(storage, input.shareId, input.recipient);
     const share = storage.getShare(input.shareId);
     if (share !== null) {

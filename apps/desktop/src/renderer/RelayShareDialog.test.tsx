@@ -1397,6 +1397,22 @@ describe("people and links on one surface", () => {
     expect(within(ana).queryByRole("region", { name: /^Apps for / })).toBeNull();
   });
 
+  it("shows the share a person already has when inviting them again is refused", async () => {
+    const already = "This is already shared with this person. Change its level instead.";
+    bridgeMock.listSharingAccess
+      .mockResolvedValueOnce(sharingAccess([]))
+      .mockResolvedValue(sharingAccess([invitedRow("ana", "ana@dohc.test")]));
+    bridgeMock.createRelayShare.mockRejectedValue(new Error(already));
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    await waitFor(() => expect(bridgeMock.listSharingAccess).toHaveBeenCalled());
+    expect(screen.queryByTestId("share-invited-ana")).toBeNull();
+    await user.type(await screen.findByTestId("share-email"), "ana@dohc.test");
+    await user.click(screen.getByTestId("share-create"));
+    expect(await screen.findByText(already)).toBeTruthy();
+    expect(await screen.findByTestId("share-invited-ana")).toBeTruthy();
+  });
+
   it("removes a person's access from their menu, and hands Undo to the shell", async () => {
     const both = sharingAccess([
       invitedRow("ana", "ana@dohc.test"),
