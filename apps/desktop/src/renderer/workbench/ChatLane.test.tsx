@@ -916,6 +916,37 @@ describe("ChatLane", () => {
     expect(container.querySelector(".dohc-settle")).toBeNull();
   });
 
+  it("settles a message once when its thread is open beside it, even if the thread closes at once", async () => {
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [message({ id: "reply", body: "Here is a plan", authorKind: "agent" })],
+    });
+    const run = {
+      runId: "run-1",
+      threadId: "thread-1",
+      triggerMessageId: "ask",
+      command: "nova reply",
+      startedAtMs: 1_000,
+    };
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({ runs: { reply: run } });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(working);
+    const { container } = render(lane("room-chat", "workspace-a"));
+    await screen.findByText("Here is a plan");
+    fireEvent.click(screen.getByTestId("chats-lane-reply-in-thread"));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(2));
+    const settled = watchSettles(container);
+    bridgeMock.chatRunRecordsForThread.mockResolvedValue({
+      runs: { reply: { ...run, endedAtMs: 2_000, exitCode: 0 } },
+    });
+    bridgeMock.chatDispatchStateForThread.mockResolvedValue(idle);
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 1 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(settled).toEqual(["Here is a plan"]));
+    fireEvent.click(screen.getByRole("button", { name: "Close thread" }));
+    await waitFor(() => expect(screen.getAllByText("Here is a plan")).toHaveLength(1));
+    await act(async () => new Promise((resolve) => setTimeout(resolve, 300)));
+    expect(settled).toHaveLength(1);
+  });
+
   it("offers Undo run in Run details once the run ends, for the run and agent the reply came from", async () => {
     bridgeMock.listChatMessages.mockResolvedValue({
       messages: [

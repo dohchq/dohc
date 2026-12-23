@@ -170,6 +170,12 @@ export function ThreadedChat(props: {
   const threads = useMemo(() => splitThreads(props.messages), [props.messages]);
   const stream = threads.top;
   const streamShown = !(narrow && openRootId !== null);
+  // Opening or closing a thread ends the motion, so the other copy never plays it again.
+  const settling = useRef({ id: props.settledMessageId, openRootId });
+  if (settling.current.id !== props.settledMessageId)
+    settling.current = { id: props.settledMessageId, openRootId };
+  const settledMessageId =
+    settling.current.openRootId === openRootId ? props.settledMessageId : null;
 
   const chatIds = props.chatIds?.join("\n") ?? "";
   useEffect(() => {
@@ -511,7 +517,7 @@ export function ThreadedChat(props: {
             onOpenPath={props.onOpenPath}
             flashMessageId={props.flashMessageId}
             // An open thread shows its first message too, and that copy settles.
-            settledMessageId={props.settledMessageId === openRootId ? null : props.settledMessageId}
+            settledMessageId={settledMessageId === openRootId ? null : settledMessageId}
             reactionControls={props.reactionControls}
             renderMessageFooter={renderStreamFooter}
             rowActions={streamActions}
@@ -573,7 +579,7 @@ export function ThreadedChat(props: {
           rowActions={threadActions}
           listRef={threadListRef}
           flashMessageId={props.flashMessageId}
-          settledMessageId={props.settledMessageId}
+          settledMessageId={settledMessageId}
           working={working && workingRootId === openRootId ? working : null}
           banner={
             streamShown ? undefined : (

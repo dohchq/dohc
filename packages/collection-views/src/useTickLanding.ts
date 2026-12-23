@@ -30,8 +30,8 @@ export function useTickLanding<Box extends Element>(
     const element = box.current;
     // Anything but the tick's own save, such as an undo or a failure, ends the wait.
     if (saving.current || !element || !ticked.delete(element) || !was || status) return;
-    // On a hidden canvas the motion would wait and play when the canvas shows.
-    if (element.checkVisibility?.() === false) return;
+    // Out of sight, the motion would wait and play when the box shows.
+    if (document.hidden || element.checkVisibility?.() === false) return;
     const mark = element.querySelector("svg") ?? element;
     mark.classList.add("dohc-landed");
     window.setTimeout(() => mark.classList.remove("dohc-landed"), LANDING_MS);
