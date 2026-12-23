@@ -1191,8 +1191,20 @@ enum BaseRepairDecision {
 }
 
 impl BaseRepairAnswers {
+    /// How many more repairs this fetch may keep. An `Unchanged` answer
+    /// repairs nothing, so it takes no room. A full fetch then always repairs
+    /// something, and its retry has less left to do.
+    fn room(&self) -> usize {
+        let repairs = self
+            .decisions
+            .iter()
+            .filter(|(_, decision)| *decision != BaseRepairDecision::Unchanged)
+            .count();
+        MAX_BASE_REPAIR_LOOKUPS - repairs
+    }
+
     fn keep(&mut self, signature: String, decision: BaseRepairDecision) -> bool {
-        if self.decisions.len() == MAX_BASE_REPAIR_LOOKUPS {
+        if decision != BaseRepairDecision::Unchanged && self.room() == 0 {
             return false;
         }
         self.decisions.push((signature, decision));
@@ -2042,7 +2054,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         } in chunks
         {
             if let BaseRepairPhase::Fetch(answers) = &phase {
-                let mut available = MAX_BASE_REPAIR_LOOKUPS - answers.decisions.len();
+                let mut available = answers.room();
                 if available == 0 {
                     break;
                 }
@@ -2247,9 +2259,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         && candidates.iter().any(|(_, _, unresolved)| *unresolved)
                     {
                         if touched.contains(&chosen.key.object_id) {
-                            if !answers.keep(signature.clone(), BaseRepairDecision::Unchanged) {
-                                return Ok(Default::default());
-                            }
+                            answers.keep(signature.clone(), BaseRepairDecision::Unchanged);
                             if let Some(base) = proved_unadmitted(candidates, own_relay_bound) {
                                 answers.unadmitted.insert(signature, base);
                             }

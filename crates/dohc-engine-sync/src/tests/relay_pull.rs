@@ -1041,3 +1041,219 @@ fn ydoc_update_index_insert_measurement() {
         }
     }
 }
+
+/// A different first version of `base`'s document, as another device seeds it.
+fn other_device_base(
+    base: &ReplicationEnvelope,
+    origin_seq: i64,
+) -> (ReplicationEnvelope, String, Vec<u8>) {
+    let doc = dohc_engine_collab::Ydoc::wire();
+    doc.plaintext_insert(0, "other base");
+    let bytes = doc.encode_full_state();
+    let sha = dohc_engine_storage::hex_sha256(&bytes);
+    let mut other = base.clone();
+    other.origin_id = "peer".into();
+    other.origin_seq = origin_seq;
+    other.payload["lineageClaimId"] = json!(sha);
+    other.payload["updateBlobSha256"] = json!(sha);
+    (other, sha, bytes)
+}
+
+/// Both devices edit the same page before either sees the other's edit. This
+/// device's edit is still unsent when the other's arrives with the page open.
+/// The page opens again at once, sent or not, and keeps both sides.
+#[test]
+fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() {
+    for sent_before_reopening in [false, true] {
+        let (_scratch, path, mut engine) = open_store();
+        VersionedTextStore::new(&mut engine)
+            .ensure_main_version("ws", "main", 1_000, &NoFaults)
+            .unwrap();
+        seed_identity(&mut engine);
+        let local = seed_base_repair_candidate(&mut engine, "page", "local", 1);
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE ydoc_docs SET base_origin_id='local',base_origin_seq=1",
+                    [],
+                )
+                .map_err(SyncError::persist)?;
+                Ok::<_, SyncError>(())
+            })
+            .unwrap();
+        let (other, other_sha, bytes) = other_device_base(&local, 0);
+        let mut relay = PagedRelay::new([(
+            0,
+            PullResponse {
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops: vec![other],
+                next_cursor: 10,
+                has_more: false,
+            },
+        )]);
+        relay.blobs.insert(other_sha.clone(), bytes);
+        let client = RelaySyncClient::new(relay);
+        client
+            .pull_chat_workspace(
+                &mut engine,
+                &mut dohc_engine_collab::WriterDocCache::new(),
+                "ws",
+                &NoFaults,
+                &AlwaysLive,
+                1_200,
+            )
+            .expect("the open page queues the other device's edit");
+        drop(engine);
+
+        let mut engine = EngineStore::open(&path, 1_300).unwrap();
+        let key = dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap();
+        if sent_before_reopening {
+            engine
+                .write_with(&NoFaults, |tx| {
+                    dohc_engine_collab::record_base_coordinate_in_tx(
+                        tx,
+                        dohc_engine_collab::BaseCoordinateRecord {
+                            key: &key,
+                            lineage_claim_id: local.payload["lineageClaimId"].as_str().unwrap(),
+                            origin_id: "local",
+                            origin_seq: 1,
+                            relay_seq: Some(11),
+                            now_ms: 1_300,
+                        },
+                    )
+                    .map_err(SyncError::corrupt)
+                })
+                .unwrap();
+        }
+        // Opening a page drains what waited for it, and fails if the drain does.
+        let drained = drain_deferred_ydoc_for_key(
+            &mut engine,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            &key,
+            &NoFaults,
+        )
+        .expect("the page opens again");
+        assert_eq!((drained.drained, drained.conflicts_opened), (1, 1));
+        let (lineage, mine, theirs, unsent): (String, String, String, i64) = engine
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT d.lineage_claim_id,c.text,i.text,
+                       (SELECT COUNT(*) FROM replication_log
+                         WHERE origin_id='local' AND origin_seq=1 AND op_kind='ydoc.update')
+                     FROM ydoc_docs d, conflicts f
+                     JOIN blobs c ON c.sha256=f.current_blob_sha256
+                     JOIN blobs i ON i.sha256=f.incoming_blob_sha256
+                     WHERE f.status='open'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+            })
+            .unwrap();
+        assert_eq!(lineage, other_sha, "the edit the relay ordered first wins");
+        assert_eq!(
+            (mine.as_str(), theirs.as_str()),
+            ("local base", "other base")
+        );
+        assert_eq!(unsent, 1, "this device's edit still waits to be sent");
+        assert_eq!(read_pushed_seq(&engine, "ws", "local").unwrap(), -1);
+    }
+}
+
+/// One page of changes touches more documents with unsent bases than one
+/// fetch prepares repairs for, or a full page mixes them with more repairs
+/// than that. The pull must finish, and every retry must repair something.
+#[test]
+fn a_pull_finishes_when_it_touches_more_unsent_pages_than_one_repair_batch() {
+    let over_one_batch = i64::try_from(crate::MAX_BASE_REPAIR_LOOKUPS).unwrap() + 1;
+    let full_page = i64::try_from(crate::MAX_PULL_OPS).unwrap();
+    for (unsent, repairs) in [
+        (over_one_batch, 0),
+        (full_page - over_one_batch, over_one_batch),
+    ] {
+        let (_scratch, _path, mut engine) = open_store();
+        VersionedTextStore::new(&mut engine)
+            .ensure_main_version("ws", "main", 1_000, &NoFaults)
+            .unwrap();
+        seed_identity(&mut engine);
+        let mut ops = Vec::new();
+        let mut blobs = BTreeMap::new();
+        for index in 0..unsent + repairs {
+            // The relay holds nothing at the replaced device's coordinates.
+            let origin = if index < unsent { "local" } else { "replaced" };
+            let object = format!("page-{index:03}");
+            let local = seed_base_repair_candidate(&mut engine, &object, origin, index + 1);
+            let (other, sha, bytes) = other_device_base(&local, index);
+            blobs.insert(sha, bytes);
+            ops.push(other);
+        }
+        engine
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE ydoc_docs SET (base_origin_id,base_origin_seq)=(
+                       SELECT origin_id,origin_seq FROM ydoc_base_relay_candidates c
+                        WHERE c.object_id=ydoc_docs.object_id)",
+                    [],
+                )
+                .map_err(SyncError::persist)?;
+                Ok::<_, SyncError>(())
+            })
+            .unwrap();
+        let mut relay = PagedRelay::new([(
+            0,
+            PullResponse {
+                work_references: Vec::new(),
+                next_reference_after: None,
+                reference_has_more: false,
+                ops,
+                next_cursor: 1_000,
+                has_more: false,
+            },
+        )]);
+        relay.blobs = blobs;
+        for index in unsent..unsent + repairs {
+            relay = relay.with_coordinate("replaced", index + 1, LogCoordinateResponse::Absent);
+        }
+        let client = RelaySyncClient::new(relay);
+        let waiting = |engine: &EngineStore| -> i64 {
+            engine
+                .read_with(|conn| {
+                    conn.query_row(
+                        "SELECT COUNT(*) FROM ydoc_base_relay_candidates",
+                        [],
+                        |row| row.get(0),
+                    )
+                })
+                .unwrap()
+        };
+        let conflicts = loop {
+            let before = waiting(&engine);
+            let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
+            match client.apply_pull(
+                &mut engine,
+                &mut dohc_engine_collab::WriterDocCache::new(),
+                "ws",
+                &page,
+                &NoFaults,
+                &NoLiveLeases,
+                1_200,
+            ) {
+                Err(RelayError::RepairPending) => {
+                    assert!(waiting(&engine) < before, "a retry repaired nothing");
+                }
+                applied => match applied.expect("the page applies") {
+                    SyncPassOutcome::Complete {
+                        conflicts_opened, ..
+                    } => break conflicts_opened,
+                    _ => panic!("the page did not complete"),
+                },
+            }
+        };
+        assert_eq!(
+            conflicts,
+            unsent + repairs,
+            "every page keeps this device's side"
+        );
+    }
+}
