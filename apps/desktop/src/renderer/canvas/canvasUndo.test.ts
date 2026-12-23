@@ -354,6 +354,20 @@ it("undoes a second press from where the thread was saved, once the first could 
   expect(desk.saveThreads).not.toHaveBeenCalled();
 });
 
+it("leaves a web page whose saved start page changed since", async () => {
+  const { does, back, forward, elsewhere, layout } = setup([]);
+  const page = (url: string) =>
+    ({ ...card("c", 0), reference: "browser", browser: { url } }) as Card;
+  elsewhere((l) => restoreCard(l, page("https://example.com/")));
+  does((l) => removeCard(l, "c"));
+  back();
+  await settled();
+  elsewhere((l) => ({ ...l, cards: [page("https://example.com/seeds")] }));
+  forward();
+  await settled();
+  expect(layout().cards).toEqual([page("https://example.com/seeds")]);
+});
+
 it("keeps a search saved between two presses of an arrow key", async () => {
   const { move, back, elsewhere, layout } = setup([]);
   const list = { ...card("c", 0), reference: "A".repeat(43) } as Card;

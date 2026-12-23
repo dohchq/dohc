@@ -1,4 +1,11 @@
-import { isKnownCard, isWorkCard, type Bounds, type Card, type Layout } from "../../canvasLayout";
+import {
+  isBrowserCard,
+  isKnownCard,
+  isWorkCard,
+  type Bounds,
+  type Card,
+  type Layout,
+} from "../../canvasLayout";
 import { movedBack, removeCard, restoreCard, sameBounds, settings } from "../../canvasPlacement";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import { removedCalendar } from "../collections/calendarDateChoice";
@@ -42,11 +49,17 @@ const LIMIT = 100;
 const other = (side: Side): Side => (side === "before" ? "after" : "before");
 const shows = (card: Card) =>
   JSON.stringify([card.reference, isWorkCard(card) ? card.view : undefined]);
-// Whether a list still has the search, filters and sort a step left. A board or calendar fills in its own field.
-const asLeft = (was: Card, now: Card) =>
-  !isWorkCard(was) ||
-  !isWorkCard(now) ||
-  settings({ kind: "table", field: now.view?.field, ...was.view }) === settings(now.view);
+// Whether a widget still has the settings a step left: a list's search, filters and sort, or a web page's start. A
+// board or calendar fills in its own field.
+function asLeft(was: Card, now: Card) {
+  if (isBrowserCard(was) && isBrowserCard(now))
+    return was.browser.url === now.browser.url && was.browser.title === now.browser.title;
+  return (
+    !isWorkCard(was) ||
+    !isWorkCard(now) ||
+    settings({ kind: "table", field: now.view?.field, ...was.view }) === settings(now.view)
+  );
+}
 const unmoved = (a: Bounds | null, b: Bounds | null) => !!a && !!b && sameBounds(a, b);
 
 export function createCanvasUndo(session: WorkspaceSession) {
