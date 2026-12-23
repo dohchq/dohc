@@ -449,6 +449,69 @@ export function createOwnerDatasetCopyRegistry(options: {
     async pendingOfflineWritesForOtherAccount(nextOwnerKey: string): Promise<number> {
       return (await this.pendingOfflineWriteKeysForOtherAccount(nextOwnerKey)).size;
     },
+    // The workspaces whose Collection copies signing in as `nextOwnerKey`
+    // would remove, found as `sweep` finds them, and whether dohc could not
+    // look everywhere the sign-in will. Leaves out what goes either way: copies
+    // of an account that left before, once their removal is owed. A workspace
+    // that is not on this computer now can't be looked in.
+    async copiesSignInRemoves(
+      nextOwnerKey: string,
+    ): Promise<{ workspaces: string[]; unchecked: boolean }> {
+      await barrier.catch(() => undefined);
+      if (!loaded) await load();
+      const tag = ownerTag(nextOwnerKey),
+        leaving = account && account !== tag ? account : null,
+        keep = account === undefined ? tag : null,
+        gone = new Set(departed);
+      if (leaving) gone.add(leaving);
+      gone.delete(tag);
+      let listed: string[] = [],
+        unchecked = false;
+      if (leaving || keep) {
+        try {
+          listed = options.workspaces();
+        } catch {
+          unchecked = true;
+        }
+      }
+      const copiesIn = (roots: Iterable<string>) =>
+        [...roots].map((root) => join(resolve(root), ...COPIES));
+      const known = [...left.keys(), ...copiesIn(requested)];
+      // Signed in, the session ends first, which looks in the known folders for
+      // accounts that left before, even the one signing in, and forgets them.
+      const sweeps =
+        ownerKey === null
+          ? [{ paths: [...known, ...copiesIn(listed)], gone, keep }]
+          : [
+              { paths: known, gone: departed, keep: null },
+              { paths: copiesIn(listed), gone, keep },
+            ];
+      const workspaces = new Set<string>();
+      for (const sweep of sweeps)
+        for (const path of new Set(sweep.paths)) {
+          try {
+            const folders = await foldersOf(path, sweep.gone, sweep.keep);
+            if (folders === "missing") continue;
+            for (const folder of folders) {
+              const owner = tagOf(basename(folder));
+              // dohc opens no copy without a tag, so no one can read those now.
+              if (owner === null) continue;
+              // A returning account takes back its own folders recorded for removal.
+              if (owner === tag && !sweep.gone.has(tag)) continue;
+              if (departed.has(owner) && (owed || left.has(path) || left.has(folder))) continue;
+              const found = await realFolder(folder);
+              if (!found || found === "missing" || !found.real) continue;
+              // A folder with no database holds no records, such as the saved list's.
+              if (await orMissing(lstat(join(found.folder, "replica.sqlite"))))
+                workspaces.add(placeOf(path)!.root);
+            }
+          } catch {
+            unchecked = true;
+          }
+        }
+      const removes = leaving !== null || keep !== null || departed.size > 0;
+      return { workspaces: [...workspaces], unchecked: unchecked && removes };
+    },
     // The workspaces where dohc could not remove a folder, and whether it
     // could not read its record of them.
     leftover,

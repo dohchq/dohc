@@ -6,6 +6,7 @@ import {
   readdir,
   readFile,
   realpath,
+  rename,
   rm,
   symlink,
   writeFile,
@@ -22,6 +23,7 @@ const files = vi.hoisted(() => ({
   removed: [] as string[],
   busy: new Set<string>(),
   unreadable: new Set<string>(),
+  unlistable: new Set<string>(),
   // Holds the next read of a file whose name ends so, until the test lets it go.
   hold: null as { name: string; reached(): void; until: Promise<void> } | null,
   // Holds the next folder made inside this one, until the test lets it go.
@@ -52,6 +54,11 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       }
       return actual.mkdir(...args);
     }) as typeof actual.mkdir,
+    readdir: (async (...args: Parameters<typeof actual.readdir>) => {
+      if (files.unlistable.has(String(args[0])))
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      return actual.readdir(...args);
+    }) as typeof actual.readdir,
     rm: async (...args: Parameters<typeof actual.rm>) => {
       if (files.busy.has(String(args[0]))) {
         throw Object.assign(
@@ -68,6 +75,7 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   files.busy.clear();
   files.unreadable.clear();
+  files.unlistable.clear();
   for (const close of cleanups.splice(0).reverse()) await close();
   vi.clearAllMocks();
 });
@@ -238,6 +246,163 @@ it("removes the copies when a different account signs in, so no one reads them s
   await expect(
     f.registry.get({ ...f.input, lifetime: new AbortController().signal }),
   ).rejects.toThrow(/owner changed/);
+});
+const third = datasetCopyOwnerKey({ serverUrl: "https://account", userId: "third" });
+const nothingToAsk = { workspaces: [], unchecked: false };
+async function withRecords(f: Awaited<ReturnType<typeof fixture>>) {
+  await f.registry.get(f.input);
+  const { directory } = mocks.open.mock.calls[0]![0] as { directory: string };
+  await writeFile(join(directory, "replica.sqlite"), "records");
+  return { directory, kept: () => readdir(dirname(directory)) };
+}
+it("names the workspaces whose copies a sign-in removes, and no others", async () => {
+  const f = await fixture(),
+    named = { workspaces: [f.input.rootPath], unchecked: false };
+  await f.registry.get(f.input);
+  // A folder with no records in it, such as the saved list's, is nothing to lose.
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
+  const { directory, kept } = await withRecords(f);
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual(nothingToAsk);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(named);
+  await f.registry.credentialsChanged(null);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(named);
+  // The same answer after a restart, from the record.
+  const next = restart(f.record, [f.input.rootPath]);
+  expect(await next.copiesSignInRemoves(other)).toEqual(named);
+  // Asking removed nothing. Signing in removes what it named.
+  expect(await kept()).toEqual([basename(directory)]);
+  await next.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([]);
+  expect(await next.copiesSignInRemoves(f.input.ownerKey)).toEqual(nothingToAsk);
+});
+it("names no copies a sign-in keeps, and every other account's when the record can't be read", async () => {
+  const f = await fixture();
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  // This record names another account as the last one here, so a sign-in keeps this copy.
+  await writeFile(f.record, JSON.stringify({ folders: [], account: "0123456789abcdef" }));
+  const keeping = restart(f.record, [f.input.rootPath]);
+  expect(await keeping.copiesSignInRemoves(third)).toEqual(nothingToAsk);
+  await keeping.credentialsChanged(third, "https://relay");
+  expect(await kept()).toEqual([basename(directory)]);
+  files.unreadable.add(f.record);
+  const unread = restart(f.record, [f.input.rootPath]);
+  expect(await unread.copiesSignInRemoves(other)).toEqual({
+    workspaces: [f.input.rootPath],
+    unchecked: false,
+  });
+  await unread.credentialsChanged(other, "https://relay").catch(() => undefined);
+  expect(await kept()).toEqual([]);
+});
+it("says it couldn't check when the workspaces can't be listed, and only if an account would leave", async () => {
+  let listed = false;
+  const f = await fixture({
+    workspaces: (rootPath) => {
+      if (!listed) throw Error("The workspace list can't be read.");
+      return [rootPath];
+    },
+  });
+  const { kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual({ workspaces: [], unchecked: true });
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual(nothingToAsk);
+  // The copies it couldn't see go once the list reads again.
+  listed = true;
+  await f.registry.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([]);
+});
+it("names the copies of an account that left while their workspace wasn't listed", async () => {
+  const roots: string[] = [];
+  const f = await fixture({ workspaces: () => roots });
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([basename(directory)]);
+  roots.push(f.input.rootPath);
+  expect(await f.registry.copiesSignInRemoves(third)).toEqual({
+    workspaces: [f.input.rootPath],
+    unchecked: false,
+  });
+  // Cancelling can't keep a copy whose removal is owed already, so it isn't named.
+  files.busy.add(directory);
+  await f.registry.credentialsChanged(third, "https://relay").catch(() => undefined);
+  expect(await kept()).toEqual([basename(directory)]);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
+});
+it("names a workspace that was away at the sign-out and is no longer listed", async () => {
+  const f = await fixture({ workspaces: () => [] });
+  const { kept } = await withRecords(f);
+  const away = `${f.input.rootPath}-away`;
+  await rename(f.input.rootPath, away);
+  await f.registry.credentialsChanged(null);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
+  await rename(away, f.input.rootPath);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual({
+    workspaces: [f.input.rootPath],
+    unchecked: false,
+  });
+  await f.registry.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([]);
+});
+it("names an earlier account's copy that ending this session removes, even as that account returns", async () => {
+  const roots: string[] = [];
+  const f = await fixture({ workspaces: () => roots });
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(other, "https://relay");
+  roots.push(f.input.rootPath);
+  // The account signed in now looks at its own list there, which keeps no records.
+  await f.registry
+    .savedList({ ...f.input, ownerKey: other })
+    .read()
+    .catch(() => undefined);
+  expect(await kept()).toContain(basename(directory));
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual({
+    workspaces: [f.input.rootPath],
+    unchecked: false,
+  });
+  // The account signed in now, signing in again, removes it too, so a failed look still asks.
+  files.unlistable.add(dirname(await realpath(directory)));
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual({ workspaces: [], unchecked: true });
+  files.unlistable.clear();
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(f.input.ownerKey, "https://relay");
+  expect(await kept()).not.toContain(basename(directory));
+});
+it("doesn't name a returning account's own copy that didn't close, which it takes back", async () => {
+  const f = await fixture();
+  mocks.open.mockImplementationOnce(async () => ({
+    close: vi.fn(async () => {
+      throw Error("The copy didn't close.");
+    }),
+  }));
+  const { directory, kept } = await withRecords(f);
+  await f.registry.credentialsChanged(null).catch(() => undefined);
+  expect(JSON.parse(await readFile(f.record, "utf8")).folders).toEqual([directory]);
+  expect(await f.registry.copiesSignInRemoves(f.input.ownerKey)).toEqual(nothingToAsk);
+  await f.registry.credentialsChanged(f.input.ownerKey, "https://relay").catch(() => undefined);
+  expect(await kept()).toEqual([basename(directory)]);
+  // Quitting raises the failed close once.
+  await expect(f.registry.closeAll()).rejects.toThrow("The copy didn't close.");
+});
+it("doesn't name a workspace forgotten while signed in, whose copy a sign-in keeps", async () => {
+  const f = await fixture({ workspaces: () => [] });
+  const { directory, kept } = await withRecords(f);
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
+  await f.registry.credentialsChanged(null);
+  await f.registry.credentialsChanged(other, "https://relay");
+  expect(await kept()).toEqual([basename(directory)]);
+});
+it("doesn't name a copy swapped for a link, which a sign-in leaves alone", async () => {
+  const f = await fixture();
+  const { directory } = await withRecords(f);
+  await f.registry.credentialsChanged(null);
+  const elsewhere = await mkdtemp(join(tmpdir(), "dohc-copy-registry-link-"));
+  cleanups.push(() => rm(elsewhere, { recursive: true, force: true }));
+  await writeFile(join(elsewhere, "replica.sqlite"), "someone else's");
+  await rm(directory, { recursive: true });
+  await symlink(elsewhere, directory, "junction");
+  expect(await f.registry.copiesSignInRemoves(other)).toEqual(nothingToAsk);
 });
 it.skipIf(process.platform === "win32").each(["writable by others", "hard-linked"])(
   "does not open a replica database that is %s",
