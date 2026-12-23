@@ -1,0 +1,76 @@
+# Runs the release candidate's own server bundle and packaged apps on throwaway runners, with made-up
+# accounts only. This file lives only on the drive/release-candidate branch and never merges. The job that
+# runs the server holds no repository secrets. Addresses, codes and evidence leave the runners sealed.
+name: Release candidate tests
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['rc/run.json']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: rc-tests
+env:
+  RC: 8bdcefa54e9b96070a815b5b1985249764cd5160
+  GH_TOKEN: ${{ github.token }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      clients: ${{ steps.plan.outputs.clients }}
+      names: ${{ steps.plan.outputs.names }}
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - id: plan
+        run: |
+          echo "clients=$(jq -c .clients rc/run.json)" >> "$GITHUB_OUTPUT"
+          echo "names=$(jq -r '[.clients[].name]|join(" ")' rc/run.json)" >> "$GITHUB_OUTPUT"
+  server:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with: { node-version-file: .node-version }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: rc-server-bundle
+          run-id: 51381570766
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+      - name: Start the server behind a temporary address
+        run: QUOTA="$(jq -r .quotaBytes rc/run.json)" bash rc/server-up.sh
+      - name: Seal the address for each test machine
+        run: node rc/share-note.mjs seal "$RUNNER_TEMP/sealed" ${{ needs.plan.outputs.names }}
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: rc-note, path: '${{ runner.temp }}/sealed', if-no-files-found: error }
+      - name: Keep the server up for the tests
+        run: |
+          export WAIT_MINUTES="$(jq -r .holdMinutes rc/run.json)"
+          names=(); for name in ${{ needs.plan.outputs.names }}; do names+=("rc-result-$name"); done
+          [[ "$(jq -r .lane rc/run.json)" == true ]] && names+=(rc-result-lane)
+          node rc/share-note.mjs wait "$RUNNER_TEMP/none" "${names[@]}"
+      - name: Close the address and remove the server
+        if: always()
+        run: |
+          set +e
+          work="$RUNNER_TEMP/rc"
+          mkdir -p "$RUNNER_TEMP/logs" && cp "$work"/*.log "$RUNNER_TEMP/logs/"
+          for c in $(docker ps -aq); do docker logs "$c" > "$RUNNER_TEMP/logs/$(docker inspect -f '{{.Name}}' "$c" | tr -d /).log" 2>&1; done
+          docker stats --no-stream > "$RUNNER_TEMP/logs/stats.txt" 2>&1
+          tar -czf "$RUNNER_TEMP/logs.tgz" -C "$RUNNER_TEMP" logs
+          mkdir -p "$RUNNER_TEMP/server-sealed"
+          node rc/seal.mjs seal rc/lane.pub.pem "$RUNNER_TEMP/logs.tgz" "$RUNNER_TEMP/server-sealed/server-logs.sealed"
+          kill "$(cat "$work/tunnel.pid")"; sleep 3; kill -9 "$(cat "$work/tunnel.pid")" 2>/dev/null
+          docker ps -aq | xargs -r docker rm -f > /dev/null
+          pgrep -x cloudflared > /dev/null && { echo "::error::The tunnel still runs."; exit 1; }
+          code="$(curl -s -o /dev/null -m 20 -w '%{http_code}' "$(cat "$work/origin")/.well-known/dohc-server")"
+          echo "The old address now answers with status $code"; [[ "$code" != 200 ]]
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: rc-server-logs, path: '${{ runner.temp }}/server-sealed' }
