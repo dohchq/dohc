@@ -1038,7 +1038,8 @@ export function isOwnerSaveOfUnhostedNote(
   const stored = storage.db
     .prepare(
       `SELECT f.blob_sha256,l.origin_id,l.recorded_at_ms,json_extract(l.payload_json,'$.objectId') AS object_id
-        FROM sync_relay_current_files f JOIN sync_relay_log l ON l.relay_seq=f.state_relay_seq
+        FROM sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+        JOIN sync_relay_log l ON l.relay_seq=f.state_relay_seq
         WHERE f.workspace_id=? AND f.version_id='main' AND f.path=?`,
     )
     .get(workspaceId, path);

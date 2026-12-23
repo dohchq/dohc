@@ -154,6 +154,25 @@ export function inspect<T>(dbPath: string, query: (db: InspectionDatabase) => T)
   }
 }
 
+/** The statements whose plan reads every current file of a workspace instead of looking one up. */
+export function fileWalks(
+  db: { prepare(sql: string): { all(): Record<string, unknown>[] } },
+  statements: Iterable<string>,
+): string[] {
+  return [...new Set(statements)].filter(
+    (sql) =>
+      sql.includes("sync_relay_current_files") &&
+      db
+        .prepare("EXPLAIN QUERY PLAN " + sql)
+        .all()
+        .some(({ detail }) =>
+          /^SCAN (?:f|sync_relay_current_files)\b|sync_relay_current_files\w* \(workspace_id=\?(?: AND version_id=\?)?\)/u.test(
+            String(detail),
+          ),
+        ),
+  );
+}
+
 // A deleted message's digests are for retries only. A reader who joins later
 // could check a guessed message against one, so no answer holds one, and no
 // message in it names a digest field. File ops name blob digests, as they should.
