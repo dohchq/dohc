@@ -66,6 +66,7 @@ import { createLargeFiles } from "./workspaces/largeFiles";
 import { createDescribeWorkReferencesHandler } from "./ipc/workLinksIpc";
 import { parseWorkLinkUrl } from "@dohc/workspace-contracts/work-links";
 import { workspaceHistoryPersonIsNamed } from "./ipc/recordHistoryIpc";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "./ipc/joinedAccountWords";
 import { otherAccountOpen, SharedDocumentWaitingError } from "./ipc/sharedDocumentOpenState";
 import { net, clipboard } from "electron";
 import { writeWorkspaceFilesAs } from "./workspaces/workspaceFileWrites";
@@ -787,9 +788,11 @@ import {
 } from "./workspaces/shareViewMarker";
 import {
   joinedByAccount,
+  receivedShareSignIn,
   shareViewTakesPosts,
   writableLocalHome,
   shareViewWriteLevel,
+  shareViewWriterOf,
   shareViewWriteScopeOf,
   workspaceCreateOffers,
   workspaceWriteRefusal,
@@ -890,6 +893,7 @@ import { createShareSkipRecorder } from "./workspaces/shareSkipRecorder";
 import {
   AUTOMATION_SERVER_INSTALL_ID,
   RelayUnauthorizedError,
+  SharedFileReadOnlyError,
   ShareUnavailableError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
@@ -5627,6 +5631,9 @@ async function createShareViewRecord(
         await warmCredentialCache();
         operation.assertCurrent();
         const credentials = cachedCredentials;
+        // Another account is never asked about this share's access.
+        if (sharedViewOf(operation.workspace.workspaceId)?.writer === "other")
+          throw new SharedFileReadOnlyError(JOINED_BY_ANOTHER_ACCOUNT);
         if (
           !credentials?.relayUrl ||
           (resolved.relayUrl && !relayUrlsMatch(resolved.relayUrl, credentials.relayUrl))
@@ -9130,14 +9137,11 @@ const engineYDocSessionIpc = createEngineYDocSessionIpc({
       });
     if (marker && !shareViewIdentityIsIntact(marker))
       throw new SharedDocumentWaitingError({ state: "failed", message: SHARE_VIEW_REOPEN_MESSAGE });
-    // A joined page edits only as the account that joined; the workspace's notice offers Switch account.
-    if (
-      marker &&
-      recordedShareSelector(marker.grantedSelector)?.wholeWorkspace === true &&
-      !joinedByAccount(marker, credentials)
-    ) {
+    // A shared page edits only as the account that received it.
+    if (marker && shareViewWriterOf(marker, credentials) === "other")
       throw new SharedDocumentWaitingError(otherAccountOpen(credentials.email));
-    }
+    if (marker && recordedShareSelector(marker.grantedSelector)?.wholeWorkspace === true)
+      throw new SharedDocumentWaitingError({ state: "access-ended", message: MEMBERSHIP_ENDED });
     if (
       !marker ||
       !marker.relayUrl ||
@@ -12794,6 +12798,10 @@ function registerIpcHandlers(): AgentDoors {
     }
   >({
     stateDir,
+    receivedByAnotherAccount: async (workspace) => {
+      await warmCredentialCache();
+      return sharedViewOf(workspace.workspaceId)?.writer === "other";
+    },
     hostFor: personalAppsFor,
     data: datasetDependencies.namedDataForWorkspace,
     withAdapter: ownerPublicationDependencies.withAdapter,
@@ -13753,7 +13761,12 @@ function registerIpcHandlers(): AgentDoors {
     relayPress: async (operation, input) => {
       await warmCredentialCache();
       operation.assertCurrent();
-      const credentials = cachedCredentials;
+      const marker = operation.workspace.shareView;
+      // The account can have changed since the button was checked.
+      const credentials = receivedShareSignIn(
+        isRecordValue(marker) ? marker : {},
+        cachedCredentials,
+      );
       const generation = credentialCacheGeneration;
       const session =
         "session" in operation
@@ -13763,17 +13776,10 @@ function registerIpcHandlers(): AgentDoors {
         operation.workspace.workspaceId,
         operation.workspace.attachmentId,
       );
-      const marker = operation.workspace.shareView;
       const shareId =
         isRecordValue(marker) && typeof marker.shareId === "string" ? marker.shareId : null;
-      const shareRelayUrl =
-        isRecordValue(marker) && typeof marker.relayUrl === "string" ? marker.relayUrl : null;
-      if (!credentials?.relayUrl) throw new Error("Sign in to your server first.");
       if (shareId === null)
         throw new Error("This shared view has lost its share. Open it again with its share code.");
-      if (shareRelayUrl !== null && !relayUrlsMatch(credentials.relayUrl, shareRelayUrl)) {
-        throw new Error("Sign in to the server this share came from.");
-      }
       await automationPressRelay({
         baseUrl: normalizeServerUrl(credentials.relayUrl),
         token: credentials.token,
@@ -13792,12 +13798,11 @@ function registerIpcHandlers(): AgentDoors {
       const credentials = cachedCredentials;
       const shareId =
         isRecordValue(marker) && typeof marker.shareId === "string" ? marker.shareId : null;
-      const relayUrl =
-        isRecordValue(marker) && typeof marker.relayUrl === "string" ? marker.relayUrl : null;
       if (
         !credentials?.relayUrl ||
+        !isRecordValue(marker) ||
         shareId === null ||
-        (relayUrl !== null && !relayUrlsMatch(credentials.relayUrl, relayUrl))
+        shareViewWriterOf(marker, credentials) === "other"
       ) {
         return input.map(() => ({ kind: "unchecked", reason: SHARED_BUTTON_UNCHECKED }));
       }
@@ -14025,7 +14030,6 @@ function registerIpcHandlers(): AgentDoors {
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles,
     receivedShareEngine,
-    joinedByAnotherAccount: (workspaceId) => sharedViewOf(workspaceId)?.writer === "other",
   });
   shareDirectWrites = shareProposalsIpc;
   registerOperations(operationBoundary, shareProposalOperations, shareProposalsIpc.handlers);

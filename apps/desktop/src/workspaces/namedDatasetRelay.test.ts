@@ -159,7 +159,7 @@ it("keeps two named recipients' projected pages isolated over real HTTP, through
       await registry.credentialsChanged(owner);
       const shareView = {
         shareId: "s",
-        recipientUserId: "recipient",
+        recipientUserId: user,
         relayUrl: origin,
         grantedSelector: { paths: ["app"], versionId: null, access: "view" },
       };

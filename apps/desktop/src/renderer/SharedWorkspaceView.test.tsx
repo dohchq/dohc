@@ -206,9 +206,9 @@ const withShare = (shareView: Partial<NonNullable<WorkspaceSummary["shareView"]>
 const NO_EDIT = "This share does not have Edit access.";
 
 const fakes = new Map<string, ReturnType<typeof vi.fn>>();
-const cloudListeners = new Set<(event: { phase: "settled" | "starting" }) => void>();
+const cloudListeners = new Set<(event: { phase: "changing" | "ready" }) => void>();
 let files = ["Notes.md", "Plan/Board.excalidraw"];
-let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
+const UNCHANGED = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult => ({
   ok: true,
   status: "unchanged",
   changedPaths: 0,
@@ -217,6 +217,7 @@ let refreshResult = (_payload: RefreshSharedViewPayload): RefreshSharedViewResul
   refusedOps: 0,
   refusedDetail: null,
 });
+let refreshResult = UNCHANGED;
 const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
   listWorkspaceFiles: async () => ({
@@ -228,7 +229,7 @@ const known: Record<string, (...args: never[]) => unknown> = {
   checkSharedViewAccess: async () => ({ status: "unverified" }),
   sharedRoom: async () => ({ room: null }),
   refreshSharedView: async (payload: RefreshSharedViewPayload) => refreshResult(payload),
-  onCloudSessionChanged: (listener: (event: { phase: "settled" | "starting" }) => void) => {
+  onCloudSessionChanged: (listener: (event: { phase: "changing" | "ready" }) => void) => {
     cloudListeners.add(listener);
     return () => cloudListeners.delete(listener);
   },
@@ -271,6 +272,7 @@ beforeEach(() => {
   mocks.collectionProps = null;
   cloudListeners.clear();
   files = ["Notes.md", "Plan/Board.excalidraw"];
+  refreshResult = UNCHANGED;
   mocks.writeAccess.mockClear();
   window.dohcDesktop = new Proxy(
     {},
@@ -421,89 +423,146 @@ it("opens a section link at that section, and the next open at the top", async (
   expect(inspector().dataset.heading).toBeUndefined();
 });
 
-it("marks a joined workspace's pages with the level its owner set, and a received share's with none", async () => {
-  const cases: Array<[WorkspaceSummary, string | undefined, string | undefined]> = [
-    [withShare({ access: "view", membership: true }), "View only", "Grace lets members view only"],
-    [
-      withShare({ access: "comment", membership: true }),
-      "Can comment",
-      "Grace lets members comment",
-    ],
-    [
-      withShare({ access: "edit", membership: true, ended: true }),
-      "Read-only",
-      "Your membership ended. This copy stays on this computer.",
-    ],
-    [withShare({ access: "edit", membership: true }), undefined, undefined],
-    [withShare({ access: "view" }), undefined, undefined],
-  ];
-  for (const [workspace, label, title] of cases) {
-    const view = render(show(workspace));
-    fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-    await waitFor(() => expect(inspector().dataset.level).toBe(label));
-    expect(inspector().getAttribute("title") ?? undefined).toBe(title);
-    view.unmount();
-  }
-
+it("only reads a copy left from a membership, and says why, before any check", async () => {
   fake("cloudStatus").mockResolvedValue({
     connected: true,
-    email: "other@dohc.test",
-    joinedBySignedInAccount: false,
+    email: "member@dohc.test",
+    joinedBySignedInAccount: true,
   });
-  render(show(withShare({ access: "edit", membership: true })));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-  await waitFor(() => expect(inspector().dataset.level).toBe("Read-only"));
-  expect(inspector().getAttribute("title")).toBe("Signed in as another account");
+  for (const ended of [false, true]) {
+    const view = render(
+      show(withShare({ access: "edit", membership: true, canSendChanges: true, ended })),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+    await waitFor(() => expect(called("cloudStatus").length).toBeGreaterThan(0));
+    const words = "Your membership ended. This copy stays on this computer.";
+    expect(inspector().dataset.editable).toBe("false");
+    expect(inspector().dataset.level).toBe("Read-only");
+    expect(inspector().getAttribute("title")).toBe(words);
+    expect(screen.getByTestId("shared-view-banner").textContent).toContain(words);
+    expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
+    expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, "Your membership ended.");
+    view.unmount();
+  }
 });
 
-it("scopes cloudStatus to workspaceId for joined workspaces and enforces joinedBySignedInAccount", async () => {
-  const joined = withShare({
-    access: "edit",
-    membership: true,
+const RECIPIENT = { connected: true, email: "me@dohc.test", joinedBySignedInAccount: true };
+const ANOTHER = { connected: true, email: "other@dohc.test", joinedBySignedInAccount: false };
+const sessionChanged = (phase: "changing" | "ready" = "ready") =>
+  act(() => {
+    for (const listener of cloudListeners) listener({ phase });
   });
-  let resolveCloud!: (value: unknown) => void;
-  fake("cloudStatus").mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        resolveCloud = resolve;
-      }),
-  );
-  const view = render(show(joined));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+const banner = () => screen.getByTestId("shared-view-banner").textContent;
 
-  // While membership account verification is pending, writing stays fail-closed.
+it("reads a received share only while another account is signed in, and edits again when its own returns", async () => {
+  let answer!: (value: unknown) => void;
+  fake("cloudStatus").mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+  render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  // Until this computer says who is signed in.
   expect(called("cloudStatus")).toEqual([[{ workspaceId: ID }]]);
   expect(inspector().dataset.editable).toBe("false");
-
-  // Invited account signed in -> editing enabled.
-  await act(async () => {
-    resolveCloud({
-      connected: true,
-      email: "member@dohc.test",
-      joinedBySignedInAccount: true,
-    });
-  });
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, "Checking which account is signed in…");
+  await act(async () => answer(RECIPIENT));
   await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
-  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+  expect(screen.getByTestId("shared-view-send-changes")).toBeTruthy();
 
-  // Another account signed in -> writes revoked and account mismatch shown.
-  fake("cloudStatus").mockResolvedValueOnce({
-    connected: true,
-    email: "other@dohc.test",
-    joinedBySignedInAccount: false,
+  fake("cloudStatus").mockResolvedValue(ANOTHER);
+  sessionChanged();
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  const refusal =
+    "This computer is signed in as other@dohc.test, not the account the owner invited.";
+  expect(banner()).toContain(`${refusal} This copy is read-only until that account signs in.`);
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, refusal);
+  expect(screen.queryByTestId("shared-view-send-changes")).toBeNull();
+
+  fake("cloudStatus").mockResolvedValue(RECIPIENT);
+  sessionChanged();
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  expect(banner()).not.toContain("other@dohc.test");
+  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
+});
+
+it.each([
+  ["another account was signed in", async () => ANOTHER],
+  ["the first account check failed", async () => Promise.reject(new Error("unreadable"))],
+])("opens a list once the account the share came to is back, after %s", async (_why, first) => {
+  files = [...files, "Volunteers/dataset.json"];
+  fake("cloudStatus").mockImplementation(first);
+  fake("dataset").mockRejectedValue(new Error("another account"));
+  render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Volunteers/dataset.json" }));
+  await waitFor(() => expect(called("cloudStatus").length).toBe(1));
+
+  // The new sign-in is saved, but main can't read lists with it yet.
+  fake("cloudStatus").mockResolvedValue(RECIPIENT);
+  sessionChanged("changing");
+  await act(async () => undefined);
+  expect(screen.queryByTestId("collection")).toBeNull();
+
+  fake("dataset").mockResolvedValue({
+    kind: "list",
+    datasets: [
+      {
+        datasetId: "ds",
+        datasetPath: "Volunteers/dataset.json",
+        tables: [{ tableId: "people", name: "Volunteers" }],
+      },
+    ],
+    nextCursor: null,
   });
-  view.rerender(
-    show({
-      ...joined,
-      workspaceId: "share-workspace-other",
-    }),
-  );
+  sessionChanged();
+  expect((await screen.findByTestId("collection")).dataset.path).toBe("Volunteers/dataset.json");
+});
+
+it("keeps the last answer when a later account check is slow or fails", async () => {
+  let late!: (value: unknown) => void;
+  fake("cloudStatus")
+    .mockResolvedValueOnce(RECIPIENT)
+    .mockImplementationOnce(() => new Promise((resolve) => (late = resolve)))
+    .mockResolvedValueOnce(ANOTHER)
+    .mockRejectedValueOnce(new Error("relay unreachable"));
+  render(show(withShare({ access: "edit" })));
   fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  sessionChanged();
+  expect(inspector().dataset.editable).toBe("true");
+  sessionChanged();
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
+  // An earlier check that answers late changes nothing.
+  await act(async () => late(RECIPIENT));
+  expect(inspector().dataset.editable).toBe("false");
+  sessionChanged();
   await waitFor(() =>
-    expect(screen.getByTestId("shared-view-banner").textContent).toContain("other@dohc.test"),
+    expect(screen.getByTestId("notices").textContent).toContain(
+      "dohc could not check which account is signed in.",
+    ),
   );
   expect(inspector().dataset.editable).toBe("false");
-  expect(called("cloudStatus")).toContainEqual([{ workspaceId: "share-workspace-other" }]);
+});
+
+it("asks for a damaged copy to be opened again, whoever is signed in", async () => {
+  fake("cloudStatus").mockResolvedValue(ANOTHER);
+  render(show(withShare({ access: "edit", damaged: true, recipientUserId: undefined })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(called("cloudStatus").length).toBeGreaterThan(0));
+  await act(async () => undefined);
+  expect(banner()).toContain("This share must be reopened.");
+  expect(banner()).not.toContain("other@dohc.test");
+});
+
+it("lets the person who received a share edit when the first account check fails", async () => {
+  fake("cloudStatus").mockRejectedValue(new Error("relay unreachable"));
+  render(show(withShare({ access: "edit" })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
+  // Trying again doesn't take editing back while it waits.
+  let retried!: (value: unknown) => void;
+  fake("cloudStatus").mockImplementationOnce(() => new Promise((resolve) => (retried = resolve)));
+  sessionChanged();
+  expect(inspector().dataset.editable).toBe("true");
+  await act(async () => retried(ANOTHER));
+  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
 });
 
 it("surfaces skippedOutsideShare and morePending when sending share changes", async () => {
@@ -585,108 +644,6 @@ it("keeps earlier declines visible beside the latest mixed result", async () => 
   expect(screen.getByTestId("shared-view-banner").textContent).toContain(
     "1 earlier proposal with declined files",
   );
-});
-
-it("shows Send changes for Edit workspace members and folder-rule Edit members, respecting per-path reach", async () => {
-  fake("cloudStatus").mockResolvedValue({
-    connected: true,
-    email: "member@dohc.test",
-    joinedBySignedInAccount: true,
-  });
-  fake("submitShareChanges").mockResolvedValue({
-    ok: true,
-    submitted: 1,
-    capturedLocalChanges: 0,
-    skippedOutsideShare: 0,
-    morePending: false,
-  });
-
-  // 1. Edit workspace member gets Send changes in the banner.
-  const editMember = withShare({ access: "edit", membership: true, canSendChanges: true });
-  const view = render(show(editMember));
-  await screen.findByRole("button", { name: "Notes.md" });
-  const sendBtn = await screen.findByTestId("shared-view-send-changes");
-  fireEvent.click(sendBtn);
-  await waitFor(() => expect(called("submitShareChanges")).toContainEqual([{ workspaceId: ID }]));
-
-  // 2. View member with an Edit folder rule gets Send changes and per-path editability.
-  const folderEditMember = withShare({
-    access: "view",
-    membership: true,
-    canSendChanges: true,
-    fileLevels: {
-      rootLevel: "view",
-      folders: [{ path: "Plan", level: "edit" }],
-    },
-  });
-  view.rerender(show(folderEditMember));
-  await waitFor(() => expect(screen.getByTestId("shared-view-send-changes")).toBeTruthy());
-  fireEvent.click(screen.getByRole("button", { name: "Notes.md" }));
-  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
-  expect(inspector().dataset.level).toBe("View only");
-  // Selecting a read-only file must NOT cancel workspace-wide Collection field writes.
-  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
-  fireEvent.click(screen.getByRole("button", { name: "Plan/Board.excalidraw" }));
-  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
-  // A page its folder lets members edit says no level, so its Edit toggle stays.
-  expect(inspector().dataset.level).toBeUndefined();
-  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, null);
-});
-
-it("stays fail-closed during cloud session refresh and reports cloudStatus failures on joined workspaces", async () => {
-  const joined = withShare({
-    access: "edit",
-    membership: true,
-  });
-  let resolveRefresh!: (value: unknown) => void;
-  fake("cloudStatus")
-    .mockResolvedValueOnce({
-      connected: true,
-      email: "member@dohc.test",
-      joinedBySignedInAccount: true,
-    })
-    .mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveRefresh = resolve;
-        }),
-    )
-    .mockRejectedValueOnce(new Error("relay unreachable"));
-
-  render(show(joined));
-  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
-  await waitFor(() => expect(inspector().dataset.editable).toBe("true"));
-
-  // Account session changes on the SAME workspace: fail closed while refresh is in flight.
-  act(() => {
-    for (const listener of cloudListeners) listener({ phase: "settled" });
-  });
-  await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
-  expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, "Checking which account is signed in…");
-
-  // Refresh reports another account -> writes stay revoked with account mismatch.
-  await act(async () => {
-    resolveRefresh({
-      connected: true,
-      email: "other@dohc.test",
-      joinedBySignedInAccount: false,
-    });
-  });
-  await waitFor(() =>
-    expect(screen.getByTestId("shared-view-banner").textContent).toContain("other@dohc.test"),
-  );
-  expect(inspector().dataset.editable).toBe("false");
-
-  // Subsequent refresh failure keeps writes off AND surfaces an error notice.
-  act(() => {
-    for (const listener of cloudListeners) listener({ phase: "settled" });
-  });
-  await waitFor(() =>
-    expect(screen.getByTestId("notices").textContent).toContain(
-      "dohc could not check which account is signed in.",
-    ),
-  );
-  expect(inspector().dataset.editable).toBe("false");
 });
 
 it("installs ExternalLinkConfirm in SharedWorkspaceView", async () => {

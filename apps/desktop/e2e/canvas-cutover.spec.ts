@@ -8,6 +8,7 @@ import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { claimRelayWorkspace } from "./helpers/relayPeer";
+import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
   cleanupDesktopWorkspace,
@@ -1341,11 +1342,33 @@ test("@canvas-cutover @canvas-cutover-home CLI version switch reconciles canvas 
   }
 });
 
-test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable for its account and takes nothing new for another account", async () => {
+test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only while another account is signed in and keeps its unsent edit for its own", async () => {
   test.setTimeout(240_000);
   const ownerTemp = await createTempWorkspace();
   const recipientTemp = await createTempWorkspace();
   let relay: SyncRelayHandle | null = null;
+  let signingIn = "";
+  // The relay, with a sign-in that approves at once, so the account can change in an open window.
+  const server = await startServerProxy(undefined, {
+    answer(_method, path) {
+      const answers: Record<string, unknown> = {
+        "/.well-known/dohc-server": {
+          version: 1,
+          authUrl: server.origin,
+          relayUrl: server.origin,
+          shareUrl: server.origin,
+        },
+        "/api/auth/device/code": {
+          device_code: "device",
+          user_code: "CODE",
+          verification_uri: `${server.origin}/device`,
+        },
+        "/api/auth/device/token": { access_token: `test:${signingIn}` },
+        "/api/auth/get-session": { user: { id: signingIn, email: `${signingIn}@dohc.test` } },
+      };
+      return path in answers ? { status: 200, body: answers[path] } : undefined;
+    },
+  });
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
   const OWNER = "e2e-lockout-owner";
@@ -1365,6 +1388,7 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
         publicViewerOrigin: "http://127.0.0.1:4199",
       },
     });
+    server.routeRelayTo(relay.baseUrl);
     await claimRelayWorkspace({
       baseUrl: relay.baseUrl,
       token: `test:${OWNER}`,
@@ -1374,12 +1398,12 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
       {
         workspaceId: OWNER_WS,
         rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+        remote: { serverUrl: server.origin, ownerUserId: OWNER },
       },
     ]);
     await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
+      serverUrl: server.origin,
+      relayUrl: server.origin,
       email: `${OWNER}@dohc.test`,
       userId: OWNER,
       token: `test:${OWNER}`,
@@ -1413,8 +1437,8 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
 
     // The recipient opens the share through the first-run Open share flow.
     await seedCloudCredentials(recipientTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
+      serverUrl: server.origin,
+      relayUrl: server.origin,
       email: `${RECIPIENT}@dohc.test`,
       userId: RECIPIENT,
       token: `test:${RECIPIENT}`,
@@ -1436,42 +1460,134 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is editable f
       "edit",
       { timeout: 20_000 },
     );
-    await recipient.page
-      .getByRole("navigation", { name: "Shared files" })
-      .getByRole("button", { name: "notes/team.txt", exact: true })
-      .click();
-    await expect(recipient.page.getByRole("textbox").first()).toBeEditable({ timeout: 15_000 });
+    let page = recipient.page;
+    const banner = () => page.getByTestId("shared-view-banner");
+    const editor = () => page.getByRole("textbox").first();
+    const openTeam = () =>
+      page
+        .getByRole("navigation", { name: "Shared files" })
+        .getByRole("button", { name: "notes/team.txt", exact: true })
+        .click();
+    await openTeam();
+    await expect(editor()).toBeEditable({ timeout: 15_000 });
+    const copy = await page.evaluate(async () => {
+      const { dohcDesktop } = window as unknown as { dohcDesktop: Bridge };
+      const listed = await dohcDesktop.getWorkspaceRegistry();
+      return listed.workspaces.find((workspace) => workspace.shareView)!;
+    });
+    const localText = () => readFile(join(copy.rootPath, "notes/team.txt"), "utf8");
+    const type = async (text: string) => {
+      await editor().click();
+      await page.keyboard.type(text);
+      await page.keyboard.press("ControlOrMeta+s");
+      await expect.poll(localText, { timeout: 20_000 }).toContain(text);
+    };
+    const signIn = async (userId: string) => {
+      signingIn = userId;
+      await page.evaluate(async (serverUrl) => {
+        const { dohcDesktop } = window as unknown as { dohcDesktop: DohcDesktopBridge };
+        const { attempt } = await dohcDesktop.cloudLoginStart({ serverUrl });
+        const { status } = await dohcDesktop.cloudLoginPoll({ attempt });
+        if (status !== "complete") throw new Error(`The sign-in is ${status}.`);
+      }, server.origin);
+    };
+    const proposals = async () =>
+      (
+        await owner!.page.evaluate(
+          (workspaceId) =>
+            (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.listShareProposals({
+              workspaceId,
+            }),
+          OWNER_WS,
+        )
+      ).proposals;
+    // The window offers no change and says why, and main refuses one asked for anyway.
+    const expectReadOnly = async () => {
+      await expect(banner()).toContainText(
+        `This computer is signed in as ${OTHER}@dohc.test, not the account the owner invited. This copy is read-only until that account signs in.`,
+        { timeout: 30_000 },
+      );
+      await expect(page.getByTestId("shared-view-send-changes")).toHaveCount(0);
+      await expect(page.getByText("Unsent edit.")).toBeVisible();
+      await expect(page.locator('[contenteditable="true"], textarea:not([readonly])')).toHaveCount(
+        0,
+      );
+      const refusals = await page.evaluate(async (workspaceId) => {
+        const { dohcDesktop } = window as unknown as { dohcDesktop: DohcDesktopBridge };
+        const answer = (work: Promise<unknown>) =>
+          work.then(JSON.stringify, (error: Error) => error.message);
+        return [
+          await answer(
+            dohcDesktop.createWorkspaceFile({
+              workspaceId,
+              relativePath: "notes/new.txt",
+              initialText: "New",
+            }),
+          ),
+          await answer(dohcDesktop.submitShareChanges({ workspaceId })),
+        ];
+      }, copy.workspaceId);
+      for (const refusal of refusals)
+        expect(refusal).toContain("a different account than the one the owner invited");
+      expect(await localText()).toBe(unsent);
+      expect(await proposals()).toEqual([]);
+    };
+    await type("Unsent edit. ");
+    const unsent = await localText();
 
-    // Under another account the copy still opens, and a refresh is refused rather than sent as that account.
+    // Another account signs in while the window is open.
+    await signIn(OTHER);
+    await expectReadOnly();
+    await page.screenshot({ path: test.info().outputPath("another-account.png") });
+
+    // The copy opens the same way under that account after a restart, and a
+    // refresh is refused rather than sent as that account.
     await recipient.close();
     recipient = null;
-    await seedCloudCredentials(recipientTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OTHER}@dohc.test`,
-      userId: OTHER,
-      token: `test:${OTHER}`,
-    });
     recipient = await launchDesktopApp({ workspace: recipientTemp });
-    await expect(recipient.page.getByTestId("shared-workspace-view")).toHaveAttribute(
-      "data-ready",
-      "true",
-      { timeout: 60_000 },
-    );
+    page = recipient.page;
+    await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
+      timeout: 60_000,
+    });
+    await openTeam();
+    await expectReadOnly();
     expect(
-      await recipient.page.evaluate(async () => {
-        const { dohcDesktop } = window as unknown as { dohcDesktop: Bridge };
-        const { workspaceId } = (await dohcDesktop.getWorkspaceRegistry()).workspaces.find(
-          (workspace) => workspace.shareView,
-        )!;
-        return await dohcDesktop.refreshSharedView({ workspaceId, trigger: "manual" });
-      }),
+      await page.evaluate(
+        (workspaceId) =>
+          (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.refreshSharedView({
+            workspaceId,
+            trigger: "manual",
+          }),
+        copy.workspaceId,
+      ),
     ).toMatchObject({
       ok: false,
       errorKind: "unauthorized",
       errorMessage: "Sign in to the account that received this share.",
     });
+
+    // Its own account returns: editing works again, and the earlier edit is sent as that account.
+    await signIn(RECIPIENT);
+    await expect(banner()).not.toContainText("read-only", { timeout: 30_000 });
+    await expect(editor()).toBeEditable({ timeout: 15_000 });
+    await type("Back again. ");
+    await page.getByTestId("shared-view-send-changes").click();
+    await expect.poll(async () => (await proposals()).length, { timeout: 30_000 }).toBe(1);
+    const [proposal] = await proposals();
+    expect(proposal).toMatchObject({ proposedByEmail: `${RECIPIENT}@dohc.test`, ops: 1 });
+    const sent = JSON.stringify(
+      await owner.page.evaluate(
+        (input) =>
+          (window as unknown as { dohcDesktop: Bridge }).dohcDesktop.readShareProposalFileContent(
+            input,
+          ),
+        { workspaceId: OWNER_WS, proposalId: proposal!.proposalId, opIndex: 0 },
+      ),
+    );
+    for (const text of ["Team baseline.", "Unsent edit.", "Back again."])
+      expect(sent).toContain(text);
   } finally {
+    await server.close();
     await relay?.stop();
     await cleanupDesktopWorkspace(recipient, recipientTemp);
     await cleanupDesktopWorkspace(owner, ownerTemp);

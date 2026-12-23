@@ -5,14 +5,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import {
   createShareViewFiles,
+  signedInAccountFrom,
+  type ShareViewAccount,
   type ResolvedShareViewFilesTarget,
   type ShareViewFilesDependencies,
   type ShareViewFilesStore,
 } from "./shareViewFiles";
+import { CredentialSessionCache } from "./credentialSessionCache";
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import { withShareViewRefreshLifecycleLock } from "./sharedView";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 import { createTestScratch } from "./testTemp";
+import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readLocalStateFrom } from "./workspaceLocalState";
 
 let sidecarRenameFailure: { path: string; error: Error } | null = null;
@@ -583,35 +587,77 @@ describe("ShareViewFiles", () => {
     expect(store.writeTextFile).not.toHaveBeenCalled();
   });
 
-  it("writes a page in a joined workspace at Edit and refuses a path outside the member's reach", async () => {
-    const rootPath = await workspaceRoot();
-    const store = mutableTextStore({ initial: [] });
-    const joined = {
-      ...target(rootPath),
-      grantedSelector: {
-        paths: [],
-        versionId: null,
-        access: "edit" as const,
-        wholeWorkspace: true as const,
-      },
-    };
-    const files = createShareViewFiles({
-      ...unusedReconcilePorts,
-      resolveTarget: () => joined,
-      openStore: () => store,
-    });
-    const create = (path: string) =>
-      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+  // At startup the saved sign-in is not read yet. A change waits for that
+  // read, which needs no network, and a read that finds nobody keeps the
+  // change on this computer.
+  it.each([
+    ["the account that received it", "recipient-a", true],
+    ["another account", "someone-else", false],
+    ["nobody", null, true],
+  ] as const)(
+    "waits at startup for the saved sign-in, then answers for %s",
+    async (_who, userId, writes) => {
+      const rootPath = await workspaceRoot();
+      const relayUrl = "https://relay.example";
+      const cache = new CredentialSessionCache<ShareViewAccount>();
+      const saved = Promise.withResolvers<ShareViewAccount | null>();
+      const files = createShareViewFiles({
+        ...unusedReconcilePorts,
+        signedInAccount: signedInAccountFrom(cache, () => cache.warm(() => saved.promise)),
+        resolveTarget: () => ({
+          ...target(rootPath),
+          relayUrl,
+          grantedSelector: { paths: ["ideas"], versionId: null, access: "edit" },
+        }),
+        openStore: () => mutableTextStore({ initial: [] }),
+      });
+      let settled = false;
+      const change = withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
         files.change(
           lease,
           { kind: "standalone", workspaceId: "workspace-a" },
-          { kind: "create", path, initialText: "Idea\n" },
+          { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
         ),
-      );
+      ).finally(() => (settled = true));
+      change.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(settled).toBe(false);
+      saved.resolve(userId === null ? null : { userId, relayUrl });
+      if (writes) await expect(change).resolves.toMatchObject({ status: "committed" });
+      else await expect(change).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+    },
+  );
 
-    await expect(create("ideas/new.md")).resolves.toMatchObject({ status: "committed" });
-    await expect(readFile(join(rootPath, "ideas/new.md"), "utf8")).resolves.toBe("Idea\n");
-    await expect(create(".env/secret.md")).rejects.toBeInstanceOf(SharedFileReadOnlyError);
+  it("writes nothing in a copy left from a membership, whoever is signed in", async () => {
+    const rootPath = await workspaceRoot();
+    const store = mutableTextStore({ initial: [] });
+    const relayUrl = "https://relay.example";
+    for (const account of [
+      { userId: "recipient-a", relayUrl },
+      { userId: "someone-else", relayUrl },
+      null,
+    ]) {
+      const files = createShareViewFiles({
+        ...unusedReconcilePorts,
+        signedInAccount: { settle: async () => undefined, current: () => account },
+        resolveTarget: () => ({
+          ...target(rootPath),
+          relayUrl,
+          grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+        }),
+        openStore: () => store,
+      });
+      await expect(
+        withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+          files.change(
+            lease,
+            { kind: "standalone", workspaceId: "workspace-a" },
+            { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
+          ),
+        ),
+      ).rejects.toBeInstanceOf(SharedFileReadOnlyError);
+    }
+    expect(store.writeTextFile).not.toHaveBeenCalled();
   });
 });
 

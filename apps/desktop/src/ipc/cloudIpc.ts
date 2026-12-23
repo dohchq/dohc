@@ -1,6 +1,6 @@
 import { withWorkspaceSyncTransition } from "../workspaces/stopWorkspaceSync";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
-import { joinedByAccount } from "../workspaces/shareWriteGate";
+import { shareViewWriterOf } from "../workspaces/shareWriteGate";
 import { ownActorPresentation } from "../workspaces/actorPresentation";
 import { CHANNELS } from "./channels";
 import { registerOperations } from "./operationTable";
@@ -310,10 +310,8 @@ export function registerCloudIpcHandlers<
               : {}),
             ...(shareViewIsPresent(workspace?.shareView)
               ? {
-                  joinedBySignedInAccount: joinedByAccount(
-                    workspace?.shareView,
-                    currentCredentials(),
-                  ),
+                  joinedBySignedInAccount:
+                    shareViewWriterOf(workspace?.shareView ?? {}, currentCredentials()) !== "other",
                 }
               : {}),
             workspaceSyncConnected:

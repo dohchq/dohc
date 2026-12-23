@@ -71,7 +71,7 @@ import {
   shareViewWriterOf,
   type ShareViewWriter,
 } from "./shareWriteGate";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import type { CredentialSessionCache } from "./credentialSessionCache";
 import { isEngineTransportFailure } from "./shareViewEngineFailure";
 import { resolveEngineFileTargets } from "./resolveEngineFiles";
@@ -300,7 +300,7 @@ export function signedInAccountFrom(
 
 export interface ShareViewFilesDependencies {
   /**
-   * The account signed in now, or null. A joined workspace's change asks the
+   * The account signed in now, or null. A received share's change asks the
    * write gate with it when it starts and again when it commits. `settle`
    * waits for the credential cache, so a load's passing null admits nothing.
    */
@@ -444,16 +444,9 @@ function writableSelector(target: ActiveShareViewFilesTarget, writer: ShareViewW
     throw new SharedFileReadOnlyError(SHARE_VIEW_REOPEN_MESSAGE);
   }
   if (writer === "other") throw new SharedFileReadOnlyError(JOINED_BY_ANOTHER_ACCOUNT);
+  if (selector.wholeWorkspace === true) throw new SharedFileReadOnlyError(MEMBERSHIP_ENDED);
   if (target.kind === "mount") throw new SharedFileReadOnlyError(readOnlyWords(target));
   return selector;
-}
-
-function joinedWorkspace(target: ActiveShareViewFilesTarget): boolean {
-  return (
-    target.kind === "standalone" &&
-    !target.ended &&
-    recordedShareSelector(target.grantedSelector)?.wholeWorkspace === true
-  );
 }
 
 // The levels alone: `writableSelector` checks the signed-in account.
@@ -1316,15 +1309,15 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       return withCurrentTarget(requested, async (target) => {
         assertLease(lease, target);
         assertActiveTarget(target);
-        // A joined workspace's level belongs to the account that joined, so
-        // the gate hears who is signed in. Signed out, a change stays here
-        // until that account is back.
-        const joined = joinedWorkspace(target);
-        if (joined) await dependencies.signedInAccount.settle();
+        // A share's level belongs to the account that received it, so the
+        // gate hears who is signed in. Signed out, a change stays here until
+        // that account is back.
+        const live = target.kind === "standalone" && !target.ended;
+        if (live) await dependencies.signedInAccount.settle();
         const admitted = () =>
           writableSelector(
             target,
-            joined ? shareViewWriterOf(target, dependencies.signedInAccount.current()) : undefined,
+            live ? shareViewWriterOf(target, dependencies.signedInAccount.current()) : undefined,
           );
         assertCurrent?.();
         const selector = admitted();

@@ -1,7 +1,12 @@
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import { isRecord } from "@dohc/workspace-core/records";
 import { relayUrlsMatch } from "@dohc/workspace-contracts/relay-values";
-import { shareViewGranterEmail, shareViewIsPresent } from "./shareViewMarker";
+import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import {
+  shareViewGranterEmail,
+  shareViewIdentityIsIntact,
+  shareViewIsPresent,
+} from "./shareViewMarker";
 import { shareViewLevels, type ShareViewLevels } from "./shareViewReach";
 import { recordedShareSelector } from "./shareViewRecords";
 
@@ -57,19 +62,22 @@ export interface ShareViewWriteScope {
   levelAt?: (path: string) => ShareAccess | null;
   levelIn?: (folder: string) => ShareAccess | null;
   ended: boolean;
-  // The pinned grant is the whole workspace: a joined workspace.
+  // The pinned grant is the whole workspace: a copy left from a membership.
+  // Memberships ended, so it takes no write even before a check says so.
   membership?: boolean;
-  // Who is signed in, for a joined workspace that has not ended. Absent for
-  // any other share view, which has no account rule.
+  // Who is signed in, for a share view that has not ended. Absent when the
+  // marker does not record the account that received it, which has no level.
   writer?: ShareViewWriter;
 }
 
 /**
- * Who is signed in, against the account that joined a workspace. Its level
+ * Who is signed in, against the account that received a share. Its level
  * belongs to that account, so "other" takes no local write and sends nothing.
  * Signed out, a local change still lands and is sent once that account is
  * back, while a relay action has no account to go as. Three values, so
- * neither door can borrow the other's answer.
+ * neither door can borrow the other's answer. A door that can run before the
+ * saved sign-in is read waits for it first (`warmCredentialCache`): that read
+ * needs no network, so the right person is never held up offline.
  */
 export type ShareViewWriter = "joined" | "other" | "signed-out";
 
@@ -95,7 +103,30 @@ export function shareViewWriterOf(
   credentials: { userId: string; relayUrl?: string } | null,
 ): ShareViewWriter {
   if (credentials === null) return "signed-out";
-  return joinedByAccount(view, credentials) ? "joined" : "other";
+  // A copy that does not record its relay is checked by account alone.
+  return joinedByAccount({ ...view, relayUrl: view.relayUrl || credentials.relayUrl }, credentials)
+    ? "joined"
+    : "other";
+}
+
+/** A relay action on a received share asked for while another account is signed in. */
+export class ReceivedByAnotherAccountError extends Error {}
+
+/**
+ * The sign-in a relay action on a received share goes as: the account that
+ * received it, or a refusal. Ask in the same step that takes the token, after
+ * every wait, since the account can change during one.
+ */
+export function receivedShareSignIn<Credentials extends { userId: string; relayUrl?: string }>(
+  view: { relayUrl?: unknown; recipientUserId?: unknown },
+  credentials: Credentials | null,
+): Credentials & { relayUrl: string } {
+  if (!credentials?.relayUrl) throw new Error("Sign in to your server first.");
+  if (typeof view.relayUrl === "string" && !relayUrlsMatch(credentials.relayUrl, view.relayUrl))
+    throw new ReceivedByAnotherAccountError("Sign in to the server this share came from.");
+  if (shareViewWriterOf(view, credentials) === "other")
+    throw new ReceivedByAnotherAccountError(JOINED_BY_ANOTHER_ACCOUNT);
+  return { ...credentials, relayUrl: credentials.relayUrl };
 }
 
 export const SHARE_VIEW_EMPTY_FOLDER_REFUSAL =
@@ -127,28 +158,28 @@ export type ShareViewWritePlace =
  * all — reading either as writable is the one direction this must never fail.
  *
  * An ended share is a frozen local copy: the submit route is gone, so a write
- * admitted here would land durably and never reach the granter. A joined
- * workspace's level belongs to the account that joined, so another account
- * signed in takes no write at any place (`ShareViewWriter`).
+ * admitted here would land durably and never reach the granter. A copy left
+ * from a membership is one too. A share's level belongs to the account that
+ * received it, so another account signed in takes no write at any place
+ * (`ShareViewWriter`).
  */
 export function shareViewWriteLevel(
   scope: ShareViewWriteScope,
   place: ShareViewWritePlace,
 ): ShareAccess | null {
-  if (scope.ended || scope.writer === "other") return null;
+  if (!takesWrites(scope)) return null;
   if (place === "somewhere") return scope.access;
   if ("group" in place) return scope.levelInGroup ? scope.levelInGroup(place.group) : scope.access;
   if ("path" in place) return scope.levelAt ? scope.levelAt(place.path) : scope.access;
   return scope.levelIn ? scope.levelIn(place.folder) : scope.access;
 }
 
-/**
- * Whether a joined workspace takes its member's posts anywhere: in some Group
- * or on some file. File rules and Group rules are separate, so a Comment
- * member under a `members: view` file rule still posts in Groups.
- */
+const takesWrites = (scope: ShareViewWriteScope) =>
+  !scope.ended && scope.membership !== true && scope.writer !== "other";
+
+/** Whether a share view takes the recipient's posts anywhere. */
 export function shareViewTakesPosts(scope: ShareViewWriteScope): boolean {
-  if (scope.ended || scope.writer === "other") return false;
+  if (!takesWrites(scope)) return false;
   const somewhere = shareViewWriteLevel(scope, "somewhere");
   return (
     somewhere === "comment" ||
@@ -179,9 +210,8 @@ export function workspaceCreateOffers(shareView: ShareViewWriteScope | null): {
     folder: shareView === null,
     // A document Collection is a folder with a schema file. A share view that
     // takes writes can make one: the schema file is the Collection's first
-    // file, and the folder comes with it (ADR 0013). A joined copy left from
-    // a membership makes none.
-    collection: write && shareView?.membership !== true,
+    // file, and the folder comes with it (ADR 0013).
+    collection: write,
   };
 }
 
@@ -206,7 +236,9 @@ export function shareViewWriteScopeOf(
     granterEmail: shareViewGranterEmail(marker),
     ...writeScopeOfLevels(shareViewLevels(marker), ended),
     membership,
-    ...(membership && !ended ? { writer: shareViewWriterOf(marker, credentials) } : {}),
+    ...(!ended && shareViewIdentityIsIntact(marker)
+      ? { writer: shareViewWriterOf(marker, credentials) }
+      : {}),
   };
 }
 

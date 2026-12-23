@@ -45,8 +45,7 @@ import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileWithComments } from "./canvas/CanvasFileComments";
 import { FileInspector } from "./FileInspector";
 import type { HeadingTarget } from "./MarkdownView";
-import { shareSenderParts } from "./ShareSender";
-import { levelMark } from "./workbench/membershipWords";
+import { ENDED_MEMBERSHIP_MARK } from "./workbench/membershipWords";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { isDatasetDescriptor } from "./path";
 import { saveShareDrafts } from "./pendingEditorDrafts";
@@ -181,6 +180,7 @@ function View(props: SharedWorkspaceViewProps) {
   const ended = !!view.ended || !!known.ended;
   const damaged = !!view.damaged || !!known.needsReopen;
   const access = known.access ?? view.access;
+  // Left from a membership. Memberships ended, so it only reads, even before a check says so.
   const membership = view.membership === true;
   const cloud = useWorkspaceQuery(session, {
     key: "cloud",
@@ -191,34 +191,29 @@ function View(props: SharedWorkspaceViewProps) {
   useEffect(() => {
     if (ready) void reloadCloud();
   }, [ready, reloadCloud]);
-  useEffect(
-    () =>
-      bridge().onCloudSessionChanged(() => {
-        if (ready) void reloadCloud();
-      }),
-    [ready, reloadCloud],
-  );
   useEffect(() => {
-    if (!membership || ended || !cloud.error) return;
+    if (membership || damaged || ended || !cloud.error) return;
     reportShellError("dohc could not check which account is signed in.", cloud.error, () => {
       void reloadCloud();
     });
-  }, [membership, ended, cloud.error, reportShellError, reloadCloud]);
-  const accountUnverified =
-    membership && !ended && (cloud.value === undefined || cloud.pending || cloud.error !== null);
+  }, [membership, damaged, ended, cloud.error, reportShellError, reloadCloud]);
+  // Main reads the saved sign-in on this computer and refuses another account's
+  // writes itself, so this waits only for its first answer. A failed or newer
+  // check keeps the last answer: the right person is not locked out offline.
+  const live = !damaged && !ended && !membership;
+  const accountAnswered = useRef(false);
+  if (cloud.value !== undefined || cloud.error !== null) accountAnswered.current = true;
+  const accountUnverified = live && !accountAnswered.current;
   const otherAccount =
-    membership &&
-    !ended &&
-    !cloud.pending &&
-    cloud.error === null &&
-    cloud.value?.connected === true &&
-    cloud.value.joinedBySignedInAccount === false;
-  const levelWritable = !damaged && !ended && access === "edit";
-  const editingNotReady = !!view.editingNotReady && !damaged && !ended && !levelWritable;
+    live && cloud.value?.connected === true && cloud.value.joinedBySignedInAccount === false;
+  const levelWritable = live && access === "edit";
+  const editingNotReady =
+    !!view.editingNotReady && !damaged && !ended && !membership && !levelWritable;
   const learnedChangedAccess = known.access !== undefined && known.access !== view.access;
   const levelCanSend =
     !damaged &&
     !ended &&
+    !membership &&
     !editingNotReady &&
     (learnedChangedAccess ? access === "edit" : (view.canSendChanges ?? access === "edit"));
   const writable = levelWritable && !otherAccount && !accountUnverified;
@@ -229,19 +224,20 @@ function View(props: SharedWorkspaceViewProps) {
   const changedRefusal = hadEdit.current
     ? "Your access to this share changed. Ask for Edit access, then return to this window."
     : "This share does not have Edit access.";
-  const refusal = ended
-    ? endedRefusal
-    : otherAccount && (levelWritable || levelCanSend)
-      ? joinedByAnother(cloud.value?.email ?? null)
-      : accountUnverified && (levelWritable || levelCanSend)
-        ? "Checking which account is signed in…"
-        : damaged
-          ? !view.recipientUserId || known.needsReopen
-            ? REOPEN
-            : "dohc cannot read what this share grants. Open the share again to restore it."
-          : editingNotReady
-            ? SHARE_EDITING_NOT_READY_MESSAGE
-            : changedRefusal;
+  const refusal =
+    ended || membership
+      ? endedRefusal
+      : otherAccount
+        ? joinedByAnother(cloud.value?.email ?? null)
+        : accountUnverified && (levelWritable || levelCanSend)
+          ? "Checking which account is signed in…"
+          : damaged
+            ? !view.recipientUserId || known.needsReopen
+              ? REOPEN
+              : "dohc cannot read what this share grants. Open the share again to restore it."
+            : editingNotReady
+              ? SHARE_EDITING_NOT_READY_MESSAGE
+              : changedRefusal;
   useEffect(() => {
     if (!editingNotReady) return clearIdentity(NOT_READY_ROW);
     reportShellFailure({
@@ -340,6 +336,20 @@ function View(props: SharedWorkspaceViewProps) {
   const [editVerified, setEditVerified] = useState(0);
   // Each manual Refresh, changed or not: a canvas's lists read their grants again.
   const [refreshed, setRefreshed] = useState(0);
+  // Lists open only for the account the share came to, so every settled sign-in
+  // reads them again. Main has no sign-in to read them with before "ready".
+  const [signIns, setSignIns] = useState(0);
+  useEffect(
+    () =>
+      bridge().onCloudSessionChanged(({ phase }) => {
+        if (!ready || phase !== "ready") return;
+        void reloadCloud();
+        if (damaged) return;
+        void reloadDatasets();
+        setSignIns((n) => n + 1);
+      }),
+    [ready, damaged, reloadCloud, reloadDatasets],
+  );
   const [refreshing, setRefreshing] = useState(false);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
@@ -494,7 +504,8 @@ function View(props: SharedWorkspaceViewProps) {
   });
 
   const granter = shareSenderLabel(view.sharerName, view.granterEmail);
-  const canReadSent = ready && !ended && !damaged && !otherAccount && !accountUnverified;
+  const canReadSent =
+    ready && !ended && !membership && !damaged && !otherAccount && !accountUnverified;
   const [sentRevision, setSentRevision] = useState(0);
   // A proposal receipt confirms submission only. The owner's answer can
   // change while this window is closed, so read it again on open and Refresh.
@@ -643,17 +654,12 @@ function View(props: SharedWorkspaceViewProps) {
     ownerName: granter,
     refreshShareView,
     checkShareAccess: async () => {
-      if (ended) return "ended";
+      if (ended || membership) return "ended";
       if (!levelCanSend) return "changed";
       const result = await checkShareAccess();
       if (result.status === "unverified" || result.status === "needs-reopen") return "stale";
       if (result.status !== "current") return result.status;
-      if (result.access === "edit") return "current";
-      // A membership with folder-level Edit rules keeps edit reach while the
-      // member level itself stays unchanged; main still enforces per-path reach.
-      return membership && view.canSendChanges === true && result.access === view.access
-        ? "current"
-        : "changed";
+      return result.access === "edit" ? "current" : "changed";
     },
     sendShareChanges,
     showNotice: notices.showDirectWriteNotice,
@@ -849,13 +855,15 @@ function View(props: SharedWorkspaceViewProps) {
   const rootWritable =
     !damaged &&
     !ended &&
+    !membership &&
     !editingNotReady &&
     !otherAccount &&
     !accountUnverified &&
     (view.fileLevels && !learnedChangedAccess ? view.fileLevels.rootLevel === "edit" : writable);
   const editable = useCallback(
     (path: string): boolean => {
-      if (damaged || ended || editingNotReady || otherAccount || accountUnverified) return false;
+      if (damaged || ended || membership || editingNotReady || otherAccount || accountUnverified)
+        return false;
       if (sharedCollectionLevel(view.collectionFolders ?? [], path, "edit") === "view")
         return false;
       if (view.fileLevels && !learnedChangedAccess) {
@@ -866,6 +874,7 @@ function View(props: SharedWorkspaceViewProps) {
     [
       damaged,
       ended,
+      membership,
       editingNotReady,
       otherAccount,
       accountUnverified,
@@ -890,17 +899,9 @@ function View(props: SharedWorkspaceViewProps) {
   const onCanvas = canvasId !== undefined && !showFiles;
   const selectedWritable = selected ? pathWritable(selected) : rootWritable;
   const recordsWritable = onCanvas || isIncludedList(selected) ? rootWritable : selectedWritable;
-  // A joined workspace's page says its level where Edit would be, naming the
-  // sender as Sharing's row does. A folder rule sets the level for its pages.
+  // A copy left from a membership says why it only reads where Edit would be.
   // A received share's banner already says it.
-  const sender = shareSenderParts(view.sharerName, view.granterEmail);
-  const pageLevel =
-    selected && view.fileLevels && !learnedChangedAccess
-      ? levelAtPath(view.fileLevels, selected)
-      : access;
-  const mark = membership
-    ? levelMark(pageLevel, ended, sender.displayName ?? sender.full, otherAccount)
-    : null;
+  const mark = membership ? ENDED_MEMBERSHIP_MARK : null;
   const selectedRefusal =
     canSendChanges && !selectedWritable
       ? selected && markerId(selected)
@@ -980,20 +981,18 @@ function View(props: SharedWorkspaceViewProps) {
   // of their comments. Edit keeps its own words beside Send changes.
   const savedVersion = view.savedVersion === true;
   const savedReadOnly = savedVersion && access !== "edit";
-  const status = ended
-    ? membership
-      ? "Your membership ended. This copy stays on this computer."
-      : `This share was ended${view.granterEmail ? ` by ${view.granterEmail}` : ""}. Your copy stays readable but will not update anymore.`
-    : damaged
-      ? refusal
-      : otherAccount
+  const status = membership
+    ? ENDED_MEMBERSHIP_MARK.title
+    : ended
+      ? `This share was ended${view.granterEmail ? ` by ${view.granterEmail}` : ""}. Your copy stays readable but will not update anymore.`
+      : damaged
         ? refusal
-        : editingNotReady
-          ? SHARE_EDITING_NOT_READY_MESSAGE
-          : membership
-            ? canSendChanges
-              ? DELIVERY
-              : ""
+        : otherAccount
+          ? levelWritable || levelCanSend
+            ? `${refusal} This copy is read-only until that account signs in.`
+            : refusal
+          : editingNotReady
+            ? SHARE_EDITING_NOT_READY_MESSAGE
             : writable
               ? `Shared view from ${granter}. ${DELIVERY}`
               : access === "comment" && !savedVersion
@@ -1015,7 +1014,7 @@ function View(props: SharedWorkspaceViewProps) {
                 workspace={workspace}
                 workspaces={props.workspaces}
                 onManageWorkspaces={openManager}
-                {...(membership && access ? { level: LEVEL_WORDS[access] } : {})}
+                {...(membership ? { level: ENDED_MEMBERSHIP_MARK.label } : {})}
                 update={<TitlebarUpdateButton update={update} />}
               />
             </div>
@@ -1031,7 +1030,11 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {access && !damaged ? (
                 <span className="rounded bg-panel-2 px-1.5 py-0.5 text-ink">
-                  {savedReadOnly ? "Saved version" : LEVEL_WORDS[access]}
+                  {savedReadOnly
+                    ? "Saved version"
+                    : membership || otherAccount
+                      ? "Read-only"
+                      : LEVEL_WORDS[access]}
                 </span>
               ) : null}
               <span id="share-delivery" className="min-w-40 flex-1">
@@ -1194,7 +1197,7 @@ function View(props: SharedWorkspaceViewProps) {
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
-                listRevision={reopenKey + epoch + refreshed}
+                listRevision={reopenKey + epoch + refreshed + signIns}
                 refreshCauses={causes}
                 accessEnded={ended}
                 allowsFor={allowsFor}

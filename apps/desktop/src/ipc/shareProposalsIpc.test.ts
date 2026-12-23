@@ -161,7 +161,6 @@ async function harness() {
   );
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   const reported = vi.fn<Dependencies["reportDirectWrites"]>(() => true);
-  const account = { other: false };
   const directWrites = createShareProposalsIpc<Operation>({
     warmCredentialCache: warm,
     withWorkspaceAuthority: (id, work) => authorities.withOperation(id, work),
@@ -184,7 +183,6 @@ async function harness() {
     withStaleSensitiveWorkspaceOperation,
     shareViewFiles: { reconcile },
     receivedShareEngine: { relayFor },
-    joinedByAnotherAccount: () => account.other,
   });
   registerOperations<typeof shareProposalOperations, Event, Operation>(
     {
@@ -250,7 +248,7 @@ async function harness() {
     recipient,
     reported,
     directWrites,
-    account,
+    signInAs: (userId: string) => cache.set({ ...credentials, userId, token: `${userId}-token` }),
     work: [
       warm,
       list,
@@ -345,7 +343,7 @@ describe("registered share proposal handlers", () => {
   it("refuses to list, send or take back changes while another account is signed in, before relay work", async () => {
     const h = await harness();
     h.recipient();
-    h.account.other = true;
+    h.signInAs("someone-else");
     await expect(h.invoke(shareProposalOperations.listMyShareChanges.channel)).rejects.toThrow(
       JOINED_BY_ANOTHER_ACCOUNT,
     );
@@ -362,13 +360,26 @@ describe("registered share proposal handlers", () => {
     expect(h.reconcile).not.toHaveBeenCalled();
     expect(h.submit).not.toHaveBeenCalled();
     expect(h.withdraw).not.toHaveBeenCalled();
-    h.account.other = false;
+    h.signInAs(credentials.userId);
     await expect(
       h.invoke(shareProposalOperations.withdrawShareChanges.channel, {
         workspaceId: "workspace",
         proposalId: "proposal",
       }),
     ).resolves.toEqual({ state: "withdrawn" });
+  });
+
+  it("keeps waiting changes back, without a notice, when the account changes while a push starts", async () => {
+    const h = await harness();
+    h.recipient();
+    h.warm.mockImplementation(async () => h.signInAs("someone-else"));
+    await h.directWrites.pushNow("workspace");
+    expect(h.warm).toHaveBeenCalled();
+    expect(h.relayFor).not.toHaveBeenCalled();
+    expect(h.reported).not.toHaveBeenCalled();
+    h.warm.mockImplementation(async () => h.signInAs(credentials.userId));
+    await h.directWrites.pushNow("workspace");
+    expect(h.pushDirect).toHaveBeenCalledOnce();
   });
 
   it("refuses a changed grant after local reconciliation without submitting", async () => {
@@ -499,10 +510,10 @@ describe("registered share proposal handlers", () => {
     h.recipient("edit", true);
     await expect(propose()).rejects.toThrow();
     h.recipient();
-    h.account.other = true;
+    h.signInAs("someone-else");
     await expect(propose()).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
     expect(h.send).not.toHaveBeenCalled();
-    h.account.other = false;
+    h.signInAs(credentials.userId);
     await expect(propose()).resolves.toEqual({ proposalId: "proposal", state: "open" });
     expect(h.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ shareId: "pinned-share", submitId: "submit", files }),

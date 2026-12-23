@@ -66,85 +66,18 @@ const input = { workspaceId: "recipient", collectionPath: "trip/Tasks", name: "O
 
 describe("received-share record drafts", () => {
   // A joined workspace's grant is the whole workspace, with no paths.
-  it("creates a record in a joined workspace at Edit, and not below it", async () => {
-    const membership = { paths: [], versionId: null, wholeWorkspace: true as const };
+  it("creates no record in a copy left from a membership", async () => {
     const f = fixture();
-    f.host.resolved.grantedSelector = { ...membership, access: "edit" };
-    f.host.checkAuthority.mockResolvedValue({ selector: { ...membership, access: "edit" } });
-    expect(await createReceivedShareRecord(input, f.host)).toEqual({
-      path: "trip/Tasks/One.md",
-      recordId: id,
-      delivery: "pending",
-    });
-    const below = fixture();
-    below.host.resolved.grantedSelector = { ...membership, access: "comment" };
-    await expect(createReceivedShareRecord(input, below.host)).rejects.toThrow(
-      "This Collection does not have Edit access.",
-    );
-    expect(below.host.files.change).not.toHaveBeenCalled();
-    // The relay lowered the member to View after the copy stored Edit.
-    const lowered = fixture();
-    lowered.host.resolved.grantedSelector = { ...membership, access: "edit" };
-    lowered.host.checkAuthority.mockResolvedValue({ selector: { ...membership, access: "view" } });
-    await expect(createReceivedShareRecord(input, lowered.host)).rejects.toThrow(
-      "This Collection does not have Edit access.",
-    );
-    expect(lowered.host.files.change).not.toHaveBeenCalled();
-  });
-
-  // The stored reach is the relay's answer at the last pull. The relay's
-  // reach now decides: it can lower the member below it, or a folder rule
-  // can keep a View member at Edit.
-  it("judges the live grant with the relay's reach now, not the stored one", async () => {
-    const membership = { paths: [], versionId: null, wholeWorkspace: true as const };
-    const rootEdit = {
-      signature: "r1",
-      visibilitySignature: "v1",
-      rootLevel: "edit" as const,
-      groupDefault: "edit" as const,
-      groups: [],
-      folders: [],
+    f.host.resolved.grantedSelector = {
+      paths: [],
+      versionId: null,
+      access: "edit",
+      wholeWorkspace: true,
     };
-    const lowered = fixture();
-    Object.assign(lowered.host.resolved, {
-      grantedSelector: { ...membership, access: "edit" },
-      reach: rootEdit,
-    });
-    lowered.host.checkAuthority.mockResolvedValue({
-      selector: { ...membership, access: "view" },
-      reach: {
-        signature: "r2",
-        visibilitySignature: "v1",
-        rootLevel: "view",
-        groupDefault: "view",
-        groups: [],
-        folders: [],
-      },
-    });
-    await expect(createReceivedShareRecord(input, lowered.host)).rejects.toThrow(
+    await expect(createReceivedShareRecord(input, f.host)).rejects.toThrow(
       "This Collection does not have Edit access.",
     );
-    expect(lowered.host.files.change).not.toHaveBeenCalled();
-    // The relay lowered the member, but a rule still gives them Edit in trip.
-    const ruled = fixture();
-    Object.assign(ruled.host.resolved, {
-      grantedSelector: { ...membership, access: "edit" },
-      reach: rootEdit,
-    });
-    ruled.host.checkAuthority.mockResolvedValue({
-      selector: { ...membership, access: "view" },
-      reach: {
-        signature: "r2",
-        visibilitySignature: "v1",
-        rootLevel: "view",
-        groupDefault: "view",
-        groups: [],
-        folders: [{ path: "trip", level: "edit" }],
-      },
-    });
-    expect(await createReceivedShareRecord(input, ruled.host)).toMatchObject({
-      path: "trip/Tasks/One.md",
-    });
+    expect(f.host.files.change).not.toHaveBeenCalled();
   });
 
   it("creates a record in a list a canvas share includes, and not in a folder beside or inside it", async () => {
@@ -162,13 +95,15 @@ describe("received-share record drafts", () => {
   });
 
   it("refuses ended access, live revocation, scope loss, and stale operations before staging", async () => {
-    for (const refusal of ["ended", "revoked", "scope", "stale"] as const) {
+    for (const refusal of ["ended", "revoked", "scope", "lowered", "stale"] as const) {
       const f = fixture();
       if (refusal === "ended") f.host.resolved.ended = true;
       if (refusal === "revoked")
         f.host.checkAuthority.mockRejectedValue(new ShareUnavailableError());
       if (refusal === "scope")
         f.host.checkAuthority.mockResolvedValue({ selector: { ...selector, paths: ["private"] } });
+      if (refusal === "lowered")
+        f.host.checkAuthority.mockResolvedValue({ selector: { ...selector, access: "view" } });
       if (refusal === "stale")
         f.host.assertCurrent.mockImplementation(() => {
           throw new Error("stale workspace");

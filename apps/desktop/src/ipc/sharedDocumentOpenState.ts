@@ -21,7 +21,7 @@ export const SharedDocumentOpenState = z.object({
 });
 export type SharedDocumentOpenState = z.infer<typeof SharedDocumentOpenState>;
 
-/** A joined page opened while an account other than the one that joined is signed in. The workspace's notice offers Switch account. */
+/** A shared page opened while an account other than the one that received it is signed in. */
 export function otherAccountOpen(email: string | null | undefined): SharedDocumentOpenState {
   return {
     state: "other-account",

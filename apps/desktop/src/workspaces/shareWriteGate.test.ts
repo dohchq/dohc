@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import {
   joinedByAccount,
+  ReceivedByAnotherAccountError,
+  receivedShareSignIn,
   shareViewTakesPosts,
   shareViewWriteLevel,
   shareViewWriteScopeOf,
@@ -19,6 +21,21 @@ function marker(access: ShareAccess | "unreadable", ended = false) {
       access === "unreadable" ? { paths: ["docs"] } : { paths: ["docs"], versionId: null, access },
   };
 }
+
+it("gives a relay action only the sign-in of the account that received the share", () => {
+  const view = { relayUrl: "https://relay.test", recipientUserId: "user-1" };
+  const mine = { userId: "user-1", relayUrl: "https://relay.test/", token: "mine" };
+  expect(receivedShareSignIn(view, mine)).toEqual(mine);
+  for (const none of [null, { userId: "user-1", token: "mine" }])
+    expect(() => receivedShareSignIn(view, none)).toThrow("Sign in to your server first.");
+  for (const [other, words] of [
+    [{ ...mine, userId: "user-2" }, "signed in to a different account"],
+    [{ ...mine, relayUrl: "https://other.test" }, "Sign in to the server this share came from."],
+  ] as const) {
+    expect(() => receivedShareSignIn(view, other)).toThrow(words);
+    expect(() => receivedShareSignIn(view, other)).toThrow(ReceivedByAnotherAccountError);
+  }
+});
 
 // The rule every local write gate asks: file changes, capture, sending,
 // Collection buttons, chat and the CLI. Each fails in a direction that costs
@@ -47,63 +64,6 @@ describe("shareViewWriteLevel", () => {
         ).toBeNull();
       }
     }
-  });
-
-  it("gives a joined workspace each path, folder and Group its listed level", () => {
-    const scope = shareViewWriteScopeOf(
-      {
-        shareId: "share-1",
-        recipientUserId: "member-1",
-        grantedSelector: { paths: [], versionId: null, access: "comment", wholeWorkspace: true },
-        reach: {
-          signature: "r",
-          visibilitySignature: "v",
-          rootLevel: "view",
-          folders: [
-            { path: "docs", level: "edit" },
-            { path: "docs/held", level: "comment" },
-          ],
-          groupDefault: "comment",
-          groups: [{ channelWireId: "wire-news", level: "view" }],
-        },
-      },
-      null,
-    )!;
-    expect(shareViewWriteLevel(scope, { path: "a.md" })).toBe("view");
-    expect(shareViewWriteLevel(scope, { path: "docs/a.md" })).toBe("edit");
-    expect(shareViewWriteLevel(scope, { path: "docs/held/a.md" })).toBe("comment");
-    expect(shareViewWriteLevel(scope, { folder: "" })).toBe("view");
-    expect(shareViewWriteLevel(scope, { folder: "docs" })).toBe("edit");
-    expect(shareViewWriteLevel(scope, { group: "wire-team" })).toBe("comment");
-    expect(shareViewWriteLevel(scope, { group: "wire-news" })).toBe("view");
-    expect(shareViewWriteLevel(scope, "somewhere")).toBe("edit");
-  });
-
-  // A Comment member whose every folder and Group is at View posts nowhere,
-  // so the workspace offers no post. One Group at Can post is enough.
-  it("takes a joined workspace's posts only where some Group or file takes them", () => {
-    const scope = (groups: { channelWireId: string; level: ShareAccess }[]) =>
-      shareViewWriteScopeOf(
-        {
-          shareId: "share-1",
-          recipientUserId: "member-1",
-          grantedSelector: { paths: [], versionId: null, access: "comment", wholeWorkspace: true },
-          reach: {
-            signature: "r",
-            visibilitySignature: "v",
-            rootLevel: "view",
-            folders: [],
-            groupDefault: "view",
-            groups,
-          },
-        },
-        null,
-      )!;
-    expect(shareViewTakesPosts(scope([]))).toBe(false);
-    expect(shareViewTakesPosts(scope([{ channelWireId: "wire-news", level: "view" }]))).toBe(false);
-    expect(shareViewTakesPosts(scope([{ channelWireId: "wire-team", level: "comment" }]))).toBe(
-      true,
-    );
   });
 });
 
@@ -135,30 +95,21 @@ describe("workspaceWriteRefusal", () => {
   });
 });
 
-// What a copy left from a membership offers. A page needs Edit; it starts no
-// folder or Collection.
-describe("workspaceCreateOffers in a joined workspace", () => {
-  it("offers pages at Edit and no folder or Collection", () => {
-    const member = (access: ShareAccess) =>
-      workspaceCreateOffers({ access, ended: false, membership: true });
-    expect(member("edit")).toEqual({ write: true, folder: false, collection: false });
-    expect(member("comment")).toEqual({ write: false, folder: false, collection: false });
-  });
-});
-
-// A joined workspace's level belongs to the account that joined. Signed out, a
-// local change waits for that account, and nothing goes to the relay. Another
+// A received share belongs to the account that opened it. Signed out, a local
+// change waits for that account, and nothing goes to the relay. Another
 // account gets neither. Each row fails if its writer reads as another.
-describe("the joined-account rule", () => {
-  const joinedView = {
-    ...marker("edit"),
-    recipientUserId: "recipient-a",
-    grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
-  };
-  const joined = { userId: "recipient-a", relayUrl: "https://relay.test" };
+describe("the receiving-account rule", () => {
+  const received = { ...marker("edit"), recipientUserId: "recipient-a" };
+  const recipient = { userId: "recipient-a", relayUrl: "https://relay.test" };
+  const PLACES = [
+    { path: "docs/a.md" },
+    { folder: "docs" },
+    { group: "wire-team" },
+    "somewhere",
+  ] as const;
 
   it.each([
-    ["the account that joined", joined, "joined", true, true],
+    ["the account that received it", recipient, "joined", true, true],
     [
       "another account",
       { userId: "someone-else", relayUrl: "https://relay.test" },
@@ -177,31 +128,54 @@ describe("the joined-account rule", () => {
   ] as const)(
     "with %s signed in, takes local writes and relay actions as the writer allows",
     (_name, credentials, writer, local, relay) => {
-      const scope = shareViewWriteScopeOf(joinedView, credentials)!;
+      const scope = shareViewWriteScopeOf(received, credentials)!;
       expect(scope.writer).toBe(writer);
-      for (const place of [
-        { path: "docs/a.md" },
-        { folder: "docs" },
-        { group: "wire-team" },
-        "somewhere",
-      ] as const) {
+      for (const place of PLACES) {
         expect(shareViewWriteLevel(scope, place), JSON.stringify(place)).toBe(
           local ? "edit" : null,
         );
       }
+      expect(shareViewTakesPosts(scope)).toBe(local);
       expect(workspaceCreateOffers(scope)).toEqual({
         write: local,
         folder: false,
-        collection: false,
+        collection: local,
       });
-      expect(joinedByAccount(joinedView, credentials)).toBe(relay);
+      expect(joinedByAccount(received, credentials)).toBe(relay);
     },
   );
 
-  it("names no writer for a path share or an ended membership", () => {
-    expect(
-      shareViewWriteScopeOf({ ...marker("edit"), recipientUserId: "recipient-a" }, joined)?.writer,
-    ).toBeUndefined();
-    expect(shareViewWriteScopeOf({ ...joinedView, ended: true }, joined)?.writer).toBeUndefined();
+  it("checks a copy that does not record its relay by account alone", () => {
+    const { relayUrl: _relayUrl, ...older } = received;
+    expect(shareViewWriteScopeOf(older, recipient)?.writer).toBe("joined");
+    expect(shareViewWriteScopeOf(older, { ...recipient, userId: "someone-else" })?.writer).toBe(
+      "other",
+    );
+  });
+
+  it("applies to a copy opened from a link, which records its account", () => {
+    const linked = { ...received, fromLink: true };
+    expect(shareViewWriteScopeOf(linked, recipient)?.writer).toBe("joined");
+    expect(shareViewWriteScopeOf(linked, { ...recipient, userId: "someone-else" })?.writer).toBe(
+      "other",
+    );
+  });
+
+  it("names no writer for a copy that ended or records no account", () => {
+    expect(shareViewWriteScopeOf({ ...received, ended: true }, recipient)?.writer).toBeUndefined();
+    expect(shareViewWriteScopeOf(marker("edit"), recipient)?.writer).toBeUndefined();
+  });
+
+  it("gives a copy left from a membership no level, whoever is signed in", () => {
+    const left = {
+      ...received,
+      grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+    };
+    for (const credentials of [recipient, { ...recipient, userId: "someone-else" }, null]) {
+      const scope = shareViewWriteScopeOf(left, credentials)!;
+      for (const place of PLACES) expect(shareViewWriteLevel(scope, place)).toBeNull();
+      expect(shareViewTakesPosts(scope)).toBe(false);
+      expect(workspaceCreateOffers(scope).write).toBe(false);
+    }
   });
 });
