@@ -12,6 +12,7 @@ import {
   placeCanvasFile,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -320,6 +321,78 @@ test("a widget dragged to another canvas lands clear of the thread there", async
         a.y >= b.y + b.height ||
         b.y >= a.y + a.height,
     ).toBe(true);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+type Widget = { widget: Locator; bounds: Awaited<ReturnType<typeof placed>> };
+
+test("Undo after Tidy leaves alone a thread moved or removed since", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | undefined;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
+    const canvas = page.locator("[data-current-canvas]");
+    const tab = (name: string) =>
+      page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name, exact: true });
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    const start = await placed(garden);
+    const canvasId = await canvas.getAttribute("data-current-canvas");
+    const links = ["Review the launch", "Check shipping", "Order the seeds"].map((title, i) => ({
+      id: randomUUID(),
+      threadId: "thread-" + i,
+      title,
+      workspaceId,
+      canvasId,
+      bounds: { ...start, x: start.x + 90 * (i + 1), y: start.y + (start.height + 60) * (i + 1) },
+    }));
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    await expect(canvas.locator(".cv-welcome")).toBeVisible();
+    await writeFile(join(workspace.homeDir, "canvas-threads.json"), JSON.stringify(links));
+    await tab("Canvas").click();
+    const [kept, moved, removed] = ([0, 1, 2] as const).map((i) => ({
+      bounds: links[i]!.bounds,
+      widget: canvas.locator(".cv-card", { hasText: links[i]!.title }),
+    })) as [Widget, Widget, Widget];
+    await expect(removed.widget).toBeVisible();
+
+    await tab("Canvas").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Tidy widgets" }).click();
+    for (const { widget, bounds } of [kept, moved, removed])
+      await expect.poll(() => placed(widget)).not.toEqual(bounds);
+    await cameraStill(page);
+    const tidied = await placed(moved.widget);
+    for (let i = 0; i < 25; i++) await moved.widget.locator(".cv-grip").press("ArrowDown");
+    const chosen = { ...tidied, y: tidied.y + 200 };
+    await expect.poll(() => placed(moved.widget)).toEqual(chosen);
+    await widgetMenu(removed.widget, "Remove from canvas");
+    await expect(removed.widget).toHaveCount(0);
+
+    // Undo still shows what it did after a look at another canvas.
+    await tab("Canvas 2").click();
+    await expect(canvas.locator(".cv-welcome")).toBeVisible();
+    await tab("Canvas").click();
+    await expect(kept.widget).toBeVisible();
+
+    // Removing the thread took the notice's place, and the bell still offers Undo.
+    await page.getByTestId("notice-center-toggle").click();
+    const notices = page.getByRole("dialog", { name: "Notices", exact: true });
+    await notices
+      .locator("[data-notice-row]", { hasText: "Tidied the widgets." })
+      .getByRole("button", { name: "Undo" })
+      .click();
+    if (await notices.isVisible()) await page.keyboard.press("Escape");
+    await expect.poll(() => placed(garden)).toEqual(start);
+    await expect.poll(() => placed(kept.widget)).toEqual(kept.bounds);
+    expect(await placed(moved.widget)).toEqual(chosen);
+    await expect(page.getByText("Could not move all the thread widgets.")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
