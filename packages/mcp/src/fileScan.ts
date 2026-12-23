@@ -1,0 +1,220 @@
+import { availableParallelism } from "node:os";
+import { Worker } from "node:worker_threads";
+
+export interface TextQuery {
+  readonly query: string;
+  readonly regex: boolean;
+  readonly caseSensitive: boolean;
+}
+
+export interface TextMatch {
+  readonly line: number;
+  readonly column: number;
+  readonly preview: string;
+}
+
+export interface ScanFile {
+  readonly absolute: string;
+  // Its name says it holds no text, so only its status is read.
+  readonly binary: boolean;
+}
+
+// What a scan found in one file. `named` is false when its name can't match either.
+export interface ScannedFile {
+  readonly named: boolean;
+  readonly skip?: string;
+  readonly matches?: readonly TextMatch[];
+}
+
+interface ScanSettings extends TextQuery {
+  readonly maxResults: number;
+  readonly maxFileBytes: number;
+}
+
+export const BINARY_SKIP = "binary or unsupported text encoding";
+
+const FILES_PER_BATCH = 128;
+const MAX_WORKERS = 8;
+
+// Finds a query in one file's text, up to `limit` matches. Workers run this
+// function from its source, so it may use nothing outside itself.
+export function textSearch({ query, regex, caseSensitive }: TextQuery) {
+  const previewChars = 200;
+  const pattern = regex ? new RegExp(query, `g${caseSensitive ? "" : "i"}`) : null;
+  const needle = caseSensitive ? query : query.toLowerCase();
+  const fold = (text: string) => (caseSensitive ? text : text.toLowerCase());
+
+  function preview(line: string, matchIndex: number): string {
+    if (line.length <= previewChars) return line;
+    const start = Math.max(0, matchIndex - 60);
+    const end = Math.min(line.length, start + previewChars);
+    return `${start > 0 ? "..." : ""}${line.slice(start, end)}${end < line.length ? "..." : ""}`;
+  }
+
+  return (bytes: Buffer, limit: number): TextMatch[] => {
+    const matches: TextMatch[] = [];
+    const text = bytes.toString("utf8");
+    // Most files don't hold the query. Only one that does is split into lines.
+    if (!pattern && !fold(text).includes(needle)) return matches;
+    const lines = text.split(/\r?\n/);
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index] ?? "";
+      const add = (at: number) =>
+        matches.push({ line: index + 1, column: at + 1, preview: preview(line, at) }) < limit;
+      // Each match is looked for only once the last one is taken, so a full
+      // result stops the search however many more a long line holds.
+      if (pattern) {
+        pattern.lastIndex = 0;
+        for (let match = pattern.exec(line); match; match = pattern.exec(line)) {
+          if (!add(match.index)) return matches;
+          if (match[0].length === 0) pattern.lastIndex += 1;
+        }
+      } else {
+        const haystack = fold(line);
+        for (
+          let at = haystack.indexOf(needle);
+          at !== -1;
+          at = haystack.indexOf(needle, at + needle.length)
+        ) {
+          if (!add(at)) return matches;
+        }
+      }
+    }
+    return matches;
+  };
+}
+
+// A worker's whole program, run from its source like `textSearch`. It opens
+// only the files it is sent and follows the rules of `readEntry` in tools.ts.
+function scanWorker(
+  { parentPort, workerData }: typeof import("node:worker_threads"),
+  { closeSync, lstatSync, openSync, readSync }: typeof import("node:fs"),
+  search: typeof textSearch,
+) {
+  const { settings, probeBytes, binarySkip } = workerData as {
+    settings: ScanSettings;
+    probeBytes: number;
+    binarySkip: string;
+  };
+  const find = search(settings);
+
+  function read(absolute: string, size: number): Buffer | null {
+    const file = openSync(absolute, "r");
+    try {
+      let bytes = Buffer.allocUnsafe(Math.min(size, probeBytes));
+      let filled = 0;
+      while (filled < size) {
+        if (filled === bytes.length) {
+          const whole = Buffer.allocUnsafe(size);
+          bytes.copy(whole);
+          bytes = whole;
+        }
+        const count = readSync(file, bytes, filled, bytes.length - filled, null);
+        if (count === 0) break;
+        if (bytes.subarray(filled, filled + count).includes(0)) return null;
+        filled += count;
+      }
+      return bytes.subarray(0, filled);
+    } finally {
+      closeSync(file);
+    }
+  }
+
+  function scan({ absolute, binary }: ScanFile, limit: number): ScannedFile {
+    let info;
+    try {
+      info = lstatSync(absolute);
+    } catch {
+      return { named: false, skip: "path not found" };
+    }
+    if (info.isSymbolicLink()) return { named: false };
+    if (!info.isFile()) return { named: false, skip: "not a file or directory" };
+    if (info.size > settings.maxFileBytes)
+      return { named: true, skip: `file exceeds maxFileBytes (${info.size})` };
+    if (binary) return { named: true, skip: binarySkip };
+    let bytes;
+    try {
+      bytes = read(absolute, info.size);
+    } catch (error) {
+      return { named: true, skip: error instanceof Error ? error.message : "read failed" };
+    }
+    if (!bytes) return { named: true, skip: binarySkip };
+    return { named: true, matches: find(bytes, limit) };
+  }
+
+  parentPort?.on("message", (files: ScanFile[]) => {
+    let room = settings.maxResults;
+    const scanned = files.map((file) => {
+      // The search is full by here, so it never looks at the rest.
+      if (room === 0) return { named: false };
+      const result = scan(file, room);
+      room -= result.matches?.length ?? 0;
+      return result;
+    });
+    parentPort.postMessage(scanned);
+  });
+}
+
+// `__name` stands in for the helper tsx adds to functions it compiles.
+const workerSource = () =>
+  `const __name = (value) => value;
+(${scanWorker.toString()})(require("node:worker_threads"), require("node:fs"), ${textSearch.toString()});`;
+
+export interface FileScan {
+  // Settles once every worker runs. Never settles if one can't start.
+  readonly ready: Promise<unknown>;
+  readonly filesPerBatch: number;
+  // How many batches keep every worker busy.
+  readonly batches: number;
+  // Scans files in order. Rejects if the worker fails, never for one file.
+  scan(files: readonly ScanFile[]): Promise<readonly ScannedFile[]>;
+  stop(): Promise<void>;
+}
+
+// Scans files on several threads for one search. They can take a while to
+// start, so the search goes on by itself until they are ready.
+export function startFileScan(settings: ScanSettings, probeBytes: number): FileScan {
+  const size = Math.min(MAX_WORKERS, Math.max(2, Math.floor(availableParallelism() / 2)));
+  const workers = Array.from({ length: size }, () => {
+    const worker = new Worker(workerSource(), {
+      eval: true,
+      workerData: { settings, probeBytes, binarySkip: BINARY_SKIP },
+    });
+    // A worker answers its batches in the order it got them.
+    const waiting: PromiseWithResolvers<readonly ScannedFile[]>[] = [];
+    let failure: Error | null = null;
+    const fail = (error: Error) => {
+      failure ??= error;
+      for (const batch of waiting.splice(0)) batch.reject(failure);
+    };
+    worker.on("message", (files: readonly ScannedFile[]) => waiting.shift()?.resolve(files));
+    worker.on("error", fail);
+    worker.on("exit", () => fail(new Error("file scan stopped")));
+    return {
+      waiting,
+      online: new Promise((resolve) => worker.once("online", resolve)),
+      scan(files: readonly ScanFile[]) {
+        const batch = Promise.withResolvers<readonly ScannedFile[]>();
+        if (failure) batch.reject(failure);
+        else {
+          worker.postMessage(files);
+          waiting.push(batch);
+        }
+        return batch.promise;
+      },
+      stop: () => worker.terminate(),
+    };
+  });
+  return {
+    ready: Promise.all(workers.map((worker) => worker.online)),
+    filesPerBatch: FILES_PER_BATCH,
+    batches: size * 2,
+    scan: (files) =>
+      workers
+        .reduce((least, worker) => (worker.waiting.length < least.waiting.length ? worker : least))
+        .scan(files),
+    async stop() {
+      await Promise.all(workers.map((worker) => worker.stop()));
+    },
+  };
+}

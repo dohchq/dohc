@@ -1,6 +1,7 @@
 import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
+import { Worker } from "node:worker_threads";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Every file status and file read a search makes, by the path it names.
@@ -316,5 +317,90 @@ describe("dohc_search_files", () => {
 
     expect(result.skipped.map((skip) => skip.path)).toEqual(order.slice(0, 100));
     expect(result.skippedCount).toBe(130);
+  });
+
+  describe("with more files than it reads by itself", () => {
+    const folders = ["a", "b", "c", "d"];
+    const perFolder = 200;
+    const write = (name: string, text: string) => writeFile(join(ctx.root, name), text);
+    let sent: ReturnType<typeof vi.spyOn>;
+    beforeEach(async () => {
+      sent = vi.spyOn(Worker.prototype, "postMessage");
+      for (const folder of folders) {
+        await mkdir(join(ctx.root, folder));
+        await Promise.all(
+          Array.from({ length: perFolder }, (_, index) =>
+            write(`${folder}/page-${index}.md`, `first\r\n${"é".repeat(300)} Needle ${index}`),
+          ),
+        );
+      }
+      // Once other threads may start, slow this one until they get files.
+      before.open = () =>
+        calls.open.length > 256 && sent.mock.calls.length === 0
+          ? new Promise((resolve) => setTimeout(resolve, 200))
+          : null;
+    });
+    afterEach(() => sent.mockRestore());
+
+    it("finds the same matches and skips as a search of each folder", async () => {
+      const odd = {
+        "photo.jpg": "needle",
+        "large.md": "needle".repeat(400),
+        "zeros.txt": "needle\0",
+        "late.txt": `needle ${"x".repeat(1500)}\0`,
+        "none.md": "nothing here",
+        "empty.md": "",
+        "many.md": "needle needle\n\nNEEDLE",
+        ".env": "needle",
+      };
+      for (const folder of folders) {
+        for (const [name, text] of Object.entries(odd)) await write(`${folder}/${name}`, text);
+        await symlink(base, join(ctx.root, folder, "link"), "junction");
+      }
+
+      for (const query of [
+        { query: "needle" },
+        { query: "n(?=eedle)", regex: true },
+        { query: "Needle", caseSensitive: true },
+        { query: "a" },
+      ]) {
+        const args = { maxResults: 1000, maxFileBytes: 2000, ...query };
+        const each = [];
+        for (const path of await readdir(ctx.root)) each.push(await found({ ...args, path }));
+        expect(sent).not.toHaveBeenCalled();
+        const all = await found(args);
+        expect(sent).toHaveBeenCalled();
+        sent.mockClear();
+        expect(all.matches).toEqual(each.flatMap((one) => one.matches).slice(0, 1000));
+        if (!all.limitHit) expect(all.skipped).toEqual(each.flatMap((one) => one.skipped));
+        expect(all.skipped.length).toBeGreaterThan(0);
+      }
+    }, 60_000);
+
+    it("stops at maxResults without waiting for a file it won't return", async () => {
+      const last = (await readdir(ctx.root)).at(-1)!;
+      // This pattern never finishes on this file.
+      await write(`${last}/zz-slow.md`, `${"a".repeat(60)}!`);
+
+      const result = await found({
+        query: "Needle|^(a+)+$",
+        regex: true,
+        mode: "content",
+        maxResults: 700,
+      });
+
+      expect(sent).toHaveBeenCalled();
+      expect(result.limitHit).toBe(true);
+      expect(result.matchCount).toBe(700);
+    }, 60_000);
+
+    it("reads the files itself when other threads can't", async () => {
+      sent.mockImplementation(() => {
+        throw new Error("no threads");
+      });
+      const result = await found({ query: "needle", mode: "content", maxResults: 1000 });
+      expect(sent).toHaveBeenCalled();
+      expect(result.matchCount).toBe(folders.length * perFolder);
+    }, 60_000);
   });
 });
