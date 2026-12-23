@@ -165,18 +165,27 @@ it("keeps a new size when a grab comes before the first frame of the slide", () 
   expect(onMove).toHaveBeenCalledWith("a", { x: 50, y: 0, width: 260, height: 140 });
 });
 
-it("brings a focused widget into view where its slide ends", () => {
+it.each([
+  ["before its first frame", 0],
+  ["midway", 2],
+])("brings a widget focused %s into view where its slide ends", (_, frames) => {
   const onCamera = vi.fn();
   const { show, grip, x, frame } = setup([card("a", 0)], { onCamera });
-  show({ placements: [card("a", 1200)] });
-  frame(2);
-  expect(x("a")).toBeLessThan(784);
-  vi.spyOn(grip("a"), "getBoundingClientRect").mockImplementation(
-    () => new DOMRect(x("a"), 100, 200, 30),
-  );
-  act(() => grip("a").focus());
-  // The stage is 1000 wide with 16 to spare, and the grip ends at 1200 to 1400.
-  expect(onCamera.mock.lastCall![0].x).toBeCloseTo(-416);
+  // Where the widget is on the canvas. It leaves the camera out, so each correction adds to the last.
+  grip("a").getBoundingClientRect = () => new DOMRect(x("a"), 100, 200, 30);
+  // The stage is 1000 wide with 16 to spare, and the grip is 200. The second move turns the slide around.
+  for (const [to, goal] of [
+    [1200, 1000 - 16 - 200 - 1200],
+    [-300, 1000 - 16 - 200 - 1200 + 16 + 300],
+  ] as const) {
+    show({ placements: [card("a", to)] });
+    frame(frames);
+    expect(x("a") === to).toBe(frames === 0);
+    onCamera.mockClear();
+    act(() => grip("a").focus());
+    expect(onCamera.mock.lastCall![0].x).toBeCloseTo(goal);
+    act(() => grip("a").blur());
+  }
 });
 
 it("leaves a sliding widget where it was heading when a click on it slips", () => {

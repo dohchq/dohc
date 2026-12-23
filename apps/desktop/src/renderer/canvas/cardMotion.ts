@@ -172,10 +172,12 @@ export function useCardMotion(options: Options) {
     at: (id: string) => slides.current.get(id)?.at,
     sliding: () => slides.current as ReadonlyMap<string, Slide>,
     // Ends a restore and says how far a slide still has to go, to measure where the widget will be.
+    // Until its first frame, a slide leaves the widget at the end, where the render put it.
     ahead(id: string): Point {
       if (grown.current?.id === id) grown.current.motion.cancel();
       const slide = slides.current.get(id);
-      return slide ? { x: slide.to.x - slide.at.x, y: slide.to.y - slide.at.y } : { x: 0, y: 0 };
+      if (slide?.start === undefined) return { x: 0, y: 0 };
+      return { x: slide.to.x - slide.at.x, y: slide.to.y - slide.at.y };
     },
     // The stage takes the widget from here, wherever it is.
     stop(id: string) {
