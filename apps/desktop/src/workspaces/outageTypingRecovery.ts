@@ -10,6 +10,7 @@ import type {
 } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { retryWhileWindowsBusy } from "../atomicReplaceFile";
 
 const attribution = z
   .object({
@@ -133,9 +134,53 @@ export async function writeTypingCheckpoint(
     }
   });
 }
+/** A record of this workspace that dohc cannot use. Its file stays where it is. */
+export type DamagedTypingCheckpoint = {
+  file: string;
+  content: string;
+  /** The file's name, because the id inside cannot be trusted. */
+  checkpointId: string;
+  path: string;
+  text: string | null;
+};
+// The workspace and path of a record cut off or altered on disk. Quotes
+// inside kept text are escaped, so these only match the record's own fields.
+function brokenRecord(content: string): Record<string, unknown> {
+  const field = (name: string) => {
+    const match = new RegExp(`"${name}"\\s*:\\s*("(?:[^"\\\\]|\\\\.)*")`).exec(content);
+    try {
+      return match ? (JSON.parse(match[1]!) as unknown) : undefined;
+    } catch {
+      return undefined;
+    }
+  };
+  return {
+    version: /"version"\s*:\s*2\b/.test(content) ? 2 : undefined,
+    workspaceId: field("workspaceId"),
+    path: field("path"),
+  };
+}
+function parseRecord(content: string): unknown {
+  try {
+    return JSON.parse(content);
+  } catch {
+    return brokenRecord(content);
+  }
+}
+/**
+ * The workspace's records, each file on its own: one dohc cannot use goes to
+ * `damaged`, and one it could not read to `unread`, without stopping the rest.
+ */
 export async function readTypingCheckpoints(
   directory: string,
   workspaceId: string,
+  {
+    damaged,
+    unread,
+  }: {
+    damaged?: (row: DamagedTypingCheckpoint) => void;
+    unread?: (error: unknown) => void;
+  } = {},
 ): Promise<{ file: string; content: string; checkpoint: OutageTypingCheckpoint }[]> {
   const names = await readdir(directory).catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT") return [];
@@ -145,12 +190,14 @@ export async function readTypingCheckpoints(
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const file = join(directory, name);
-    const content = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return null;
-      throw e;
-    });
-    if (content === null) continue;
-    const raw: unknown = JSON.parse(content);
+    let content: string;
+    try {
+      content = await retryWhileWindowsBusy(() => readFile(file, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") unread?.(error);
+      continue;
+    }
+    const raw = parseRecord(content);
     if (
       typeof raw !== "object" ||
       raw === null ||
@@ -160,13 +207,22 @@ export async function readTypingCheckpoints(
       raw.workspaceId !== workspaceId
     )
       continue;
-    const checkpoint = checkpointSchema.parse(raw);
+    const parsed = checkpointSchema.safeParse(raw);
     if (
-      checkpointName(checkpoint) !== name ||
-      classifyEngineFilePathForRead(checkpoint.path, process.platform).kind !== "tracked"
-    )
-      throw new Error("Invalid typing recovery record.");
-    rows.push({ file, content, checkpoint });
+      parsed.success &&
+      checkpointName(parsed.data) === name &&
+      classifyEngineFilePathForRead(parsed.data.path, process.platform).kind === "tracked"
+    ) {
+      rows.push({ file, content, checkpoint: parsed.data });
+      continue;
+    }
+    damaged?.({
+      file,
+      content,
+      checkpointId: name.slice(0, 64),
+      path: "path" in raw && typeof raw.path === "string" ? raw.path : name,
+      text: "text" in raw && typeof raw.text === "string" ? raw.text : null,
+    });
   }
   return rows;
 }
@@ -192,7 +248,17 @@ export async function importTypingCheckpoints(
   failure: (failure: TypingRecoveryFailure) => void,
   refresh: (path: string, checkpointId: string, result: CaptureRecoveryImportResult) => void,
 ): Promise<void> {
-  for (const row of await readTypingCheckpoints(directory, workspaceId)) {
+  const rows = await readTypingCheckpoints(directory, workspaceId, {
+    damaged: ({ path, checkpointId }) =>
+      failure({
+        kind: "import",
+        path,
+        detail: "Invalid typing recovery record.",
+        checkpointId,
+      }),
+    unread: (error) => failure({ kind: "import", path: "", detail: String(error) }),
+  });
+  for (const row of rows) {
     if (
       [...checkpoints.values()].some(
         (owner) =>

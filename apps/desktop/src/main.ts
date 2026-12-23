@@ -3895,6 +3895,8 @@ function recoverOutageTyping(
     workspaceAuthorities.isCurrentAttachment(workspace.workspaceId, workspace.attachmentId);
   const existing = typingRecoveryImports.get(workspace.attachmentId);
   if (existing) return existing;
+  // A failure that names no record is told again only if it happens again.
+  typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:");
   const pending = (async () => {
     await testCaptureSeams().beforeTypingImport?.();
     return importTypingCheckpoints(

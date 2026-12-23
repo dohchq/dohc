@@ -1,4 +1,5 @@
-import { join } from "node:path";
+import { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import { actOnTypingCopy } from "./typingRecoveryActions";
@@ -64,4 +65,33 @@ it("does not act on a kept copy after a workspace switch", async () => {
   await expect(actOnTypingCopy({ ...input, action: "copy" })).rejects.toThrow("workspace changed");
   expect(input.copyText).not.toHaveBeenCalled();
   expect(await readTypingCheckpoints(input.directory, input.workspaceId)).toHaveLength(1);
+});
+it("copies and discards a damaged record by its file's name", async () => {
+  const input = await copyFixture();
+  const [row] = await readTypingCheckpoints(input.directory, input.workspaceId);
+  await writeFile(row!.file, row!.content.replace('"versionId":"main"', '"versionId":""'));
+  const damaged = { ...input, checkpointId: basename(row!.file, ".json") };
+  await expect(actOnTypingCopy({ ...damaged, action: "copy" })).resolves.toEqual({
+    outcome: "copied",
+  });
+  expect(input.copyText).toHaveBeenCalledExactlyOnceWith("KEPT_TYPING");
+
+  await writeFile(row!.file, row!.content.slice(0, row!.content.indexOf('"text"')));
+  await expect(actOnTypingCopy({ ...damaged, action: "copy" })).rejects.toThrow();
+  expect(await readFile(row!.file, "utf8")).not.toBe("");
+  await expect(actOnTypingCopy({ ...damaged, action: "discard" })).resolves.toEqual({
+    outcome: "discarded",
+  });
+  expect(await readdir(input.directory)).toEqual([]);
+});
+it("does not call a kept copy missing while a file cannot be read", async () => {
+  const input = await copyFixture();
+  // Reading a folder fails on every platform.
+  await mkdir(join(input.directory, `${"0".repeat(64)}.json`));
+  await expect(
+    actOnTypingCopy({ ...input, checkpointId: "unknown", action: "copy" }),
+  ).rejects.toThrow();
+  await expect(actOnTypingCopy({ ...input, action: "copy" })).resolves.toEqual({
+    outcome: "copied",
+  });
 });
