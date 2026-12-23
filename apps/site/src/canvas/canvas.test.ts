@@ -119,15 +119,20 @@ it("changes the stock everywhere it shows when a print sells", () => {
   expect(get(`${card("stock")} output`).textContent).toBe(String(left - 1));
 });
 
-it("widens a list on a phone when its new view needs more room", () => {
+it("makes room on a phone for a wider view, even for a widget Undo brings back", () => {
   vi.stubGlobal("matchMedia", () => ({ matches: true }));
   const content = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(1245);
-  const width = () => Number(get(card("guests")).style.getPropertyValue("--pw"));
-  const before = width();
+  const at = (id: string, name: string) => Number(get(card(id)).style.getPropertyValue(name));
+  const [width, next] = [at("guests", "--pw"), at("arrivals", "--px")];
+  expect(next).toBeGreaterThan(at("guests", "--px"));
+  click(`${card("arrivals")} [data-more]`);
+  click(".cx-pop [data-remove]");
   click(`${card("guests")} [data-more]`);
   click('.cx-pop [data-view="calendar"]');
+  click(".cx-toast button");
   content.mockRestore();
-  expect(width()).toBe(before + 45);
+  expect(at("guests", "--pw")).toBe(width + 45);
+  expect(at("arrivals", "--px")).toBe(next + 45);
 });
 
 it("puts a removed widget back with Undo", () => {

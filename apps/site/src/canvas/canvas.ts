@@ -131,11 +131,15 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     [x, y, w, h].forEach((n, i) => card.style.setProperty(names()[i]!, String(Math.round(n))));
     connect(plane());
   }
+  /** The removed widget that Undo can bring back. */
+  let removed: { card: HTMLElement; from: HTMLElement } | undefined;
   /** A phone swipe moves the canvas, not the widget, so a wider view needs a wider widget. */
   function widen(card: HTMLElement, by: number) {
     if (by <= 0) return;
     const [left, y, w, h] = boxOf(card);
-    for (const other of plane().querySelectorAll<HTMLElement>(".cx-card")) {
+    const cards = [...plane().querySelectorAll<HTMLElement>(".cx-card")];
+    if (removed?.from === plane()) cards.push(removed.card);
+    for (const other of cards) {
       const [x, ...rest] = boxOf(other);
       if (x > left) place(other, [x + by, ...rest]);
     }
@@ -222,10 +226,12 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     const parent = card.parentElement!;
     home.widgets.splice(at, 1);
     card.remove();
+    removed = { card, from: parent };
     connect(parent);
     say(words.removed.replace("{name}", widget.title), () => {
       home.widgets.splice(at, 0, widget);
       parent.insertBefore(card, next);
+      removed = undefined;
       connect(parent);
       if (open !== home.id) show(home.id);
       const body = card.querySelector(".cx-body");
