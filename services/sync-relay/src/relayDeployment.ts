@@ -13,7 +13,11 @@ import { randomUUID } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { openSyncRelayStorage } from "./storage";
 import type { OpenSyncRelayStorageOptions, SqliteDb } from "./storage/types";
-import { RelayWriteOwner, type RelayContinuity } from "./storage/writeOwner";
+import {
+  RelayHistoryChangedError,
+  RelayWriteOwner,
+  type RelayContinuity,
+} from "./storage/writeOwner";
 import {
   createLiveJournalHistoryAuthority,
   attachLiveJournalHistory,
@@ -121,7 +125,8 @@ class DeploymentContinuity implements RelayContinuity {
           "UPDATE continuity SET confirmed_stamp=?,confirmed_nonce=? WHERE singleton=1 AND confirmed_stamp=? AND confirmed_nonce=?",
         )
         .run(stamp, nonce, stamp - 1, previousNonce);
-      if (Number(changed.changes) !== 1) throw unavailable();
+      if (Number(changed.changes) !== 1)
+        throw new RelayHistoryChangedError("Relay continuity record changed.");
       this.side.exec("COMMIT");
     } catch (error) {
       try {
@@ -416,6 +421,7 @@ export function openRelayDeployment(
     return {
       storage,
       history,
+      directories: [dirname(config.relayPath), config.continuityDirectory],
       datasetDirectory: join(dirname(config.relayPath), "dataset-workers"),
       datasetBlobDirectory: relayDatasetBlobDirectory(config.relayPath),
     };

@@ -968,6 +968,18 @@ Live editing connections reconnect once the new relay listens.
 If the configuration has no `DOHC_SHARE_WEB_SESSION_SEAL_KEY`, the upgrade adds one. With it, open share pages go on working when the server restarts.
 If the upgrade fails, preserve the data and follow the recovery procedure.
 
+### When the relay stops syncing after a failed write
+
+When the relay cannot finish saving a write, for example because the disk is full, it cannot know whether that write was kept. It then refuses every request until it restarts, because only a start settles that write. Work it already confirmed is safe.
+
+`sync-relay` restarts by itself. Every minute it checks that its database, its continuity record and the server's workspace copies each have 100 MB free, or a tenth of the disk if that is less. When they do, it exits, and the Compose file's restart policy starts it again.
+So after a full disk, make room and wait a minute or two. If you run the relay without a restart policy, start it again yourself after it exits.
+
+It stays stopped, and its log says so, in two cases that a restart could make worse:
+
+- Something else changed its database or continuity record. Find and stop any other relay that uses the same files first.
+- Its database is damaged. Follow [the recovery guide](self-host-recovery.md).
+
 ### Request logs
 
 `workspace-api`, `sync-relay` and `share-web` each write one line per answered request: when it arrived, the method, the route and the status.
