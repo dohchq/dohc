@@ -607,6 +607,9 @@ pub(crate) struct IntegratedFrontierDelta {
     unsafe_boundaries: BTreeSet<ID>,
     delete_coverage: IdSet,
     collected_claims: IdSet,
+    /// Storing the candidate did something its own bytes do not tell, so these
+    /// facts may not be what a scan of the note would find.
+    incomplete: bool,
 }
 
 impl IntegratedFrontier {
@@ -632,9 +635,25 @@ impl IntegratedFrontier {
         scan_v1(bytes).map(Self::from_structure)
     }
 
+    /// Advance past a candidate `doc` has just stored, and say whether its own
+    /// facts were enough. When they were not, `doc` is scanned again, as it
+    /// would be had it been rebuilt from its rows.
+    pub(crate) fn advance(
+        &mut self,
+        delta: IntegratedFrontierDelta,
+        doc: &Ydoc,
+    ) -> Result<bool, CollabError> {
+        if delta.incomplete {
+            *self = Self::from_full_state_bytes(&doc.encode_full_state())?;
+            return Ok(false);
+        }
+        self.fold(delta);
+        Ok(true)
+    }
+
     /// Advance from one accepted candidate in work proportional to the
     /// candidate facts. Deleted items retain their identities and scalar interiors.
-    pub(crate) fn fold(&mut self, delta: IntegratedFrontierDelta) -> (usize, usize) {
+    fn fold(&mut self, delta: IntegratedFrontierDelta) -> (usize, usize) {
         self.fold_with_audit(delta, true)
     }
 
@@ -909,7 +928,32 @@ impl IntegratedFrontierDelta {
             unsafe_boundaries: structure.unsafe_boundaries,
             delete_coverage,
             collected_claims: id_set_from_ranges(&structure.collected_ranges),
+            incomplete: false,
         }
+    }
+
+    /// Record what storing the candidate in the note did. yrs also deletes
+    /// what the bytes do not name: an item that lands in a deleted parent, a
+    /// value a concurrent one replaces, and an item whose neighbours were
+    /// collected. It does not keep that last one's content at all, so content
+    /// the candidate brought and lost counts even when its bytes name the
+    /// deletion. And what waits is not in the note yet, whatever its bytes say.
+    pub(crate) fn stored(&mut self, stored: crate::sound_note::Stored) {
+        let crate::sound_note::Stored {
+            mut deleted,
+            waiting,
+        } = stored;
+        let brought_and_lost = deleted.iter().any(|(&client, ranges)| {
+            ranges.iter().any(|range| {
+                !self
+                    .identities
+                    .overlapping_starts(client, range.start, range.end)
+                    .is_empty()
+            })
+        });
+        deleted.diff_with(&self.delete_coverage);
+        self.incomplete =
+            waiting || brought_and_lost || deleted.iter().any(|(_, ranges)| !ranges.is_empty());
     }
 }
 
@@ -1101,7 +1145,7 @@ pub(crate) fn replay_validated_batch(
                 let taken = if require_complete {
                     crate::sound_note::apply_unjudged(&doc, bytes)
                 } else {
-                    crate::sound_note::apply(&doc, bytes)
+                    crate::sound_note::apply(&doc, bytes).map(drop)
                 };
                 if let Err(error) = taken.and_then(|()| doc.check_format_two_roots()) {
                     scratch = None;
@@ -1247,22 +1291,6 @@ fn validate_replay_parity_for_burst(
             .map(IntegratedFrontier::from_structure),
         rebuilt_scratch: validation.scratch,
     })
-}
-
-/// Cold gate form used only to keep a resident cache companion aligned after a
-/// non-local commit. It does not serve checks 1-3 from the frontier.
-pub(crate) fn validate_replay_parity_with_delta(
-    base: &Ydoc,
-    candidate: &[u8],
-) -> Result<IntegratedFrontierDelta, CollabError> {
-    let validation =
-        validate_replay_parity_contained(base, candidate, None, None, None, true, false)?;
-    if let Some(scratch) = &validation.scratch {
-        scratch.check_format_two_roots()?;
-    }
-    Ok(IntegratedFrontierDelta::from_structure(
-        validation.candidate_structure,
-    ))
 }
 
 struct GateValidation {
@@ -1526,6 +1554,11 @@ fn validate_replay_parity_inner(
                 "FR2-VALID violated: persistent scratch state vector or pending maxima diverged from a fresh replay",
             );
         }
+        if scratch.check_format_two_roots().is_ok() != fresh.check_format_two_roots().is_ok() {
+            std::panic::panic_any(
+                "FR2-VALID violated: persistent scratch format-two roots diverged from a fresh replay",
+            );
+        }
     }
 
     for (&client, &claimed_end) in &candidate_structure.claimed_clocks {
@@ -1591,17 +1624,6 @@ fn replay_gate_scratch(
 ) -> Result<Ydoc, CollabError> {
     let base_full = base.encode_full_state();
     replay_gate_scratch_from_bytes(&base_full, pending, candidate, merged)
-}
-
-/// Build the ordinary-remote consumer's full-content projection document.
-/// This deliberately remains separate from the persistent check-4 scratch:
-/// callers may read this document's content, but may never install it in the
-/// writer cache or use it for durable lineage bytes.
-pub(crate) fn build_remote_projection(base: &Ydoc, candidate: &[u8]) -> Result<Ydoc, CollabError> {
-    let pending = base.pending_update_v1();
-    let projection = replay_gate_scratch(base, pending.as_deref(), candidate, None)?;
-    projection.check_format_two_roots()?;
-    Ok(projection)
 }
 
 /// `merged`, when given, receives what applying the candidate deleted.
@@ -1784,7 +1806,7 @@ pub(crate) fn carries_known_clock(note: &Ydoc, update: &[u8]) -> Result<bool, Co
 /// The pre-validator [`crate::durable::validate_update_bytes`] (the shared
 /// choke point for both the local edit path, `record_local_update`,
 /// and the remote replication path,
-/// `apply_remote_update` / `apply_remote_update_in_transaction_with_projection`)
+/// `apply_remote_update` / `admit_remote_update_in`)
 /// runs before
 /// any call that can reach yrs 0.27.3's uncatchable `Update::decode_v1`
 /// hard-abort. See [`safe_read_string`]'s doc comment for the root cause and

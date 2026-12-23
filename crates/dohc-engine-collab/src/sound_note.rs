@@ -26,7 +26,19 @@
 //! as it is on that one, and is still judged on the others. A lineage's base
 //! is the update its empty note takes, and an empty note has all three.
 
+use yrs::IdSet;
+
 use crate::{CollabError, Ydoc};
+
+/// What yrs did when a note stored an update.
+#[derive(Debug)]
+pub(crate) struct Stored {
+    /// Everything it deleted, named by the update or not.
+    pub deleted: IdSet,
+    /// Whether anything waited in the note before or after. Only the note can
+    /// tell what became of it.
+    pub waiting: bool,
+}
 
 /// What was true of a note before an update was applied to it.
 pub(crate) struct Before {
@@ -85,10 +97,16 @@ impl Before {
 /// Apply `update` to `note`, the note its row is being appended to, and
 /// refuse it if it takes from the note something the note had. After a
 /// refusal the note holds the update all the same: the caller drops it.
-pub(crate) fn apply(note: &Ydoc, update: &[u8]) -> Result<(), CollabError> {
+pub(crate) fn apply(note: &Ydoc, update: &[u8]) -> Result<Stored, CollabError> {
     let before = Before::read(note, update)?;
-    contained(|| note.apply(update))?;
-    before.still_holds(note)
+    let mut stored = Stored {
+        deleted: IdSet::new(),
+        waiting: note.has_pending_dependencies(),
+    };
+    contained(|| note.apply_seeing_deletions(update, |ranges| stored.deleted.clone_from(ranges)))?;
+    before.still_holds(note)?;
+    stored.waiting |= note.has_pending_dependencies();
+    Ok(stored)
 }
 
 /// Apply an update that was judged elsewhere, with yrs contained.
