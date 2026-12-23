@@ -85,6 +85,7 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
     // The next request gets a new connection, whose empty answer means nobody is signed in.
     expect(await read()).toBe(401);
     expect(lookups).toBe(2);
+    await relay.settleOutput();
     expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");
   });
 
