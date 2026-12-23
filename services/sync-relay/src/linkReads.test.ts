@@ -12,6 +12,7 @@ import { type SyncRelayStorage } from "./storage";
 import {
   appendLog,
   closeTestStorages,
+  createShare,
   denialBytes,
   json,
   jsonBody,
@@ -154,7 +155,12 @@ it("serves one link-grant identity to browser and agent holders, separated from 
   const other = await read(second.capability);
   expect(other.receivedSource).not.toBe(browser.receivedSource);
   expect(other.files).not.toEqual(browser.files);
-  const named = await json(await h(request(RECIPIENT, "/sync/shares/" + second.shareId)));
+  const shareId = await createShare(h, OWNER, WORKSPACE, {
+    recipientUserId: RECIPIENT,
+    paths: ["docs"],
+  });
+  const named = await json(await h(request(RECIPIENT, "/sync/shares/" + shareId)));
+  expect(named.receivedSource).toMatch(/^share-source:v1:[0-9a-f]{64}$/u);
   expect(named.receivedSource).not.toBe(browser.receivedSource);
   for (const body of [browser, agent, other]) expect(JSON.stringify(body)).not.toContain(WORKSPACE);
 });
