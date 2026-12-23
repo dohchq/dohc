@@ -55,7 +55,7 @@ function TripPlanner() {
     .map((row) => ({
       id: row.id,
       version: row.version,
-      name: String(row.values[GUEST.name]),
+      name: String(row.values[GUEST.name]).trim(),
       paid: row.values[GUEST.paid] === true,
     }));
   const paid = going.filter((guest) => guest.paid).length;

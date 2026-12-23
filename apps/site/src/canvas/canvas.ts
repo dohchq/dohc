@@ -131,6 +131,16 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
     [x, y, w, h].forEach((n, i) => card.style.setProperty(names()[i]!, String(Math.round(n))));
     connect(plane());
   }
+  /** A phone swipe moves the canvas, not the widget, so a wider view needs a wider widget. */
+  function widen(card: HTMLElement, by: number) {
+    if (by <= 0) return;
+    const [left, y, w, h] = boxOf(card);
+    for (const other of plane().querySelectorAll<HTMLElement>(".cx-card")) {
+      const [x, ...rest] = boxOf(other);
+      if (x > left) place(other, [x + by, ...rest]);
+    }
+    place(card, [left, y, w + by, h]);
+  }
   /** Redraws a canvas's arrows. One with a missing end stays hidden until Undo brings it back. */
   function connect(on: Element) {
     for (const path of on.querySelectorAll<SVGPathElement>("path[data-from]")) {
@@ -548,7 +558,9 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
       const card = cardOf(popOwner!)!;
       const widget = widgetOf(card)!;
       widget.view = view as ListView;
-      card.querySelector(".cx-body")!.innerHTML = bodyHtml(widget, canvas(), lists);
+      const body = card.querySelector<HTMLElement>(".cx-body")!;
+      body.innerHTML = bodyHtml(widget, canvas(), lists);
+      if (phone()) widen(card, body.scrollWidth - body.clientWidth);
       card.querySelector(".cx-grip svg")!.outerHTML = icon(widget.view);
       closePop(true);
     } else if ("remove" in button.dataset) {

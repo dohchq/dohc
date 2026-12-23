@@ -57,19 +57,19 @@ function SalesDashboard() {
     .map(({ id, version, values }) => ({
       id,
       version,
-      name: String(values[STOCK.print]),
+      name: String(values[STOCK.print]).trim(),
       left: Number(values[STOCK.left] ?? 0),
       reorderAt: Number(values[STOCK.reorderAt] ?? 0),
     }));
-  const sold = orders.data.flatMap((page) => page.rows).map(({ values }) => values);
-  const leftOut = sold.filter((values) => values[ORDER.total] === null).length;
   const sales = salesByPrint(
     prints,
-    sold.map((values) => ({
-      print: String(values[ORDER.print] ?? ""),
-      copies: Number(values[ORDER.copies] ?? 0),
-      total: Number(values[ORDER.total] ?? 0),
-    })),
+    orders.data
+      .flatMap((page) => page.rows)
+      .map(({ values }) => ({
+        print: String(values[ORDER.print] ?? "").trim(),
+        copies: Number(values[ORDER.copies] ?? 0),
+        total: values[ORDER.total] === null ? null : Number(values[ORDER.total]),
+      })),
   );
   const most = sales.prints[0]?.copies || 1;
   const low = runningLow(prints);
@@ -94,10 +94,11 @@ function SalesDashboard() {
         <p>
           <strong>{dollars.format(sales.total)}</strong> from {sales.copies} prints
         </p>
-        {leftOut ? (
+        {sales.leftOut ? (
           <p>
-            {leftOut === 1 ? "1 order is" : `${leftOut} orders are`} left out of total sales. Fill in{" "}
-            <b>Total</b> in <b>Orders</b> to include {leftOut === 1 ? "it" : "them"}.
+            {sales.leftOut === 1 ? "1 order is" : `${sales.leftOut} orders are`} left out of total
+            sales. Fill in <b>Total</b> in <b>Orders</b> to include{" "}
+            {sales.leftOut === 1 ? "it" : "them"}.
           </p>
         ) : null}
         <h2>Best sellers</h2>
