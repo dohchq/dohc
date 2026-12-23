@@ -63,10 +63,9 @@ export function ServerNotices() {
   // The open questions are read only while Notices, or Needs you over it, is on screen.
   useEffect(() => (focused ? questions?.want() : undefined), [focused, questions]);
   const needs = useNeedsYou();
-  // A server too old to list questions says nothing of them, so its empty list is all it can clear.
-  const asked = needs.unsupported
-    ? "none"
-    : needs.questions.length > 0 || needs.truncated
+  // A server too old to list questions can't say none waits, and neither can an answer still on this phone.
+  const asked =
+    needs.unsupported || needs.outstanding || needs.questions.length > 0 || needs.truncated
       ? "some"
       : needs.confirmed
         ? "none"
@@ -168,7 +167,10 @@ export function ServerNotices() {
           ) : confirmed && asked === "none" ? (
             <AllClear lands={listed.current} />
           ) : readFailed || asked === "failed" ? (
-            <RetryRow label={noticesWords.readFailed} onRetry={() => void refresh()} />
+            <RetryRow
+              label={readFailed ? noticesWords.readFailed : noticesWords.questionsReadFailed}
+              onRetry={() => void refresh()}
+            />
           ) : (
             <HoldRow />
           )

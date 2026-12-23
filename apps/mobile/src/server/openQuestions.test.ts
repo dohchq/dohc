@@ -62,6 +62,13 @@ it("reads only while wanted, again every so often, and holds nothing once releas
   release();
   expect(asked[1]!.signal.aborted).toBe(false);
   other();
+  // One screen opening over another takes the list as it is.
+  const over = store.want();
+  await vi.advanceTimersByTimeAsync(2_000);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]!.signal.aborted).toBe(false);
+  over();
+  await vi.advanceTimersByTimeAsync(2_000);
   expect(asked[1]!.signal.aborted).toBe(true);
   expect(store.state()).toMatchObject({ questions: [], confirmed: false, asOf: 0 });
   await vi.advanceTimersByTimeAsync(OPEN_QUESTIONS_RECHECK_MS * 3);

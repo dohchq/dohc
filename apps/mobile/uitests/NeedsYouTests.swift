@@ -32,8 +32,12 @@ final class NeedsYouTests: XCTestCase {
     field.tap()
     field.typeText("Lisbon and Porto, 2026")
     let send = app.buttons["Send message"]
+    let keyboard = app.keyboards.firstMatch
     let ready = XCTNSPredicateExpectation(
-      predicate: NSPredicate { _, _ in send.exists && send.isEnabled && send.isHittable }, object: nil)
+      predicate: NSPredicate { _, _ in
+        send.exists && send.isEnabled && send.isHittable
+          && (!keyboard.exists || send.frame.maxY <= keyboard.frame.minY + 0.5)
+      }, object: nil)
     XCTAssertEqual(XCTWaiter().wait(for: [ready], timeout: 15), .completed, "Send can't be reached over the keyboard")
     send.tap()
   }
@@ -48,6 +52,8 @@ final class NeedsYouTests: XCTestCase {
     shot(app, "2 the next question")
     XCTAssertFalse(app.staticTexts["All clear"].exists)
     answerQuestion(app)
+    // The answer saves 1.6 s after it's kept, and the list is read after that.
+    XCTAssertFalse(app.staticTexts["All clear"].exists, "All clear showed while an answer was on its way")
     XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 20), "Two saved answers never reached All clear")
     shot(app, "3 all clear")
   }
@@ -70,5 +76,27 @@ final class NeedsYouTests: XCTestCase {
     XCTAssertTrue(choice.isSelected, "The skipped question lost its draft")
     app.buttons["Send answer"].tap()
     XCTAssertTrue(app.staticTexts["All clear"].waitForExistence(timeout: 20))
+  }
+
+  @MainActor
+  func testASwipeSkipsAndAWrittenDraftComesBack() {
+    let app = openStack()
+    app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Which return train'"))
+      .firstMatch.swipeLeft()
+    let field = app.textViews["Answer Nova"]
+    XCTAssertTrue(field.waitForExistence(timeout: 15), "A swipe left didn't bring the next question")
+    field.tap()
+    field.typeText("Lisbon")
+    app.buttons["Skip"].tap()
+    let show = app.buttons["Show skipped"]
+    XCTAssertTrue(show.waitForExistence(timeout: 15))
+    XCTAssertTrue(app.staticTexts["You skipped 2 questions."].exists)
+    XCTAssertFalse(app.staticTexts["All clear"].exists)
+    show.tap()
+    XCTAssertTrue(app.buttons["19:52"].waitForExistence(timeout: 15))
+    app.buttons["Skip"].tap()
+    XCTAssertTrue(field.waitForExistence(timeout: 15))
+    let holds = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == 'Lisbon'"), object: field)
+    XCTAssertEqual(XCTWaiter().wait(for: [holds], timeout: 10), .completed, "The skipped question lost its text")
   }
 }

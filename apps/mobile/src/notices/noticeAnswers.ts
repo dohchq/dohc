@@ -51,6 +51,23 @@ export function answerLookup(state: OutboxState | null, scope: OutboxScope) {
   };
 }
 
+/** The questions the account's answers name while the outbox holds them unsettled, in any workspace. */
+export function outstandingQuestions(
+  state: OutboxState | null,
+  scope: OutboxScope,
+): readonly MessageTarget[] {
+  return (state?.records ?? []).flatMap((record) => {
+    const { origin, accountId, workspaceId, write, stage, result } = record;
+    if (origin !== scope.origin || accountId !== scope.accountId || stage === "saved") return [];
+    if (write.operation !== "reply" || !write.args.resolves || write.args.threadId === null)
+      return [];
+    // Another answer won: the question is settled, and this one only waits to be discarded.
+    if (result?.kind === "refused" && result.reason === "already answered") return [];
+    const { messageId } = write.args.resolves;
+    return [{ workspaceId, threadId: write.args.threadId, messageId, answer: true as const }];
+  });
+}
+
 /** The workspace and question an agent-run Notice names, whether or not the phone shows its workspace now. */
 export function namedQuestion(
   record: NoticeRecord,

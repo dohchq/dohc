@@ -8,39 +8,50 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type ReactNode,
 } from "react";
 import {
   AccessibilityInfo,
+  AppState,
   Platform,
   StyleSheet,
   Text,
   View,
   type ViewInstance,
 } from "react-native";
-import { KeyboardAwareScrollView, KeyboardController } from "react-native-keyboard-controller";
+import {
+  KeyboardAwareScrollView,
+  KeyboardController,
+  useKeyboardState,
+} from "react-native-keyboard-controller";
 import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import { workspaceName } from "../chats/workspaceName";
 import { blockedBy } from "../conversation/conversationWrites";
-import { createPollDraftStore, PollDrafts } from "../conversation/pollDrafts";
+import { PollDrafts, type PollDraftStore } from "../conversation/pollDrafts";
 import { RISE } from "../conversation/Rise";
 import { useLocalActions, useOutboxState } from "../conversation/useOutbox";
 import { CircleMinus } from "../icons";
 import { QUICK_MS } from "../motion";
 import { readChats, readThread } from "../server/workspaceReads";
 import { useTheme } from "../theme";
-import { HoldRow, RetryRow } from "../workspace/ListStates";
+import { HoldRow } from "../workspace/ListStates";
 import { ActionPill } from "./ActionPill";
 import { AllClear } from "./AllClear";
 import { allClear, createDecisionStack, type StackView } from "./decisionStack";
 import { NoticeAnswer } from "./NoticeAnswer";
-import { answerLookup, answerView, createNoticeEditor } from "./noticeAnswers";
+import {
+  answerLookup,
+  answerView,
+  createNoticeEditor,
+  outstandingQuestions,
+  type AnswerVisit,
+  type NoticeEditor,
+} from "./noticeAnswers";
 import { useNotices } from "./NoticesState";
 import { createNoticeTargets, type MessageTarget } from "./noticeWrites";
 import { listedWorkspace } from "./phoneNotice";
-import { shortAgo } from "./rowAccessibility";
+import { shortAgo, spokenAgo } from "./rowAccessibility";
 import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
 
 // Every open question the account's agents asked, one at a time (decisionStack.ts). Answering lands and brings the next;
@@ -49,19 +60,21 @@ import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
 
 function useDecisionStack() {
   const signIn = useSignIn();
-  const { questions, outbox, workspaces } = useAccount();
+  const { questions, outbox, workspaces, reloadWorkspaces } = useAccount();
   const { answered } = useNotices();
   const drafts = useContext(PollDrafts);
-  const [ownDrafts] = useState(createPollDraftStore);
-  const kept = drafts ?? ownDrafts;
-  const outboxState = useOutboxState(outbox);
+  if (!questions || !drafts) throw new Error("Needs you needs a signed-in account's Notices");
   const latest = useRef(workspaces);
   latest.current = workspaces;
   const made = useMemo(() => {
-    if (!questions) return null;
     const scope = { origin: signIn.origin, accountId: signIn.userId };
-    const answers = (target: MessageTarget) =>
-      answerLookup(outbox.state(), scope)(target.workspaceId, target.messageId);
+    let lookup: ReturnType<typeof answerLookup> | null = null;
+    let of: ReturnType<typeof outbox.state> | null = null;
+    const answers = (target: MessageTarget) => {
+      const state = outbox.state();
+      if (state !== of || !lookup) lookup = answerLookup((of = state), scope);
+      return lookup(target.workspaceId, target.messageId);
+    };
     const targets = createNoticeTargets({
       signIn,
       read: (workspaceId, threadId, signal) =>
@@ -74,50 +87,60 @@ function useDecisionStack() {
       targets,
       outbox,
       answers,
+      outstanding: () => outstandingQuestions(outbox.state(), scope),
       shows: (workspaceId) => {
         const list = latest.current;
-        if (list.status !== "ready") return false;
+        if (list.status !== "ready" || list.pending.has(workspaceId)) return false;
         const entry = listedWorkspace(list.workspaces, workspaceId);
         return entry?.showOnPhone === true && entry.canOpen;
       },
+      onUnplaced: reloadWorkspaces,
       editor: () => editor,
-      drafts: kept,
+      drafts,
       onDone: answered,
     });
     const editor = createNoticeEditor({ signIn, outbox, verify: stack.verify, answers });
     return { stack, editor };
-  }, [signIn, questions, outbox, kept, answered]);
-  return { made, outboxState, drafts: kept, workspaces };
+  }, [signIn, questions, outbox, drafts, answered, reloadWorkspaces]);
+  useEffect(() => () => made.editor.stop(), [made]);
+  return { ...made, outbox, drafts, workspaces };
 }
 
-const noSubscribe = () => () => undefined;
-const RESTING: StackView = { kind: "rest", skipped: 0, sending: 0, list: "failed" };
+/** Whether the app is in front, or only behind Control Center or a system sheet. */
+function useForeground() {
+  const [front, setFront] = useState(AppState.currentState !== "background");
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", (next) =>
+      setFront(next !== "background"),
+    );
+    return () => subscription.remove();
+  }, []);
+  return front;
+}
 
 export function NeedsYou() {
   const theme = useTheme();
   const { bottom } = useSafeAreaInsets();
-  const focused = useIsFocused();
+  const shown = useIsFocused();
+  const front = useForeground();
   const reduced = useReducedMotion();
-  const { made, outboxState, drafts, workspaces } = useDecisionStack();
-  const view = useSyncExternalStore(
-    made?.stack.subscribe ?? noSubscribe,
-    made?.stack.state ?? (() => RESTING),
-  );
-  const visit = useSyncExternalStore(
-    made?.editor.subscribe ?? noSubscribe,
-    made?.editor.state ?? (() => null),
-  );
-  // Only on screen: a thread opened over it, or leaving, stops its reads. Its skips and drafts stay while it's open.
-  useEffect(() => (focused ? made?.stack.start() : undefined), [focused, made]);
+  const { stack, editor, outbox, drafts, workspaces } = useDecisionStack();
+  const outboxState = useOutboxState(outbox);
+  const view = useSyncExternalStore(stack.subscribe, stack.state);
+  const visit = useSyncExternalStore(editor.subscribe, editor.state);
+  // Only on screen: a chat opened over it, the background, or leaving stops its reads. Its skips and drafts stay.
+  useEffect(() => (shown && front ? stack.start() : undefined), [shown, front, stack]);
   // The workspaces show or hide apart from what the stack follows.
-  useEffect(() => made?.stack.refresh(), [made, workspaces]);
+  useEffect(() => stack.refresh(), [stack, workspaces]);
 
   const clear = allClear(view);
   const met = useRef(false);
   if (view.kind === "question") met.current = true;
+  // The card that had VoiceOver has gone, so what's left is said.
+  const said = view.kind === "question" ? "" : restLines(view).join(" ");
   useEffect(() => {
-    if (clear) AccessibilityInfo.announceForAccessibility(noticesWords.allClear);
-  }, [clear]);
+    if (said) AccessibilityInfo.announceForAccessibility(said);
+  }, [said]);
   return (
     <>
       <Stack.Screen options={OPTIONS} />
@@ -126,10 +149,11 @@ export function NeedsYou() {
         contentInsetAdjustmentBehavior="automatic"
         keyboardShouldPersistTaps="handled"
         keyboardDismissMode={Platform.OS === "ios" ? "interactive" : "on-drag"}
-        bottomOffset={16}
+        onScrollBeginDrag={dismissKeyboardOnDrag}
+        bottomOffset={UNDER_FIELD}
         contentContainerStyle={{ paddingBottom: 24 + (Platform.OS === "android" ? bottom : 0) }}
       >
-        {made && view.kind === "question" ? (
+        {view.kind === "question" ? (
           <Animated.View
             key={view.question.id}
             entering={reduced ? undefined : RISE}
@@ -138,18 +162,18 @@ export function NeedsYou() {
             <Card
               view={view}
               editing={visit?.noticeId === view.question.id ? visit : null}
-              editor={made.editor}
+              editor={editor}
               drafts={drafts}
               blocked={outboxState ? blockedBy(outboxState) !== null : true}
-              onSkip={made.stack.skip}
-              onRetry={made.stack.retry}
+              onSkip={stack.skip}
+              onRetry={stack.retry}
             />
           </Animated.View>
         ) : clear ? (
           <AllClear lands={met.current} />
-        ) : view.kind === "rest" && made ? (
-          <Rest view={view} onUnskip={made.stack.unskip} onRetry={made.stack.retry} />
-        ) : null}
+        ) : (
+          <Rest view={view} onUnskip={stack.unskip} onRetry={stack.retry} />
+        )}
       </KeyboardAwareScrollView>
     </>
   );
@@ -165,20 +189,24 @@ function Card({
   onRetry,
 }: {
   view: Extract<StackView, { kind: "question" }>;
-  editing: ReturnType<ReturnType<typeof createNoticeEditor>["state"]>;
-  editor: ReturnType<typeof createNoticeEditor>;
-  drafts: NonNullable<ReturnType<typeof createPollDraftStore>>;
+  editing: AnswerVisit | null;
+  editor: NoticeEditor;
+  drafts: PollDraftStore;
   blocked: boolean;
-  onSkip(): void;
+  onSkip(id: string): void;
   onRetry(): void;
 }) {
   const theme = useTheme();
   const router = useRouter();
   const { workspaces, currentWorkspaceId, chooseWorkspace } = useAccount();
   const actions = useLocalActions(editor.recovery, blocked);
-  const { question, standing } = view;
-  const { id, workspaceId, threadId, messageId } = question;
+  const { question, standing, landing } = view;
+  const { id, workspaceId, threadId, messageId, askedAtMs } = question;
+  // A swipe would fight the caret, and an answer on its way can't be put aside.
+  const typing = useKeyboardState((state) => state.isVisible);
   const swipe = useRef<SwipeRowMethods>(null);
+  // The question is put aside once its card has flown, so the next doesn't rise over it.
+  const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
     router.push({
@@ -207,66 +235,91 @@ function Card({
       base.cancel();
     },
   };
-  // A card that has just shown its question takes VoiceOver, so the next is heard without a search.
-  const card = useRef<ViewInstance>(null);
+  // A card that has risen with its question takes VoiceOver, so the next is heard without a search.
+  const asked = useRef<ViewInstance>(null);
   const ready = view.shown !== null;
   useEffect(() => {
     if (!ready) return;
-    const frame = requestAnimationFrame(() => {
-      if (card.current) AccessibilityInfo.sendAccessibilityEvent(card.current, "focus");
-    });
-    return () => cancelAnimationFrame(frame);
+    const timer = setTimeout(() => {
+      if (asked.current) AccessibilityInfo.sendAccessibilityEvent(asked.current, "focus");
+    }, RISEN_MS);
+    return () => clearTimeout(timer);
   }, [ready]);
-  const place =
+  const entry =
     workspaces.status === "ready" && workspaceId !== currentWorkspaceId
       ? listedWorkspace(workspaces.workspaces, workspaceId)
       : undefined;
-  const ago = shortAgo(Math.max(0, Math.floor((Date.now() - question.askedAtMs) / 60_000)));
-  const landing = standing === "sending" || (standing === "done" && view.answers.length > 0);
-  const surface = { backgroundColor: theme.raised, borderColor: theme.line };
+  const minutes =
+    askedAtMs === null ? null : Math.max(0, Math.floor((Date.now() - askedAtMs) / 60_000));
+  const meta = (ago: (minutes: number) => string) =>
+    [entry && workspaceName(entry), minutes === null ? null : ago(minutes)]
+      .filter(Boolean)
+      .join(" · ");
+  const surface = { backgroundColor: theme.bg, borderColor: theme.outline };
   return (
-    <View style={styles.stack}>
-      <View style={[styles.card, surface]}>
-        <SwipeRow
-          ref={swipe}
-          onDismiss={() => {
-            void KeyboardController.dismiss();
-            onSkip();
-          }}
-          onGone={nothing}
-          returning={false}
-          heldOpen={false}
-          leftIcon={null}
-          rightIcon={<CircleMinus size={22} color={theme.ink} strokeWidth={2} />}
-        >
-          <View ref={card} style={[styles.inside, { backgroundColor: theme.raised }]}>
-            {answer && ready ? (
-              <NoticeAnswer answer={answer} stackedAs={id} />
-            ) : standing === "unread" ? (
-              <>
-                <Text style={[styles.line, { color: theme.ink }]}>
-                  {noticesWords.questionReadFailed}
-                </Text>
-                <RetryRow label={noticesWords.questionReadFailed} onRetry={onRetry} />
-              </>
-            ) : (
-              <HoldRow />
-            )}
-            <Text style={[styles.meta, { color: theme.subtle }]}>
-              {place ? `${workspaceName(place)} · ${ago}` : ago}
+    <SwipeRow
+      ref={swipe}
+      enabled={!landing && !typing}
+      onDismiss={(_height, travels) => {
+        void KeyboardController.dismiss();
+        if (travels) flying.current = true;
+        else onSkip(id);
+      }}
+      onGone={() => {
+        if (flying.current) onSkip(id);
+        flying.current = false;
+      }}
+      returning={false}
+      heldOpen={false}
+      leftIcon={null}
+      rightIcon={<CircleMinus size={22} color={theme.ink} strokeWidth={2} />}
+    >
+      <View style={[styles.stack, { backgroundColor: theme.bg }]}>
+        <View style={[styles.card, surface]}>
+          {answer ? (
+            <NoticeAnswer answer={answer} stackedAs={id} questionRef={asked} />
+          ) : standing === "unread" ? null : (
+            <HoldRow />
+          )}
+          {standing === "unread" || (!ready && standing === "unsent") ? (
+            <Text style={[styles.line, { color: theme.ink }]}>
+              {noticesWords.questionReadFailed}
             </Text>
-            {landing ? null : (
-              <View style={styles.actions}>
-                <ActionPill label={noticesWords.skip} onPress={() => swipe.current?.dismiss()} />
-                <ActionPill label={noticesWords.open} onPress={open} />
-              </View>
-            )}
-          </View>
-        </SwipeRow>
+          ) : null}
+          {meta(shortAgo) ? (
+            <Text
+              style={[styles.meta, { color: theme.subtle }]}
+              accessibilityLabel={meta(spokenAgo)}
+            >
+              {meta(shortAgo)}
+            </Text>
+          ) : null}
+          {landing ? null : (
+            <View style={styles.actions}>
+              {standing === "unread" || (!ready && standing === "unsent") ? (
+                <ActionPill label={noticesWords.tryAgain} onPress={onRetry} />
+              ) : null}
+              <ActionPill label={noticesWords.skip} onPress={() => swipe.current?.dismiss()} />
+              <ActionPill label={noticesWords.open} onPress={open} />
+            </View>
+          )}
+        </View>
+        {view.more ? <View style={[styles.under, surface]} /> : null}
       </View>
-      {view.more ? <View style={[styles.under, surface]} /> : null}
-    </View>
+    </SwipeRow>
   );
+}
+
+/** What the stack says once no question is left to show. */
+function restLines(view: Extract<StackView, { kind: "rest" }>): readonly string[] {
+  const { skipped, sending, list } = view;
+  if (allClear(view)) return [noticesWords.allClear];
+  return [
+    ...(sending > 0 ? [chatWords.answersSending(sending)] : []),
+    ...(skipped > 0 ? [noticesWords.skippedQuestions(skipped)] : []),
+    ...(list === "cut" ? [noticesWords.moreQuestions] : []),
+    ...(list === "failed" ? [noticesWords.questionsReadFailed] : []),
+  ];
 }
 
 /** What keeps the stack from All clear once no question is left to show. */
@@ -280,32 +333,33 @@ function Rest({
   onRetry(): void;
 }) {
   const theme = useTheme();
-  const { skipped, sending, list } = view;
-  if (skipped === 0 && sending === 0 && list === "checking") return <HoldRow />;
-  const line = (text: string): ReactNode => (
-    <Text style={[styles.restText, { color: theme.ink }]}>{text}</Text>
-  );
+  const lines = restLines(view);
+  if (lines.length === 0) return <HoldRow />;
   return (
     <View style={styles.rest}>
-      {sending > 0 ? line(chatWords.answersSending(sending)) : null}
-      {skipped > 0 ? (
-        <>
-          {line(noticesWords.skippedQuestions(skipped))}
+      {lines.map((line) => (
+        <Text key={line} style={[styles.restText, { color: theme.ink }]}>
+          {line}
+        </Text>
+      ))}
+      <View style={styles.actions}>
+        {view.skipped > 0 ? (
           <ActionPill label={noticesWords.showSkipped} onPress={onUnskip} />
-        </>
-      ) : null}
-      {list === "cut" ? line(noticesWords.moreQuestions) : null}
-      {list === "failed" ? (
-        <>
-          {line(noticesWords.questionsReadFailed)}
+        ) : null}
+        {view.list === "failed" ? (
           <ActionPill label={noticesWords.tryAgain} onPress={onRetry} />
-        </>
-      ) : null}
+        ) : null}
+      </View>
     </View>
   );
 }
 
-const nothing = () => undefined;
+const dismissKeyboardOnDrag =
+  Platform.OS === "android" ? () => void KeyboardController.dismiss() : undefined;
+/** Room kept between the field and the keyboard, where a poll's Send answer sits. */
+const UNDER_FIELD = 88;
+/** Longer than a card takes to rise: VoiceOver can't land on one still fading in. */
+const RISEN_MS = 300;
 const OPTIONS = { title: noticesWords.needsYou };
 
 /** An answered card lifts away as the next rises. */
@@ -317,16 +371,15 @@ const LEAVES = new Keyframe({
   .reduceMotion(ReduceMotion.System);
 
 const styles = StyleSheet.create({
-  stack: { paddingHorizontal: 16, paddingTop: 12 },
-  card: { borderRadius: 20, borderWidth: 1, overflow: "hidden", zIndex: 1 },
-  inside: { padding: 16, gap: 8 },
+  stack: { paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 },
+  card: { borderRadius: 20, borderWidth: 1, padding: 16, gap: 8, zIndex: 1 },
   under: {
     height: 24,
     marginTop: -14,
     marginHorizontal: 14,
     borderRadius: 18,
     borderWidth: 1,
-    opacity: 0.7,
+    opacity: 0.6,
   },
   line: { fontSize: 17, lineHeight: 22 },
   meta: { fontSize: 13, fontVariant: ["tabular-nums"] },

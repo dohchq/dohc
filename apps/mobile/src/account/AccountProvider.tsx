@@ -355,10 +355,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     const subscription = AppState.addEventListener("change", (next) =>
       next === "background" ? questions.pause() : questions.resume(),
     );
-    // A Notice that arrives, or goes, can come with a question asked or answered.
-    let listed = notices?.state().notices;
+    // A Notice that arrives, or goes, can come with a question asked or answered. One only marked read can't.
+    const ids = () => JSON.stringify(notices?.state().notices.map((notice) => notice.noticeId));
+    let listed = ids();
     const unfollow = notices?.subscribe(() => {
-      const now = notices.state().notices;
+      const now = ids();
       if (now === listed) return;
       listed = now;
       questions.reread();
@@ -369,6 +370,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       questions.stop();
     };
   }, [questions, notices]);
+  // The list covers only the workspaces that show, so a change to them reads it again.
+  const showing =
+    workspaces.status === "ready"
+      ? JSON.stringify(
+          workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
+        )
+      : null;
+  useEffect(() => void questions?.reread(), [questions, showing]);
 
   const alerts = useMemo(
     () =>
