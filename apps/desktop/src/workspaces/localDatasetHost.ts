@@ -278,6 +278,13 @@ export interface LocalDatasetInvocation {
    */
   agent?: LocalDatasetAgent;
 }
+/** The same operation on many records, each with its own retry key. */
+export interface LocalDatasetBatch extends Omit<
+  LocalDatasetInvocation,
+  "input" | "idempotencyKey"
+> {
+  rows: Pick<LocalDatasetInvocation, "input" | "idempotencyKey">[];
+}
 export type LocalDatasetUpload = {
   datasetId: string;
   revision: number;
@@ -779,6 +786,15 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         if (result.kind === "committed") {
           notifyChange(result.event.cursor.datasetId, result.event.cursor.revision);
           if (!closed) options.onRecordsCommitted?.(result.event.cursor.datasetId);
+        }
+        return result;
+      },
+      commitDrafts(drafts) {
+        const result = rawJournal.commitDrafts(drafts);
+        if (result.saved) {
+          const { datasetId, revision } = drafts[result.saved - 1]!.event.cursor;
+          notifyChange(datasetId, revision);
+          if (!closed) options.onRecordsCommitted?.(datasetId);
         }
         return result;
       },
@@ -1367,6 +1383,26 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         }),
       );
     }
+    function invokeMany(input: LocalDatasetBatch) {
+      return tracked(() =>
+        trackDatasetOperation(input.datasetId, async () => {
+          checkRevision(input);
+          const { rows } = await host.invokeMany(
+            input.agent === undefined ? owner : agentContext(input.agent),
+            {
+              workspaceId,
+              datasetId: input.datasetId,
+              revision: input.revision,
+              revisionSha256: input.revisionSha256,
+              operationId: input.operationId,
+              rows: input.rows,
+              signal: signal(input.signal),
+            },
+          );
+          return { rows, place: { kind: "here" as const } };
+        }),
+      );
+    }
     function agentContext(agent: LocalDatasetAgent): AgentContext {
       const context = Object.freeze({ agent: Object.freeze(datasetAuthorityAgent(agent)) });
       agentContexts.add(context);
@@ -1865,6 +1901,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         });
       },
       invoke: (input: LocalDatasetInvocation) => invoke(input),
+      invokeMany,
       query: (input: LocalDatasetInvocation) => invoke(input, true),
       action: (input: LocalDatasetInvocation) => invoke(input, false),
       querySql(input: {

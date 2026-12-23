@@ -22,10 +22,11 @@ use crate::limits::MAX_PROJECTION_BYTES;
 const EXPORT_SOURCE: &str = "https://excalidraw.com";
 const EXPORT_VERSION: u8 = 2;
 const MAX_JS_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
-const EXPORTED_APP_STATE_KEYS: [&str; 4] = [
+const EXPORTED_APP_STATE_KEYS: [&str; 5] = [
     "gridModeEnabled",
     "gridSize",
     "gridStep",
+    "lockedMultiSelections",
     "viewBackgroundColor",
 ];
 
@@ -1130,6 +1131,9 @@ fn valid_app_state_property(key: &str, value: &Value) -> bool {
     match key {
         "gridModeEnabled" => value.is_boolean(),
         "gridSize" | "gridStep" => value.is_null() || value.as_f64().is_some(),
+        "lockedMultiSelections" => value
+            .as_object()
+            .is_some_and(|groups| groups.values().all(|locked| locked == &Value::Bool(true))),
         "viewBackgroundColor" => value.as_str().is_some_and(|color| !color.is_empty()),
         _ => false,
     }
@@ -1711,6 +1715,18 @@ mod tests {
         assert_eq!(arrow["startBinding"]["elementId"], "live");
         assert_eq!(arrow["endBinding"], Value::Null);
         assert_eq!(arrow["lastCommittedPoint"], Value::Null);
+    }
+
+    #[test]
+    fn keeps_everything_excalidraw_writes_like_the_typescript_codec() {
+        let content =
+            include_str!("../../../packages/excalidraw-scene/fixtures/excalidraw-elements.json");
+        let imported = import_portable_scene(content).expect("scene imports");
+        let doc = crate::Ydoc::wire();
+        doc.apply(&imported.initial_update).expect("initial update");
+        let exported = doc.fold_scene().portable_json().expect("scene exports");
+        let parse = |json: &str| serde_json::from_str::<Value>(json).expect("scene JSON");
+        assert_eq!(parse(&exported), parse(content));
     }
 
     #[test]

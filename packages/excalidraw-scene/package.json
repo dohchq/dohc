@@ -6,6 +6,7 @@
   "exports": {
     ".": "./src/index.ts",
     "./canvas": "./src/canvas.ts",
+    "./opening": "./src/opening.ts",
     "./agent": "./src/agentScene.ts"
   },
   "scripts": {

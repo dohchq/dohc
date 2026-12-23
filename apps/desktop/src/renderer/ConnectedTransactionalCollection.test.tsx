@@ -628,7 +628,17 @@ async function setup() {
   backend.dataset.mockImplementation(async (input) =>
     input.action === "describe"
       ? { kind: "description", dataset }
-      : { kind: "invoked", result: { id: "created", version: 1 } },
+      : input.action === "invokeMany"
+        ? {
+            kind: "invoked-many",
+            rows: input.rows.map(() => ({
+              kind: "saved",
+              result: { id: "created", version: 1 },
+              revision: 1,
+              replayed: false,
+            })),
+          }
+        : { kind: "invoked", result: { id: "created", version: 1 } },
   );
   const props = {
     workspaceId: "workspace-a",
@@ -659,9 +669,9 @@ describe("connected CSV transfers", () => {
     await setup();
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
     await waitFor(() => expect(backend.createWorkspaceFile).toHaveBeenCalledOnce());
-    expect(backend.dataset.mock.calls.filter(([input]) => input.action === "invoke")).toHaveLength(
-      0,
-    );
+    expect(
+      backend.dataset.mock.calls.filter(([input]) => input.action === "invokeMany"),
+    ).toHaveLength(0);
     const request = backend.createWorkspaceFile.mock.calls[0]![0];
     expect(request.workspaceId).toBe("workspace-a");
     expect(request.relativePath).toMatch(/^Registrations-import-[0-9a-f-]+\.json$/);
@@ -669,15 +679,15 @@ describe("connected CSV transfers", () => {
     await act(async () => saved.resolve({ path: request.relativePath }));
     await waitFor(() =>
       expect(
-        backend.dataset.mock.calls.filter(([input]) => input.action === "invoke"),
+        backend.dataset.mock.calls.filter(([input]) => input.action === "invokeMany"),
       ).toHaveLength(1),
     );
     expect(
-      backend.dataset.mock.calls.find(([input]) => input.action === "invoke")![0],
+      backend.dataset.mock.calls.find(([input]) => input.action === "invokeMany")![0],
     ).toMatchObject({
       workspaceId: "workspace-a",
       operationId: id(4),
-      idempotencyKey: report.rows[0].idempotencyKey,
+      rows: [{ idempotencyKey: report.rows[0].idempotencyKey }],
     });
     await waitFor(() =>
       expect(backend.deleteWorkspacePath).toHaveBeenCalledWith({

@@ -8,6 +8,8 @@ import {
   APP_BACKEND_INPUT_BYTES,
   APP_BACKEND_REQUEST_BYTES,
   AppBackendLimitError,
+  DATASET_BATCH_REQUEST_BYTES,
+  DATASET_BATCH_ROWS,
   appBackendLimit,
   parseAppBackendCaller,
   parseAppBackendJson,
@@ -59,8 +61,11 @@ import {
   recordDatasetApprover,
 } from "./journal.js";
 import type {
+  DatasetBatchResult,
   DatasetInvocation,
+  DatasetInvocationBatch,
   DatasetInvocationResult,
+  DatasetRowOutcome,
   DatasetMigration,
   DatasetSqlQuery,
   createDatasetSupervisor,
@@ -321,6 +326,7 @@ export interface DatasetHostOptions<Context> {
   journal: DatasetJournal;
   supervisor: {
     invoke(input: DatasetInvocation): Promise<DatasetInvocationResult>;
+    invokeMany?(input: DatasetInvocationBatch): Promise<DatasetBatchResult>;
     querySql?(input: DatasetSqlQuery): Promise<PersistentSqlResult>;
     migrate(input: DatasetMigration): Promise<DatasetCursor>;
     retire?(scope: DatasetScope): Promise<void>;
@@ -420,6 +426,15 @@ export interface InvokeDatasetInput extends DatasetScope {
   access?: DatasetAccess;
   /** Answer a generated read with up to this many rows in place of its own `limit`. The app never sets it. */
   pageRows?: number;
+  signal?: AbortSignal;
+}
+/** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
+export interface InvokeManyDatasetInput extends DatasetScope {
+  requestBytes?: number;
+  revision: number;
+  revisionSha256: string;
+  operationId: string;
+  rows: { input: unknown; idempotencyKey: string }[];
   signal?: AbortSignal;
 }
 export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacityBytes"> {
@@ -968,6 +983,41 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     const grant = value as StoredGrant;
     resolveCompatibleDatasetRevision(db, key, grant, approved);
     return grant;
+  }
+  /**
+   * The definition this operation may use, narrowed when the caller is pinned to a revision with
+   * fewer fields. A narrowed one comes with its own source. Otherwise the approved source runs.
+   */
+  function pinnedOperationRules(
+    key: DatasetScope,
+    permitted: Permission,
+    pinned: DatasetRevision,
+    operation: DatasetOperation,
+  ): { definition: DatasetRevision["definition"]; source?: string } {
+    const { operationId } = operation,
+      approvedOperation = permitted.revision.definition.operations.find(
+        (candidate) => candidate.operationId === operationId,
+      ),
+      pinnedOperation = pinned.definition.operations.find(
+        (candidate) => candidate.operationId === operationId,
+      );
+    const fieldIds = pinnedOperation
+      ? operation.fieldIds.filter((fieldId) => pinnedOperation.fieldIds.includes(fieldId))
+      : operation.fieldIds;
+    if (!approvedOperation?.fieldIds.some((fieldId) => !fieldIds.includes(fieldId)))
+      return { definition: permitted.revision.definition };
+    if (
+      !hasGeneratedDatasetRevision(permitted.revision, generatedRevision) ||
+      hash(artifacts(key).operationSource) !== permitted.revision.operationsSha256
+    )
+      denied();
+    const definition = {
+      ...permitted.revision.definition,
+      operations: permitted.revision.definition.operations.map((candidate) =>
+        candidate.operationId === operationId ? { ...candidate, fieldIds } : candidate,
+      ),
+    };
+    return { definition, source: generateDatasetOperations(definition) };
   }
   function permissions(
     context: Context,
@@ -2614,6 +2664,139 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         nextCursor: rows.length > limit ? String(selected.at(-1)!.cursor) : null,
       };
     },
+    /**
+     * Runs one approved write for many rows and commits them together. Each row keeps the
+     * event, receipt, automation claims and refusal it gets from `invoke`, and answers its
+     * own outcome. A row's retry key works in either.
+     */
+    async invokeMany(
+      context: Context,
+      raw: InvokeManyDatasetInput,
+    ): Promise<{ rows: DatasetRowOutcome[] }> {
+      const key = scope(raw),
+        through = access(undefined),
+        operationId = text(raw.operationId),
+        permitted = permissions(context, key, through),
+        { authority } = permitted;
+      if (authority.caller.kind !== "owner" || !options.supervisor.invokeMany) denied();
+      const resolvedRevision = resolveCompatibleDatasetRevision(db, key, raw, permitted.revision),
+        operation = permitted.operations.find((entry) => entry.operationId === operationId);
+      if (!operation || (operation.profile === "bulk" && operation.access !== "owner")) denied();
+      if (operation.readOnly)
+        throw new DatasetHostError("invalid", "Choose an operation that changes records.");
+      const refuseSize = (used: number) => {
+        if (used > DATASET_BATCH_REQUEST_BYTES)
+          throw new AppBackendLimitError(
+            appBackendLimit("Collection batch request", DATASET_BATCH_REQUEST_BYTES, used, "bytes"),
+          );
+      };
+      refuseSize(raw.requestBytes ?? 0);
+      if (!Array.isArray(raw.rows) || !raw.rows.length)
+        throw new DatasetHostError("invalid", "Send at least one row.");
+      if (raw.rows.length > DATASET_BATCH_ROWS)
+        throw new AppBackendLimitError(
+          appBackendLimit("Collection batch", DATASET_BATCH_ROWS, raw.rows.length, "rows"),
+        );
+      // Check every row before any runs, so a malformed request changes nothing.
+      const keys = new Set<string>();
+      let bytes = 0;
+      const parsed = raw.rows.map((row) => {
+        const idempotencyKey = text(row.idempotencyKey, 128);
+        if (keys.size === keys.add(idempotencyKey).size)
+          throw new DatasetHostError("invalid", "Give each row its own idempotencyKey.");
+        let input: JsonValue;
+        try {
+          input = parseAppBackendJson(
+            row.input,
+            operation.profile === "bulk"
+              ? APP_BACKEND_BULK_LIMITS.inputBytes
+              : APP_BACKEND_INPUT_BYTES,
+            operation.profile,
+          );
+        } catch (error) {
+          if (error instanceof AppBackendLimitError) throw error;
+          throw new DatasetHostError("invalid", "Invalid operation input.");
+        }
+        const payload = JSON.stringify([raw.revisionSha256, operationId, input]);
+        refuseSize((bytes += Buffer.byteLength(JSON.stringify({ input, idempotencyKey }))));
+        return { input, idempotencyKey, payloadSha256: hash(payload) };
+      });
+      const { source } = pinnedOperationRules(key, permitted, resolvedRevision, operation);
+      const authorize = () => {
+        const current = permissions(context, key, through);
+        current.authority.authorizeOperation?.(key.datasetId, operationId);
+        if (
+          current.token !== permitted.token ||
+          !current.operations.some((candidate) => candidate.operationId === operationId)
+        )
+          denied();
+      };
+      authorize();
+      const rows = parsed.map((row) => {
+        if (!options.operationResources) return row;
+        try {
+          const resources = synchronous(() =>
+            options.operationResources!(context, {
+              ...key,
+              authority,
+              operation,
+              input: row.input,
+            }),
+          );
+          return { ...row, ...resources };
+        } catch (failure) {
+          // Such as too many files in one record. The other rows still run.
+          return { ...row, failure };
+        }
+      });
+      // When no row could run, the request itself is at fault.
+      const [first] = rows;
+      if (first && "failure" in first && rows.every((row) => "failure" in row)) throw first.failure;
+      const committedBy = actor(authority),
+        started = performance.now(),
+        recordTrace = traces.start(key);
+      let batch: DatasetBatchResult;
+      try {
+        batch = await options.supervisor.invokeMany({
+          scope: key,
+          tables: permitted.revision.definition.tables.map((table) => table.sqlName),
+          ...(source === undefined ? {} : { source }),
+          operation: operation.name,
+          profile: operation.profile,
+          caller: authority.caller,
+          callerKey: hash(JSON.stringify([authority.principalKey, through])),
+          rows,
+          signal: raw.signal,
+          authorize,
+          ...(authority.beforeCommit ? { beforeCommit: authority.beforeCommit } : {}),
+          recordCommit: (commit) =>
+            automations.recordCommit({
+              ...commit,
+              approved: permitted.revision,
+              actor: committedBy,
+            }),
+          ...(operation.reversedBy === undefined
+            ? {}
+            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+        });
+      } catch (error) {
+        recordTrace(traceFailure(operation.name, authority.caller.kind, started, error));
+        throw error;
+      }
+      recordTrace(
+        "error" in batch
+          ? traceFailure(operation.name, authority.caller.kind, started, batch.error)
+          : traceSuccess(
+              operation.name,
+              authority.caller.kind,
+              started,
+              batch.revision,
+              batch.metrics,
+              batch.changesetBytes,
+            ),
+      );
+      return { rows: batch.rows };
+    },
     async invoke(context: Context, raw: InvokeDatasetInput): Promise<DatasetInvocationResult> {
       const key = scope(raw),
         through = access(raw.access),
@@ -2664,41 +2847,16 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           throw new DatasetHostError("not_authorized", "This form cannot submit those fields.");
         }
       }
-      const approvedOperation = permitted.revision.definition.operations.find(
-        (candidate) => candidate.operationId === operationId,
-      );
-      const resolvedOperation = resolvedRevision.definition.operations.find(
-        (candidate) => candidate.operationId === operationId,
-      );
-      const effectiveFieldIds = resolvedOperation
-        ? operation.fieldIds.filter((fieldId) => resolvedOperation.fieldIds.includes(fieldId))
-        : operation.fieldIds;
-      const pinnedFieldCeiling =
-        approvedOperation !== undefined &&
-        approvedOperation.fieldIds.some((fieldId) => !effectiveFieldIds.includes(fieldId));
       const generatedRead =
         operation.kind === "read" &&
         operation.readOnly &&
         hasGeneratedDatasetRevision(permitted.revision, generatedRevision);
-      const pinnedDefinition = pinnedFieldCeiling
-        ? {
-            ...permitted.revision.definition,
-            operations: permitted.revision.definition.operations.map((candidate) =>
-              candidate.operationId === operationId
-                ? { ...candidate, fieldIds: effectiveFieldIds }
-                : candidate,
-            ),
-          }
-        : permitted.revision.definition;
-      let hostSource: string | undefined;
-      if (pinnedFieldCeiling) {
-        if (
-          !hasGeneratedDatasetRevision(permitted.revision, generatedRevision) ||
-          hash(artifacts(key).operationSource) !== permitted.revision.operationsSha256
-        )
-          denied();
-        hostSource = generateDatasetOperations(pinnedDefinition);
-      }
+      const { definition: pinnedDefinition, source: hostSource } = pinnedOperationRules(
+        key,
+        permitted,
+        resolvedRevision,
+        operation,
+      );
       const callerKey = hash(JSON.stringify([permitted.authority.principalKey, through]));
       const authorize = () => {
         const current = permissions(context, key, through);

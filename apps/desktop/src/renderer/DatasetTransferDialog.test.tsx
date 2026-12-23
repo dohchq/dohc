@@ -9,6 +9,9 @@ const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")
 const baseProps: DatasetCsvTransferDialogProps = {
   workspaceId: "workspace-a",
   tableId: id(2),
+  invokeMany: vi.fn(async ({ rows }) =>
+    rows.map(() => ({ kind: "saved" as const, result: {}, revision: 1, replayed: false })),
+  ),
   dataset: {
     datasetId: id(1),
     name: "People",
@@ -92,11 +95,16 @@ describe("DatasetTransferDialog", () => {
       offset: 1,
     });
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    await waitFor(() => expect(baseProps.invoke).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(baseProps.invokeMany).toHaveBeenCalledOnce());
     expect(baseProps.onSave).toHaveBeenCalledOnce();
-    expect(baseProps.invoke).toHaveBeenNthCalledWith(
-      1,
-      expect.objectContaining({ operationId: id(4), input: { values: { [id(3)]: "Ada" } } }),
+    expect(baseProps.invokeMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        operationId: id(4),
+        rows: ["Ada", "Grace"].map((name) => ({
+          input: { values: { [id(3)]: name } },
+          idempotencyKey: expect.any(String),
+        })),
+      }),
       expect.any(AbortSignal),
     );
   });

@@ -35,6 +35,13 @@ export const APP_BACKEND_BULK_LIMITS = Object.freeze({
   resultBytes: 4 * 1024 * 1024,
   jsonNodes: 131_072,
 });
+/** The most records one `invokeMany` request changes. */
+export const DATASET_BATCH_ROWS = 500;
+/** One `invokeMany` request, across all its rows. */
+export const DATASET_BATCH_REQUEST_BYTES = APP_BACKEND_BULK_LIMITS.requestBytes;
+/** Results stop a batch at 1 MiB, and the row that passes it can hold a whole bulk result. */
+export const DATASET_BATCH_RESPONSE_BYTES =
+  APP_BACKEND_RESULT_BYTES + APP_BACKEND_BULK_LIMITS.resultBytes + 512 * 1024;
 export const APP_BACKEND_PROFILE_HEADER = "x-dohc-dataset-profile";
 
 export function appBackendLimit(

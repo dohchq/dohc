@@ -164,8 +164,13 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       return host.invoke(actor, { ...input, workspaceId: "w", access: { kind: "data" } });
     },
   );
+  const invokeMany = vi.fn(
+    async (input: Parameters<NonNullable<OwnerDatasetData["invokeMany"]>>[0]) =>
+      host.invokeMany(actor, { ...input, workspaceId: "w" }),
+  );
   const remote = {
     invoke,
+    invokeMany,
     async describe() {
       if (denied) throw new Error("Workspace not found.");
       if (offline) throw new TypeError("fetch failed");
@@ -285,6 +290,32 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       ],
       copy: { offline: false },
     });
+    // A bulk save tells an open table once it is in, and the next read shows every record.
+    found = changed();
+    const batch = {
+      ...pinned,
+      operationId: id(5),
+      rows: ["Bulk 1", "Bulk 2", "Bulk 3"].map((name) => ({
+        input: { name },
+        idempotencyKey: name,
+      })),
+    };
+    expect(await copy.data(remote, source, signal).invokeMany!(batch)).toMatchObject({
+      rows: [
+        { kind: "saved", revision: 3 },
+        { kind: "saved", revision: 4 },
+        { kind: "saved", revision: 5 },
+      ],
+    });
+    await found;
+    expect(
+      (
+        (await copy.data(remote, source, signal).invoke(read)).result as Array<{ name: string }>
+      ).map((row) => row.name),
+    ).toEqual(["Mom", "Friend", "Bulk 1", "Bulk 2", "Bulk 3"]);
+    await expect(
+      copy.data(remote, source, signal).invokeMany!({ ...batch, operationId: id(6) }),
+    ).rejects.toThrow("changes records");
     // Hold the first downloads while a read still sees the saved revision.
     const names = Array.from({ length: 10 }, (_, n) => `entry-${n}`);
     for (const name of names)
@@ -299,22 +330,28 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       return host.replicaBlob(actor, { ...scope, ...input });
     });
     found = changed();
-    copy.noteServerWrite(12);
+    copy.noteServerWrite(15);
     try {
       await expect.poll(() => inFlight).toBe(8);
-      expect((await copy.data(remote, source, signal).invoke(read)).result).toHaveLength(2);
+      expect((await copy.data(remote, source, signal).invoke(read)).result).toHaveLength(5);
     } finally {
       release.resolve();
     }
     await found;
     expect(peak).toBe(8);
     expect((await copy.data(remote, source, signal).invoke(read)).result).toEqual(
-      ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
+      ["Mom", "Friend", "Bulk 1", "Bulk 2", "Bulk 3", ...names].map((name, index) => ({
+        id: index + 1,
+        name,
+      })),
     );
     // A server that lost its storage answers like one that ended access, and this may be the
     // only copy left. It stays readable, says it isn't up to date and takes no change.
     const kept = {
-      result: ["Mom", "Friend", ...names].map((name, index) => ({ id: index + 1, name })),
+      result: ["Mom", "Friend", "Bulk 1", "Bulk 2", "Bulk 3", ...names].map((name, index) => ({
+        id: index + 1,
+        name,
+      })),
       copy: { offline: true, updateFailed: true },
     };
     const unsent = {

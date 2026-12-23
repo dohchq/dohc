@@ -49,6 +49,7 @@ export const EXCALIDRAW_EXPORTABLE_APP_STATE = [
   "gridSize",
   "gridStep",
   "gridModeEnabled",
+  "lockedMultiSelections",
   "viewBackgroundColor",
 ] as const;
 const EXPORTABLE_APP_STATE = new Set<string>(EXCALIDRAW_EXPORTABLE_APP_STATE);
@@ -975,7 +976,9 @@ function validateAppStateProperty(key: string, value: JsonValue): void {
         ? value === null || (typeof value === "number" && Number.isFinite(value))
         : key === "viewBackgroundColor"
           ? typeof value === "string" && value.length > 0
-          : false;
+          : key === "lockedMultiSelections"
+            ? isObject(value) && Object.values(value).every((locked) => locked === true)
+            : false;
   if (!valid) {
     throw new SceneCodecError("The app-state property is not a valid durable value.");
   }

@@ -1647,9 +1647,10 @@ pub struct CollectionReconciliation {
     /// An adoption candidate or relation-cleanup source still has a live lease.
     pub lease_held: bool,
     /// Workspace paths the reconciliation rewrote, record id adoptions and
-    /// relation cleanups, and those whose record it added without a rewrite.
-    /// The capture pass that adds a record need not be the one that saw its
-    /// file, so the caller announces these itself.
+    /// relation cleanups, those whose record it added without a rewrite, and
+    /// those a removed record's file left. The capture pass that adds or
+    /// removes a record need not be the one that saw its file change, so the
+    /// caller announces these itself.
     pub changed_paths: Vec<String>,
     /// Automation claims for the records it added or removed on this
     /// computer, committed with the bindings. The caller announces them.
@@ -1707,7 +1708,7 @@ fn reconcile_collections_on_store(
         TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
     };
 
-    let mut changed_paths = reconciliation.added_paths;
+    let mut changed_paths = reconciliation.record_paths;
     if let Some(committed) = committed {
         committed(&CollectionReconciliation {
             changed_paths: changed_paths.clone(),

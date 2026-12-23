@@ -1,3 +1,4 @@
+import { DATASET_BATCH_ROWS } from "@dohc/security-contract/app-backend";
 import {
   CanvasFolder,
   CanvasReadInput,
@@ -2369,6 +2370,17 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
       "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
       "Retry an uncertain write with the same input and idempotencyKey.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
+      "To change many records, use invokeMany.",
+    ],
+  },
+  invokeMany: {
+    summary: "Run one approved create, edit, or delete operation on many records.",
+    notes: [
+      `Owner only. Send up to ${DATASET_BATCH_ROWS} rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey.`,
+      "rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others.",
+      "not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left.",
+      "uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice.",
+      "Each row is its own change in History and starts the same automations as invoke.",
     ],
   },
 };

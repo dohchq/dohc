@@ -746,6 +746,49 @@ it("runs an app on the owner's computer as that app, within its approval, for th
   expect((await call("read", "owner", 1)).status).toBe(404);
 });
 
+it("saves many records in one owner request over a single save's size, and takes none from anyone else", async () => {
+  const f = await httpFixture();
+  await f.activate();
+  const rows = Array.from({ length: 40 }, (_, index) => ({
+    input: { name: `${index} ${"x".repeat(5_000)}` },
+    idempotencyKey: `row-${index}`,
+  }));
+  const batch = {
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationId: id(5),
+    rows,
+  };
+  const saved = await f.http(`${f.path}/invoke-many`, {
+    ...batch,
+    agent: { depth: 1, agentId: "a" },
+  });
+  expect(saved.status).toBe(200);
+  expect((await saved.json()).rows).toEqual(
+    rows.map((_, index) => ({
+      kind: "saved",
+      result: { accepted: true },
+      revision: index + 1,
+      replayed: false,
+    })),
+  );
+  const again = await (await f.http(`${f.path}/invoke-many`, batch)).json();
+  expect(again.rows.every((row: { replayed: boolean }) => row.replayed)).toBe(true);
+  for (const bad of [
+    { ...batch, rows: "all" },
+    { ...batch, rows: [] },
+    { ...batch, rows: [{ ...rows[0], caller: { kind: "owner" } }] },
+    { ...batch, rows: [rows[0], rows[0]] },
+  ])
+    expect((await f.http(`${f.path}/invoke-many`, bad)).status).toBe(400);
+  const fresh = { ...batch, rows: [{ input: { name: "New" }, idempotencyKey: "new" }] };
+  expect(
+    (await f.http(`${f.path}/invoke-many`, fresh, { authorization: "Bearer helper" })).status,
+  ).toBe(404);
+  const { head } = await (await f.http(`${f.path}/replica/capture`)).json();
+  expect(head.revision).toBe(rows.length);
+});
+
 it("returns the journal after the owner's kept copy with a change, and to no one else", async () => {
   const f = await httpFixture();
   await f.activate();

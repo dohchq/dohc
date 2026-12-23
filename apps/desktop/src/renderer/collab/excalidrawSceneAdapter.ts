@@ -140,6 +140,14 @@ export class ExcalidrawSceneBinding {
       const value = input.appState[key];
       if (value === undefined) continue;
       const currentValue = current.appState[key];
+      // Excalidraw always holds this set. A drawing gets one once shapes are locked together, not by being opened.
+      if (
+        key === "lockedMultiSelections" &&
+        currentValue === undefined &&
+        Object.keys(value as object).length === 0
+      ) {
+        continue;
+      }
       const rememberedRemote = this.remoteEchoes.appState.get(key);
       const hasRememberedRemote = (rememberedRemote?.size ?? 0) > 0;
       if (

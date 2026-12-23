@@ -847,18 +847,171 @@ async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
     .await;
 }
 
-/// A reconcile that starts from the saved files sees no change in a file dohc
-/// just published, so the pass that adds its record has no file to announce.
+/// A folder that becomes a Collection gets its records from a pass that saw no
+/// change in their files, so that pass has only the records to announce.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn capture_announces_a_record_it_adds_without_a_file_change() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
     let service = Arc::new(EngineService::new());
     let mut notices = service.events().subscribe();
     let transport = InProcessTransport::new(service);
+    let handle = open_watched(&transport, &scratch).await;
+    write_file(
+        scratch.path(),
+        "tasks/a.md",
+        format!("---\nid: {RECORD_ID}\nTitle: First\n---\n").as_bytes(),
+    );
+    reconcile_capture(&transport, &handle, 10).await;
+    assert_eq!(
+        bound_records(&scratch),
+        0,
+        "the folder is no Collection yet"
+    );
+    announced_paths(&mut notices);
+
+    write_file(
+        scratch.path(),
+        "tasks/collection.yaml",
+        b"name: Tasks\nfields:\n  Title:\n    type: text\n",
+    );
+    reconcile_capture(&transport, &handle, 50).await;
+    assert_eq!(bound_records(&scratch), 1, "the reconcile added the record");
+    let first = announced_paths(&mut notices);
+    assert!(
+        first.contains(&json!("tasks/a.md")),
+        "no announcement named the added record: {first:?}"
+    );
+    reconcile_capture(&transport, &handle, 80).await;
+    assert_eq!(
+        announced_paths(&mut notices),
+        Vec::<Value>::new(),
+        "nothing more was added"
+    );
+    call(&transport, &handle, 110, "workspace.close", json!({})).await;
+}
+
+/// A record dohc creates is in its Collection, announced and claimed for its
+/// author when the write answers. A retry changes nothing, and the pass that
+/// later sees its file has nothing to reconcile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_created_record_is_in_its_collection_when_the_write_answers() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
+    let db = engine_db_path(&scratch).unwrap();
+    let subscribed = EngineStore::open(&db, 1)
+        .expect("open store")
+        .write_with(&NoFaults, |tx| {
+            subscribe_automation_in_tx(
+                tx,
+                WORKSPACE_ID,
+                &AutomationSubscription {
+                    automation_id: "collection:tasks#stamp".to_owned(),
+                    prefix: "tasks".to_owned(),
+                    kinds: vec![AutomationChangeKind::Added],
+                    fields: None,
+                },
+                1,
+            )
+        })
+        .expect("subscribe automation");
+    assert!(matches!(subscribed, TxnOutcome::Committed(_)));
+    let service = Arc::new(EngineService::new());
+    let mut notices = service.events().subscribe();
+    let transport = InProcessTransport::new(service);
+    let handle = open_watched(&transport, &scratch).await;
+    reconcile_capture(&transport, &handle, 10).await;
+    announced_paths(&mut notices);
+
+    let create = |id| {
+        keyed_request(
+            id,
+            "versionedText.write",
+            Some(handle.clone()),
+            "create-a",
+            json!({
+                "versionId": "main", "path": "tasks/a.md", "origin": "api",
+                "publish": true, "createOnly": true,
+                "author": {
+                    "kind": "automation", "automationId": "collection:other#add",
+                    "onBehalfOf": "human-1", "depth": 2,
+                },
+                "text": format!("---\nid: {RECORD_ID}\n---\n"),
+            }),
+        )
+    };
+    let claims = || -> Vec<(String, i64)> {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .prepare("SELECT change_kind, depth FROM automation_claims")
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    // Only a pass over the whole workspace replaces every saved digest.
+    let marked = |sql: &str| -> bool {
+        let db = rusqlite::Connection::open(&db).unwrap();
+        db.busy_timeout(std::time::Duration::from_secs(10)).unwrap();
+        db.query_row(sql, [], |row| row.get(0)).unwrap()
+    };
+    assert!(marked(
+        "UPDATE collection_reconcile_state \
+         SET schema_digests_json=json_set(schema_digests_json,'$.marker','kept') \
+         RETURNING 1"
+    ));
+    call_with_busy_retry(&transport, RequestContext::unbounded(), create(40))
+        .await
+        .expect("create the record");
+    assert_eq!(bound_records(&scratch), 1, "the write added the record");
+    assert_eq!(announced_paths(&mut notices), vec![json!("tasks/a.md")]);
+    let claimed = claims();
+    assert_eq!(claimed.len(), 1, "one claim for the added record");
+    assert_eq!(claimed[0].0, "added");
+    assert!(claimed[0].1 >= 2, "the claim carries on its author's chain");
+
+    let retried = call_with_busy_retry(&transport, RequestContext::unbounded(), create(41))
+        .await
+        .expect("retry the create");
+    assert_eq!(retried.result["deduped"], json!(true));
+    assert_eq!(announced_paths(&mut notices), Vec::<Value>::new());
+    // A pass that has seen this later file has seen the created one too.
+    write_file(scratch.path(), "notes/later.md", b"Later");
+    let mut id = 1_000;
+    while !marked("SELECT EXISTS(SELECT 1 FROM snapshots WHERE path='notes/later.md')") {
+        assert!(id < 1_400, "no pass saw the later file");
+        call(&transport, &handle, id, "capture.flush", json!({})).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        id += 1;
+    }
+    assert!(
+        marked(
+            "SELECT json_extract(schema_digests_json,'$.marker') IS NOT NULL \
+             FROM collection_reconcile_state"
+        ),
+        "the pass that saw the file had nothing to reconcile"
+    );
+    reconcile_capture(&transport, &handle, 2_000).await;
+    assert!(
+        marked(
+            "SELECT json_extract(schema_digests_json,'$.marker') IS NULL \
+             FROM collection_reconcile_state"
+        ),
+        "a reconcile replaces the mark"
+    );
+    assert_eq!(bound_records(&scratch), 1);
+    assert_eq!(claims(), claimed, "nothing claims the record again");
+    call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
+}
+
+async fn open_watched(
+    transport: &InProcessTransport<EngineService>,
+    scratch: &ScratchDir,
+) -> WorkspaceHandle {
     let opened = call_with_busy_retry(
-        &transport,
+        transport,
         RequestContext::unbounded(),
         request(
             1,
@@ -869,50 +1022,297 @@ async fn capture_announces_a_record_it_adds_without_a_file_change() {
     )
     .await
     .expect("open watched workspace");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
-    reconcile_capture(&transport, &handle, 10).await;
+    serde_json::from_value(opened.result["workspace"].clone()).unwrap()
+}
 
-    call(
+/// Bound records as `(path, record id)`, by path.
+fn records(scratch: &ScratchDir) -> Vec<(String, String)> {
+    rusqlite::Connection::open(engine_db_path(scratch).unwrap())
+        .unwrap()
+        .prepare("SELECT file_path, record_id FROM collection_records ORDER BY file_path")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// Let ordinary capture passes run until the records are as `wanted`. It asks
+/// for no reconcile, so a pass that owes one has to know that by itself.
+async fn flush_until_records(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    scratch: &ScratchDir,
+    first_id: u64,
+    wanted: impl Fn(&[(String, String)]) -> bool,
+) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    for id in first_id.. {
+        call(transport, handle, id, "capture.flush", json!({})).await;
+        let records = records(scratch);
+        if wanted(&records) {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "records stayed {records:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+fn created_file(path: &str, text: &str) -> Value {
+    json!({
+        "versionId": "main", "path": path, "origin": "api",
+        "publish": true, "createOnly": true, "text": text,
+    })
+}
+
+/// A record can be deleted, or moved out of its Collection, before any pass
+/// sees its file. No scan can then tell that its record has to go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_created_record_that_leaves_before_a_pass_sees_it_leaves_its_collection() {
+    // The caller changes the file first, then has the engine record it.
+    let delete = |path: &'static str| (path, None);
+    let rename = |to: &'static str| ("tasks/a.md", Some(to));
+    for steps in [
+        vec![delete("tasks/a.md")],
+        vec![rename("notes/a.md")],
+        vec![rename("tasks/moved.md"), delete("tasks/moved.md")],
+    ] {
+        let scratch = ScratchDir::new().expect("scratch");
+        write_root_binding(scratch.path(), TOKEN).expect("root binding");
+        seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
+        write_file(scratch.path(), "notes/first.md", b"First\n");
+        let service = Arc::new(EngineService::new());
+        let mut notices = service.events().subscribe();
+        let transport = InProcessTransport::new(service);
+        let handle = open_watched(&transport, &scratch).await;
+        reconcile_capture(&transport, &handle, 10).await;
+        let file = created_file("tasks/a.md", &format!("---\nid: {RECORD_ID}\n---\n"));
+        call(&transport, &handle, 40, "versionedText.write", file).await;
+        assert_eq!(bound_records(&scratch), 1, "the write added the record");
+        for (id, (from, to)) in (41..).zip(steps) {
+            let on_disk = scratch.path().join(from);
+            let (method, params) = if let Some(to) = to {
+                std::fs::rename(on_disk, scratch.path().join(to)).expect("move the file");
+                (
+                    "versionedText.rename",
+                    json!({
+                        "versionId": "main", "fromPath": from, "toPath": to, "origin": "api",
+                    }),
+                )
+            } else {
+                std::fs::remove_file(on_disk).expect("delete the file");
+                (
+                    "versionedText.delete",
+                    json!({
+                        "versionId": "main", "path": from, "origin": "api",
+                        "onlyIfAbsentOnDisk": true,
+                    }),
+                )
+            };
+            call(&transport, &handle, id, method, params).await;
+        }
+        announced_paths(&mut notices);
+        flush_until_records(&transport, &handle, &scratch, 50, <[_]>::is_empty).await;
+        call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
+        let announced = announced_paths(&mut notices);
+        assert!(
+            announced.contains(&json!("tasks/a.md")),
+            "a list open on the Collection still shows the record: {announced:?}"
+        );
+    }
+}
+
+/// Merging another version can delete a created record too, once its file holds
+/// what both versions started from.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_created_record_a_merge_deletes_leaves_its_collection() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_file(scratch.path(), "tasks/a.md", b"Plain\n");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_watched(&transport, &scratch).await;
+    reconcile_capture(&transport, &handle, 10).await;
+    let draft = call(
         &transport,
         &handle,
         40,
-        "versionedText.write",
-        json!({
-            "versionId": "main", "path": "tasks/a.md", "origin": "api",
-            "publish": true, "createOnly": true,
-            "text": format!("---\nid: {RECORD_ID}\nTitle: First\n---\n"),
-        }),
+        "versions.createNamed",
+        json!({ "workspaceId": WORKSPACE_ID, "name": "Draft", "fromVersionId": "main" }),
     )
-    .await;
+    .await["id"]
+        .clone();
+    std::fs::remove_file(scratch.path().join("tasks/a.md")).expect("delete the file");
+    for (id, version) in [(41, &draft), (42, &json!("main"))] {
+        let params = json!({ "versionId": version, "path": "tasks/a.md", "origin": "api" });
+        call(&transport, &handle, id, "versionedText.delete", params).await;
+    }
+    write_file(
+        scratch.path(),
+        "tasks/collection.yaml",
+        b"name: Tasks\nfields:\n  Title:\n    type: text\n",
+    );
+    // Reopening forgets the deletions above, so only the merge can ask for the
+    // record to go.
+    call(&transport, &handle, 49, "workspace.close", json!({})).await;
+    let handle = open_watched(&transport, &scratch).await;
     reconcile_capture(&transport, &handle, 50).await;
 
-    let bound: i64 = rusqlite::Connection::open(engine_db_path(&scratch).unwrap())
+    let file = created_file("tasks/a.md", &format!("---\nid: {RECORD_ID}\n---\n"));
+    call(&transport, &handle, 80, "versionedText.write", file).await;
+    let plain = json!({
+        "versionId": "main", "path": "tasks/a.md", "origin": "api", "publish": true,
+        "text": "Plain\n",
+    });
+    call(&transport, &handle, 81, "versionedText.write", plain).await;
+    assert_eq!(
+        bound_records(&scratch),
+        1,
+        "the first write added the record"
+    );
+    let merge = json!({
+        "path": "tasks/a.md", "sourceVersionId": draft, "targetVersionId": "main", "origin": "api",
+    });
+    let merged = call(&transport, &handle, 82, "versionedText.merge", merge).await;
+    assert_eq!(merged["writeKind"], "delete", "{merged}");
+    flush_until_records(&transport, &handle, &scratch, 90, <[_]>::is_empty).await;
+    call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
+}
+
+/// The write leaves a file with fields, or with an id that is taken, to the
+/// next pass. A file changed outside dohc right after its creation keeps the
+/// record it was created with.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_next_pass_adds_what_a_write_leaves_and_reads_an_outside_edit() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_watched(&transport, &scratch).await;
+    reconcile_capture(&transport, &handle, 10).await;
+    let other = format!("rec_{}", "b".repeat(26));
+    let first = format!("---\nid: {RECORD_ID}\n---\n");
+    let fields = format!("---\nid: {other}\nTitle: Second\n---\n");
+    for (id, path, text) in [(40, "tasks/a.md", &first), (41, "tasks/b.md", &fields)] {
+        let file = created_file(path, text);
+        call(&transport, &handle, id, "versionedText.write", file).await;
+    }
+    assert_eq!(
+        records(&scratch),
+        [("tasks/a.md".to_owned(), RECORD_ID.to_owned())]
+    );
+    write_file(
+        scratch.path(),
+        "tasks/a.md",
+        format!("---\nid: {RECORD_ID}\nTitle: Outside\n---\n").as_bytes(),
+    );
+    flush_until_records(&transport, &handle, &scratch, 50, |records| {
+        records
+            == [
+                ("tasks/a.md".to_owned(), RECORD_ID.to_owned()),
+                ("tasks/b.md".to_owned(), other.clone()),
+            ]
+    })
+    .await;
+
+    let title: String = rusqlite::Connection::open(engine_db_path(&scratch).unwrap())
+        .unwrap()
+        .query_row(
+            "SELECT value_json FROM collection_record_fields \
+             WHERE record_id=?1 AND field_name='Title'",
+            [RECORD_ID],
+            |row| row.get(0),
+        )
+        .expect("the outside edit's field");
+    assert_eq!(title, "\"Outside\"");
+
+    let taken = created_file("tasks/c.md", &first);
+    call(&transport, &handle, 1_000, "versionedText.write", taken).await;
+    assert_eq!(records(&scratch).len(), 2, "its id is another record's");
+    flush_until_records(&transport, &handle, &scratch, 1_001, |records| {
+        records.len() == 3
+    })
+    .await;
+    let all = records(&scratch);
+    assert_eq!(all[0].1, RECORD_ID);
+    assert_ne!(all[2].1, RECORD_ID, "the next pass gave it its own id");
+    call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
+}
+
+/// A server's replica runs no capture, so its write has to add the record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_workspace_without_capture_adds_a_created_record_with_its_write() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let opened = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            1,
+            "workspace.open",
+            None,
+            json!({
+                "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID,
+                "captureMode": "none", "reconcileCollections": true,
+            }),
+        ),
+    )
+    .await
+    .expect("open without capture");
+    let handle: WorkspaceHandle =
+        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    let other = format!("rec_{}", "b".repeat(26));
+    for (id, path, text) in [
+        (10, "tasks/a.md", format!("---\nid: {RECORD_ID}\n---\n")),
+        (
+            11,
+            "tasks/b.md",
+            format!("---\nid: {other}\nTitle: Second\n---\n"),
+        ),
+    ] {
+        let file = created_file(path, &text);
+        call(&transport, &handle, id, "versionedText.write", file).await;
+    }
+    assert_eq!(
+        records(&scratch),
+        [
+            ("tasks/a.md".to_owned(), RECORD_ID.to_owned()),
+            ("tasks/b.md".to_owned(), other)
+        ]
+    );
+    call(&transport, &handle, 20, "workspace.close", json!({})).await;
+}
+
+/// How many records are bound to `tasks/a.md`.
+fn bound_records(scratch: &ScratchDir) -> i64 {
+    rusqlite::Connection::open(engine_db_path(scratch).unwrap())
         .unwrap()
         .query_row(
             "SELECT COUNT(*) FROM collection_records WHERE file_path='tasks/a.md'",
             [],
             |row| row.get(0),
         )
-        .unwrap();
-    assert_eq!(bound, 1, "the settled reconcile added the record");
-    let mut announced = || {
-        let mut paths = Vec::new();
-        while let Ok(notice) = notices.try_recv() {
-            if notice.name == CAPTURE_MOMENT_RECORDED_EVENT {
-                paths.push(notice.payload["paths"].clone());
-            }
+        .unwrap()
+}
+
+/// Every path announced since the last call.
+fn announced_paths(notices: &mut tokio::sync::mpsc::Receiver<EngineEventNotice>) -> Vec<Value> {
+    let mut paths = Vec::new();
+    while let Ok(notice) = notices.try_recv() {
+        if notice.name == CAPTURE_MOMENT_RECORDED_EVENT {
+            paths.extend(
+                notice.payload["paths"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
-        paths
-    };
-    let first = announced();
-    assert!(
-        first.contains(&json!(["tasks/a.md"])),
-        "no announcement named the added record: {first:?}"
-    );
-    reconcile_capture(&transport, &handle, 80).await;
-    assert_eq!(announced(), Vec::<Value>::new(), "nothing more was added");
-    call(&transport, &handle, 110, "workspace.close", json!({})).await;
+    }
+    paths
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -948,7 +1348,7 @@ async fn capture_leaves_collections_to_an_unfinished_pull_until_it_is_abandoned(
             .query_row(query, [], |row| row.get(0))
             .unwrap()
     };
-    let bound = || count("SELECT COUNT(*) FROM collection_records WHERE file_path='tasks/a.md'");
+    let bound = || count("SELECT COUNT(*) FROM collection_records");
 
     write_file(
         scratch.path(),
@@ -963,7 +1363,23 @@ async fn capture_leaves_collections_to_an_unfinished_pull_until_it_is_abandoned(
         1,
         "capture saved the file"
     );
-    assert_eq!(bound(), 0, "the Collections update waits for the pull");
+    let created = format!("---\nid: rec_{}\n---\n", "b".repeat(26));
+    call(
+        &transport,
+        &handle,
+        39,
+        "versionedText.write",
+        json!({
+            "versionId": "main", "path": "tasks/b.md", "origin": "api",
+            "publish": true, "createOnly": true, "text": created,
+        }),
+    )
+    .await;
+    assert_eq!(
+        count("SELECT COUNT(*) FROM collection_records"),
+        0,
+        "the Collections update waits for the pull"
+    );
     assert_eq!(
         call(
             &transport,
@@ -998,7 +1414,7 @@ async fn capture_leaves_collections_to_an_unfinished_pull_until_it_is_abandoned(
         json!({ "waiting": false })
     );
     let mut id = 50;
-    while bound() == 0 {
+    while bound() < 2 {
         assert!(id < 90, "capture never ran the woken update");
         call(&transport, &handle, id, "capture.flush", json!({})).await;
         id += 1;

@@ -653,6 +653,7 @@ export function createDatasetHandler<
             "trace",
             "createForm",
             "invoke",
+            "invokeMany",
             "upload",
             "file",
             "history",
@@ -1896,6 +1897,17 @@ export function createDatasetHandler<
                 return { kind: "refused" as const, ...error.refusal };
               throw error;
             }
+          }
+          if (input.action === "invokeMany") {
+            if (!data.invokeMany)
+              throw new Error("Changing many records at once is unavailable for this Collection.");
+            const batch = await data.invokeMany({
+              ...input,
+              signal: operation.signal,
+              ...(agent === null ? {} : { agent }),
+            });
+            current();
+            return { kind: "invoked-many" as const, ...batch };
           }
           const host = await localHost();
           if (input.action === "approve") {

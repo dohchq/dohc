@@ -11,11 +11,13 @@ import {
   parseCsvImportReport,
   parseDatasetCsv,
   previewDatasetCsv,
+  RETRYABLE,
   runCsvImport,
   suggestCsvMapping,
   type CsvImportPlan,
   type CsvImportRow,
   type CsvInvoke,
+  type CsvInvokeMany,
   type CsvOutcome,
   type CsvPreview,
   type CsvPreviewRow,
@@ -25,6 +27,7 @@ import {
 const OUTCOMES: Record<CsvOutcome, [row: string, count: string]> = {
   accepted: ["Saved", "saved"],
   refused: ["Refused", "refused"],
+  failed: ["Not saved", "not saved"],
   uncertain: ["Unconfirmed", "unconfirmed"],
   pending: ["Not sent", "not sent"],
   invalid: ["Not sent", "with input errors"],
@@ -37,6 +40,7 @@ export interface DatasetCsvTransferDialogProps {
   tableId: string;
   initialSource?: { name: string; table: CsvTable; notice: string; clipboard?: true };
   invoke: CsvInvoke;
+  invokeMany: CsvInvokeMany;
   /** Must finish saving before resolving. The retry report is saved before any import writes. */
   onSave(
     file: { name: string; content: string; contentType: string },
@@ -124,7 +128,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
   const rows = plan?.rows ?? preview.value?.rows ?? [];
   const problem = (row: CsvPreviewRow | CsvImportRow) =>
     row.errors.length > 0 ||
-    ("outcome" in row && (row.outcome === "refused" || row.outcome === "uncertain"));
+    ("outcome" in row && ["refused", "failed", "uncertain"].includes(row.outcome));
   const shown: Array<CsvPreviewRow | CsvImportRow> = [...rows]
     .sort((a, b) => Number(problem(b)) - Number(problem(a)))
     .slice(0, 100);
@@ -219,7 +223,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     let frame: number | undefined;
     const result = await runCsvImport(
       captured,
-      (request) => props.invoke(request, signal),
+      (request) => props.invokeMany(request, signal),
       AbortSignal.any([signal, halt.signal]),
       (checkpoint) => {
         if (!alive.current || signal.aborted) return;
@@ -256,9 +260,7 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
     signal.throwIfAborted();
     if (alive.current) setSavedPath((current) => (current === path ? null : current));
   }
-  const pending = plan?.rows.some(
-    (row) => row.outcome === "pending" || row.outcome === "uncertain",
-  );
+  const pending = plan?.rows.some((row) => RETRYABLE.has(row.outcome));
   return (
     <Overlay
       onClose={busy ? undefined : props.onClose}
@@ -542,8 +544,8 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
               <details className="grid gap-1 text-[12px] text-muted">
                 <summary className="cursor-pointer">Details</summary>
                 <p className="m-0">
-                  Each row saves separately through this create action. A failed row does not undo
-                  earlier rows.
+                  Each row saves as its own record through this create action. A refused row does
+                  not undo or stop the others.
                 </p>
                 {!plan && !props.initialSource && (
                   <p className="m-0">

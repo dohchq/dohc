@@ -1,4 +1,10 @@
-import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
+import {
+  APP_BACKEND_BULK_LIMITS,
+  APP_BACKEND_INPUT_BYTES,
+  parseAppBackendJson,
+  type AppBackendJson,
+} from "@dohc/security-contract/app-backend";
+import type { DatasetRowOutcome } from "@dohc/cli/dataset";
 import { isDatasetWebAddress, type DatasetOperation } from "@dohc/security-contract/dataset";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
 import {
@@ -9,6 +15,10 @@ import {
 
 export const CSV_IMPORT_MAX_BYTES = 4 * 1024 * 1024;
 export const CSV_IMPORT_MAX_ROWS = 10_000;
+/** Rows saved together. Small enough that progress shows and Stop answers within about a second. */
+const CSV_CHUNK_ROWS = 100;
+const CSV_CHUNK_BYTES = 1024 * 1024;
+const ROW_TOO_LARGE = "This row is too large. Shorten its field values.";
 const encoder = new TextEncoder();
 export interface CsvTable {
   headers: string[];
@@ -27,7 +37,9 @@ export interface CsvPreview {
   fields: TransactionalField[];
   rows: CsvPreviewRow[];
 }
-export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "uncertain";
+export type CsvOutcome = "pending" | "invalid" | "accepted" | "refused" | "failed" | "uncertain";
+/** Rows an import sends, in this order. Failed ones go last, so rows that always fail cannot hold back the rest. */
+export const RETRYABLE: ReadonlySet<CsvOutcome> = new Set(["pending", "uncertain", "failed"]);
 export interface CsvImportRow extends CsvPreviewRow {
   idempotencyKey: string;
   outcome: CsvOutcome;
@@ -42,6 +54,14 @@ export type CsvInvoke = (
   request: TransactionalInvoke,
   signal: AbortSignal,
 ) => Promise<{ result: AppBackendJson; revision: number }>;
+
+/** Runs the plan's create action for these rows, and answers each one in order. */
+export type CsvInvokeMany = (
+  request: Omit<TransactionalInvoke, "input" | "idempotencyKey"> & {
+    rows: Pick<TransactionalInvoke, "input" | "idempotencyKey">[];
+  },
+  signal: AbortSignal,
+) => Promise<DatasetRowOutcome[]>;
 
 /** Clipboard and CSV imports use the same bounds and quoted cells. */
 function delimitedRows(text: string, delimiter: "," | "\t") {
@@ -254,6 +274,19 @@ function convert(field: TransactionalField, raw: string): AppBackendJson | undef
     }
   }
 }
+/** Whether a row is within what the create action takes, so it cannot refuse the rows sent with it. */
+function fitsOneSave(values: Record<string, AppBackendJson>, { profile }: DatasetOperation) {
+  try {
+    parseAppBackendJson(
+      { values },
+      profile === "bulk" ? APP_BACKEND_BULK_LIMITS.inputBytes : APP_BACKEND_INPUT_BYTES,
+      profile,
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
 export function previewDatasetCsv(
   csv: CsvTable,
   fields: readonly TransactionalField[],
@@ -313,10 +346,8 @@ export function previewDatasetCsv(
           errors.push(error instanceof Error ? error.message : "Check this field.");
         }
       }
-      try {
-        parseAppBackendJson({ values });
-      } catch {
-        errors.push("This row is too large. Shorten its field values.");
+      if (!fitsOneSave(values, operation)) {
+        errors.push(ROW_TOO_LARGE);
         for (const fieldId of Object.keys(values)) delete values[fieldId];
       }
       return { row: index + 2, values, errors };
@@ -341,43 +372,67 @@ export function createCsvImportPlan(
     throw Error("This retry report is too large. Import fewer rows at a time.");
   return plan;
 }
-/** A connection failure may follow a commit. Stop and retry that exact row identity before proceeding. */
+/**
+ * Saves the rows in chunks. Each row keeps its own retry key and result, so a refused row does not
+ * hold back the others. A connection failure may follow a commit: stop there, and send the same
+ * rows and keys again before proceeding.
+ */
 export async function runCsvImport(
   plan: CsvImportPlan,
-  invoke: CsvInvoke,
+  invokeMany: CsvInvokeMany,
   signal: AbortSignal,
   checkpoint?: (plan: CsvImportPlan) => void,
 ): Promise<CsvImportPlan> {
   const next = structuredClone(plan);
-  for (const [index, current] of next.rows.entries()) {
-    if (signal.aborted) break;
-    if (current.outcome !== "pending" && current.outcome !== "uncertain") continue;
-    // Earlier progress snapshots can still be on screen. Replace only the row that changed.
-    const row = { ...current };
-    try {
-      await invoke(
-        { ...next.scope, input: { values: row.values }, idempotencyKey: row.idempotencyKey },
-        signal,
-      );
-      row.outcome = "accepted";
-      delete row.message;
-    } catch (error) {
-      const refusal =
-        error !== null &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "operation_refused";
-      row.outcome = refusal ? "refused" : "uncertain";
-      row.message =
-        error instanceof Error
-          ? error.message
-          : refusal
-            ? "The create action refused this row."
-            : "dohc could not confirm the save.";
+  let queue = [...RETRYABLE].flatMap((wanted) =>
+    next.rows.flatMap(({ outcome }, index) => (outcome === wanted ? [index] : [])),
+  );
+  let failures = 0;
+  while (queue.length && failures < 2 && !signal.aborted) {
+    const rows: Parameters<CsvInvokeMany>[0]["rows"] = [];
+    let bytes = 0;
+    for (const index of queue) {
+      const { values, idempotencyKey } = next.rows[index]!,
+        row = { input: { values }, idempotencyKey };
+      bytes += encoder.encode(JSON.stringify(row)).byteLength;
+      if (rows.length && (rows.length === CSV_CHUNK_ROWS || bytes > CSV_CHUNK_BYTES)) break;
+      rows.push(row);
     }
-    next.rows[index] = row;
+    let outcomes: DatasetRowOutcome[],
+      lost = false;
+    try {
+      outcomes = await invokeMany({ ...next.scope, rows }, signal);
+      if (outcomes.length !== rows.length) throw Error("dohc could not confirm the save.");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "dohc could not confirm the save.";
+      outcomes = rows.map(() => ({ kind: "uncertain", message }));
+    }
+    const waiting: number[] = [];
+    for (const [position, outcome] of outcomes.entries()) {
+      const index = queue[position]!;
+      if (outcome.kind === "not_run") {
+        waiting.push(index);
+        continue;
+      }
+      // Earlier progress snapshots can still be on screen. Replace only the rows that changed.
+      const { message: _, ...row } = next.rows[index]!;
+      if (outcome.kind === "saved") {
+        failures = 0;
+        next.rows[index] = { ...row, outcome: "accepted" };
+        continue;
+      }
+      if (outcome.kind === "failed") failures++;
+      if (outcome.kind === "uncertain") lost = true;
+      next.rows[index] = {
+        ...row,
+        outcome: outcome.kind,
+        message: outcome.message,
+      };
+    }
     checkpoint?.({ ...next, rows: next.rows.slice() });
-    if (row.outcome === "uncertain") break;
+    // A chunk that ran nothing would repeat forever.
+    if (lost || waiting.length === rows.length) break;
+    queue = [...waiting, ...queue.slice(rows.length)];
   }
   return next;
 }
@@ -512,7 +567,9 @@ export function parseCsvImportReport(
       !/^[0-9a-f-]{36}$/.test(item.idempotencyKey) ||
       keys.has(item.idempotencyKey) ||
       typeof item.outcome !== "string" ||
-      !["pending", "invalid", "accepted", "refused", "uncertain"].includes(item.outcome) ||
+      !["pending", "invalid", "accepted", "refused", "failed", "uncertain"].includes(
+        item.outcome,
+      ) ||
       !object(item.values) ||
       Object.keys(item.values).some((id) => !allowed.has(id)) ||
       !Array.isArray(item.errors) ||
@@ -522,12 +579,16 @@ export function parseCsvImportReport(
       throw Error("This import report is invalid. Choose an unchanged report.");
     keys.add(item.idempotencyKey);
     numbers.add(item.row);
+    const values = parseAppBackendJson(item.values) as Record<string, AppBackendJson>,
+      errors = item.errors as string[],
+      // A report from before this check can hold a row no save would take.
+      tooLarge = RETRYABLE.has(item.outcome as CsvOutcome) && !fitsOneSave(values, operation);
     return {
       row: item.row,
       idempotencyKey: item.idempotencyKey,
-      outcome: item.outcome as CsvOutcome,
-      values: parseAppBackendJson(item.values) as Record<string, AppBackendJson>,
-      errors: item.errors as string[],
+      outcome: tooLarge ? "invalid" : (item.outcome as CsvOutcome),
+      values,
+      errors: tooLarge ? [...errors, ROW_TOO_LARGE] : errors,
       ...(typeof item.message === "string" ? { message: item.message } : {}),
     };
   });

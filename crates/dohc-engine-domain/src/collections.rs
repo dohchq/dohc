@@ -340,10 +340,11 @@ pub struct CollectionReconcileResult {
     /// one. Which of them count as added or removed is the automation
     /// claim's decision.
     pub lifecycle: Vec<CollectionRecordLifecycle>,
-    /// Files of the added records that already carry their record id. A
-    /// record without its id is not final: adoption writes the id, or declines
-    /// the record and takes it out again.
-    pub added_paths: Vec<String>,
+    /// Where a removed record's file left a Collection, and the files of the added
+    /// records that already carry their record id. A record without its id is
+    /// not final: adoption writes the id, or declines the record and takes it
+    /// out again.
+    pub record_paths: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2598,22 +2599,31 @@ fn load_collection_schema(
     version_id: &str,
     collection_path: &str,
 ) -> Result<(CollectionSchema, String), crate::DomainError> {
-    let (schema_sha, text): (String, String) = conn
-        .prepare_cached(
-            "SELECT b.sha256 FROM collections c \
+    let (text, schema_sha) =
+        collection_schema_text(conn, workspace_id, version_id, collection_path)
+            .map_err(crate::DomainError::sql_corrupt)?;
+    Ok((parse_collection_schema(&text).schema, schema_sha))
+}
+
+/// A Collection's schema file as saved: its text and blob hash.
+fn collection_schema_text(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    collection_path: &str,
+) -> rusqlite::Result<(String, String)> {
+    conn.prepare_cached(
+        "SELECT b.sha256 FROM collections c \
              JOIN snapshots s ON s.workspace_id=c.workspace_id \
                AND s.version_id=c.version_id AND s.path=c.schema_path \
              JOIN blobs b ON b.sha256=s.blob_sha256 \
              WHERE c.workspace_id=?1 AND c.version_id=?2 AND c.collection_path=?3",
-        )
-        .map_err(crate::DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id, collection_path], |row| {
-            let sha: String = row.get(0)?;
-            let text = text::from_row(conn, row, 0)?;
-            Ok((sha, text))
-        })
-        .map_err(crate::DomainError::sql_corrupt)?;
-    Ok((parse_collection_schema(&text).schema, schema_sha))
+    )?
+    .query_row(params![workspace_id, version_id, collection_path], |row| {
+        let sha: String = row.get(0)?;
+        let text = text::from_row(conn, row, 0)?;
+        Ok((text, sha))
+    })
 }
 
 /// Bump whenever Collection schema parsing, field validation, or reconciliation
@@ -2986,7 +2996,7 @@ pub fn is_collection_record_bound_in_tx(
     Ok(bound_record(conn, workspace_id, version_id, object_id)?.is_some())
 }
 
-/// Whether a changed record needs adoption again, or its canonical `id` key
+/// Whether a new or changed record needs adoption, or its canonical `id` key
 /// differs from the record id already bound to that path. Capture calls this
 /// after the changed bytes are durable and before deciding whether reconciliation is
 /// necessary, so ordinary field/body edits stay on the indexing fast path.
@@ -5231,6 +5241,7 @@ pub fn reconcile_collections_in_tx(
         })
         .collect();
     let mut lifecycle = Vec::new();
+    let mut record_paths = Vec::new();
     let removed_values_wanted = crate::automations::removed_records_wanted_in_tx(tx, workspace_id)?;
     for binding in &existing {
         let Some(record_id) = binding.record_id.as_deref() else {
@@ -5238,6 +5249,14 @@ pub fn reconcile_collections_in_tx(
         };
         let collection_path = parent_path(&binding.file_path);
         if !bound_after.contains(&(record_id, collection_path)) {
+            // Without its schema a Collection's files are not loaded, and the
+            // schema's own change is what a reader sees.
+            let schema_path = format!("{collection_path}/{COLLECTION_SCHEMA_FILENAME}");
+            if snapshots_by_path.contains_key(schema_path.as_str())
+                && !snapshots_by_path.contains_key(binding.file_path.as_str())
+            {
+                record_paths.push(binding.file_path.clone());
+            }
             lifecycle.push(CollectionRecordLifecycle {
                 kind: CollectionRecordLifecycleKind::Removed,
                 record_id: record_id.to_owned(),
@@ -5483,7 +5502,6 @@ pub fn reconcile_collections_in_tx(
         &moved_record_ids,
         &just_indexed,
     )?;
-    let mut added_paths = Vec::new();
     for binding in &desired {
         let Some(record_id) = binding.record_id.as_deref() else {
             continue;
@@ -5493,7 +5511,7 @@ pub fn reconcile_collections_in_tx(
                 .get(binding.file_path.as_str())
                 .is_some_and(|written_id| written_id == record_id)
             {
-                added_paths.push(binding.file_path.clone());
+                record_paths.push(binding.file_path.clone());
             }
             lifecycle.push(CollectionRecordLifecycle {
                 kind: CollectionRecordLifecycleKind::Added,
@@ -5537,8 +5555,101 @@ pub fn reconcile_collections_in_tx(
         adoptions,
         relation_cleanups,
         lifecycle,
-        added_paths,
+        record_paths,
     })
+}
+
+/// Bind the record of a file that was just created in one of the active
+/// version's Collections, in the transaction that created it, exactly as the
+/// next [`reconcile_collections_in_tx`] would. A file dohc creates for a new
+/// record holds an id and no fields. It answers `None`, and leaves the file to
+/// that reconcile, for any other file, an id that has another owner now or in
+/// history, a path in conflict, or a schema it cannot read.
+pub fn add_created_record_in_tx(
+    tx: &Connection,
+    created: &crate::TextSnapshot,
+) -> Result<Option<CollectionRecordLifecycle>, crate::DomainError> {
+    let (workspace_id, version_id) = (&*created.workspace_id, &*created.version_id);
+    let collection_path = parent_path(&created.path);
+    if collection_path.is_empty() || !is_collection_markdown_path(&created.path) {
+        return Ok(None);
+    }
+    let Some(record_id) = markdown_record_id(&created.text).filter(|id| is_record_id(id)) else {
+        return Ok(None);
+    };
+    // With no fields there is nothing to index.
+    if parse_markdown_frontmatter(&created.text)
+        .and_then(|frontmatter| Some(frontmatter.value.as_object()?.len()))
+        != Some(1)
+    {
+        return Ok(None);
+    }
+    let free: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM collection_historical_record_owner_backfills \
+                 WHERE workspace_id=?1 AND version_id=?2 AND index_version=1) \
+               AND NOT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1) \
+               AND NOT EXISTS(SELECT 1 FROM collection_records \
+                 WHERE workspace_id=?1 AND version_id=?2 \
+                   AND (record_id=?3 OR object_id=?4 OR file_path=?5)) \
+               AND NOT EXISTS(SELECT 1 FROM collection_historical_record_owners \
+                 WHERE workspace_id=?1 AND version_id=?2 \
+                   AND ((record_id=?3 AND object_id<>?4) OR (object_id=?4 AND record_id<>?3))) \
+               AND NOT EXISTS(SELECT 1 FROM conflicts \
+                 WHERE workspace_id=?1 AND target_version_id=?2 AND status='open' \
+                   AND (path=?5 OR current_object_id=?4 OR incoming_object_id=?4))",
+        )
+        .map_err(crate::DomainError::sql_corrupt)?
+        .query_row(
+            params![
+                workspace_id,
+                version_id,
+                record_id,
+                created.object_id,
+                created.path
+            ],
+            |row| row.get(0),
+        )
+        .map_err(crate::DomainError::sql_corrupt)?;
+    if !free {
+        return Ok(None);
+    }
+    let Some((schema_text, _)) =
+        collection_schema_text(tx, workspace_id, version_id, collection_path)
+            .optional()
+            .map_err(crate::DomainError::sql_corrupt)?
+    else {
+        return Ok(None);
+    };
+    if parse_collection_schema(&schema_text)
+        .reasons
+        .iter()
+        .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
+    {
+        return Ok(None);
+    }
+    tx.prepare_cached(
+        "INSERT INTO collection_records \
+         (workspace_id, version_id, record_id, collection_path, file_path, object_id, \
+          adoption_state, index_initialized) VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'pending', 0)",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![
+        workspace_id,
+        version_id,
+        record_id,
+        collection_path,
+        created.path,
+        created.object_id
+    ])
+    .map_err(crate::DomainError::sql_persist)?;
+    Ok(Some(CollectionRecordLifecycle {
+        kind: CollectionRecordLifecycleKind::Added,
+        record_id,
+        collection_path: collection_path.to_owned(),
+        object_id: created.object_id.clone(),
+        removed_fields: Vec::new(),
+    }))
 }
 
 /// One record's indexed field values, `(field name, value JSON)` in

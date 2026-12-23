@@ -852,6 +852,9 @@ const LISTED_CAPABILITIES = {
   "dataset.operation.invoke": capability("Run an approved operation.", {
     mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
   }),
+  "dataset.operation.batch": capability("Run an approved operation on many records.", {
+    mcp: { owner: ["dohc_dataset"] },
+  }),
   "dataset.operation.cancel": capability("Request cancellation of a running operation.", {
     mcp: { owner: ["dohc_dataset"] },
   }),

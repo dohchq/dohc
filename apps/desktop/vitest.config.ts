@@ -57,6 +57,8 @@ const common = {
   },
   test: {
     css: { include: [/[?&]raw(?:&|$)/] },
+    // Node cannot load Excalidraw itself: it takes named exports from a CommonJS package that doesn't declare them.
+    server: { deps: { inline: ["@excalidraw/excalidraw"] } },
     testTimeout: 30_000,
     // expect.poll's own default is 1 s; waits get the same 10 s as vitest.setup.ts.
     expect: { poll: { timeout: 10_000 } },

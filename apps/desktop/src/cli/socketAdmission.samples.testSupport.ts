@@ -155,6 +155,17 @@ export const SOCKET_SAMPLES: {
     },
     {
       request: {
+        action: "invokeMany",
+        workspaceId: WORKSPACE,
+        datasetPath: "equipment/dataset.json",
+        operationId: ID(4),
+        revision: 1,
+        revisionSha256: HEX64,
+        rows: [{ input: {}, idempotencyKey: "row-1" }],
+      },
+    },
+    {
+      request: {
         action: "describe",
         workspaceId: WORKSPACE,
         datasetPath: "equipment/dataset.json",

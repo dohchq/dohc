@@ -6,7 +6,7 @@
  * `.excalidraw.theme--dark`. */
 
 /* Registered so the canvas, which reads this value as a string, gets a
- * plain color instead of the expression below. */
+ * plain color whatever expression --dohc-accent holds. */
 @property --color-selection {
   syntax: "<color>";
   inherits: true;
@@ -52,18 +52,18 @@
   --color-selection: var(--dohc-accent);
 }
 
-/* In dark, Excalidraw draws the canvas light and shows it through
- * invert(93%) hue-rotate(180deg). The selection takes the color that this
- * filter turns into the accent, as closely as the filter can show it. */
 :root[data-theme="dark"] .excalidraw {
   --shadow-island: 0 1px 2px rgba(0, 0, 0, 0.3), 0 10px 28px rgba(0, 0, 0, 0.45);
-  --color-selection: rgb(from var(--dohc-accent)
-    calc((237.15 + 0.574 * r - 1.43 * g - 0.144 * b) / 0.86)
-    calc((237.15 - 0.426 * r - 0.43 * g - 0.144 * b) / 0.86)
-    calc((237.15 - 0.426 * r - 1.43 * g + 0.856 * b) / 0.86));
 }
 
 /* A pressed tool keeps its ink icon on the hover fill until it is selected. */
 .excalidraw .ToolIcon .ToolIcon__icon:active svg {
   color: var(--dohc-ink);
+}
+
+/* On a narrow canvas Excalidraw lists the image tool even when it is off, and
+ * offers to leave a view mode that only dohc can end. */
+[data-no-images] .excalidraw [data-testid="toolbar-image"],
+.excalidraw .disable-view-mode {
+  display: none !important;
 }

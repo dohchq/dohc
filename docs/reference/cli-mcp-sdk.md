@@ -147,7 +147,7 @@ Returns `{ ok: true, recordPath } | { ok: false, reason }`.
 
 ### `dohc_dataset`
 
-Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
+Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -3203,7 +3203,7 @@ Returns `{ kind: "approval", revisionSha256, approvedBy: { role, name, former, a
 
 Run an approved operation.
 
-Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. In a received canvas, use datasetId from links work. Changes require Edit and the specific operation. Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.
+Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. In a received canvas, use datasetId from links work. Changes require Edit and the specific operation. Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes. To change many records, use invokeMany.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3216,6 +3216,22 @@ Use describe to find approved operation IDs and whether each operation is readOn
 - `invocationId`: `UUID`
 
 Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?: { offline, savedAtMs, coverage?: "saved-pages", host?, signedOut?: true, updateFailed?: true }, place?: { kind: "here" } | { kind: "server", host } }` or `{ kind: "refused", code, message }`.
+
+#### `dohc dataset invokeMany`
+
+Run one approved create, edit, or delete operation on many records.
+
+Owner only. Send up to 500 rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey. rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others. not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left. uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice. Each row is its own change in History and starts the same automations as invoke.
+
+- `workspaceId`: `string`. Required.
+- `datasetPath`: `string`. Required.
+- `expectedDatasetId`: `UUID`
+- `operationId`: `UUID`. Required.
+- `revision`: `integer`. Required.
+- `revisionSha256`: `SHA-256 hex`. Required.
+- `rows`: `({ input: any JSON, idempotencyKey: string })[]`. Required.
+
+Returns `{ kind: "invoked-many", rows: ({ kind: "saved", result, revision, replayed } | { kind: "refused", code, message } | { kind: "failed", message } | { kind: "uncertain", message } | { kind: "not_run" })[], place?: { kind: "here" } | { kind: "server", host } }`.
 
 ### `dohc app`
 

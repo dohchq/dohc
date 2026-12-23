@@ -586,6 +586,9 @@ pub struct WriteResult {
     /// changed a collection record's fields on this computer. The caller
     /// announces them post-commit.
     pub automation_claims: Vec<crate::AutomationClaim>,
+    /// The write also added its new file's Collection record. The caller
+    /// announces it, since no capture pass has it left to add.
+    pub added_record: bool,
 }
 
 /// Result of a caller-originated binary write. Binary bodies never travel in
