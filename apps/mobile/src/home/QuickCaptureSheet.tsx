@@ -315,6 +315,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const addPhoto = async () => {
     if (choosing.current || preparing) return;
     const stillOpen = showing();
+    // Set before the menu, so the note's home stays the one it opened over.
+    setPreparing(true);
     choosing.current = true;
     const picked = hasCamera
       ? await choose({
@@ -327,8 +329,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         })
       : 1;
     choosing.current = false;
-    if (picked === null || !stillOpen() || pending.current || !signIn?.isCurrent()) return;
-    setPreparing(true);
+    if (!stillOpen()) return;
+    if (picked === null || pending.current || !signIn?.isCurrent()) return setPreparing(false);
     const got = await pickCapturePhoto(picked === 0 ? "camera" : "library");
     // The picker covers the form for as long as the person likes, and the session can end meanwhile.
     if (!stillOpen() || !signIn?.isCurrent()) return;

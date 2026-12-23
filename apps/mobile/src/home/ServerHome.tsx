@@ -627,7 +627,9 @@ function Files({
                 </SpringPressable>
               ) : null}
               <SpringPressable
-                onPress={() => void captureQueue.discard(capture.requestId)}
+                onPress={() =>
+                  void captureQueue.discard(capture.requestId).catch(() => haptics.refused())
+                }
                 android_ripple={ripple(theme, true)}
                 style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
                 accessibilityRole="button"

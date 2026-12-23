@@ -132,6 +132,8 @@ function SettingsScreen() {
     )
       leave();
   }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
+  // kept.db can be found damaged since the person agreed, and it goes whole, so they are told so first.
+  const retrySignOut = () => (outbox.state().status === "damaged" ? void signOut() : leave());
 
   return (
     <ScrollView
@@ -203,7 +205,7 @@ function SettingsScreen() {
       </SettingsGroup>
 
       <SettingsGroup>
-        {signOutFailed ? <SettingsProblem text={signOutFailed} onRetry={leave} /> : null}
+        {signOutFailed ? <SettingsProblem text={signOutFailed} onRetry={retrySignOut} /> : null}
         <Pressable
           accessibilityRole="button"
           android_ripple={ripple(theme)}

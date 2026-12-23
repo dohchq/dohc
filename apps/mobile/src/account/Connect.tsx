@@ -18,6 +18,7 @@ import {
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHoldsLinks } from "../captureLink";
+import { confirmDeleteDamaged } from "../conversation/DamagedKept";
 import { DohcMark } from "../DohcMark";
 import { ServerError } from "../server/client";
 import { checkServerAddress, serverName } from "../server/origin";
@@ -76,7 +77,7 @@ const Brand = memo(function Brand() {
 export function Connect() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { account, state, deletion } = useAccount();
+  const { account, state, deletion, outbox } = useAccount();
   const last = state.status === "signed-out" ? state : null;
   // A Sign out's delete failed: no sign-in starts until Try again, another Sign out, finishes it.
   const deleteFailed = deletion === "failed";
@@ -179,6 +180,12 @@ export function Connect() {
     setOutcome(null);
   }
 
+  // kept.db can be found damaged since the person agreed, and Sign out then deletes it whole.
+  async function retrySignOut() {
+    if (outbox.state().status === "damaged" && !(await confirmDeleteDamaged())) return;
+    await account.signOut().catch(() => undefined);
+  }
+
   function cancel() {
     account.cancelSignIn();
     setPhase({ kind: "form" });
@@ -206,13 +213,13 @@ export function Connect() {
           {deleteFailed ? (
             <ProblemLine
               text={accountWords.signOutDeleteFailed}
-              onRetry={() => void account.signOut().catch(() => undefined)}
+              onRetry={() => void retrySignOut()}
             />
           ) : null}
           {pendingSignOut === "failed" && last?.origin ? (
             <ProblemLine
               text={accountWords.signOutUnfinished(serverName(last.origin))}
-              onRetry={() => void account.signOut().catch(() => undefined)}
+              onRetry={() => void retrySignOut()}
             />
           ) : null}
           {pendingSignOut === "running" ? (

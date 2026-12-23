@@ -166,7 +166,9 @@ function decodeRow(row: Row): QueuedCapture | null {
     const d = JSON.parse(row.payload) as Record<string, unknown>;
     // Details that can't be read match no photo, so the capture is refused rather than sent without it.
     const photo =
-      d.photo === undefined ? undefined : (readPhotoFields(d.photo) ?? { chars: 0, sha256: "" });
+      d.photo === undefined && !row.has_photo
+        ? undefined
+        : (readPhotoFields(d.photo) ?? { chars: 0, sha256: "" });
     return {
       sequence: row.sequence,
       origin: row.origin,
@@ -230,6 +232,10 @@ export function createCaptureQueue(options: {
   /** Failed tries of each capture this run, and the photos resting before another. */
   const failures = new Map<string, number>();
   const resting = new Set<string>();
+  /** Captures the server has, whose rows are still to go. They are never sent or read again. */
+  const saved = new Map<string, Extract<CaptureReply, { ok: true }>>();
+  /** Being discarded, so they are never sent while their rows' delete waits its turn. */
+  const discarding = new Set<string>();
   const notified = new Set<string>();
   const listeners = new Set<() => void>();
 
@@ -249,6 +255,13 @@ export function createCaptureQueue(options: {
   const emit = (event: CaptureOutcome & { readonly workspaceId: string }) => {
     lastEvent = { ...event, seq: ++eventSeq };
     changed();
+  };
+  /** Forgets a capture that has gone. */
+  const settle = (requestId: string) => {
+    items.delete(requestId);
+    notified.delete(requestId);
+    failures.delete(requestId);
+    saved.delete(requestId);
   };
   const bumpNudge = () => {
     const prev = nudge;
@@ -272,7 +285,7 @@ export function createCaptureQueue(options: {
   const readPersisted = async (at: number) => {
     if (epoch !== at || isHeld()) return false;
     const rows = await store.read(
-      "SELECT sequence, origin, account_id, workspace_id, request_id, payload, stage, reason FROM captures ORDER BY sequence",
+      "SELECT sequence, origin, account_id, workspace_id, request_id, payload, stage, reason, EXISTS (SELECT 1 FROM capture_photos p WHERE p.request_id = captures.request_id AND p.origin = captures.origin AND p.account_id = captures.account_id) AS has_photo FROM captures ORDER BY sequence",
       [],
     );
     if (epoch !== at || isHeld()) return false;
@@ -318,7 +331,12 @@ export function createCaptureQueue(options: {
       )
         continue;
       // A photo its home can't take yet leaves the lane to another home's.
-      if (item.photo && (resting.has(item.requestId) || !photoHomes.has(item.workspaceId)))
+      if (discarding.has(item.requestId)) continue;
+      if (
+        item.photo &&
+        !saved.has(item.requestId) &&
+        (resting.has(item.requestId) || !photoHomes.has(item.workspaceId))
+      )
         continue;
       const lane = item.photo ? PHOTOS : item.workspaceId;
       if (seen.has(lane) || parked.has(scope(item.origin, item.accountId, item.workspaceId)))
@@ -383,6 +401,21 @@ export function createCaptureQueue(options: {
       }
       return true;
     };
+    /** Deletes a saved capture's rows, which can already have gone in a commit that reported a failure. */
+    const finish = async (
+      cur: QueuedCapture,
+      { path, objectId }: { path: string; objectId: string },
+    ) => {
+      const deletes = rowDeletes(requestId, cur.origin, cur.accountId);
+      for (let tries = 1; !(await mutateDb(at, ...deletes).catch(() => false)); tries += 1) {
+        // The next sign-in to this account carries on from here.
+        if (!live()) return;
+        await pause(retryMs(tries, false), abort.signal);
+      }
+      settle(requestId);
+      onSaved?.(cur.workspaceId);
+      emit({ workspaceId, kind: "saved", title: captureTitle(cur), path, objectId });
+    };
     /** Waits before another try. False for a photo, which rests without the lane, so another can go meanwhile. */
     const again = async (): Promise<boolean> => {
       const failed = (failures.get(requestId) ?? 0) + 1;
@@ -401,6 +434,8 @@ export function createCaptureQueue(options: {
       while (live()) {
         const cur = items.get(requestId);
         if (!cur || cur.stage === "refused" || cur.stage === "withheld") return;
+        const kept = saved.get(requestId);
+        if (kept) return await finish(cur, kept);
         if (cur.photo && !photoHomes.has(workspaceId)) return;
         items.set(requestId, { ...cur, stage: "sending" });
         changed();
@@ -408,7 +443,8 @@ export function createCaptureQueue(options: {
         try {
           const photo = await photoOf(cur);
           // Its home's server can say meanwhile that it no longer takes photos.
-          if (!live() || (cur.photo && !photoHomes.has(workspaceId))) return;
+          if (!live() || discarding.has(requestId)) return;
+          if (cur.photo && !photoHomes.has(workspaceId)) return;
           // It is never sent as its text alone.
           if (cur.photo && photo === null) {
             if ((await failRefused(workspaceWords.capturePhotoLost)) || !(await again())) return;
@@ -457,25 +493,8 @@ export function createCaptureQueue(options: {
           if ((await failRefused(reply.reason)) || !(await again())) return;
           continue;
         }
-        // Saved. Only its rows are left, and they can have gone in a commit that reported a failure, so nothing is sent
-        // or read again to be rid of them.
-        const deletes = rowDeletes(requestId, cur.origin, cur.accountId);
-        for (let tries = 1; !(await mutateDb(at, ...deletes).catch(() => false)); tries += 1) {
-          if (!live()) return;
-          await pause(retryMs(tries, false), abort.signal);
-        }
-        items.delete(requestId);
-        notified.delete(requestId);
-        failures.delete(requestId);
-        onSaved?.(cur.workspaceId);
-        emit({
-          workspaceId,
-          kind: "saved",
-          title: captureTitle(cur),
-          path: reply.path,
-          objectId: reply.objectId,
-        });
-        return;
+        saved.set(requestId, reply);
+        return await finish(cur, reply);
       }
     } finally {
       const cur = items.get(requestId);
@@ -541,10 +560,7 @@ export function createCaptureQueue(options: {
           );
         });
         const forget = () => {
-          for (const id of replaced) {
-            items.delete(id);
-            notified.delete(id);
-          }
+          for (const id of replaced) settle(id);
         };
         const placeholder = (sequence: number): QueuedCapture => ({
           sequence,
@@ -643,13 +659,17 @@ export function createCaptureQueue(options: {
       const item = items.get(requestId);
       // Only the signed-in account's: another's row stays, whoever asks.
       if (!item || item.origin !== session?.origin || item.accountId !== session.userId) return;
+      discarding.add(requestId);
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
-      if (await mutateDb(at, ...ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId)))) {
-        items.delete(requestId);
-        notified.delete(requestId);
-        failures.delete(requestId);
-        changed();
+      try {
+        const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
+        if (await mutateDb(at, ...deletes)) {
+          settle(requestId);
+          changed();
+        }
+      } finally {
+        discarding.delete(requestId);
         pump();
       }
     },
@@ -670,7 +690,7 @@ export function createCaptureQueue(options: {
       parked.clear();
       bumpNudge();
       items.clear();
-      notified.clear();
+      for (const each of [notified, failures, resting, saved, discarding]) each.clear();
       changed();
       await queue;
     },
