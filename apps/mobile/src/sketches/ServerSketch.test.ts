@@ -100,7 +100,8 @@ vi.mock("react-native", () => ({
   Platform: { OS: "ios" },
   StyleSheet: { create: (styles: unknown) => styles },
   useColorScheme: () => "light",
-  View: ({ children }: { children?: ReactNode }) => h("div", null, children),
+  View: ({ children, pointerEvents }: { children?: ReactNode; pointerEvents?: string }) =>
+    h("div", { "data-touches": pointerEvents }, children),
 }));
 vi.mock("react-native-keyboard-controller", () => ({ KeyboardController: {} }));
 // Stands in for the web view the pool mounts and shows here (src/pages/PageEditors.tsx).
@@ -190,6 +191,7 @@ let server: {
   down?: boolean;
   lost: string[];
   saved: string[][];
+  saving?: Promise<void>;
 };
 let shown: boolean;
 let screen: HTMLElement;
@@ -247,6 +249,7 @@ async function launch(load = true): Promise<Page> {
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
         server.saved.push(elements.map((each) => each.id));
+        await server.saving;
         return read({ ok: true, result: { ...scene, lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
@@ -375,6 +378,24 @@ it("keeps only what a Save didn't take", async () => {
   await save();
   expect(kept()).toEqual([["sketch", ["theirs"]]]);
   expect(first.ids()).toEqual(["theirs"]);
+});
+
+it("saves once when Save is tapped twice, and takes no stroke until it's done", async () => {
+  const first = await launch();
+  await draw(first, "stroke");
+  let answer = () => {};
+  server.saving = new Promise((resolve) => (answer = resolve));
+  await live(() => {
+    world.save?.();
+    world.save?.();
+  });
+  expect(server.saved).toEqual([["stroke"]]);
+  expect(screen.querySelector("[data-touches]")!.getAttribute("data-touches")).toBe("none");
+  answer();
+  await settle();
+  expect(screen.querySelector("[data-touches]")!.getAttribute("data-touches")).toBe("auto");
+  expect(screen.textContent).not.toContain(workspaceWords.sketchSaveFailed);
+  expect(kept()).toEqual([]);
 });
 
 it("lets discarded changes go, even when the page posts them late", async () => {
