@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::search::SearchOptions;
-use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, NoFaults, RuntimeError, WorkspaceSupervisor,
-};
+use dohc_engine_runtime::{ActorHandle, CancellationToken, NoFaults, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "ws-first-search";
@@ -40,18 +38,7 @@ async fn save(actor: &ActorHandle, root: &std::path::Path, path: &str, text: Str
 }
 
 async fn search(actor: &ActorHandle, root: &std::path::Path, query: &str) -> Vec<String> {
-    search_until(actor, root, query, CancellationToken::new())
-        .await
-        .expect("search")
-}
-
-async fn search_until(
-    actor: &ActorHandle,
-    root: &std::path::Path,
-    query: &str,
-    token: CancellationToken,
-) -> Result<Vec<String>, RuntimeError> {
-    let page = actor
+    actor
         .search_page(
             root.to_path_buf(),
             WS.to_owned(),
@@ -62,14 +49,14 @@ async fn search_until(
             None,
             None,
             SearchOptions::default(),
-            token,
+            CancellationToken::new(),
         )
-        .await?;
-    Ok(page
+        .await
+        .expect("search")
         .results
         .into_iter()
         .map(|keyed| keyed.result.path)
-        .collect())
+        .collect()
 }
 
 /// A closed home of [`FILES`] pages, one in ten with a needle, whose index must
@@ -147,7 +134,7 @@ async fn saves_run_during_a_first_search_and_every_search_is_complete() {
 }
 
 #[tokio::test]
-async fn a_first_search_waits_while_the_wal_is_full_but_a_cancelled_one_does_not() {
+async fn a_first_search_waits_while_the_wal_is_full() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = home_without_index(&scratch).await;
     let supervisor = WorkspaceSupervisor::new();
@@ -166,17 +153,7 @@ async fn a_first_search_waits_while_the_wal_is_full_but_a_cancelled_one_does_not
         .expect("fill the WAL");
 
     let (found, ()) = tokio::join!(search(&actor, scratch.path(), "firstneedle"), async {
-        // The first search is building by now, so this one can only wait.
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        let token = CancellationToken::new();
-        let (cancelled, ()) = tokio::join!(
-            search_until(&actor, scratch.path(), "firstneedle", token.clone()),
-            async {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                token.cancel();
-            }
-        );
-        assert!(matches!(cancelled, Err(RuntimeError::Cancelled)));
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         reader.execute_batch("COMMIT").expect("release the WAL");
     });
 

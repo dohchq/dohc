@@ -786,17 +786,13 @@ impl ActorHandle {
                     let snapshot = conn
                         .unchecked_transaction()
                         .map_err(StorageError::corrupt_public)?;
+                    let policy = read_engine_search_policy(&root_dir);
                     // A new build may have started since the actor looked.
                     let search_index_building = search_index_building
-                        || !is_search_index_certified(
-                            conn,
-                            &read_engine_search_policy(&root_dir),
-                            &workspace_id,
-                            &version_id,
-                        )?;
+                        || !is_search_index_certified(conn, &policy, &workspace_id, &version_id)?;
                     let response = retrieve_workspace_on_conn(
                         conn,
-                        &root_dir,
+                        &policy,
                         &workspace_id,
                         &version_id,
                         &request,
@@ -819,7 +815,7 @@ impl ActorHandle {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn retrieve_workspace_on_conn(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     request: &RetrievalRequest,
@@ -829,7 +825,7 @@ pub(crate) fn retrieve_workspace_on_conn(
 ) -> Result<RetrievalResponse, RuntimeError> {
     retrieve_workspace_on_conn_inner(
         conn,
-        root_dir,
+        policy,
         workspace_id,
         version_id,
         request,
@@ -843,7 +839,7 @@ pub(crate) fn retrieve_workspace_on_conn(
 #[allow(clippy::too_many_arguments)]
 fn retrieve_workspace_on_conn_inner(
     conn: &Connection,
-    root_dir: &Path,
+    policy: &SearchPolicySnapshot,
     workspace_id: &str,
     version_id: &str,
     request: &RetrievalRequest,
@@ -875,7 +871,6 @@ fn retrieve_workspace_on_conn_inner(
 
     let limit = request.limit.clamp(1, MAX_RETRIEVAL_LIMIT);
     let mask = SurfaceMask::from_request(request, collection_filter.as_deref());
-    let policy = read_engine_search_policy(root_dir);
     let policy_degraded = policy.is_degraded();
 
     let owned_resolver;
@@ -898,7 +893,7 @@ fn retrieve_workspace_on_conn_inner(
         if mask.collection {
             collect_document_collections(
                 conn,
-                &policy,
+                policy,
                 active_resolver,
                 workspace_id,
                 version_id,
@@ -911,7 +906,7 @@ fn retrieve_workspace_on_conn_inner(
             )?;
             collect_transactional_datasets(
                 conn,
-                &policy,
+                policy,
                 active_resolver,
                 workspace_id,
                 version_id,
@@ -926,7 +921,7 @@ fn retrieve_workspace_on_conn_inner(
         if mask.page || mask.record {
             collect_file_and_record_candidates(
                 conn,
-                &policy,
+                policy,
                 active_resolver,
                 workspace_id,
                 version_id,
@@ -943,7 +938,7 @@ fn retrieve_workspace_on_conn_inner(
     if mask.chat {
         collect_chat_candidates(
             conn,
-            &policy,
+            policy,
             active_resolver,
             workspace_id,
             version_id,
@@ -1014,7 +1009,7 @@ fn retrieve_workspace_on_conn_inner(
             let active = active_resolver.expect("resolver built when policy is not degraded");
             let outcome = expand_graph_neighborhood(
                 conn,
-                &policy,
+                policy,
                 workspace_id,
                 version_id,
                 active,

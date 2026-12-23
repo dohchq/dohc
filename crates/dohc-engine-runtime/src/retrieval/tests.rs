@@ -346,7 +346,7 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("vitamin dosage"),
@@ -411,7 +411,16 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
     let search = |request: &RetrievalRequest| {
         store
             .read_with(|conn| {
-                retrieve_workspace_on_conn(conn, root, WS, VER, request, None, false, &token)
+                retrieve_workspace_on_conn(
+                    conn,
+                    &read_engine_search_policy(root),
+                    WS,
+                    VER,
+                    request,
+                    None,
+                    false,
+                    &token,
+                )
             })
             .expect("scoped search")
     };
@@ -427,7 +436,7 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("pharmacy receipts"),
@@ -452,7 +461,7 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("medications"),
@@ -477,7 +486,7 @@ fn unified_retrieval_correlates_pages_collections_records_datasets_chats_and_gra
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &RetrievalRequest {
@@ -660,7 +669,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("alpha"),
@@ -712,7 +721,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("PURGED_CANVAS_TOKEN"),
@@ -734,7 +743,7 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
         .read_with(|conn| {
             retrieve_workspace_on_conn(
                 conn,
-                root,
+                &read_engine_search_policy(root),
                 WS,
                 VER,
                 &default_req("alpha"),
@@ -966,7 +975,7 @@ fn benchmark_twenty_thousand_files_retrieval() {
                 .read_with(|conn| {
                     retrieve_workspace_on_conn(
                         conn,
-                        root,
+                        &read_engine_search_policy(root),
                         WS,
                         VER,
                         &default_req(query_text),

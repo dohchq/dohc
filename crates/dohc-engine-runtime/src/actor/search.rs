@@ -195,3 +195,43 @@ pub(super) fn search_domain(error: crate::search::SearchError) -> dohc_engine_do
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dohc_engine_testkit::{ScratchDir, engine_db_path};
+
+    #[tokio::test]
+    async fn a_cancelled_search_stops_waiting_for_another_build() {
+        let scratch = ScratchDir::new().unwrap();
+        let db = engine_db_path(&scratch).unwrap();
+        let supervisor = crate::WorkspaceSupervisor::new();
+        let actor = supervisor.open(&db, 1).unwrap().actor;
+        let other_build = actor.search_build.lock().await;
+        let token = CancellationToken::new();
+
+        let (search, ()) = tokio::join!(
+            actor.search_page(
+                scratch.path().to_path_buf(),
+                "w".to_owned(),
+                "main".to_owned(),
+                "needle".to_owned(),
+                None,
+                1,
+                None,
+                None,
+                SearchOptions::default(),
+                token.clone(),
+            ),
+            async {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                token.cancel();
+            },
+        );
+
+        assert!(matches!(search, Err(RuntimeError::Cancelled)));
+        drop(other_build);
+        drop(actor);
+        supervisor.close(&db).unwrap();
+    }
+}

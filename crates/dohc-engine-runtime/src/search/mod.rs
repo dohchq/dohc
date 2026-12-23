@@ -508,7 +508,7 @@ pub fn search_workspace_page(
     after: Option<SearchResultKey>,
     options: &SearchOptions,
 ) -> Result<SearchPageBatch, SearchError> {
-    let policy = read_engine_search_policy(root_dir);
+    let mut policy = read_engine_search_policy(root_dir);
     if page_needs_index(conn, &policy, workspace_id, version_id, query, limit)? {
         index::ensure_search_index_for_version(
             conn,
@@ -518,6 +518,7 @@ pub fn search_workspace_page(
             now_ms,
             &dohc_engine_storage::NoFaults,
         )?;
+        policy = read_engine_search_policy(root_dir);
     }
     search_indexed_page(
         conn,
