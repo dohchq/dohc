@@ -103,6 +103,14 @@ describe("unsent edits a pull replaced", () => {
     expect(edits).toHaveLength(1);
   });
 
+  it("names a replaced edit though another file arrives with the same text", async () => {
+    const { edits } = await kept({
+      before: [mine("plan.md")],
+      after: [theirs("plan.md"), theirs("checklist.md", "mine")],
+    });
+    expect(edits).toEqual([{ path: "plan.md", momentId: "moment-mine-plan.md" }]);
+  });
+
   it("says nothing about an edit the owner already has", async () => {
     const { edits } = await kept({
       before: [mine("sent.md"), mine("unsent.md")],

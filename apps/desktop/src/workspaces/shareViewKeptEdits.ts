@@ -69,8 +69,7 @@ export async function replacedShareEdits(input: {
     const after = await input.store.listTextFileMetadata({ workspaceId, versionId });
     const byPath = new Map(after.map((file) => [file.path, file]));
     const headsBefore = new Set(input.before.map((file) => file.latestMomentId));
-    // What the owner has now, at any path: the same text needs no word, even
-    // when the owner moved it.
+    // A file gone from its path needs no word when its text arrived at another.
     const arrived = new Set(
       after
         .filter((file) => received(file) && !headsBefore.has(file.latestMomentId))
@@ -79,7 +78,9 @@ export async function replacedShareEdits(input: {
     return input.unsent.flatMap((file): KeptShareEdit[] => {
       const now = byPath.get(file.path);
       if (now && !received(now)) return [];
-      if (file.sha256 !== null && arrived.has(file.sha256)) return [];
+      // A file still at its path is compared only with itself.
+      const sameText = now ? now.sha256 === file.sha256 : arrived.has(file.sha256);
+      if (file.sha256 !== null && sameText) return [];
       return [
         {
           path: file.path,
