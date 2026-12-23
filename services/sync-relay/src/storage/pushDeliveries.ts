@@ -8,6 +8,7 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
+import { questionIsOpen } from "./openQuestions";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
@@ -171,19 +172,31 @@ function senderKey(storage: StorageContext, message: PushMessage): string {
   return `link:${String(grant ?? message.linkPrincipalId)}`;
 }
 
+/** A phone keeps the alert of each open question. Of a chat's other alerts, only the latest one. */
 function dropOlderPhoneAlerts(
   storage: StorageContext,
   row: { generation: number; workspaceId: string; threadId: string },
   nowMs: number,
 ): void {
   const thread = [row.generation, row.workspaceId, row.threadId] as const;
-  storage.db
-    .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
+  const older = storage.db
+    .prepare(`SELECT delivery_id, workspace_id, message_id, relay_seq FROM ${TABLE}
+      WHERE generation = ? AND workspace_id = ?
       AND thread_id = ? AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
       AND relay_seq < (SELECT max(relay_seq) FROM ${TABLE} WHERE generation = ? AND workspace_id = ?
         AND thread_id = ? AND state = 'pending' AND expires_at_ms > ?)`)
-    .run(...thread, nowMs, ...thread, nowMs);
+    .all(...thread, nowMs, ...thread, nowMs);
+  const drop = storage.db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`);
+  for (const alert of older)
+    if (!asksOpenQuestion(storage, alert)) drop.run(String(alert.delivery_id));
 }
+
+const asksOpenQuestion = (storage: StorageContext, alert: Record<string, unknown>) =>
+  questionIsOpen(storage, {
+    workspaceId: String(alert.workspace_id),
+    messageId: String(alert.message_id),
+    relaySeq: Number(alert.relay_seq),
+  }) === true;
 
 interface DeliveryRow {
   workspaceId: string;
@@ -543,6 +556,10 @@ export function finishPushDelivery(
 }
 
 function dropRetryBehindNewerPhoneAlert(storage: StorageContext, deliveryId: string): void {
+  const alert = storage.db
+    .prepare(`SELECT workspace_id, message_id, relay_seq FROM ${TABLE} WHERE delivery_id = ?`)
+    .get(deliveryId);
+  if (alert && asksOpenQuestion(storage, alert)) return;
   storage.db
     .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ? AND state = 'pending'
       AND EXISTS (SELECT 1 FROM ${TABLE} n WHERE n.installation_id IS NULL

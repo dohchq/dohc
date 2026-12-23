@@ -329,6 +329,82 @@ it("sends one alert with Apple's headers, a signed provider token, and only iden
   ).not.toContain("example.com");
 });
 
+const asks = (messageId: string, authorUserId = "owner"): ChatOp[] => [
+  chatMessageAppend(messageId, "team-thread", "Tuesday or Friday, @Kim?", {
+    authorUserId,
+    authorKind: "agent",
+    authorDisplayName: "Claude",
+  }),
+  decides(messageId, "open", 2),
+];
+const decides = (messageId: string, state: "open" | "resolved", atMs: number): ChatOp => ({
+  opKind: "chat.decision.set",
+  payload: { threadId: "team-thread", messageId, state, atMs },
+});
+
+it("keeps an open question's alert for the delivery's whole 15 minutes, apart from the chat's other alerts", async () => {
+  const f = await relay();
+  const from = Date.now();
+  // Both wait to send, and the later message doesn't drop the question.
+  f.append("w-owner", asks("question"), "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  const [question, later] = f.apple.requests.map(({ headers, body }) => ({
+    messageId: (JSON.parse(body) as { messageId: string }).messageId,
+    group: (JSON.parse(body) as { aps: Record<string, string> }).aps["thread-id"],
+    replaces: headers["apns-collapse-id"],
+    lastsS: Number(headers["apns-expiration"]) - Math.floor(from / 1000),
+  }));
+  expect(question).toMatchObject({ messageId: "question" });
+  expect(question!.lastsS).toBeGreaterThanOrEqual(15 * 60 - 1);
+  expect(question!.lastsS).toBeLessThanOrEqual(15 * 60 + 5);
+  expect(later).toMatchObject({ messageId: "later", group: question!.group });
+  expect(later!.lastsS).toBeLessThanOrEqual(65);
+  expect(later!.replaces).not.toBe(question!.replaces);
+  expect(f.rows().map((row) => row.state)).toEqual(["sent", "sent"]);
+});
+
+it("sends no alert for a question already answered, also when the answer comes as it is being sent", async () => {
+  const f = await relay();
+  f.append("w-owner", [...asks("early"), decides("early", "resolved", 3)], "owner-agent");
+  const first = f.sender();
+  await first.runOnce();
+  await first.close();
+  f.append("w-owner", asks("late"), "owner-agent");
+  const second = f.sender({
+    sessionIsValid: async () => {
+      f.append("w-owner", [decides("late", "resolved", 3)], "owner");
+      return true;
+    },
+  });
+  await second.runOnce();
+  await second.close();
+  expect(f.apple.requests).toEqual([]);
+  expect(f.rows().map((row) => row.state)).toEqual(["dropped", "dropped"]);
+});
+
+it("tries an open question again behind a newer alert, until it is answered", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  let nowMs = Date.now();
+  f.apple.answer(() => ({ status: 500 }));
+  const sender = f.sender({ now: () => nowMs });
+  const states = () => f.rows().map((row) => row.state);
+  await sender.runOnce();
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  nowMs += 10_000;
+  await sender.runOnce();
+  expect(states()).toEqual(["pending", "pending"]);
+  f.append("w-owner", [decides("question", "resolved", 3)], "owner");
+  nowMs += 60_000;
+  f.apple.answer(() => ({ status: 200 }));
+  while (await sender.runOnce());
+  await sender.close();
+  expect(states()).toEqual(["dropped", "sent"]);
+});
+
 type Stage = "provider token and connection" | "name lookup" | "session check";
 type Change = (f: Awaited<ReturnType<typeof relay>>) => void | Promise<void>;
 const changes: Array<[string, Change]> = [

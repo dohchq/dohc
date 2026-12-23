@@ -62,12 +62,48 @@ const copyTakes = (
   typeof message.body === "string" &&
   message.body.trim() !== "";
 
+/** The decision a log row holds, or null for one every copy refuses. */
+function readDecision(row: Record<string, unknown>): Decision | null {
+  const payload = parsed(row.payload_json);
+  if (!payload || !decisionApplies(payload)) return null;
+  return {
+    threadId: payload.threadId,
+    messageId: payload.messageId,
+    open: payload.state === "open",
+    atMs: payload.atMs,
+    originId: Buffer.from(String(row.origin_id)),
+    originSeq: Number(row.origin_seq),
+  };
+}
+
 /** Whether `a` stands over `b`, by the order `apply_decision` compares (dohc-engine-sync's apply.rs). */
 export const standsOver = (a: Decision, b: Decision) =>
   (a.atMs - b.atMs ||
     Number(b.open) - Number(a.open) ||
     a.originId.compare(b.originId) ||
     a.originSeq - b.originSeq) > 0;
+
+/**
+ * Whether the question this message asks is open in every copy, or null when it asks none. A decision reaches the log
+ * after its message, so this reads only what has arrived since.
+ */
+export function questionIsOpen(
+  storage: StorageContext,
+  message: { workspaceId: string; messageId: string; relaySeq: number },
+): boolean | null {
+  let standing: Decision | null = null;
+  for (const row of storage.db
+    .prepare(
+      `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decisions
+       WHERE workspace_id = ? AND relay_seq > ? AND op_kind = 'chat.decision.set'`,
+    )
+    .iterate(message.workspaceId, message.relaySeq)) {
+    const decision = readDecision(row);
+    if (decision?.messageId !== message.messageId) continue;
+    if (!standing || standsOver(decision, standing)) standing = decision;
+  }
+  return standing && standing.open;
+}
 
 /**
  * The open questions this account's own agents asked, in the workspaces it owns that show on its phone and can open:
@@ -116,16 +152,8 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
             truncated = true;
             break;
           }
-          const payload = parsed(row.payload_json);
-          if (!payload || !decisionApplies(payload)) continue;
-          const decision: Decision = {
-            threadId: payload.threadId,
-            messageId: payload.messageId,
-            open: payload.state === "open",
-            atMs: payload.atMs,
-            originId: Buffer.from(String(row.origin_id)),
-            originSeq: Number(row.origin_seq),
-          };
+          const decision = readDecision(row);
+          if (!decision) continue;
           const last = latest.get(decision.messageId);
           if (!last || standsOver(decision, last)) latest.set(decision.messageId, decision);
         }
