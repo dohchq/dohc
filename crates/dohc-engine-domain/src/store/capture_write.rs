@@ -1362,8 +1362,9 @@ pub struct CaptureManifestSeedEntry {
 impl CaptureManifestSeedEntry {
     /// Narrow counterpart of [`capture_manifest_seed`] for lease-release retire
     /// candidate checks: resolves only the supplied `object_ids` in the caller's
-    /// active read transaction using the exact `head_on_disk_sql(YdocHeads::Settled)`,
-    /// pending rollback-write, and pending switch-write predicates.
+    /// active read transaction, by the same rule for heads ([`listed_heads_sql`]
+    /// and [`unwritten_switch_writes`]). It gives heads only, without what the
+    /// full seed adds to them: rollback deletes, folder markers and secrets.
     ///
     /// Returns deduplicated paths sorted lexicographically. Callers that need
     /// `capture_file_holds` parity check holds in the same read transaction and
@@ -1378,86 +1379,27 @@ impl CaptureManifestSeedEntry {
             return Ok(Vec::new());
         }
         let rollback_version_prefix = binary_rollback_job_version_prefix(workspace_id, version_id);
-        let sql = format!(
-            "SELECT a.path, COALESCE(s.content_kind, 'text'), \
-                    s.blob_sha256, tb.byte_length, \
-                    s.binary_sha256, bb.byte_length \
-             FROM path_aliases a \
-             JOIN snapshots s ON s.workspace_id = a.workspace_id \
-               AND s.version_id = a.version_id AND s.object_id = a.object_id \
-             LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
-             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.object_id = ?3 \
-               AND {on_disk} \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM materialization_jobs j \
-                    WHERE j.status = 'pending' AND j.operation = 'write' \
-                      AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                      AND j.target_path = a.path \
-                      AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                          WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
-                      AND (substr(j.job_id, 1, length(?4)) = ?4 \
-                           OR substr(j.job_id, \
-                                 length('binary-rename-0-write-mat_') + 1, \
-                                 length(?4)) = ?4)) \
-             ORDER BY a.path",
-            on_disk = head_on_disk_sql(YdocHeads::Settled),
-        );
-        let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
-        let mut switch_stmt = conn
-            .prepare_cached(
-                "SELECT EXISTS ( \
-                     SELECT 1 FROM materialization_jobs \
-                      WHERE job_id = ?1 AND workspace_id IN (?2, '') \
-                        AND status = 'pending' AND operation = 'write' \
-                        AND preimage_present = 0 AND target_path = ?3 AND content_sha256 = ?4)",
-            )
+        let mut stmt = conn
+            .prepare(&listed_heads_sql(true))
             .map_err(DomainError::sql_corrupt)?;
         let mut paths = Vec::new();
         for object_id in object_ids {
             let rows = stmt
                 .query_map(
-                    params![workspace_id, version_id, object_id, rollback_version_prefix],
-                    |row| {
-                        Ok((
-                            row.get::<_, String>(0)?,
-                            row.get::<_, String>(1)?,
-                            row.get::<_, Option<String>>(2)?,
-                            row.get::<_, Option<i64>>(3)?,
-                            row.get::<_, Option<String>>(4)?,
-                            row.get::<_, Option<i64>>(5)?,
-                        ))
-                    },
+                    params![workspace_id, version_id, rollback_version_prefix, object_id],
+                    |row| Ok((row.get::<_, String>(0)?, head_content(row)?)),
                 )
                 .map_err(DomainError::sql_corrupt)?;
             for row in rows {
-                let (path, kind, text_sha, text_len, binary_sha, binary_len) =
-                    row.map_err(DomainError::sql_corrupt)?;
-                let sha256 = match kind.as_str() {
-                    "binary" => match (binary_sha, binary_len) {
-                        (Some(sha), Some(_)) => sha,
-                        _ => continue,
-                    },
-                    _ => match (text_sha, text_len) {
-                        (Some(sha), Some(_)) => sha,
-                        _ => continue,
-                    },
+                let (path, content) = row.map_err(DomainError::sql_corrupt)?;
+                let Some((sha256, _)) = content else {
+                    continue;
                 };
-                let switch_job = switch_projection_job_id(
-                    workspace_id,
-                    version_id,
-                    &path,
-                    MaterializationOperation::Write,
-                    &sha256,
-                    false,
-                );
-                let unwritten_switch: bool = switch_stmt
-                    .query_row(params![switch_job, workspace_id, path, sha256], |row| {
-                        row.get(0)
-                    })
-                    .map_err(DomainError::sql_corrupt)?;
-                if !unwritten_switch {
-                    paths.push(path);
+                let head = (path, sha256);
+                if !unwritten_switch_writes(conn, workspace_id, version_id, Some(&head.0))?
+                    .contains(&head)
+                {
+                    paths.push(head.0);
                 }
             }
         }
@@ -1512,6 +1454,54 @@ pub fn capture_manifest_seed_with_last_look(
     })
 }
 
+/// SQL for the heads of version `?2` in workspace `?1` that capture's list
+/// starts from: those on disk (see [`head_on_disk_sql`]), except any a pending
+/// rollback has yet to put back. `?3` is [`binary_rollback_job_version_prefix`].
+/// With `one_object`, only heads of object `?4`. Callers read the content with
+/// [`head_content`] and leave out [`unwritten_switch_writes`]. The last column
+/// marks a head beside the full list's other rows.
+fn listed_heads_sql(one_object: bool) -> String {
+    format!(
+        "SELECT a.path, COALESCE(s.content_kind, 'text'), \
+                s.blob_sha256, tb.byte_length, \
+                s.binary_sha256, bb.byte_length, 1 \
+         FROM path_aliases a \
+         JOIN snapshots s ON s.workspace_id = a.workspace_id \
+           AND s.version_id = a.version_id AND s.object_id = a.object_id \
+         LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
+         LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
+         WHERE a.workspace_id = ?1 AND a.version_id = ?2 {one_object} \
+           AND {on_disk} \
+           AND NOT EXISTS ( \
+               SELECT 1 FROM materialization_jobs j \
+                WHERE j.status = 'pending' AND j.operation = 'write' \
+                  AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+                  AND j.target_path = a.path \
+                  AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
+                      WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
+                  AND (substr(j.job_id, 1, length(?3)) = ?3 \
+                       OR substr(j.job_id, \
+                             length('binary-rename-0-write-mat_') + 1, \
+                             length(?3)) = ?3))",
+        one_object = if one_object {
+            "AND a.object_id = ?4"
+        } else {
+            ""
+        },
+        on_disk = head_on_disk_sql(YdocHeads::Settled),
+    )
+}
+
+/// The hash and size of a row's content, whose kind, text hash and length, and
+/// binary hash and length are columns 1 to 5. `None` when History lacks it.
+fn head_content(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<(String, u64)>> {
+    let binary = row.get::<_, String>(1)? == "binary";
+    let (sha256, len) = if binary { (4, 5) } else { (2, 3) };
+    let sha256 = row.get::<_, Option<String>>(sha256)?;
+    let len = row.get::<_, Option<i64>>(len)?;
+    Ok(sha256.zip(len.map(|len| len.max(0) as u64)))
+}
+
 fn capture_manifest_seed_in(
     conn: &Connection,
     ws: &str,
@@ -1521,27 +1511,7 @@ fn capture_manifest_seed_in(
     let mut entries = Vec::new();
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT a.path, COALESCE(s.content_kind, 'text'), \
-                    s.blob_sha256, tb.byte_length, \
-                    s.binary_sha256, bb.byte_length, 1 \
-             FROM path_aliases a \
-             JOIN snapshots s ON s.workspace_id = a.workspace_id \
-               AND s.version_id = a.version_id AND s.object_id = a.object_id \
-             LEFT JOIN blobs tb ON tb.sha256 = s.blob_sha256 \
-             LEFT JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256 \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-               AND {on_disk} \
-               AND NOT EXISTS ( \
-                   SELECT 1 FROM materialization_jobs j \
-                    WHERE j.status = 'pending' AND j.operation = 'write' \
-                      AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                      AND j.target_path = a.path \
-                     AND j.content_sha256 = CASE COALESCE(s.content_kind, 'text') \
-                         WHEN 'binary' THEN s.binary_sha256 ELSE s.blob_sha256 END \
-                     AND (substr(j.job_id, 1, length(?3)) = ?3 \
-                          OR substr(j.job_id, \
-                                length('binary-rename-0-write-mat_') + 1, \
-                                length(?3)) = ?3)) \
+            "{heads} \
              UNION ALL \
              SELECT j.target_path, 'binary', NULL, NULL, \
                     j.content_sha256, bb.byte_length, 0 \
@@ -1558,35 +1528,23 @@ fn capture_manifest_seed_in(
                     WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
                      AND a.path = j.target_path) \
              ORDER BY 1",
-            on_disk = head_on_disk_sql(YdocHeads::Settled),
+            heads = listed_heads_sql(false),
         ))
         .map_err(DomainError::sql_corrupt)?;
-    let unwritten = unwritten_switch_writes(conn, ws, version)?;
+    let unwritten = unwritten_switch_writes(conn, ws, version, None)?;
     let rows = stmt
         .query_map(params![ws, version, rollback_version_prefix], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, Option<String>>(4)?,
-                row.get::<_, Option<i64>>(5)?,
+                head_content(row)?,
                 row.get::<_, bool>(6)?,
             ))
         })
         .map_err(DomainError::sql_corrupt)?;
     for row in rows {
-        let (path, kind, text_sha, text_len, binary_sha, binary_len, head) =
-            row.map_err(DomainError::sql_corrupt)?;
-        let (sha256, size) = match kind.as_str() {
-            "binary" => match (binary_sha, binary_len) {
-                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                _ => continue,
-            },
-            _ => match (text_sha, text_len) {
-                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                _ => continue,
-            },
+        let (path, content, head) = row.map_err(DomainError::sql_corrupt)?;
+        let Some((sha256, size)) = content else {
+            continue;
         };
         if head && !unwritten.is_empty() && unwritten.contains(&(path.clone(), sha256.clone())) {
             continue;
@@ -1729,14 +1687,8 @@ fn last_look_candidates_in(
     let rows = stmt
         .query_map(params![ws, version], |row| {
             Ok((
-                (
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<i64>>(3)?,
-                    row.get::<_, Option<String>>(4)?,
-                    row.get::<_, Option<i64>>(5)?,
-                ),
+                row.get::<_, String>(0)?,
+                head_content(row)?,
                 row.get::<_, i64>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, bool>(8)?,
@@ -1750,7 +1702,8 @@ fn last_look_candidates_in(
     let mut candidates = Vec::new();
     for row in rows {
         let (
-            head,
+            path,
+            content,
             updated_at_ms,
             job_id,
             job_in_workspace,
@@ -1758,19 +1711,11 @@ fn last_look_candidates_in(
             planned_at_ms,
             wrote_moment,
         ) = row.map_err(DomainError::sql_corrupt)?;
-        let (path, kind, text_sha, text_len, binary_sha, binary_len) = head;
         if listed.contains(path.as_str()) {
             continue;
         }
-        let (sha256, size) = match kind.as_str() {
-            "binary" => match (binary_sha, binary_len) {
-                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                _ => continue,
-            },
-            _ => match (text_sha, text_len) {
-                (Some(sha), Some(len)) => (sha, len.max(0) as u64),
-                _ => continue,
-            },
+        let Some((sha256, size)) = content else {
+            continue;
         };
         // A fork copies the update time, so only the id tells this version's
         // switch job from another's.
@@ -2065,22 +2010,31 @@ pub fn switch_projection_job_id(
 
 /// The `(path, sha256)` pairs that `version`'s plaintext switch has yet to
 /// write where no file was. Another version's pending write at the same path
-/// does not count.
+/// does not count. With `only_path`, the read stays narrow while a large
+/// switch waits.
 fn unwritten_switch_writes(
     conn: &Connection,
     workspace: &str,
     version: &str,
+    only_path: Option<&str>,
 ) -> Result<std::collections::HashSet<(String, String)>, DomainError> {
     let mut stmt = conn
-        .prepare_cached(
+        .prepare_cached(&format!(
             "SELECT job_id, target_path, content_sha256 FROM materialization_jobs \
              WHERE workspace_id IN (?1, '') AND status = 'pending' AND operation = 'write' \
-               AND preimage_present = 0 AND job_id GLOB 'version-switch-mat_*'",
-        )
+               AND preimage_present = 0 AND job_id GLOB 'version-switch-mat_*' {at_path}",
+            at_path = if only_path.is_some() {
+                "AND target_path = ?2"
+            } else {
+                ""
+            },
+        ))
         .map_err(DomainError::sql_corrupt)?;
-    let mut rows = stmt
-        .query(params![workspace])
-        .map_err(DomainError::sql_corrupt)?;
+    let mut rows = match only_path {
+        Some(path) => stmt.query(params![workspace, path]),
+        None => stmt.query(params![workspace]),
+    }
+    .map_err(DomainError::sql_corrupt)?;
     let mut writes = std::collections::HashSet::new();
     while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
         let job: String = row.get(0).map_err(DomainError::sql_corrupt)?;
@@ -3232,7 +3186,9 @@ mod tests {
         CaptureIngestBatchContext, VersionedTextStore,
         capture_ingest_in_batch_with_admission_in_tx, text_blob_sha256,
     };
-    use crate::{CaptureIngest, DomainError, WriteText};
+    use crate::{
+        CaptureIngest, CaptureIngestBinary, DomainError, RollbackTextFileMutation, WriteText,
+    };
     use dohc_engine_storage::{
         EngineStore, MaterializationJobSpec, MaterializationOperation, NoFaults, Preimage,
         TxnOutcome, put_binary_blob, record_completed_job,
@@ -3490,27 +3446,60 @@ mod tests {
                 &NoFaults,
             )
             .expect("ydoc write");
-        // Settled Y.Doc head with a pending switch write (ineligible until switch writes).
-        let switch_obj = "obj-switch-pending".to_owned();
-        let switch_write = VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
+        // Capture head this version's switch has yet to write (ineligible).
+        let unwritten = VersionedTextStore::new(&mut store)
+            .capture_ingest(
+                &capture_input("notes/switch-pending.md", "switch body".to_owned(), 5),
+                &NoFaults,
+            )
+            .expect("capture head this version has yet to write");
+        // Capture head only another version's switch has yet to write (eligible).
+        let elsewhere = VersionedTextStore::new(&mut store)
+            .capture_ingest(
+                &capture_input("notes/switch-elsewhere.md", "elsewhere".to_owned(), 5),
+                &NoFaults,
+            )
+            .expect("capture head another version has yet to write");
+        // Binary capture head (eligible), and one whose rollback has yet to
+        // put its earlier bytes back (ineligible).
+        let mut binary = |path: &str, bytes: &[u8]| {
+            VersionedTextStore::new(&mut store)
+                .capture_ingest_binary(
+                    &CaptureIngestBinary {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        path: path.to_owned(),
+                        bytes: bytes.to_vec(),
+                        metadata_origin: "capture".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 5,
+                        request_id: None,
+                        claim_foreign_head: false,
+                        track_large: false,
+                    },
+                    &NoFaults,
+                )
+                .expect("capture binary")
+        };
+        let picture = binary("notes/picture.bin", &[0, 1, 2]);
+        binary("notes/restored.bin", &[0, 1]);
+        let restored = binary("notes/restored.bin", &[0, 1, 2, 3]);
+        VersionedTextStore::new(&mut store)
+            .rollback_text_file_mutation(
+                &RollbackTextFileMutation {
                     workspace_id: "ws".to_owned(),
                     version_id: "main".to_owned(),
-                    object_id: switch_obj.clone(),
-                    path: "notes/switch-pending.md".to_owned(),
-                    text: "switch body".to_owned(),
-                    moment_id: "mom-switch".to_owned(),
-                    metadata_origin: "ydoc".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 5,
+                    path: "notes/restored.bin".to_owned(),
+                    mutation_moment_id: restored.moment_id.clone(),
                     request_id: None,
+                    metadata_origin: "capture".to_owned(),
+                    author_json: None,
                 },
                 &NoFaults,
             )
-            .expect("switch write");
+            .expect("roll back the binary");
         // Settled Y.Doc head with no pending writes (eligible).
         let settled_ydoc_obj = "obj-ydoc-settled".to_owned();
         VersionedTextStore::new(&mut store)
@@ -3533,14 +3522,22 @@ mod tests {
             )
             .expect("settled ydoc write");
 
-        let switch_job_id = super::switch_projection_job_id(
-            "ws",
-            "main",
-            "notes/switch-pending.md",
-            MaterializationOperation::Write,
-            &switch_write.snapshot.blob_sha256,
-            false,
-        );
+        let switch_job = |version: &str, path: &str, sha256: &str| MaterializationJobSpec {
+            job_id: super::switch_projection_job_id(
+                "ws",
+                version,
+                path,
+                MaterializationOperation::Write,
+                sha256,
+                false,
+            ),
+            workspace_id: "ws".to_owned(),
+            target_path: path.to_owned(),
+            content_sha256: sha256.to_owned(),
+            preimage: Preimage::Absent,
+            target_generation: 5,
+            now_ms: 5,
+        };
         store
             .write_with(&NoFaults, |tx| {
                 dohc_engine_storage::enqueue_job(
@@ -3557,15 +3554,19 @@ mod tests {
                 )?;
                 dohc_engine_storage::enqueue_job(
                     tx,
-                    &MaterializationJobSpec {
-                        job_id: switch_job_id.clone(),
-                        workspace_id: "ws".to_owned(),
-                        target_path: "notes/switch-pending.md".to_owned(),
-                        content_sha256: switch_write.snapshot.blob_sha256.clone(),
-                        preimage: Preimage::Absent,
-                        target_generation: switch_write.moment.moment_order,
-                        now_ms: 5,
-                    },
+                    &switch_job(
+                        "main",
+                        "notes/switch-pending.md",
+                        &unwritten.snapshot.blob_sha256,
+                    ),
+                )?;
+                dohc_engine_storage::enqueue_job(
+                    tx,
+                    &switch_job(
+                        "draft",
+                        "notes/switch-elsewhere.md",
+                        &elsewhere.snapshot.blob_sha256,
+                    ),
                 )?;
                 Ok::<_, DomainError>(())
             })
@@ -3575,11 +3576,19 @@ mod tests {
             captured.snapshot.object_id.clone(),
             api_obj,
             pending_ydoc_obj,
-            switch_obj,
+            unwritten.snapshot.object_id,
+            elsewhere.snapshot.object_id,
+            picture.object_id,
+            restored.object_id,
             settled_ydoc_obj,
             "obj-missing".to_owned(),
         ];
         let full_seed = super::capture_manifest_seed(&store, "ws", "main").expect("full seed");
+        assert!(full_seed.contains(&super::CaptureManifestSeedEntry {
+            path: "notes/picture.bin".to_owned(),
+            size: 3,
+            sha256: picture.binary_sha256.clone(),
+        }));
         let full_paths: Vec<String> = full_seed.into_iter().map(|entry| entry.path).collect();
         let narrow_paths = store
             .read_with(|conn| {
@@ -3595,7 +3604,9 @@ mod tests {
             narrow_paths,
             vec![
                 "notes/captured.md".to_owned(),
+                "notes/picture.bin".to_owned(),
                 "notes/settled-ydoc.md".to_owned(),
+                "notes/switch-elsewhere.md".to_owned(),
             ]
         );
         assert_eq!(narrow_paths, full_paths);
@@ -3603,20 +3614,13 @@ mod tests {
         // Verify the narrow lookup rides the object index on path_aliases rather than scanning the table.
         let plan_lines: Vec<String> = store
             .read_with(|conn| {
-                let sql = format!(
-                    "EXPLAIN QUERY PLAN \
-                     SELECT a.path FROM path_aliases a \
-                     JOIN snapshots s ON s.workspace_id = a.workspace_id \
-                       AND s.version_id = a.version_id AND s.object_id = a.object_id \
-                     WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.object_id = ?3 \
-                       AND {}",
-                    super::head_on_disk_sql(super::YdocHeads::Settled)
-                );
+                let sql = format!("EXPLAIN QUERY PLAN {}", super::listed_heads_sql(true));
                 let mut stmt = conn.prepare(&sql).map_err(DomainError::sql_corrupt)?;
                 let rows = stmt
-                    .query_map(params!["ws", "main", &captured.snapshot.object_id], |row| {
-                        row.get::<_, String>(3)
-                    })
+                    .query_map(
+                        params!["ws", "main", "no-rollback", &captured.snapshot.object_id],
+                        |row| row.get::<_, String>(3),
+                    )
                     .map_err(DomainError::sql_corrupt)?;
                 rows.collect::<Result<Vec<_>, _>>()
                     .map_err(DomainError::sql_corrupt)
@@ -3625,8 +3629,8 @@ mod tests {
         assert!(
             plan_lines
                 .iter()
-                .any(|line| line.contains("SEARCH a USING") || line.contains("SEARCH s USING")),
-            "expected indexed search in query plan: {plan_lines:?}"
+                .any(|line| line.starts_with("SEARCH a USING") && line.contains("object_id=?")),
+            "expected a search of path_aliases by object: {plan_lines:?}"
         );
         assert!(
             !plan_lines.iter().any(|line| line.contains("SCAN a")),
