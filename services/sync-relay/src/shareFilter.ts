@@ -2004,6 +2004,8 @@ function decisionPollFieldsValid(payload: unknown): boolean {
   return true;
 }
 
+const HALF_PAIR = /(?<!\\)(?:\\\\)*\\ud[89a-f]/iu;
+
 /** Whether a copy takes a `chat.decision.set` with this payload, by the engine's checks (`apply_decision` in apply.rs). */
 export function decisionApplies(payload: Record<string, unknown>): payload is {
   threadId: string;
@@ -2012,17 +2014,9 @@ export function decisionApplies(payload: Record<string, unknown>): payload is {
   atMs: number;
 } {
   const { threadId, messageId, state, atMs, resolvedByMessageId: resolver } = payload;
-  // The engine reads no JSON holding half a surrogate pair.
-  const { options, chosenOption } = payload;
-  const texts = [
-    threadId,
-    messageId,
-    resolver,
-    chosenOption,
-    ...(Array.isArray(options) ? options : []),
-  ];
   return (
-    texts.every((text) => typeof text !== "string" || text.isWellFormed()) &&
+    // JSON writes half a surrogate pair as an escape, wherever it is, and the engine reads no payload holding one.
+    !HALF_PAIR.test(JSON.stringify(payload)) &&
     collectString(threadId) !== null &&
     collectString(messageId) !== null &&
     (state === "open" || state === "resolved") &&

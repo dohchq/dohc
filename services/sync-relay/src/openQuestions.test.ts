@@ -254,6 +254,7 @@ it("keeps its list whole past a decision or message every copy refuses", async (
     { state: "resolved", atMs: 50, resolvedByMessageId: null },
     { state: "resolved", atMs: 50, chosenOption: "none of them" },
     { state: "resolved", atMs: 50, resolvedByMessageId: "\ud800" },
+    { state: "resolved", atMs: 50, extra: { deep: ["\ud800"] } },
     { state: "done", atMs: 50 },
   ];
   for (const [index, fields] of refused.entries())
@@ -354,26 +355,72 @@ it("says so when it leaves out a question the phone couldn't take", async () => 
   expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-short" }] });
 });
 
-it("counts a long decision and message for more, so few of them end a read", async () => {
+it("counts a long decision for more, so few of them end a read", async () => {
   const { append, phone } = await relay();
-  const long = "x".repeat(250_000);
-  append(
-    "trip",
-    Array.from({ length: 80 }, (_, index) => ({
+  const longDecisions = (length: number) =>
+    Array.from({ length }, (_, index) => ({
       opKind: "chat.decision.set",
-      payload: { ...decision("trip-room", `long-${index}`, "resolved", 3).payload, long },
-    })),
-  );
+      payload: {
+        ...decision("trip-room", `long-${length}-${index}`, "resolved", 3).payload,
+        long: "x".repeat(250_000),
+      },
+    }));
+  append("trip", longDecisions(40));
   append("notes", asks("q-notes", "notes-room"));
   expect(await phone()).toMatchObject({ truncated: false, questions: [{ messageId: "q-notes" }] });
+  append("trip", longDecisions(45));
+  expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
+});
+
+it("counts a long message for more", async () => {
+  const { append, phone } = await relay();
+  append("notes", asks("q-notes", "notes-room"));
   append(
     "trip",
     Array.from({ length: 80 }, (_, index) => [
-      chatMessageAppend(`q-long-${index}`, "trip-room", long, { authorUserId: "ben" }),
+      chatMessageAppend(`q-long-${index}`, "trip-room", "x".repeat(250_000), {
+        authorUserId: "ben",
+      }),
       decision("trip-room", `q-long-${index}`, "open", 3),
     ]).flat(),
   );
   expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
+});
+
+it("charges a workspace's long rows to every workspace after it", async () => {
+  const { storage, append, phone } = await relay();
+  const long = "x".repeat(250_000);
+  const ids = Array.from({ length: 130 }, (_, index) => `many-${index}`);
+  for (const workspaceId of ids) {
+    storage.workspaces.claim({ workspaceId, ownerUserId: "ana", createdAtMs: 1 });
+    storage.claimWorkspaceIdentity({ workspaceId, ...epoch });
+    append(workspaceId, [
+      chatChannelCreate("wire-room"),
+      chatThreadCreate("room", "wire-room"),
+      chatMessageAppend(`q-${workspaceId}`, "room", long, {
+        authorUserId: "ana",
+        authorKind: "agent",
+      }),
+      decision("room", `q-${workspaceId}`, "open", 3),
+    ]);
+  }
+  const { questions, truncated } = await phone();
+  expect(truncated).toBe(true);
+  // 16 rows' worth each: the read's 1,000 cover 62 of them and one more, never all 130.
+  expect(questions.length).toBeGreaterThan(20);
+  expect(questions.length).toBeLessThanOrEqual(63);
+});
+
+it("lists a question by the first of its messages a copy takes", async () => {
+  const { append, listed } = await relay();
+  const said = (createdAtMs: unknown) =>
+    chatMessageAppend("q-twice", "trip-room", "?", {
+      authorUserId: "ana",
+      authorKind: "agent",
+      createdAtMs,
+    });
+  append("trip", [said(2 ** 53), said(4), decision("trip-room", "q-twice", "open", 3)]);
+  expect(await listed()).toEqual(["q-twice"]);
 });
 
 it("isn't kept from another workspace's questions by a Room full of other people's", async () => {

@@ -93,10 +93,11 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
         ...workspace,
         size: Number(count.get(workspace.workspaceId, workspace.floor, even)?.n ?? 0),
       })),
-      ({ workspaceId, floor }, share) => {
+      ({ workspaceId, floor, size }, share) => {
         const latest = new Map<string, Decision>();
         let used = 0;
-        for (const row of decisions.iterate(workspaceId, floor, share + 1)) {
+        if (share === 0 && size > 0) truncated = true;
+        for (const row of share === 0 ? [] : decisions.iterate(workspaceId, floor, share + 1)) {
           used += cost(row.payload_json, DECISION_BYTES);
           if (used > share) {
             truncated = true;
@@ -129,18 +130,27 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
           truncated = true;
           break;
         }
-        const row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
+        // The first append a copy takes is the message. One it refuses can come before it.
+        let row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
         used += cost(row?.payload_json, MESSAGE_BYTES);
-        const message = parsed(row?.payload_json);
+        let message = parsed(row?.payload_json);
+        while (row && used < share && !Number.isSafeInteger(message?.createdAtMs)) {
+          row = earliestAppend(storage, workspaceId, threadId, messageId, Number(row.relay_seq));
+          used += cost(row?.payload_json, MESSAGE_BYTES);
+          message = parsed(row?.payload_json);
+        }
         if (!row || !message) continue;
         const { authorKind, authorUserId, createdAtMs: askedAtMs } = message;
         if (
           typeof authorKind !== "string" ||
           typeof authorUserId !== "string" ||
-          !isOwnAgentMessage({ authorKind, authorUserId }, userId) ||
-          !Number.isSafeInteger(askedAtMs)
+          !isOwnAgentMessage({ authorKind, authorUserId }, userId)
         )
           continue;
+        if (!Number.isSafeInteger(askedAtMs)) {
+          truncated = true;
+          break;
+        }
         let shown = threads.get(threadId);
         if (shown === undefined) {
           shown = shownThreadPaths(threadPathsInTransaction(storage, workspaceId, threadId, floor));
@@ -179,7 +189,7 @@ function shared<Workspace extends { size: number }, Value>(
     .map((workspace, index) => {
       const share = Math.floor(left / (workspaces.length - index));
       const { used, value } = take(workspace, share);
-      left = Math.max(0, left - Math.min(used, share));
+      left = Math.max(0, left - used);
       return value;
     });
 }
