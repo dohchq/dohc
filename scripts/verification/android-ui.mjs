@@ -646,7 +646,14 @@ if (linked) failed += 1;
 const late = problems(since, uid);
 if (late.length)
   console.log(`FAIL after the last screen${late.map((line) => `\n  ${line}`).join("")}`);
-writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
+// Only a record, so a log Android stops sending partway doesn't fail checks that passed.
+let log;
+try {
+  log = adb("logcat", "-d");
+} catch (error) {
+  log = `${error?.stdout ?? ""}\n(${reason(error)})\n`;
+}
+writeFileSync(`${out}/logcat.txt`, log);
 // The flags would otherwise stay for every web view on the device.
 shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {
