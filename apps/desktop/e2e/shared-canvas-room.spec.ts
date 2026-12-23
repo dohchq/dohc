@@ -346,17 +346,13 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     });
     await expect(room(page)).toContainText("Thanks, I'll make room.", { timeout: 60_000 });
     await expect(room(page).getByTestId("chats-lane-composer")).toBeVisible();
-    // A post at Edit reaches the owner's Room too. The canvas is zoomed out for it.
-    const plane = page.locator(".cv-stage");
-    for (let i = 0; i < 3; i++) await plane.press("-");
+    // A post at Edit reaches the owner's Room too.
     await post(room(page), "The till is set up.");
     await expect(ownerRoom).toContainText("The till is set up.", { timeout: 60_000 });
     await expect(room(page).getByTestId("shared-room-post-waiting")).toHaveCount(0, {
       timeout: 30_000,
     });
     await shoot(page, "shared-room-edit-existing");
-    // The post lost its waiting line once sent, and no row covers another.
-    await expect.poll(() => rowOverlaps(page)).toEqual([]);
 
     // A post whose send can't check the Room waits for Try again. A Refresh never sends it.
     await failRoomSend(d.recipient, shared.shareId);
@@ -434,12 +430,14 @@ test("@canvas-cutover-shares a received canvas's Room is read at View and posted
     await expect(ownerRoom).toContainText("The banner is up.", { timeout: 60_000 });
 
     // A post whose send hasn't finished waits to send, with no Try again: the
-    // send is still running.
+    // send is still running. Zoomed out, no post covers another meanwhile.
+    for (let i = 0; i < 3; i++) await page.locator(".cv-stage").press("-");
     await holdRoomSend(d.recipient, shared.shareId);
     await post(room(page), "Chairs are out.");
     const waiting = room(page).getByTestId("shared-room-post-waiting");
     await expect(waiting).toHaveText("Waiting to send", { timeout: 30_000 });
     await expect(room(page).getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await expect.poll(() => rowOverlaps(page)).toEqual([]);
     await shoot(page, "shared-room-waiting");
     await restoreRoomSend(d.recipient);
     await expect(waiting).toHaveCount(0, { timeout: 30_000 });
