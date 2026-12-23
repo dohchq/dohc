@@ -540,7 +540,7 @@ async fn a_large_file_that_moves_gets_its_version_after_a_waiting_edit_is_rolled
     let tx = db.transaction().unwrap();
     for (now_ms, job_id, expects) in [
         (1, "waits-first", content(2)),
-        (2, "binary-rollback-mat_1", content(3)),
+        (2, "rollback-restore_1", content(3)),
     ] {
         let spec = MaterializationJobSpec {
             job_id: job_id.to_owned(),

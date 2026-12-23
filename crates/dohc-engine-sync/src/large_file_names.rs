@@ -52,6 +52,9 @@ impl Renamed {
     fn replaces(&self, folder: &Path) -> Option<Preimage> {
         use dohc_engine_files::ProjectionTargetState::{Binary, Text};
         let first = self.waiting.first()?;
+        if self.waiting.len() == 1 {
+            return Some(first.clone());
+        }
         let on_disk = match dohc_engine_files::probe_projection_target(
             folder,
             &self.to_path,

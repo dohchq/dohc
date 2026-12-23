@@ -1353,7 +1353,7 @@ mod tests {
         ];
         assert_eq!(case("c", &both), [present("b"), present("a")]);
         // The second was rolled back.
-        let rolled_back = [both[0], ("binary-rollback-mat_1", Some("c"), "b", 3, false)];
+        let rolled_back = [both[0], ("rollback-restore_1", Some("c"), "b", 3, false)];
         assert_eq!(case("b", &rolled_back), [present("a"), present("c")]);
         // A newer save replaced the only one.
         let replaced = [
@@ -1373,7 +1373,7 @@ mod tests {
         // A version that is not active has its deleted file waiting to return,
         // with other bytes or the same ones.
         let write = ("write", Some("a"), "b", 1, false);
-        let elsewhere = |bytes| ("binary-rollback-mat_1", None, bytes, 2, false);
+        let elsewhere = |bytes| ("rollback-restore_1", None, bytes, 2, false);
         assert_eq!(case("b", &[write, elsewhere("other")]), [present("a")]);
         assert_eq!(
             case("b", &[write, elsewhere("b")]),
