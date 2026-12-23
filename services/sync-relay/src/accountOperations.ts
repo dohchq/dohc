@@ -1,5 +1,5 @@
 import { isCanvasLayoutPath } from "./canvasPaths";
-import { sharedLayout } from "./sharedLayout";
+import { readsAsLayout, sharedLayout } from "./sharedLayout";
 import {
   serverOperationArgsSchemas,
   type CliResultByVerb,
@@ -796,6 +796,15 @@ function acceptedMarkdown(state: Uint8Array): string | null {
 }
 
 /**
+ * Whether text is a canvas layout's to a Member. The copy or a live page can hold text the relay
+ * has no revision of yet, so this asks about the text itself.
+ */
+const layoutTextFor =
+  (storage: SyncRelayStorage, workspaceId: string, member: PhoneMember | null) =>
+  (objectId: string, text: string) =>
+    member !== null && storage.wasLayout(workspaceId, objectId) && readsAsLayout(Buffer.from(text));
+
+/**
  * Pages as the copy holds them. While the copy's active version is main, a
  * page the relay hosts live reads as its accepted state, the journal's
  * checkpoint and the updates after it, so an edit the relay accepted reads
@@ -813,6 +822,7 @@ function serverDocuments(
   onObjectId?: (objectId: string) => void,
 ): DocumentsHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+  const readsLayout = layoutTextFor(storage, workspaceId, member);
   return {
     async read(path) {
       const missing = new PageMissing(path);
@@ -835,7 +845,10 @@ function serverDocuments(
       )
         throw new PageTooLarge();
       if (file?.contentKind !== "text" || typeof file.text !== "string") throw missing;
-      if (member && storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256))
+      if (
+        (member && storage.isLayoutRevision(workspaceId, file.objectId, file.blobSha256)) ||
+        readsLayout(file.objectId, file.text)
+      )
         throw missing;
       onObjectId?.(file.objectId);
       if (isLossyMarkdown(file.text)) return { path, markdown: file.text };
@@ -852,7 +865,9 @@ function serverDocuments(
               ]),
             )
           : null;
-      return { path, markdown: accepted ?? settledDocumentMarkdown(file.text) };
+      const markdown = accepted ?? settledDocumentMarkdown(file.text);
+      if (readsLayout(file.objectId, markdown)) throw missing;
+      return { path, markdown };
     },
   };
 }
@@ -870,6 +885,7 @@ function serverFiles(
   member: PhoneMember | null,
 ): FilesHost {
   const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
+  const readsLayout = layoutTextFor(storage, workspaceId, member);
   // A Member reads a layout as its shared copy, wherever the layout has moved.
   const readsSharedLayout = (path: string, objectId: string, sha256: string) =>
     member !== null &&
@@ -884,8 +900,13 @@ function serverFiles(
           path,
           objectId,
           contentKind,
-          // The size of a shared copy isn't known until it is read.
-          byteLength: readsSharedLayout(path, objectId, sha256) ? null : byteLength,
+          // The size of a shared copy isn't known until it is read. Neither is whether a file that
+          // was a layout still reads as one, when the relay has no revision of it yet.
+          byteLength:
+            readsSharedLayout(path, objectId, sha256) ||
+            (member !== null && storage.wasLayout(workspaceId, objectId))
+              ? null
+              : byteLength,
         }));
     },
     async readText(path) {
@@ -904,9 +925,10 @@ function serverFiles(
       if (file.contentKind !== "text") return { kind: "binary" };
       if (file.text === null || file.byteLength > LIVE_MARKDOWN_MAX_BYTES)
         return { kind: "too-large", maxBytes: LIVE_MARKDOWN_MAX_BYTES };
-      const text = readsSharedLayout(path, file.objectId, file.blobSha256)
-        ? sharedLayout(Buffer.from(file.text)).toString("utf8")
-        : file.text;
+      const layout =
+        readsSharedLayout(path, file.objectId, file.blobSha256) ||
+        readsLayout(file.objectId, file.text);
+      const text = layout ? sharedLayout(Buffer.from(file.text)).toString("utf8") : file.text;
       return { kind: "text", text };
     },
     errorDetail: "operation-only",

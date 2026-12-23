@@ -656,10 +656,13 @@ function assertShareCovers(
     throw badRequest("Service host enrollment requires an owner edit share covering this path.");
   }
 }
-/** The current rich document at the path on main. An agent's open hears its absence as an answer. */
+/**
+ * The current rich document at the path on main. An agent's open hears its absence as an answer.
+ * A file that has been a canvas layout is never one for people the workspace is shared with.
+ */
 function currentMainDocument(
   storage: StorageContext,
-  input: { workspaceId: string; path: string },
+  input: { workspaceId: string; path: string; shared?: boolean },
   answered = false,
 ): string {
   const objectId = storage.objectIdAtPathInVersion({
@@ -669,6 +672,7 @@ function currentMainDocument(
   });
   if (
     !objectId ||
+    (input.shared && storage.wasLayout(input.workspaceId, objectId)) ||
     !currentLiveDocumentMoment(
       storage,
       {
@@ -1939,7 +1943,12 @@ function ensureInsideTransaction(
       effectivePath = rebindCandidate.targetPath;
     }
   }
-  const objectId = currentMainDocument(storage, { workspaceId, path: effectivePath }, opening);
+  const shared = input.intent === "share" || input.intent === "member-open";
+  const objectId = currentMainDocument(
+    storage,
+    { workspaceId, path: effectivePath, shared },
+    opening,
+  );
   if (isMutationFenced(storage, workspaceId, objectId))
     throw opening
       ? new LiveHostingRefusal("document-unavailable")

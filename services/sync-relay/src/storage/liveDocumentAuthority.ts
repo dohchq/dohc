@@ -1779,8 +1779,6 @@ export function currentLiveDocumentMoment(
     typeof latest.recorded_at_ms !== "number" ||
     !Number.isSafeInteger(latest.recorded_at_ms) ||
     latest.recorded_at_ms < 0 ||
-    // A canvas layout is not a page, whatever its path.
-    storage.isLayoutRevision(document.workspaceId, document.objectId, latest.blob_sha256) ||
     storage.objectIdAtPathInVersion({
       workspaceId: document.workspaceId,
       versionId: "main",
@@ -2077,7 +2075,8 @@ type LiveRecipient = Exclude<CurrentLiveBindingRequest["actor"], { kind: "owner"
  * A recipient's share decides whether the recipient is admitted and what it
  * is shown. Its accepted events carry the lineage's recorded binding, as the
  * owner's do. A share whose paths can't form that view refuses here, before a
- * ticket is minted or used.
+ * ticket is minted or used. So does a file that has been a canvas layout: a live
+ * page carries its earlier text, and a layout is not a page.
  */
 function bindLiveDocument(
   storage: StorageContext,
@@ -2088,7 +2087,10 @@ function bindLiveDocument(
   selector: ShareSelector | WorkspaceShareSelector,
   access: "read" | "edit" = "edit",
 ): BoundLiveDocument | LiveBindingRefusal {
-  if (!liveDocumentIsCurrent(storage, document, stored))
+  if (
+    !liveDocumentIsCurrent(storage, document, stored) ||
+    storage.wasLayout(document.workspaceId, document.objectId)
+  )
     return { kind: "refused", reason: "stale-document" };
   if (share.workspaceId !== document.workspaceId)
     return { kind: "refused", reason: "not-authorized" };

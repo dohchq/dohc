@@ -1,10 +1,29 @@
 import { isCanvasLayoutPath } from "../canvasPaths";
-import type { BlobSource } from "../sharedLayout";
+import { readsAsLayout, type BlobSource } from "../sharedLayout";
+import { objectMomentFromMomentPayload } from "./currentFiles";
+import { reusePreparedStatements } from "./preparedStatements";
 import type { SqliteDb } from "./types";
 
-// A rename or fork preserves the file's identity and bytes. A separate
+/** Whether the file has been a canvas layout, wherever it is now. */
+export const wasLayout = (db: SqliteDb, workspaceId: string, objectId: string) =>
+  !!db
+    .prepare(
+      "SELECT 1 FROM sync_relay_layout_revisions WHERE workspace_id=? AND object_id=? LIMIT 1",
+    )
+    .get(workspaceId, objectId);
+
+// A stored revision always has its bytes. Treat one without them as a layout.
+function storedLayout(db: SqliteDb, workspaceId: string, sha256: string) {
+  const content = db
+    .prepare("SELECT content FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?")
+    .get(workspaceId, sha256)?.content;
+  return !(content instanceof Uint8Array) || readsAsLayout(content);
+}
+
+// A rename or fork preserves the file's identity, so a layout stays one through
+// later edits at any path, until it is rewritten as something else. A separate
 // object with the same bytes, even at the same path, has its own history.
-export function recordLayout(
+function recordLayout(
   db: SqliteDb,
   workspaceId: string,
   file: {
@@ -15,14 +34,34 @@ export function recordLayout(
 ) {
   if (
     typeof file.path !== "string" ||
-    !isCanvasLayoutPath(file.path) ||
     typeof file.blobSha256 !== "string" ||
     typeof file.objectId !== "string"
+  )
+    return;
+  if (
+    !isCanvasLayoutPath(file.path) &&
+    !(wasLayout(db, workspaceId, file.objectId) && storedLayout(db, workspaceId, file.blobSha256))
   )
     return;
   db.prepare(
     "INSERT OR IGNORE INTO sync_relay_layout_revisions (workspace_id, blob_sha256, object_id) VALUES (?,?,?)",
   ).run(workspaceId, file.blobSha256, file.objectId);
+}
+
+/** Records a change's own revision and the earlier side it names, which may have no revision of its own. */
+export function recordMomentLayouts(
+  db: SqliteDb,
+  workspaceId: string,
+  after: Parameters<typeof recordLayout>[2],
+  payloadJson: string,
+) {
+  const payload = JSON.parse(payloadJson);
+  recordLayout(db, workspaceId, {
+    path: payload.payloadBeforePath,
+    blobSha256: payload.payloadBeforeBlobSha256,
+    objectId: payload.beforeObjectId ?? payload.objectId,
+  });
+  recordLayout(db, workspaceId, after);
 }
 
 export function recordLayoutSnapshots(db: SqliteDb, workspaceId: string, payloadJson: string) {
@@ -42,14 +81,30 @@ export function layoutSourceSql(alias: string, source?: BlobSource) {
       AND r.blob_sha256=${alias}.blob_sha256 AND r.object_id=${alias}.object_id)`;
 }
 
-export function initializeLayoutRevisions(db: SqliteDb) {
+export function initializeLayoutRevisions(raw: SqliteDb) {
+  // These steps ask the same questions of every stored revision.
+  const db = reusePreparedStatements(raw);
   db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_layout_revisions (
     workspace_id TEXT NOT NULL REFERENCES sync_relay_workspaces(workspace_id) ON DELETE CASCADE,
     blob_sha256 TEXT NOT NULL, object_id TEXT NOT NULL,
     PRIMARY KEY (workspace_id, blob_sha256, object_id)
-  ) STRICT;`);
-  const migration = "canvas-layout-revisions-v1";
+  ) STRICT;
+  CREATE INDEX IF NOT EXISTS idx_sync_relay_layout_revisions_object
+    ON sync_relay_layout_revisions(workspace_id, object_id);`);
+  once(db, "canvas-layout-revisions-v1", () => recordLayoutPaths(db));
+  once(db, "canvas-layout-revisions-v2", () => replayLog(db));
+}
+
+function once(db: SqliteDb, migration: string, run: () => void) {
   if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(migration)) return;
+  run();
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,?)").run(
+    migration,
+    Date.now(),
+  );
+}
+
+function recordLayoutPaths(db: SqliteDb) {
   for (const row of db
     .prepare(`SELECT workspace_id, path, blob_sha256, object_id FROM sync_relay_object_moments
       WHERE path IS NOT NULL AND blob_sha256 IS NOT NULL`)
@@ -65,8 +120,19 @@ export function initializeLayoutRevisions(db: SqliteDb) {
     .iterate()) {
     recordLayoutSnapshots(db, String(row.workspace_id), String(row.payload_json));
   }
-  db.prepare("INSERT INTO sync_relay_migrations (migration_id,completed_at_ms) VALUES (?,?)").run(
-    migration,
-    Date.now(),
-  );
+}
+
+// Records what appending each row records now, in the same order.
+function replayLog(db: SqliteDb) {
+  for (const row of db
+    .prepare(`SELECT workspace_id, op_kind, payload_json FROM sync_relay_log
+      WHERE op_kind IN ('moment.append', 'version.create') ORDER BY relay_seq`)
+    .iterate()) {
+    const workspaceId = String(row.workspace_id);
+    const payloadJson = String(row.payload_json);
+    const moment =
+      row.op_kind === "moment.append" ? objectMomentFromMomentPayload(payloadJson) : null;
+    if (moment) recordMomentLayouts(db, workspaceId, moment, payloadJson);
+    if (row.op_kind === "version.create") recordLayoutSnapshots(db, workspaceId, payloadJson);
+  }
 }

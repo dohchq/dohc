@@ -752,12 +752,15 @@ export type CommittedLiveUpdateResult =
 
 export interface SyncRelayStorage {
   isLayoutRevision(workspaceId: string, objectId: string, sha256: string): boolean;
+  /** Whether the file has been a canvas layout, wherever it is now. */
+  wasLayout(workspaceId: string, objectId: string): boolean;
   movedLayout(
     workspaceId: string,
     versionId: string,
     path: string,
     sha256: string,
     relaySeq?: number,
+    side?: "before" | "after",
   ): boolean;
   sharedLayoutHash(workspaceId: string, original: string): string | null;
   indexSharedLayouts(

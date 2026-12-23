@@ -1569,6 +1569,37 @@ describe("a Member's phone reads in a workspace they joined", () => {
     },
   );
 
+  it("reads a renamed and edited layout as a layout for a Member before the relay has the edit", async () => {
+    const { engine, h } = await joined();
+    const { path: layout, original } = phoneLayout();
+    const { original: edited, clean } = phoneLayout();
+    const path = "docs/backup.md";
+    const objectId = "object-layout";
+    engine.files.seedTextFile({ workspace: "trip", path, text: edited, objectId });
+    await putBlob(h, "ana", "trip", original);
+    await appendLog(
+      h,
+      "ana",
+      "trip",
+      [
+        moment(layout, original, { objectId }),
+        moment(path, original, {
+          operation: "rename",
+          objectId,
+          beforePath: layout,
+          beforeContent: original,
+        }),
+      ],
+      { replicationEpoch: "epoch", streamIdentity: "stream" },
+    );
+    const read = async (operation: "readText" | "documentRead", headers?: typeof asBen) =>
+      await answer(await h(op("trip", operation, { path }, headers)), operation);
+    expect(await read("readText", asBen)).toMatchObject({ text: clean });
+    expect(await read("documentRead", asBen)).toMatchObject({ ok: false, refusal: "missing" });
+    expect(await read("readText")).toMatchObject({ text: edited });
+    expect(await read("documentRead")).toMatchObject({ ok: true });
+  });
+
   it("lists, reads and comments only within the Member's reach", async () => {
     const { h, onBudget } = await joined();
     expect(files(await answer(await h(op("trip", "listFiles")), "listFiles"))).toContain(

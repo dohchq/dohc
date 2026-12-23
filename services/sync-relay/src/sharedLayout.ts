@@ -15,11 +15,12 @@ export const matchesSource = (
   path: unknown,
   source: BlobSource,
   relaySeq?: number,
+  side?: "before" | "after",
 ) =>
   typeof path === "string" &&
   (source === "owner" ||
     (isCanvasLayoutPath(path) ||
-      storage.movedLayout(workspaceId, versionId, path, sha256, relaySeq)) ===
+      storage.movedLayout(workspaceId, versionId, path, sha256, relaySeq, side)) ===
       (source === "layout"));
 
 // Only the owner's copy carries browser cards, future widget data, and private
@@ -43,6 +44,23 @@ export function sharedLayout(bytes: Uint8Array) {
   return Buffer.from("{}\n");
 }
 
+const layoutField =
+  /\b(cards|channelName|roomId|reference|bounds|view|kind|search|filters|fieldId|value|browser|url|profile)\b(?:&#?\w{1,6};|[^\w:]){0,8}:/g;
+
+/**
+ * Whether a file that was a canvas layout still reads as one, valid or broken.
+ * Two of a layout's own field names are enough, so a cut, conflicted or
+ * re-encoded layout still counts. Never ask this about any other file.
+ */
+export function readsAsLayout(bytes: Uint8Array) {
+  const text = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+    .toString("latin1")
+    .replaceAll("\0", "");
+  const names = new Set<string>();
+  for (const [, name] of text.matchAll(layoutField)) if (names.add(name!).size > 1) return true;
+  return false;
+}
+
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 type Store = Pick<
   SyncRelayStorage,
@@ -54,10 +72,16 @@ type Store = Pick<
 // indexes revision metadata once. Project the file contents on first delivery.
 export function projectLayouts(storage: Store, workspaceId: string, owner = false) {
   const pending = new Map<string, { sha256: string; byteLength: number }>();
-  function project(path: string, original: string, versionId: string, relaySeq?: number) {
+  function project(
+    path: string,
+    original: string,
+    versionId: string,
+    relaySeq?: number,
+    side?: "before" | "after",
+  ) {
     if (
       owner ||
-      matchesSource(storage, workspaceId, versionId, original, path, "ordinary", relaySeq)
+      matchesSource(storage, workspaceId, versionId, original, path, "ordinary", relaySeq, side)
     )
       return original;
     const cached = pending.get(original)?.sha256 ?? storage.sharedLayoutHash(workspaceId, original);
@@ -77,7 +101,13 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       payloadAfterBlobSha256: next,
     } = payload;
     if (typeof before === "string" && typeof old === "string")
-      payload.payloadBeforeBlobSha256 = project(before, old, String(payload.versionId), relaySeq);
+      payload.payloadBeforeBlobSha256 = project(
+        before,
+        old,
+        String(payload.versionId),
+        relaySeq,
+        "before",
+      );
     if (
       payload.operation === "delete" &&
       typeof before === "string" &&

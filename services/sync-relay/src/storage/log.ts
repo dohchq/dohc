@@ -1,4 +1,4 @@
-import { recordLayout, recordLayoutSnapshots } from "./layoutRevisions";
+import { recordLayoutSnapshots, recordMomentLayouts } from "./layoutRevisions";
 import { canvasListFolderOf } from "../canvasPaths";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
 import {
@@ -569,7 +569,7 @@ export function appendLogBatchInTransaction(
           moment.byteLength,
           moment.recordedAtMs,
         );
-        recordLayout(storage.db, input.workspaceId, moment);
+        recordMomentLayouts(storage.db, input.workspaceId, moment, op.payloadJson);
         const listFolder =
           moment.versionId === "main" && moment.path !== null
             ? canvasListFolderOf(moment.path)
