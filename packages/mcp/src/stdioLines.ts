@@ -18,12 +18,12 @@ const ID = String.raw`"id"\s*:\s*(-?\d{1,16}|"[^"\\]{0,200}")\s*[,}]`;
 const FIRST = new RegExp(String.raw`^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?${ID}`);
 const LAST = new RegExp(String.raw`${ID}\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*\}\s*)?$`);
 
-type Id = string | number | null;
+type Id = string | number | undefined;
 
 /** The id of a message too long to keep, which clients write first or last. */
 function edgeId(head: string, tail: string): Id {
   const id = FIRST.exec(head)?.[1] ?? LAST.exec(tail)?.[1];
-  if (id === undefined) return null;
+  if (id === undefined) return undefined;
   return id.startsWith('"') ? id.slice(1, -1) : Number(id);
 }
 
@@ -61,20 +61,21 @@ export async function* messageLines(
       chunks.push(part);
       if (size > MAX_UPLOAD_LINE) {
         // Keep only what names the message. The rest of it is never needed.
-        head ||= Buffer.concat(chunks).subarray(0, EDGE).toString("utf8");
-        tail = Buffer.concat([tail, part]).subarray(-EDGE);
+        head ||= Buffer.concat(chunks, Math.min(size, EDGE)).toString("utf8");
+        tail = Buffer.from(Buffer.concat([tail, ...chunks.slice(-2)]).subarray(-EDGE));
         chunks = [];
       }
       if (newline === -1) continue;
       const line = head ? null : Buffer.concat(chunks, size);
       const length = size;
-      const id = head ? edgeId(head, tail.toString("utf8")) : null;
+      const id = head ? edgeId(head, tail.toString("utf8")) : undefined;
       chunks = [];
       size = 0;
       head = "";
       tail = Buffer.alloc(0);
       const refuse = (to: Id, limit: number) =>
         reply(
+          // MCP leaves out an id it can't tell.
           JSON.stringify({
             jsonrpc: "2.0",
             id: to,
@@ -93,7 +94,7 @@ export async function* messageLines(
         if (!uploadCall.safeParse(message).success) {
           // A notification takes no reply.
           if (!notification.safeParse(message).success)
-            refuse(withId.safeParse(message).data?.id ?? null, STDIO_DEFAULT_MAX_BUFFER_SIZE);
+            refuse(withId.safeParse(message).data?.id, STDIO_DEFAULT_MAX_BUFFER_SIZE);
           continue;
         }
       }

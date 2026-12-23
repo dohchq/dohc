@@ -50,5 +50,5 @@ it("answers the message it refused, whatever its shape, and never ends on one it
     list(3),
   ]);
   expect(passed).toEqual([3]);
-  expect(replies.map(({ id }) => id)).toEqual([-7, null, 1]);
+  expect(replies.map(({ id }) => id)).toEqual([-7, undefined, 1]);
 });
