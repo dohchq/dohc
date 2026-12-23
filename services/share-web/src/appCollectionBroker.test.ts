@@ -627,8 +627,10 @@ it("asks for fewer rows after a page came back short, then for more again", asyn
   } finally {
     f.close();
   }
-  // A few long notes near the start, then thousands of short rows.
-  const mixed = listHost(10_000, (row) => (row >= 50 && row < 100 ? 4700 : 100));
+  // A few long notes near the start, one enormous row, and thousands of short ones.
+  const mixed = listHost(10_000, (row) =>
+    row === 2000 ? 200_000 : row >= 50 && row < 100 ? 4700 : 100,
+  );
   const g = harness(mixed.send);
   try {
     await readList(g);

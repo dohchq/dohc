@@ -1572,6 +1572,14 @@ it("answers a long page of a generated read only when the host asks, with the sa
   });
   expect((await read({ limit: 60 }, 55)).rows).toHaveLength(60);
   expect((await read({})).rows).toHaveLength(50);
+  // A cursor that nearly fills the input leaves no room for the longer limit.
+  const full = (value: string) => ({
+    sort: { fieldId: id(4), direction: "asc" },
+    after: { id: "row", value },
+  });
+  const room = 65_536 - JSON.stringify(full("")).length;
+  expect((await read(full("A".repeat(room)), 900)).rows).toHaveLength(50);
+  expect((await read(full("A".repeat(room - 12)), 900)).rows).toHaveLength(130);
   // Access ends for a long page as for any other.
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.binding });
   await expect(read({}, 900)).rejects.toMatchObject({ code: "not_authorized" });

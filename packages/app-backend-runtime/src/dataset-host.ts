@@ -66,7 +66,13 @@ import type {
   createDatasetSupervisor,
   DatasetMigrationCandidate,
 } from "./supervisor.js";
-import { isAppBackendRuntimeError, type AppOperationRefusal, type JsonValue } from "./protocol.js";
+import {
+  DEFAULT_LIMITS,
+  isAppBackendRuntimeError,
+  operationLimits,
+  type AppOperationRefusal,
+  type JsonValue,
+} from "./protocol.js";
 import type { PersistentSqlParam, PersistentSqlResult } from "./persistent-protocol.js";
 import {
   createDatasetTraceBuffer,
@@ -2762,7 +2768,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const list = generatedRead ? listPage(input) : null;
         if (!list) response = await run(input);
         else {
-          const long = raw.pageRows !== undefined && raw.pageRows > list.limit;
+          // The limit added below must still fit beside a cursor that nearly fills the input.
+          const long =
+            raw.pageRows !== undefined &&
+            raw.pageRows > list.limit &&
+            Buffer.byteLength(JSON.stringify({ ...list.input, limit: raw.pageRows })) <=
+              operationLimits(DEFAULT_LIMITS, profile).inputBytes;
           let longSource: string | undefined;
           // A list read answers fewer rows, with a cursor for the rest, when the rows asked for hold too much.
           for (let limit = long ? raw.pageRows! : list.limit, own = !long; ; own = false) {

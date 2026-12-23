@@ -835,7 +835,7 @@ function attachBroker(
             ? maxPageRows
             : rows.length < pageRows
               ? rows.length
-              : Math.min(maxPageRows, pageRows * 2);
+              : Math.min(maxPageRows, rows.length * 2);
           pageEnds.set(list + JSON.stringify(nextCursor), {
             at: Date.now(),
             quick,

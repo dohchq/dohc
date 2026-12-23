@@ -88,9 +88,8 @@ const headers = {
   "cross-origin-resource-policy": "same-origin",
 };
 const unavailable = () => new Response(null, { status: 503, headers });
-// A session earns back a call every 2 seconds.
-const rateLimited = () =>
-  new Response(null, { status: 429, headers: { ...headers, "retry-after": "2" } });
+const rateLimited = (seconds = 2) =>
+  new Response(null, { status: 429, headers: { ...headers, "retry-after": String(seconds) } });
 class RelayUnavailable extends Error {}
 class RelayRateLimited extends Error {}
 class CollectionMissing extends Error {}
@@ -1211,19 +1210,17 @@ export function createAppLaunchHandler(options: {
             fetchRelay: (request) => fetchForLaunch(launch, request),
           });
         }
-        if (
-          !(
-            url.pathname === "/backend"
-              ? backendRate
-              : url.pathname === "/file"
-                ? fileRate
-                : collectionRequest
-                  ? collectionRate
-                  : sessionRate
-          ).allow(rateKey(launch, host), now())
-        )
+        const rate =
+          url.pathname === "/backend"
+            ? backendRate
+            : url.pathname === "/file"
+              ? fileRate
+              : collectionRequest
+                ? collectionRate
+                : sessionRate;
+        if (!rate.allow(rateKey(launch, host), now()))
           // Only this launch's own page, with its cookie and proof, reaches its limits.
-          return rateLimited();
+          return rateLimited(rate === collectionRate || rate === sessionRate ? 5 : 2);
         if (url.pathname === "/collection" && !namedMaterial(launch.material))
           return await forwardAppCollection({
             request,
