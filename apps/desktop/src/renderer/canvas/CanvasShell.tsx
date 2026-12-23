@@ -127,7 +127,13 @@ import { useCanvasListChanges } from "./canvasListChanges";
 import { CanvasLive, type OpenAppRequest } from "./CanvasLive";
 import { CanvasBrowser } from "./CanvasBrowser";
 import { cleanStartPageUrl } from "./browserUrl";
-import { addAnswerToRoom, agentOff, CanvasRoom, EarlierChats } from "./CanvasRoom";
+import {
+  addAnswerToRoom,
+  agentOff,
+  CanvasRoom,
+  EarlierChats,
+  EarlierChatsButton,
+} from "./CanvasRoom";
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
@@ -1936,6 +1942,8 @@ function Desk({
   if (!current && menu) setMenu(false);
   const createLabel = pendingPlan ? "Resume creating " + pendingPlan.title : "New canvas";
   const starting = !current && (creating || activation?.target === "first-canvas");
+  const firstCanvas = !allRecords.length && !unavailableIds.length;
+  const hasFiles = files.some((entry) => !entry.path.endsWith("/canvas.dohc.json"));
   const group = archive ? ordered.filter((tab) => tab.archive === archive) : tabs;
   function moveCanvas(from: string, to: string) {
     const order = ordered.map((tab) => tab.id);
@@ -2707,16 +2715,15 @@ function Desk({
       )}
       {!current && !starting && (
         <div className="cv-empty cv-start">
-          <h1>
-            {allRecords.length || unavailableIds.length
-              ? "Ready for another canvas?"
-              : "No canvases here yet"}
-          </h1>
+          <h1>{firstCanvas ? "No canvases here yet" : "Ready for another canvas?"}</h1>
+          {firstCanvas && hasFiles && (
+            <p>Your files, lists and apps are still here. Make a canvas to put them on.</p>
+          )}
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}
           </button>
-          {files.some((entry) => !entry.path.endsWith("/canvas.dohc.json")) && (
+          {hasFiles && (
             <button
               className="cv-btn"
               data-testid="canvas-home-browse-files"
@@ -2725,6 +2732,9 @@ function Desk({
               <Files size={15} />
               Browse files
             </button>
+          )}
+          {firstCanvas && (
+            <EarlierChatsButton workspaceId={workspaceId} open={() => show("earlier")} />
           )}
           {!settledCount && unavailableIds.length > 0 && (
             <button className="cv-btn" onClick={() => openGroup("Settled")}>
