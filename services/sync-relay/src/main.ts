@@ -64,7 +64,7 @@ import {
   parseNamedLiveBrowserHttpLimits,
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
-import { DEFAULT_WORKSPACE_QUOTA_BYTES, openSyncRelayStorage } from "./storage";
+import { openSyncRelayStorage } from "./storage";
 import type { SyncRelayOpenPart } from "./storage/types";
 import { createDeviceControl } from "./deviceControl";
 import { readOwnerAdmissionConfig, startOwnerAdmission } from "./ownerAdmissionConfig";
@@ -125,10 +125,6 @@ const SHUTDOWN_GRACE_PERIOD_MS = parseGracePeriodMs(
 );
 const requestedPort =
   process.env.SYNC_RELAY_PORT === undefined ? 1788 : Number(process.env.SYNC_RELAY_PORT);
-const workspaceQuotaBytes =
-  process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES === undefined
-    ? DEFAULT_WORKSPACE_QUOTA_BYTES
-    : Number(process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES);
 const secret = process.env.BETTER_AUTH_SECRET ?? "";
 const nodeEnv = process.env.NODE_ENV;
 const isDevOrTest = nodeEnv === "development" || nodeEnv === "test";
@@ -276,15 +272,6 @@ const accountLimitConfig = (() => {
     return fatal(`FATAL: ${(error as Error).message}`);
   }
 })();
-
-if (
-  process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES !== undefined &&
-  (!Number.isInteger(workspaceQuotaBytes) || workspaceQuotaBytes <= 0)
-) {
-  fatal(
-    `FATAL: SYNC_RELAY_WORKSPACE_QUOTA_BYTES must be a positive integer, got "${process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES}".`,
-  );
-}
 
 // In production the relay reuses workspace-api's Postgres for session and
 // share-account lookups. Falling back to a localhost default there would
@@ -557,7 +544,7 @@ const documentProjection = projectionExecutable
   : undefined;
 startTimeline.done("engine check");
 const storageOptions = {
-  workspaceQuotaBytes,
+  workspaceQuotaBytes: accountLimitConfig.workspaceQuotaBytes,
   accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),

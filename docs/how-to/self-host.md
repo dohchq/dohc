@@ -562,7 +562,7 @@ Hosts recorded before automatic placement was introduced also stay where they ar
 Due times missed while no computer or server runs schedules do not run later.
 
 Reserve additional disk space for each hosted workspace, about the size of that workspace again.
-The default workspace storage quota is 2 GiB.
+A workspace stores up to 2 GiB unless you [change the limit](#workspace-storage-limit).
 Server copies, engine databases, and run history contain unencrypted workspace content.
 Protect the `dohc_self_host_host_data` volume like the relay database.
 After a host move, an unused copy closes after one day and remains for 30 more days for run history.
@@ -695,9 +695,18 @@ The amd64 and arm64 images include the Markdown reader. The relay refuses to sta
 To override `DOHC_ENGINE_READER_CONFIG`, point its `node`, `bundle` and `manifest` fields at the absolute paths of root-owned regular files.
 Keep those files and their parent directories unwritable by the service user and other accounts.
 
+## Workspace storage limit
+
+Each workspace stores up to 2 GiB on the server, whatever its account's limit is.
+To change that for every workspace, set `SYNC_RELAY_WORKSPACE_QUOTA_BYTES` in `.env.self-host` to a number of bytes, such as `10737418240` for 10 GiB, then run `node tools/self-host/bootstrap.mjs start`.
+Leave it empty for 2 GiB. The relay refuses to start when the value is not a whole number above 0, and names the setting.
+
+Before you raise it, check the server's free disk space. A workspace can also use about its own size again for [server automations](#run-automations-on-the-server), and snapshots grow with the database.
+Lowering it deletes nothing. A workspace already past the new limit keeps everything it has and refuses new content.
+
 ## Account limits
 
-Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env`:
+Each account is unlimited by default. To cap what one account keeps on the server, set any of these in `.env.self-host`:
 
 | Setting | Limit |
 | --- | --- |
