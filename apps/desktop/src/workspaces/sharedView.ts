@@ -739,17 +739,10 @@ async function writeRecord(
   content: string,
 ): Promise<void> {
   const folder = await recordsFolderForWrite(records);
-  // Flush before publish, so a crash can't lose a record that protects work.
-  await atomicReplaceFile(join(folder, name), async (temporary) => {
-    // 0600 whatever the umask: the reader refuses a record others can write.
-    const handle = await open(temporary, "wx", 0o600);
-    try {
-      await handle.writeFile(content, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  });
+  // 0600 whatever the umask: the reader refuses a record others can write.
+  await atomicReplaceFile(join(folder, name), (temporary) =>
+    writeFile(temporary, content, { flag: "wx", mode: 0o600 }),
+  );
   await syncFolder(folder);
 }
 
@@ -1066,6 +1059,7 @@ async function clearPendingCounts(
       const pending = await readPendingFileUnlocked(records.rootPath);
       const { counts, projected } = pending;
       let changed = false;
+      const folders = new Set<string>();
       for (const path of new Set(paths)) {
         const count = counts[path];
         if (count === undefined) continue;
@@ -1073,11 +1067,22 @@ async function clearPendingCounts(
         if (all || count <= 1) {
           delete counts[path];
           delete projected[path];
+          // Each folder on the way may be new, so its own entry counts too.
+          let folder = records.rootPath;
+          folders.add(folder);
+          for (const name of path.split("/").slice(0, -1)) {
+            folder = join(folder, name);
+            folders.add(folder);
+          }
         } else {
           counts[path] = count - 1;
         }
       }
-      if (changed) await writePendingFileUnlocked(records, pending);
+      if (!changed) return;
+      // In a power cut, a rename or delete can come undone until its folder is
+      // flushed. The old file would then look like the person's edit.
+      for (const folder of folders) await syncFolder(folder).catch(absentAsNull);
+      await writePendingFileUnlocked(records, pending);
     },
   );
 }

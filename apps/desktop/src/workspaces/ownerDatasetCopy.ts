@@ -19,7 +19,7 @@ import {
 } from "@dohc/security-contract/dataset";
 import { createHash } from "node:crypto";
 import { atomicReplaceFile } from "../atomicReplaceFile";
-import { mkdtemp, open, rename, rm } from "node:fs/promises";
+import { mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -362,13 +362,7 @@ export async function createOwnerDatasetCopy(
             markerPath,
             async (path) => {
               temporary = path;
-              const file = await open(path, "wx", 0o600);
-              try {
-                await file.writeFile(JSON.stringify(value));
-                await file.sync();
-              } finally {
-                await file.close();
-              }
+              await writeFile(path, JSON.stringify(value), { flag: "wx", mode: 0o600 });
             },
             {
               rename: async (source, target) => {

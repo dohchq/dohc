@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, open, readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 import { isAutomationWake } from "@dohc/workspace-contracts/relay";
@@ -54,15 +54,9 @@ export function createAutomationWakeIntents(file: string) {
     a.account === b.account && a.noticeId === b.noticeId;
   const write = async (rows: AutomationWakeIntent[]) => {
     await mkdir(dirname(file), { recursive: true });
-    await atomicReplaceFile(file, async (temporary) => {
-      const handle = await open(temporary, "w", 0o600);
-      try {
-        await handle.writeFile(JSON.stringify(rows) + "\n");
-        await handle.sync();
-      } finally {
-        await handle.close();
-      }
-    });
+    await atomicReplaceFile(file, (temporary) =>
+      writeFile(temporary, JSON.stringify(rows) + "\n", { mode: 0o600 }),
+    );
   };
   return {
     list: () => serial(read),
