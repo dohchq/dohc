@@ -10,7 +10,7 @@ export function holdLinks(): () => void {
   };
 }
 
-/** For every sheet drawn in React Native's Modal: the capture shortcut leaves it as it is while it is open. */
+/** For every sheet drawn in React Native's Modal, and the sign-in screen: the capture shortcut leaves it as it is. */
 export const useHoldsLinks = (open: boolean) =>
   useEffect(() => (open ? holdLinks() : undefined), [open]);
 
