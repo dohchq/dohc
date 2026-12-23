@@ -263,7 +263,7 @@ fn pending_publication(
         .map_err(StorageError::corrupt_public)?;
     let probe =
         dohc_engine_files::ProjectionProbe::new(root).map_err(StorageError::persist_public)?;
-    let source_kind = undo_source_kind(conn)?;
+    let source_kind = compared_file_kind(conn)?;
     let mut paths = std::collections::HashMap::new();
     let mut unpublished = std::collections::HashMap::new();
     // Ordinary jobs carry their moment_order as target_generation.
@@ -689,7 +689,7 @@ impl ActorHandle {
                         value if member.settle_error.is_some() => value,
                         Err(error) => return Err(error),
                     };
-                    let kind = reader.read_with(undo_source_kind)?;
+                    let kind = reader.read_with(compared_file_kind)?;
                     Ok((
                         Prepared {
                             inverse,
@@ -853,7 +853,7 @@ impl ActorHandle {
                                     )
                                 }),
                                 disk: inverse_store
-                                    .read_with(undo_source_kind)
+                                    .read_with(compared_file_kind)
                                     .and_then(|kind| disk_check(&disk_root, member, kind)),
                             }
                         })

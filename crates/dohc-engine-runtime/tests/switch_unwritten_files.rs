@@ -2,8 +2,8 @@
 //! that cannot change. After it starts, it names the ones it left unwritten.
 use dohc_engine_crypto::create_key_file;
 use dohc_engine_domain::{
-    CaptureIngest, CreateNamedVersion, SecretDiskIntent, SecretFileStore, SecretWrite,
-    VersionedTextStore,
+    CaptureIngest, CaptureIngestBinary, CreateNamedVersion, SecretDiskIntent, SecretFileStore,
+    SecretWrite, VersionedTextStore,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, BlockedFile, CancellationToken, LeftHolding, NoFaults,
@@ -668,6 +668,49 @@ mod held_open {
             home.assert_switches().await;
             home.close();
         }
+    }
+
+    /// A file too large for History is new, even while it cannot be read.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_closed_file_too_large_for_history_is_a_new_edit() {
+        let home = Fixture::new().with_store(|store, root| {
+            for (version, byte) in [("target", 2), ("main", 1)] {
+                let photo = CaptureIngestBinary {
+                    workspace_id: WS.into(),
+                    version_id: version.into(),
+                    path: "photo.png".into(),
+                    bytes: vec![0, byte],
+                    metadata_origin: "capture".into(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms: 5,
+                    request_id: None,
+                    claim_foreign_head: false,
+                    track_large: false,
+                };
+                VersionedTextStore::new(store)
+                    .capture_ingest_binary(&photo, &NoFaults)
+                    .unwrap();
+            }
+            std::fs::write(root.join("photo.png"), [0, 1]).unwrap();
+        });
+        let held = Arc::new(std::sync::Mutex::new(None));
+        let grows = AsItWrites {
+            path: "photo.png",
+            then: {
+                let (photo, held) = (home.file("photo.png"), Arc::clone(&held));
+                move || {
+                    let file = hold(&photo, true, 0);
+                    file.set_len(11 * 1024 * 1024).unwrap();
+                    *held.lock().unwrap() = Some(file);
+                }
+            },
+        };
+        let named = unwritten("photo.png", LeftHolding::NewEdit);
+        assert_eq!(left(home.switch_with(Arc::new(grows)).await), named);
+        held.lock().unwrap().take();
+        home.close();
     }
 
     /// dohc leaves a file History cannot keep where it is. Only the write to that

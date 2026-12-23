@@ -1,6 +1,7 @@
 //! The files that stop a version change, and the ones a change left unwritten.
 
 use super::ActorHandle;
+use super::history_operations::compared_file_kind;
 use super::materialization::{SelfWriteRecorder, replay_for_fence, switch_job_matches_active};
 use super::versions::{SwitchProjection, is_folder, load_projection_secret_key};
 use crate::error::RuntimeError;
@@ -234,6 +235,10 @@ fn waiting_target_kind(
     if is_secret_job(&job.job_id) {
         return Ok(ProjectionTargetKind::Secret);
     }
+    let widest = store.read_with(compared_file_kind)?;
+    if widest != ProjectionTargetKind::LargeFile {
+        return Ok(widest);
+    }
     let tracked = store.read_with(|connection| {
         let active = get_active_version_in(connection, workspace_id)?;
         captures_large_file(connection, workspace_id, &active.version_id, path)
@@ -394,11 +399,10 @@ pub(super) fn unwritten_files(
         let secret = is_secret_job(&job.job_id);
         let mut holds = LeftHolding::OldText;
         if let Some(probe) = &probe {
-            // This only reads, so it can read past the capture cap.
             let kind = if secret {
                 ProjectionTargetKind::Secret
             } else {
-                ProjectionTargetKind::LargeFile
+                store.read_with(compared_file_kind)?
             };
             let state = probe.probe(path, kind);
             if history.shows(store, workspace_id, version_id, &state, job)? {

@@ -480,9 +480,9 @@ fn undo_job_ids(ws: &str, version: &str, m: &OperationMoment) -> Vec<String> {
     }
 }
 
-/// Undo compares what it reads with a digest History holds, so it may read
-/// any file as large as this store can hold.
-fn undo_source_kind(
+/// How to read a file that is only compared with what History holds, so it
+/// may be as large as this store can hold.
+pub(super) fn compared_file_kind(
     conn: &rusqlite::Connection,
 ) -> Result<dohc_engine_files::ProjectionTargetKind, RuntimeError> {
     use dohc_engine_files::ProjectionTargetKind;
