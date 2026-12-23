@@ -1,6 +1,6 @@
 # Built-in app kit
 
-Use React, form controls, charts, and Collection queries without installing packages. dohc includes fixed versions of these modules. You can import them directly in your app.
+Import React, form controls, charts and queries for lists (Collections) directly in your app. dohc includes fixed versions, so there's nothing to install.
 
 Start with the [smallest working example](#minimal-example) or find an import below.
 
@@ -21,17 +21,25 @@ The prefixes `react`, `react-dom`, `scheduler`, and `dohc` are reserved. Do not 
 
 ## Styles and theming
 
-`dohc/ui` is optional. New apps start with plain React and `src/styles.css` so each app owns its own visual design, layout, and density. Use app-owned CSS by default, especially for public share links, full-viewport workbenches, and custom tools. Import `dohc/ui` when you want ready-made light and dark controls for a quick workspace utility or internal view.
+`dohc/ui` is optional. New apps start with plain React and `src/styles.css`. Use your own CSS for layout, density and styling, especially for public links, full-viewport workbenches and custom tools.
+Import `dohc/ui` if you want ready-made light and dark controls for a workspace utility or internal view.
 
 - Importing only `react`, `dohc/app`, `dohc/icons`, `dohc/money`, or `dohc/csv` adds no CSS.
 - Importing `dohc/ui` bundles the kit's light and dark styles into `bundle.css`. You can import individual controls such as `Modal`, `Button`, or `DateField` without using `AppShell`.
 - Importing only `dohc/charts` bundles the `--kit-*` tokens and chart rules without resetting page styles.
-- Every app page starts with a sans-serif font and `border-box` sizing in `@layer dohc-frame`. `dohc/ui` and `dohc/charts` place every rule, from `:root` tokens to `.kit-*` controls, in `@layer dohc-kit`. Unlayered rules in your app's CSS, and Tailwind utilities, override both layers regardless of import order. Put element resets such as `button { font: inherit; color: inherit; }` in `@layer base`, which sits under `dohc-kit`; unlayered, they override kit controls too.
-- To theme `dohc/ui` or `dohc/charts` controls to match your app, override `--kit-*` tokens in `:root` (for example `--kit-bg`, `--kit-panel`, `--kit-panel-2`, `--kit-line`, `--kit-ink`, `--kit-muted`, `--kit-accent`, `--kit-on-accent`, `--kit-radius`, and `--kit-font-sans`). Set `color-scheme` on `:root` and add matching overrides inside `@media (prefers-color-scheme: dark)` when your app supports both themes.
+
+Every app page starts with a sans-serif font and `border-box` sizing in `@layer dohc-frame`.
+`dohc/ui` and `dohc/charts` put all rules, from `:root` tokens to `.kit-*` controls, in `@layer dohc-kit`.
+Unlayered app CSS and Tailwind utilities override both layers regardless of import order.
+Put resets like `button { font: inherit; color: inherit; }` in `@layer base`, below `dohc-kit`. Unlayered resets override kit controls too.
+
+To theme `dohc/ui` or `dohc/charts`, override `--kit-*` tokens in `:root`.
+Examples include `--kit-bg`, `--kit-panel`, `--kit-panel-2`, `--kit-line`, `--kit-ink`, `--kit-muted`, `--kit-accent`, `--kit-on-accent`, `--kit-radius` and `--kit-font-sans`.
+For both themes, set `color-scheme` on `:root` and add matching overrides inside `@media (prefers-color-scheme: dark)`.
 
 ## Tailwind CSS
 
-An app stylesheet that starts with `@import "tailwindcss";` gets Tailwind CSS 4.3.3, built into `bundle.css` when the app is compiled. No install or config file is needed.
+Start a stylesheet with `@import "tailwindcss";` to compile Tailwind CSS 4.3.3 into `bundle.css`. No install or config file is needed.
 
 ```css
 @import "tailwindcss";
@@ -135,11 +143,15 @@ createRoot(document.getElementById("root")!).render(
 );
 ```
 
-When a reload fails, `data` and `revision` keep the last good answer and `error` says why, so a page that calls `reload()` on a timer keeps showing data through one failed request. `data` clears when the operation, input, or Collection changes.
+If a reload fails, `error` explains why. `data` and `revision` keep the last good result, so a page calling `reload()` on a timer still shows data.
+Changing the operation, input or Collection clears `data`.
 
 ## Paged reads
 
-`useDatasetPages` reads every page of an operation that pages with `nextCursor`, such as a generated row-list read (`ExpensePage` is defined in [Typed rows and operations](#typed-rows-and-operations)). It sends `input` for the first page, then `{ ...input, after: nextCursor }` until `nextCursor` is `null`, and returns the pages in order. It has the same options, live updates, and `reload` as `useDatasetQuery`.
+Use `useDatasetPages` to fetch all pages in order from an operation that returns `nextCursor`, such as a generated row-list read.
+It sends `input` for the first page, then `{ ...input, after: nextCursor }` until `nextCursor` is `null`.
+It supports the same options, live updates and `reload` as `useDatasetQuery`.
+For the example's `ExpensePage` type, see [Typed rows and operations](#typed-rows-and-operations).
 
 ```tsx
 const { data } = useDatasetPages<ExpensePage>("listExpenses");
@@ -156,9 +168,16 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 5, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+Set `version` to 5, the current [app level](workspace-file-versions.md#app-level). It tells dohc the minimum level your app needs.
+An older version of dohc refuses the app and asks the person to update dohc.
 
-`inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
+`inputs` and `packageMap` are optional. If you omit `inputs`, dohc includes supported source files in the app folder with these exceptions.
+
+- `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, and strict Collection subfolders
+- Top-level `changes/` and `revisions/`, `collection.yaml` and `automations.yaml`
+- `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles and `node_modules`
+
+Relative script imports without extensions (such as `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js` and `index.*`.
 
 A Collection binding can name operations directly and omit `revision` and `revisionSha256`; dohc pins them to the Collection's currently approved revision when preparing the app:
 
@@ -176,7 +195,11 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ## Multi-Collection apps (`datasets`)
 
-An app can bind between 1 and 16 Collections on the same host by replacing `dataset` with a `datasets` map keyed by lowercase alias (`^[a-z][a-z0-9_-]{0,63}$`, excluding the reserved names `constructor` and `prototype`). Each alias maps to one Collection reference and cannot share a `datasetId` with another alias. Share links and Member apps also support `datasets` and receive updates when any of their Collections changes.
+To bind 1 to 16 Collections on the same host, replace `dataset` with a `datasets` map.
+Give each Collection a lowercase alias matching `^[a-z][a-z0-9_-]{0,63}$`. The names `constructor` and `prototype` are reserved.
+Each alias points to one Collection. Two aliases can't share a `datasetId`.
+
+Share links and Member apps also support `datasets` and receive updates when any bound Collection changes.
 
 ```json
 {
@@ -209,7 +232,18 @@ Each Collection keeps its own permissions, idempotency keys, file storage, and p
 
 ## Slug-based `dataset.json` (`formatVersion: 2`)
 
-Collection definitions can use `formatVersion: 2` to declare tables, fields, and operations by SQL name instead of hand-writing UUIDs. `schemaPath` and `operationsPath` resolve relative to the `dataset.json` folder (defaulting to `schema.sql` and `operations.js`), and `schemaPath` must stay in that folder or a generated `revisions/` subfolder. Operation `access` defaults to `"owner"`. dohc derives stable RFC 4122 UUIDv5 identifiers from `datasetId` and the SQL names (or button display names) and validates the normalized definition under the same rules and 256 KB limit as `formatVersion: 1`. Before renaming a table, column, button, or operation on an existing Collection, pin its explicit `tableId`, `fieldId`, or `operationId` (renaming a table's `sqlName` also changes derived `fieldId`s for every column and button in that table, so pin those `fieldId`s too), and update any name-based `app.publish.json` bindings that reference renamed operations or fields. When passing a `formatVersion: 2` definition to `dohc dataset create`, include explicit workspace-relative `schemaPath` and `operationsPath`.
+Use `formatVersion: 2` to declare tables, fields and operations by SQL name without writing UUIDs by hand.
+dohc derives stable RFC 4122 UUIDv5 identifiers from `datasetId` and SQL names (or button display names).
+The normalized definition follows the same rules and 256 KB limit as `formatVersion: 1`.
+
+- `schemaPath` and `operationsPath` resolve from the `dataset.json` folder. They default to `schema.sql` and `operations.js`.
+- Keep `schemaPath` in that folder or a generated `revisions/` subfolder.
+- Operation `access` defaults to `"owner"`.
+- For `dohc dataset create`, a `formatVersion: 2` definition needs explicit workspace-relative `schemaPath` and `operationsPath`.
+
+**Before renaming a table, column, button or operation** in an existing Collection, pin its `tableId`, `fieldId` or `operationId`.
+Changing a table's `sqlName` changes the derived `fieldId` for every column and button in that table. Pin those `fieldId`s too.
+Update name-based `app.publish.json` bindings that refer to renamed operations or fields.
 
 ```json
 {
@@ -291,7 +325,14 @@ An `action` can declare a `contract` in `dataset.json`: the input it takes and t
 }
 ```
 
-A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }` with up to 64 strings, numbers, or booleans, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }` with 1 to 64 keys. A contract nests at most 8 levels and holds at most 256 types. `Output` types the action's `result`, inside the reply's `{ result, revision, replayed }`:
+A contract can nest up to 8 levels and contain up to 256 types. Use any of these types.
+
+- `"string"`, `"number"`, `"boolean"` or `"unknown"`
+- `{ "enum": [...] }` with up to 64 strings, numbers or booleans
+- `{ "array": type }` or `{ "nullable": type }`
+- `{ "object": { "key": type }, "optional": ["key"] }` with 1 to 64 keys
+
+`Output` types the action's `result` inside the reply's `{ result, revision, replayed }`.
 
 ```tsx
 import type { Input, Output } from "../.dohc/types/tasks-11111111-1111-4111-8111-111111111101";
@@ -299,7 +340,11 @@ import type { Input, Output } from "../.dohc/types/tasks-11111111-1111-4111-8111
 const setStatus = useDatasetMutation<Input<"setStatus">, Output<"setStatus">>("setStatus");
 ```
 
-dohc does not check values against a contract. Check input in `operations.js` and refuse what it can't take. When an owner reviews a change, an app built on an action is marked **Needs update** if the action stops accepting input it took before or can return output the app doesn't expect. A change to a contract alone keeps the app's approval. Type the results of actions without a contract with `Row`, `fields`, or your own types.
+**Check input in `operations.js` and refuse invalid values.** dohc doesn't check values against a contract.
+For actions without a contract, type results with `Row`, `fields` or your own types.
+
+During owner review, an app shows **Needs update** if its action stops accepting previously valid input or can return unexpected output.
+A contract-only change preserves app approval.
 
 ## Staging an app and its Collections together
 
@@ -309,11 +354,17 @@ To create or update bound Collections and approve an app in one owner review, ru
 dohc app stage '{"workspaceId":"<workspaceId>","appRoot":"personal-control-tower"}'
 ```
 
-- Staging is read-only on workspace files and stores the staged review locally under `.dohc/local/staged-apps/`.
-- Every new or updated Collection is preflighted and the app is compiled before anything is saved.
-- Operations-only updates to an existing Collection need no migration file (`migrationPath` defaults to `null`, running an in-memory `SELECT 1;` no-op migration). Pass `"migrations": { "<alias-or-datasetPath>": "<migration.sql>" }` when a Collection's schema changed.
-- Choose **+ → Apps** and select the app. On its widget, choose **… → App access**. Review the new or changed Collections and the app's requested access, then choose **Approve and open** or **Discard**. Interrupted approvals resume cleanly from per-step receipts without repeating already-applied Collections.
-- See `examples/personal-control-tower` for a complete two-Collection example (`expenses` and `workouts`).
+Staging leaves workspace files untouched. It checks every new or updated Collection and compiles the app before saving anything.
+It stores the review locally under `.dohc/local/staged-apps/`.
+
+- If only operations change, you don't need a migration file. `migrationPath` defaults to `null` and runs an in-memory `SELECT 1;` no-op migration.
+- For schema changes, pass `"migrations": { "<alias-or-datasetPath>": "<migration.sql>" }`.
+
+To review the staged app, choose **+ → Apps** and select it. On its widget, choose **… → App access**.
+Review new or changed Collections and requested access, then choose **Approve and open** or **Discard**.
+After an interruption, approval resumes from per-step receipts without reapplying Collections.
+
+See `examples/personal-control-tower` for a complete example with two Collections (`expenses` and `workouts`).
 
 ## Calling outside services with a workspace secret (`external`)
 
@@ -344,7 +395,12 @@ const { status, data } = await useApp().external<{ results: unknown[] }>("recent
 - `body` is JSON by default. With `"bodyFormat": "form"`, `body` is a flat map of form fields, such as `"line_items[0][price]": "{{price}}"`, sent as `application/x-www-form-urlencoded`. Stripe's API takes this form.
 - `url` is `https://host/path`. Put query fields in `query`, not in the URL.
 - `{{name}}` fills a whole path segment, query value, header value, or body value with a declared input. Inputs are `integer` (`min`, `max`), `enum` (`values`), `boolean`, or `string` (`maxLength`).
-- `{{name}}` can also sit inside a longer text, such as `"https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order={{order}}"` or `"refund-{{charge}}"`. There the input may hold only letters, digits, and `_ . ~ -`, and inside a web address it must come after a plain `/`, `?`, or `#` that ends the host. An encoded `%2F` doesn't end a host, and an input can't help spell a scheme, so `"{{owner}}:{{branch}}"` is refused; write a fixed owner, as in `"octocat:{{branch}}"`. An input can't follow `%` either, since it could finish a code such as `%2F`; for a search pattern, write `"concat('%', '{{term}}', '%')"` rather than `"'%{{term}}%'"`. Text next to an input can't hold a control character such as a tab or newline, written out or encoded. Single braces such as `{CHECKOUT_SESSION_ID}` stay as written.
+- `{{name}}` can also appear inside longer text, such as `"https://shop.example/paid?session={CHECKOUT_SESSION_ID}&order={{order}}"` or `"refund-{{charge}}"`. In that case, follow these rules.
+  - Use only letters, digits and `_ . ~ -` in the input.
+  - In a web address, place it after a plain `/`, `?` or `#` that ends the host. An encoded `%2F` doesn't end a host.
+  - An input can't help spell a scheme. `"{{owner}}:{{branch}}"` is refused. Use a fixed owner, as in `"octocat:{{branch}}"`.
+  - An input can't follow `%` because it could complete a code like `%2F`. For a search pattern, use `"concat('%', '{{term}}', '%')"`. The pattern `"'%{{term}}%'"` is refused.
+  - Keep control characters such as tabs and newlines out of adjacent text, even when encoded. Single braces such as `{CHECKOUT_SESSION_ID}` stay as written.
 - Every input is required unless it has `"optional": true`. When the app leaves an optional input out, its query field, header, form field, body member, or list item is left out. An optional input can't fill a path segment or the whole body, or sit inside a longer text.
 - `secret.header` names the header that carries the secret, after an optional `prefix`. The secret must be a header secret whose allowed websites include the URL's host. `Authorization` and `Content-Type` can't be set in `headers`.
 - `maxResponseBytes` defaults to 192 KiB, which is also the most it can be. The answer must be uncompressed JSON in UTF-8, nested at most 64 levels deep. Each call times out after 10 seconds.
@@ -353,14 +409,22 @@ const { status, data } = await useApp().external<{ results: unknown[] }>("recent
 
 The owner approves these calls in the dohc window, when approving the app or sharing it. The CLI, MCP, and `dohc app stage` refuse them. Any change to `external` needs a new approval.
 
-Where the calls run:
+Where a call runs depends on the workspace and who can use the app.
 
-- An app approved on this computer, in a workspace that isn't synced, runs them on this computer with the secret in Settings > Secrets.
-- A shared app runs them on your dohc server, with the server's copy of the secret. This covers share links and people you share the app with by name. Sharing is refused until the secret is on the server as a header secret for the call's host. Sharing binds the secret as it is then: you can replace its value, but if you delete the secret and add it again, or change its usage or websites, stop sharing the app and share it again.
-- In a synced workspace, an app approved on this computer runs them on your dohc server, for you alone, with the server's copy of the secret. They stop while sync is paused. An app that creates Collection files can't call outside services there.
-- A shared app that creates Collection files can't declare `external`.
+- **Local approval, unsynced workspace.** Calls run on this computer with the secret in Settings > Secrets.
+- **Local approval, synced workspace.** Calls run on your dohc server for you alone, using the server's copy of the secret. They stop while sync is paused. An app that creates Collection files can't call outside services there.
+- **Shared app.** Calls run on your dohc server with its copy of the secret, for both share links and named recipients. A shared app that creates Collection files can't declare `external`.
 
-The server allows each workspace 120 calls in a row, then 1 each second, and each share link 30 in a row, then 1 every 2 seconds. A workspace runs at most 8 calls at once, and 2 of those are kept for the owner. A busy or rate-limit refusal names the limit, for visitors too. For any other refusal, visitors see only that the service isn't available, and the owner sees what to fix.
+Sharing requires a header secret on the server for the call's host. Sharing binds the secret as it is then.
+You can replace its value. If you delete and recreate it or change its usage or websites, stop sharing the app and share it again.
+
+**Server limits**
+
+- Each workspace gets 120 calls in a row, then 1 per second.
+- Each share link gets 30 calls in a row, then 1 every 2 seconds.
+- Each workspace runs up to 8 calls at once, with 2 slots reserved for the owner.
+
+Busy and rate-limit refusals tell everyone which limit they hit. For other refusals, visitors see only that the service is unavailable. The owner sees what to fix.
 
 ## A daily work summary (`workSummary`)
 
@@ -387,17 +451,23 @@ An app can ask its owner's agent for help when the owner presses one of its butt
 const answer = await useApp().askAgent?.({ text: "The bridge puzzle is stuck. What should Tock try?" });
 ```
 
-- With `text`, dohc posts it in the owner's chat with their first agent that is on, shown under the app's name, wakes only that agent, and opens the chat beside the app. The answer is `"sent"`. An @name in the text wakes no one else.
-- Without `text`, nothing is sent. The answer is `"ready"` when an agent is on.
-- With no agent on, dohc opens Agents in Settings, at the agent that is off or at Add agent, and answers `"setup"`.
-- `"busy"` means a message is sending, or one was sent from this Widget in the last 10 seconds. `"unavailable"` means there was no click, Enter, or Space in the app just before, the app has no approval for `agent`, or it isn't open on Main in a canvas Widget. An arrow key isn't a press.
-- `text` must not be empty, holds at most 2000 characters, and has no control characters other than line breaks. A refusal names the limit and the length used.
+- `"sent"` means dohc posted `text` under the app's name in the owner's chat with their first enabled agent. It wakes only that agent and opens the chat beside the app. An @name in the text wakes nobody else.
+- Without `text`, nothing is sent. If an agent is on, the result is `"ready"`.
+- `"setup"` means no agent is on. dohc opens Agents in Settings at the disabled agent or at Add agent.
+- `"busy"` means a message is sending or this widget sent one in the last 10 seconds.
+- `"unavailable"` means the app had no recent click, Enter or Space press, lacks approval for `agent` or isn't open on Main in a canvas widget. Arrow keys don't count.
+
+If supplied, `text` must be nonempty, with at most 2000 characters and no control characters except line breaks. A refusal names the limit and the length used.
 
 Only the owner approves such an app, in the dohc window. The CLI, MCP, and `dohc app stage` approval refuse it, and it can't be shared or used as a Personal app.
 
 ## Opening a file from the app's folder
 
-`useApp().openFile?.({ path: "notes/day-1.md" })` opens a file from the app's own folder beside the app, after a click or key press in the app. The path is relative to the app's folder. It returns false for a path outside it, including `..`, an absolute path, or a link that leads out, and when the app isn't open on Main in a canvas Widget. It needs no entry in `app.publish.json`.
+Call `useApp().openFile?.({ path: "notes/day-1.md" })` after a click or key press in the app to open a file beside it.
+Use a path relative to the app's folder. No entry in `app.publish.json` is needed.
+
+The call returns false unless the app is open on Main in a canvas widget.
+It also returns false for `..`, absolute paths and any path or link that leads outside the app folder.
 
 ## Who signed in on a share link (`useAppUser`)
 
@@ -410,18 +480,27 @@ const { user, canSignIn, signIn, signOut } = useAppUser();
 - `user` is `undefined` while loading, `null` when nobody signed in, and `{ appUserId, email }` after a sign-in. A row rule's `caller.id` holds that `appUserId`.
 - One sign-in covers the apps on that link that allow it. The person who shared it can see the email address with `dohc app users`, and remove a person with `dohc app removeUser`. A removed person's records stay, but if they sign in again they start with none.
 - `canSignIn` is true on a share link, for an app with `"signIn": true`, and in the visitor preview below. On a link to a person by name, it is false and `user` is `null`.
-- In the dohc window, you can preview an app as its link's visitor when it has `"signIn": true` and uses a Collection's actions, in a workspace that doesn't sync. On the widget, open **…** and choose **Signed-out visitor**, **Visitor A** or **Visitor B** under **View as**. The app gets only what a link's visitor gets. `signIn()` there switches to Visitor A with no code, and `signOut()` to the signed-out visitor. What a visitor saves in the preview is saved in your Collections.
-- `signIn()` and `signOut()` leave the app for the link's page, which takes the address and code, then opens the app again. Call them from a click or key press. They return false without one, or where nobody can sign in.
-- An action with a `caller.id` rule refuses a visitor who hasn't signed in. The app gets an `AppBackendError` whose `refusal.code` is `sign_in_required`.
+- Call `signIn()` or `signOut()` from a click or key press. They return false without one or where nobody can sign in. They open the link's page, which takes the address and code, then reopens the app.
+- An action with a `caller.id` rule refuses a signed-out visitor. The app gets an `AppBackendError` whose `refusal.code` is `sign_in_required`.
+
+**Preview a visitor's access.** In an unsynced workspace, you can preview an app with `"signIn": true` that uses a Collection's actions.
+On the widget in the dohc window, open **…** and choose **Signed-out visitor**, **Visitor A** or **Visitor B** under **View as**.
+
+The app gets only a link visitor's access. In preview, `signIn()` switches to Visitor A without a code and `signOut()` switches to the signed-out visitor.
+**Anything a visitor saves in preview goes into your Collections.**
 
 ## Sandbox limits, clipboard, printing, and fullscreen
 
-Published and local apps run inside an opaque-origin `srcdoc` iframe (`window.origin === "null"`) without `allow-same-origin` or `allow-modals`. That isolation keeps app code separate from session credentials and stops modal spam, and it affects app code in these ways:
+Local and published apps run in an opaque-origin `srcdoc` iframe (`window.origin === "null"`) without `allow-same-origin` or `allow-modals`.
+This separates app code from session credentials and blocks modal spam.
 
 - **Storage APIs.** `sessionStorage`, `localStorage`, `indexedDB`, and `document.cookie` throw `SecurityError` in an opaque origin. Keep transient UI state in React state or memory, and save durable data in an approved Collection.
-- **Clipboard.** Calling `navigator.clipboard.writeText` inside the app frame fails and logs a Chromium Permissions Policy console error, which fails `verifyFrontend`. Use `copyText(text)` from `dohc/app` inside a click or key handler instead. The trusted host bootstrap writes up to 65,536 UTF-8 bytes after a recent user click or key press, at most once per 1 s.
-- **Printing.** Calling `window.print()` inside the app frame is blocked because the sandbox omits `allow-modals`. Use `print()` from `dohc/app` inside a click or key handler so the trusted host bootstrap prints the app frame with its `@media print` styles, at most once per 5.5 s. When a report scrolls inside a fixed-height container (`height: 100vh; overflow: auto`), expand that container in `@media print` (`height: auto; overflow: visible`) and pass the expanded height with `print({ height })` (for example `document.documentElement.scrollHeight + (container.scrollHeight - container.clientHeight)`, up to 50,000 CSS px) so rows below the viewport are not clipped. When people need a standalone file, export HTML through `allow-downloads`.
-- **Fullscreen.** On a share link, the frame allows full screen after a click or key press. In a canvas widget and in `verifyFrontend`, it doesn't: `document.fullscreenEnabled` is `false`, and `requestFullscreen()` rejects and logs a Permissions Policy console error, which fails `verifyFrontend`. Fill the frame with CSS (`height: 100vh`), and offer full screen only when `document.fullscreenEnabled` is `true`, from a click or key handler.
+- **Clipboard.** Use `copyText(text)` from `dohc/app` in a click or key handler. After a recent click or key press, the trusted host bootstrap writes up to 65,536 UTF-8 bytes, at most once per 1 s. Calling `navigator.clipboard.writeText` inside the frame fails and logs a Chromium Permissions Policy error, which fails `verifyFrontend`.
+- **Printing.** Use `print()` from `dohc/app` in a click or key handler. The trusted host bootstrap prints the frame with its `@media print` styles at most once per 5.5 s. The sandbox blocks `window.print()` because it omits `allow-modals`.
+  - If a report scrolls inside a fixed-height container (`height: 100vh; overflow: auto`), expand it in `@media print` (`height: auto; overflow: visible`).
+  - To avoid clipping rows below the viewport, pass the expanded height to `print({ height })`. For example, use `document.documentElement.scrollHeight + (container.scrollHeight - container.clientHeight)`, up to 50,000 CSS px.
+  - For a standalone file, export HTML through `allow-downloads`.
+- **Fullscreen.** Fill the frame with CSS (`height: 100vh`). Offer full screen only when `document.fullscreenEnabled` is `true`, from a click or key handler. Share links allow this. In a canvas widget or `verifyFrontend`, `document.fullscreenEnabled` is `false`. Calling `requestFullscreen()` rejects and logs a Permissions Policy console error, which fails `verifyFrontend`.
 - **IntersectionObserver.** Without a `root`, an observer ignores `rootMargin`, because the frame's origin differs from the page around it. To load content before it scrolls into view, pass `root: document` or the scrolling element.
 - **Failures in Notices.** After your own error toast, call `notice({ message, detail })` from `dohc/app` so the failure stays in dohc's Notices after the toast is gone. On the canvas, dohc shows the app's name and your message as plain text. `message` is one line of up to 200 characters and `detail` one line of up to 500. It resolves `true` when dohc recorded the row, and `false` on a share link, in a browser, while another notice is on its way, or within 5 s of the last recorded notice.
 - **Stale queries and rate limits.** `useDatasetQuery` and `useDatasetPages` cancel queued superseded requests when their operation, dataset, or input changes. A read waits up to 10 s for its turn when calls run out, two reads at a time, and leaves the last call for a save. When a request still hits a rate limit (`error.status === 429`), `error.message` names the limit, unit, usage window, and retry timing, and `error.retryAfterMs` gives the retry delay in milliseconds when known. `await appBudget()` returns the host's budget: how many requests can be in flight, and the burst and refill of operation calls and of file reads, which have their own budget. The client sends waiting calls before waiting file reads and keeps one slot free for calls, so a save never waits behind a wall of photos.

@@ -2,33 +2,26 @@
 
 Run a server to sync your devices or share work with others. Local work needs no server. [dohc Drive](https://dohc.computer/#drive) is paused.
 
-For a working server, follow the steps through [Check before inviting other people](#check-before-inviting-other-people). To share an app, also [turn on publishing](#publish-apps).
+Follow the steps through [Check before inviting other people](#check-before-inviting-other-people). To share an app, also [turn on publishing](#publish-apps).
 
 ## Choose who can reach the server
 
-For public access, use a server with a domain name and inbound HTTPS access.
-Recipients can open your share links without joining your network.
-Workspace permissions still control their access.
-
-For private access, use Tailscale on the server and each device that needs access.
-Sign each device into the intended tailnet.
-Enable MagicDNS and HTTPS certificates for the server's Tailscale hostname.
-Recipients need permission to reach the server through Tailscale before opening a share link.
-Tailscale does not grant access to a dohc workspace.
+- **Public access.** Use a server with a domain name and inbound HTTPS access.
+  Recipients can open share links without joining your network. Workspace permissions still apply.
+- **Private access.** Install Tailscale on the server and each device that needs access.
+  Sign each device into the intended tailnet. Enable MagicDNS and HTTPS certificates for the server's Tailscale hostname.
+  Recipients need permission to reach the server through Tailscale before opening a share link.
+  Tailscale grants no access to dohc workspaces.
 
 Both choices run the same dohc services.
 Keep the server running while other devices need sync or browser access.
 Local work remains available when the server is offline.
-
-App publishing is disabled in the default self-host bundle.
-To turn it on, follow [Publish apps](#publish-apps).
+The default bundle leaves [app publishing](#publish-apps) off for both options.
 
 ## Prepare the host
 
-Install Git, Docker Engine with Linux container support, Docker Compose 2.24.4 or newer, and Node.js 24.16 or newer.
-Have an SMTP service ready for verification and password reset emails.
-The server emails share invitations through it too.
-The SMTP service must support TLS.
+Install Git, Docker Engine with Linux container support, Docker Compose 2.24.4 or newer and Node.js 24.16 or newer.
+Prepare an SMTP service with TLS for verification emails, password resets and share invitations.
 
 ## Get the Compose files and image
 
@@ -46,17 +39,15 @@ For other architectures such as `linux/arm64`, or to build locally without pulli
 ### Build the deployment bundle
 
 The build machine needs Git and at least 40 GB of free disk space.
-Clone dohc and select the release you intend to deploy.
-From that clean checkout, build an image and deployment bundle:
+Clone dohc and select the release to deploy. In a clean checkout, run the command below.
+Replace `VERSION` with the release or commit.
 
 ```sh
 node tools/self-host/release.mjs --image dohc-self-host:VERSION --output ../dohc-server --archive
 ```
 
-Replace `VERSION` with the release or commit you are deploying.
-The command builds the services into an image; running containers do not need the source checkout or pnpm.
-The bundle records its source commit, image ID, and platform in `release.json`.
-It contains no deployment secrets.
+The command packages the services in an image. Running containers need neither the source checkout nor pnpm.
+The bundle records the source commit, image ID and platform in `release.json`. It contains no deployment secrets.
 
 Copy the bundle to your server.
 Check that the bundle's Linux architecture in `release.json` matches the deployment host.
@@ -85,12 +76,11 @@ node tools/self-host/bootstrap.mjs init --origin https://your-server.your-tailne
 
 If you built the image from source or pinned a specific tag, pass that image name instead.
 
-The command creates `.env.self-host` and generates the deployment secrets.
-It refuses to replace an existing configuration.
-Restrict access to this file; it contains credentials.
-Copy `DOHC_SNAPSHOT_KEY` to storage that does not depend on this server.
-Without that key, nobody can open the server's relay snapshots.
-[Keep the snapshot key away from the server](self-host-recovery.md#keep-the-snapshot-key-away-from-the-server) describes how to keep and replace the key.
+The command creates `.env.self-host` and generates deployment secrets. It refuses to replace an existing configuration.
+
+- Restrict access to this file. It contains credentials.
+- Copy `DOHC_SNAPSHOT_KEY` to storage independent of this server. Without it, nobody can open the server's relay snapshots.
+  See [Keep the snapshot key away from the server](self-host-recovery.md#keep-the-snapshot-key-away-from-the-server) for storage and replacement instructions.
 
 Edit these SMTP settings and your approved email in `.env.self-host`:
 
@@ -115,46 +105,44 @@ Print the network setup instructions:
 node tools/self-host/bootstrap.mjs network
 ```
 
-For direct public access, point your domain at the server and permit inbound TCP ports 80 and 443.
-If you use Cloudflare, follow [Run behind Cloudflare](#run-behind-cloudflare) instead.
-Caddy obtains and renews the HTTPS certificate.
+- **Direct public access.** Point your domain at the server and allow inbound TCP ports 80 and 443. Caddy obtains and renews the HTTPS certificate.
+- **Cloudflare.** Follow [Run behind Cloudflare](#run-behind-cloudflare) instead.
+- **Private access.** Check existing routes before changing them. Follow the printed Tailscale Serve instructions on the deployment host. The setup tool leaves your Tailscale configuration unchanged.
 
-For private access, follow the printed Tailscale Serve instructions on the deployment host.
-Check existing routes before changing them.
-The setup tool does not change your Tailscale configuration.
-The configured HTTPS address must also work from inside the relay container.
-The readiness check tests that connection and reports DNS, TLS, or routing failures.
+The HTTPS address must also work inside the relay container.
+The readiness check tests that connection and reports DNS, TLS or routing failures.
 Before you add your own proxy in front of the relay, read [Use your own proxy](#use-your-own-proxy).
 
 ### Decide before the first start
 
-Make these two choices before the first start. This guide does not change either one afterward.
+Choose where to store server data and accounts before the first start. This guide doesn't cover changing either choice later.
 
 - To move the server to a new host later by moving a disk, follow [Keep server data on an attached disk](#keep-server-data-on-an-attached-disk).
 - To keep accounts when a host or disk is lost, follow [Keep accounts in an external Postgres](#keep-accounts-in-an-external-postgres).
 
 ## Start and check the server
 
+Keep deployment secrets and volumes across restarts. Never initialize an existing deployment as new.
+For a new, empty deployment with a data disk or external database, use the `--first-start` command below instead.
+
 ```sh
 node scripts/check-self-host.mjs --start
 ```
 
 The deployment initializes fresh storage, applies authentication migrations, and starts the services.
-The start worked when the command ends with `Self-host check summary` and two equal numbers.
+On success, the command ends with `Self-host check summary` and two equal numbers.
 A failed check starts with `[missing]`.
-Keep the deployment secrets and volumes across restarts.
-Do not rerun fresh initialization against an existing deployment.
 
 ### First start with a data disk or an external database
 
-With `DOHC_DATA_DIRECTORY` or `DOHC_POSTGRES_HOST` set, add `--first-start` for the first start only:
+With `DOHC_DATA_DIRECTORY` or `DOHC_POSTGRES_HOST` set, add `--first-start` only for a new, empty deployment.
+It cannot recover existing workspaces.
 
 ```sh
 node scripts/check-self-host.mjs --start --first-start
 ```
 
-Use `--first-start` only for a new, empty deployment. It cannot recover existing workspaces.
-A first start refuses unless all four disk folders are empty, and names each folder that holds data.
+A first start requires all four disk folders to be empty. It names any folder that holds data.
 With `DOHC_POSTGRES_HOST` set and no data disk, a first start refuses if the relay's Docker volumes already hold relay data.
 
 After the first start, every start and upgrade refuses to run in these cases:
@@ -177,71 +165,74 @@ Without a data disk, the relay deployment stays in the Docker volumes on its ori
 5. Approve the device after checking the displayed code.
 6. Return to dohc. **Sync this workspace** is on, and your whole home starts uploading to your server.
 
-The server account belongs to your server.
-A dohc Drive account is not required.
-The connection applies to this dohc installation; workspace permissions still determine what it can access.
+Your account belongs to your server. You don't need a dohc Drive account.
+The connection applies to this installation. Workspace permissions still control access.
 
-On another computer, choose **Join a synced workspace** on the welcome screen and sign in to the same account on your server.
-Choose the home by name and select **Join workspace**.
-dohc creates a new folder inside your dohc folder. To use a different empty folder, choose **Browse** before joining.
-If the connection drops during the first download or the app closes, reopen the same home and choose **Finish download**.
-dohc checks the account, server copy and local folder before continuing.
-If the download stopped before dohc could register the home, the next attempt uses a fresh folder. Any files from the earlier attempt stay in place.
+To join from another computer, follow these steps.
+
+1. On the welcome screen, choose **Join a synced workspace** and sign in to the same server account.
+2. Choose the home by name. By default, dohc creates a folder inside your dohc folder. To use a different empty folder, choose **Browse**.
+3. Select **Join workspace**.
+
 If you already have a code from **Settings → Sync and sharing**, choose **Use a workspace code** to enter it instead.
+
+If the connection drops or the app closes during the first download, reopen the same home and choose **Finish download**.
+dohc checks the account, server copy and local folder before continuing.
+If the download stopped before dohc registered the home, the next attempt uses a fresh folder. Earlier files stay in place.
 
 ## Share work
 
-Right-click a canvas tab and choose **Share canvas…**. Enter the person's email address, choose **Can view**, **Can comment** or **Can edit**, then check the invitation before you choose **Share**.
-They get the canvas files, the lists you include and the Room's message history.
-A canvas link shares the files and layout without the Room or lists. Anonymous access works only when the share permits it.
+1. Right-click a canvas tab and choose **Share canvas…**.
+2. Enter the person's email address and choose **Can view**, **Can comment** or **Can edit**.
+3. Check the invitation, then choose **Share**.
+
+The person gets the canvas files, the lists you include and the message history from the canvas chat (Room).
+A canvas link shares files and layout only. It excludes the Room and lists. Anonymous access works only if the share permits it.
 
 For a private server, recipients also need Tailscale network access.
 Changing the network route does not change a share's permissions.
 
 ## Check before inviting other people
 
-Create a test account and confirm that verification and password reset emails arrive.
-Connect a second desktop and confirm that an edit reaches it.
-Open a share link in a separate browser profile and check its permissions.
-Restart the services and confirm that the workspace remains available.
-
 Keep a local copy of important work while testing your deployment.
+
+1. Create a test account. Check that verification and password reset emails arrive.
+2. Connect a second desktop and confirm that an edit reaches it.
+3. Open a share link in a separate browser profile and check its permissions.
+4. Restart the services and confirm that the workspace remains available.
+
 See the [browser service operations reference](../../services/share-web/README.md) for storage and permission boundaries.
 
 ## Choose who can create an account
 
-A nonempty `DOHC_SIGN_UP_EMAILS` list keeps sign-up closed to approved email addresses and pending invites.
-List the approved addresses in `.env.self-host`, separated by commas.
-Include your own address before the first start:
+To restrict sign-up, list approved addresses in `DOHC_SIGN_UP_EMAILS` in `.env.self-host`.
+Separate addresses with commas. Include your own address before the first start.
+The server ignores case and surrounding spaces when it compares addresses.
 
 ```dotenv
 DOHC_SIGN_UP_EMAILS=you@your-domain.com,colleague@your-domain.com
 ```
 
-With a list, the server also accepts an address that has a pending invite.
-A pending invite exists when someone shares work with an email address that has no verified account on the server.
+With a nonempty list, the server also accepts addresses with pending invites.
+Sharing work with an address that has no verified account on the server creates a pending invite.
 Revoking that share removes the invite.
 
-The server ignores case and surrounding spaces when it compares addresses.
+With a list, the sign-up page asks for no name or password. The server emails a link where the person chooses both.
+Opening the link also verifies the address and signs out every session of the account.
+Until then, nobody can sign in to that account, and nobody else can set its display name.
+For an existing unverified account, select **Forgot your password?** to get the link.
 
-With a list, the sign-up page asks for no name or password.
-The server emails a link instead, and the person chooses their name and password there.
-Opening that link also verifies the address and signs out every session of the account.
-Until then, nobody can sign in to the account, and nobody else can choose the name other people see.
-An existing account that never verified its address works the same way: select **Forgot your password?** to get the link.
-When the server starts with a list, it signs out everyone whose email is not verified.
-To sign in again, they choose a password from an emailed link.
-People with a verified email stay signed in.
-Run one account service per database: an instance still running with open sign-up could issue new unverified sessions after this sign-out.
+Starting the server with a list signs out everyone whose email is unverified.
+To sign back in, they choose a password from an emailed link. Verified users stay signed in.
+Run only one account service per database. Another instance with open sign-up could issue new unverified sessions after this sign-out.
 
 Any other address gets a message that the server creates accounts only for approved or invited addresses.
 Share links need no account, so closed sign-up does not change them.
-The server checks eligibility when it creates the account.
-Removing an address from the list later does not remove its account.
-Revoking an invite after its account exists does not remove that account either.
-Run `node tools/self-host/bootstrap.mjs start` to apply a changed list without stopping the server.
-Compose recreates only `workspace-api` while `gateway`, `sync-relay`, and `share-web` keep running, and the gateway holds requests during that restart.
-Leave `DOHC_SIGN_UP_EMAILS` empty to open sign-up again.
+The server checks eligibility at account creation. Removing an address or revoking an invite later leaves the account intact.
+
+To reopen sign-up, leave `DOHC_SIGN_UP_EMAILS` empty.
+Run `node tools/self-host/bootstrap.mjs start` to apply list changes without stopping the server.
+Compose recreates only `workspace-api`. The gateway holds requests during the restart while `gateway`, `sync-relay` and `share-web` keep running.
 
 `workspace-api` asks `sync-relay` about pending invites over the internal Docker network.
 If the relay does not answer, an address outside the list gets a message to try again.
@@ -251,9 +242,9 @@ Both services must use the same `BETTER_AUTH_SECRET`.
 
 ### Offer Google, GitHub, and emailed sign-in links
 
-The sign-in page always offers **Email me a sign-in link** when the server can send email.
-A link works once, for 15 minutes, and opens a page with a **Sign in to dohc** button, so mail scanners that open links don't use it up.
-With a closed list, the server sends a link only to an address that already has an account or that it would admit.
+If the server can send email, the sign-in page always offers **Email me a sign-in link**.
+The link works once and expires after 15 minutes. It opens a page with a **Sign in to dohc** button so mail scanners won't use it up.
+With closed sign-up, only existing accounts and eligible addresses get a link.
 
 To add **Continue with Google** or **Continue with GitHub**, create an OAuth client with that provider.
 Use `${WORKSPACE_API_BASE_URL}/api/auth/callback/google` or `${WORKSPACE_API_BASE_URL}/api/auth/callback/github` as the redirect address.
@@ -273,14 +264,12 @@ A person who signs in this way has no password. To delete their account, they fi
 
 ## Keep server data on an attached disk
 
-To keep server data on an attached disk, set it up before the first start.
-You can then [move the server to a new host](self-host-recovery.md#move-to-a-new-host) by moving the disk.
-The disk holds the relay database with its files, the continuity record, the server's session host, and its copies of workspaces for automations and account access.
-It also holds the working space for [hourly snapshots](self-host-recovery.md#take-hourly-off-site-snapshots).
-A snapshot runs only while the disk has free space for two copies of the relay database, plus headroom for the relay's own writes.
-Caddy's certificates stay in a Docker volume on the host.
-Accounts stay in a Docker volume on the host too, unless you [keep them in an external Postgres](#keep-accounts-in-an-external-postgres).
-Docker names the accounts volume `<DOHC_DEPLOYMENT_NAME>_dohc_self_host_postgres`, which is `dohc-self-host_dohc_self_host_postgres` by default.
+Set up the disk before the first start. You can then [move the server to a new host](self-host-recovery.md#move-to-a-new-host) by moving the disk.
+
+- **The disk holds** the relay database and its files, the continuity record, the session host and workspace copies for automations and account access.
+  [Hourly snapshots](self-host-recovery.md#take-hourly-off-site-snapshots) also use the disk. They require free space for two copies of the relay database plus headroom for relay writes.
+- **The host keeps** Caddy's certificates in a Docker volume. Accounts also stay in a Docker volume unless you [keep them in an external Postgres](#keep-accounts-in-an-external-postgres).
+  The accounts volume is `<DOHC_DEPLOYMENT_NAME>_dohc_self_host_postgres`, or `dohc-self-host_dohc_self_host_postgres` by default.
 
 Mount the disk on the host, for example at `/mnt/dohc-data`, and make the mount persist across restarts.
 Create a deployment folder on the mounted disk with one folder for each kind of data.
@@ -299,17 +288,15 @@ Set the deployment folder in `.env.self-host`:
 DOHC_DATA_DIRECTORY=/mnt/dohc-data/dohc
 ```
 
-Name a folder on the disk, not the mount point.
-If the disk is not mounted, that folder is missing and the deployment fails to start.
-If a folder is missing, mount the disk. Never recreate the folders: a start on empty folders would create a new deployment.
-The setup and recovery commands add the data-disk Compose overlay when `DOHC_DATA_DIRECTORY` is set.
-Leave it empty to keep all data in Docker volumes on the host.
+Point `DOHC_DATA_DIRECTORY` at a folder on the disk below the mount point. If the disk isn't mounted, the folder is missing and startup fails.
+**Mount the disk if a folder is missing. Never recreate the folders.** Starting with empty folders would create a new deployment.
 
-Set `DOHC_DATA_DIRECTORY` before the first start, and do not change it afterward.
-Docker keeps a volume's storage from when it created the volume.
-If an existing volume keeps its data elsewhere, the setup and move commands refuse to start.
-Restore the previous setting. Never remove the volume: it holds the deployment's data.
-This guide does not move existing volumes onto a disk.
+Set `DOHC_DATA_DIRECTORY` before the first start and leave it unchanged.
+Setting it adds the data-disk Compose overlay to setup and recovery commands. Leave it empty to keep all data in Docker volumes on the host.
+
+Docker keeps the storage location it used when creating a volume. If an existing volume stores data elsewhere, setup and move commands refuse to start.
+Restore the previous setting. Never remove the volume. It holds the deployment's data.
+This guide doesn't cover moving existing volumes onto a disk.
 
 Then [start the server with `--first-start`](#first-start-with-a-data-disk-or-an-external-database).
 The disk setup passed when the check prints `[ok] data disk volumes` and `[ok] relay deployment on the data disk`.
@@ -372,12 +359,11 @@ Caddy trusts only the shipped Cloudflare IPv4 and IPv6 ranges and reads `CF-Conn
 It forwards the resolved address to the services for their per-address rate limits.
 From any other peer, Caddy ignores client-address headers and uses the connection's address.
 
-Give Cloudflare only the origin's IPv4 address through an A record.
-Do not configure an origin AAAA record.
-The Docker network is IPv4-only.
-IPv6 origin connections can arrive at Caddy from Docker's bridge gateway, losing the Cloudflare peer address.
-Those connections then share one address for rate limits.
-Cloudflare can still serve IPv6 visitors while connecting to the origin over IPv4.
+Give Cloudflare only the origin's IPv4 address through an A record. Do not add an origin AAAA record.
+Cloudflare can still serve IPv6 visitors over an IPv4 connection to the origin.
+
+The Docker network is IPv4-only. IPv6 connections can appear to come from Docker's bridge gateway.
+Caddy then loses the Cloudflare peer address, so those connections share one address for rate limits.
 
 Restrict inbound origin connections to Cloudflare's ranges using your provider's network firewall or Docker's `DOCKER-USER` chain.
 Docker's published-port rules run before ufw and firewalld rules.
@@ -386,16 +372,16 @@ An allowlist in ufw or firewalld alone can leave port 443 open.
 Otherwise, a visitor can bypass Cloudflare and choose their own client-address headers.
 Caddy ignores those forged headers, but a direct connection still bypasses Cloudflare's controls.
 
-Configure Cloudflare to bypass caching for all account, relay, and share responses, including responses marked `private, no-store`.
-Disable bot challenges for this hostname.
-The desktop app, the CLI, and agents with only a share link call it directly and cannot complete browser challenges.
-Cloudflare refuses a request body over 100 MB (100,000,000 bytes) on its Free and Pro plans.
-dohc accepts Collection files up to 100 MiB (104,857,600 bytes), so through Cloudflare a file over 100 MB fails to upload.
-A Cloudflare-only allowlist also admits other Cloudflare customers who point their zone at this origin.
-They can bypass your zone's WAF and bot rules, and can choose the client address the services use for rate limits, for example through a Worker.
-Use a custom, zone-specific Authenticated Origin Pulls certificate to restrict access to your zone.
-A Cloudflare Tunnel is another option.
-Certificate setup, Authenticated Origin Pulls, and Cloudflare Tunnel configuration are not covered here yet.
+Bypass caching for all account, relay and share responses, including those marked `private, no-store`.
+Disable bot challenges for this hostname. The desktop app, CLI and agents with only a share link call it directly and can't complete browser challenges.
+
+Cloudflare Free and Pro reject request bodies over 100 MB (100,000,000 bytes).
+dohc accepts Collection files up to 100 MiB (104,857,600 bytes), so files over 100 MB fail to upload through those plans.
+
+A Cloudflare-only allowlist also admits other Cloudflare customers who point their zone at your origin.
+They can bypass your zone's WAF and bot rules and choose the address used for rate limits, for example through a Worker.
+To restrict access to your zone, use a custom, zone-specific Authenticated Origin Pulls certificate. A Cloudflare Tunnel is another option.
+This guide doesn't cover certificate setup, Authenticated Origin Pulls or Cloudflare Tunnel configuration yet.
 This overlay does not change Caddy's certificate handling.
 
 The release reads `tools/self-host/cloudflare-proxies.caddy` locally and never fetches ranges at startup.
@@ -427,13 +413,15 @@ Set `DOHC_RELAY_APP_BACKEND_MAX_PARTICIPANTS_PER_GRANT` to change the default li
 Reading an app does not consume this limit. Uploads and write operations do. Workspace storage quotas still apply.
 The release includes the isolated app runtime. The release build checks its compiled child and Wasm dependencies before creating the image.
 
-To publish a local form without syncing the workspace, choose **… → Publish app** on the
-form widget. Sign in to the server and review the compiled app, list and fields.
-Choose **Publish app** to confirm. **Copy app link** gives you a link
-that anyone can use to submit. The form must use one generated create action
-with text fields. Visitors can submit while your computer is off. Open the
-home while signed in to receive submissions. Your local records stay on your
-computer and the server keeps a history of submissions.
+To publish a local form without syncing the workspace, use one generated create action with text fields.
+
+1. On the form widget, choose **… → Publish app**.
+2. Sign in to the server and review the compiled app, list and fields.
+3. Choose **Publish app** to confirm, then **Copy app link**.
+
+Anyone with the link can submit, even while your computer is off.
+Open the home while signed in to receive submissions.
+Local records stay on your computer. The server keeps a history of submissions.
 
 To share edits on the same link, choose **Update published app**.
 To stop access, choose **dohc → Settings → Published apps**, select the form and
@@ -554,13 +542,13 @@ To act on what a reviewer finds, [disable the published app](#disable-a-publishe
 ## Run automations on the server
 
 The self-host bundle enables server automations with `DOHC_RELAY_AUTOMATIONS=1`.
-Schedules, Group messages, and button presses trigger automations while the desktop app is closed.
-The workspace must have synced, and the server must be its automation host.
-In the desktop app, choose **This server** under **dohc → Settings → Automations → Schedules run on**.
-Automatically placed hosts move to the server at their next check-in, if the server has room.
-A computer the owner chose as host keeps that role until the owner changes it.
-Hosts recorded before automatic placement was introduced also stay where they are.
-Due times missed while no computer or server runs schedules do not run later.
+To run schedules, Group message triggers and button actions with the desktop app closed, first sync the workspace.
+Make the server its automation host. In the desktop app, choose **This server** under **dohc → Settings → Automations → Schedules run on**.
+
+- Automatically placed hosts move to the server at their next check-in if it has room.
+- A computer the owner chose stays the host until the owner changes it.
+- Hosts recorded before automatic placement stay where they are.
+- Missed runs don't run later if no computer or server was running schedules when they were due.
 
 Reserve additional disk space for each hosted workspace, about the size of that workspace again.
 A workspace stores up to 2 GiB unless you [change the limit](#workspace-storage-limit).
@@ -581,8 +569,8 @@ If it fails, inspect the sync-relay logs and verify disk space and the relay's p
 
 ### Collect a website form
 
-An incoming webhook can take a form on any website. Each response becomes a record in a private Collection.
-A form's address sits in the page, so anyone who loads the page can post to it. Make it a website form address so dohc limits what they can send.
+An incoming webhook can save form responses from any website as records in a private Collection (list).
+The form's address is in the page. Anyone who loads it can post to that address. Use a website form address to limit what they can send.
 
 1. In **dohc → Settings → Automations → Incoming webhooks**, choose **New webhook**.
 2. Turn on **Website form**.
@@ -607,20 +595,22 @@ A website form address works differently from a private one:
 
 The record's title is the webhook name followed by the first of `title`, `subject`, `summary`, `event`, `name`, or `email` that has a value.
 The record keeps the response as text. For a website form, that is only the fields you listed.
-Without a script, the browser shows the webhook's JSON answer after submitting.
-A script on the page can send the same fields with `fetch` and read the answer: `202` when dohc accepted the response, `429` past a limit.
-Send them form-encoded, as `new URLSearchParams(new FormData(form))`, with no custom headers. dohc refuses a `FormData` body, and a JSON body needs a preflight that the address doesn't answer.
-Each webhook takes 500 deliveries a day.
-dohc doesn't check that a person, rather than a script, filled in the form.
-A script that changes networks can still send junk records up to the daily limit.
-Rotate the address in **Settings → Automations → Incoming webhooks** to stop it.
+
+Without a script, the browser shows the webhook's JSON response.
+To submit with `fetch`, send form-encoded fields as `new URLSearchParams(new FormData(form))` without custom headers.
+dohc refuses a `FormData` body. JSON needs a preflight the address doesn't answer.
+Your script can read the result. `202` means accepted and `429` means a limit was exceeded.
+
+Each webhook accepts 500 deliveries a day. dohc doesn't check whether a person filled in the form.
+A script that changes networks can send junk records up to the daily limit.
+To stop it, rotate the address in **Settings → Automations → Incoming webhooks**.
 To change a website form's fields, create a new webhook and delete the old one.
 
 ### Turn server automations off
 
-Turning off automations deletes their server copies at startup, with each copy's claims and run history.
-Save a private deployment archive first if you need that history.
-The bundle cannot restore or view archived run history.
+**Save a private deployment archive first if you need run history.**
+Turning off automations deletes their server copies at startup, including claims and run history.
+The bundle can't restore or display archived run history.
 
 Set `DOHC_RELAY_AUTOMATIONS=0` in `.env.self-host`.
 Apply the setting without stopping the rest of the deployment:
@@ -733,9 +723,11 @@ curl -X PUT "http://sync-relay:1788/internal/account-plans/$USER_ID" \
   -d '{"planName":"Studio","storageQuotaBytes":5368709120,"maxWorkspaces":3,"maxPublications":3,"updatedAtMs":1765960000000}'
 ```
 
-A `null` limit is unlimited. `GET` reads the account's plan, and `DELETE` (passing `updatedAtMs` as a query parameter or JSON body) returns the account to the defaults.
-Each change carries `updatedAtMs`, and the server refuses one older than the plan it holds—or a different change at the same `updatedAtMs`—with `409 conflict`, so a late retry cannot undo a newer change.
-Deleting the account removes its plan. The request log records these routes without the account ID.
+Use `null` for an unlimited value. `GET` reads the plan. `DELETE` restores the defaults and needs `updatedAtMs` in the query or JSON body.
+
+Each change carries `updatedAtMs`. The server returns `409 conflict` for older changes or a different change with the same `updatedAtMs`.
+This prevents late retries from undoing newer changes. Deleting the account removes its plan.
+The request log omits the account ID on these routes.
 
 ## Live editing limits
 
@@ -765,12 +757,14 @@ The session host's document state and OS socket buffers use memory outside these
 The relay refuses an edit whose document state and new edit total more than 16 MiB, or whose check needs more than the 128 MiB pool.
 When a check runs out of heap, the relay refuses the edit as too large and keeps running.
 A check that must wait for room gets a retry.
-An owner's refused edit is kept unapplied, and that document's later owner edits wait behind it.
-The owner can save a recovery copy of refused edits, even ones kept in an earlier copy of the workspace.
-If this build has not migrated that earlier copy, the session host copies it into `.recovery` in its data folder and migrates the copy.
-That needs free space of twice the earlier copy's size. The session host removes the copy after the save, or after one idle minute.
-The session host also checks a document before it starts live editing on it.
-When that check runs out of heap, the document shows Stopped by the server until its owner chooses Resume.
+
+An owner's refused edit stays unapplied and blocks later owner edits to that document.
+The owner can save a recovery copy of refused edits, including those kept in an earlier workspace copy.
+If this build hasn't migrated that earlier copy, the session host copies it into `.recovery` in its data folder and migrates the copy.
+This requires twice the earlier copy's size in free space. The session host removes the copy after the save or one idle minute.
+
+The session host also checks each document before live editing begins.
+If this check runs out of heap, the document shows Stopped by the server until its owner chooses Resume.
 
 These limits fit 20 people with three documents open each, with capacity left for owners and other devices.
 They remain provisional until measured on your deployment.
@@ -898,7 +892,10 @@ Keep the old key until then. A secret whose key you remove stops working until i
 
 ### Upgrade the server
 
-Each server release serves a range of relay API versions, and `GET /ready` on the relay reports it as `apiVersions`.
+**Before upgrading, back up any Direct messages you want to keep.** This release permanently deletes stored Direct messages and attachments.
+Check that your clients no longer use Direct messages. See the deletion details below.
+
+Each server release supports a range of relay API versions. `GET /ready` on the relay reports it as `apiVersions`.
 A desktop newer than that range tells its user that the server runs an older version of dohc.
 Upgrade the server to serve that desktop again.
 
@@ -940,15 +937,20 @@ node tools/self-host/bootstrap.mjs upgrade --image ghcr.io/dohchq/dohc-self-host
 
 If you built the image from source or pinned a specific tag, pass that image name instead.
 
-The upgrade checks that the image is loaded, saves the previous configuration privately, updates `DOHC_IMAGE`, and runs the deployment check without stopping unchanged services.
-If the release changed a gateway Caddyfile, Cloudflare trust file, or app certificate (or on the first upgrade from a release before gateway config hashing), it recreates `gateway` first (a brief interruption on ports 80 and 443).
-Otherwise `gateway` and `postgres` keep running untouched.
-Database migrations run before the application containers recreate; if a release includes a schema change incompatible with the older API, sign-in can fail briefly until `workspace-api` finishes recreating.
-Compose then recreates only the services whose image or settings changed (`workspace-api` and `sync-relay`, then `share-web`).
-The gateway holds and retries incoming requests for up to 30 s while a backend restarts, and internal calls from `share-web` and `workspace-api` retry connection errors across the handover.
-Because `sync-relay` is a single SQLite writer, its restart or SQLite migration has a brief handover of a few seconds (or longer if a release builds an index over a large relay log).
-Live editing connections reconnect once the new relay listens.
-If the configuration has no `DOHC_SHARE_WEB_SESSION_SEAL_KEY`, the upgrade adds one. With it, open share pages go on working when the server restarts.
+The upgrade checks that the image is loaded, saves the previous configuration privately, updates `DOHC_IMAGE` and checks the deployment.
+Unchanged services keep running.
+
+1. Database migrations run first. If the new schema is incompatible with the older API, sign-in can fail until `workspace-api` finishes restarting.
+2. If a gateway Caddyfile, Cloudflare trust file or app certificate changed, the upgrade recreates `gateway` before the application containers. This briefly interrupts ports 80 and 443.
+   The same happens on the first upgrade from a release before gateway config hashing. Otherwise `gateway` and `postgres` keep running untouched.
+3. Compose recreates only services with changed images or settings (`workspace-api` and `sync-relay`, then `share-web`).
+
+During a backend restart, the gateway holds and retries incoming requests for up to 30 s.
+Internal calls from `share-web` and `workspace-api` retry connection errors during the switch.
+The single SQLite writer, `sync-relay`, usually needs a few seconds to restart or migrate SQLite. Building an index over a large relay log can take longer.
+Live editing reconnects once the new relay listens.
+
+If `DOHC_SHARE_WEB_SESSION_SEAL_KEY` is missing, the upgrade adds it so open share pages keep working across restarts.
 If the upgrade fails, preserve the data and follow the recovery procedure.
 
 ### Request logs
@@ -959,13 +961,13 @@ A line names the route's pattern, never the address that was requested, so link 
 It also omits the caller's IP address and every header.
 A path that matches no route logs as `unmatched`, a request to a published app as `app`, and the relay's service-to-service traffic as `replication`.
 
-Docker keeps each service's newest lines up to a size (`logging` in `docker-compose.self-host.yml`): 50 MB for `sync-relay`, 20 MB for `share-web` and 10 MB for `workspace-api`.
-The sizes are chosen so a lightly used server keeps about a week of lines.
-Retention is by size, not age: a quieter server keeps lines for longer, and a busier one for less.
-The gateway writes no request lines; Docker keeps its newest 50 MB of other messages.
+Docker keeps the newest 50 MB for `sync-relay`, 20 MB for `share-web` and 10 MB for `workspace-api`.
+The gateway writes no request lines. Docker keeps its newest 50 MB of other messages.
+These limits keep about a week of lines on a lightly used server, longer on a quieter one and less on a busy one.
 Recreating a container deletes its lines.
-To keep more or less, change `max-size` and `max-file` there.
-The lines still show when each route was used, such as when a share link was opened, so keep them only as long as you need them.
+
+To adjust retention, change `max-size` and `max-file` under `logging` in `docker-compose.self-host.yml`.
+Keep logs only as long as necessary. They still show when each route was used, including when someone opened a share link.
 
 ### Report stored bytes
 
@@ -985,9 +987,9 @@ The command refuses a stopped relay, because a read-only mount cannot create the
 
 ### Stored Direct messages are deleted on upgrade
 
-dohc no longer has Direct messages between two accounts. Chats with people in a workspace are unaffected.
-The first time this release opens the relay database (`sync-relay.sqlite`), it permanently deletes every Direct message and attachment the server stored, with their conversations, blocks and queued alerts.
-This cannot be undone. Any relay command from this release that opens the database for writing runs the deletion, not only starting the server.
+The first time this release opens the relay database (`sync-relay.sqlite`), it permanently deletes every stored Direct message and attachment, along with conversations, blocks and queued alerts. **This cannot be undone.**
+Any relay command from this release that opens the database for writing triggers deletion, even before server startup.
+dohc no longer has Direct messages between two accounts. Workspace chats are unaffected.
 
 - To keep a copy, take a backup before you upgrade, as [Upgrade the server](#upgrade-the-server) describes. Backups and snapshots taken earlier still hold the messages until you delete them or they expire.
 - Before upgrading, make sure your clients no longer use Direct messages. Older clients show errors on those screens.
@@ -1010,21 +1012,21 @@ A backup from before the upgrade is a copy to recover files from, not a way back
 
 ## Delete a server account
 
-A signed-in person can preview deletion with `POST /api/auth/account/deletion-preview`.
-The preview lists the email, server origin, owned workspace IDs, stored bytes, and counts of shares and grants.
-It returns a preview token that expires after five minutes.
+Deletion removes the server account, its owned workspaces and all their files, data, shares, apps, chats and history.
 
-Send the token and account password as `{"previewToken":"...","password":"..."}` to `POST /api/auth/account/delete`.
-The preview returns `passwordRequired: true`.
-The server verifies the password before recording deletion and rate limits attempts like password sign-in.
-An incorrect or missing password refuses deletion, including for sessions created through device approval.
-If the preview changed, request another preview before continuing.
-Share-link and app credentials cannot delete a server account.
+- Local copies stay on each device.
+- Received shares end. Their local copies remain readable.
+- Contributions to other people's workspaces stay in their history and discussion, including stored authorship snapshots.
 
-Deletion removes the server account, its owned workspaces, and their files, data, shares, apps, chats, and history.
-Local copies remain on each device.
-Received shares end, and their local copies remain readable.
-Contributions to another person's workspace stay in that workspace's history and discussion, including their stored authorship snapshots.
+Share-link and app credentials cannot delete a server account. To delete your account while signed in, follow these steps.
+
+1. Request a preview with `POST /api/auth/account/deletion-preview`.
+2. Check the email, server origin, owned workspace IDs, stored bytes and counts of shares and grants.
+   The preview returns `passwordRequired: true` and a token that expires after five minutes. If the preview changes, request another before continuing.
+3. Send the token and account password as `{"previewToken":"...","password":"..."}` to `POST /api/auth/account/delete`.
+
+The server verifies the password before recording deletion and applies the same rate limits as password sign-in.
+An incorrect or missing password blocks deletion, even for sessions created through device approval.
 
 Deletion first blocks account access, then removes server data.
 If another service is unavailable, deletion stays pending and account sessions remain blocked.
@@ -1039,7 +1041,10 @@ An empty list opens sign-up; keep at least one address if you want sign-up close
 
 ## Disable a published app
 
-If a published app is unsafe, run this command from the deployment bundle directory on the server:
+If a published app is unsafe, find its publication ID in the owner's publication list or the app URL's `app` parameter.
+Disabling it also puts the owner's app publishing on hold on this server. The owner sees the reason and cannot reactivate that publication.
+
+Run this command from the deployment bundle directory on the server. The `sync-relay` container already has the continuity volume it needs.
 
 ```sh
 docker compose --env-file .env.self-host -f docker-compose.self-host.yml exec -T sync-relay \
@@ -1047,13 +1052,10 @@ docker compose --env-file .env.self-host -f docker-compose.self-host.yml exec -T
   --publication-id PUBLICATION_ID --reason "Phishing reported and confirmed"
 ```
 
-Use the publication ID from the owner's publication list or the app URL's `app` parameter.
-The takedown worked when the command prints `Disabled publication` with that ID and exits with status 0.
-The command disables that one publication. The owner sees the reason and cannot reactivate that publication.
-The relay records the actor as "operator", the time, and the reason durably.
-It immediately refuses serving, new launches, and writes, including requests from existing launches.
+On success, the command prints `Disabled publication` with that ID and exits with status 0.
+The relay durably records the actor as "operator", the time and the reason.
+It immediately refuses serving, new launches and writes for that publication, including requests from existing launches.
 
-The takedown also holds app publishing for the owner's account on this server.
 While the hold is on, the relay refuses every new publication and republication from that account.
 That includes the same app on a new share link, an edited copy, and the app in another workspace.
 The owner's other publications keep serving, including copies of the same app published before the takedown.
@@ -1078,7 +1080,6 @@ Use Compose's `--env-file`, `-f`, or `--project-name` options when selecting a c
 Exit codes are 0 for success, 2 for bad input, 3 for not found, and 1 for connection or operation failures.
 The operator socket requires a secret from `/continuity/publication-operator.secret`, beside the deployment configuration.
 The relay creates this file with mode 0600. The takedown command reads it automatically.
-Run the command with access to the continuity volume.
 
 The client times out after 10 seconds. Retries preserve the first takedown record.
 A retry after a lift holds the owner's app publishing again.

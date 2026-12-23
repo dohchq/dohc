@@ -77,9 +77,9 @@ export const canvases: Canvas[] = [
     paper: "Paper",
     arrows: [["planner", "guests"]],
     room: [
-      { who: "Maya", text: "Who can grab the keys at 4?", time: "10:12" },
-      { who: "Nina", text: "I can! My flight lands at noon.", time: "10:14" },
-      { who: "Leo", text: "I'll send my deposit tonight. Meet at the flat at 6?", time: "10:16" },
+      { who: "Maya", text: "Who can pick up the keys at 4?", time: "10:12" },
+      { who: "Nina", text: "I can! I land at noon.", time: "10:14" },
+      { who: "Leo", text: "I'll pay my deposit tonight. Meet at the flat at 6?", time: "10:16" },
       { who: "Maya", text: "Yep. Bring a jacket for the lookout.", time: "10:17" },
     ],
     widgets: [
@@ -92,9 +92,9 @@ export const canvases: Canvas[] = [
         lines: [
           "First night",
           "Friday, May 7",
-          "Pick up keys at 4",
+          "Pick up the keys at 4",
           "Meet at the flat at 6",
-          "Walk to the lookout for sunset",
+          "Walk to the lookout at sunset",
           "Pizza on the way back",
         ],
       },
@@ -213,7 +213,7 @@ export const words = {
   removed: "Removed {name} from this canvas only.",
   undo: "Undo",
   emptyTitle: "New canvas",
-  emptyBody: "Use + to add a note, list or app.",
+  emptyBody: "Choose + to add a note, list or app.",
   newNote: "Start writing…",
   roomPlaceholder: "Message the Room…",
   library: "Library",

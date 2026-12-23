@@ -1,8 +1,6 @@
 # Back up and recover a self-hosted server
 
-Start with the table below to choose between saving a backup, recovering files, and moving your server.
-
-Run commands from your self-host release folder or the repository root. Use the same environment file and Compose overrides as the running server.
+Run commands from your self-host release folder or the repository root. Use the running server's environment file and Compose overrides.
 
 ## Choose the recovery operation
 
@@ -17,20 +15,22 @@ Run commands from your self-host release folder or the repository root. Use the 
 | `salvage` | Exports settled tracked file contents from an old snapshot | Creates ordinary files; does not restore a running deployment |
 | `move.mjs` | Starts the deployment on a new host from its attached data disk | Requires the data-disk layout; accounts move separately unless they are in an external database |
 
-The server refuses an older database because it could restore access that was revoked later.
-To detect one, the relay keeps a continuity record outside its database volume.
+The server refuses older databases because they can restore revoked access.
+To detect a rollback, the relay keeps a continuity record outside its database volume.
 Every accepted change advances that record, including permission changes and schema migrations.
 
-Never replace current continuity with an older archived copy.
-An archive does not prove that its server accepted no later work.
-Losing the original continuity prevents supported deployment restoration.
+**Never replace current continuity with an older archived copy.** An archive can't prove that the server accepted no later work.
+Without the original continuity record, you can't restore the deployment through a supported procedure.
 You can still salvage available file contents from a completed relay snapshot.
 
 ## Establish the recovery point
 
-Keep the old server stopped and keep clients away from the replacement until you know which stores survived.
-Record the failed storage, the last known successful changes and revocations, and the snapshot's namespace, generation, stamp and creation time from `verify`.
-Record the account database and live-host volume separately. Neither follows the relay stamp.
+Keep the old server stopped and clients off the replacement until you know which stores survived.
+Record the following separately.
+
+- Which storage failed and the last known successful changes and revocations
+- The snapshot's namespace, generation, stamp and creation time from `verify`
+- The account database and the live-host volume. Neither follows the relay stamp.
 
 | What survived | What you can recover |
 | --- | --- |
@@ -39,60 +39,58 @@ Record the account database and live-host volume separately. Neither follows the
 | Snapshot alone, or uncertainty about which copy is current | Keep the deployment offline. [Salvage portable files](#salvage-portable-files-from-an-old-snapshot) as of the latest successful snapshot you can verify. |
 | Current accounts, with a new and empty relay | [Copy the work from an owner's computer](#bring-work-back-from-an-owners-computer). The server's sharing setup is gone. |
 
-An hourly schedule sets no upper bound on lost work. Uploads can fail, and even a snapshot taken seconds ago can predate a submitted order or a revoked invitation.
-An older account database can restore a signed-out session or lose the account that owns a workspace.
-Do not pair it with a repaired relay. Matching an email address does not establish the original account ID.
+**Hourly snapshots don't limit how much work you can lose.** Uploads can fail. Even a snapshot taken seconds ago can predate an order or a revoked invitation.
+
+Do not pair an older account database with a repaired relay. The older database can restore a signed-out session or lose the account that owns a workspace.
+Matching an email address does not establish the original account ID.
 
 After an interrupted write, start the relay normally.
 It checks the committed database and updates its continuity record.
 An unacknowledged write that committed may be kept.
 The relay confirms continuity before returning a write or serving its result.
-An older database still refuses startup, including a backup from before the last acknowledged write.
-If startup still refuses, preserve its volumes.
-Offline salvage requires an earlier completed relay snapshot; it cannot read the failed deployment or its archive directly.
+The relay still refuses to start with an older database, including a backup from before the last acknowledged write.
+If startup fails, preserve the volumes.
+Offline salvage needs an earlier completed relay snapshot. It can't read the failed deployment or its archive directly.
 
-Automation copies live in `dohc_self_host_host_data`, alongside their engine databases and run history.
-A relay snapshot does not include their pending claims, schedule marks, or Group coverage.
-Preserve this volume in a private archive before maintenance.
-The bundle cannot restore or view archived run history.
-The server can rebuild workspace files from the relay after a copy is lost or its sync identity changes.
-A rebuilt copy cannot recover pending claims or Undo for earlier runs from those files.
-Due times missed while no computer or server runs schedules do not run later.
-Missed schedules produce a skipped-schedule notice; Group triggers start from the rejoin.
+Before maintenance, preserve `dohc_self_host_host_data` in a private archive.
+It holds automation copies, their engine databases and run history.
+The bundle can't restore or display archived run history.
+A relay snapshot omits pending claims, schedule marks and Group coverage.
+
+If a copy is lost or its sync identity changes, the server can rebuild workspace files from the relay.
+Those files can't recover pending claims or Undo for earlier runs.
+If no computer or server runs schedules when a run is due, it won't run later.
+Missed schedules produce a skipped-schedule notice. Group triggers start from the rejoin.
 These rules do not make an older relay snapshot safe to restore.
 
-If the server starts with empty host data and keeps its relay data, it rebuilds its copies from the relay.
-The server loses this work with the host data:
+If host data is empty at startup but relay data survives, the server rebuilds its copies from the relay.
+Losing host data means losing the following work.
 
 - Run history, and Undo for runs on the server.
 - Changes from automation runs that the server may not have sent to the relay.
-  After the rebuild, each such run shows as failed in its automation's run history for 30 days.
-  The owner also gets one Notice for each automation with such runs, with how many runs it has.
-  Some of these changes may have reached the relay, so check the records those runs changed before you run the automation again.
-  Try again does not run these runs.
-  If the rebuilt server already ran one of them again, run history shows how that run went.
+  After the rebuild, each such run appears as failed in its automation's run history for 30 days.
+  The owner gets one Notice per affected automation with the number of runs.
+  Some changes may have reached the relay. Check the affected records before running the automation again.
+  Try again skips these runs. If the rebuilt server already repeated a run, its outcome appears in run history.
 - Button presses that the server accepted but had not finished.
   Each of these presses ends instead of running again.
   A press may have made some of its changes, so check them before pressing again.
 
-An older host data archive does not get this protection.
-Its copies lack the claims made after the archive, so presses accepted since then can run twice.
-Do not put an older host data archive in place of newer host data.
+**Never replace newer host data with an older archive.**
+An older archive lacks this protection. Its copies lack later claims, so button presses accepted since the archive can run twice.
 
 ## Keep a diverged live-editing copy
 
-The server keeps a copy of each workspace that has live documents in `dohc_self_host_host_data`.
+Before changing anything, preserve `dohc_self_host_host_data` in a private archive. Keep the `<store>.diverged` marker.
+
+The server keeps a copy of each workspace with live documents in this volume.
 Each copy is a store directory named by a 64-character hash.
 If a copy no longer matches the relay, the server stops live editing for that workspace.
-The relay log then names the store and the workspace.
-The server writes a `<store>.diverged` marker file beside the store.
-The marker keeps the store detached after a restart.
-Recovery is not automatic yet.
-The store and every live edit in it stay unchanged.
-Preserve the volume in a private archive before you change anything.
-Keep the marker.
-Without it the next relay start attaches the store again.
-The server checks the copy against the relay before anyone can edit, finds that it still diverges, and writes the marker again.
+The relay log names the store and workspace. The server writes the marker beside the store.
+The store and all its live edits stay unchanged. Recovery isn't automatic.
+
+The marker keeps the store detached across restarts. Without it, the next relay start reattaches the store.
+Before anyone can edit, the server checks the copy against the relay, detects the mismatch and writes the marker again.
 Deleting the owner's server account removes the store and its marker.
 
 ## Save a relay snapshot
@@ -111,14 +109,15 @@ For a different operator UID, grant both identities access through a private gro
 Do not make the backup directory publicly readable or writable.
 
 The command stops the selected Compose project before taking the snapshot.
-It resumes only services that were running before a successful snapshot.
-Preflight failures leave running services unchanged.
-Failures after the services stop leave them stopped for inspection.
-The snapshot contains `relay.sqlite`, `manifest.json` and a `dataset-blobs` folder with the Collection files the database names.
-Keep them together.
-`check-backup` reads each Collection file in full and compares it with the SHA-256 the database records for it.
-Protect snapshot storage against unauthorized writes as well as reads.
-Anyone who can rewrite a snapshot can define the relay contents restored from it.
+
+- On success, it restarts only services that were running before the snapshot.
+- If preflight checks fail, running services stay up.
+- If a failure occurs after services stop, they stay stopped for inspection.
+
+Keep `relay.sqlite`, `manifest.json` and the `dataset-blobs` folder together. The folder holds the Collection files the database names.
+`check-backup` reads each Collection file in full and compares it with the SHA-256 recorded in the database.
+Protect snapshots against unauthorized reads and writes. Anyone who can rewrite a snapshot can control the relay contents restored from it.
+
 If SQLite journals remain after an unclean shutdown, backup refuses before copying data.
 Try a normal start and clean stop only if continuity permits it.
 Otherwise, preserve a private deployment archive for further recovery work.
@@ -139,10 +138,9 @@ The shared configuration reader includes the private-network and data-disk overl
 
 ## Take hourly off-site snapshots
 
-The `relay-snapshot` service copies the relay database every hour while the server keeps running.
-It opens the database read-only and does not mount continuity.
-It encrypts each copy and uploads it to an S3-compatible bucket, such as Cloudflare R2 or Amazon S3.
-The service stays off until you configure the bucket.
+To enable `relay-snapshot`, configure a bucket. Until then, the service stays off.
+Every hour, it copies the running relay's database, encrypts the copy and uploads it to an S3-compatible bucket such as Cloudflare R2 or Amazon S3.
+It opens the database read-only and never mounts continuity.
 
 The first snapshot of each UTC day goes under the `daily/` prefix, and the others under `hourly/`.
 The job never deletes snapshots, so lifecycle rules control how long each prefix keeps them.
@@ -190,14 +188,14 @@ Cloudflare R2 uses the region `auto`.
 node tools/self-host/bootstrap.mjs start
 ```
 
-The job takes the first snapshot after the relay is healthy, then one every hour.
-If a snapshot fails, the job tries again after 5 minutes. It doubles the wait after each further failure, up to an hour.
-Each upload uses a new object name, `hourly/NAMESPACE/FILE` or `daily/NAMESPACE/FILE`, where `NAMESPACE` is the deployment's namespace.
-The storage provider can read each object name, which holds the deployment's namespace, the time and the stamp.
-The stamp counts the relay's accepted writes.
-The job uploads each snapshot in parts of 64 MiB, one at a time.
-An interrupted upload leaves no object under its name.
-If a daily snapshot fails, the next successful snapshot that day goes under `daily/` instead.
+The first snapshot starts once the relay is healthy. The job runs hourly after that.
+On failure, it retries after 5 minutes and doubles the wait after each further failure, up to an hour.
+If a daily snapshot fails, the next successful snapshot that day goes under `daily/`.
+
+Each upload gets a new name, `hourly/NAMESPACE/FILE` or `daily/NAMESPACE/FILE`.
+Your storage provider can see the deployment's namespace (`NAMESPACE`), time and stamp in the name.
+The stamp counts accepted relay writes.
+The job uploads one 64 MiB part at a time. An interrupted upload leaves no object under its name.
 
 ### Move an existing bucket to the two prefixes
 
@@ -221,23 +219,22 @@ It keeps this record in the `dohc_self_host_snapshots` volume, so restarts do no
 With a [data disk](self-host.md#keep-server-data-on-an-attached-disk), that volume is the `snapshots` folder on the disk.
 If the job cannot save the record, for example because that disk is full, each restart of the job can send one more failure email.
 
-Each snapshot is copied there before it is encrypted, usually on the same disk as the relay database.
-Before it copies, the job checks free space on the relay's disk and on the disk that holds the snapshots folder.
-Each disk needs twice the relay database's size, plus headroom for the relay's own writes.
-The disk that holds the snapshots folder also needs room for the Collection files, which each package holds in full.
-The headroom is the database's size, capped at a tenth of the disk and never less than 1 GiB.
-With less, the job takes no snapshot and sends the failure email, so a snapshot never takes the relay's space.
-Only one snapshot runs at a time.
-If a manual `snapshot` command is running when the hourly snapshot starts, the hourly snapshot fails and sends the usual failure email.
+Before encryption, the job copies each snapshot to the snapshots folder, usually on the relay database's disk.
+It checks free space on both the relay disk and the disk holding the snapshots folder.
 
-The job cannot email you when it stops.
-A setting it refuses also stops it before the first snapshot, and Docker restarts it again and again without an email.
-The heartbeat URL detects both.
-The job requests that URL after each successful snapshot.
-Configure the monitoring service to alert you when the requests stop.
+- Each disk needs twice the relay database's size, plus headroom for the relay's own writes.
+- Headroom equals the database's size, capped at a tenth of the disk and never less than 1 GiB.
+- The snapshots disk also needs room for all Collection files. Each package includes them in full.
 
-Online snapshots need the running relay.
-While the relay is stopped, the job fails; use `backup` instead.
+If either disk has less space, the job skips the snapshot and sends the failure email. A snapshot never takes the relay's space.
+Only one snapshot runs at a time. If a manual `snapshot` is in progress, the hourly snapshot fails and sends the usual failure email.
+
+Configure your monitoring service to alert you when heartbeat requests stop.
+The job requests the heartbeat URL after each successful snapshot.
+A stopped job can't email you. If the job refuses a setting, it stops before the first snapshot. Docker repeatedly restarts it without an email.
+The heartbeat detects both failures.
+
+Online snapshots need a running relay. While it's stopped, the job fails. Use `backup` instead.
 Read the job's log for each result:
 
 ```sh
@@ -246,33 +243,36 @@ docker compose --env-file .env.self-host -f docker-compose.self-host.yml --profi
 
 ## Keep the snapshot key away from the server
 
-The bootstrap command writes `DOHC_SNAPSHOT_KEY` to `.env.self-host`.
-Every snapshot is encrypted with this key, using AES-256-GCM over the database and its manifest.
-Copy the key to a password manager or other storage that does not depend on this server.
+Copy `DOHC_SNAPSHOT_KEY` from `.env.self-host` to a password manager or other storage independent of this server.
 If you lose the key, you cannot open any snapshot encrypted with it.
-The hourly job, `snapshot` and `verify` refuse to run without it.
-A deployment without snapshots does not need it.
+
+The bootstrap command writes this key. Every snapshot uses it to encrypt the database and manifest with AES-256-GCM.
+The hourly job, `snapshot` and `verify` refuse to run without it. Deployments without snapshots don't need it.
 If you replace the key, keep the old key until the `daily/` lifecycle rule deletes its snapshots, 30 days later.
 
 ## Save an encrypted snapshot locally
+
+The parent directory must allow UID 1000 to write, as for a relay snapshot.
+The destination directory can already exist. Each run adds a file and never replaces one.
 
 ```sh
 node scripts/self-host/recovery.mjs snapshot /srv/dohc-backups/offsite
 ```
 
-The command writes the same encrypted package that the hourly job uploads.
-It worked when it prints `Relay snapshot saved:` and the new file's path.
-The services keep running.
-It makes the same free-space check as the hourly job.
-If the hourly job is taking a snapshot, the command refuses. Run it again after that snapshot finishes.
-The directory can already exist; each run adds a new file and never replaces one.
-A file ending in `.partial` is an incomplete copy.
-The directory parent needs the same UID 1000 write access as a relay snapshot.
+The command uses the hourly job's free-space check and writes the same encrypted package while services keep running.
+If an hourly snapshot is in progress, the command refuses. Retry after it finishes.
+
+On success, look for `Relay snapshot saved:` and the new file's path.
+A file ending in `.partial` is incomplete.
 
 ## Verify an encrypted snapshot
 
-Download an off-site snapshot with your storage provider's tools first.
-Then decrypt and check it into a new directory:
+First download the off-site snapshot with your storage provider's tools.
+On a replacement host, load the release image and restore `.env.self-host` before you verify.
+If only the snapshot key survived, [create the configuration](self-host.md#create-the-configuration) on the new host.
+Set `DOHC_SNAPSHOT_KEY` in the new `.env.self-host` to the key you kept.
+
+Decrypt and check the snapshot in a new directory. **Restrict access to it. The output is unencrypted.**
 
 ```sh
 node scripts/self-host/recovery.mjs verify /srv/dohc-backups/relay-check \
@@ -285,12 +285,9 @@ It also checks the database checksum, SQLite integrity and the manifest.
 It reports the snapshot's namespace, generation, stamp, time and release.
 The new directory contains `relay.sqlite`, `manifest.json` and, when the relay holds Collection files, `dataset-blobs`.
 Use it with `check-backup`, `restore` or salvage like a relay snapshot.
-Its contents are unencrypted. Restrict the directory. Before removing it, keep a complete protected copy of the snapshot and the key needed to open it.
+Before removing the directory, keep a complete protected copy of the snapshot and the key needed to open it.
 
 Verification runs without network access and mounts no deployment volume.
-On a replacement host, load the release image and restore `.env.self-host` before you verify.
-If only the snapshot key survived, [create the configuration](self-host.md#create-the-configuration) on the new host.
-Then set `DOHC_SNAPSHOT_KEY` in the new `.env.self-host` to the key you kept.
 
 An hourly snapshot does not include authentication, live-host data, configuration or continuity.
 Server accounts are stored in Postgres and need a separate backup.
@@ -306,31 +303,35 @@ Work that the server accepted after the snapshot can be lost with the server.
 Use the original host, environment file, authentication store and live-host data.
 Preserve the original continuity volume and server secrets.
 
+After an interrupted write, start the relay once to settle continuity before backup, check-backup or restore.
+Then stop it cleanly. If the relay database is missing or corrupt, the relay can't start. Restore without this step.
+
+The snapshot stamp and nonce must match the current continuity record. Newer accepted work rules out repair from that snapshot.
+
 ```sh
 node scripts/self-host/recovery.mjs check-backup /srv/dohc-backups/relay-before-upgrade
 node scripts/self-host/recovery.mjs restore /srv/dohc-backups/relay-before-upgrade
 ```
 
-After an interrupted write, start the relay once to settle continuity before backup, check-backup or restore.
-Then stop it cleanly.
-If the relay database is missing or corrupt, the relay can't start, so restore without this step.
-The check requires the snapshot stamp and nonce to equal the current continuity record.
-Newer accepted work makes that snapshot unsuitable for repair.
-The check passed when it prints `Relay snapshot matches current independent continuity.`
-The restore command checks the copied candidate before replacing any existing relay files.
-It copies in the snapshot's Collection files that are missing or changed on disk, checking each one, before it replaces the database.
-It preserves replaced database and SQLite side files under `/data/recovery-<id>`, with links to the Collection files that were on disk.
-It leaves the services stopped and reports that directory.
-The repair worked when it prints `Relay snapshot restored. Previous files:` and that directory.
-Start the deployment through its normal launcher after inspecting the result.
+A successful check prints `Relay snapshot matches current independent continuity.`
 
-If the operation is interrupted, preserve the reported recovery directory and all volumes.
-Do not move a saved WAL file beside a different database.
-Do not remove continuity to make startup succeed.
+The restore command checks the copied candidate before replacing any relay files.
+It checks and copies each missing or changed Collection file from the snapshot before replacing the database.
+It saves the replaced database and SQLite side files under `/data/recovery-<id>`, with links to the Collection files that were on disk.
+
+Services stay stopped. On success, look for `Relay snapshot restored. Previous files:` and the recovery directory.
+Inspect the result, then start the deployment through its normal launcher.
+
+If interrupted, preserve the reported recovery directory and all volumes.
+Never move a saved WAL file beside a different database. Never remove continuity to force startup.
+
 The restore command never replaces the authentication store or live-host volume.
 Those stores can advance independently and need separate recovery guarantees.
 
 ## Preserve a complete private archive
+
+Restrict the archive to the server operator. It contains workspace contents, credentials, private keys and server secrets.
+Do not extract an old archive over a running deployment. Restoring old authentication or continuity can revive revoked access.
 
 ```sh
 node scripts/self-host/recovery.mjs archive /srv/dohc-backups/deployment-before-upgrade
@@ -345,22 +346,18 @@ It leaves out the [APNs auth key](self-host.md#send-iphone-alerts), and `archive
 Keep your own copy of the key: Apple lets you download it only once.
 The command resumes previously running services after success.
 
-Restrict the archive to the server operator.
-It contains workspace contents, credentials, private keys and server secrets.
-Copy it to your protected backup storage and verify its recorded checksums.
-Keep `archive.json` with the archive files.
-An absent `archive.json` means the archive did not complete.
+Keep `archive.json` with the archive files. If `archive.json` is missing, the archive didn't finish.
+Copy the archive to protected backup storage and verify its recorded checksums.
 
-This command provides preservation, not automatic disaster recovery.
-Do not extract an old archive over a running deployment.
-Restoring old authentication or continuity can revive revoked access.
+The command preserves data but can't automatically recover a deployment.
 Keep a separate relay snapshot for the supported repair and salvage commands.
 
 ## Salvage portable files from an old snapshot
 
 Salvage works without the original deployment configuration or continuity.
 It does not start a server or import old authority.
-Run the bundled command from an available self-host image, with networking disabled:
+Run the bundled command with networking disabled. Replace `YOUR_DOHC_IMAGE` with your installed self-host image name.
+The output directory must not exist.
 
 ```sh
 docker run --rm --network none --user 1000:1000 \
@@ -370,15 +367,14 @@ docker run --rm --network none --user 1000:1000 \
   salvage --directory /backups/relay-before-upgrade --output /backups/recovered-work
 ```
 
-Replace `YOUR_DOHC_IMAGE` with your installed self-host image name.
-The output directory must not exist.
-From a source checkout, the equivalent command is:
+From a source checkout, use the equivalent command.
 
 ```sh
 pnpm --filter @dohc/sync-relay deployment salvage --directory /absolute/snapshot --output /absolute/recovered-work
 ```
 
-Read `recovery.json` and `files.jsonl` before using the exported files.
+Before using any exported files, check for `recovery.json`. If it's missing, the export didn't finish.
+Read `recovery.json` and `files.jsonl`.
 The inventory maps each exported path to its original workspace, version, path and blob checksum.
 Workspace and version directory names are hashes to avoid unsafe identifier paths.
 Create a new local workspace from the selected files under `files`.
@@ -389,11 +385,11 @@ It reports missing blobs, invalid checksums and unsupported paths as skipped ent
 An app response appears only if it was stored as a tracked file.
 Salvage does not import Collection records, attachments, submission receipts, protected files, unsettled live edits, chats, discussions or history.
 It restores no accounts, sessions, grants or published apps.
-The `evidence` directory retains the private SQLite snapshot and manifest. It omits `dataset-blobs`, where Collection attachments live.
-Keep the full verified snapshot together until a complete encrypted copy and its key are safe.
-Keep the evidence offline because it includes credentials and historical content.
+
+Keep the `evidence` directory offline. It holds the private SQLite snapshot and manifest, including credentials and historical content.
 Do not attach or serve the evidence database.
-An absent `recovery.json` means the export did not complete.
+The directory omits `dataset-blobs`, where Collection attachments live.
+Keep the full verified snapshot together until a complete encrypted copy and its key are safe.
 
 ## Bring work back from an owner's computer
 
@@ -462,11 +458,13 @@ Once enrolled, keep the matching release, setting, disk and account database tog
 
 Before migration the release checks the mounted record against the relay database, continuity database and deployment lock.
 Migration and both services check the account store before use, including each new service connection.
+
 If a check fails, keep traffic closed. Verify the release, original namespace, mount and database from independent records.
 Do not replace the binding, run a first start or change the setting to match an unfamiliar disk.
-An earlier database copy can pass the identity check while restoring access that someone removed.
-Require independent proof of the latest account commits and fence the old writer and its existing connections before any cutover.
-The stopped copy in this drill simulates replacement on one machine. It proves neither synchronous replication nor recovery from physical disk loss.
+
+An older database can pass the identity check and still restore access someone removed.
+Before any cutover, require independent proof of the latest account commits, and fence the old writer and its existing connections.
+This drill simulates replacement on one machine using a stopped copy. It proves neither synchronous replication nor recovery from physical disk loss.
 
 ### Check an account standby before promotion
 
@@ -482,7 +480,9 @@ The witness and this refusal belong to the test client. The services do not enfo
 
 The third case disconnects the standby and cancels the replication wait of a session removal, a sign-out and a sign-in.
 Postgres keeps such a commit, reports success and only warns that the copy may lack it. The services refuse to report it as done.
-Treat that refusal as an unknown outcome. The change took effect on the primary and can still be lost with it, and a retry that finds nothing left to change does not prove otherwise.
+Treat that refusal as an unknown outcome. The change took effect on the primary and can still be lost with it.
+A retry that finds nothing left to change does not prove otherwise.
+
 No case promotes a server or establishes independent physical storage, relay durability or safe failover.
 
 ## Upgrade without rolling back authority
@@ -502,8 +502,8 @@ Use this procedure for a deployment that keeps its data on an [attached disk](se
 It also recovers a server that stopped working while its disk survived.
 The new host continues from the last write the relay committed to the disk. Nothing is rolled back.
 
-Always move the live disk. Never start from a snapshot or copy of the disk.
-A copy rolls back the relay database and its continuity record together, and the relay cannot detect that.
+**Always move the live disk. Never start from a snapshot or copy of the disk.**
+A copy rolls back the relay database and its continuity record together. The relay cannot detect that.
 
 The disk carries the relay database, its continuity record, the session host and automation copies, and the snapshot job's state.
 Bring these separately:
@@ -545,18 +545,19 @@ Each copy would accept different work under the same deployment identity.
 5. Detach the disk from the old host.
 6. In your provider's console, confirm that the old host is off and the disk has no attachment.
 
-If the old host starts again without the disk, its relay cannot start because its data folder is missing.
-With an external database, its sign-in service can still start and use that database. Keep the old host off.
-Also remove the old host's address from your provider's allowlist, or change the database password and set the new one as `POSTGRES_PASSWORD` on the new host.
+Keep the old host off. Without the disk, the relay can't start because its data folder is missing.
+With an external database, the old sign-in service can still start and use that database.
+Remove the old host's address from your provider's allowlist, or change the database password and set the new one as `POSTGRES_PASSWORD` on the new host.
 
 ### Start the deployment on the new host
 
 1. Prepare the new host as described in [Set up a dohc server](self-host.md#prepare-the-host).
 2. Copy the release bundle and `.env.self-host` to the new host, then load the release image.
    If `DOHC_RELAY_APNS_KEY_FILE` is set, restore the APNs auth key from your own copy to that path, as in the [APNs setup instructions](self-host.md#send-iphone-alerts), with root as owner, group 1000, and mode 0640.
-3. With an external database, copy its CA certificate to the path that `DOHC_POSTGRES_CA_FILE` names, and skip the rest of this step.
-   If your provider limits which addresses can connect, allow the new host's address.
-   Otherwise, from the folder that holds `dohc-accounts`, restore the accounts volume under the same name:
+3. With an external database, copy its CA certificate to the path in `DOHC_POSTGRES_CA_FILE`.
+   If your provider limits connections by address, allow the new host's address. Skip the rest of this step for external databases.
+
+   With bundled Postgres, restore the accounts volume under the same name from the folder that holds `dohc-accounts`.
 
    ```sh
    docker volume create dohc-self-host_dohc_self_host_postgres
@@ -595,17 +596,19 @@ Never recreate the disk folders, and never start the deployment on an empty fold
 If the relay refuses its continuity, keep the services stopped and preserve the disk.
 A host that stopped during a relay write can leave that state, as described above.
 
-Devices need no changes if two conditions hold.
-The accounts must be current: the latest copy of the accounts volume from the old host, or the external database unchanged.
-The server's address must resolve to the new host.
+Devices need no changes if both conditions hold.
+
+- Accounts are current. Use the latest copy of the accounts volume from the old host or the unchanged external database.
+- The server's address resolves to the new host.
+
 After a restore from an older backup, devices that signed in after that backup must sign in again.
 Sessions revoked after that backup become valid again.
 
 ### Accounts in an external database
 
 With [`DOHC_POSTGRES_HOST` set](self-host.md#keep-accounts-in-an-external-postgres), accounts and sign-in sessions live in your provider's database.
-A move needs no accounts copy: the new host connects to the same database.
-Backups of the accounts are your provider's job. The recovery commands do not save or restore them.
+The new host connects to the same database. You don't need to copy accounts.
+Your provider handles account backups. The recovery commands don't save or restore them.
 
 Restore an older backup of that database only when the current one is lost.
 An older backup brings back sessions and accounts that were removed after it was taken.

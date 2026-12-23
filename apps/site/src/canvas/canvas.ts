@@ -566,7 +566,9 @@ export function startCanvas(shell: HTMLElement) {
       addWidget(add as WidgetKind, title!, {
         ...(as ? { view: as as ListView } : {}),
         ...(add === "photo"
-          ? { image: { src: "/library.png", alt: "A cat asleep by a stack of books" } }
+          ? {
+              image: { src: "/library.png", alt: "A cat asleep by a book and a mug at the window" },
+            }
           : {}),
       });
     } else if (paper) {

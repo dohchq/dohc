@@ -1,8 +1,9 @@
 # Build an app connected to a Collection
 
-A list on your canvas stores records in a Collection. A form, an app and a table can all use those same records. For example, a new signup in [Fundraiser](../../examples/fundraiser/README.md) reserves a place on the organizer's list.
+A Collection stores the records in a list on your canvas. Forms, apps and tables can all use the same records. In [Fundraiser](../../examples/fundraiser/README.md), each signup reserves a place on the organizer's list.
 
-You can start in the desktop app. For the command examples, keep dohc open and run the commands in your workspace folder. Find `workspaceId` in `.dohc/manifest.json`. Replace the other uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
+Start in the desktop app. To follow the command examples, keep dohc open and run them from your workspace folder.
+Find `workspaceId` in `.dohc/manifest.json`. Replace the other uppercase names with the IDs dohc returns. [Using PowerShell?](#using-powershell)
 
 ## Create the Collection first
 
@@ -18,18 +19,19 @@ For a related-record field, first [offer choices for it](#offer-choices-for-a-re
 
 ### Where the records live
 
-If the workspace syncs with a server, dohc creates the Collection on that server.
-Each of your computers then uses the same records. Giving a person access or publishing an app moves nothing.
-A change shows at once and waits for the server to confirm it. If the server refuses the change, dohc says why and shows the saved value.
-Each computer keeps a copy of the records it opened. Offline, a signed-in owner with a working copy can queue additions, edits and deletions in the list. The server checks them when you reconnect. [Shared copies](#read-shared-records-offline) are read-only offline.
-If sync is paused, the Collections stay on the server.
-If the workspace has no server, its Collections stay on one computer.
+- **Without a server**, Collections stay on one computer.
+- **With sync**, dohc creates Collections on the server. All your computers use the same records. Pausing sync leaves them on the server. Granting access or publishing an app moves nothing.
+- **Offline**, each computer keeps a copy of the records it opened. A signed-in owner with a working copy can queue additions, edits and deletions in the list. [Shared copies](#read-shared-records-offline) are read-only offline.
 
-When you start syncing a workspace, dohc first sends the Collections that computer kept to the server, once.
-If one can't go, the workspace doesn't start syncing, and dohc says why.
-The Collections that went stay on the server, and this computer opens them there.
-One whose send stopped partway finishes going to that server when you open it. The rest stay on this computer until you start syncing again.
-If the server already has a Collection with the same ID, dohc keeps this computer's records and replaces nothing.
+Changes appear immediately while they wait for server confirmation. The server checks queued changes when you reconnect. If it refuses a change, dohc explains why and shows the saved value.
+
+When you start sync, dohc first sends this computer's Collections to the server, once each.
+If a transfer fails, sync doesn't start and dohc explains why.
+
+- Completed transfers stay on the server. This computer opens those Collections there.
+- A partial transfer finishes on the same server when you open that Collection.
+- The rest stay on this computer until you start sync again.
+- If the server already has a Collection with the same ID, dohc keeps this computer's records and replaces nothing.
 
 To take a Collection off the server, download its recovery export and restore it in a workspace that does not sync.
 dohc refuses a restore in a workspace that syncs.
@@ -40,9 +42,13 @@ Opening or publishing an app that uses them requires Windows x64, an Apple silic
 
 ## Approve and open the local app
 
-Choose **+ → Apps** and select your app. On the widget, choose **… → App access**. An app can send what it reads over the internet. Check the code in the app folder and review the lists and actions before you choose **Approve and open**.
+**An app can send what it reads over the internet.**
 
-For an app with an approved Collection, you can also use the CLI.
+1. Choose **+ → Apps** and select your app.
+2. On the widget, choose **… → App access**.
+3. Check the code in the app folder and review the lists and actions before choosing **Approve and open**.
+
+For an app with an approved Collection, you can also use the CLI. Review the source and requested dataset operations before approving.
 
 ```sh
 dohc app prepareLocal '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser"}'
@@ -50,24 +56,22 @@ dohc app approve '{"workspaceId":"WORKSPACE_ID","approvalId":"APPROVAL_ID","cand
 dohc app launchLocal '{"workspaceId":"WORKSPACE_ID","publicationId":"PUBLICATION_ID"}'
 ```
 
-Review the source and requested dataset operations before approving.
-App approval grants access to the approved dataset; it does not create a second database.
+Approval grants access to the approved dataset without creating a second database.
 The app is ready when `launchLocal` returns `kind: "localLaunched"` with a `url`.
-The local URL starts a browser session on this computer. Keep dohc open while using it.
-It is not a public share link.
+This URL starts a browser session on this computer. It isn't a public share link. Keep dohc open while using it.
 
 ### Form limits
 
-A form supports several file fields and up to 128 fields, the same limit as a table.
-Each file can contain up to 100 MiB. One response can attach up to 32 files, the most an operation accepts.
-A form can have more optional file controls, but cannot require more files than an operation accepts.
-The combined response, including file references, must fit the 64 KiB operation input limit.
-Larger answers can reach that limit before every field reaches its own text limit.
-The form checks the selected file count and this limit before uploading anything.
-It uploads files one at a time, each with its own retry identity, and stores the completed response before invoking its create action.
-Reopening a generated form checks for a receipt. If the response was saved, choose **Submit another response** to start again.
-If the result is uncertain, **Try again** uses the same answers and request identity so the retry cannot create a duplicate.
-Visitors using the same browser profile share the same retry. Use separate browser profiles for private answers on a shared computer.
+- **Fields.** A form supports several file fields and up to 128 fields in all, the same as a table.
+- **Files.** Each file can be up to 100 MiB. A response can attach up to 32 files, the maximum per operation. You can offer more optional file controls but can't require more files than the operation accepts.
+- **Response size.** The whole response, including file references, must fit the 64 KiB operation input limit. Long answers can reach it even if some fields are below their text limits.
+
+The form checks the file count and response size before uploading anything.
+It uploads one file at a time, each with its own retry identity. It stores the completed response before calling the create action.
+
+When you reopen a generated form, it checks for a receipt. If the response was saved, choose **Submit another response** to start again.
+If the result is uncertain, **Try again** reuses the answers and request identity to prevent duplicates.
+Use separate browser profiles for private answers on a shared computer. Visitors in one profile share the same retry.
 
 ## Share the app
 
@@ -75,13 +79,15 @@ Configure a [self-hosted server](self-host.md) with the [app-origin and publicat
 Enable `DOHC_RELAY_APP_PUBLICATIONS=1`.
 Use the release tooling so the server includes its compiled runtime and QuickJS dependencies.
 
-Turn on workspace sync and check the app folder for private files. Create a view link with a fresh UUID for `NEW_UUID`. Reuse the UUID if you retry this request.
+Turn on workspace sync and check the app folder for private files.
+**Anyone with the returned `url` can read the shared files, even before publication. Keep it private.**
+Create a view link with a fresh UUID for `NEW_UUID`. Reuse the same UUID if you retry this request.
 
 ```sh
 dohc app createLink '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser","access":"view","operationId":"NEW_UUID"}'
 ```
 
-Keep the returned `url` private. Anyone with it can read the shared files, even before publication. Use `shareId` and `grantId` for the next command. Review the files and requested operations before you approve.
+Use `shareId` and `grantId` for the next command. Review the files and requested operations before approving.
 
 ```sh
 dohc app prepare '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser","shareId":"SHARE_ID","grantId":"LINK_GRANT_ID"}'
@@ -93,11 +99,12 @@ Keep the server online while friends submit.
 Dataset records and uploaded files do not require ordinary file-share selectors.
 
 To update the app, repeat `prepare` and `approve` on the same link. On the widget, use **… → Publish app → Publish changes** and confirm with **Publish**.
-The new version replaces the old one once its Collections are connected, so the link never opens an app without its records.
-The share link and app links copied from any earlier version open the new version.
-Someone with the old version open sees a message to reopen the share link.
-If someone else shared another version after you prepared yours, approving is refused. Prepare again.
-To go back to an earlier version, open **… → Publish app → Manage publications** and choose **Review and republish** on that version. It replaces the current version the same way.
+
+- The new version replaces the old one only after its Collections connect. The link never opens an app without its records.
+- The share link and all earlier app links open the new version. Anyone still using the old version sees a message to reopen the share link.
+- If someone shared another version after you prepared yours, approval fails. Prepare again.
+
+To go back, open **… → Publish app → Manage publications**. Choose **Review and republish** on the earlier version. It replaces the current version the same way.
 
 Friends open the share link and launch the app. The browser broker supplies only granted operations and files.
 It does not supply owner credentials. The frontend can use ordinary networking, so review where it sends data.
@@ -137,26 +144,31 @@ dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/da
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
-Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.
+Generate a fresh retry key for each intended change. After a lost response, reuse the same key and exact input.
+dohc refuses changed input under the same key. A saved result cannot restore revoked access.
+
 On a list widget, **… → More → History** shows the owner saved record operations and changes to fields or rules.
-For eligible reversible edits under the current approved rules, it also shows previous values for the operation's declared fields.
-Other input and result fields remain excluded. Choose **Undo edit** to restore the shown values if the record has not changed.
+For reversible edits that qualify under the current approved rules, it also shows previous values for the operation's declared fields.
+It excludes other input and result fields. If the record hasn't changed, choose **Undo edit** to restore the values shown.
 
 Manage explicit data grants through **… → More → Manage access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
-On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
-Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for that verb's fields.
+
+In a server-hosted workspace, an Admin can list and describe every Collection and run every read-only action without a grant, including Owner-only actions.
+Their agents have the same read access. Changing records still requires a grant or a default.
+
+Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for a verb's fields.
 The [CLI, MCP, and SDK reference](../reference/cli-mcp-sdk.md) also lists each verb's result, and shows how an app page calls an approved operation.
 For React, backend hooks, UI components, and charts without vendoring `node_modules`, see the [built-in app kit reference](../reference/app-kit.md).
 
 ## Read shared records offline
 
-A named collaborator can reopen saved read pages on the same device without reaching the sharing server.
-While connected, open the Collection and each required view or page first.
-The device saves only successful results from permitted read actions, scoped to that account, workspace, and share.
-Saving happens in the background. Online responses do not confirm an offline save; a failed save leaves that page unavailable offline.
-The device saves pages you opened, not the whole Collection. It may remove older pages to make room for new ones.
+As a named collaborator, open the Collection and each view or page you need while connected.
+You can reopen saved pages offline on the same device.
+
+The device saves only successful, permitted reads for that account, workspace and share.
+In the background, it saves only the pages you opened. It may remove older pages to make room.
+An online response doesn't confirm an offline save. If saving fails, that page won't be available offline.
 
 Offline reads require the same action, revision, filters, and page request that the device saved.
 A different search, page, or date range may require reconnecting. Offline views identify saved pages and their save time.
@@ -168,11 +180,12 @@ Revoking access cannot erase information that someone already downloaded outside
 
 ## Offer choices for a related record
 
-For a related-record field, choose an approved public read action and its label under **Public choices**.
-The action must belong to the relation's target table and declare only its key and label fields.
-Anyone with the form can call the action and read its complete output.
-The declaration does not filter the action's output. Choose **Review action source** and expose only public data.
+**Anyone with the form can call the read action you choose here and read its entire output.** Choose **Review action source** and expose only public data.
 Never expose a private read action as a shortcut.
+
+Under **Public choices**, choose an approved public read action and its label for the related-record field.
+The action must belong to the target table and declare only its key and label fields.
+Declaring those fields doesn't filter the output.
 The picker reads choices when opened, searches the selected action, and pages without a total count.
 Relations currently connect tables within one dataset. Separate datasets do not receive implicit access to each other.
 
@@ -254,58 +267,115 @@ globalThis.operations = {
 ```
 
 Declare those tables and operations in the dataset descriptor and schema.
-`ctx.db.query` returns rows; `ctx.db.execute` returns `{ changes }`.
-Operations read and write only their own Collection's tables. They cannot attach databases, run `PRAGMA`, change the schema, or call `load_extension`, `readfile`, `writefile`, `edit`, or `fts3_tokenizer`. `ctx.db.query` only reads.
-Name rows by the table's primary key, not `rowid`, unless that key is an `INTEGER PRIMARY KEY` that aliases `rowid`. Read affected rows from `execute`'s `{ changes }`, not `changes()`, `total_changes()`, or `last_insert_rowid()`.
-By default, one call gets 64 KiB of input, a 256 KiB result, 1,000 rows and 256 KiB per query, 128 statements, 128 parameters per statement, 24 MiB of memory, and 1 s for the operation's code. A size or count refusal names the limit, its unit, and the actual usage; a time or memory refusal names the limit.
-Operations run in an interpreter, so long calculations can take 10 to 80 times longer than in the app's own window.
-Run simulations, optimizers, and large file parsing in the app, and use operations to read and save the data.
-The operation can't verify a number the app sends, so recompute any it must trust, such as a price or a score. Automations and agents that call an operation have no window, so what they need stays in the operation.
-Parameters are strings, finite numbers, or null. Any other value is refused as `invalid_input`, unless the operation catches the error.
+`ctx.db.query` is read-only and returns rows. `ctx.db.execute` returns `{ changes }`.
+Operations can read and write only their own Collection's tables.
+They cannot attach databases, run `PRAGMA`, change the schema or call `load_extension`, `readfile`, `writefile`, `edit` or `fts3_tokenizer`.
+Use the table's primary key to identify rows. Use `rowid` only if the key is an `INTEGER PRIMARY KEY` that aliases `rowid`.
+Read the affected row count from `execute`'s `{ changes }`. Don't use `changes()`, `total_changes()` or `last_insert_rowid()`.
+
+**Where to run calculations**
+
+Run simulations, optimizers and large file parsers in the app. Long calculations can take 10 to 80 times longer in the operation's interpreter.
+Use the operation to read and save data. Recalculate any value the operation must trust, such as a price or score. Agents and automations can call the operation without an app window, so keep the logic they need in the operation.
+
+**Default limits per call**
+
+- 64 KiB of input and a 256 KiB result
+- 1,000 rows and 256 KiB per query
+- 128 statements and 128 parameters per statement
+- 24 MiB of memory and 1 s for the operation's code
+
+Size and count refusals give the limit, unit and actual usage. Time and memory refusals give the limit.
+
+Parameters must be strings, finite numbers or null. Other values cause `invalid_input` unless the operation catches the error.
 One statement's parameters may use 256 KiB as JSON, so a large document fits in one write.
-To pass a list, bind it as JSON text and read it with `json_each`, such as `WHERE id IN (SELECT value FROM json_each(?))`.
-SQL that the operation can't use, such as a table the operation doesn't list, is refused as `sql_not_allowed` with the table or function named.
-The host verifies `ctx.caller`.
-`ctx.caller.kind` says who asked: `owner`, `named` for a person the owner granted access, `link` for someone with a share link, `automation` for an automation on the Collection, or `webhook` for an incoming webhook.
-A webhook caller has `webhookId`. It runs only an action whose `access` is `"webhook"`, with the post's JSON body as the input, and anyone who has the webhook's address can send that body. No app, grant, link, or folder default can run such an action.
+To pass a list, bind it as JSON text and read it with `json_each`, as in `WHERE id IN (SELECT value FROM json_each(?))`.
+Disallowed SQL, such as a reference to an undeclared table, returns `sql_not_allowed` and names the table or function.
+
+**Caller identity**
+
+The host verifies `ctx.caller`. Check `ctx.caller.kind` to identify the caller.
+
+- `owner` is the owner.
+- `named` is someone who received access from the owner.
+- `link` is someone with a share link.
+- `automation` is an automation on the Collection.
+- `webhook` is an incoming webhook.
+
+A webhook caller has `webhookId`. It can run only an action with `access` set to `"webhook"`.
+The JSON body of the POST request becomes the input. Anyone with the webhook address can send that body.
+No app, grant, link or folder default can run such an action.
+
 A link caller has `grantId`, the link's ID. The owner can find it under **dohc → Settings → Sync and sharing → Sharing**. Expand the folder under **Shared by me**, choose **Open Share…**, then **Link options → Copy link ID**.
+
 An automation caller has `automationId`, such as `collection:Invoices#mark-paid`.
-It is not the owner: an operation that allows only the owner refuses it.
-An action can name its reverse with `"reversedBy": "<action name>"` in the dataset descriptor.
-It then returns `{ undo }`, at most 16 KB: the input its reverse takes.
-The host refuses to commit a result without it, and an automation run's Undo runs the reverse with that input.
+Owner-only operations refuse it.
+
+**Undo and retries**
+
+An action can declare its reverse with `"reversedBy": "<action name>"` in the dataset descriptor.
+It must then return `{ undo }` with up to 16 KB of input for the reverse.
+Without it, the host refuses to commit the result. Undo for an automation run calls the reverse with that input.
 An action can also declare a `contract`, the input it takes and the result it returns, so apps get exact types. See [typed actions](../reference/app-kit.md#typed-actions).
 `ctx.requestId` identifies the request. It and the operation context stay stable during host retries.
 A generated Collection names each new record by `ctx.requestId`, so with no sort, records list in the order they were added.
 If the clock steps back while the host restarts, a newer record can list before an older one.
-`ctx.localDate(timeZone)` returns the date at `ctx.nowMs` in a time zone name, such as `Asia/Singapore`, as `YYYY-MM-DD`.
+
+**Dates**
+
+`ctx.localDate(timeZone)` returns the date at `ctx.nowMs` as `YYYY-MM-DD` in a named time zone such as `Asia/Singapore`.
 Use it for "today" checks, such as refusing an entry dated in the future.
 The app passes the person's zone in its input. A frontend reads it with `Intl.DateTimeFormat().resolvedOptions().timeZone`.
 The caller chooses the zone, so never use the date for access. It is always a date that is today somewhere on Earth at `ctx.nowMs`.
 A zone that isn't a time zone name is refused as `invalid_input`, unless the operation catches the error.
 Automations don't have `ctx.localDate`. They use `ctx.today()`.
-`ctx.sha256(text)` returns the SHA-256 of the text's UTF-8 bytes as 64 lowercase hex characters. Use it for keys that find duplicates, not for passwords.
-A lone surrogate, half of a broken emoji, counts as its own three bytes, where `TextEncoder` would replace it.
-One text may use as many bytes as one statement's parameters. An app that uses it needs [app level](../reference/workspace-file-versions.md#app-level) 5. Automations don't have it.
-A self-hosted server doesn't check the app level, so update the server before you publish an app that uses it. On an older server, those operations fail.
-`ctx.search.fts(table, query, options)` finds records by the words in their text columns and returns `[{ id, score }]`, best match first. `id` is the record's primary key.
-It works in operations that only read, on tables with a one-column primary key, and searches the table's text columns other than the primary key, or only those `options.columns` names.
-Every word must match. Case and accents don't matter, so `cafe` finds `Café`. `options.prefix: true` also matches words that start with each word, and `options.limit` returns 1 to 100 records, 20 by default.
-A query has at most 256 characters and 16 words; quotes, `*`, `OR`, and `NEAR` are ordinary words. A blank query returns no records.
-dohc indexes each table the first time an operation searches it after the Collection opens, and brings in later changes at the next search. That work doesn't count against the operation's time or CPU.
-The index sits beside the open Collection and never enters its files, history, or backups. Languages written without spaces, such as Chinese and Japanese, match only whole runs of text.
-`ctx.search.vector(table, column, vector, options)` finds the records whose vector field, by its SQL column name, points the most the same way as `vector`, and returns `[{ id, score }]`, where the score is the cosine similarity from -1 to 1.
-`vector` is an array of numbers as long as the field's `dimensions`, not all zero. Records without a vector are left out. `options.limit` returns 1 to 100 records, 20 by default.
-dohc has no embedding model. The app or agent computes vectors, with any model, and writes them through create and edit operations.
-A vector is stored as JSON text, about 20 bytes a number, so a 128 MiB Collection holds about 4,000 vectors of 1,536 numbers. One operation's input is at most 64 KB, which fits about 3,000 numbers.
-All the vectors an open Collection searches are kept in memory, up to 32 MiB; a search past that is refused with the limit and the size used.
-`ctx.search.hybrid(table, options)` takes `query`, `column`, and `vector`, plus `limit`, `columns`, and `prefix` as above. It ranks the 100 best records from each search and orders records by Reciprocal Rank Fusion: each search adds 1 / (60 + the record's rank) to its score.
+
+**Find duplicates**
+
+`ctx.sha256(text)` returns the SHA-256 hash of the text's UTF-8 bytes as 64 lowercase hexadecimal characters. You can use it to spot duplicate entries. Never use it to store passwords.
+
+- The text has the same byte limit as one statement's parameters. A lone surrogate, such as half of a broken emoji, counts as its own three bytes. `TextEncoder` would replace it.
+- This function requires [app level 5](../reference/workspace-file-versions.md#app-level). Automations can't use it.
+- Update your self-hosted server before publishing. The server doesn't check the app level, so calls that use this function fail on older servers.
+
+**Search**
+
+`ctx.search.fts(table, query, options)` finds words in text columns and returns `[{ id, score }]`, best match first. `id` is the record's primary key.
+
+- Use it only in read-only operations on tables with a single-column primary key. It searches all text columns except the primary key, or just those in `options.columns`.
+- Every word must match. Case and accents don't matter, so `cafe` finds `Café`. Use `options.prefix: true` to match words starting with each search term.
+- `options.limit` returns 1 to 100 records, 20 by default.
+- A query can contain up to 256 characters and 16 words. Quotes, `*`, `OR` and `NEAR` are ordinary words. A blank query returns no records.
+- Languages written without spaces, such as Chinese and Japanese, match only whole runs of text.
+
+dohc indexes each table on its first search after the Collection opens. It applies later changes at the next search.
+Indexing doesn't count against the operation's time or CPU. The index stays beside the open Collection, outside its files, history and backups.
+
+`ctx.search.vector(table, column, vector, options)` finds records whose vectors are closest to `vector` by cosine similarity. Pass the vector field's SQL column name.
+The result is `[{ id, score }]`, with scores from -1 to 1.
+
+- `vector` must contain as many numbers as the field's `dimensions`. They can't all be zero. The search skips records without a vector.
+- `options.limit` returns 1 to 100 records, 20 by default.
+- dohc has no embedding model. The app or agent computes vectors with any model and writes them through create and edit operations.
+- JSON text storage takes about 20 bytes per number. A 128 MiB Collection holds about 4,000 vectors of 1,536 numbers. One operation's 64 KB input fits about 3,000 numbers.
+- An open Collection keeps all vectors it searches in memory, up to 32 MiB. A search over that limit fails and reports the limit and size used.
+
+`ctx.search.hybrid(table, options)` takes `query`, `column` and `vector`, plus `limit`, `columns` and `prefix` as above.
+It combines the top 100 records from each search using Reciprocal Rank Fusion. Each search adds 1 / (60 + the record's rank) to the score.
+
 The Collection's search box doesn't use these indexes. Automations don't have `ctx.search`.
-`ctx.files.attach(fileId)` associates an admitted upload with the transaction.
-Only the Owner, directly or through their agent without an App, attaches files someone else uploaded. Every other caller, an Owner's App included, attaches only its own uploads, and an upload no write attached expires after a day.
-Any other file is refused as `file_not_attachable`, so an edit should leave out file fields it doesn't change, and a retry should upload its file again once that upload has expired.
-`ctx.refuse(code, message)` rolls back a business-rule failure.
-Returning `{ ok: false }` is an ordinary successful result and keeps preceding writes.
+
+**Files and failures**
+
+`ctx.files.attach(fileId)` attaches an admitted upload to the transaction.
+Only the Owner, directly or through their agent without an App, can attach someone else's upload.
+Every other caller, including the Owner's App, can attach only its own uploads.
+Uploads expire after a day if no write attaches them.
+
+Other files fail with `file_not_attachable`. Omit unchanged file fields from edits. If an upload expires, upload the file again before retrying.
+
+Use `ctx.refuse(code, message)` to roll back a business-rule failure.
+Returning `{ ok: false }` counts as success and keeps preceding writes.
 
 Backend operations have no network, filesystem, process, arbitrary dependency, or secret-store access.
 They cannot send emails or payments. See [runtime limits and isolation](../../packages/app-backend-runtime/README.md).
@@ -401,11 +471,12 @@ It returns `kind: "migrated"` with the reversal's new `revision`.
 
 ### Undo the latest change, records included
 
-Until a record is saved after the latest change to fields or rules, **Review reversal** on that change undoes it completely.
-The rules it replaced come back, and so do the records exactly as they were just before it, including values its migration converted, cleared, or removed.
-On a canvas, the review says **Undo list change**. Only the owner can choose **Undo change**.
-After the first record is saved, the change can no longer be undone this way. **Review reversal** then prepares a reversal against the current records, as above.
-An undo leaves workspace rule files as they are.
+Only the owner can undo the latest field or rule change, and only until someone saves a record.
+Choose **Review reversal** on that change. On a canvas, the review says **Undo list change**.
+Choose **Undo change** to restore the previous rules and records exactly as they were, including converted, cleared or removed values.
+Workspace rule files stay unchanged.
+
+After the first record is saved, you can't undo the change this way. **Review reversal** then prepares a reversal against the current records, as above.
 
 To undo an app update that migrated its Collection, undo the Collection change first. Then choose **… → App access** on the app widget. Under **Earlier versions**, choose **Review** on the version saved before the update and confirm with **Restore version**.
 It runs on the restored records. Through the CLI, prepare the undo with `dataset prepareHistoryRestore`, approve it with `dataset approveMigration`, then run `app reviewReactivation` and `app approve` for the earlier version.
@@ -439,19 +510,20 @@ Use **… → More → Import or export CSV** for tabular interchange. CSV impor
 The saved retry report preserves row identities across interruptions. Each row commits separately.
 Spreadsheet-safe CSV export escapes formula-like text and includes only the read operation's declared fields.
 
-Use a private recovery archive to retain data, files, source, history, and retry credentials:
+Use a private recovery archive to keep data, files, source, history and retry credentials.
+The destination directory must exist. Replacing existing files requires explicit `overwrite:true`.
+Protect the archive as private data. Integrity checks detect corruption but don't encrypt it.
 
 ```sh
 dohc dataset export '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","savePath":"C:/Backups/fundraiser.dohc-recovery"}'
 ```
 
-The destination directory must exist. Existing files require explicit `overwrite:true`.
-Protect the archive as private data. Its integrity checks detect corruption; they do not encrypt it.
 Quota exhaustion refuses further writes. Exporting an archive does not release storage.
 Do not replace an authority that has accepted newer writes with an older archive.
-Restore to clean local host storage with the same workspace identity and no existing copy of that Collection.
-Do not create an empty Collection first. Recovery refuses every existing dataset, including an inactive or transferred copy.
-The target must also have no permanent-deletion record for this dataset. Removing those records is not a supported recovery procedure.
+Restore to clean local host storage with the same workspace identity.
+
+- Do not create an empty Collection first. Recovery refuses every existing copy of the dataset, including inactive or transferred copies.
+- The target must have no permanent-deletion record for this dataset. Removing those records is not a supported recovery procedure.
 
 Prepare the private archive through the CLI.
 

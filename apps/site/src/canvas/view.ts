@@ -59,14 +59,14 @@ const face = (name: string) =>
   `<i class="cx-face" data-face="${name.charCodeAt(0) % 5}" aria-hidden="true">${esc(name[0] ?? "")}</i>`;
 
 function paidBox(guest: Guest, index: number, place: string) {
-  return `<input type="checkbox" data-paid="${index}" data-key="${place}-paid-${index}" aria-label="${esc(guest.name)} paid"${guest.paid ? " checked" : ""}>`;
+  return `<input type="checkbox" data-paid="${index}" data-key="${place}-paid-${index}" aria-label="${esc(guest.name)} paid the deposit"${guest.paid ? " checked" : ""}>`;
 }
 
 function guestTable(guests: readonly Guest[], place: string) {
   const rows = guests
     .map(
       (guest, i) =>
-        `<tr><th scope="row">${face(guest.name)}${esc(guest.name)}</th><td><select data-status="${i}" data-key="${place}-status-${i}" data-is="${statusKey(guest.status)}" aria-label="${esc(guest.name)} status">${GUEST_STATUSES.map((s) => `<option${s === guest.status ? " selected" : ""}>${s}</option>`).join("")}</select></td><td class="cx-date">May ${day(guest.arrives)}</td><td class="cx-check">${paidBox(guest, i, place)}</td></tr>`,
+        `<tr><th scope="row">${face(guest.name)}${esc(guest.name)}</th><td><select data-status="${i}" data-key="${place}-status-${i}" data-is="${statusKey(guest.status)}" aria-label="Attendance for ${esc(guest.name)}">${GUEST_STATUSES.map((s) => `<option${s === guest.status ? " selected" : ""}>${s}</option>`).join("")}</select></td><td class="cx-date">May ${day(guest.arrives)}</td><td class="cx-check">${paidBox(guest, i, place)}</td></tr>`,
     )
     .join("");
   return `<table class="cx-table"><thead><tr><th scope="col">Name</th><th scope="col">Status</th><th scope="col">Arrives</th><th scope="col">Paid</th></tr></thead><tbody>${rows}</tbody></table>`;
@@ -77,7 +77,7 @@ function guestBoard(guests: readonly Guest[], place: string) {
     const cards = guests.flatMap((guest, i) =>
       guest.status === status
         ? [
-            `<button type="button" data-guest="${i}" data-key="${place}-guest-${i}" aria-label="${esc(guest.name)}, ${esc(status)}. Press the left or right arrow to move">${face(guest.name)}<span>${esc(guest.name)}<small>May ${day(guest.arrives)}</small></span></button>`,
+            `<button type="button" data-guest="${i}" data-key="${place}-guest-${i}" aria-label="${esc(guest.name)}, ${esc(status)}. Use the left or right arrow to change attendance">${face(guest.name)}<span>${esc(guest.name)}<small>May ${day(guest.arrives)}</small></span></button>`,
           ]
         : [],
     );
@@ -99,7 +99,7 @@ function stockTable(stock: readonly Print[], place: string) {
   return `<table class="cx-table cx-stock"><thead><tr><th scope="col">Print</th><th scope="col">Price</th><th scope="col">Left</th></tr></thead><tbody>${stock
     .map(
       (item, i) =>
-        `<tr><th scope="row"><img src="/${item.art}.png" width="44" height="28" alt="" loading="lazy" decoding="async">${esc(item.name)}</th><td>$${item.price}</td><td><span class="cx-count"><button type="button" data-stock="${i}" data-by="-1" data-key="${place}-less-${i}" aria-label="One fewer ${esc(item.name)}"${item.left ? "" : " disabled"}>${icon("minus", 13)}</button><output>${item.left}</output><button type="button" data-stock="${i}" data-by="1" data-key="${place}-more-${i}" aria-label="One more ${esc(item.name)}">${icon("plus", 13)}</button></span></td></tr>`,
+        `<tr><th scope="row"><img src="/${item.art}.png" width="44" height="28" alt="" loading="lazy" decoding="async">${esc(item.name)}</th><td>$${item.price}</td><td><span class="cx-count"><button type="button" data-stock="${i}" data-by="-1" data-key="${place}-less-${i}" aria-label="Remove one ${esc(item.name)} print from stock"${item.left ? "" : " disabled"}>${icon("minus", 13)}</button><output>${item.left}</output><button type="button" data-stock="${i}" data-by="1" data-key="${place}-more-${i}" aria-label="Add one ${esc(item.name)} print to stock">${icon("plus", 13)}</button></span></td></tr>`,
     )
     .join("")}</tbody></table>`;
 }
@@ -158,7 +158,7 @@ export function widgetHtml(widget: Widget, canvas: Canvas, lists: Lists): string
   const [x, y, w, h] = widget.box;
   const [px, py, pw, ph] = widget.phone;
   const title = esc(widget.title);
-  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Arrow keys move it. Alt and arrow keys resize it">${icon(widgetIcon(widget))}<span>${title}</span></button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
+  return `<article class="cx-card" data-widget="${widget.id}" data-kind="${widget.kind}" aria-label="${title}" style="--x:${x};--y:${y};--w:${w};--h:${h};--px:${px};--py:${py};--pw:${pw};--ph:${ph}"><header class="cx-head"><button type="button" class="cx-grip" aria-label="${title}. Use arrow keys to move. Hold Alt and use arrow keys to resize">${icon(widgetIcon(widget))}<span>${title}</span></button><button type="button" class="cx-icon" data-more aria-expanded="false" aria-label="${title} options">${icon("more")}</button></header><div class="cx-body">${bodyHtml(widget, canvas, lists)}</div><i class="cx-resize" aria-hidden="true"></i></article>`;
 }
 
 export function planeHtml(canvas: Canvas, lists: Lists): string {

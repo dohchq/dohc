@@ -7,7 +7,7 @@ export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
 const OG_IMAGE_URL = `${SITE_ORIGIN}/og-image.png`;
 const OG_IMAGE_ALT =
-  "dohc. A canvas for your notes, lists and apps. A red coupe sits outside a mountain garage overlooking a valley at dusk.";
+  "dohc. A canvas for your notes, lists and apps. A red coupe outside a mountain garage at dusk.";
 const BRAND_MARK =
   '<svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>';
 const GITHUB_ICON =
@@ -18,34 +18,34 @@ const examples = [
     name: "Lightbox",
     art: "coast",
     description:
-      "Send clients a photo gallery. They can pick favorites and pin comments right on the photos.",
+      "Share a photo gallery with clients. They can pick favorites and pin comments on photos.",
   },
   {
     slug: "fundraiser",
     name: "Fundraiser",
     art: "court",
     description:
-      "Take signups for a pickleball fundraiser. Keep track of players, spectators, and receipts.",
+      "Register players and spectators for a pickleball fundraiser. Check payment receipts.",
   },
   {
     slug: "accounting",
     name: "Accounting",
     art: "books",
     description:
-      "Match bank deposits to invoices and give your accountant a read-only view of your reports.",
+      "Match bank deposits to invoices and share read-only reports with your accountant.",
   },
   {
     slug: "team-roadmap",
     name: "Team roadmap",
     art: "trail",
-    description: "Plan work, estimate tasks, and check progress in three apps that share one list.",
+    description: "Estimate tasks, plan work and track progress in three apps that share one list.",
   },
   {
     slug: "quant-workbench",
     name: "SignalBook",
     art: "observatory",
     description:
-      "Compare two sets of readings over time. Start with sample sleep and heart rate data or import a CSV.",
+      "Compare readings over time. Try the sample sleep and heart rate data or import a CSV.",
   },
 ];
 
@@ -124,7 +124,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Overview",
     "Get started | dohc docs",
-    "Create a folder and a canvas, write your first note, and try the Lisbon trip demo.",
+    "Create a folder and canvas, write a note and try the Lisbon trip demo.",
   ],
   [
     "/docs/canvas",
@@ -132,7 +132,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Your first canvas",
     "Set up your first canvas | dohc docs",
-    "Add widgets, reuse a list on two canvases, draw, chat in the Room, and restore earlier work.",
+    "Arrange notes and apps, use one list on two canvases, draw, chat and undo changes.",
   ],
   [
     "/docs/share-an-app",
@@ -140,7 +140,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Share an app",
     "Share an app | dohc docs",
-    "Publish an app to a link, check what other people can see, and update it.",
+    "Publish an app, check what visitors can see and update it at the same link.",
   ],
   [
     "/docs/build-with-agents",
@@ -148,15 +148,15 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Build with an agent",
     "Build an app with an agent | dohc docs",
-    "Connect your agent, build a trip planner, and check that it updates the guest list on your canvas.",
+    "Connect your agent, build a trip planner and check that it updates your guest list.",
   ],
   [
     "/docs/app-backend",
     "docs/how-to/app-backend.md",
     "docs",
     "Connect an app to a list",
-    "Build an app connected to a Collection | dohc docs",
-    "Make a signup form, connect an app to the same records, and manage Collection rules and access.",
+    "Connect an app to a list | dohc docs",
+    "Save signups in a list, connect an app and set rules for who can use the records.",
   ],
   [
     "/docs/self-host",
@@ -164,7 +164,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Set up a server",
     "Set up a dohc server | dohc docs",
-    "Self-host dohc sync, sharing, automations, website forms, and app publishing with Docker Compose over public HTTPS or Tailscale.",
+    "Run sync, sharing, automations, web forms and app publishing with Docker Compose over public HTTPS or Tailscale.",
   ],
   [
     "/docs/self-host-recovery",
@@ -172,7 +172,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Backup and recovery",
     "Back up and recover a self-hosted server | dohc docs",
-    "Take encrypted relay snapshots, verify continuity records, salvage files, and move a self-hosted dohc server to a new host.",
+    "Create encrypted snapshots, check continuity records, recover files and move dohc to a new server.",
   ],
   [
     "/docs/app-kit",
@@ -180,15 +180,15 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Built-in app kit",
     "Built-in app kit | dohc docs",
-    "Pinned React 19, UI controls, SVG charts, money and CSV helpers, typed dataset hooks, and owner-approved external requests.",
+    "Use a pinned version of React 19, UI controls, SVG charts, money and CSV helpers, typed dataset hooks and owner-approved external requests.",
   ],
   [
     "/docs/desktop-capabilities",
     "docs/reference/desktop-capabilities.md",
     "docs",
     "System requirements",
-    "Desktop capabilities and requirements | dohc docs",
-    "Platform requirements, supported architectures, app compiler bounds, and sync service limits for dohc.",
+    "Desktop system requirements | dohc docs",
+    "Check which computers run dohc and what limits apply to app compilation and sync.",
   ],
   [
     "/docs/workspace-file-versions",
@@ -196,7 +196,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "File formats",
     "Workspace file versions | dohc docs",
-    "Version numbers for canvas layouts, apps, Collections, file tracking rules, and settings.",
+    "Check file versions for canvas layouts, apps, Collections, file tracking rules and settings.",
   ],
   [
     "/docs/usage-and-error-reports",
@@ -204,7 +204,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "Usage and error reports",
     "Usage and error reports | dohc docs",
-    "What optional desktop usage and error reports contain, where they go, and how to turn them off.",
+    "See what optional desktop reports contain, who receives them and how to turn them off.",
   ],
   [
     "/docs/cli-mcp-sdk",
@@ -212,47 +212,47 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "docs",
     "CLI and MCP reference",
     "CLI, MCP, and app channel reference | dohc docs",
-    "Complete reference for every desktop MCP tool, dohc CLI command, and app channel operation.",
+    "Look up any desktop MCP tool, dohc CLI command or app channel operation.",
   ],
   [
     "/docs/skill",
     "skills/dohc/SKILL.md",
     "docs",
     "Workspace guide",
-    "Public dohc Agent Skill | dohc docs",
-    "Task-oriented instructions for AI coding agents working inside a local-first dohc workspace.",
+    "dohc skill for agents | dohc docs",
+    "How coding agents can work with files, lists and apps in a dohc folder.",
   ],
   [
     "/docs/skill/collections",
     "skills/dohc/references/collections-and-datasets.md",
     "docs",
     "Collections",
-    "Collections and datasets skill reference | dohc docs",
-    "Agent reference for collection.yaml, dataset.json format versions, custom QuickJS operations, and safe migrations.",
+    "Collections and datasets for agents | dohc docs",
+    "Check collection.yaml and dataset.json versions, write custom QuickJS operations and migrate data safely.",
   ],
   [
     "/docs/skill/apps",
     "skills/dohc/references/apps-and-publishing.md",
     "docs",
     "Apps and publishing",
-    "Apps and publishing skill reference | dohc docs",
-    "Agent reference for app.publish.json, the app channel broker, staging, local approval, and share-link publishing.",
+    "Apps and publishing for agents | dohc docs",
+    "Use app.publish.json and the app channel broker, stage changes, get local approval and publish a link.",
   ],
   [
     "/docs/skill/automations",
     "skills/dohc/references/automations.md",
     "docs",
     "Automations",
-    "Automations skill reference | dohc docs",
-    "Agent reference for automations.yaml triggers, conditions, formulas, actions, and incoming webhooks.",
+    "Automations for agents | dohc docs",
+    "Set up triggers, conditions, formulas, actions and incoming webhooks in automations.yaml.",
   ],
   [
     "/engineering/sandboxed-personal-apps",
     "apps/site/content/engineering/sandboxed-personal-apps.md",
     "docs",
     "App isolation",
-    "How dohc isolates workspace apps and bounds their data access | dohc",
-    "Closed esbuild compilation with Seatbelt, Landlock, and Job Objects, sandboxed srcdoc iframes, QuickJS Wasm SQLite operations, and write-only host-pinned secrets.",
+    "How dohc isolates apps and limits data access | dohc",
+    "How dohc limits the app compiler, runs apps in sandboxed frames and controls access to data and secrets.",
   ],
   [
     "/examples",
@@ -260,7 +260,7 @@ const PAGE_SPECS: readonly PageSpec[] = [
     "examples",
     "All examples",
     "Example apps | dohc",
-    "Download an example, add it to your canvas, and edit its source code.",
+    "Download an example, add it to your canvas and edit its code.",
   ],
   ...examples.map(({ slug, name, description }): PageSpec => [
     `/examples/${slug}`,
@@ -592,7 +592,7 @@ export function renderGeneratedPage(
     const folder = slug === "team-roadmap" ? "team-roadmap/roadmap-pm" : slug;
     const prepare =
       slug === "fundraiser"
-        ? "3. [Approve the fundraiser Collection](/docs/app-backend#write-custom-rules) so the app can use this version of its rules.\n"
+        ? "3. [Approve this version of the fundraiser list's rules](/docs/app-backend#write-custom-rules) for the app.\n"
         : "";
     assembled = `# ${name}
 
@@ -603,11 +603,11 @@ ${description}
 ## Open in dohc
 
 1. [Install dohc](/#downloads). On the welcome screen, choose **Create folder and canvas**.
-2. Unzip the download. Put the whole \`${slug}\` folder directly inside the folder dohc created. Keep its name so the app can find its data. Check the code before you run it.
-${prepare}${prepare ? 4 : 3}. Choose **+ → Apps** on your canvas. Search for \`${folder}\` and select the app. On the widget, choose **… → App access**. Review the lists and actions it requests before you choose **Approve and open**.
+2. Unzip the file. Put the whole \`${slug}\` folder directly inside the folder dohc created. Keep its name so the app can find its data. Check the code before running it. Apps can send data they read over the internet.
+${prepare}${prepare ? 4 : 3}. Choose **+ → Apps** on the canvas. Search for \`${folder}\` and select the app. On the app, open **… → App access**. Review the lists and actions the app requests before choosing **Approve and open**.
 
 ${assembled}
-[Read the full technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
+[Read the technical notes](${GITHUB_REPO}/blob/main/examples/${slug}/README.md)
 `;
   }
 

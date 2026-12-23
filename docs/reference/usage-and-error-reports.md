@@ -1,20 +1,24 @@
 # Usage and error reports
 
-Official dohc releases send two kinds of reports to dohc's developers: usage
-reports and error reports. Each has its own switch under **dohc → Settings → Privacy** on a canvas,
-and both start on. The first time a release could send a report (and once again
-if a release expands what usage reports count), dohc shows a notice naming the
-reports that release sends. It stays until you close it. No report leaves before
-a notice has named its kind. If a notice named only one kind, a new notice names
-the other before it leaves, for example when you turn its switch on. If both
-switches are off, no notice appears until you turn one on.
+Official dohc releases send usage and error reports to dohc's developers.
+Both are on by default. You can turn each off separately on a canvas under
+**dohc → Settings → Privacy**.
+
+Before a release can send its first report, dohc shows a notice naming the
+kinds of reports it sends. The notice stays until you close it.
+
+- dohc never sends a kind of report the notice hasn't named. If you enable
+  the other kind later, dohc names it in a new notice before sending it.
+- If both switches are off, no notice appears until you turn one on.
+- dohc shows the notice again if a release expands what usage reports count.
 
 ## Usage reports
 
-Usage reports count finished actions and reliability signals. They go to PostHog
-(directly or through `https://dohc.computer/telemetry`). Failed sends retry with
-backoff for up to 30 minutes and drop permanent errors immediately; turning
-**Send usage reports** off aborts any send under way and drops the queue at once.
+Usage reports count completed actions and reliability signals. They go to PostHog
+directly or through `https://dohc.computer/telemetry`. If a send fails, dohc
+waits longer between retries for up to 30 minutes. It drops permanent failures
+immediately. Turning off **Send usage reports** stops any send in progress
+and clears the queue at once.
 
 | Event | Sent when |
 | --- | --- |
@@ -38,25 +42,23 @@ profile and not to look up a location from the connection.
 
 ## Error reports
 
-Error reports describe a problem dohc met. They also go to PostHog. A report
-holds:
+Error reports also go to PostHog. Each report includes the following details.
 
-- the error's type, when it is one dohc knows;
-- the error's message only when dohc wrote it from a fixed template;
-  every other message reads `<message withheld>`;
-- the places in dohc's own code where it happened;
-- which part of dohc failed: the app, a window, the graphics process, or the workspace engine;
-- the dohc version, release channel, operating system, processor type, and Electron version.
+- The error type, if dohc recognizes it.
+- The message, if dohc wrote it from a fixed template. All other messages
+  read `<message withheld>`.
+- Where the error happened in dohc's own code.
+- Which part failed (the app, a window, the graphics process or the workspace engine).
+- The dohc version, release channel, operating system, processor type and Electron version.
 
-A report never holds the installation's random number. Each report carries a
-new random number of its own, so it names nothing that links it to another
-report or to usage reports. dohc asks PostHog not to build a person profile and not to look up a
-location from the connection. dohc sends each distinct problem once per
-launch, and at most 25 problems per launch.
+Each error report gets a new random ID. It never includes the installation ID
+or any ID that links it to other error or usage reports. dohc asks PostHog
+not to build a person profile or look up a location from the connection.
+Per launch, dohc sends each distinct problem once, up to 25 problems in all.
 
 ## What reports never hold
 
-Neither report holds file, folder, or workspace names, file content, chats,
+Neither kind of report includes file, folder or workspace names, file content, chats,
 prompts, links, account details, or paths outside dohc's own code. dohc
 does not record your screen, your clicks, or its logs, and it sends no crash
 dumps.
@@ -68,12 +70,11 @@ and you can copy them or save them to a file.
 
 ## Turn reports off
 
-- Turn off either switch in **dohc → Settings → Privacy**. dohc stops the report
-  under way and drops reports that are waiting.
+- Turn off either switch in **dohc → Settings → Privacy**. dohc stops any send
+  in progress for that kind of report and clears its queue.
 - Or set `"privacy": { "usageReports": false, "errorReports": false }` in
   `dohc-settings.json`.
 - Or start dohc with `DOHC_TELEMETRY=off` or `DO_NOT_TRACK=1` in its
   environment.
 
-A development build, a test run, and a build without a PostHog project send
-no reports.
+Development builds, test runs and builds without a PostHog project send no reports.
