@@ -7,7 +7,7 @@ export const SITE_ORIGIN = "https://dohc.computer";
 const GITHUB_REPO = "https://github.com/dohchq/dohc";
 const OG_IMAGE_URL = `${SITE_ORIGIN}/og-image.png`;
 const OG_IMAGE_ALT =
-  "dohc. A home for your personal apps. A red coupe outside a mountain garage at dusk.";
+  "dohc. A home for your agentic work. A red coupe outside a mountain garage at dusk.";
 const BRAND_MARK =
   '<svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>';
 const GITHUB_ICON =
