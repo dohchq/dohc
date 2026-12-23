@@ -830,8 +830,12 @@ function attachBroker(
       if (!refusal && list && record(value) && record(value.result)) {
         const { rows, nextCursor = null } = value.result;
         if (nextCursor !== null && Array.isArray(rows)) {
-          // An answer shorter than asked for met a limit the bytes don't show.
-          const most = pageRows ? Math.min(pageRows, rows.length) : maxPageRows;
+          // An answer shorter than asked for met a limit the bytes may not show. A full one lets the next grow again.
+          const most = !pageRows
+            ? maxPageRows
+            : rows.length < pageRows
+              ? rows.length
+              : Math.min(maxPageRows, pageRows * 2);
           pageEnds.set(list + JSON.stringify(nextCursor), {
             at: Date.now(),
             quick,

@@ -1006,9 +1006,10 @@ When an app follows a list page after page, the page dohc runs around it sends
 answers up to 900 rows, 256 KiB in all, instead of the 100 an app can ask for.
 It runs its own copy of the approved read, which differs only in how many rows
 a page holds, with the same access, revision, and row checks. It runs that copy
-too when the rows an app asked for hold over 256 KiB, to answer fewer. Stored and approved rules stay as
-they are, and hand-written reads ignore the header. A long page counts as one
-call against every limit, as a hand-written read of the same size does.
+too when the rows an app asked for hold over 256 KiB, to answer fewer. Stored
+and approved rules stay as they are, and hand-written reads ignore the header. A
+long page counts as one call against every limit, as a hand-written read of the
+same size does.
 
 The relay tells a link that it called too fast (`429`) only for an operation or
 upload it may make now. The answer for a file is the same whether or not the

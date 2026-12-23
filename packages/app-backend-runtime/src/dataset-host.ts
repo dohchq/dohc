@@ -2763,13 +2763,14 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (!list) response = await run(input);
         else {
           const long = raw.pageRows !== undefined && raw.pageRows > list.limit;
+          let longSource: string | undefined;
           // A list read answers fewer rows, with a cursor for the rest, when the rows asked for hold too much.
           for (let limit = long ? raw.pageRows! : list.limit, own = !long; ; own = false) {
             page = own ? input : { ...list.input, limit };
             try {
               response = await run(
                 page,
-                own ? hostSource : longPageDatasetOperations(pinnedDefinition),
+                own ? hostSource : (longSource ??= longPageDatasetOperations(pinnedDefinition)),
               );
               break;
             } catch (error) {

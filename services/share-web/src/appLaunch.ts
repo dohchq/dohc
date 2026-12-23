@@ -88,7 +88,9 @@ const headers = {
   "cross-origin-resource-policy": "same-origin",
 };
 const unavailable = () => new Response(null, { status: 503, headers });
-const rateLimited = () => new Response(null, { status: 429, headers });
+// A session earns back a call every 2 seconds.
+const rateLimited = () =>
+  new Response(null, { status: 429, headers: { ...headers, "retry-after": "2" } });
 class RelayUnavailable extends Error {}
 class RelayRateLimited extends Error {}
 class CollectionMissing extends Error {}

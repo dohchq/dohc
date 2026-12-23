@@ -1547,7 +1547,10 @@ it("reads rows one by one when two of them hold too many bytes together", async 
 });
 
 it("answers a long page of a generated read only when the host asks, with the same access", async () => {
-  const f = await linkReadFixture();
+  // A label may hold the very text the host's copy changes.
+  const f = await linkReadFixture({}, (generated) => {
+    generated.operations[1]!.label = "Read (limit > 100)";
+  });
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
   for (let row = 0; row < 130; row++)
     await f.invoke("owner", id(6), { values: { [id(4)]: `Row ${row}` } }, false);

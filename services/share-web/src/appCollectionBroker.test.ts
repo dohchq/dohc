@@ -531,8 +531,8 @@ it("asks the agent only with the host's action, after a click, and one message a
   }
 });
 
-/** A relay-like list of `total` rows of `width` characters, fifty a page unless asked for more, up to `most`. */
-function listHost(total: number, width = 200, most = 900) {
+/** A relay-like list of `total` rows of `width` characters, fifty a page unless asked for more, up to `most` or 256 KiB. */
+function listHost(total: number, width: number | ((row: number) => number) = 200, most = 900) {
   const requests: Array<{ after: number | undefined; pageRows: number | undefined }> = [];
   let refusals = 0;
   return {
@@ -546,13 +546,18 @@ function listHost(total: number, width = 200, most = 900) {
         refusals--;
         return new Response(null, { status: 429 });
       }
-      const start = input.after ?? 0,
-        end = Math.min(total, start + Math.min(most, pageRows ?? 50));
+      const start = input.after ?? 0;
+      let limit = Math.min(most, Math.max(50, pageRows ?? 50)),
+        rows: string[];
+      do {
+        rows = Array.from({ length: Math.min(limit, total - start) }, (_, index) =>
+          "x".repeat(typeof width === "number" ? width : width(start + index)),
+        );
+        limit = Math.floor(limit / 2);
+      } while (JSON.stringify(rows).length > 256 * 1024);
+      const end = start + rows.length;
       return Response.json({
-        result: {
-          rows: Array.from({ length: end - start }, () => "x".repeat(width)),
-          nextCursor: end < total ? end : null,
-        },
+        result: { rows, nextCursor: end < total ? end : null },
         revision: 1,
         replayed: false,
       });
@@ -607,7 +612,7 @@ it("asks for long pages while an app reads a whole list, as long as its rows all
   }
 });
 
-it("asks for no more rows than the last long page held", async () => {
+it("asks for fewer rows after a page came back short, then for more again", async () => {
   const host = listHost(1000, 100, 300);
   const f = harness(host.send);
   try {
@@ -617,10 +622,20 @@ it("asks for no more rows than the last long page held", async () => {
       undefined,
       900,
       300,
-      300,
+      600,
     ]);
   } finally {
     f.close();
+  }
+  // A few long notes near the start, then thousands of short rows.
+  const mixed = listHost(10_000, (row) => (row >= 50 && row < 100 ? 4700 : 100));
+  const g = harness(mixed.send);
+  try {
+    await readList(g);
+    expect(mixed.requests.at(-1)!.pageRows).toBe(900);
+    expect(mixed.requests.length).toBeLessThan(25);
+  } finally {
+    g.close();
   }
 });
 

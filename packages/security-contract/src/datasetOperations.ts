@@ -42,9 +42,12 @@ export function hasGeneratedDatasetOperations(
  * Stored and approved rules are always the text above.
  */
 export function longPageDatasetOperations(definition: DatasetDefinition): string {
-  let source = generateDatasetOperations(definition);
-  for (const [anchor, replacement] of LONG_PAGES) source = source.replace(anchor, replacement);
-  return source;
+  const source = generateDatasetOperations(definition);
+  // The first line is the definition, whose labels and options may hold any text.
+  const start = source.indexOf("\n");
+  let rules = source.slice(start);
+  for (const [anchor, replacement] of LONG_PAGES) rules = rules.replace(anchor, replacement);
+  return source.slice(0, start) + rules;
 }
 
 const LONG_PAGES: Array<[anchor: string, replacement: string]> = [

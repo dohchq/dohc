@@ -221,10 +221,11 @@ it("tells an open link app it called too fast, and any app that this server is b
     input: {},
     readOnly: true,
   };
-  const spent = [];
-  for (let call = 0; call < 31; call++) spent.push((await app.call("/backend", read)).status);
-  expect(spent.slice(0, 30)).not.toContain(429);
-  expect(spent[30]).toBe(429);
+  for (let call = 0; call < 30; call++)
+    expect((await app.call("/backend", read)).status).not.toBe(429);
+  const refused = await app.call("/backend", read);
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get("retry-after")).toBe("2");
 
   const busy = fixture();
   const apps: Array<Awaited<ReturnType<typeof busy.open>>> = [];
