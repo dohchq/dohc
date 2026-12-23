@@ -26,5 +26,5 @@ A Member or Admin can share a Member app inside a workspace and teammates can op
 
 - Opening a Member app in the browser or through workspace apps works immediately with no review gate or consent re-prompt after updates.
 - Member apps that rely solely on `rowFilter` operations are usable by their author and unreachable to other members until promoted to an official Workspace Publication.
-- The `sync_relay_app_viewer_consents` SQLite table remains in place (migrations are append-only) but is no longer written or checked.
+- The `sync_relay_app_viewer_consents` SQLite table is no longer written or checked. It was dropped later with the membership tables ([ADR 0023](0023-share-is-the-only-access-model.md)).
 - Phone app launches retain their device-level `sync_relay_phone_app_approvals` record (matching official Workspace Publications) without separate cross-device Member consent.

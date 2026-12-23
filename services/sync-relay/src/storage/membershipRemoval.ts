@@ -2,8 +2,8 @@ import type { StorageContext } from "./context";
 import { revokeShareInTransaction } from "./shares";
 import type { SqliteDb } from "./types";
 
-// Workspace membership was removed (ADR 0023). A relay that ran it still held its tables, and shares of the whole
-// workspace that only membership made. Starting this relay drops the tables and ends those shares.
+// Workspace membership was removed (ADR 0023). A relay that ran it still held its tables, and shares and apps for the
+// whole workspace that only membership made. Starting this relay drops the tables and ends those shares and apps.
 
 /** Children before the tables they reference, so dropping one never runs a cascading delete. */
 const TABLES = [
@@ -43,7 +43,8 @@ const MARKERS = [
 
 /**
  * Runs at every start, inside the schema transaction and before any step rebuilds a table these reference. Finding
- * a table clears the removal marker too, so whole-workspace shares an earlier release made since are ended again.
+ * a table clears the removal marker too, so whole-workspace shares and apps an earlier release made since are ended
+ * again.
  */
 export function dropMembershipTables(db: SqliteDb): void {
   const exists = db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?");
@@ -56,10 +57,10 @@ export function dropMembershipTables(db: SqliteDb): void {
 }
 
 /**
- * Ends every share of a whole workspace, once. They open nothing, but while active they still counted as sharing
- * the owner's Rooms and as a pending invitation.
+ * Ends every share of a whole workspace and every app published to one, once. They open nothing, but an active share
+ * still counted as sharing the owner's Rooms and as a pending invitation, and an active app kept its Collections bound.
  */
-export function endWorkspaceShares(storage: StorageContext, nowMs: number): void {
+export function endWorkspaceAccess(storage: StorageContext, nowMs: number): void {
   if (storage.db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(REMOVED))
     return;
   storage.tx(() => {
@@ -72,6 +73,13 @@ export function endWorkspaceShares(storage: StorageContext, nowMs: number): void
       )
       .all();
     for (const row of active) revokeShareInTransaction(storage, String(row.share_id), nowMs);
+    // Undo of an earlier removal would make one active again.
+    storage.db.exec(`UPDATE sync_relay_share_removals SET voided = 1 WHERE share_id IN (
+      SELECT share_id FROM sync_relay_shares WHERE selector_json = '{"kind":"workspace"}')`);
+    // Unbinds their Collections and gives the bytes back. An earlier release put back later finds a deleted account's
+    // apps through the dropped tables, so it would leave these bound.
+    storage.db.exec(`UPDATE sync_relay_app_publications
+      SET active = 0, authority_revision = authority_revision + 1 WHERE audience = 'workspace' AND active = 1`);
     storage.db
       .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)")
       .run(REMOVED, nowMs);

@@ -10,6 +10,7 @@ import {
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { dropMembershipTables } from "./storage/membershipRemoval";
 import { insertShareGrant } from "./storage/shares";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import {
@@ -34,6 +35,19 @@ const WORKSPACE = "home";
 const ROOM = "wire-room";
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const INVITED = "new@dohc.test";
+
+const startHost = (storage: StorageContext, directory: string) =>
+  createRelayDatasetHost({
+    publicEditRelease: undefined,
+    storage,
+    directory,
+    blobDirectory: join(directory, "blobs"),
+    limits,
+    startupExclusive: false,
+    onShutdownError(error) {
+      throw error;
+    },
+  });
 
 // A home as a relay from before the removal left it: a canvas with a Room, a
 // member, and someone invited who never answered.
@@ -88,6 +102,8 @@ async function homeWithMembers() {
     INSERT INTO sync_relay_workspace_members (member_id, workspace_id, grant_id, email, role, state, invited_at_ms)
       VALUES ('m1', '${WORKSPACE}', 'invited', '${INVITED}', 'member', 'invited', 1),
              ('m2', '${WORKSPACE}', 'other', 'other@dohc.test', 'member', 'invited', 1);
+    INSERT INTO sync_relay_workspace_invite_links VALUES ('${WORKSPACE}', 'hash', 'sealed', 1, 1, 1);
+    INSERT INTO sync_relay_workspace_level_changes VALUES ('${WORKSPACE}', 'view', '${OWNER}', 1);
     INSERT INTO sync_relay_folder_rules VALUES ('${WORKSPACE}', 'r1', 1, 'staff only', '${OWNER}', 1);
     INSERT INTO sync_relay_folder_rule_bindings VALUES ('${WORKSPACE}', 'r1', 'plans');
     INSERT INTO sync_relay_access_rules VALUES ('${WORKSPACE}', 'plans', 'staff only', 1, NULL);`);
@@ -111,6 +127,32 @@ it("ends whole-workspace shares when the relay opens, and no other share", async
   // The next start finds nothing to end.
   const again = reopenTestStorage(path) as StorageContext;
   expect(again.getShareGrant("invited")).toMatchObject({ status: "revoked", generation: 2 });
+});
+
+it("ends them at the next start when the relay stopped after dropping the tables", async () => {
+  const before = await homeWithMembers();
+  dropMembershipTables(before.db);
+  const path = storagePath(before);
+  closeTestStorage(before);
+
+  const storage = reopenTestStorage(path) as StorageContext;
+  expect(storage.getShareGrant("invited")).toMatchObject({ status: "revoked" });
+});
+
+it("refuses to undo a whole-workspace share's removal from before the relay opened", async () => {
+  const before = await homeWithMembers();
+  const nowMs = Date.now();
+  const removed = before.removeShareAccess({ shareId: "members", actorUserId: OWNER, nowMs });
+  if (!removed.ok || !removed.undo) throw new Error("The removal gave no Undo.");
+  const { undoId } = removed.undo;
+  const path = storagePath(before);
+  closeTestStorage(before);
+
+  const storage = reopenTestStorage(path) as StorageContext;
+  expect(() =>
+    storage.undoShareRemoval({ shareId: "members", actorUserId: OWNER, undoId, nowMs }),
+  ).toThrow("Undo is no longer available");
+  expect(storage.getShareGrant("invited")).toMatchObject({ status: "revoked" });
 });
 
 const schemaOf = ({ db }: StorageContext) =>
@@ -188,82 +230,117 @@ it("clears where an old member's Notice led once their share ends", async () => 
   ]);
 });
 
+// Someone else's app in the owner's workspace, bound to a Collection of 100 bytes that the binding is charged to.
+async function bindWorkspaceApp(storage: StorageContext) {
+  const manifest = await putBlob(testHandler(storage), OWNER, WORKSPACE, "{}");
+  const used = workspaceUsageBytes(storage, WORKSPACE);
+  const app = "a".repeat(64);
+  const charge = "{}".length + app.length + 256;
+  storage.db
+    .exec(`INSERT INTO sync_relay_app_publications (publication_id, workspace_id, share_id, owner_user_id,
+      manifest_sha256, created_at_ms, active, authority_revision, audience)
+      VALUES ('${app}', '${WORKSPACE}', 'members', 'ana', '${manifest}', 1, 1, 1, 'workspace');
+    INSERT INTO sync_relay_dataset_usage VALUES ('${WORKSPACE}', 'data', ${100 + charge});
+    INSERT INTO dohc_dataset_bindings VALUES ('${WORKSPACE}', 'data', '${app}', '{}', 'token');
+    UPDATE sync_relay_workspace_usage SET usage_bytes = usage_bytes + ${100 + charge}
+      WHERE workspace_id = '${WORKSPACE}';`);
+  return used + 100;
+}
+
+function expectUnbound(storage: StorageContext, used: number) {
+  expect(storage.db.prepare("SELECT 1 FROM dohc_dataset_bindings").all()).toEqual([]);
+  expect(
+    storage.db.prepare("SELECT storage_bytes FROM sync_relay_dataset_usage").get(),
+  ).toMatchObject({ storage_bytes: 100 });
+  expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used);
+}
+
+// An earlier release put back afterwards can't find these apps when it deletes their publisher's account.
+it("ends apps published to a whole workspace when the relay opens, and keeps their rows", async () => {
+  const before = await homeWithMembers();
+  dropMembershipTables(before.db);
+  const directory = await mkdtemp(join(tmpdir(), "relay-workspace-app-"));
+  try {
+    await (await startHost(before, directory)).close();
+    const used = await bindWorkspaceApp(before);
+    const path = storagePath(before);
+    closeTestStorage(before);
+
+    const storage = reopenTestStorage(path) as StorageContext;
+    expectUnbound(storage, used);
+    expect(
+      storage.db
+        .prepare("SELECT active, authority_revision FROM sync_relay_app_publications")
+        .all(),
+    ).toMatchObject([{ active: 0, authority_revision: 2 }]);
+  } finally {
+    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+  }
+});
+
 it("unbinds a deleted account's app from another person's data and gives the bytes back", async () => {
   const storage = await homeWithMembers();
   const directory = await mkdtemp(join(tmpdir(), "relay-retired-app-"));
-  const host = await createRelayDatasetHost({
-    publicEditRelease: undefined,
-    storage,
-    directory,
-    blobDirectory: join(directory, "blobs"),
-    limits,
-    startupExclusive: false,
-    onShutdownError(error) {
-      throw error;
-    },
-  });
+  const host = await startHost(storage, directory);
   try {
-    const manifest = await putBlob(testHandler(storage), OWNER, WORKSPACE, "{}");
-    const used = workspaceUsageBytes(storage, WORKSPACE);
-    const app = "a".repeat(64);
-    const charge = "{}".length + app.length + 256;
-    storage.db
-      .exec(`INSERT INTO sync_relay_app_publications (publication_id, workspace_id, share_id, owner_user_id,
-        manifest_sha256, created_at_ms, active, authority_revision, audience)
-        VALUES ('${app}', '${WORKSPACE}', 'members', 'ana', '${manifest}', 1, 1, 1, 'workspace');
-      INSERT INTO sync_relay_dataset_usage VALUES ('${WORKSPACE}', 'data', ${100 + charge});
-      INSERT INTO dohc_dataset_bindings VALUES ('${WORKSPACE}', 'data', '${app}', '{}', 'token');
-      UPDATE sync_relay_workspace_usage SET usage_bytes = usage_bytes + ${100 + charge}
-        WHERE workspace_id = '${WORKSPACE}';`);
-
+    const used = await bindWorkspaceApp(storage);
     initializeAccountDeletion(storage, "fence-test");
     const { manifest: fenced } = fenceAccount(storage, "fence-test", "ana", "ana@dohc.test");
     purgeAccountRows(storage, "ana", "ana@dohc.test", fenced!);
 
-    expect(storage.db.prepare("SELECT 1 FROM dohc_dataset_bindings").all()).toEqual([]);
-    expect(
-      storage.db.prepare("SELECT storage_bytes FROM sync_relay_dataset_usage").get(),
-    ).toMatchObject({ storage_bytes: 100 });
-    expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used + 100);
+    expectUnbound(storage, used);
   } finally {
     await host.close();
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }
 });
 
-it("drops the old Collection defaults, and a Collection can still be deleted", async () => {
+it("drops the old Collection defaults, gives their bytes back, and a Collection can still be deleted", async () => {
   const storage = (await testStorage()) as StorageContext;
   await claimWorkspace(testHandler(storage), OWNER, WORKSPACE);
   const directory = await mkdtemp(join(tmpdir(), "relay-old-defaults-"));
-  const start = () =>
-    createRelayDatasetHost({
-      publicEditRelease: undefined,
-      storage,
-      directory,
-      blobDirectory: join(directory, "blobs"),
-      limits,
-      startupExclusive: false,
-      onShutdownError(error) {
-        throw error;
-      },
-    });
   try {
-    await (await start()).close();
+    await (await startHost(storage, directory)).close();
     // As a release with membership left it: the table, and a trigger that names it.
-    storage.db.exec(`INSERT INTO sync_relay_dataset_usage VALUES ('${WORKSPACE}', 'data', 0);
-      CREATE TABLE dohc_dataset_workspace_defaults(workspace_id TEXT NOT NULL, dataset_id TEXT NOT NULL) STRICT;
-      INSERT INTO dohc_dataset_workspace_defaults VALUES ('${WORKSPACE}', 'data');
+    const used = workspaceUsageBytes(storage, WORKSPACE);
+    const defaults = ['{"view":["é"]}', '{"view":[]}'];
+    const charges = defaults.map((json) => Buffer.byteLength(json) + 128);
+    storage.db.exec(`INSERT INTO sync_relay_dataset_usage VALUES
+        ('${WORKSPACE}', 'data', ${100 + charges[0]!}), ('${WORKSPACE}', 'more', ${charges[1]!}),
+        ('${WORKSPACE}', 'none', 7);
+      UPDATE sync_relay_workspace_usage SET usage_bytes = usage_bytes + ${107 + charges[0]! + charges[1]!}
+        WHERE workspace_id = '${WORKSPACE}';
+      CREATE TABLE dohc_dataset_workspace_defaults(
+        workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,defaults_json TEXT NOT NULL,
+        generation INTEGER NOT NULL CHECK(generation>=1),
+        PRIMARY KEY(workspace_id,dataset_id),
+        FOREIGN KEY(workspace_id,dataset_id) REFERENCES sync_relay_dataset_usage(workspace_id,dataset_id) ON DELETE CASCADE) STRICT;
+      INSERT INTO dohc_dataset_workspace_defaults VALUES
+        ('${WORKSPACE}', 'data', '${defaults[0]}', 1), ('${WORKSPACE}', 'more', '${defaults[1]}', 1);
       DROP TRIGGER sync_relay_dataset_delete;
       CREATE TRIGGER sync_relay_dataset_delete AFTER DELETE ON sync_relay_dataset_usage BEGIN
         DELETE FROM dohc_dataset_workspace_defaults WHERE dataset_id=OLD.dataset_id;
       END;`);
-    await (await start()).close();
+    await (await startHost(storage, directory)).close();
     expect(
       storage.db
         .prepare("SELECT name FROM sqlite_schema WHERE sql LIKE '%workspace_defaults%'")
         .all(),
     ).toEqual([]);
+    expect(
+      storage.db
+        .prepare(
+          "SELECT dataset_id, storage_bytes FROM sync_relay_dataset_usage ORDER BY dataset_id",
+        )
+        .all(),
+    ).toMatchObject([
+      { dataset_id: "data", storage_bytes: 100 },
+      { dataset_id: "more", storage_bytes: 0 },
+      { dataset_id: "none", storage_bytes: 7 },
+    ]);
+    expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used + 107);
     storage.db.exec("DELETE FROM sync_relay_dataset_usage WHERE dataset_id = 'data'");
+    expect(workspaceUsageBytes(storage, WORKSPACE)).toBe(used + 7);
   } finally {
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }

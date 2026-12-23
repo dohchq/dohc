@@ -136,7 +136,7 @@ import { randomUUID } from "node:crypto";
 import { ticketRecord } from "./liveTicketInputs";
 import { initializeSyncRelaySchema } from "./storage/schema";
 import { removeDirectMessages } from "./storage/directMessageRemoval";
-import { endWorkspaceShares } from "./storage/membershipRemoval";
+import { endWorkspaceAccess } from "./storage/membershipRemoval";
 import { LIVE_TICKET_REFUSED } from "./storage/liveDocumentAuthority";
 import type {
   HostControlSnapshot,
@@ -440,7 +440,7 @@ export function openSyncRelayStorage(
       owner,
     );
     storage.purgeExpiredShareRemovals(Date.now());
-    endWorkspaceShares(storage, Date.now());
+    endWorkspaceAccess(storage, Date.now());
     options.opened?.("purge");
     return storage;
   } catch (error) {

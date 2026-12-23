@@ -1234,7 +1234,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         }
       },
     });
-    storage.tx(() =>
+    storage.tx(() => {
       storage.db.exec(`DROP TRIGGER IF EXISTS sync_relay_dataset_delete;
       CREATE TRIGGER sync_relay_dataset_delete
       AFTER DELETE ON sync_relay_dataset_usage BEGIN
@@ -1283,10 +1283,24 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           SELECT coalesce(sum(length(CAST(binding_json AS BLOB))+length(CAST(app_id AS BLOB))+256),0) FROM dohc_dataset_bindings
           WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id) WHERE workspace_id=NEW.workspace_id;
         DELETE FROM dohc_dataset_bindings WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id;
-      END;
-      -- Membership's operations per level. It goes after the trigger above stops naming it.
-      DROP TABLE IF EXISTS dohc_dataset_workspace_defaults;`),
-    );
+      END;`);
+      // Membership's operations per level, each charged its JSON and 128 bytes. The table goes after the trigger above
+      // stops naming it.
+      if (
+        storage.db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE name='dohc_dataset_workspace_defaults'")
+          .get()
+      )
+        storage.db.exec(`UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-(
+            SELECT length(CAST(d.defaults_json AS BLOB))+128 FROM dohc_dataset_workspace_defaults d
+            WHERE d.workspace_id=sync_relay_dataset_usage.workspace_id AND d.dataset_id=sync_relay_dataset_usage.dataset_id)
+          WHERE (workspace_id,dataset_id) IN (SELECT workspace_id,dataset_id FROM dohc_dataset_workspace_defaults);
+          UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-(
+            SELECT sum(length(CAST(d.defaults_json AS BLOB))+128) FROM dohc_dataset_workspace_defaults d
+            WHERE d.workspace_id=sync_relay_workspace_usage.workspace_id)
+          WHERE workspace_id IN (SELECT workspace_id FROM dohc_dataset_workspace_defaults);
+          DROP TABLE dohc_dataset_workspace_defaults;`);
+    });
     storage.workReferenceDatasetAccess = async (input) => {
       try {
         current();
