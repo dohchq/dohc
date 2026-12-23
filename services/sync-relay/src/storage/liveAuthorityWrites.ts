@@ -2,7 +2,7 @@ import type { SqliteDb } from "./types";
 
 /**
  * Every table a live connection's standing check reads: the owner, named,
- * member, link and agent paths of `resolveCurrentLiveDocumentBinding`,
+ * link and agent paths of `resolveCurrentLiveDocumentBinding`,
  * which calls `authorizeNamedLiveEditShareGrant`. A write to one may change
  * a live connection's authority. New log rows cannot: a check reads only the
  * log row its document's baseline already names.
@@ -11,12 +11,6 @@ export const LIVE_AUTHORITY_TABLES = [
   "sync_relay_workspaces",
   "sync_relay_shares",
   "sync_relay_share_grants",
-  "sync_relay_workspace_memberships",
-  "sync_relay_workspace_members",
-  "sync_relay_access_rules",
-  "sync_relay_group_rules",
-  "sync_relay_account_emails",
-  "sync_relay_retired_rule_emails",
   "sync_relay_link_sessions",
   "sync_relay_link_principals",
   "sync_relay_link_credentials",
@@ -32,8 +26,6 @@ export const LIVE_AUTHORITY_TABLES = [
   "sync_relay_object_moments",
   "sync_relay_blobs",
   "sync_relay_log",
-  "sync_relay_folder_rules",
-  "sync_relay_folder_rule_bindings",
   // A new list folder leaves its files out of a share of the canvas.
   "sync_relay_canvas_list_folders",
   // A canvas layout is never a live page.
@@ -60,9 +52,6 @@ const READINESS_WRITES: ReadonlyArray<readonly [table: string, key: string, colu
     "share_id, workspace_id, granter_user_id, selector_json",
   ],
   ["sync_relay_share_grants", "SELECT 'share', $.share_id"],
-  ["sync_relay_workspace_memberships", "SELECT 'share', $.share_id"],
-  ["sync_relay_workspace_members", "SELECT 'workspace', $.workspace_id"],
-  ["sync_relay_access_rules", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_canvas_list_folders", "SELECT 'workspace', $.workspace_id"],
   ["sync_relay_canvas_share_collections", "SELECT 'share', $.share_id"],
   // A list's definition leaving ends the list.
@@ -71,11 +60,6 @@ const READINESS_WRITES: ReadonlyArray<readonly [table: string, key: string, colu
     "SELECT 'share', share_id FROM sync_relay_canvas_share_collections WHERE object_id = $.object_id",
   ],
   ["sync_relay_workspaces", "SELECT 'workspace', $.workspace_id", "workspace_id, owner_user_id"],
-  // A rule's person entries match the verified email.
-  [
-    "sync_relay_account_emails",
-    "SELECT 'share', share_id FROM sync_relay_share_grants WHERE principal_user_id = $.user_id AND status = 'active'",
-  ],
 ];
 const READINESS = "sync_relay_readiness_writes";
 

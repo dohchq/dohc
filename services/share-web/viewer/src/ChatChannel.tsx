@@ -32,7 +32,7 @@ import {
   MESSAGE_DELETE_FAILED,
   MESSAGE_DELETE_OFFLINE,
   MESSAGE_DELETE_REFUSED,
-} from "@dohc/security-contract/workspace-members";
+} from "@dohc/security-contract/message-delete";
 import "./namedChat.css";
 
 // One channel view for the named chat page and the link viewer.

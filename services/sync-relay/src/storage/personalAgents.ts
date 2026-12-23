@@ -9,7 +9,7 @@ import {
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { constantTimeHashEqual } from "../linkSecurity";
 import { personalAgentOrigin } from "../relayLogInputs";
-import type { WorkspaceShareSelector } from "../workspaceReach";
+import { workspaceReach, type WorkspaceShareSelector } from "../workspaceReach";
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
 import {
   AGENT_AUTHORIZATION_CODE_TTL_MS,
@@ -27,12 +27,9 @@ import {
 } from "./agentConnections";
 import type { StorageContext } from "./context";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
-import { capReach } from "./memberReach";
 import { advanceNoticeHead, noticePersonalAgentSignedIn } from "./notices";
 import { nullableText } from "./rows";
 import type { SqliteDb } from "./types";
-import { getWorkspaceMembership } from "./workspaceMembers";
-import { memberShare } from "./workspaceStanding";
 
 export const PERSONAL_AGENT_ID = /^p-[a-z2-7]{26}$/u;
 export const PERSONAL_AGENT_REACH_LIMIT = 20;
@@ -54,23 +51,18 @@ export interface PersonalReachRow extends PersonalReachChoice {
 }
 
 /** The person's place in a workspace in an agent's reach. */
-export type PersonalWorkspaceRole = "owner" | "admin" | "member";
+export type PersonalWorkspaceRole = "owner";
 
 /**
- * What a personal agent reaches in one workspace: its person's reach there,
- * capped at the level the person chose for it. Every read and post asks
- * `selector`, owned workspace or joined, so none reads one flat level.
+ * What a personal agent reaches in one workspace its person owns: the whole
+ * workspace, at the level the person chose for it.
  */
 export interface PersonalReach {
   workspaceId: string;
   /** The workspace's log head when it entered reach. A wait starts there. */
   startSeq: number;
-  /** The account owns the workspace. Writes need it; in a joined workspace the agent only reads and posts. */
-  owned: boolean;
-  role: PersonalWorkspaceRole;
-  /** An owned workspace's is an admin's reach. */
   selector: WorkspaceShareSelector;
-  /** The level the agent holds where no rule narrows it, which its workspace list shows. */
+  /** The level the person chose, which its workspace list shows. */
   listedLevel: PersonalReachLevel;
 }
 
@@ -334,23 +326,7 @@ export function personalAgentName(value: unknown): string | null {
   return name.ok ? name.value : null;
 }
 
-/**
- * The person's reach as a member of a workspace they joined, through their
- * current grant on its share, or null when they aren't an active member.
- */
-function joinedSelector(
-  storage: StorageContext,
-  userId: string,
-  workspaceId: string,
-): WorkspaceShareSelector | null {
-  return memberShare(storage, workspaceId, userId, "read")?.selector ?? null;
-}
-
-function lowerLevel(a: PersonalReachLevel, b: PersonalReachLevel): PersonalReachLevel {
-  return PERSONAL_REACH_LEVELS.indexOf(a) <= PERSONAL_REACH_LEVELS.indexOf(b) ? a : b;
-}
-
-/** A reach row resolved for the account: owned, joined as an active member, or null. */
+/** A reach row resolved for the account: a workspace it owns, or null. */
 function resolvePersonalReach(
   storage: StorageContext,
   ownerUserId: string,
@@ -359,36 +335,20 @@ function resolvePersonalReach(
   const { workspaceId, startSeq, level } = row;
   // An intake workspace holds one published app's records; no agent reaches it.
   if (storage.workspaces.intake(workspaceId)) return null;
-  if (storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
-    const reach = storage.memberReach(workspaceId, ownerUserId, "admin", "edit");
-    return {
-      workspaceId,
-      startSeq,
-      owned: true,
-      role: "owner",
-      selector: { kind: "workspace", role: "admin", reach: capReach(reach, level) },
-      listedLevel: level,
-    };
-  }
-  const joined = joinedSelector(storage, ownerUserId, workspaceId);
-  if (!joined) return null;
+  if (!storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) return null;
   return {
     workspaceId,
     startSeq,
-    owned: false,
-    role: joined.role,
-    selector: { ...joined, reach: capReach(joined.reach, level) },
-    listedLevel: joined.role === "admin" ? level : lowerLevel(level, joined.reach.evaluated.level),
+    selector: { kind: "workspace", reach: workspaceReach(storage.db, workspaceId, level) },
+    listedLevel: level,
   };
 }
 
 /**
- * Each workspace appears once: one the account owns at View, Comment, or Edit,
- * or one it is an active member of at View or Comment. A member's agent never
- * writes a member's files, so Edit there would only promise what no route
- * grants. A change may keep an entry the agent already holds at the same
- * level, such as one whose membership ended, so dropping one such workspace
- * never needs the others dropped too.
+ * Each workspace appears once: one the account owns, at View, Comment, or
+ * Edit. A change may keep an entry the agent already holds at the same level,
+ * such as one the account no longer owns, so dropping one such workspace never
+ * needs the others dropped too.
  */
 function reachIsAllowed(
   storage: StorageContext,
@@ -406,9 +366,7 @@ function reachIsAllowed(
         (held.some(
           (kept) => kept.workspaceId === entry.workspaceId && kept.level === entry.level,
         ) ||
-          storage.workspaces.isOwnedBy(entry.workspaceId, ownerUserId) ||
-          (entry.level !== "edit" &&
-            joinedSelector(storage, ownerUserId, entry.workspaceId) !== null)),
+          storage.workspaces.isOwnedBy(entry.workspaceId, ownerUserId)),
     )
   );
 }
@@ -938,8 +896,8 @@ function reachRowIn(
 }
 
 /**
- * The agent's reach in one workspace its account owns or is an active member
- * of, or null. The route asks the selector for the level it needs.
+ * The agent's reach in one workspace its account owns, or null. The route
+ * asks the selector for the level it needs.
  */
 export function personalReachIn(
   storage: StorageContext,
@@ -959,11 +917,7 @@ export function personalReachNames(
   return reachRowIn(storage, connection.agentId, workspaceId) !== null;
 }
 
-/**
- * The agent's reach row in one workspace its account owns, or null. Writes
- * take only this: in a workspace its person joined, a member's agent only
- * reads and posts, never changes a Collection or a live document.
- */
+/** The agent's reach row in one workspace its account owns, or null. */
 export function ownedPersonalReachIn(
   storage: StorageContext,
   connection: PersonalConnectionRow,
@@ -973,16 +927,15 @@ export function ownedPersonalReachIn(
   return row && storage.workspaces.isOwnedBy(workspaceId, connection.ownerUserId) ? row : null;
 }
 
-/** Every workspace in the agent's reach that its account owns or is an active member of, owned first. */
+/** Every workspace in the agent's reach that its account owns. */
 export function currentPersonalReach(
   storage: StorageContext,
   connection: PersonalConnectionRow,
 ): PersonalReach[] {
-  const resolved = reachOf(storage, connection.agentId).flatMap((row) => {
+  return reachOf(storage, connection.agentId).flatMap((row) => {
     const reach = resolvePersonalReach(storage, connection.ownerUserId, row);
     return reach ? [reach] : [];
   });
-  return [...resolved.filter((entry) => entry.owned), ...resolved.filter((entry) => !entry.owned)];
 }
 
 /** Rotates a refresh token of a current connection. Reusing a recently used one ends the connection. */
@@ -1070,9 +1023,9 @@ export interface PersonalRoster {
   revision: number;
   agents: PersonalAgentRow[];
   /**
-   * The workspaces a reach can name: those the account owns, then those it is
-   * an active member of. Last, any an agent's reach still names that the
-   * account no longer reaches, so the person can take it out.
+   * The workspaces a reach can name: those the account owns. Last, any an
+   * agent's reach still names that the account no longer owns, so the person
+   * can take it out.
    */
   workspaces: { workspaceId: string; name: string | null; role: PersonalRosterRole }[];
 }
@@ -1097,18 +1050,7 @@ export function listPersonalAgents(storage: StorageContext, ownerUserId: string)
         name: nullableText(row.display_name),
         role: "owner" as const,
       }));
-    const joined = storage.db
-      .prepare(`SELECT workspace_id FROM sync_relay_workspace_members
-      WHERE user_id = ? AND state = 'active' ORDER BY workspace_id`)
-      .all(ownerUserId)
-      .flatMap((row) => {
-        const workspaceId = String(row.workspace_id);
-        const selector = joinedSelector(storage, ownerUserId, workspaceId);
-        return selector
-          ? [{ workspaceId, name: membershipName(storage, workspaceId), role: selector.role }]
-          : [];
-      });
-    const listed = new Set([...owned, ...joined].map((workspace) => workspace.workspaceId));
+    const listed = new Set(owned.map((workspace) => workspace.workspaceId));
     const ended = [
       ...new Set(agents.flatMap((agent) => agent.reach.map((entry) => entry.workspaceId))),
     ]
@@ -1116,24 +1058,11 @@ export function listPersonalAgents(storage: StorageContext, ownerUserId: string)
       .sort()
       .map((workspaceId) => ({
         workspaceId,
-        // Only the membership the account was removed from keeps its entry, so
-        // a membership started again for others never tells it a new name.
-        name: storage.db
-          .prepare(
-            "SELECT 1 FROM sync_relay_workspace_members WHERE workspace_id = ? AND user_id = ?",
-          )
-          .get(workspaceId, ownerUserId)
-          ? membershipName(storage, workspaceId)
-          : null,
+        name: null,
         role: "ended" as const,
       }));
-    return { revision, agents, workspaces: [...owned, ...joined, ...ended] };
+    return { revision, agents, workspaces: [...owned, ...ended] };
   });
-}
-
-/** The name members know a workspace by, or null when it has no members. */
-export function membershipName(storage: StorageContext, workspaceId: string): string | null {
-  return getWorkspaceMembership(storage, workspaceId)?.workspaceName ?? null;
 }
 
 export type PersonalAgentChange =

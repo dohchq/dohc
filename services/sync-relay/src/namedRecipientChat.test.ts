@@ -364,13 +364,9 @@ it("authenticates before existence lookups and refuses a trusted key with missin
   }
 });
 
-it("enforces human-only authorship and redacts out-of-reach file links in appendNamedChatMessage", async () => {
+it("enforces human-only authorship in appendNamedChatMessage", async () => {
   const f = await fixture();
-  const selector = {
-    kind: "workspace" as const,
-    role: "member" as const,
-    reach: f.storage.memberReach(workspaceId, "alice", "member", "edit"),
-  };
+  const selector = { kind: "workspace" as const, reach: f.storage.ownerReach(workspaceId) };
   const authorizeAppend = () => ({
     share: { shareId, workspaceId },
     effectiveSelector: selector,

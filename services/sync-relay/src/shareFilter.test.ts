@@ -11,40 +11,24 @@ import {
   validateShareSelector,
   type ChatChannelShareSelector,
   type ChatShareThreadResolver,
-  type MemberFolders,
   type ShareFileChatResolver,
   type ShareSelector,
   type WorkspaceShareSelector,
 } from "./shareFilter";
-import type { MemberReach } from "./storage/memberReach";
+import type { WorkspaceReach } from "./workspaceReach";
 
-// A member whose rules give `level` everywhere.
-function memberAt(level: ShareAccess): WorkspaceShareSelector {
-  const reach: MemberReach = {
-    evaluated: { role: "member", level, rules: [], groups: [] },
-    signature: () => "test",
-    visibilitySignature: () => "test",
-    keyedSignature: () => "test",
-    listed: () => ({
-      signature: "test",
-      visibilitySignature: "test",
-      rootLevel: level,
-      folders: [],
-      groupDefault: level,
-      groups: [],
-    }),
+// The whole workspace at `level`, as the owner or a personal agent reaches it.
+function workspaceAt(level: ShareAccess): WorkspaceShareSelector {
+  const reach: WorkspaceReach = {
+    level,
     levelAt: () => level,
     folderLevel: () => level,
-    pathExists: () => true,
-    hasLevel: (wanted) => wanted === level,
     groupLevel: () => level,
-    hasGroupLevel: (wanted) => wanted === level,
-    nearestRule: () => "",
-    pathVisibleBeforeMoment: () => true,
+    pathExists: () => true,
     objectVisible: () => true,
     objectPath: () => null,
   };
-  return { kind: "workspace", role: "member", reach };
+  return { kind: "workspace", reach };
 }
 
 // A resolver that knows no file-linked thread and no object. Channel-share
@@ -92,15 +76,15 @@ it.each(["live.audit.base"])("keeps %s out of every file-share level", (kind) =>
 describe("share selector validation", () => {
   it("requires a nonempty main-version file selector, or the whole workspace, at exact Edit access", () => {
     expect(isLiveEditShareSelector({ ...pathShare, access: "edit" })).toBe(true);
-    expect(isLiveEditShareSelector(memberAt("edit"))).toBe(true);
+    expect(isLiveEditShareSelector(workspaceAt("edit"))).toBe(true);
     for (const selector of [
       pathShare,
       { ...pathShare, access: "comment" as const },
       { ...pathShare, access: "edit" as const, versionId: "pinned-version" },
       { ...pathShare, access: "edit" as const, paths: [] },
       { kind: "chat" as const, channelWireId: "channel-1", access: "read-write" as const },
-      memberAt("view"),
-      memberAt("comment"),
+      workspaceAt("view"),
+      workspaceAt("comment"),
     ]) {
       expect(isLiveEditShareSelector(selector), JSON.stringify(selector)).toBe(false);
     }
@@ -898,7 +882,7 @@ describe("proposed change share filter", () => {
   });
 });
 
-describe("a new page under Edit", () => {
+describe("a new page through the whole workspace", () => {
   const sha = (n: number) => String(n % 10).repeat(64);
   const page = (path: string, overrides: Record<string, unknown> = {}) => ({
     basedOnPath: null,
@@ -911,86 +895,11 @@ describe("a new page under Edit", () => {
     recordedAtMs: 1,
     ...overrides,
   });
-  const member = memberAt("edit");
-  // The owner's main holds `docs/plan.md`, a Collection at `trip/packing`,
-  // and a dataset at `trip/people`.
-  const files = ["docs/plan.md", "trip/packing/collection.yaml", "trip/people/dataset.json"];
-  const folders = (createsFolders: boolean): MemberFolders => ({
-    holdsFile: (folder) => folder === "" || files.some((path) => path.startsWith(`${folder}/`)),
-    holdsSchema: (folder) =>
-      files.includes(`${folder}/collection.yaml`) || files.includes(`${folder}/dataset.json`),
-    createsFolders,
-  });
-  const decide = (
-    selector: Parameters<typeof filterCollectionWriteForShare>[0],
-    changes: unknown[],
-    createsFolders = false,
-  ) => filterCollectionWriteForShare(selector, changes, undefined, folders(createsFolders));
-  const REFUSED = { allowed: false };
-
-  it("takes one Markdown create in a folder that holds a file, or at the top level", () => {
-    for (const path of ["docs/idea.md", "idea.md", "docs/Idea.MD"]) {
-      expect(decide(member, [page(path)]), path).toEqual({
-        allowed: true,
-        write: {
-          kind: "new-page",
-          folder: path.includes("/") ? "docs" : "",
-          change: expect.objectContaining({ afterPath: path }),
-        },
+  it("takes none: the owner's own reach writes on their computer, never through a share", () => {
+    for (const path of ["docs/idea.md", "idea.md"])
+      expect(filterCollectionWriteForShare(workspaceAt("edit"), [page(path)]), path).toEqual({
+        allowed: false,
       });
-    }
-  });
-
-  it("refuses a folder marker, however it is spelled, from a member or an admin by any lane", () => {
-    const admin: WorkspaceShareSelector = { ...member, role: "admin" };
-    const change = (afterPath: string) => ({
-      basedOnPath: null,
-      basedOnBlobSha256: null,
-      operation: "write",
-      afterPath,
-      afterBlobSha256: sha(5),
-      afterContentKind: "text",
-      afterByteLength: 14,
-      recordedAtMs: 5,
-    });
-    const markerWrite = (path: string) =>
-      JSON.stringify({
-        momentId: "m-marker",
-        versionId: "main",
-        objectId: "o-marker",
-        path,
-        recordedAtMs: 1,
-        operation: "write",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: sha(6),
-        payloadAfterPath: path,
-        metadata: { origin: "user" },
-        beforePresent: "null",
-      });
-    for (const selector of [member, admin]) {
-      for (const path of ["docs/.dohc-access", "docs/.DOHC-Access", ".dohc-access"]) {
-        expect(filterProposedChangeForShare(selector, change(path)).allowed, path).toBe(false);
-        expect(filterOpForShare(selector, "moment.append", markerWrite(path)).allowed, path).toBe(
-          false,
-        );
-        expect(decide(selector, [page(path, { afterContentKind: "text" })], true)).toEqual(REFUSED);
-      }
-    }
-    // The same ordinary file is still an admin's to change.
-    expect(
-      filterProposedChangeForShare(
-        admin,
-        page("docs/plan.md", { basedOnPath: "docs/plan.md", basedOnBlobSha256: sha(3) }),
-      ).allowed,
-    ).toBe(true);
-  });
-
-  it("refuses every write when the relay found no role for the writer", () => {
-    expect(filterCollectionWriteForShare(member, [page("docs/idea.md")], undefined, null)).toEqual(
-      REFUSED,
-    );
-    expect(filterCollectionWriteForShare(member, [page("trip/packing/item.md")])).toEqual(REFUSED);
   });
 });
 
@@ -1010,7 +919,7 @@ describe("a rename capture recorded", () => {
     });
 
   it("is served as the same rename made in dohc", () => {
-    for (const selector of [pathShare, memberAt("view"), memberAt("edit")]) {
+    for (const selector of [pathShare, workspaceAt("view"), workspaceAt("edit")]) {
       for (const [from, to] of [
         ["docs/a.md", "docs/archive/a.md"],
         ["private/a.md", "docs/a.md"],

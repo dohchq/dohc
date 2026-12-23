@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  APP_PUBLICATION_MAX_REQUEST_BYTES,
+  parseAppPublicationCandidate,
+} from "@dohc/security-contract/app-publication";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -262,6 +265,7 @@ function harness(
     fromWindow?: true;
     synced?: boolean;
     server?: ReturnType<typeof fakeRelay>;
+    compile?: typeof compileClosedApp;
   } = {},
 ) {
   const source = new Map<string, Uint8Array>([
@@ -299,7 +303,7 @@ function harness(
     sharesChanged() {},
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter),
-    compile: compileClosedApp,
+    compile: options.compile ?? compileClosedApp,
     relayJson: server.relay,
     relayJsonOrUnavailable: async (credentials, path, init) => ({
       kind: "success",
@@ -396,6 +400,31 @@ describe("deploy", () => {
       "POST /sync/w/app-publications",
     ]);
     await expect(h.confirm(review)).rejects.toThrow("expired");
+  });
+
+  it.each([
+    ["accepts an app that fills the size limit with its link's fields", 0],
+    ["refuses an app its link's fields push over the size limit, before making the link", 1],
+  ])("%s", async (_name, over) => {
+    const small = harness();
+    await small.publishFirst();
+    const published = small.server.bodies.find(
+      ({ method, path }) => method === "POST" && path.endsWith("/app-publications"),
+    );
+    // The server gives a new link two UUIDs.
+    const body = { ...(published!.body as object), shareId: randomUUID(), grantId: randomUUID() };
+    const padding =
+      APP_PUBLICATION_MAX_REQUEST_BYTES + over - Buffer.byteLength(JSON.stringify(body));
+    const h = harness({
+      compile: async (...input) => {
+        const built = await compileClosedApp(...input);
+        built.compiler.version += "x".repeat(padding);
+        return built;
+      },
+    });
+    if (over) await expect(h.deploy()).rejects.toThrow("supported publication size");
+    else await expect(h.deploy()).resolves.toMatchObject({ kind: "deployReview" });
+    expect(h.server.links).toEqual([]);
   });
 
   it("refuses to deploy an app that fails verification", async () => {

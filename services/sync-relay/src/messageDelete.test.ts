@@ -73,8 +73,7 @@ async function ownerAppend(h: SyncRelayHandler, ops: unknown[], originId = "orig
 let heldNames: { hold(): Promise<void> } | null = null;
 
 // The owner's workspace: a Group, General, a direct message, an agent chat, a
-// channel the log never created, and a file with a Comment thread. Nobody is
-// a member yet.
+// channel the log never created, and a file with a Comment thread.
 async function seed(
   activity = new DiscussionActivityHub(),
 ): Promise<{ storage: SyncRelayStorage; h: SyncRelayHandler }> {
@@ -154,31 +153,7 @@ function deleteMessage(h: SyncRelayHandler, as: string, messageId: string, threa
   });
 }
 
-async function invited(h: SyncRelayHandler, userId: string): Promise<string> {
-  const response = await post(h, OWNER, `/sync/${WORKSPACE}/members/invites`, {
-    email: `${userId}@dohc.test`,
-    workspaceName: "Community",
-  });
-  expect(response.status, await response.clone().text()).toBe(200);
-  const view = (await response.json()) as { people: { name: string; memberId: string }[] };
-  return view.people.find((person) => person.name === `Name ${userId}`)!.memberId;
-}
-
-async function shareIdOf(h: SyncRelayHandler, userId: string): Promise<string> {
-  const response = await h(request(userId, "/sync/shares"));
-  const row = ((await json(response)).received as Array<Record<string, unknown>>).find(
-    (entry) => (entry.selector as { kind?: string } | undefined)?.kind === "workspace",
-  );
-  expect(row).toBeDefined();
-  return row!.shareId as string;
-}
-
-async function member(h: SyncRelayHandler, userId: string) {
-  const memberId = await invited(h, userId);
-  return { memberId, shareId: await shareIdOf(h, userId) };
-}
-
-function memberBatch(
+function authoredBatch(
   userId: string,
   messageId: string,
   body: string,
@@ -186,7 +161,7 @@ function memberBatch(
   threadId = "t-team",
 ) {
   return {
-    originId: `origin-${userId}`,
+    originId: `origin-${userId}-batch`,
     ops: [
       {
         ...logOp(
@@ -202,6 +177,10 @@ function memberBatch(
 
 function push(h: SyncRelayHandler, userId: string, shareId: string, batch: unknown) {
   return h(request(userId, `/sync/shares/${shareId}/log`, jsonBody(batch)));
+}
+
+function ownerPush(h: SyncRelayHandler, batch: unknown) {
+  return h(request(OWNER, `/sync/${WORKSPACE}/log`, jsonBody(batch)));
 }
 
 interface StoredRow {
@@ -235,35 +214,35 @@ function deletedRows(storage: SyncRelayStorage, messageId: string) {
 }
 
 describe("deleting a message", () => {
-  it("lets a member delete their own message; no row then holds its body", async () => {
+  it("lets the owner delete a message in a Group or a file's Comments; no row then holds its body", async () => {
     const { storage, h } = await seed();
-    const ana = await member(h, "ana");
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "my secret", 0))).status,
-    ).toBe(200);
+    await ownerAppend(h, [ownerMessage("m-secret", "t-team", "my secret")]);
 
-    const deleted = await deleteMessage(h, "ana", "m-ana", "t-team");
+    const deleted = await deleteMessage(h, OWNER, "m-secret", "t-team");
     expect(deleted.status, await deleted.clone().text()).toBe(200);
     // Every delete door answers the same three fields.
     expect(await deleted.json()).toEqual({
-      messageId: "m-ana",
+      messageId: "m-secret",
       threadId: "t-team",
       deletedAtMs: 2_000,
     });
 
-    const rows = rowsOf(storage, "m-ana");
+    const rows = rowsOf(storage, "m-secret");
     expect(rows.map((row) => row.op_kind)).toEqual([
       "chat.message.tombstone",
       "chat.message.delete",
     ]);
     expect(JSON.stringify(rows)).not.toContain("my secret");
     expect(JSON.parse(rows[1]!.payload_json)).toEqual({
-      messageId: "m-ana",
+      messageId: "m-secret",
       threadId: "t-team",
       deletedAtMs: 2_000,
     });
+    expect(deletedRows(storage, "m-secret")).toEqual([
+      expect.objectContaining({ deleted_by: `account:${OWNER}` }),
+    ]);
     // Every delete in the workspace comes from one origin, so it does not say who deleted.
-    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
+    expect((await deleteMessage(h, OWNER, "msg-comment", "t-comment")).status).toBe(200);
     expect(
       inspect(storagePath(storage), (db) =>
         db
@@ -279,134 +258,28 @@ describe("deleting a message", () => {
     ]);
   });
 
-  it("lets a member who dropped to View delete their own message, but not post or delete another's", async () => {
-    const { h } = await seed();
-    const ana = await member(h, "ana");
-    const ben = await member(h, "ben");
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "hello", 0))).status,
-    ).toBe(200);
-    expect((await push(h, "ben", ben.shareId, memberBatch("ben", "m-ben", "hi", 0))).status).toBe(
-      200,
-    );
-    expect(
-      (await post(h, OWNER, `/sync/${WORKSPACE}/members/level`, { level: "view" })).status,
-    ).toBe(200);
-
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana-2", "again", 1))).status,
-    ).toBe(403);
-    expect((await deleteMessage(h, "ana", "m-ben", "t-team")).status).toBe(404);
-    expect((await deleteMessage(h, "ana", "msg-team", "t-team")).status).toBe(404);
-    expect((await deleteMessage(h, "ana", "m-ana", "t-team")).status).toBe(200);
-  });
-
-  it("lets an admin delete anyone's message in a Group, and never in General, a direct message, an agent chat or an unknown channel", async () => {
+  it("refuses everyone but the owner, and the owner in General, a direct message, an agent chat or an unknown channel", async () => {
     const { storage, h } = await seed();
-    // A file whose Comments a member writes in before the owner moves it where the workspace share hides it.
-    await ownerAppend(h, [
-      logOp("moment.append", {
-        momentId: "m-notes",
-        versionId: "main",
-        objectId: "object-notes",
-        path: "docs/notes.md",
-        recordedAtMs: 901,
-        operation: "write",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: null,
-        payloadAfterPath: "docs/notes.md",
-        metadata: { origin: "user" },
-        beforePresent: "null",
-      }),
-      logOp("chat.thread.create", {
-        threadId: "t-notes",
-        title: "",
-        createdAtMs: 5,
-        linkedAtMs: 5,
-        linkedObjectId: "object-notes",
-      }),
-      ownerMessage("msg-notes", "t-notes", "a comment on the notes"),
-      ownerMessage("msg-notes-control", "t-notes", "another comment on the notes"),
-    ]);
-    const ana = await member(h, "ana");
-    const ben = await member(h, "ben");
-    expect(
-      (await post(h, OWNER, `/sync/${WORKSPACE}/members/${ana.memberId}/role`, { role: "admin" }))
-        .status,
-    ).toBe(200);
-    expect((await push(h, "ben", ben.shareId, memberBatch("ben", "m-ben", "spam", 0))).status).toBe(
-      200,
-    );
-    // A member the owner then removes.
-    const dan = await member(h, "dan");
-    expect((await push(h, "dan", dan.shareId, memberBatch("dan", "m-dan", "mine", 0))).status).toBe(
-      200,
-    );
-    expect((await post(h, OWNER, `/sync/${WORKSPACE}/members/${dan.memberId}/remove`)).status).toBe(
-      200,
-    );
-    // A named recipient of the plan, who is not a member, comments on it.
+    // A named recipient of the plan comments on it.
     const cara = await createShare(h, OWNER, WORKSPACE, {
       recipientUserId: "cara",
       paths: ["docs/plan.md"],
       access: "comment",
     });
     expect(
-      (await push(h, "cara", cara, memberBatch("cara", "m-cara", "a note", 0, "t-comment"))).status,
-    ).toBe(200);
-    expect(
-      (await push(h, "ben", ben.shareId, memberBatch("ben", "m-ben-notes", "mine", 1, "t-notes")))
+      (await push(h, "cara", cara, authoredBatch("cara", "m-cara", "a note", 0, "t-comment")))
         .status,
     ).toBe(200);
-    // The control: before the move hides the notes, the admin deletes their Comments.
-    expect((await deleteMessage(h, "ana", "msg-notes-control", "t-notes")).status).toBe(200);
-    await ownerAppend(
-      h,
-      [
-        {
-          originSeq: 0,
-          recordedAtMs: 902,
-          opKind: "moment.append",
-          payload: {
-            momentId: "m-notes-hidden",
-            versionId: "main",
-            objectId: "object-notes",
-            path: "docs/.env",
-            recordedAtMs: 902,
-            operation: "rename",
-            payloadBeforeBlobSha256: null,
-            payloadBeforePath: "docs/notes.md",
-            beforePath: "docs/notes.md",
-            payloadAfterBlobSha256: null,
-            payloadAfterPath: "docs/.env",
-            metadata: { origin: "user" },
-            beforePresent: "null",
-          },
-        },
-      ],
-      "origin-owner-move",
-    );
-
-    expect((await deleteMessage(h, "ana", "m-ben", "t-team")).status).toBe(200);
-    expect((await deleteMessage(h, "ana", "msg-team", "t-team")).status).toBe(200);
-    expect(deletedRows(storage, "m-ben")).toEqual([
-      expect.objectContaining({ deleted_by: "account:ana" }),
-    ]);
 
     for (const [messageId, threadId, actors] of [
-      ["msg-general", "t-general", ["ana", OWNER]],
-      ["msg-dm", "t-dm", ["ana", OWNER]],
-      ["msg-agent", "t-agent", ["ana", OWNER]],
-      ["msg-unknown", "t-unknown", ["ana", OWNER]],
-      ["msg-missing", "t-team", ["ana", OWNER]],
-      // A removed member, their own message.
-      ["m-dan", "t-team", ["dan"]],
-      // A named file-share recipient who is not a member, their own Comment.
-      ["m-cara", "t-comment", ["cara"]],
-      // A Comment on a file under a path the workspace share hides: an admin, and its member author.
-      ["msg-notes", "t-notes", ["ana"]],
-      ["m-ben-notes", "t-notes", ["ben"]],
+      ["msg-general", "t-general", [OWNER]],
+      ["msg-dm", "t-dm", [OWNER]],
+      ["msg-agent", "t-agent", [OWNER]],
+      ["msg-unknown", "t-unknown", [OWNER]],
+      ["msg-missing", "t-team", [OWNER]],
+      ["msg-team", "t-team", ["cara", "stranger"]],
+      // A share recipient, their own Comment.
+      ["m-cara", "t-comment", ["cara", "stranger"]],
     ] as const) {
       for (const as of actors) {
         const refused = await deleteMessage(h, as, messageId, threadId);
@@ -419,11 +292,11 @@ describe("deleting a message", () => {
     }
     // A thread id that does not hold the message finds nothing.
     expect((await deleteMessage(h, OWNER, "msg-comment", "t-team")).status).toBe(404);
+    // The owner deletes the recipient's Comment.
+    expect((await deleteMessage(h, OWNER, "m-cara", "t-comment")).status).toBe(200);
   });
 });
 
-// 4c's Group rules and folder rules: a delete reads the actor's reach in that
-// Group, or on the file where it now is.
 describe("who hears a delete", () => {
   it("wakes every held log reader when an account deletes, and none on a repeat", async () => {
     const activity = new DiscussionActivityHub();
@@ -437,165 +310,108 @@ describe("who hears a delete", () => {
     await repeated.expectNoneAnswered();
   });
 
-  it("wakes every held log reader when a member deletes in a browser, and none on a repeat", async () => {
+  it("wakes every held log reader when the owner deletes in a browser, and none on a repeat", async () => {
     const activity = new DiscussionActivityHub();
     const { h } = await seed(activity);
-    const ana = await member(h, "ana");
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "hello", 0))).status,
-    ).toBe(200);
-    const browserDelete = () =>
+    const browserDelete = (as: string) =>
       h(
         new Request("http://relay.test/sync/named-chat/messages/delete", {
-          ...jsonBody({ shareId: ana.shareId, threadId: "t-team", messageId: "m-ana" }),
+          ...jsonBody({ shareId: `owner:${WORKSPACE}`, threadId: "t-team", messageId: "msg-team" }),
           headers: {
             "content-type": "application/json",
-            cookie: "session=ana",
+            authorization: `DohcOwner ${WORKSPACE}`,
+            cookie: `session=${as}`,
             origin: SHARE_WEB_ORIGIN,
             "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
           },
         }),
       );
+    expect((await browserDelete("stranger")).status).toBe(404);
     const deleted = holdLogReaders(activity, WORKSPACE);
-    const response = await browserDelete();
+    const response = await browserDelete(OWNER);
     expect(response.status, await response.clone().text()).toBe(200);
     await deleted.expectAllAnswered();
 
     const repeated = holdLogReaders(activity, WORKSPACE);
-    expect((await browserDelete()).status).toBe(200);
+    expect((await browserDelete(OWNER)).status).toBe(200);
     await repeated.expectNoneAnswered();
-  });
-});
-
-describe("deleting where a rule limits members", () => {
-  function setGroupRule(h: SyncRelayHandler, as: string, level: "comment" | "view" | "none") {
-    return h(
-      request(as, `/sync/${WORKSPACE}/members/groups/${GROUP}/rule`, {
-        ...jsonBody({ level }),
-        method: "PUT",
-      }),
-    );
-  }
-
-  async function withAdmin(h: SyncRelayHandler) {
-    const ana = await member(h, "ana");
-    const ben = await member(h, "ben");
-    expect(
-      (await post(h, OWNER, `/sync/${WORKSPACE}/members/${ben.memberId}/role`, { role: "admin" }))
-        .status,
-    ).toBe(200);
-    return { ana, ben };
-  }
-
-  it("answers a member not-found in a Group its rule hides, as for a missing message, and lets an admin and the owner delete there", async () => {
-    const { storage, h } = await seed();
-    const { ana } = await withAdmin(h);
-    expect((await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "mine", 0))).status).toBe(
-      200,
-    );
-    expect(
-      (await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana-early", "early", 1))).status,
-    ).toBe(200);
-    expect((await deleteMessage(h, "ana", "m-ana-early", "t-team")).status).toBe(200);
-    const hidden = await setGroupRule(h, OWNER, "none");
-    expect(hidden.status, await hidden.clone().text()).toBe(200);
-
-    const refused = await deleteMessage(h, "ana", "m-ana", "t-team");
-    const missing = await deleteMessage(h, "ana", "msg-missing", "t-team");
-    expect(refused.status).toBe(404);
-    expect(missing.status).toBe(404);
-    expect(await refused.text()).toBe(await missing.text());
-    // A repeat of her own earlier delete doesn't confirm it either.
-    expect((await deleteMessage(h, "ana", "m-ana-early", "t-team")).status).toBe(404);
-    expect(rowsOf(storage, "m-ana").map((row) => row.op_kind)).toEqual(["chat.message.append"]);
-
-    expect((await deleteMessage(h, "ben", "m-ana", "t-team")).status).toBe(200);
-    expect(deletedRows(storage, "m-ana")).toEqual([
-      expect.objectContaining({ deleted_by: "account:ben" }),
-    ]);
-    expect((await deleteMessage(h, OWNER, "msg-team", "t-team")).status).toBe(200);
   });
 });
 
 describe("retries after a delete", () => {
   it("holds an exact retry, refuses a changed one, and stores a later append of the message as a tombstone", async () => {
     const { storage, h } = await seed();
-    const ana = await member(h, "ana");
-    const batch = memberBatch("ana", "m-ana", "my secret", 0);
-    // The acknowledgement is lost, so the member's engine will send it again.
-    expect((await push(h, "ana", ana.shareId, batch)).status).toBe(200);
-    expect((await deleteMessage(h, "ana", "m-ana", "t-team")).status).toBe(200);
+    const batch = authoredBatch(OWNER, "m-owner", "my secret", 0);
+    // The acknowledgement is lost, so the owner's engine will send it again.
+    expect((await ownerPush(h, batch)).status).toBe(200);
+    expect((await deleteMessage(h, OWNER, "m-owner", "t-team")).status).toBe(200);
 
-    const retried = await push(h, "ana", ana.shareId, batch);
+    const retried = await ownerPush(h, batch);
     expect(retried.status, await retried.clone().text()).toBe(200);
-    const changed = await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "edited", 0));
+    const changed = await ownerPush(h, authoredBatch(OWNER, "m-owner", "edited", 0));
     expect(changed.status).toBe(409);
 
-    const later = await push(h, "ana", ana.shareId, memberBatch("ana", "m-ana", "my secret", 1));
+    const later = await ownerPush(h, authoredBatch(OWNER, "m-owner", "my secret", 1));
     expect(later.status, await later.clone().text()).toBe(200);
-    const rows = rowsOf(storage, "m-ana");
+    const rows = rowsOf(storage, "m-owner");
     expect(rows.map((row) => row.op_kind)).toEqual([
       "chat.message.tombstone",
       "chat.message.delete",
       "chat.message.tombstone",
     ]);
     expect(JSON.stringify(rows)).not.toContain("my secret");
-    expect(deletedRows(storage, "m-ana")).toHaveLength(2);
+    expect(deletedRows(storage, "m-owner")).toHaveLength(2);
   });
 });
 
 describe("what only the relay writes", () => {
   it("refuses a client push of a tombstone or a delete op", async () => {
     const { h } = await seed();
-    const ana = await member(h, "ana");
+    const cara = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: "cara",
+      paths: ["docs/plan.md"],
+      access: "comment",
+    });
     for (const opKind of ["chat.message.tombstone", "chat.message.delete"]) {
-      const payload = { messageId: "msg-team", threadId: "t-team", deletedAtMs: 1 };
-      const owner = await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/log`,
-          jsonBody({
-            originId: "origin-owner-forged",
-            ops: [{ ...logOp(opKind, payload), originSeq: 0 }],
-          }),
-        ),
-      );
-      expect(owner.ok, opKind).toBe(false);
-      const memberPush = await push(h, "ana", ana.shareId, {
-        originId: "origin-ana-forged",
+      const payload = { messageId: "msg-comment", threadId: "t-comment", deletedAtMs: 1 };
+      const owner = await ownerPush(h, {
+        originId: "origin-owner-forged",
         ops: [{ ...logOp(opKind, payload), originSeq: 0 }],
       });
-      expect(memberPush.ok, opKind).toBe(false);
+      expect(owner.ok, opKind).toBe(false);
+      const recipientPush = await push(h, "cara", cara, {
+        originId: "origin-cara-forged",
+        ops: [{ ...logOp(opKind, payload), originSeq: 0 }],
+      });
+      expect(recipientPush.ok, opKind).toBe(false);
     }
-    const forgedOrigin = await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({
-          originId: "relay:message-delete:abc",
-          ops: [ownerMessage("m-x", "t-team", "x")],
-        }),
-      ),
-    );
+    const forgedOrigin = await ownerPush(h, {
+      originId: "relay:message-delete:abc",
+      ops: [ownerMessage("m-x", "t-team", "x")],
+    });
     expect(forgedOrigin.status).toBe(400);
   });
 
-  it("serves a new member the tombstone and the delete, with no body and no attachment", async () => {
+  it("serves a new recipient the tombstone and the delete, with no body and no attachment", async () => {
     const { storage, h } = await seed();
     await ownerAppend(h, [
-      ownerMessage("m-pic", "t-team", "look at this"),
+      ownerMessage("m-pic", "t-comment", "look at this"),
       logOp("chat.attachment.add", {
         attachmentId: "att-1",
         messageId: "m-pic",
-        threadId: "t-team",
+        threadId: "t-comment",
         targetKind: "file",
         targetPath: "docs/plan.md",
         createdAtMs: 5,
       }),
     ]);
-    expect((await deleteMessage(h, OWNER, "m-pic", "t-team")).status).toBe(200);
-    const ana = await member(h, "ana");
-    const pulled = await h(request("ana", `/sync/shares/${ana.shareId}/log?since=0&limit=500`));
+    expect((await deleteMessage(h, OWNER, "m-pic", "t-comment")).status).toBe(200);
+    const ana = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: "ana",
+      paths: ["docs/plan.md"],
+      access: "comment",
+    });
+    const pulled = await h(request("ana", `/sync/shares/${ana}/log?since=0&limit=500`));
     expect(pulled.status, await pulled.clone().text()).toBe(200);
     const ops = (await json(pulled)).ops as Array<{
       opKind: string;

@@ -146,15 +146,6 @@ const trustedProxies = new Set(
       return address;
     }),
 );
-// A workspace invite link lets a new person create an account to join that
-// workspace. DOHC_INVITE_LINK_SIGN_UP=off keeps sign-up to listed and invited
-// addresses only; the links still let existing accounts join.
-if (
-  process.env.DOHC_INVITE_LINK_SIGN_UP !== undefined &&
-  !["on", "off"].includes(process.env.DOHC_INVITE_LINK_SIGN_UP)
-)
-  fatal("FATAL: DOHC_INVITE_LINK_SIGN_UP must be on or off.");
-const inviteLinkSignUp = process.env.DOHC_INVITE_LINK_SIGN_UP !== "off";
 const relayExchangeKey = process.env.DOHC_RELAY_EXCHANGE_KEY;
 const selfHostedLive = process.env.DOHC_SELF_HOST_LIVE === "1";
 let analyticsConfig: ServiceAnalyticsConfig | null;
@@ -1095,7 +1086,6 @@ const relay = await startRelay({
     },
     internalKey: secret,
     ...(accountLimitConfig.planKey ? { accountPlanKey: accountLimitConfig.planKey } : {}),
-    inviteLinkSignUp,
     async pendingDeletions(deletions) {
       startTimeline.done("collections");
       const pending = pool ? await fencePendingAccountDeletions(pool, deletions) : [];

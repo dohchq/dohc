@@ -40,7 +40,7 @@ import type { RelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { AppBackendRoute } from "./appBackendRoutes";
 import { createAppBackendAdmission, type AppBackendAdmissionLimits } from "./appBackendAdmission";
-import { badRequest, notFound, relayError, RelayError } from "./errors";
+import { badRequest, notFound, relayError } from "./errors";
 import { isIntakeRevision } from "./intakeScope";
 import type { AppEventWaits } from "./appEventWaits";
 import { parseLinkLogHold } from "./requestInputs";
@@ -565,9 +565,7 @@ export function createDatasetRoutes(
       {
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
         participant: auth.userId,
-        organizer:
-          storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) ||
-          host.memberAdmin(auth, route.workspaceId),
+        organizer: storage.workspaces.isOwnedBy(route.workspaceId, auth.userId),
       },
       route.action,
       options.nowMs(),
@@ -994,30 +992,6 @@ export function createDatasetRoutes(
           else host.unbindPublication(auth, input);
           return { ok: true };
         }
-        if (raw && typeof raw === "object" && Object.hasOwn(raw, "defaults")) {
-          const value = record(record(raw, ["defaults"]).defaults, [
-            "view",
-            "comment",
-            "edit",
-            "revision",
-            "revisionSha256",
-          ]);
-          const operations = (list: unknown) => {
-            if (!Array.isArray(list) || list.length > 128)
-              throw badRequest("Invalid Collection defaults.");
-            return [...new Set(list.map((value) => datasetId(text(value))))];
-          };
-          return host.setWorkspaceDefaults(auth, {
-            ...scope,
-            defaults: {
-              view: operations(value.view),
-              comment: operations(value.comment),
-              edit: operations(value.edit),
-              revision: positive(value.revision),
-              revisionSha256: digest(value.revisionSha256),
-            },
-          });
-        }
         const body = record(raw, ["grant"], ["grantId", "principalKey"]);
         if (Object.hasOwn(body, "principalKey")) {
           if (body.grant !== null || Object.hasOwn(body, "grantId"))
@@ -1029,41 +1003,12 @@ export function createDatasetRoutes(
         host.setDataGrant(auth, { ...scope, grantId: text(body.grantId), grant });
         return { ok: true };
       }, deadline);
-    } catch (error) {
-      if (
-        error instanceof RelayError &&
-        error.code === "not_found" &&
-        GOVERNANCE_ACTIONS.includes(route.action) &&
-        !storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) &&
-        storage.members.roleOf(route.workspaceId, auth.userId)?.role !== "admin"
-      )
-        throw relayError("members_forbidden");
-      if (
-        error instanceof RelayError &&
-        error.code === "not_found" &&
-        GOVERNANCE_ACTIONS.includes(route.action) &&
-        route.datasetId &&
-        host.memberAdmin(auth, route.workspaceId) &&
-        !host.keeps(route.workspaceId, route.datasetId)
-      )
-        throw relayError("dataset_kept_by_owner");
-      throw error;
     } finally {
       uploaded?.end();
       if (!streamed) release();
     }
   };
 }
-
-const GOVERNANCE_ACTIONS: readonly string[] = [
-  "artifacts",
-  "approval",
-  "activate",
-  "prepare-migration",
-  "migration-preview-page",
-  "approve-migration",
-  "discard-migration",
-];
 
 // Who pressed for the verified person: the person, or their agent at its
 // run's chain depth. The agent is provenance only; access is the person's.
@@ -1333,14 +1278,7 @@ export function createDatasetAppRoutes(
           query.get("authorityRevision") !== String(authorityRevision)
         )
           throw notFound();
-        const { member } = published;
-        const file =
-          published.candidate.files.find((file) => file.sha256 === route.sha256) ??
-          (member
-            ? published.candidate.inputs
-                .map((input) => ({ ...input, contentType: "application/octet-stream" }))
-                .find((input) => input.sha256 === route.sha256)
-            : undefined);
+        const file = published.candidate.files.find((file) => file.sha256 === route.sha256);
         if (!file) throw notFound();
         const bytes = storage.getBlob(workspaceId, file.sha256);
         if (!bytes || bytes.byteLength !== file.byteLength) throw notFound();
@@ -1360,36 +1298,6 @@ export function createDatasetAppRoutes(
         });
       return await response(async () => {
         signal.throwIfAborted();
-        if (route.action === "summary" && published.member) {
-          const authorName =
-            (await options
-              .shareSenderLabel?.(published.member.publisherUserId)
-              .catch(() => null)) ?? null;
-          signal.throwIfAborted();
-          const member = host.servedPublication(auth, route.publicationId, true)?.member;
-          if (!member) throw notFound();
-          return {
-            subjectName: member.slug,
-            sharerName: authorName,
-            access: "member",
-            review: {
-              authorityRevision,
-              consent: member.consent,
-              scopeDigest: member.digest,
-              collections: member.scope.map(({ datasetId, operationIds, access }) => {
-                const declared = capabilities.find((value) => value.datasetId === datasetId)!;
-                return {
-                  name: declared.name,
-                  access,
-                  operations: declared.operations
-                    .filter((operation) => operationIds.includes(operation.operationId))
-                    .map(({ name, readOnly }) => ({ name, readOnly })),
-                };
-              }),
-              source: published.candidate.inputs,
-            },
-          };
-        }
         if (route.action === "summary") {
           if (auth.kind !== "named") throw notFound();
           if (authority.caller.kind === "owner")
@@ -1419,7 +1327,7 @@ export function createDatasetAppRoutes(
           };
         }
         if (route.action === "activate") {
-          if (published.local || published.member) throw notFound();
+          if (published.local) throw notFound();
           const body = record(raw, ["authorityRevision"], ["requireActiveBindingsFrom"]);
           if (body.authorityRevision !== authorityRevision) throw notFound();
           const requireActiveBindingsFrom =

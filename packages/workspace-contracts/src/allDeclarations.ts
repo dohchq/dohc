@@ -6,7 +6,6 @@ import { CHAT_DECLARATIONS } from "./chatDeclarations";
 import { DRAWING_DECLARATIONS } from "./drawingDeclarations";
 import { INBOX_DECLARATIONS } from "./inboxDeclarations";
 import { LINKS_DECLARATIONS } from "./linksDeclarations";
-import { MEMBER_APPS_DECLARATIONS } from "./memberAppsDeclarations";
 import { RETRIEVAL_DECLARATIONS } from "./retrievalDeclarations";
 import { ENVELOPE_FIELDS, type OperationFamily, type ReadAdmission } from "./operationDeclaration";
 import { ADMISSION_RULES } from "./writeDeclaration";
@@ -20,7 +19,6 @@ export const DECLARATION_FAMILIES = {
   links: LINKS_DECLARATIONS,
   retrieval: RETRIEVAL_DECLARATIONS,
   agentRunHistory: AGENT_RUN_HISTORY_DECLARATIONS,
-  memberApps: MEMBER_APPS_DECLARATIONS,
   drawing: DRAWING_DECLARATIONS,
   canvas: CANVAS_DECLARATIONS,
   agentSetup: AGENT_SETUP_DECLARATIONS,

@@ -1,5 +1,5 @@
 import { X } from "lucide-react";
-import type { RelayShareReceivedRow, ShareProposalRow } from "../../ipc/bridgeContract";
+import type { ShareProposalRow } from "../../ipc/bridgeContract";
 import type { DesktopUserSettings } from "../../settings/userSettings";
 import { dialogPanel, Overlay } from "../Overlay";
 import type { RelayShareTarget } from "../RelayShareDialog";
@@ -19,8 +19,6 @@ export function CanvasSyncSheet(props: {
   onTabChange: (tab: CanvasSyncTab) => void;
   sharingFocus?: SharingFocus | null;
   onSharingFocused?: () => void;
-  onShowSharing?: (target: SharingFocus) => void;
-  onSharingOpenTaken?: () => void;
   cloud: CloudSettings;
   agents?: DesktopUserSettings["agents"];
   accessContext: AccessContext;
@@ -40,7 +38,6 @@ export function CanvasSyncSheet(props: {
     retry: () => void | false,
     identity?: string,
   ) => void;
-  onOpenMembership: (share: RelayShareReceivedRow) => void;
   onShare: (target: RelayShareTarget) => void;
   onOpenShare: (share: OpenedShare) => void;
   onClose?: () => void;
@@ -98,9 +95,6 @@ export function CanvasSyncSheet(props: {
             reportError={props.reportError}
             focus={props.sharingFocus ?? null}
             onFocused={props.onSharingFocused ?? (() => undefined)}
-            onOpenMembership={props.onOpenMembership}
-            onShowSharing={props.onShowSharing ?? (() => undefined)}
-            onOpenTaken={props.onSharingOpenTaken ?? (() => undefined)}
             onShare={props.onShare}
             onOpenShare={props.onOpenShare}
           />

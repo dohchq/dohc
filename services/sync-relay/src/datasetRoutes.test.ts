@@ -1966,7 +1966,7 @@ it("undoes the latest rules change through the owner route", async () => {
     migrationSql: "SELECT 1;",
   };
   expect((await prepare({ ...undo, restore: "yes" })).status).toBe(400);
-  expect((await prepare({ ...undo, restore: true }, "Bearer helper")).status).toBe(403);
+  expect((await prepare({ ...undo, restore: true }, "Bearer helper")).status).toBe(404);
   const restored = await prepare({ ...undo, restore: true });
   expect(restored.status).toBe(200);
   expect(await restored.json()).toMatchObject({ restore: { revision: expect.any(Number) } });

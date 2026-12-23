@@ -23,7 +23,6 @@ import {
   type StoredAnyShareSelector,
   targetVersionId,
 } from "../shareFilter";
-import { getWorkspaceMembership } from "./workspaceMembers";
 import { clearUnsentApp } from "./ownerAppSendFailures";
 import { notFound, badRequest, relayError, RelayError } from "../errors";
 import { assertContentQuota, assertPublicationRoom } from "./accountPlans";
@@ -47,33 +46,19 @@ export interface LinkPublicationOwner {
   generation: number;
   ownerUserId: string;
 }
-/** A Workspace Publication's owner: the workspace's own share, which every member reaches through. */
-export interface WorkspacePublicationOwner {
-  workspaceId: string;
-  shareId: string;
-  ownerUserId: string;
-}
 /** An Owner Publication's owner, whose phones alone open it, with no share. */
 export interface OwnPublicationOwner {
   workspaceId: string;
   ownerUserId: string;
 }
-export type PublicationOwner =
-  | LinkPublicationOwner
-  | WorkspacePublicationOwner
-  | OwnPublicationOwner;
+export type PublicationOwner = LinkPublicationOwner | OwnPublicationOwner;
 export const publicationAudience = (owner: PublicationOwner) =>
-  "grantId" in owner
-    ? ("link" as const)
-    : "shareId" in owner
-      ? ("workspace" as const)
-      : ("owner" as const);
+  "grantId" in owner ? ("link" as const) : ("owner" as const);
 export const MAX_RETAINED_OWNER_ROLLBACK = 3;
 const OWNER_STATES = ["pending", "current", "replaced"] as const;
 export type OwnerPublicationState = (typeof OWNER_STATES)[number];
 const PUBLICATION_DOMAINS = {
   link: "dohc-app-publication-v1",
-  workspace: "dohc-app-workspace-publication-v1",
   owner: "dohc-app-owner-publication-v1",
 };
 export function publicationIdOf(owner: PublicationOwner, manifestHash: string): string {
@@ -218,10 +203,7 @@ function authority(
 ): void {
   if (!("grantId" in owner)) {
     if (
-      ("shareId" in owner
-        ? getWorkspaceMembership(storage, owner.workspaceId)?.shareId !== owner.shareId ||
-          storage.getShare(owner.shareId)?.granterUserId !== owner.ownerUserId
-        : !storage.workspaces.isOwnedBy(owner.workspaceId, owner.ownerUserId)) ||
+      !storage.workspaces.isOwnedBy(owner.workspaceId, owner.ownerUserId) ||
       (candidate &&
         (candidate.versionId !== MAIN_VERSION_ID ||
           [candidate.appRoot, ...candidate.inputs.map((file) => file.path)].some(
@@ -300,19 +282,17 @@ function header(
   publicationId: string,
   workspaceId: string,
   ownerUserId: string,
-  member = false,
 ) {
   const row = storage.db
-    .prepare(
-      "SELECT p.*,m.publication_id IS NOT NULL AS member FROM sync_relay_app_publications p LEFT JOIN sync_relay_member_apps m USING(publication_id) WHERE p.publication_id=?",
-    )
+    .prepare("SELECT * FROM sync_relay_app_publications WHERE publication_id=?")
     .get(publicationId);
+  // A publication to workspace members serves no one since membership was removed.
   if (
     !row ||
     row.workspace_id !== workspaceId ||
     row.owner_user_id !== ownerUserId ||
-    (row.member === 1) !== member ||
-    (!member && !storage.workspaces.isOwnedBy(workspaceId, ownerUserId))
+    row.audience === "workspace" ||
+    !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)
   )
     throw notFound();
   const state: AppPublicationState = {
@@ -326,9 +306,7 @@ function header(
             generation: Number(row.grant_generation),
             ownerUserId,
           }
-        : row.audience === "workspace"
-          ? { workspaceId, shareId: String(row.share_id), ownerUserId }
-          : { workspaceId, ownerUserId },
+        : { workspaceId, ownerUserId },
     active: row.active === 1,
     ...(row.audience === "owner"
       ? {
@@ -481,9 +459,7 @@ export function publishAppPublication(
           generation: input.generation,
           ownerUserId: input.ownerUserId,
         }
-      : "shareId" in input
-        ? { workspaceId: input.workspaceId, shareId: input.shareId, ownerUserId: input.ownerUserId }
-        : { workspaceId: input.workspaceId, ownerUserId: input.ownerUserId };
+      : { workspaceId: input.workspaceId, ownerUserId: input.ownerUserId };
   const own = publicationAudience(owner) === "owner";
   const now = integer(input.nowMs),
     bytes = Buffer.from(JSON.stringify(candidate)),
@@ -749,7 +725,7 @@ export function activateOwnerPublication(
   placeOwnerPublication(storage, owner, String(row.app_root), publicationId, "current", nowMs);
 }
 
-/** An app's live versions on one link, or for workspace members, newest first. */
+/** An app's live versions on one link, newest first. */
 function liveSharedVersions(storage: StorageContext, owner: PublicationOwner, appRoot: string) {
   if (!("shareId" in owner)) return [];
   return storage.db
@@ -759,7 +735,6 @@ function liveSharedVersions(storage: StorageContext, owner: PublicationOwner, ap
         AND NOT EXISTS (SELECT 1 FROM sync_relay_canvas_apps WHERE publication_id=p.publication_id)
         AND p.active=1 AND CASE WHEN json_valid(CAST(b.content AS TEXT))
           THEN json_extract(CAST(b.content AS TEXT),'$.appRoot') END=?
-        AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)
       ORDER BY p.created_at_ms DESC, p.rowid DESC`)
     .all(
       owner.workspaceId,
@@ -776,7 +751,7 @@ function liveSharedVersions(storage: StorageContext, owner: PublicationOwner, ap
 }
 
 /**
- * Makes a link or Workspace Publication its app's one live version, inside the transaction that binds its
+ * Makes a link publication its app's one live version, inside the transaction that binds its
  * Collections: the older versions end, and every earlier version's app link opens this one.
  */
 export function activateSharedPublication(
@@ -789,9 +764,8 @@ export function activateSharedPublication(
       `SELECT p.workspace_id,p.share_id,p.grant_id,p.grant_generation,p.owner_user_id,p.manifest_sha256,p.active,ps.event_type AS pending_event_type
       FROM sync_relay_app_publications p
       LEFT JOIN sync_relay_pending_shared_publications ps ON ps.publication_id=p.publication_id AND ps.event_type IN ('published', 'reactivated')
-      WHERE p.publication_id=? AND p.audience<>'owner'
-        AND (p.active=1 OR ps.publication_id IS NOT NULL)
-        AND NOT EXISTS (SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id)`,
+      WHERE p.publication_id=? AND p.audience='link'
+        AND (p.active=1 OR ps.publication_id IS NOT NULL)`,
     )
     .get(publicationId);
   if (!row) return;
@@ -992,7 +966,7 @@ export type AppPublicationListRow = {
   publicationId: string;
   authorityRevision: number;
   createdAtMs: number;
-  audience: "link" | "workspace" | "owner";
+  audience: "link" | "owner";
   shareId: string | null;
   grantId: string | null;
   active: boolean;
@@ -1039,7 +1013,7 @@ export function listAppPublications(storage: StorageContext, input: ListAppPubli
     const rows = storage.db
       .prepare(`SELECT p.publication_id,p.moved_to_root,p.successor_publication_id,a.capability_json FROM sync_relay_app_publications p
       LEFT JOIN sync_relay_app_collection_approvals a ON a.publication_id=p.publication_id AND a.workspace_id=p.workspace_id AND a.active=1
-      WHERE p.workspace_id=?1 AND p.owner_user_id=?2 AND p.publication_id>?3
+      WHERE p.workspace_id=?1 AND p.owner_user_id=?2 AND p.publication_id>?3 AND p.audience<>'workspace'
       AND NOT EXISTS (SELECT 1 FROM sync_relay_canvas_apps WHERE publication_id=p.publication_id)
       AND NOT EXISTS (
         SELECT 1 FROM sync_relay_pending_shared_publications ps
@@ -1338,19 +1312,14 @@ export function disableAppPublication(
   return storage.tx(() => {
     const row = storage.db
       .prepare(
-        "SELECT workspace_id,owner_user_id,manifest_sha256,EXISTS(SELECT 1 FROM sync_relay_member_apps m WHERE m.publication_id=p.publication_id) AS member FROM sync_relay_app_publications p WHERE publication_id=?",
+        "SELECT workspace_id,owner_user_id,manifest_sha256 FROM sync_relay_app_publications WHERE publication_id=?",
       )
       .get(input.publicationId);
     if (!row) throw notFound();
     const current = withOperatorTakedown(
       storage,
-      header(
-        storage,
-        input.publicationId,
-        String(row.workspace_id),
-        String(row.owner_user_id),
-        row.member === 1,
-      ).state,
+      header(storage, input.publicationId, String(row.workspace_id), String(row.owner_user_id))
+        .state,
     );
     // A takedown holds the owner's app publishing, and a retry after a lift holds it again.
     storage.db

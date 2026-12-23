@@ -74,14 +74,7 @@ import {
 import { sendCliRequest } from "@dohc/cli/client";
 import { DohcCliError } from "@dohc/cli/errors";
 import { OwnerAppPublicationRequest, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
-import { MEMBERS_CAPABILITIES, AgentMembersRequest } from "@dohc/cli/members";
-import {
-  DATASET_ADMIN_ACTIONS,
-  DATASET_CAPABILITIES,
-  DatasetAdminRequest,
-  ReceivedListRequest,
-  DatasetRequest,
-} from "@dohc/cli/dataset";
+import { DATASET_CAPABILITIES, ReceivedListRequest, DatasetRequest } from "@dohc/cli/dataset";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "@dohc/cli/browser";
 import {
   CLI_PROTOCOL_VERSION,
@@ -170,13 +163,8 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_automations: ["automation.list"],
     dohc_switch_automation: ["automation.switch"],
     dohc_dataset: Object.values(DATASET_CAPABILITIES),
-    dohc_collection_access: [...DATASET_ADMIN_ACTIONS].map(
-      (action) => DATASET_CAPABILITIES[action as keyof typeof DATASET_CAPABILITIES],
-    ),
+    dohc_collection_access: [DATASET_CAPABILITIES.describe, DATASET_CAPABILITIES.invoke],
     dohc_publish_app: Object.values(APP_PUBLICATION_CAPABILITIES),
-    dohc_members: Object.values(MEMBERS_CAPABILITIES).filter(
-      (id) => id !== MEMBERS_CAPABILITIES.leave,
-    ),
     dohc_list_workspaces: ["workspace.list"],
     dohc_workspace_status: ["workspace.status"],
     dohc_stop_workspace_sync: ["workspace.sync.stop"],
@@ -241,6 +229,7 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_start_file_chat: ["file.chat.start"],
     dohc_reply_to_chat: ["chat.reply"],
     dohc_react_to_chat: ["chat.react"],
+    dohc_delete_message: ["chat.message.delete"],
     dohc_query_collection: ["collection.query"],
     dohc_read_record: ["collection.record.read"],
     dohc_set_record_fields: ["collection.record.edit"],
@@ -2867,28 +2856,11 @@ export async function publishApp(ctx: ToolContext, input: unknown) {
   return requestCli(ctx, "appPublication", { request: parsed.data });
 }
 
-// The Members page for agents, in a workspace the person owns or joined.
-// The socket tells a joined workspace from any other share view, the desktop
-// names the workspace and the account, and the relay decides.
-export async function members(ctx: ToolContext, input: unknown) {
-  const parsed = AgentMembersRequest.safeParse(input);
-  if (!parsed.success)
-    return {
-      ok: false as const,
-      reason: parsed.error.issues[0]?.message ?? "Invalid members request.",
-    };
-  return requestCli(ctx, "members", { request: parsed.data });
-}
-
-/** Dataset authority comes from the owning desktop attachment. A joined workspace sends only an Admin's grants and defaults, which the relay checks. */
+/** Dataset authority comes from the owning desktop attachment. A received canvas uses the lists it includes by ID, which the desktop and the relay check. */
 export async function dataset(ctx: ToolContext, input: unknown, signal?: AbortSignal) {
-  const parsed = (
-    ctx.shareAccess === undefined
-      ? DatasetRequest
-      : input && typeof input === "object" && "datasetId" in input
-        ? ReceivedListRequest
-        : DatasetAdminRequest
-  ).safeParse(input);
+  const parsed = (ctx.shareAccess === undefined ? DatasetRequest : ReceivedListRequest).safeParse(
+    input,
+  );
   if (!parsed.success) {
     const datasetPathIssue = parsed.error.issues.find(
       (issue) => issue.path[0] === "datasetPath" && issue.code === "custom",
@@ -3054,7 +3026,6 @@ export async function createGroup(
     name: string;
     purpose?: string;
     type?: "posts" | "chat" | "both";
-    level?: "comment" | "view" | "none";
   },
 ) {
   const result = await requestCli(ctx, "groupCreate", args);
@@ -3234,6 +3205,22 @@ export async function reactToChat(
     messageId: engineMessageId(result.messageId),
     emoji: result.emoji,
     state: result.state,
+  };
+}
+
+// Delete a message in a Group or a file's Comments of a workspace the person
+// owns. The desktop sends it to the relay, which decides.
+export async function deleteMessage(ctx: ToolContext, args: { messageId: string }) {
+  const result = await requestCli(ctx, "chatDelete", {
+    message: args.messageId,
+    ownerOnly: true,
+  });
+  if ("ok" in result) return result;
+  return {
+    ok: true as const,
+    threadId: engineThreadId(result.threadId),
+    messageId: engineMessageId(result.messageId),
+    deleted: result.deleted,
   };
 }
 

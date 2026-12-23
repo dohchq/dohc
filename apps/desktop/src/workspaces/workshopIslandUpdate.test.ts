@@ -317,15 +317,9 @@ describe("applying an update", () => {
 });
 
 describe("workshopIslandUpdateRefusal", () => {
-  it("refuses unavailable compilers, shared or multi-member workspaces, and non-Main versions", async () => {
+  it("refuses unavailable compilers, shared workspaces, and non-Main versions", async () => {
     const deps = {
       appCompilerRefusal: vi.fn(async (): Promise<string | undefined> => undefined),
-      readMembers: vi.fn(async () => ({
-        status: "ready" as const,
-        view: {
-          people: [{ state: "active" as const, role: "owner" as const }],
-        },
-      })),
       activeVersion: vi.fn(async () => "main"),
     };
     await expect(
@@ -335,19 +329,6 @@ describe("workshopIslandUpdateRefusal", () => {
     await expect(
       workshopIslandUpdateRefusal(deps as never, { workspace: { remote: {} } }),
     ).resolves.toBeUndefined();
-
-    deps.readMembers.mockResolvedValueOnce({
-      status: "ready",
-      view: {
-        people: [
-          { state: "active", role: "owner" },
-          { state: "active", role: "member" as never },
-        ],
-      },
-    });
-    await expect(
-      workshopIslandUpdateRefusal(deps as never, { workspace: { remote: {} } }),
-    ).resolves.toMatch(/without other members/);
 
     await expect(
       workshopIslandUpdateRefusal(deps as never, { workspace: { shareView: {} } }),

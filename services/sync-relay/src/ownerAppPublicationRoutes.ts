@@ -15,7 +15,6 @@ import { readCurrentShareGrant } from "./storage/currentShareGrant";
 import { includedCanvasApps } from "./storage/canvasApps";
 import type { RelayDatasetHost } from "./datasetHost";
 import { response as datasetResponse } from "./datasetRoutes";
-import { getWorkspaceMembership } from "./storage/workspaceMembers";
 import {
   reportUnsentApps,
   UNSENT_APPS_PER_REPORT,
@@ -29,7 +28,7 @@ import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floo
 export type OwnerAppPublicationRoute = { route: "owner-app-publication"; workspaceId: string } & (
   | { action: "publish" | "unsent" }
   | {
-      action: "read" | "readiness" | "withdraw" | "reactivate" | "collection-approval";
+      action: "read" | "withdraw" | "reactivate" | "collection-approval";
       publicationId: string;
     }
 );
@@ -76,12 +75,6 @@ export function createOwnerAppPublicationRoutes(options: {
   collectionsEnabled?: boolean;
   publishCanvasApp?: RelayDatasetHost["publishCanvasApp"];
   endShareWebLaunches?(launchHashes: readonly string[]): void;
-  readiness?(input: {
-    workspaceId: string;
-    ownerUserId: string;
-    publicationId: string;
-    memberId?: string;
-  }): unknown;
   isOwnerPublicationServable?(
     workspaceId: string,
     ownerUserId: string,
@@ -163,27 +156,8 @@ export function createOwnerAppPublicationRoutes(options: {
         ),
       });
     }
-    const reads = route.action === "read" || route.action === "readiness";
+    const reads = route.action === "read";
     if (request.method !== (reads ? "GET" : "POST")) throw relayError("method_not_allowed");
-    if (route.action === "readiness") {
-      const query = new URL(request.url).searchParams;
-      const memberId = query.get("memberId") ?? undefined;
-      if (
-        [...query.keys()].some((key) => key !== "memberId") ||
-        query.getAll("memberId").length > 1 ||
-        (memberId !== undefined && (memberId.length < 1 || memberId.length > 128))
-      )
-        throw badRequest("Invalid readiness query.");
-      if (!options.readiness) throw notFound();
-      return response(
-        options.readiness({
-          workspaceId: route.workspaceId,
-          ownerUserId,
-          publicationId: route.publicationId,
-          ...(memberId === undefined ? {} : { memberId }),
-        }),
-      );
-    }
     const lookup =
       "publicationId" in route
         ? {
@@ -355,24 +329,22 @@ export function createOwnerAppPublicationRoutes(options: {
     }
     const audience =
       !!raw && typeof raw === "object" ? (raw as Record<string, unknown>).audience : undefined;
-    const workspace = audience === "workspace",
-      own = audience === "owner";
+    const own = audience === "owner";
     const canvas = audience === "canvas";
     const fields = ["candidate", "expectedCurrentPublicationId"];
-    const input =
-      own || workspace
-        ? record(raw, ["audience", ...fields], ["agent", "requireActiveBindingsFrom"])
-        : record(
-            raw,
-            [
-              ...(canvas ? ["audience", "reference"] : []),
-              "shareId",
-              "grantId",
-              "expectedGrantGeneration",
-              ...fields,
-            ],
-            canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
-          );
+    const input = own
+      ? record(raw, ["audience", ...fields], ["agent", "requireActiveBindingsFrom"])
+      : record(
+          raw,
+          [
+            ...(canvas ? ["audience", "reference"] : []),
+            "shareId",
+            "grantId",
+            "expectedGrantGeneration",
+            ...fields,
+          ],
+          canvas ? ["agent"] : ["agent", "movedFromPublicationId", "requireActiveBindingsFrom"],
+        );
     // The version the publisher reviewed against, so an update never silently replaces another one.
     const expected = input.expectedCurrentPublicationId;
     if (expected !== null && (typeof expected !== "string" || !/^[0-9a-f]{64}$/.test(expected)))
@@ -390,14 +362,6 @@ export function createOwnerAppPublicationRoutes(options: {
     let owner;
     if (own) {
       owner = { workspaceId: route.workspaceId, ownerUserId };
-    } else if (workspace) {
-      const membership = getWorkspaceMembership(storage as StorageContext, route.workspaceId);
-      if (!membership)
-        throw relayError(
-          "conflict",
-          "This workspace has no members yet. Invite someone before you share an app with the workspace.",
-        );
-      owner = { workspaceId: route.workspaceId, shareId: membership.shareId, ownerUserId };
     } else {
       if (typeof input.shareId !== "string" || typeof input.grantId !== "string")
         throw badRequest("Invalid publication share or grant.");
@@ -443,8 +407,6 @@ export function createOwnerAppPublicationRoutes(options: {
     if (own && creates)
       throw badRequest("Apps that create Collection files open on your phone only through a link.");
     if (refused) await desktopOnly(fromDesktop, refused.reason);
-    if (workspace && creates)
-      throw badRequest("Apps that create Collection files share only on a link.");
     let agent;
     try {
       agent = parseApprovalAgent(input.agent);
@@ -455,7 +417,6 @@ export function createOwnerAppPublicationRoutes(options: {
     if (
       pin &&
       (own ||
-        workspace ||
         agent ||
         input.movedFromPublicationId !== undefined ||
         !isIntakeCandidate(pin, candidate))

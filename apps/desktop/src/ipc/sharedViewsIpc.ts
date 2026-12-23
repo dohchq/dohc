@@ -684,7 +684,6 @@ export function registerSharedViewsIpcHandlers<
           ...(waitsToSend ? { editingNotReady: true as const } : {}),
           ...(reach ? { reach } : {}),
           receivedIdentity: info.receivedIdentity,
-          ...membershipPlace(info),
           // Persist the origin relay so a later refresh signed into a different
           // relay is skipped instead of misreading a 404 as "share ended".
           relayUrl: credentials.relayUrl,
@@ -1242,10 +1241,6 @@ export function registerSharedViewsIpcHandlers<
                   granterEmail: current.shareView.granterEmail ?? info.granterEmail,
                   subjectName: info.subjectName,
                   sharerName: info.sharerName,
-                  ...(recordedShareSelector(current.shareView.grantedSelector)?.wholeWorkspace ===
-                  true
-                    ? membershipPlace(info)
-                    : {}),
                 };
                 // A membership that can send keeps its mark until an identity
                 // is recorded. A record that found no Edit on an older read
@@ -1802,20 +1797,6 @@ export function registerSharedViewsIpcHandlers<
               const committedPin = recordedShareSelector(committed?.grantedSelector);
               if (committed?.shareId !== view.shareId || !committedPin || committed.rebuild)
                 return { status: "unverified" };
-              // Only a membership has a role, and a level that the owner changes
-              // for everyone; the window says so when this check moved it. The
-              // view keeps the role for main's menus and the window's next start.
-              if (
-                committedPin.wholeWorkspace === true &&
-                stated.role &&
-                committed.role !== stated.role
-              ) {
-                await setWorkspaceShareView(workspace.workspaceId, {
-                  ...committed,
-                  role: stated.role,
-                });
-                notifyRenderer({ workspaceId: workspace.workspaceId, summaryChanged: true });
-              }
               // A membership that waits to send answers View where it is pinned
               // at Edit, as its write gates and summary do.
               const answered =
@@ -1841,15 +1822,7 @@ export function registerSharedViewsIpcHandlers<
                 ? {
                     status: "current",
                     access: answered,
-                    ...(stated.role ? { role: stated.role } : {}),
-                    ...(committedPin.access !== levelAtRead
-                      ? {
-                          levelChanged: true,
-                          ...(stated.levelChangedBy
-                            ? { levelChangedBy: stated.levelChangedBy }
-                            : {}),
-                        }
-                      : {}),
+                    ...(committedPin.access !== levelAtRead ? { levelChanged: true } : {}),
                     ...statesMore,
                   }
                 : { status: "current", access: committedPin.access, ...statesMore };
@@ -1891,18 +1864,6 @@ export function registerSharedViewsIpcHandlers<
         if (requireWorkspace(workspaceId).shareView?.rebuild) startRebuild(workspaceId);
       }
     },
-  };
-}
-
-// Where a membership sits on the relay: the role it last named, and the
-// owner's workspace id that Members routes name. Neither grants anything.
-function membershipPlace(info: {
-  role?: "owner" | "admin" | "member";
-  membersWorkspaceId?: string;
-}) {
-  return {
-    ...(info.role === "admin" || info.role === "member" ? { role: info.role } : {}),
-    ...(info.membersWorkspaceId ? { membersWorkspaceId: info.membersWorkspaceId } : {}),
   };
 }
 

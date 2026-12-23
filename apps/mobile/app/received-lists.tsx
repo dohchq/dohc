@@ -5,7 +5,7 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useLayoutEffect, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useSignIn } from "../src/account/AccountProvider";
-import { rowText, shownValue } from "../src/collections/collectionFields";
+import { fieldText, shownValue } from "../src/collections/collectionFields";
 import { useListChanges } from "../src/collections/useListChanges";
 import { useVisible } from "../src/conversation/useVisible";
 import { ActionPill } from "../src/notices/ActionPill";
@@ -177,12 +177,6 @@ function Lists({ shareId, datasetId, tableId }: Target) {
               page.relations[field.fieldId],
             );
             const edit = controls?.edit(item, field);
-            const display =
-              value.kind === "check"
-                ? value.checked
-                  ? fields.checked
-                  : fields.notChecked
-                : (rowText(value, field.name) ?? fields.emptyValue);
             return (
               <Pressable
                 key={field.fieldId}
@@ -194,7 +188,7 @@ function Lists({ shareId, datasetId, tableId }: Target) {
               >
                 <Text style={{ color: theme.muted }}>{field.name}</Text>
                 <Text style={{ fontSize: 17, color: edit ? theme.accent : theme.ink }}>
-                  {display}
+                  {fieldText(value, field.name)}
                 </Text>
               </Pressable>
             );

@@ -1,4 +1,3 @@
-import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import { recoverPublicLinkUrl } from "./linkSecurity";
 import { createReceivedIdentity } from "./receivedIdentity";
 import { readCurrentShareGrant } from "./storage/currentShareGrant";
@@ -52,9 +51,9 @@ export type ShareInventoryRoute =
   | { route: "share"; shareId: string };
 
 // The file level a share's access answer names. A Group's chat level becomes
-// its file level; a membership names its members' level.
+// its file level; the owner's whole workspace names its own level.
 function fileAccessOf(selector: AnyShareSelector) {
-  if (isWorkspaceSelector(selector)) return selector.reach.evaluated.level;
+  if (isWorkspaceSelector(selector)) return selector.reach.level;
   const files = fileSideOf(selector);
   return files && "access" in files ? files.access : "view";
 }
@@ -79,7 +78,6 @@ export function createShareInventoryRoutes(
     | "listLinkGrantsByWorkspace"
     | "lookupHistoryAccounts"
     | "listActiveIndependentShareGrants"
-    | "members"
   > &
     WorkspaceOwnerCheck,
   nowMs: () => number,
@@ -101,7 +99,6 @@ export function createShareInventoryRoutes(
   lookupUserEmails?: (userIds: readonly string[]) => Promise<ReadonlyMap<string, string>>,
   linkKey?: string | Uint8Array,
   shareWebOrigin?: string,
-  lookupUserDisplayName?: LookupUserDisplayName,
   readNames?: (ids: readonly string[]) => Promise<ReadonlyMap<string, string | null>>,
   canvasInvitation: (shareId: string) => { canvasInvitationUrl?: string } = () => ({}),
 ) {
@@ -246,33 +243,12 @@ export function createShareInventoryRoutes(
       if (!accessRateLimiter.allow(actor.userId, nowMs()))
         throw relayError("share_access_rate_limited");
       const authorized = requireShareAction(route.shareId, actor.userId, "read");
-      // A membership names the role too: the level alone cannot tell an
-      // admin from a member at Edit.
-      const role = isWorkspaceSelector(authorized.effectiveSelector)
-        ? storage.members.roleOf(authorized.share.workspaceId, actor.userId)?.role
-        : undefined;
-      if (
-        isWorkspaceSelector(authorized.effectiveSelector) &&
-        role !== "admin" &&
-        role !== "member"
-      )
-        throw notFound();
-      // Opening a joined workspace keeps the member's name current, so mentions find them.
-      if (role !== undefined) await accountDisplayName(lookupUserDisplayName, actor.userId);
-      // The person who set the members' level, named from the relay's own record of the change.
-      const changedBy =
-        role === "member" ? storage.members.levelChangedBy(authorized.share.workspaceId) : null;
-      const levelChangedBy =
-        changedBy === null ? null : await accountDisplayName(lookupUserDisplayName, changedBy);
       return jsonResponse(
         {
           status: "current",
           access: fileAccessOf(authorized.effectiveSelector),
           // The reader's copy follows this when the grant that decides changes at the same level.
-          ...(role === undefined
-            ? { fromLink: authorized.grant.parentGrantId !== null }
-            : { role }),
-          ...(levelChangedBy === null ? {} : { levelChangedBy }),
+          fromLink: authorized.grant.parentGrantId !== null,
         },
         200,
         { "cache-control": "private, no-store" },
@@ -447,13 +423,9 @@ export function createShareInventoryRoutes(
         ["user", actor.userId],
         authorized.share.workspaceId,
       );
-      // A member reaches Members by the workspace's id, which Members names
-      // to every member anyway. Any other share keeps it private.
-      const membership = (summary.selector as { kind?: unknown } | null)?.kind === "workspace";
       return jsonResponse({
         ok: true,
         ...summary,
-        ...(membership ? { workspaceId: authorized.share.workspaceId } : {}),
         ...(receivedSource ? { receivedSource } : {}),
       });
     }

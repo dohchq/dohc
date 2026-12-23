@@ -12,7 +12,6 @@ import {
 } from "@dohc/security-contract/dataset";
 
 const id = z.string().min(1).max(200);
-const memberId = z.string().min(1).max(128);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const canvasReference = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
 const canvasApproval = z.strictObject({
@@ -139,7 +138,7 @@ const publication = {
   publicationId: hash,
   authorityRevision: z.number().int().positive(),
   createdAtMs: z.number().int().positive().optional(),
-  audience: z.enum(["link", "workspace"]),
+  audience: z.literal("link"),
   shareId: id,
   grantId: id.nullable(),
   active: z.boolean(),
@@ -352,8 +351,6 @@ export const AppFrontendDiagnostic = z
       "compile_error",
       "dataset_binding_error",
       "collection_schema_error",
-      "publication_not_ready",
-      "member_cannot_open",
       "csp_violation",
       "page_exception",
       "unhandled_rejection",
@@ -455,7 +452,6 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     workspaceId: id,
     appRoot: z.string().min(1).max(1024).optional(),
     publicationId: hash.optional(),
-    memberId: memberId.optional(),
     versionId: id.optional(),
     expectStartupBackend: z.array(AppFrontendBackendExpectation).max(8).optional(),
     steps: z.array(AppFrontendStep).max(20).optional(),
@@ -482,17 +478,7 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     .refine(
       (value) => value.personal === undefined || value.appRoot !== undefined,
       'Specify "personal" only with the "appRoot" of a Personal app.',
-    )
-    .refine(
-      (value) => value.memberId === undefined || value.publicationId !== undefined,
-      'Specify "memberId" only with the "publicationId" of a workspace app.',
     ),
-  appPublicationAction({
-    action: z.literal("readiness"),
-    workspaceId: id,
-    publicationId: hash,
-    memberId: memberId.optional(),
-  }),
   appPublicationAction({
     action: z.literal("createLink"),
     workspaceId: id,
@@ -580,17 +566,10 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     action: z.literal("prepare"),
     workspaceId: id,
     appRoot: z.string().min(1).max(1024),
-    audience: z.literal("workspace").optional(),
     canvas: canvasApproval.optional(),
-    shareId: id.optional(),
-    grantId: id.optional(),
-  }).refine(
-    (value) =>
-      value.audience === "workspace"
-        ? value.shareId === undefined && value.grantId === undefined && !value.canvas
-        : value.shareId !== undefined && value.grantId !== undefined,
-    'Specify "shareId" and "grantId" for a link or canvas, or "audience": "workspace" without them.',
-  ),
+    shareId: id,
+    grantId: id,
+  }),
   appPublicationAction({
     action: z.literal("approve"),
     workspaceId: id,
@@ -670,7 +649,7 @@ export const OwnerAppPublicationRequest = z.discriminatedUnion(
   },
 );
 export type OwnerAppPublicationRequest = z.infer<typeof OwnerAppPublicationRequest>;
-/** The app actions a member may run in a joined workspace, for their Personal apps. */
+/** The app actions a recipient may run for their Personal apps, in a canvas shared with them. */
 export const PERSONAL_APP_ACTIONS: ReadonlySet<OwnerAppPublicationRequest["action"]> = new Set([
   "personalFolder",
   "offer",
@@ -690,63 +669,6 @@ export function isPersonalAppRequest(request: OwnerAppPublicationRequest) {
     (request.action !== "verifyFrontend" || request.personal === true)
   );
 }
-const collectionAccess = z.enum(["view", "comment", "edit"]);
-export const AppReadiness = z
-  .object({
-    kind: z.literal("readiness"),
-    publicationId: hash,
-    authorityRevision: z.number().int().positive(),
-    appRoot: z.string().min(1).max(1024),
-    sourceRevision: hash,
-    state: z.enum(["active", "withdrawn", "taken-down", "membership-changed"]),
-    collections: z
-      .array(
-        z
-          .object({
-            datasetId: z.string().uuid(),
-            alias: z.string().min(1).max(64).optional(),
-            name: z.string().min(1).max(256),
-            state: z.enum([
-              "ready",
-              "needs-approval",
-              "unbound",
-              "archived",
-              "inactive",
-              "missing",
-            ]),
-          })
-          .strict(),
-      )
-      .max(APP_DATASET_MAX_BINDINGS),
-    members: z
-      .array(
-        z
-          .object({
-            memberId,
-            name: z.string().max(256).nullable(),
-            opens: z.boolean(),
-            reason: z
-              .enum(["outside-app-folder", "no-collection-access", "app-unavailable"])
-              .optional(),
-            collections: z
-              .array(
-                z
-                  .object({
-                    datasetId: z.string().uuid(),
-                    access: collectionAccess,
-                    operations: z.array(z.string().min(1).max(128)).max(128),
-                  })
-                  .strict(),
-              )
-              .max(APP_DATASET_MAX_BINDINGS),
-          })
-          .strict(),
-      )
-      .max(100),
-    membersIncomplete: z.literal(true).optional(),
-  })
-  .strict();
-export type AppReadiness = z.infer<typeof AppReadiness>;
 const PreparedApp = z
   .object({
     kind: z.literal("prepared"),
@@ -756,17 +678,13 @@ const PreparedApp = z
     versionId: id,
     sourceRevision: hash,
     audience: z
-      .union([
-        z
-          .object({
-            shareId: id,
-            grantId: id,
-            selector: z.object({ paths: z.array(z.string()), versionId: id.nullable() }).strict(),
-            access,
-          })
-          .strict(),
-        z.literal("workspace"),
-      ])
+      .object({
+        shareId: id,
+        grantId: id,
+        selector: z.object({ paths: z.array(z.string()), versionId: id.nullable() }).strict(),
+        access,
+      })
+      .strict()
       .optional(),
     sourcePaths: z.array(z.string().min(1).max(1024)).min(1).max(512),
     likelySecrets: LikelySecrets,
@@ -799,8 +717,6 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
             publicationId: hash,
             appRoot: z.string().min(1).max(1024),
             authorityRevision: z.number().int().positive(),
-            audience: z.literal("workspace").optional(),
-            memberId: memberId.optional(),
           })
           .strict(),
       ]),
@@ -907,7 +823,6 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
     grantId: id,
     externalNetwork: z.literal(false),
   }),
-  AppReadiness,
   PreparedApp,
   // Only a window inspecting a local app can receive the hash of a repairable entry.
   z.strictObject({ kind: z.literal("missingDoctype"), contentHash: hash }),

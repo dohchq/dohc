@@ -1,18 +1,11 @@
-import type { MemberFolders } from "./shareFilter";
-import { memberReach } from "./storage/memberReach";
 import { readCanvasListFolders } from "./storage/canvasListFolders";
+import { workspaceReach, type WorkspaceReach } from "./workspaceReach";
 import { wasLayout } from "./storage/layoutRevisions";
-import { currentAccessRuleSet } from "./storage/accessRules";
-import type { AccessRuleSet } from "@dohc/security-contract/access-rules";
-import { accountEmail, refreshAccountEmail, type AccountEmail } from "./storage/accountEmails";
-import { normalizeRuleEmail } from "@dohc/security-contract/access-rules";
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
 import { assertWorkspaceRoom, UNLIMITED_ACCOUNT } from "./storage/accountPlans";
 import { reusePreparedStatements } from "./storage/preparedStatements";
 import * as workReferenceStorage from "./storage/workReferences";
-import * as workspaceMembersStorage from "./storage/workspaceMembers";
 import * as messageDeletesStorage from "./storage/messageDeletes";
-import * as folderRulesStorage from "./storage/folderRules";
 import { prepareLiveApplications } from "./storage/liveApplicationAuthorship";
 import { prepareHostedSettlements, prepareSettlementAudits } from "./storage/hostedSettlement";
 import * as serviceActivationPublication from "./storage/serviceActivationPublication";
@@ -446,6 +439,7 @@ export function openSyncRelayStorage(
       owner,
     );
     storage.purgeExpiredShareRemovals(Date.now());
+    sharesStorage.endWorkspaceShares(storage, Date.now());
     options.opened?.("purge");
     return storage;
   } catch (error) {
@@ -571,7 +565,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   readonly newDiscussionId: () => string;
   readonly workspaces: workspacesStorage.Workspaces;
   readonly largeFiles: largeFilesStorage.LargeFiles;
-  readonly members: workspaceMembersStorage.WorkspaceMembers;
   readonly incomingWebhooks: incomingWebhookStorage.IncomingWebhooks;
   private readingLiveAuthority = false;
   private readonly liveHostObservers = new Set<RelayWriteObserver>();
@@ -593,7 +586,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       (userId) => assertWorkspaceRoom(this, userId),
     );
     this.largeFiles = largeFilesStorage.createLargeFiles(this, options.largeFiles);
-    this.members = workspaceMembersStorage.createWorkspaceMembers(this);
     this.incomingWebhooks = incomingWebhookStorage.createIncomingWebhooks(this);
   }
 
@@ -1657,10 +1649,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return collectionWriteStorage.commitPersonalCollectionWrite(this, input);
   }
 
-  memberFolders(workspaceId: string, userId: string, grantId?: string): MemberFolders | null {
-    return collectionWriteStorage.memberFolders(this, workspaceId, userId, grantId);
-  }
-
   automationSwitchableFolder(workspaceId: string, folder: string): boolean {
     return collectionWriteStorage.automationSwitchableFolder(this, workspaceId, folder);
   }
@@ -2126,20 +2114,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   deletedMessageTimes(...args: Parameters<SyncRelayStorage["deletedMessageTimes"]>) {
     return messageDeletesStorage.deletedMessageTimes(this, ...args);
   }
-  changeFolderRule(...args: Parameters<SyncRelayStorage["changeFolderRule"]>) {
-    return folderRulesStorage.changeFolderRule(this, ...args);
-  }
-  removeFolderMarkers(...args: Parameters<SyncRelayStorage["removeFolderMarkers"]>) {
-    return folderRulesStorage.removeFolderMarkers(this, ...args);
-  }
-  readFolderRules(...args: Parameters<SyncRelayStorage["readFolderRules"]>) {
-    return folderRulesStorage.readFolderRules(this, ...args);
-  }
-
-  readBrokenFolderMarkers(...args: Parameters<SyncRelayStorage["readBrokenFolderMarkers"]>) {
-    return folderRulesStorage.readBrokenFolderMarkers(this, ...args);
-  }
-
   shareHasActiveGrants(shareId: string): boolean {
     return !!this.db
       .prepare(
@@ -2429,8 +2403,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
    * changed the schema or a table in `LIVE_AUTHORITY_TABLES`.
    */
   tx<T>(run: () => T, scope?: RelayWriteScope): T {
-    const operation = run;
-    run = () => this.withTransactionRules(operation);
     if (!hasRelayWriteObservers(this)) return this.write(run);
     const revision = this.db
       .prepare(`SELECT total_changes() AS changes,(SELECT schema_version FROM pragma_schema_version) AS schema_version,
@@ -2466,7 +2438,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     this.captureStanding();
     this.db.exec("BEGIN");
     try {
-      const result = this.withTransactionRules(run);
+      const result = run();
       this.db.exec("COMMIT");
       return result;
     } catch (error) {
@@ -2654,37 +2626,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return currentFilesStorage.isCurrentFileState(this, input);
   }
 
-  memberReach(
-    workspaceId: string,
-    userId: string,
-    role: "admin" | "member",
-    level: import("@dohc/security-contract/share-selector").ShareAccess,
-  ) {
-    return this.readShareTx(() =>
-      memberReach(this.db, workspaceId, userId, role, level, this.transactionRules(workspaceId)),
-    );
-  }
-
-  // Each workspace's rules, read once per transaction until a write lands.
-  private openRules: Map<string, { changes: number; rules: AccessRuleSet }> | null = null;
-  private withTransactionRules<T>(run: () => T): T {
-    this.openRules = new Map();
-    try {
-      return run();
-    } finally {
-      this.openRules = null;
-    }
-  }
-  private transactionRules(workspaceId: string): AccessRuleSet | undefined {
-    if (!this.openRules) return undefined;
-    const changes = Number(this.db.prepare("SELECT total_changes() AS changes").get()!.changes);
-    const held = this.openRules.get(workspaceId);
-    if (held?.changes === changes) return held.rules;
-    const rules = currentAccessRuleSet(this.db, workspaceId);
-    this.openRules.set(workspaceId, { changes, rules });
-    return rules;
-  }
-
   readShareTx<T>(read: () => T): T {
     return this.db.isTransaction ? read() : this.readTx(read);
   }
@@ -2699,37 +2640,6 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
           .get(workspaceId)?.head ?? 0,
       ),
     );
-  }
-
-  refreshAccountEmail(userId: string, email: AccountEmail | null, nowMs: number): void {
-    // Most refreshes find the same email; skip the write transaction for those.
-    const stored = this.readShareTx(() => accountEmail(this.db, userId));
-    const normalized = email && {
-      verifiedEmail: email.verifiedEmail === null ? null : normalizeRuleEmail(email.verifiedEmail),
-    };
-    if (
-      stored === null
-        ? normalized === null
-        : normalized !== null && stored.verifiedEmail === normalized.verifiedEmail
-    )
-      return;
-    this.tx(() => {
-      refreshAccountEmail(this.db, userId, email, nowMs);
-      const workspaces = this.db
-        .prepare(
-          `SELECT DISTINCT workspace_id
-             FROM sync_relay_workspace_members
-             WHERE user_id = ? AND state = 'active'`,
-        )
-        .all(userId) as Array<{ workspace_id: string }>;
-      for (const row of workspaces) {
-        incomingWebhookStorage.pauseIncomingWebhooksForWorkspaceSharesInTx(
-          this,
-          row.workspace_id,
-          nowMs,
-        );
-      }
-    });
   }
 
   currentObjectFile(input: {
@@ -3024,6 +2934,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     nowMs: number,
   ): personalAgentChatStorage.PersonalScope | null {
     return personalAgentChatStorage.readPersonalScope(this, credential, nowMs);
+  }
+
+  ownerReach(workspaceId: string): WorkspaceReach {
+    return workspaceReach(this.db, workspaceId);
   }
 
   readPersonalReach(

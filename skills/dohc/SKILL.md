@@ -33,9 +33,9 @@ Read [automations](references/automations.md) before editing `automations.yaml` 
 
 ## Build and publish
 
-A Personal app is private to you, in a workspace you joined or on a canvas shared with you by name. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
+A Personal app is private to you, on a canvas shared with you by name. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
 
-Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Check readiness and run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
+Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage` then `approveStaged`. In a Room create the list first, then `prepareLocal` and `approve`. Run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
 
 Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`. For a rewrite use a sibling app sharing the Collection and add compatible operations. Workspace Versions are for multi-file drafts. Creating one switches folders immediately. Compare before merging. Outside Main apps are read-only previews and cannot approve Collection changes.
 

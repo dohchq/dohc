@@ -12,16 +12,11 @@ import {
   effectiveShareSelector,
   inSharedCollection,
   isLiveEditShareSelector,
-  isWorkspaceSelector,
   parseStoredAnyShareSelectorJson,
   pathLevel,
-  type AnyShareSelector,
 } from "../shareFilter";
 import { authorizeShareGrantAction } from "../shareAuthorization";
-import { workspaceFileReach } from "../workspaceReach";
 import { readCurrentShareGrant } from "./currentShareGrant";
-import { getWorkspaceMembership } from "./workspaceMembers";
-import { memberShare } from "./workspaceStanding";
 import { parseWorkspaceId } from "../requestInputs";
 import { SERVICE_HOST_ORIGIN_PREFIX, isOwnerLogOrigin } from "../relayLogInputs";
 import { canonicalLiveSelector, currentLiveDocumentMoment } from "./liveDocumentAuthority";
@@ -270,9 +265,8 @@ export type MoveLiveNoteResult =
  * Why hosting is asked for. `personal-open` is an agent's open of a document,
  * `owner-open` the owner's open from a desktop or phone, which may enroll a
  * document for the first time, `owner-resume` the owner's Resume, and `share`
- * an owner Edit share that covers the path, and `member-open` an open at Edit by a
- * workspace member, or by the person a canvas share names of a record in a list it
- * includes. Only Resume clears the owner's Pause or Stop.
+ * an owner Edit share that covers the path, and `member-open` an open at Edit by
+ * the person a canvas share names, of a record in a list it includes. Only Resume clears the owner's Pause or Stop.
  */
 export type LiveHostingIntent =
   | "personal-open"
@@ -306,10 +300,10 @@ export type EnsureOwnedLiveDocumentInput = EnsureOwnedLiveDocumentCommon &
     /** The agent's credential at the fence its request read. The transaction reads its authority and reach again. */
     | { intent: "personal-open"; personal: PersonalCredential }
     /**
-     * The signed-in account. The transaction reads its membership, grant and level. `shareId`
-     * names the canvas share whose list holds the record; without it, the workspace's own share.
+     * The signed-in account. The transaction reads its grant and level. `shareId` names the
+     * canvas share whose list holds the record.
      */
-    | { intent: "member-open"; userId: string; shareId?: string }
+    | { intent: "member-open"; userId: string; shareId: string }
   );
 /** A hosting answer that is the caller's to act on, not an error in the request. */
 export type LiveHostingRefusalReason =
@@ -1779,9 +1773,7 @@ function authorizeIntent(
   nowMs: number,
 ): string {
   if (input.intent === "member-open")
-    return input.shareId === undefined
-      ? authorizeMemberOpen(storage, input.userId, workspaceId, path)
-      : authorizeSharedRecordOpen(storage, input.userId, input.shareId, workspaceId, path);
+    return authorizeSharedRecordOpen(storage, input.userId, input.shareId, workspaceId, path);
   if (input.intent !== "personal-open")
     return parseLiveUpdateIdentifier(input.ownerUserId, "owner ID");
   // The agent's token, connection, epoch and fence as this transaction finds them, then its reach at Edit.
@@ -1796,17 +1788,6 @@ function authorizeIntent(
   if (!reach) throw relayError("personal_agent_out_of_reach");
   if (reach.level !== "edit") throw relayError("personal_agent_edit_needed");
   return connection.ownerUserId;
-}
-/** The member's current grant on the workspace share, at Edit, reaching the path. Any other answer reveals nothing. */
-function authorizeMemberOpen(
-  storage: StorageContext,
-  userId: string,
-  workspaceId: string,
-  path: string,
-): string {
-  const member = memberShare(storage, workspaceId, userId, "live-edit");
-  if (!member || !memberEditsPath(member.selector, path)) throw notFound();
-  return member.ownerUserId;
 }
 /** The person's current grant on a canvas share, at Edit on a record of a list it includes. Any other answer reveals nothing. */
 function authorizeSharedRecordOpen(
@@ -1843,10 +1824,6 @@ function editsSharedRecord(
   const selector = result.effectiveSelector;
   return inSharedCollection(selector, path) && pathLevel(selector, path) === "edit";
 }
-/** Whether a member's workspace reach edits the path. */
-function memberEditsPath(selector: AnyShareSelector, path: string): boolean {
-  return isWorkspaceSelector(selector) && pathLevel(workspaceFileReach(selector), path) === "edit";
-}
 function ensureInsideTransaction(
   storage: StorageContext,
   input: EnsureOwnedLiveDocumentInput,
@@ -1860,15 +1837,11 @@ function ensureInsideTransaction(
   // Resolve and authorize: the caller's owner owns the workspace at its current identity, and the path holds a current rich document.
   const ownerUserId = authorizeIntent(storage, input, workspaceId, path, nowMs);
   const identity = ownedIdentity(storage, workspaceId, ownerUserId);
-  const membersShareId =
-    (input.intent === "member-open" ? input.shareId : undefined) ??
-    getWorkspaceMembership(storage, workspaceId)?.shareId ??
-    null;
   const shareId =
     input.intent === "share"
       ? parseLiveUpdateIdentifier(input.shareId, "share ID")
       : input.intent === "member-open"
-        ? membersShareId
+        ? input.shareId
         : null;
   if (input.intent === "share")
     assertShareCovers(storage, { workspaceId, path, shareId: shareId!, ownerUserId });
@@ -2031,7 +2004,7 @@ function ensureInsideTransaction(
         .prepare(
           `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET share_id=?,owner_demand=0 WHERE workspace_id=? AND object_id=?`,
         )
-        .run(membersShareId, workspaceId, objectId);
+        .run(shareId, workspaceId, objectId);
     }
     if (input.intent === "member-open" ? memberTakes : input.intent !== "share") {
       recordDemand(
@@ -2790,14 +2763,13 @@ export function clearDrainedDeletedServiceHostEnrollment(
 }
 
 const EDIT_SHARE_COLUMNS = `s.share_id,s.workspace_id,s.granter_user_id,s.selector_json,s.created_at_ms`;
-const ACTIVE_EDIT_GRANT = `EXISTS(SELECT 1 FROM sync_relay_share_grants g WHERE g.share_id=s.share_id AND g.status='active' AND (g.access='edit' OR json_extract(s.selector_json,'$.kind')='workspace'))`;
+const ACTIVE_EDIT_GRANT = `EXISTS(SELECT 1 FROM sync_relay_share_grants g WHERE g.share_id=s.share_id AND g.status='active' AND g.access='edit')`;
 /**
- * Which paths an active Edit grant on the share covers. On a workspace share
- * that grant must be a current member's, at Edit on the path. A record of a
- * list a canvas share includes needs the grant of a person its owner named.
- * Both are hosted only once opened: without `members`, a workspace share covers
- * nothing, and a canvas share only its canvas. Each grant is read at most once,
- * so many paths share one answer.
+ * Which paths an active Edit grant on the share covers. A record of a list a
+ * canvas share includes needs the grant of a person its owner named, and is
+ * hosted only once opened: without `members`, a canvas share covers only its
+ * canvas. A workspace share covers nothing. Each grant is read at most once, so
+ * many paths share one answer.
  */
 export function enrolledPathCoverage(
   storage: StorageContext,
@@ -2812,32 +2784,8 @@ export function enrolledPathCoverage(
     createdAtMs: Number(value.created_at_ms),
   };
   const parsed = parseStoredAnyShareSelectorJson(share.selectorJson);
-  if (parsed && "kind" in parsed && parsed.kind === "workspace") {
-    if (!members) return () => false;
-    const grants = storage.db
-      .prepare(`SELECT grant_id,principal_user_id FROM sync_relay_share_grants
-      WHERE share_id=? AND status='active'`)
-      .all(share.shareId)
-      .map((grant) => {
-        let selector: AnyShareSelector | null | undefined;
-        return () => {
-          if (selector !== undefined) return selector;
-          if (typeof grant.principal_user_id !== "string") return (selector = null);
-          const result = authorizeShareGrantAction({
-            storage,
-            grantId: String(grant.grant_id),
-            principal: { kind: "user", userId: grant.principal_user_id },
-            action: "live-edit",
-          });
-          return (selector = result.ok ? result.effectiveSelector : null);
-        };
-      });
-    return (path) =>
-      grants.some((grant) => {
-        const selector = grant();
-        return selector !== null && memberEditsPath(selector, path);
-      });
-  }
+  // A workspace share edits nothing since membership was removed.
+  if (parsed && "kind" in parsed && parsed.kind === "workspace") return () => false;
   const selector =
     parsed &&
     // Read at most once, when this selector first judges a path in a canvas.
@@ -2954,10 +2902,10 @@ type CoveredEnrollment = Pick<
   "workspaceId" | "objectId" | "ownerUserId" | "shareId" | "path"
 >;
 /**
- * Whether a member's open brought the document in and its owner never asked
- * for it. It reads the share row, which outlives the membership row, so a
- * page stays member-opened after the membership ends. A record someone opened
- * from a canvas share's list counts too, and stays so once it leaves the list.
+ * Whether a recipient's open brought the document in and its owner never
+ * asked for it: a record someone opened from a canvas share's list, which
+ * stays so once it leaves the list. A document a workspace member opened before
+ * membership was removed counts too, and no grant covers it any more.
  */
 function memberOpened(
   storage: StorageContext,
@@ -2981,9 +2929,9 @@ const recentMemberDemand = (demandAtMs: number | null, nowMs: number) =>
   demandAtMs !== null && nowMs - demandAtMs < MEMBER_OPEN_DEMAND_MS;
 /**
  * Whether an active Edit grant covers the enrollment as the caller knows it,
- * or an open or Resume asked for it. A member's open asks only for
- * MEMBER_OPEN_DEMAND_MS, and only while a current member's Edit grant
- * reaches the document; after that a workspace share covers it no longer.
+ * or an open or Resume asked for it. A recipient's open asks only for
+ * MEMBER_OPEN_DEMAND_MS, and only while their canvas share's Edit grant
+ * reaches the document.
  */
 function grantedOrDemanded(
   storage: StorageContext,

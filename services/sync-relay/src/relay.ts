@@ -1,5 +1,5 @@
-import { createHmac } from "node:crypto";
 import { once } from "node:events";
+import { SIGN_UP_INVITE_PATH, signUpInviteKey } from "@dohc/workspace-auth/signUp";
 import type { IncomingMessage } from "node:http";
 import type { Duplex } from "node:stream";
 import { closeServer, jsonResponse, serveFetchHandler, waitsOnQuery } from "@dohc/service-http";
@@ -23,7 +23,6 @@ import type {
   ResolveAccountSession,
   ResolveActor,
 } from "@dohc/workspace-auth/session";
-import { SIGN_UP_INVITE_PATH, signUpInviteKey } from "@dohc/workspace-auth/signUp";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { ACCOUNT_PLAN_PATH, createAccountPlanRoute } from "./accountLimitRoutes";
@@ -67,13 +66,9 @@ import {
   createOwnerLiveRoutes,
   createPersonalLiveRoutes,
 } from "./namedLiveRoutes";
+import { createSignUpInviteRoute } from "./signUpInviteRoute";
 import { createPersonalLiveDocumentRoute } from "./personalLiveDocumentRoutes";
-import {
-  createPhoneMemberLiveSessions,
-  createPhonePages,
-  type PhoneMemberLiveSessions,
-  type PhonePages,
-} from "./phonePages";
+import { createPhonePages, type PhonePages } from "./phonePages";
 import { PresenceHub } from "./presence";
 import { relayClientAddress } from "./relayClientAddress";
 import { guardRelayResponses } from "./relayResponseStanding";
@@ -103,7 +98,6 @@ import {
 } from "./serviceHostEnrollmentRoutes";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import type { startServiceLiveHost } from "./serviceLiveHost";
-import { createSignUpInviteRoute } from "./signUpInviteRoute";
 import type { DeletionManifest } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
@@ -212,7 +206,6 @@ export interface RelayAccounts {
   internalKey?: string;
   /** Keys /internal/account-plans/*, which don't exist without it. */
   accountPlanKey?: string;
-  inviteLinkSignUp?: boolean;
   /** Fences the account deletions a previous run left pending. startRelay finishes them once it listens. */
   pendingDeletions?(
     deletions: Pick<AccountDeletions, "fence">,
@@ -327,10 +320,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   let linkLive: ReturnType<typeof createNamedLiveRoutes> | undefined;
   let linkLiveHttp: ReturnType<typeof createLinkLiveHttp> | undefined;
   let desktopLive: ReturnType<typeof createNamedLiveRoutes> | undefined;
-  let phoneLive: ReturnType<typeof createNamedLiveRoutes> | undefined;
-  let phoneMemberSessions: PhoneMemberLiveSessions | undefined;
   let desktopAdmission: ReturnType<typeof createNamedDesktopLive> | undefined;
-  let memberAdmission: ReturnType<typeof createNamedDesktopLive> | undefined;
   let serviceEnrollment: ReturnType<typeof createServiceHostEnrollmentRoutes> | undefined;
   let personalLiveDocument: ReturnType<typeof createPersonalLiveDocumentRoute> | undefined;
   let personalLive: ReturnType<typeof createPersonalLiveRoutes> | undefined;
@@ -350,29 +340,19 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     ...(resolvePhoneCapableAccountSession ? { resolvePhoneCapableAccountSession } : {}),
     ...(accounts.sessions ? { accountSessions: accounts.sessions } : {}),
     ownerLiveSockets: () =>
-      ownerLive || desktopLive || phoneLive || phoneMemberSessions
+      ownerLive || desktopLive
         ? {
             stopSession: (userId, sessionId) => {
               ownerLive?.stopSession(userId, sessionId);
               desktopLive?.stopSession(userId, sessionId);
-              phoneLive?.stopSession(userId, sessionId);
-              phoneMemberSessions?.stopSession(userId, sessionId);
             },
             stopPhoneWorkspace: (userId, workspaceId) => {
               ownerLive?.stopPhoneWorkspace(userId, workspaceId);
-              phoneLive?.stopPhoneWorkspace(userId, workspaceId);
-              phoneMemberSessions?.stopPhoneWorkspace(userId, workspaceId);
             },
           }
         : undefined,
     liveSockets: () =>
-      ownerLive ||
-      namedLive ||
-      linkLive ||
-      personalLive ||
-      desktopLive ||
-      phoneLive ||
-      phoneMemberSessions
+      ownerLive || namedLive || linkLive || personalLive || desktopLive
         ? {
             stopWorkspace: (workspaceId) => {
               ownerLive?.stopWorkspace(workspaceId);
@@ -380,8 +360,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
               linkLive?.stopWorkspace(workspaceId);
               personalLive?.stopWorkspace(workspaceId);
               desktopLive?.stopWorkspace(workspaceId);
-              phoneLive?.stopWorkspace(workspaceId);
-              phoneMemberSessions?.stopWorkspace(workspaceId);
             },
           }
         : undefined,
@@ -440,8 +418,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     "named-tickets": (request) => namedLive?.handle(request),
     "desktop-open": (request) => desktopAdmission?.handle(request),
     "desktop-ready": (request) => desktopAdmission?.handle(request),
-    "member-open": (request) => memberAdmission?.handle(request),
-    "member-ready": (request) => memberAdmission?.handle(request),
     "link-tickets": (request) => linkLive?.handle(request),
     "link-session": (request) => linkLiveHttp?.(request),
     "link-document": (request) => linkLiveHttp?.(request),
@@ -470,15 +446,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     }),
     ...accountDeletionSteps({
       application: relayApplication,
-      liveRoutes: () => [
-        namedLive,
-        linkLive,
-        personalLive,
-        desktopLive,
-        phoneLive,
-        phoneMemberSessions,
-        ownerLive,
-      ],
+      liveRoutes: () => [namedLive, linkLive, personalLive, desktopLive, ownerLive],
       serverWork: () => work,
       liveHosts: () => hosts,
       datasetHost,
@@ -488,11 +456,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
   });
   const signUpInvites =
     internalKey.length >= 32
-      ? createSignUpInviteRoute({
-          storage,
-          key: signUpInviteKey(internalKey),
-          inviteLinkKey: accounts.inviteLinkSignUp ? (linkKey ?? null) : null,
-        })
+      ? createSignUpInviteRoute({ storage, key: signUpInviteKey(internalKey) })
       : undefined;
   const publicationFeed = options.publicationFeedKey
     ? createPublicationFeedRoutes({
@@ -643,7 +607,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     if (url.startsWith("/sync/live/link?")) return linkLive ?? null;
     if (url.startsWith("/sync/live/personal?")) return personalLive ?? null;
     if (url.startsWith("/sync/live/desktop?")) return desktopLive ?? null;
-    if (url.startsWith("/sync/live/phone?")) return phoneLive ?? null;
     return undefined;
   };
   let closing: Promise<void> | undefined;
@@ -657,7 +620,7 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
           failures.push(error);
         }
       };
-      for (const routes of [linkLive, personalLive, desktopLive, ownerLive, phoneLive, namedLive])
+      for (const routes of [linkLive, personalLive, desktopLive, ownerLive, namedLive])
         await step(() => routes?.close());
       await Promise.allSettled(upgrading);
       if (server.listening) await step(() => closeServer(server, gracePeriodMs));
@@ -910,13 +873,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
         blocked: editorsBlocked,
       };
       desktopAdmission = createNamedDesktopLive(openOptions);
-      // A member's browser, through share-web, into the sessions its live socket resolves.
-      const browserSessions = relayApplication.namedBrowserSessions;
-      if (browserSessions)
-        memberAdmission = createNamedDesktopLive({
-          ...openOptions,
-          browser: { exchangeKey: relayExchangeKey!, sessions: browserSessions },
-        });
       desktopLive = createNamedLiveRoutes({
         rooms,
         kind: "named",
@@ -962,28 +918,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
     // within the editor limits the desktop's admission sends.
     if (selfHost && deployment && accounts.sessions && desktopEditorLimits) {
       const hostId = selfHostedLiveHostId(deployment.history.namespace);
-      let phoneNamedTickets: ReturnType<typeof createLiveTickets> | undefined;
-      if (resolvePhoneCapableAccountSession) {
-        phoneNamedTickets = createLiveTickets({
-          storage,
-          audience: shareWebOrigin!,
-          key: createHmac("sha256", linkKey!).update("dohc-phone-named-live-ticket").digest(),
-          hostReports,
-        });
-        phoneMemberSessions = createPhoneMemberLiveSessions({
-          storage,
-          maxSessions:
-            namedBrowserSessionLimits?.maxSessions ?? namedLiveConfig.transport.maxConnections,
-        });
-        phoneLive = createNamedLiveRoutes({
-          ...sharedNamedLive,
-          phoneBearer: true,
-          resolveAccountSession: resolvePhoneCapableAccountSession,
-          accountSessions: accounts.sessions,
-          phoneSessions: phoneMemberSessions,
-          tickets: phoneNamedTickets,
-        });
-      }
       phonePages = createPhonePages({
         storage,
         history: deployment.history,
@@ -993,9 +927,6 @@ export async function startRelay(options: RelayOptions): Promise<Relay> {
           return control?.configuredMode === "service" && control.configuredHostId === hostId;
         },
         tickets,
-        ...(phoneNamedTickets && phoneMemberSessions
-          ? { phoneNamedTickets, phoneMemberSessions }
-          : {}),
         sessions: accounts.sessions,
         nowMs: () => Date.now(),
         editorLimits: desktopEditorLimits,

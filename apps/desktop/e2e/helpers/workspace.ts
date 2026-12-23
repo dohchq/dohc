@@ -372,29 +372,6 @@ export function receivedShareRow(page: Page, name: string): Locator {
     .filter({ hasText: name });
 }
 
-// Opens a joined workspace from the member's own canvas home, through
-// Sharing's Open, and waits until the isolated shared view is ready.
-export async function openReceivedMembership(page: Page, workspaceName: string): Promise<void> {
-  await showReceivedShares(page);
-  const received = receivedShareRow(page, workspaceName);
-  await expect(received.getByTestId("sharing-row-who")).toContainText("·", { timeout: 60_000 });
-  await received.locator("[data-sharing-row-focus]").hover();
-  await received.getByRole("button", { name: "Share actions" }).click();
-  await page.getByRole("menuitem", { name: "Open", exact: true }).click();
-  await page.getByTestId("open-shared-view").getByTestId("open-share-start").click();
-  await expect(page.getByTestId("shared-workspace-view")).toHaveAttribute("data-ready", "true", {
-    timeout: 120_000,
-  });
-  await expectJoinedWorkspace(page, workspaceName);
-}
-
-// The shared view's banner names the joined workspace it shows.
-export async function expectJoinedWorkspace(page: Page, workspaceName: string): Promise<void> {
-  const banner = page.getByTestId("shared-view-banner");
-  await expect(banner.getByRole("img", { name: "Joined workspace" })).toBeVisible();
-  await expect(banner.getByText(workspaceName, { exact: true })).toBeVisible();
-}
-
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
   const modal = page.getByTestId("canvas-home-files-modal");
   if (!(await modal.isVisible())) {

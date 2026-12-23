@@ -190,7 +190,6 @@
       "dataset.attempt.cancel",
       "dataset.permissions.read",
       "dataset.grant.set",
-      "dataset.defaults.set",
       "dataset.grant.remove",
       "dataset.export",
       "dataset.recovery.prepare",
@@ -218,7 +217,6 @@
     ],
     "appPublication": [
       "app.frontend.verify",
-      "app.publication.readiness",
       "app.link.create",
       "app.personal.folder",
       "app.personal.offer",
@@ -346,20 +344,6 @@
     "undoAgentRun": [
       "history.agent.run.undo"
     ],
-    "members": [
-      "members.list",
-      "members.invite",
-      "members.level.set",
-      "members.role.set",
-      "members.remove",
-      "members.readmit",
-      "members.link.change",
-      "members.end",
-      "members.group.rule",
-      "chat.message.delete",
-      "members.folder.rule",
-      "members.folder.marker.remove"
-    ],
     "inboxList": [
       "inbox.list"
     ],
@@ -372,32 +356,8 @@
     "inboxMove": [
       "inbox.move"
     ],
-    "memberAppsList": [
-      "app.member.list"
-    ],
-    "memberAppInspect": [
-      "app.member.inspect"
-    ],
-    "memberAppShare": [
-      "app.member.share"
-    ],
-    "memberAppFork": [
-      "app.member.fork"
-    ],
-    "memberAppWithdraw": [
-      "app.member.withdraw"
-    ],
-    "memberAppSharing": [
-      "app.member.sharing"
-    ],
     "linksConnections": [
       "links.connections"
-    ],
-    "memberAppSource": [
-      "app.member.source"
-    ],
-    "memberAppPromote": [
-      "app.member.promote"
     ],
     "drawingRead": [
       "drawing.read"
@@ -523,7 +483,6 @@
     "dataset prepareHistoryRestore": "dataset.history.restore.prepare",
     "dataset permissions": "dataset.permissions.read",
     "dataset setGrant": "dataset.grant.set",
-    "dataset setDefaults": "dataset.defaults.set",
     "dataset removeGrant": "dataset.grant.remove",
     "dataset lifecycle": "dataset.lifecycle.read",
     "dataset archive": "dataset.archive",
@@ -561,7 +520,6 @@
     "app listLocal": "app.local.list",
     "app checkLocal": "app.local.check",
     "app prepareLocal": "app.local.prepare",
-    "app readiness": "app.publication.readiness",
     "app stage": "app.local.stage",
     "app listStaged": "app.local.staged.list",
     "app approveStaged": "app.local.staged.approve",
@@ -629,31 +587,11 @@
     "history agent-run-plan": "history.agent.run.plan",
     "history undo-agent-run": "history.agent.run.undo",
     "app verifyFrontend": "app.frontend.verify",
-    "members list": "members.list",
-    "members invite": "members.invite",
-    "members remove": "members.remove",
-    "members level": "members.level.set",
-    "members admin": "members.role.set",
-    "members member": "members.role.set",
-    "members let-back-in": "members.readmit",
-    "members link": "members.link.change",
-    "members folder": "members.folder.rule",
-    "members remove-folder-marker": "members.folder.marker.remove",
-    "members end": "members.end",
-    "members group": "members.group.rule",
     "incoming list": "inbox.list",
     "incoming add": "inbox.add",
     "incoming archive": "inbox.archive",
     "incoming move": "inbox.move",
-    "member-apps list": "app.member.list",
-    "member-apps inspect": "app.member.inspect",
-    "member-apps share": "app.member.share",
-    "member-apps fork": "app.member.fork",
-    "member-apps withdraw": "app.member.withdraw",
-    "member-apps sharing": "app.member.sharing",
     "links connections": "links.connections",
-    "member-apps source": "app.member.source",
-    "member-apps promote": "app.member.promote",
     "collection query": "collection.query",
     "collection read-record": "collection.record.read",
     "collection create-record": "collection.record.create",

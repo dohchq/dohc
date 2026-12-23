@@ -24,6 +24,7 @@ afterEach(closeTestStorages);
 const OWNER = "owner";
 const WORKSPACE = "workspace-mentions";
 const EVENTS = "wire-events";
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const NAMES: Record<string, string> = {
   owner: "Kim",
   ana: "Ana",
@@ -34,7 +35,7 @@ const NAMES: Record<string, string> = {
 const browserKey = createECDH("prime256v1");
 browserKey.generateKeys();
 
-function channel(wireId: string, name: string) {
+function channel(wireId: string, name: string, folderPath = name) {
   return logOp(
     "chat.channel.create",
     chatChannelCreate(wireId, {
@@ -44,7 +45,7 @@ function channel(wireId: string, name: string) {
       kind: "channel",
       type: "both",
       purpose: "",
-      folderPath: name,
+      folderPath,
     }).payload,
   );
 }
@@ -57,8 +58,9 @@ function post(h: SyncRelayHandler, as: string, path: string, body: Record<string
   return h(request(as, path, jsonBody(body)));
 }
 
-// The owner's workspace has a Group, #events, with a welcome message from
-// the owner, and General, which members never read.
+// The owner's workspace has a canvas whose Room is #events, with a welcome
+// message from the owner, and General, which a canvas share never reaches.
+// A recipient sees the Room by the share's name, Print fair.
 async function seed(names: Record<string, string> = NAMES) {
   resetOpSeq();
   const storage = (await testStorage({ pushConfigured: true })) as StorageContext;
@@ -124,19 +126,10 @@ async function seed(names: Record<string, string> = NAMES) {
     });
     files.set(objectId, { path, sha });
   };
-  // Hides a folder from members with a folder rule, as Members settings does.
-  const ownerHides = async (folder: string) => {
-    const response = await post(h, OWNER, `/sync/${WORKSPACE}/members/folder-rules`, {
-      folder,
-      members: null,
-      people: [],
-    });
-    expect(response.status, await response.clone().text()).toBe(200);
-  };
   const ownerOps = await post(h, OWNER, `/sync/${WORKSPACE}/log`, {
     originId: "origin-owner",
     ops: [
-      channel(EVENTS, "events"),
+      channel(EVENTS, "events", CANVAS),
       thread("t-events", EVENTS, "events"),
       thread("t-quiet", EVENTS, "quiet"),
       channel(GENERAL_CHANNEL_WIRE_ID, "general"),
@@ -147,24 +140,26 @@ async function seed(names: Record<string, string> = NAMES) {
   await ownerSays("welcome", "t-events", "welcome to events");
 
   const seqs = new Map<string, number>();
-  const member = async (userId: string) => {
-    const invited = await post(h, OWNER, `/sync/${WORKSPACE}/members/invites`, {
-      email: `${userId}@dohc.test`,
-      workspaceName: "Community",
+  // The owner shares the canvas with someone, who opens it and talks in its Room.
+  const recipient = async (userId: string) => {
+    const shared = await post(h, OWNER, `/sync/${WORKSPACE}/canvas-shares`, {
+      canvasFolder: CANVAS,
+      channelWireId: EVENTS,
+      recipientEmail: `${userId}@dohc.test`,
+      subjectName: "Print fair",
+      access: "comment",
+      lists: [],
     });
-    expect(invited.status, await invited.clone().text()).toBe(200);
-    const received = await json(await h(request(userId, "/sync/shares")));
-    const shareId = (received.received as Array<Record<string, unknown>>).find(
-      (row) => (row.selector as { kind?: string }).kind === "workspace",
-    )!.shareId as string;
-    // Opening the joined workspace checks access, as the member's computer does.
+    expect(shared.status, await shared.clone().text()).toBe(200);
+    const { shareId: canvasShareId, roomShareId: shareId } = (await json(shared)) as {
+      shareId: string;
+      roomShareId: string;
+    };
+    expect((await h(request(userId, "/sync/shares"))).status).toBe(200);
     expect((await h(request(userId, `/sync/shares/${shareId}/access`))).status).toBe(200);
-    const memberId = (
-      (await json(invited)).people as Array<{ memberId: string; email: string | null }>
-    ).find((person) => person.email === `${userId}@dohc.test`)!.memberId;
     return {
       shareId,
-      memberId,
+      canvasShareId,
       async says(
         messageId: string,
         threadId: string,
@@ -236,8 +231,7 @@ async function seed(names: Record<string, string> = NAMES) {
     ownerSays,
     ownerAppends,
     ownerWrite,
-    ownerHides,
-    member,
+    recipient,
     bindPush,
     notices,
     page,
@@ -246,9 +240,9 @@ async function seed(names: Record<string, string> = NAMES) {
 }
 
 describe("mention and reply Notices", () => {
-  it("tells a member the owner mentioned them, through their membership", async () => {
+  it("tells a recipient the owner mentioned them, through the canvas share", async () => {
     const s = await seed();
-    const ana = await s.member("ana");
+    const ana = await s.recipient("ana");
     s.bindPush("ana");
     await s.ownerSays("hey", "t-events", "@Ana can you bring the chairs?");
     expect(await s.notices("ana")).toEqual([
@@ -257,7 +251,7 @@ describe("mention and reply Notices", () => {
         senderKind: "person",
         senderUserId: OWNER,
         senderLabel: "Kim",
-        title: "Kim mentioned you in #events",
+        title: "Kim mentioned you in #Print fair",
         body: "@Ana can you bring the chairs?",
         workspaceId: null,
         recipientShareId: ana.shareId,
@@ -270,14 +264,14 @@ describe("mention and reply Notices", () => {
 
   it("tells earlier human authors in the thread about a reply, and never the author", async () => {
     const s = await seed();
-    const ana = await s.member("ana");
+    const ana = await s.recipient("ana");
     await ana.says("first", "t-events", "count me in");
     expect((await s.notices(OWNER)).map((row) => row.title)).toEqual(["Ana replied in #events"]);
     expect(await s.notices("ana")).toEqual([]);
     await s.ownerSays("second", "t-events", "great, thanks");
     expect(await s.notices("ana")).toEqual([
       expect.objectContaining({
-        title: "Kim replied in #events",
+        title: "Kim replied in #Print fair",
         target: { share: ana.shareId, thread: "t-events", message: "second" },
       }),
     ]);
@@ -286,81 +280,54 @@ describe("mention and reply Notices", () => {
 
   it("writes no Notice and no push for someone who cannot read the chat", async () => {
     const s = await seed();
-    await s.member("ana");
+    await s.recipient("ana");
     s.bindPush("ana");
+    s.bindPush("ben");
     await s.ownerSays("private", "t-general", "@Ana should not see this");
-    expect(await s.notices("ana")).toEqual([]);
-    expect(s.pushes("ana")).toEqual([]);
-  });
-
-  it("writes no Notice and no push for a member in a hidden Group, and still tells an admin", async () => {
-    const s = await seed();
-    await s.member("ana");
-    const ben = await s.member("ben");
-    expect(
-      (await post(s.h, OWNER, `/sync/${WORKSPACE}/members/${ben.memberId}/role`, { role: "admin" }))
-        .status,
-    ).toBe(200);
-    const hidden = await s.h(
-      request(OWNER, `/sync/${WORKSPACE}/members/groups/${EVENTS}/rule`, {
-        ...jsonBody({ level: "none" }),
-        method: "PUT",
-      }),
-    );
-    expect(hidden.status, await hidden.clone().text()).toBe(200);
-    s.bindPush("ana");
-    await s.ownerSays("hidden", "t-events", "@Ana @Ben the surprise is on Friday");
-    expect(await s.notices("ana")).toEqual([]);
-    expect(s.pushes("ana")).toEqual([]);
-    expect((await s.notices("ben")).map((row) => row.title)).toEqual([
-      "Kim mentioned you in #events",
-    ]);
+    await s.ownerSays("room", "t-events", "@Ben should not see this either");
+    for (const userId of ["ana", "ben"]) {
+      expect(await s.notices(userId), userId).toEqual([]);
+      expect(s.pushes(userId), userId).toEqual([]);
+    }
   });
 });
 
-describe("a Notice a member can no longer read", () => {
-  it("leaves a member nothing of a mention in a Group once it is hidden, and keeps an admin's and the owner's", async () => {
+describe("a Notice its recipient can no longer open", () => {
+  it("keeps a mention's words but no link once the share ends, writes no new one, and keeps the owner's", async () => {
     const s = await seed();
-    const ana = await s.member("ana");
-    const ben = await s.member("ben");
-    expect(
-      (await post(s.h, OWNER, `/sync/${WORKSPACE}/members/${ben.memberId}/role`, { role: "admin" }))
-        .status,
-    ).toBe(200);
+    const ana = await s.recipient("ana");
     await ana.says("ask", "t-events", "@Kim are we on?");
-    await s.ownerSays("plan", "t-events", "@Ana @Ben the surprise is on Friday");
+    await s.ownerSays("plan", "t-events", "@Ana the surprise is on Friday");
     const held = await s.page("ana");
-    expect(JSON.stringify(held.notices)).toContain("#events");
-    const ben0 = await s.notices("ben");
+    expect(held.notices).toEqual([
+      expect.objectContaining({
+        target: { share: ana.shareId, thread: "t-events", message: "plan" },
+      }),
+    ]);
     const owner0 = await s.notices(OWNER);
-    expect(ben0).toHaveLength(1);
     expect(owner0).toHaveLength(1);
 
-    const hidden = await s.h(
-      request(OWNER, `/sync/${WORKSPACE}/members/groups/${EVENTS}/rule`, {
-        ...jsonBody({ level: "none" }),
-        method: "PUT",
-      }),
+    const revoked = await s.h(
+      request(OWNER, `/sync/shares/${ana.canvasShareId}/revoke`, { method: "POST" }),
     );
-    expect(hidden.status, await hidden.clone().text()).toBe(200);
+    expect(revoked.status, await revoked.clone().text()).toBe(200);
+    s.bindPush("ana");
+    await s.ownerSays("later", "t-events", "@Ana one more thing");
 
-    // Ana is still a member, and holds no row with a path.
+    // As with any share that ends, what she was told stays, and nothing opens the chat.
     for (const [name, read] of [
       ["fresh", await s.page("ana")],
       ["after the held cursor", await s.page("ana", held.nextCursor)],
     ] as const) {
-      const text = JSON.stringify(read.notices);
-      expect(text, name).not.toContain("#events");
-      expect(text, name).not.toContain("surprise");
       expect(read.notices, name).toEqual([
         expect.objectContaining({
-          title: "dohc could not find this chat.",
-          body: "",
+          title: "Kim mentioned you in #Print fair",
+          body: "@Ana the surprise is on Friday",
           target: null,
         }),
       ]);
     }
-    expect(await s.notices("ben")).toEqual(ben0);
+    expect(s.pushes("ana")).toEqual([]);
     expect(await s.notices(OWNER)).toEqual(owner0);
   });
 });
@@ -385,8 +352,8 @@ describe("a deleted message's Notices", () => {
 
   it("removes each recipient's Notice, moves the head a parked read waits on, and keeps no copy of the body", async () => {
     const s = await seed();
-    await s.member("ana");
-    const bo = await s.member("bo");
+    await s.recipient("ana");
+    const bo = await s.recipient("bo");
     const held = (await page(s, "ana")).nextCursor;
     await bo.says("ask", "t-quiet", "@Ana @Kim the secret plan");
     const caughtUp = (await page(s, "ana")).nextCursor;
@@ -395,7 +362,8 @@ describe("a deleted message's Notices", () => {
 
     // A parked read wakes when the head it compares moves.
     const head = s.storage.noticeHead("ana");
-    expect((await remove(s, "bo", "ask", "t-quiet")).status).toBe(200);
+    expect((await remove(s, "bo", "ask", "t-quiet")).status).toBe(404);
+    expect((await remove(s, OWNER, "ask", "t-quiet")).status).toBe(200);
     expect(s.storage.noticeHead("ana")).not.toBe(head);
     expect((await page(s, "ana", `&cursor=${encodeURIComponent(caughtUp)}`)).notices).toEqual([
       expect.objectContaining({ removed: true, body: "" }),

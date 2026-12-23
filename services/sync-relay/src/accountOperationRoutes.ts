@@ -1,6 +1,3 @@
-import { createHash } from "node:crypto";
-import { isCanvasLayoutPath } from "./canvasPaths";
-import { sharedLayout } from "./sharedLayout";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import {
   jsonResponse,
@@ -9,11 +6,7 @@ import {
   TokenBucketLimiter,
 } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
-import {
-  meetsEnginePathBounds,
-  validateUserReadPath,
-  validateUserWritePath,
-} from "@dohc/workspace-core";
+import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import {
   isAccountFileWriteOperation,
   runAccountFileWrite,
@@ -37,20 +30,13 @@ import {
   type LookupUserDisplayName,
   type RefreshMentionAccountNames,
 } from "./accountDisplayName";
-import {
-  cursorReaches,
-  currentAccountFeedCursor,
-  readAccountFeed,
-  type AccountFeedWaits,
-} from "./accountFeed";
+import { pathShown, readAccountFeed, type AccountFeedWaits } from "./accountFeed";
 import {
   isAccountOperation,
   runAccountOperation,
   withAccountReadDeadline,
 } from "./accountOperations";
 import { untilAborted } from "./namedLiveFrameHost";
-import { appendNamedChatMessage } from "./namedRecipientChat";
-import { COULD_NOT_SEND, FILE_CHANGED } from "./operationPublication";
 import { parseChatContext, readWakeChanges, runAccountChatContext } from "./accountTalkContext";
 import { isPhoneAppOperation, type PhoneApps } from "./phoneApps";
 import { isPhoneCollectionOperation, type PhoneCollections } from "./phoneCollections";
@@ -70,23 +56,17 @@ import {
   runPhoneSketchOperation,
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
-import { pathShown, type PhoneMember } from "./phoneMember";
 import {
   PHONE_SHARE_FILE_LINK,
   runPhoneShareFileLink,
   type PhoneShareLinksConfig,
 } from "./phoneShareLinks";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
-import { memberShare } from "./storage/workspaceStanding";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
-import { authorizeShareGrantAction } from "./shareAuthorization";
-import { isWorkspaceSelector } from "./shareFilter";
 import { accountIsFenced } from "./storage/accountDeletion";
-import { commentFileOf, currentFileAt, type CommentFile } from "./storage/personalAgentChat";
 import { parseWorkspaceId } from "./requestInputs";
 import type { ServerCopies } from "./serverCopies";
-import { SyncRelayConflictError, type SyncRelayStorage } from "./storage";
-import { workspaceChatAccess, workspaceGroupReachable } from "./workspaceReach";
+import { type SyncRelayStorage } from "./storage";
 import { parseLogHold } from "./workspaceReplicationRoutes";
 
 export type AccountOperationRoute = {
@@ -137,7 +117,6 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "chatContext",
   "searchWorkspace",
   "apps",
-  "memberApps",
   "appReview",
   "appSource",
   "collections",
@@ -151,7 +130,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
 ]);
 
 const NON_WS_PREFIX =
-  /^(?:internal|link|live|named-chat|account|notices|direct|shares|workspaces|wakes|hooks|personal-agents|members|push|work-references)$/u;
+  /^(?:internal|link|live|named-chat|account|notices|direct|shares|workspaces|wakes|hooks|personal-agents|push|work-references)$/u;
 const LINK_GET_PATH =
   /^\/sync\/(?:link\/(?:share|current|log|discussion(?:\/activity)?|chat\/(?:channels|messages))|named-chat\/.+)$/u;
 const LINK_ANY_PATH = /^\/sync\/live\/named-(?:documents|collections)$/u;
@@ -209,11 +188,8 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * workspace it owns, through this server's copy of it, while it shows on the
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
- * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. A
- * Member or an Admin reaches only the reads, the change feed, the apps and the
- * Collections of a workspace they joined, while it shows on their own phone,
- * each narrowed by their reach. Only a Bearer session
- * reaches them, except a page open share-web forwards for the owner's browser.
+ * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
+ * a Bearer session reaches them, except a page open share-web forwards for the owner's browser.
  * The route checks the operation and the owner before it
  * reads the arguments or the cursor. The sign-in, its fence, the owner and
  * "Show on phone" are checked again once the arguments arrive, after the
@@ -225,15 +201,6 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * when it ran, which its copy may not have pulled, so it never moves a
  * read's starting point.
  */
-class MemberWriteRefusal extends Error {
-  constructor(
-    readonly refusal: "missing" | "refused",
-    readonly reason: string,
-  ) {
-    super(reason);
-  }
-}
-
 export function createAccountOperationRoute(options: {
   storage: SyncRelayStorage;
   resolveAccountSession: ResolveAccountSession;
@@ -244,8 +211,6 @@ export function createAccountOperationRoute(options: {
   feedWaits: AccountFeedWaits;
   /** The account's wake reads, which wake changes park in. */
   wakeWaits: Pick<ChatWakeWaits, "wait">;
-  /** Reads the account's verified email again when it is old, so a folder or Group rule that names it reaches them. */
-  refreshAccountEmail?(userId: string, signal: AbortSignal): Promise<void>;
   /** The account's name, which a write's author takes. */
   lookupUserDisplayName?: LookupUserDisplayName;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
@@ -336,8 +301,6 @@ export function createAccountOperationRoute(options: {
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
-    const memberWrite =
-      route.operation === "post" || route.operation === "reply" || route.operation === "comment";
     if (
       !feed &&
       !wakeFeed &&
@@ -355,29 +318,11 @@ export function createAccountOperationRoute(options: {
       options.copies() === undefined
     )
       throw copiesUnavailable();
-    const joinedAllowed =
-      feed ||
-      fileBytes ||
-      app ||
-      collection ||
-      page ||
-      route.operation === "readSketch" ||
-      search ||
-      workReferences ||
-      memberWrite ||
-      isAccountOperation(route.operation);
     const owner = storage.workspaces.owner(route.workspaceId);
-    const reaches = (userId: string) => {
-      if (browser) return storage.workspaces.isOwnedBy(route.workspaceId, userId);
-      const role = storage.phoneRole(userId, route.workspaceId);
-      return role === "owner" || (role !== null && joinedAllowed);
-    };
-    const memberOf = (userId: string): PhoneMember | null => {
-      if (userId === owner) return null;
-      const found = memberShare(storage, route.workspaceId, userId, "read");
-      if (found === null) throw notFound();
-      return found;
-    };
+    const reaches = (userId: string) =>
+      browser
+        ? storage.workspaces.isOwnedBy(route.workspaceId, userId)
+        : storage.phoneRole(userId, route.workspaceId) === "owner";
     const mark = route.operation === "markRead";
     const retry = route.operation === "retryWake";
     const context = route.operation === "chatContext";
@@ -408,10 +353,7 @@ export function createAccountOperationRoute(options: {
       throw notFound();
     if ((sketch || fileWrite || docCollectionWrite) && options.copies() === undefined)
       throw copiesUnavailable();
-    if (caller.userId !== owner)
-      await options.refreshAccountEmail?.(caller.userId, readSignal ?? request.signal);
-    const member = memberOf(caller.userId);
-    const check = async (sameReach: boolean) => {
+    const authorize = async () => {
       const current = await checkSignIn();
       if (
         current.sessionId !== caller.sessionId ||
@@ -420,17 +362,7 @@ export function createAccountOperationRoute(options: {
         storage.workspaces.owner(route.workspaceId) !== owner
       )
         throw notFound();
-      if (
-        sameReach &&
-        memberOf(caller.userId)?.selector.reach.signature() !== member?.selector.reach.signature()
-      )
-        throw new RelayError(
-          "server_busy",
-          "Your access to this workspace changed. Try again.",
-          503,
-        );
     };
-    const authorize = () => check(true);
     if (feed) {
       const url = new URL(request.url);
       const hold = url.searchParams.get("hold");
@@ -441,17 +373,9 @@ export function createAccountOperationRoute(options: {
         since: url.searchParams.get("since"),
         holdMs: hold === null ? 0 : parseLogHold(hold),
         signal: request.signal,
-        member: () => memberOf(caller.userId),
-        authorize: () => check(false),
+        authorize,
       });
-      await check(false);
-      const now = memberOf(caller.userId);
-      if (!cursorReaches(answer.cursor, now))
-        return jsonResponse({
-          ok: true,
-          cursor: currentAccountFeedCursor(storage, route.workspaceId, now),
-          replace: true,
-        });
+      await authorize();
       return jsonResponse({ ok: true, ...answer });
     }
     if (wakeFeed) {
@@ -478,8 +402,7 @@ export function createAccountOperationRoute(options: {
       const validated = validateUserWritePath(rawPath);
       if (!validated.ok || validated.normalized !== rawPath) throw notFound();
       const lookup = () => {
-        if (!pathShown(memberOf(caller.userId), rawPath) || isFolderMarkerPath(rawPath))
-          throw notFound();
+        if (!pathShown(rawPath) || isFolderMarkerPath(rawPath)) throw notFound();
         const current = storage.readCurrentFileState({
           workspaceId: route.workspaceId,
           versionId: "main",
@@ -488,8 +411,6 @@ export function createAccountOperationRoute(options: {
         });
         const found = current.files[0];
         if (found?.path !== rawPath) throw notFound();
-        if (member !== null && storage.largeFiles.holds(route.workspaceId, found.blobSha256))
-          throw notFound();
         const file = { workspaceId: route.workspaceId, versionId: "main", path: rawPath };
         if (expectedObjectId !== null && storage.currentFileObjectId(file) !== expectedObjectId)
           throw notFound();
@@ -508,19 +429,15 @@ export function createAccountOperationRoute(options: {
           byteLength > MAX_BLOB_BYTES
         )
           throw notFound();
-        const project =
-          member !== null &&
-          (isCanvasLayoutPath(rawPath) ||
-            storage.movedLayout(route.workspaceId, "main", rawPath, found.blobSha256));
-        return { found, byteLength, project };
+        return { found, byteLength };
       };
-      let { found, byteLength, project } = lookup();
+      let { found, byteLength } = lookup();
       let etag = `"${found.blobSha256}"`;
-      if (!project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
         await authorize();
-        ({ found, byteLength, project } = lookup());
+        ({ found, byteLength } = lookup());
         etag = `"${found.blobSha256}"`;
-        if (!project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
+        if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
           return new Response(null, {
             status: 304,
             headers: { etag, "cache-control": "private, no-cache" },
@@ -538,18 +455,8 @@ export function createAccountOperationRoute(options: {
         );
       let streamed = false;
       try {
-        const original = storage.getBlob(route.workspaceId, found.blobSha256);
-        if (!original || original.byteLength !== byteLength) throw notFound();
-        const bytes = project ? sharedLayout(original) : original;
-        if (project) etag = '"' + createHash("sha256").update(bytes).digest("hex") + '"';
-        if (project && matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) {
-          await authorize();
-          if (lookup().found.blobSha256 !== found.blobSha256) throw notFound();
-          return new Response(null, {
-            status: 304,
-            headers: { etag, "cache-control": "private, no-cache" },
-          });
-        }
+        const bytes = storage.getBlob(route.workspaceId, found.blobSha256);
+        if (!bytes || bytes.byteLength !== byteLength) throw notFound();
         const response = guardedStreamResponse(
           bytes,
           {
@@ -565,9 +472,7 @@ export function createAccountOperationRoute(options: {
             terminatedMessage: "account file access changed during stream",
             refresh: authorize,
             guard: () => {
-              const fresh = lookup();
-              if (fresh.project !== project || fresh.found.blobSha256 !== found.blobSha256)
-                throw notFound();
+              if (lookup().found.blobSha256 !== found.blobSha256) throw notFound();
             },
             signal: request.signal,
           },
@@ -583,7 +488,7 @@ export function createAccountOperationRoute(options: {
       await authorize();
       return await options.phoneCollections!.respond({
         caller,
-        member,
+        grant: null,
         workspaceId: route.workspaceId,
         operation: route.operation,
         args: undefined,
@@ -619,10 +524,9 @@ export function createAccountOperationRoute(options: {
         result: await runPhoneWorkReferences(storage, {
           workspaceId: route.workspaceId,
           userId: caller.userId,
-          ownerPhone: caller.clientKind === "phone" && member === null,
+          ownerPhone: caller.clientKind === "phone",
           apps: options.phoneApps,
           collections: options.phoneCollections,
-          member,
           args,
           authorize,
         }),
@@ -636,27 +540,17 @@ export function createAccountOperationRoute(options: {
       });
       return jsonResponse({ ok: true, result }, 200, { "cache-control": "no-store" });
     }
-    // Synchronous on the relay's tables, so nothing changes between the check above and the answer. A read that shows
-    // authors' names looks them up first, then checks the sign-in again.
-    if (app) {
-      const names = await options.phoneApps!.names(route.workspaceId, route.operation, args);
-      if (names) await authorize();
+    // Synchronous on the relay's tables, so nothing changes between the check above and the answer.
+    if (app)
       return jsonResponse({
         ok: true,
-        result: options.phoneApps!.run(
-          caller,
-          route.workspaceId,
-          route.operation,
-          args,
-          names ?? undefined,
-        ),
+        result: options.phoneApps!.run(caller, route.workspaceId, route.operation, args),
       });
-    }
     // A read checks the sign-in, the owner and Show on phone again after its wait, and before it answers.
     if (collection)
       return await options.phoneCollections!.respond({
         caller,
-        member,
+        grant: null,
         workspaceId: route.workspaceId,
         operation: route.operation,
         args,
@@ -677,7 +571,6 @@ export function createAccountOperationRoute(options: {
       const result = pages
         ? await pages.open({
             caller,
-            member,
             workspaceId: route.workspaceId,
             args,
             authorize,
@@ -696,208 +589,6 @@ export function createAccountOperationRoute(options: {
     } as const;
     if (write) {
       const parsed = parsePhoneWrite(route.operation, args);
-      if (member !== null) {
-        if (
-          parsed.operation !== "post" &&
-          parsed.operation !== "reply" &&
-          parsed.operation !== "comment"
-        )
-          throw notFound();
-        if (
-          parsed.args.needsDecision !== undefined ||
-          parsed.args.options !== undefined ||
-          (parsed.operation === "reply" && parsed.args.resolves !== undefined)
-        )
-          throw badRequest("decisions are not supported");
-        const replyAnswer = async (result: unknown) => {
-          await check(false);
-          return jsonResponse({
-            ok: true,
-            result,
-            cursor: currentAccountFeedCursor(storage, route.workspaceId, memberOf(caller.userId)),
-          });
-        };
-        let channelWireId: string | null = null;
-        let fileTarget: CommentFile | null = null;
-        if (parsed.operation === "post") {
-          channelWireId = parsed.args.groupId;
-        } else if (parsed.operation === "comment") {
-          const validated = validateUserReadPath(parsed.args.path, { platform: process.platform });
-          if (!validated.ok) throw badRequest("invalid path");
-          if (!pathShown(member, validated.normalized))
-            return await replyAnswer({
-              ok: false,
-              refusal: "missing",
-              reason: `No document at ${validated.normalized}.`,
-            });
-          fileTarget = { objectId: parsed.args.expectedObjectId, filePath: validated.normalized };
-        } else {
-          const found = storage.findThreadCreateChannelWireId(
-            route.workspaceId,
-            parsed.args.threadId,
-          );
-          if (typeof found === "string") channelWireId = found;
-          else if (found === null)
-            fileTarget = commentFileOf(storage, route.workspaceId, parsed.args.threadId);
-        }
-        if (channelWireId === null && fileTarget === null)
-          return await replyAnswer({
-            ok: false,
-            refusal: "missing",
-            reason: `chat thread not found: ${parsed.operation === "reply" ? parsed.args.threadId : ""}`,
-          });
-        const authorizeMemberWrite = (action: "read" | "append") => {
-          const role = storage.phoneRole(caller.userId, route.workspaceId);
-          if (
-            role === null ||
-            role === "owner" ||
-            storage.workspaces.owner(route.workspaceId) !== owner
-          )
-            throw notFound();
-          const fresh = memberShare(storage, route.workspaceId, caller.userId, "read");
-          if (
-            fresh === null ||
-            fresh.shareId !== member.shareId ||
-            fresh.grantId !== member.grantId
-          )
-            throw notFound();
-          let resolvedFile = fileTarget;
-          if (channelWireId !== null) {
-            if (
-              !workspaceGroupReachable(fresh.selector, channelWireId, {
-                channelKind: (wireId) => storage.findChannelCreateKind(route.workspaceId, wireId),
-              })
-            )
-              throw new MemberWriteRefusal(
-                "missing",
-                parsed.operation === "post"
-                  ? `no such group: ${channelWireId}`
-                  : `chat thread not found: ${parsed.operation === "reply" ? parsed.args.threadId : ""}`,
-              );
-          } else if (parsed.operation === "comment") {
-            if (!pathShown(fresh, fileTarget!.filePath))
-              throw new MemberWriteRefusal("missing", `No document at ${fileTarget!.filePath}.`);
-          } else if (parsed.operation === "reply") {
-            resolvedFile = commentFileOf(storage, route.workspaceId, parsed.args.threadId);
-            if (
-              resolvedFile === null ||
-              resolvedFile.objectId !== fileTarget!.objectId ||
-              !pathShown(fresh, resolvedFile.filePath) ||
-              !fresh.selector.reach.objectVisible(resolvedFile.objectId)
-            )
-              throw new MemberWriteRefusal(
-                "missing",
-                `chat thread not found: ${parsed.args.threadId}`,
-              );
-          }
-          if (action === "read") {
-            return {
-              share: { shareId: fresh.shareId, workspaceId: route.workspaceId },
-              effectiveSelector: fresh.selector,
-            };
-          }
-          const granted = authorizeShareGrantAction({
-            storage,
-            grantId: fresh.grantId,
-            action: "append",
-            principal: { kind: "user", userId: caller.userId },
-          });
-          if (!granted.ok)
-            throw granted.reason === "denied" ? relayError("share_read_only") : notFound();
-          if (
-            granted.share.workspaceId !== route.workspaceId ||
-            granted.share.shareId !== member.shareId ||
-            !isWorkspaceSelector(granted.effectiveSelector)
-          )
-            throw notFound();
-          if (channelWireId !== null) {
-            if (workspaceChatAccess(granted.effectiveSelector, channelWireId) !== "read-write")
-              throw relayError("share_read_only");
-            if (
-              parsed.operation === "post" &&
-              storage
-                .listChannelCreates(route.workspaceId)
-                .find((group) => group.channelWireId === channelWireId)?.type === "chat"
-            )
-              throw relayError("share_op_rejected");
-          } else {
-            const missingReason =
-              parsed.operation === "reply"
-                ? `chat thread not found: ${parsed.args.threadId}`
-                : `No document at ${resolvedFile!.filePath}.`;
-            const level = granted.effectiveSelector.reach.levelAt(resolvedFile!.filePath);
-            if (level === null) throw new MemberWriteRefusal("missing", missingReason);
-            if (level === "view") throw relayError("share_read_only");
-            if (parsed.operation === "comment") {
-              const live = currentFileAt(storage, route.workspaceId, resolvedFile!.filePath);
-              if (live === null || !granted.effectiveSelector.reach.objectVisible(live.objectId))
-                throw new MemberWriteRefusal("missing", missingReason);
-              if (live.objectId !== resolvedFile!.objectId)
-                throw new MemberWriteRefusal("refused", FILE_CHANGED);
-            } else if (
-              parsed.operation === "reply" &&
-              typeof storage.objectCurrentPath(route.workspaceId, resolvedFile!.objectId) !==
-                "string"
-            ) {
-              throw new MemberWriteRefusal("missing", missingReason);
-            }
-          }
-          return {
-            share: { shareId: granted.share.shareId, workspaceId: granted.share.workspaceId },
-            effectiveSelector: granted.effectiveSelector,
-          };
-        };
-        try {
-          const saved = await appendNamedChatMessage({
-            storage,
-            workspaceId: route.workspaceId,
-            shareId: member.shareId,
-            userId: caller.userId,
-            humanOnly: true,
-            allowPostParent: true,
-            redactFileLinks: true,
-            bindRequest: true,
-            channelWireId,
-            file: fileTarget,
-            id: parsed.args.operationId,
-            body: parsed.args.body,
-            ...(parsed.operation === "post"
-              ? { lane: "posts" as const, title: parsed.args.title }
-              : parsed.operation === "reply"
-                ? { threadId: parsed.args.threadId, parentMessageId: parsed.args.parentMessageId }
-                : {}),
-            nowMs: () => options.nowMs(),
-            signal: visitor.signal,
-            lookupUserDisplayName: options.lookupUserDisplayName,
-            refreshMentionAccountNames: options.refreshMentionAccountNames,
-            authorizeRetry: () => {
-              authorizeMemberWrite("read");
-            },
-            authorizeAppend: () => authorizeMemberWrite("append"),
-            requireParentMessage: (tid, parentId) => {
-              if (!storage.hasThreadMessage(route.workspaceId, tid, parentId))
-                throw new MemberWriteRefusal("missing", `chat message not found: ${parentId}`);
-            },
-            afterNameLookup: () => check(false),
-          });
-          return await replyAnswer({
-            ok: true,
-            state: "saved",
-            threadId: saved.threadId,
-            messageId: saved.messageId,
-          });
-        } catch (error) {
-          if (error instanceof MemberWriteRefusal)
-            return await replyAnswer({ ok: false, refusal: error.refusal, reason: error.reason });
-          if (
-            error instanceof SyncRelayConflictError ||
-            (error instanceof RelayError &&
-              (error.code === "share_read_only" || error.code === "share_op_rejected"))
-          )
-            return await replyAnswer({ ok: false, refusal: "refused", reason: COULD_NOT_SEND });
-          throw error;
-        }
-      }
       // The author is the session's account, by the name it has now.
       const displayName = await accountDisplayName(options.lookupUserDisplayName, caller.userId);
       await authorize();
@@ -925,8 +616,6 @@ export function createAccountOperationRoute(options: {
         { storage, copies },
         {
           owner,
-          member,
-          resolveMember: () => memberOf(caller.userId),
           workspaceId: route.workspaceId,
           operation: route.operation,
           args,
@@ -1021,7 +710,6 @@ export function createAccountOperationRoute(options: {
         { storage, copies },
         {
           owner,
-          member,
           workspaceId: route.workspaceId,
           args,
           visitor,
@@ -1034,7 +722,6 @@ export function createAccountOperationRoute(options: {
       { storage, copies },
       {
         owner,
-        member,
         workspaceId: route.workspaceId,
         operation: route.operation,
         args,

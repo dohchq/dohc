@@ -2,7 +2,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { parseLiveAuthorSnapshot, parseLiveUpdateIdentifier } from "@dohc/live-session-contract";
 import {
   datasetBaseFolder,
-  DATASET_DESCRIPTOR_FILENAME,
   DATASET_METADATA_MAX_BYTES,
   parseDatasetDefinition,
   parseDatasetRevision,
@@ -37,10 +36,7 @@ import {
   filterCollectionWriteForShare,
   filterPersonalCollectionWrite,
   MAIN_VERSION_ID,
-  MAX_COLLECTION_WRITE_BYTES,
-  isDatasetRulePath,
   type CollectionWrite,
-  type MemberFolders,
   type ProposedChange,
 } from "../shareFilter";
 import type { StorageContext } from "./context";
@@ -68,8 +64,6 @@ import {
 } from "./personalAgents";
 import type { SqliteDb } from "./types";
 import { assertContentQuota } from "./accountPlans";
-import { workspaceRoleOf } from "./workspaceMembers";
-import { assertMemberChanges } from "../memberActions";
 
 // The same bound the relay puts on a schema it reads for an app Collection.
 const MAX_COLLECTION_SCHEMA_BYTES = 65_536;
@@ -276,35 +270,21 @@ export function commitCollectionWrite(
   // The writer's authority first, so content checks answer nobody who may
   // not write. The transaction checks it again, and decides.
   storage.readTx(() => currentWriter(storage, input));
-  const unchecked =
-    input.write.kind === "dataset-rules"
-      ? []
-      : validateContent(
-          storage,
-          workspaceId,
-          input.write,
-          writtenBytes(storage, workspaceId, writer, input.write),
-        );
+  const unchecked = validateContent(
+    storage,
+    workspaceId,
+    input.write,
+    writtenBytes(storage, workspaceId, writer, input.write),
+  );
 
   return storage.tx(() => {
     const current = currentWriter(storage, input);
-    if (current.kind === "named")
-      assertMemberChanges(
-        storage,
-        current.authorized.effectiveSelector,
-        current.userId,
-        input.rawChanges,
-        input.nowMs,
-      );
     const decision = filterCollectionWriteForShare(
       current.authorized.effectiveSelector,
       input.rawChanges,
       {
         channelKind: (wireId) => storage.findChannelCreateKind(workspaceId, wireId),
       },
-      current.kind === "named"
-        ? memberFolders(storage, workspaceId, current.userId, input.grantId)
-        : null,
     );
     if (!decision.allowed || writeDigest(input.shareId, decision.write) !== payloadSha256) {
       throw relayError("share_op_rejected");
@@ -321,9 +301,6 @@ export function commitCollectionWrite(
       );
     }
     checkBases(storage, workspaceId, decision.write);
-    if (decision.write.kind === "dataset-rules") {
-      validateDatasetRules(storage, workspaceId, writer, decision.write);
-    }
     if (decision.write.kind === "new-record") {
       checkRecordCreation(
         storage,
@@ -415,7 +392,6 @@ export function commitCollectionWrite(
       opKind: "moment.append",
       payloadJson: stableJsonStringify({
         ...momentFor(storage, workspaceId, change, index, author, input),
-        ...(write.kind === "dataset-rules" ? { collectionRulesFolder: write.collectionPath } : {}),
       }),
       recordedAtMs: input.nowMs,
       admittedAuthorSnapshot,
@@ -686,41 +662,6 @@ function collectionLinkPublicPrincipal(
   return publicId;
 }
 
-/**
- * The owner's folders as a person in the workspace may write pages in them,
- * with the role read from storage. Null for anyone without a role, a fenced
- * account, or a workspace whose owner is fenced.
- */
-export function memberFolders(
-  storage: StorageContext,
-  workspaceId: string,
-  userId: string,
-  grantId?: string,
-): MemberFolders | null {
-  const role = workspaceRoleOf(storage, workspaceId, userId);
-  if (role === null || role.role === "owner") return null;
-  return {
-    holdsFile: (folder) => folder === "" || filesUnder(storage, workspaceId, folder),
-    holdsSchema: (folder) =>
-      [COLLECTION_SCHEMA_FILE, DATASET_DESCRIPTOR_FILENAME].some(
-        (file) =>
-          currentFile(storage, workspaceId, folder === "" ? file : `${folder}/${file}`) !== null,
-      ),
-    createsFolders: role.role === "admin",
-    ...(role.role === "admin" && grantId === role.grantId
-      ? {
-          datasetFolderFor: (path: string) => {
-            for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
-              const folder = path.slice(0, end);
-              if (currentFile(storage, workspaceId, `${folder}/dataset.json`)) return folder;
-            }
-            return null;
-          },
-        }
-      : {}),
-  };
-}
-
 // A folder exists while it holds a current file at any depth. "/" sorts
 // just before "0", so the paths under `folder/` fall in [`folder/`, `folder0`).
 function filesUnder(storage: StorageContext, workspaceId: string, folder: string): boolean {
@@ -839,7 +780,7 @@ function writeDigest(shareId: string, write: CollectionWrite): string {
         "dohc-collection-write-v1",
         shareId,
         write.kind,
-        write.kind === "new-page" ? write.folder : write.collectionPath,
+        write.collectionPath,
         changes,
       ]),
     )
@@ -1032,38 +973,10 @@ export function currentFile(
 // spelling a disk would take for it. A new Collection's folder holds
 // nothing under any spelling either.
 function checkBases(storage: StorageContext, workspaceId: string, write: CollectionWrite): void {
-  if (write.kind === "new-page") {
-    const path = write.change.afterPath!;
-    if (
-      currentFile(storage, workspaceId, path) !== null ||
-      spellingTaken(storage, workspaceId, path) ||
-      folderSpellingTaken(storage, workspaceId, path)
-    ) {
-      throw new CollectionWriteStaleError(
-        path,
-        currentFile(storage, workspaceId, path)?.blobSha256 ?? null,
-      );
-    }
-    return;
-  }
   const schemaPath = `${write.collectionPath}/${COLLECTION_SCHEMA_FILE}`;
-  if (write.kind === "new-collection" || (write.kind === "dataset-rules" && write.creates)) {
+  if (write.kind === "new-collection") {
     if (spellingTaken(storage, workspaceId, write.collectionPath)) {
       throw new CollectionWriteStaleError(write.collectionPath, null);
-    }
-    if (write.kind === "new-collection") return;
-  }
-  if (write.kind === "dataset-rules") {
-    for (const change of write.changes) {
-      const path = change.afterPath!;
-      const current = currentFile(storage, workspaceId, path)?.blobSha256 ?? null;
-      if (
-        current !== change.basedOnBlobSha256 ||
-        (current === null &&
-          (spellingTaken(storage, workspaceId, path) ||
-            folderSpellingTaken(storage, workspaceId, path)))
-      )
-        throw new CollectionWriteStaleError(path, current);
     }
     return;
   }
@@ -1089,100 +1002,6 @@ function checkBases(storage: StorageContext, workspaceId: string, write: Collect
   }
   if (current === null && spellingTaken(storage, workspaceId, change.afterPath!)) {
     throw new CollectionWriteStaleError(change.afterPath!, null);
-  }
-}
-
-function validateDatasetRules(
-  storage: StorageContext,
-  workspaceId: string,
-  writer: CollectionWriter,
-  write: Extract<CollectionWrite, { kind: "dataset-rules" }>,
-): void {
-  const descriptorPath = `${write.collectionPath}/dataset.json`;
-  const parse = (text: string | null) => {
-    try {
-      return parseDatasetDefinition(JSON.parse(text ?? ""), { descriptorPath });
-    } catch {
-      throw refusal("The Collection descriptor is invalid.");
-    }
-  };
-  const prior = currentFile(storage, workspaceId, descriptorPath);
-  const before = prior
-    ? parse(priorText(storage, workspaceId, prior.blobSha256, DATASET_METADATA_MAX_BYTES))
-    : null;
-  const bytesOf = writtenBytes(storage, workspaceId, writer, write);
-  const texts = new Map<string, string>();
-  for (const change of write.changes) {
-    const path = change.afterPath!;
-    const size = change.afterByteLength!;
-    if (path === descriptorPath && size > DATASET_METADATA_MAX_BYTES)
-      throw refusal(`${path} is ${size} bytes. The limit is ${DATASET_METADATA_MAX_BYTES} bytes.`);
-    texts.set(
-      path,
-      readChangeText(bytesOf, change, `${path} must be UTF-8 text of its stated size.`),
-    );
-  }
-  const next = texts.has(descriptorPath) ? parse(texts.get(descriptorPath)!) : before;
-  if (!next || (before && before.datasetId !== next.datasetId))
-    throw refusal("The Collection ID must stay the same.");
-  const { schemaPath, operationsPath } = next;
-  if (before && (before.schemaPath !== schemaPath || before.operationsPath !== operationsPath))
-    throw refusal("The Collection must keep the same schema and operations files.");
-  if (
-    ![schemaPath, operationsPath].every(
-      (path) => path.startsWith(`${write.collectionPath}/`) && isDatasetRulePath(path),
-    ) ||
-    [...texts.keys()].some(
-      (path) => path !== descriptorPath && path !== operationsPath && !path.endsWith(".sql"),
-    )
-  )
-    throw refusal(
-      "Write only the Collection descriptor, schema, operations, and SQL migrations in its folder.",
-    );
-  const files = new Set([...texts.keys()].map(pathCollisionKey));
-  const folders = new Map<string, string>();
-  for (const path of texts.keys()) {
-    const key = pathCollisionKey(path);
-    for (let end = key.lastIndexOf("/"); end > 0; end = key.lastIndexOf("/", end - 1)) {
-      if (files.has(key.slice(0, end))) throw refusal("A Collection file cannot also be a folder.");
-    }
-    for (let end = path.lastIndexOf("/"); end > 0; end = path.lastIndexOf("/", end - 1)) {
-      const folder = path.slice(0, end);
-      const key = pathCollisionKey(folder);
-      if (folders.has(key) && folders.get(key) !== folder)
-        throw refusal("Use one spelling for each folder in a Collection write.");
-      folders.set(key, folder);
-    }
-  }
-  if (!write.creates) return;
-  if (!texts.has(schemaPath) || !texts.has(operationsPath))
-    throw refusal("A new Collection needs its schema and operations in the same write.");
-  const catalogExists = storage.db
-    .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'dohc_dataset_catalog' AND type = 'table'")
-    .get();
-  const duplicate = () => refusal("This Collection ID already exists in the workspace.");
-  if (
-    catalogExists &&
-    storage.db
-      .prepare("SELECT 1 FROM dohc_dataset_catalog WHERE workspace_id = ? AND dataset_id = ?")
-      .get(workspaceId, next.datasetId)
-  )
-    throw duplicate();
-  for (const row of storage.db
-    .prepare(
-      `SELECT b.content FROM sync_relay_current_files f JOIN sync_relay_blobs b
-       ON b.workspace_id = f.workspace_id AND b.sha256 = f.blob_sha256
-       WHERE f.workspace_id = ? AND f.version_id = ? AND (f.path = 'dataset.json' OR f.path GLOB '*/dataset.json')
-       AND b.byte_length <= ?`,
-    )
-    .iterate(workspaceId, MAIN_VERSION_ID, DATASET_METADATA_MAX_BYTES)) {
-    let id: unknown;
-    try {
-      id = JSON.parse(utf8(row.content as Uint8Array) ?? "null")?.datasetId;
-    } catch {
-      continue;
-    }
-    if (id === next.datasetId) throw duplicate();
   }
 }
 
@@ -1425,11 +1244,6 @@ function validateContent(
     }
     return read.text;
   };
-  if (write.kind === "new-page") {
-    // A page is any UTF-8 Markdown; its frontmatter is the writer's own.
-    text(write.change, MAX_COLLECTION_WRITE_BYTES);
-    return unchecked;
-  }
   const records = new Set<string>();
   for (const change of changes) {
     const file = change.afterPath!.slice(change.afterPath!.lastIndexOf("/") + 1);

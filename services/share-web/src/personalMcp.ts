@@ -2,7 +2,7 @@ import { McpServer, type CallToolResult } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { readBoundedJson } from "@dohc/service-http";
 import { asRecord } from "@dohc/workspace-core/records";
-import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/workspace-members";
+import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-delete";
 import {
   ANSWER_RESERVE_MS,
   answerMcp,
@@ -419,8 +419,7 @@ function buildServer(options: PersonalMcpOptions, reach: Reach): McpServer {
       description:
         "List the workspaces your owner lets you reach, with your level in each: view reads, comment also posts in its chat and on its files, " +
         "and edit also changes its Collections. " +
-        "role is owner in your owner's own workspaces. In one your owner joined it is member or admin: there you read and post with at most your owner's access, " +
-        "a folder or Group may allow less than your level, you never change Collections, and there is no dmChannel. " +
+        "role is owner: each is your owner's own workspace. " +
         "dmChannel is your direct messages with your owner in that workspace, for dohc_read_channel and dohc_post_channel. " +
         "agent is your name as your posts show it, and the handle people mention you by, written after an @. " +
         "Pass a workspace's id as workspace to the other tools. Your owner changes this list in Settings › Agents.",

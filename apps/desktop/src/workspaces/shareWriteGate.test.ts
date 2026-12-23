@@ -135,20 +135,14 @@ describe("workspaceWriteRefusal", () => {
   });
 });
 
-// What a joined workspace offers. A page needs Edit; a folder starts with its
-// first page and only an admin starts one, as the relay decides.
+// What a copy left from a membership offers. A page needs Edit; it starts no
+// folder or Collection.
 describe("workspaceCreateOffers in a joined workspace", () => {
-  const member = (access: ShareAccess, role?: "admin" | "member") =>
-    workspaceCreateOffers({ access, ended: false, membership: true }, role);
-
-  it("offers a new folder and a new Collection to an admin at Edit, and to nobody else", () => {
-    expect(member("edit", "admin")).toEqual({ write: true, folder: true, collection: true });
-    expect(member("edit", "member")).toEqual({ write: true, folder: false, collection: false });
+  it("offers pages at Edit and no folder or Collection", () => {
+    const member = (access: ShareAccess) =>
+      workspaceCreateOffers({ access, ended: false, membership: true });
     expect(member("edit")).toEqual({ write: true, folder: false, collection: false });
-    expect(member("comment", "admin")).toEqual({ write: false, folder: false, collection: false });
-    expect(
-      workspaceCreateOffers({ access: "edit", ended: true, membership: true }, "admin").folder,
-    ).toBe(false);
+    expect(member("comment")).toEqual({ write: false, folder: false, collection: false });
   });
 });
 
@@ -195,10 +189,10 @@ describe("the joined-account rule", () => {
           local ? "edit" : null,
         );
       }
-      expect(workspaceCreateOffers(scope, "admin")).toEqual({
+      expect(workspaceCreateOffers(scope)).toEqual({
         write: local,
-        folder: local,
-        collection: local,
+        folder: false,
+        collection: false,
       });
       expect(joinedByAccount(joinedView, credentials)).toBe(relay);
     },

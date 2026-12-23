@@ -34,6 +34,7 @@
     "./share-proposal-bound": "./src/shareProposalBound.ts",
     "./wire-patterns": "./src/wirePatterns.ts",
     "./workspace-members": "./src/workspaceMembers.ts",
+    "./message-delete": "./src/messageDelete.ts",
     "./access-rules": "./src/accessRules.ts",
     "./listed-reach": "./src/listedReach.ts",
     "./app-collection-checks": "./src/appCollectionChecks.ts"

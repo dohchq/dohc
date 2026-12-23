@@ -15,7 +15,6 @@ import { datasetRequestBytes } from "./datasetRoutes";
 import { MAX_INCOMING_WEBHOOK_ADMIN_BODY_BYTES } from "./incomingWebhookRoutes";
 import { LINK_EXCHANGE_MAX_BODY_BYTES } from "./linkCredentialRoutes";
 import { isLinkEndpointPath } from "./linkEndpointPath";
-import { MEMBER_APP_UPLOAD_BYTES } from "./memberAppRoutes";
 import { NAMED_COLLECTION_ATTACHMENT_UPLOAD_PATH } from "./namedCollectionsRoute";
 import {
   MAX_HTTP_APPROVAL_BODY_BYTES,
@@ -29,7 +28,8 @@ import { MAX_CANVAS_MOVES_BODY_BYTES } from "./canvasMoveRoutes";
 import { parseRoute, type SyncRelayRoute } from "./relayRoute";
 import { isServiceHostEnrollmentPath } from "./serviceHostEnrollmentRoutes";
 import { MAX_BLOB_BYTES } from "./wireLimits";
-import { WORKSPACE_MEMBER_ROUTE_DECLARATIONS } from "./workspaceMemberRoutes";
+import { MESSAGE_DELETE_ROUTE_DECLARATIONS } from "./messageDeleteRoute";
+import { BROWSER_WORKSPACES_ROUTE_DECLARATIONS } from "./browserWorkspacesRoute";
 import { CANVAS_SHARE_ROUTE_DECLARATIONS } from "./canvasShareRoutes";
 import { WORKSPACE_SECRET_MAX_BODY_BYTES } from "./workspaceSecretRoutes";
 
@@ -318,12 +318,6 @@ export const RELAY_ROUTES = {
   "owner-app-responses": { tier: "bearer", pattern: "/sync/:workspaceId/app-responses/:grantId" },
   "owner-app-users": { tier: "bearer", pattern: "/sync/:workspaceId/app-users/*" },
   "owner-app-publication": { tier: "bearer", pattern: "/sync/:workspaceId/app-publications/*" },
-  "member-apps": {
-    tier: "handler",
-    pattern: "/sync/:workspaceId/member-apps/*",
-    body: (route) => (route.action === "apps" ? MEMBER_APP_UPLOAD_BYTES : DEFAULT_BODY_BYTES),
-    streams: (route, method) => route.action === "apps" && method === "POST",
-  },
   "held-documents": { tier: "bearer", pattern: "/sync/:workspaceId/held-documents/*" },
   "live-pauses": { tier: "bearer", pattern: "/sync/:workspaceId/live-pauses/*" },
   "live-notes": { tier: "bearer", pattern: "/sync/:workspaceId/live-notes/*" },
@@ -412,7 +406,8 @@ export const RELAY_ROUTES = {
     tier: "owner",
     pattern: "/sync/:workspaceId/proposals/:proposalId/:decision",
   },
-  ...WORKSPACE_MEMBER_ROUTE_DECLARATIONS,
+  ...MESSAGE_DELETE_ROUTE_DECLARATIONS,
+  ...BROWSER_WORKSPACES_ROUTE_DECLARATIONS,
   ...CANVAS_SHARE_ROUTE_DECLARATIONS,
 } as const satisfies RelayRouteDeclarations<SyncRelayRoute>;
 
@@ -479,8 +474,6 @@ export const LIVE_ROUTES = {
   "named-tickets": exact("/sync/live/named-tickets", ticket),
   "desktop-open": exact("/sync/live/desktop-open", admission),
   "desktop-ready": exact("/sync/live/desktop-ready", admission),
-  "member-open": exact("/sync/live/member-open", admission),
-  "member-ready": exact("/sync/live/member-ready", admission),
   "link-tickets": exact("/sync/live/link-tickets", link),
   "link-session": exact("/sync/live/link-session", link),
   "link-document": exact("/sync/live/link-document", link),

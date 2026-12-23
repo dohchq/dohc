@@ -46,13 +46,7 @@ import { neutralPresentation } from "../../../../desktop/src/renderer/workbench/
 import { showChat } from "../../../../desktop/src/renderer/workbench/chatsOnScreen";
 import { NewGroupDialog, type GroupType, type NewGroupAccess } from "./NewGroupDialog";
 import { ChatMembersDialog } from "./ChatMembersDialog";
-import {
-  GroupSettingsDialog,
-  groupAccessFrom,
-  othersInWorkspace,
-  type GroupAccess,
-} from "./GroupSettingsDialog";
-import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
+import { GroupSettingsDialog, type GroupAccess, type GroupRuleLevel } from "./GroupSettingsDialog";
 import { emailKey, isEmail } from "../../../../desktop/src/renderer/workbench/memberPicker";
 import {
   agentChatIdentity,
@@ -90,7 +84,6 @@ import {
   joinedChannelLabel,
   ComposerModeBar,
   ComposerNotice,
-  GroupAccessMark,
   AgentProblemLine,
   ArchivedLine,
   DispatchAnnouncement,
@@ -134,11 +127,7 @@ import { formatChatTime, formatShortTime } from "../../../../desktop/src/rendere
 import { basenameOf } from "../../../../desktop/src/renderer/path";
 import { ipcErrorMessage } from "../../../../desktop/src/renderer/ipcError";
 import { nameSlug } from "@dohc/workspace-contracts/names";
-import {
-  isGroupNameTaken,
-  refusalCode,
-  WORKSPACE_NOT_SYNCED,
-} from "../../../../desktop/src/ipc/errorWords";
+import { isGroupNameTaken } from "../../../../desktop/src/ipc/errorWords";
 import type { ShellError } from "../../../../desktop/src/renderer/shell/useShellError";
 import type { ShareRemovalNotices } from "../../../../desktop/src/renderer/shell/useShareRemovalNotices";
 import { inputCount, onNextInput } from "../../../../desktop/src/renderer/ui/inputCount";
@@ -1401,87 +1390,20 @@ export function ChatsView(props: {
     [applyChannelSnapshot, chooseGroupLane, loadChannelSnapshot, readFailed, readWorked, viewCache],
   );
 
-  // A Group's access, from the Members list the relay answers this account.
-  // Until someone else is in the workspace or can join it, a Group with no rule hides nothing.
+  // The demo has no members, so no Group has an access rule and New group
+  // offers no Members picker.
   const loadGroupAccess = useCallback(
-    async (wireId: string): Promise<GroupAccess> => {
-      try {
-        const result = await bridge().workspaceMembers({
-          workspaceId,
-          request: { action: "list" },
-        });
-        return result.status === "ready" ? groupAccessFrom(result.view, wireId) : "no-rules";
-      } catch (cause) {
-        if (refusalCode(cause) === WORKSPACE_NOT_SYNCED) return "no-rules";
-        throw cause;
-      }
-    },
-    [workspaceId],
+    async (_wireId: string): Promise<GroupAccess> => "no-rules",
+    [],
   );
-  // New group offers the Members picker once anyone else is in the workspace or the invite link is on.
-  // A workspace that never synced has no one else; any other failure is no
-  // connection, and the Group is made here as before.
-  const loadNewGroupAccess = useCallback(async (): Promise<NewGroupAccess> => {
-    try {
-      const result = await bridge().workspaceMembers({ workspaceId, request: { action: "list" } });
-      if (result.status !== "ready" || result.view.groupRules === null) return null;
-      return othersInWorkspace(result.view) ? { memberLevel: result.view.memberLevel } : null;
-    } catch (cause) {
-      return refusalCode(cause) === WORKSPACE_NOT_SYNCED ? null : "offline";
-    }
-  }, [workspaceId]);
-  // The owner and admins see which Groups a rule limits, from the same
-  // Members list Group settings reads. Until it answers, no Group has a mark.
-  const groupRules = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `chats-group-rules:${workspaceId}:${createsGroups}`,
-    manual: !createsGroups,
-    load: async () => {
-      const result = await bridge().workspaceMembers({ workspaceId, request: { action: "list" } });
-      return result.status === "ready" ? result.view : null;
-    },
-  });
-  const retryGroupRules = groupRules.retry;
+  const loadNewGroupAccess = useCallback(async (): Promise<NewGroupAccess> => null, []);
   const { onGroupAccessChanged } = props;
-  const groupAccessChanged = useCallback(() => {
-    if (onGroupAccessChanged) onGroupAccessChanged();
-    else void retryGroupRules();
-  }, [onGroupAccessChanged, retryGroupRules]);
-  const seenGroupAccessRevision = useRef(props.groupAccessRevision);
-  useEffect(() => {
-    if (seenGroupAccessRevision.current === props.groupAccessRevision) return;
-    seenGroupAccessRevision.current = props.groupAccessRevision;
-    if (createsGroups) void retryGroupRules();
-  }, [props.groupAccessRevision, retryGroupRules, createsGroups]);
-  // The owner or another admin can change a rule on another computer, and
-  // nothing tells this one, so coming back to the window reads the rules again.
-  useEffect(() => {
-    if (!createsGroups) return;
-    const reread = () => void retryGroupRules();
-    window.addEventListener("focus", reread);
-    return () => window.removeEventListener("focus", reread);
-  }, [retryGroupRules, createsGroups]);
-  const groupAccessMark = (channel: ChatChannelRecord, size?: number) => {
-    const view = groupRules.error ? null : groupRules.value;
-    if (!view || channel.kind !== "channel" || !channel.wireId) return null;
-    if (channel.wireId === GENERAL_CHANNEL_WIRE_ID) return null;
-    const access = groupAccessFrom(view, channel.wireId);
-    if (access === "no-rules" || (access.level !== "view" && access.level !== "none")) return null;
-    return <GroupAccessMark level={access.level} {...(size ? { size } : {})} />;
-  };
+  const groupAccessChanged = useCallback(() => onGroupAccessChanged?.(), [onGroupAccessChanged]);
+  const groupAccessMark = (_channel: ChatChannelRecord, _size?: number) => null;
   const saveGroupAccess = useCallback(
-    async (wireId: string, level: GroupRuleLevel | null): Promise<string | null> => {
-      try {
-        await bridge().workspaceMembers({
-          workspaceId,
-          request: { action: "group", group: wireId, level },
-        });
-        groupAccessChanged();
-        return null;
-      } catch (error) {
-        return ipcErrorMessage(error, "dohc could not change this Group's access.");
-      }
-    },
-    [workspaceId, groupAccessChanged],
+    async (_wireId: string, _level: GroupRuleLevel | null): Promise<string | null> =>
+      "Group access isn't part of the demo.",
+    [],
   );
 
   // Derived lookups: a channel matches a grant by its wire id. A key

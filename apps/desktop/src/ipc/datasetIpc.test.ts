@@ -33,7 +33,6 @@ function fixture(
     | "readShareLinkPublication"
     | "withMainVersionLock"
     | "governanceForWorkspace"
-    | "writeSharedSources"
     | "callerKey"
   > = {},
 ) {

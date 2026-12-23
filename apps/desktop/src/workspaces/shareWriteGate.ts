@@ -162,10 +162,7 @@ export function shareViewTakesPosts(scope: ShareViewWriteScope): boolean {
  * is, or null for an ordinary workspace. The Explorer menu and the command
  * rows both ask this, so neither offers an action its handler refuses.
  */
-export function workspaceCreateOffers(
-  shareView: ShareViewWriteScope | null,
-  role?: "admin" | "member",
-): {
+export function workspaceCreateOffers(shareView: ShareViewWriteScope | null): {
   write: boolean;
   folder: boolean;
   collection: boolean;
@@ -174,20 +171,17 @@ export function workspaceCreateOffers(
   // and in a share view where some folder takes Edit. Each handler asks again
   // at its own path.
   const write = shareView === null || shareViewWriteLevel(shareView, "somewhere") === "edit";
-  // In a joined workspace only an admin starts a folder; the relay reads the
-  // role again. `role` is the relay's last answer, or unknown.
-  const startsFolders = shareView?.membership === true && role === "admin";
   return {
     write,
     // The engine has no folder object, so an empty folder is nothing a share
     // view could send. `ShareViewFiles` therefore exposes no empty-folder
-    // operation. An admin's new folder starts with its first page instead.
-    folder: shareView === null || (write && startsFolders),
+    // operation.
+    folder: shareView === null,
     // A document Collection is a folder with a schema file. A share view that
     // takes writes can make one: the schema file is the Collection's first
-    // file, and the folder comes with it (ADR 0013). In a joined workspace
-    // that folder is new, so only an admin makes one.
-    collection: write && (shareView?.membership !== true || startsFolders),
+    // file, and the folder comes with it (ADR 0013). A joined copy left from
+    // a membership makes none.
+    collection: write && shareView?.membership !== true,
   };
 }
 

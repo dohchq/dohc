@@ -329,7 +329,7 @@ describe("sharing a canvas", () => {
   }
 
   it("reads and posts only to the linked phone Room under the current person's name", async () => {
-    const { call, root, h, storage, shareId, roomShareId, change } = await phoneRoom();
+    const { call, root, h, shareId, roomShareId, change } = await phoneRoom();
     const first = await call();
     expect(first.status, await first.clone().text()).toBe(200);
     expect(first.headers.get("cache-control")).toContain("no-store");
@@ -385,7 +385,6 @@ describe("sharing a canvas", () => {
         )
       ).messages,
     ).toMatchObject([{ messageId: "announcement" }]);
-    expect(storage.members.roleOf(WS, BEN)).toBeNull();
     await change("view");
     expect((await json(await call())).canPost).toBe(false);
     expect((await call(draft)).status).toBe(404);
@@ -428,19 +427,6 @@ describe("sharing a canvas", () => {
       paths: ["unrelated"],
       recipientEmail: `${BEN}@dohc.test`,
     });
-    expect(
-      f.storage.members.invite({
-        workspaceId: WS,
-        actorUserId: OWNER,
-        workspaceName: "Shop",
-        email: `${BEN}@dohc.test`,
-        recipientUserId: null,
-        newMemberId: () => "member-ben",
-        newGrantId: () => "grant-member-ben",
-        newShareId: () => "share-member-ben",
-        nowMs: 1,
-      }),
-    ).toMatchObject({ ok: true });
     const paths = ["notes.md", "canvas.dohc.json", "stock/dataset.json", "stock/private.md"];
     for (const path of paths) await putBlob(f.h, OWNER, WS, path);
     await appendLog(
@@ -458,7 +444,6 @@ describe("sharing a canvas", () => {
     expect((await json(listed)).canvases).toEqual([
       { shareId: ids.shareId, title: "Print fair", access: "comment", sender: expect.any(String) },
     ]);
-    expect(f.storage.members.roleOf(WS, BEN)).toBeNull();
     expect(f.storage.claimPendingCanvasesForEmail(`${BEN}@dohc.test`, BEN)).toBe(0);
     expect(
       f.storage.db
@@ -1767,29 +1752,8 @@ describe("sharing a canvas", () => {
     expect(dataGrantCount(f.storage)).toBe(1);
   });
 
-  it("lets only the owner change its list grants, even when an Admin receives it", async () => {
+  it("lets only the owner change its list grants, never the recipient", async () => {
     const f = await setup();
-    expect(
-      f.storage.members.invite({
-        workspaceId: WS,
-        actorUserId: OWNER,
-        workspaceName: "Shop",
-        email: `${BEN}@dohc.test`,
-        recipientUserId: BEN,
-        newMemberId: () => "member-ben",
-        newGrantId: () => "grant-member-ben",
-        newShareId: () => "share-member-ben",
-        nowMs: 1,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      f.storage.members.setRole({
-        workspaceId: WS,
-        actorUserId: OWNER,
-        memberId: "member-ben",
-        role: "admin",
-      }),
-    ).toMatchObject({ ok: true });
     const ids = await shared(f.h, { access: "edit", lists: [list([READ])] });
     const grantRoute = `/sync/${WS}/datasets/${definition.datasetId}/grants`;
     const widen = {

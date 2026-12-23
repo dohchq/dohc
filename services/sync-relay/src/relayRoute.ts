@@ -13,7 +13,6 @@ import type { LinkAppPublicationRoute } from "./linkAppPublicationRoutes";
 import type { LinkAppCollectionRoute } from "./appCollectionRoutes";
 import { APP_USER_ID, type LinkAppSignInRoute, type OwnerAppUsersRoute } from "./appSignInRoutes";
 import type { OwnerAppPublicationRoute } from "./ownerAppPublicationRoutes";
-import type { MemberAppRoute } from "./memberAppRoutes";
 import type { OwnerAppResponseRoute } from "./ownerAppResponseRoutes";
 import type { PersonalAgentToolRoute } from "./personalAgentRoutes";
 import { MAX_HELD_OBJECT_ID_CHARS, type HeldDocumentRoute } from "./heldDocumentRoutes";
@@ -41,7 +40,8 @@ import { parseShareId, parseString, parseWorkspaceId, relayPathSegments } from "
 import { notFound } from "./errors";
 import { MAX_ORIGIN_ID_CHARS } from "./wireLimits";
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
-import { parseWorkspaceMemberRoute, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { parseMessageDeleteRoute, type MessageDeleteRoute } from "./messageDeleteRoute";
+import { parseBrowserWorkspacesRoute, type BrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { parseCanvasShareRoute, type CanvasShareRoute } from "./canvasShareRoutes";
 
 export type SyncRelayRoute =
@@ -76,7 +76,6 @@ export type SyncRelayRoute =
   | LinkAppSignInRoute
   | OwnerAppUsersRoute
   | OwnerAppPublicationRoute
-  | MemberAppRoute
   | OwnerAppResponseRoute
   | HeldDocumentRoute
   | LiveRoomPauseRoute
@@ -117,7 +116,8 @@ export type SyncRelayRoute =
   | WorkspaceProposalRoute
   | { route: "presence"; workspaceId: string }
   | { route: "share-presence"; shareId: string }
-  | WorkspaceMemberRoute
+  | MessageDeleteRoute
+  | BrowserWorkspacesRoute
   | CanvasShareRoute;
 
 export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
@@ -299,9 +299,10 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   }
   // Direct messages were removed. "direct" stays reserved as a workspace id (parseWorkspaceId), so their old paths answer like an unknown route.
   if (parts[1] === "direct") throw notFound();
-  // "/sync/members/join*" is read before any workspace id. No workspace route ends in "join".
-  const memberRoute = parseWorkspaceMemberRoute(parts);
-  if (memberRoute) return memberRoute;
+  const browserWorkspacesRoute = parseBrowserWorkspacesRoute(parts);
+  if (browserWorkspacesRoute) return browserWorkspacesRoute;
+  const messageDeleteRoute = parseMessageDeleteRoute(parts);
+  if (messageDeleteRoute) return messageDeleteRoute;
   const canvasShareRoute = parseCanvasShareRoute(parts);
   if (canvasShareRoute) return canvasShareRoute;
   // "notices" is reserved as a workspace id (parseWorkspaceId), like "shares".
@@ -531,14 +532,6 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
       appUserId: parts[4],
     };
   }
-  if (parts[2] === "member-apps") {
-    if (parts.length === 3) return { route: "member-apps", workspaceId, action: "apps" };
-    if (parts.length === 4 && parts[3] === "settings")
-      return { route: "member-apps", workspaceId, action: "settings" };
-    if (parts.length === 5 && /^[0-9a-f]{64}$/.test(parts[3]!) && parts[4] === "withdraw")
-      return { route: "member-apps", workspaceId, action: "withdraw", publicationId: parts[3]! };
-    throw notFound();
-  }
   if (parts[2] === "app-publications") {
     if (parts.length === 3)
       return { route: "owner-app-publication", workspaceId, action: "publish" };
@@ -550,8 +543,6 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
       return { route: "owner-app-publication", workspaceId, publicationId, action: "read" };
     if (parts.length === 5 && parts[4] === "withdraw")
       return { route: "owner-app-publication", workspaceId, publicationId, action: "withdraw" };
-    if (parts.length === 5 && parts[4] === "readiness")
-      return { route: "owner-app-publication", workspaceId, publicationId, action: "readiness" };
     if (parts.length === 5 && parts[4] === "reactivate")
       return { route: "owner-app-publication", workspaceId, publicationId, action: "reactivate" };
     if (parts.length === 5 && parts[4] === "collection-approval")

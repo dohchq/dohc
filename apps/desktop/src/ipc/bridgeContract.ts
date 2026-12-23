@@ -55,7 +55,6 @@ import {
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
-import { GROUP_RULE_LEVELS } from "@dohc/security-contract/workspace-members";
 import { hasEngineIgnoredSegment, WORKSPACE_KINDS, WORKSPACE_MODES } from "@dohc/workspace-core";
 import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
@@ -388,11 +387,6 @@ export const WorkspaceSummary = z.object({
         .array(z.string().min(1).max(4096))
         .max(MAX_CANVAS_SHARE_LISTS)
         .optional(),
-      // A membership's role as the relay last named it. It shows admin actions
-      // before the next check; the relay decides each one.
-      role: z.enum(["admin", "member"]).optional(),
-      // The owner's workspace id on the relay, which a membership's agent link names.
-      membersWorkspaceId: OPAQUE_ID.optional(),
       // A membership's file levels from its stored reach: the root level plus
       // each folder whose rule differs from its parent. Main enforces every
       // write either way.
@@ -3329,9 +3323,6 @@ export const CreateChatChannelPayload = z.object({
   purpose: z.string().max(200).optional(),
   // The group's folder. When absent main derives it from the name.
   folderPath: PATH_STRING.optional(),
-  // The members' level, kept by the relay as the Group's rule. A level needs
-  // the relay, so the Group is made there and has no folder.
-  level: z.enum(GROUP_RULE_LEVELS).optional(),
 });
 export type CreateChatChannelPayload = z.infer<typeof CreateChatChannelPayload>;
 
@@ -4882,18 +4873,6 @@ const RelayShareReadableState = z.object({
   damaged: z.never().optional(),
 });
 
-// A membership this account holds: the whole workspace, at the role the
-// relay states. Only a received row carries it.
-export const RelayShareMembershipSelector = z.object({
-  kind: z.literal("workspace"),
-  role: z.enum(["admin", "member"]),
-});
-const RelayShareMembershipState = z.object({
-  selector: RelayShareMembershipSelector,
-  access: SHARE_ACCESS,
-  damaged: z.never().optional(),
-});
-
 const RelayShareDamagedState = z.object({
   selector: z.null(),
   // Damage reports carry the raw stored value so Settings can keep the
@@ -4927,7 +4906,7 @@ export const RelayShareGrantedRow = z.union([
 ]);
 export type RelayShareGrantedRow = z.infer<typeof RelayShareGrantedRow>;
 
-// A path/version share or a membership granted TO this account (the receive side). The
+// A path/version share granted TO this account (the receive side). The
 // relay deliberately omits the granter's workspace id; the selector and
 // granter identity are all a recipient ever sees.
 const RelayShareReceivedRowBase = z.object({
@@ -4946,7 +4925,6 @@ const RelayShareReceivedRowBase = z.object({
 
 export const RelayShareReceivedRow = z.union([
   RelayShareReceivedRowBase.extend(RelayShareReadableState.shape),
-  RelayShareReceivedRowBase.extend(RelayShareMembershipState.shape),
   RelayShareReceivedRowBase.extend(RelayShareDamagedState.shape),
 ]);
 export type RelayShareReceivedRow = z.infer<typeof RelayShareReceivedRow>;
@@ -7175,11 +7153,8 @@ export type CheckSharedViewAccessPayload = z.infer<typeof CheckSharedViewAccessP
 export const CheckSharedViewAccessResult = z.object({
   status: z.enum(["current", "ended", "unverified", "needs-reopen"]),
   access: z.enum(["view", "comment", "edit"]).optional(),
-  // A membership's role, and whether this check changed its level.
-  role: z.enum(["admin", "member"]).optional(),
+  // Whether this check changed a membership's level.
   levelChanged: z.literal(true).optional(),
-  // Who changed it, as the relay recorded the change. Only with levelChanged.
-  levelChangedBy: z.string().min(1).optional(),
   relayStatesMore: z.literal(true).optional(),
 });
 export type CheckSharedViewAccessResult = z.infer<typeof CheckSharedViewAccessResult>;

@@ -26,7 +26,18 @@ import {
   writeList,
 } from "../server/receivedLists";
 import { useTheme } from "../theme";
-import { draftOf, draftProblem, editorKind, valueOf, type Draft } from "./collectionFields";
+import {
+  draftOf,
+  draftProblem,
+  editorKind,
+  draftText,
+  leadField,
+  recordName,
+  seeConflict,
+  valueOf,
+  type Conflict,
+  type Draft,
+} from "./collectionFields";
 import { undoChange } from "./collectionStore";
 import { FieldInput } from "./FieldInput";
 
@@ -37,9 +48,17 @@ type Form = {
     Extract<ListWrite, { operation: "collectionCreate" }>["args"],
     "idempotencyKey" | "values"
   >;
-  edit?: { recordId: CollectionRecord["id"]; expectedVersion: number; field: CollectionField };
+  edit?: {
+    recordId: CollectionRecord["id"];
+    name: string;
+    expectedVersion: number;
+    field: CollectionField;
+  };
   inputs: readonly CreateCollectionField[];
   drafts: Record<string, Draft>;
+  /** `drafts` as the form opened, to tell whether anyone typed. */
+  opened: string;
+  conflict?: Conflict;
 };
 
 const supported = (field: CollectionField | CreateCollectionField) =>
@@ -95,7 +114,7 @@ export function useListChanges(
             confirm: chatWords.discard,
             destructive: true,
           })
-        : !form || (await askDiscardEdits())
+        : !form || JSON.stringify(form.drafts) === form.opened || (await askDiscardEdits())
     )
       close();
   }
@@ -125,9 +144,11 @@ export function useListChanges(
           const args = undoChange({ change: write.args, state: answer, reversible }, randomUUID);
           if (args) setUndo({ ...write, args });
         }
-      } else if (answer.kind === "rulesChanged" || answer.code === "stale_record") {
-        setProblem(answer.kind === "rulesChanged" ? fields.rulesChanged : fields.recordChanged);
-        setForm(null);
+      } else if (answer.kind === "rulesChanged") setProblem(fields.rulesChanged);
+      else if (answer.code === "stale_record") {
+        if (form?.edit && write.operation === "collectionEdit")
+          setForm({ ...form, conflict: { refused: write.args.expectedVersion } });
+        else setProblem(fields.recordChanged);
       } else setProblem(fields.refused(answer.message));
     } catch {
       // Even a 404 can follow a commit. Only an explicit retry can resubmit this request.
@@ -144,6 +165,13 @@ export function useListChanges(
     revision &&
     draft?.writeRevision === revision &&
     tableResult?.table.tableId === draft.args.tableId;
+  const page = tableResult?.page?.status === "ready" ? tableResult.page : null;
+  const conflict = form?.conflict;
+  const current = page?.rows.find((row) => row.id === form?.edit?.recordId);
+  if (valid && form?.edit && conflict && page) {
+    const next = seeConflict(conflict, current, form.edit.field, page.files);
+    if (next !== conflict) setForm({ ...form, conflict: next });
+  }
   const issues = form?.inputs.map((field) => draftProblem(field, form.drafts[field.fieldId]!));
   function save() {
     if (!valid || !form || issues?.some(Boolean)) return;
@@ -156,7 +184,9 @@ export function useListChanges(
     }
     const args = { ...form.args, idempotencyKey: randomUUID() };
     if (edit) {
-      const { recordId, expectedVersion, field } = edit;
+      const { recordId, field } = edit;
+      const expectedVersion = conflict ? conflict.seen?.version : edit.expectedVersion;
+      if (expectedVersion === undefined) return;
       void send(
         {
           operation: "collectionEdit",
@@ -173,6 +203,15 @@ export function useListChanges(
       );
     } else void send({ operation: "collectionCreate", writeRevision, args: { ...args, values } });
   }
+  const changed =
+    !valid || pending || !conflict
+      ? null
+      : conflict.seen
+        ? `${fields.recordChanged} ${words.valueNow(conflict.seen.text)}`
+        : current
+          ? fields.recordChanged
+          : fields.recordMissing;
+  const warning = [problem, changed].filter(Boolean).join("\n\n");
   const editor =
     editing && result !== null ? (
       <KeyboardAwareScrollView
@@ -183,18 +222,20 @@ export function useListChanges(
       >
         {typeof result === "string" ? (
           <Text style={{ color: theme.muted }}>{result}</Text>
-        ) : draft && !valid ? (
+        ) : draft && !valid && problem !== fields.rulesChanged ? (
           <Text style={{ color: theme.danger }}>{fields.rulesChanged}</Text>
         ) : null}
         {pending ? (
           <Text accessibilityRole="alert" style={{ color: theme.ink }}>
-            {busy ? fields.saving : words.pendingListChange}
+            {busy ? fields.saving : valid ? words.pendingListChange : words.discardListBody}
           </Text>
-        ) : valid && form ? (
+        ) : null}
+        {valid && form && !pending ? (
           <>
             <Text style={{ fontSize: 20, color: theme.ink }}>
               {form.edit?.field.name ?? fields.newRecord}
             </Text>
+            {form.edit && <Text style={{ color: theme.muted }}>{form.edit.name}</Text>}
             {form.inputs.map((field, i) => {
               const change = (next: Draft) => {
                 setForm({ ...form, drafts: { ...form.drafts, [field.fieldId]: next } });
@@ -217,8 +258,21 @@ export function useListChanges(
               );
             })}
           </>
+        ) : form ? (
+          // The change can't be saved as it is, or may already have been. Keep what was entered on screen to copy.
+          form.inputs.map((field) => {
+            const typed = draftText(field, form.drafts[field.fieldId]!);
+            return typed ? (
+              <View key={field.fieldId} style={{ gap: 4 }}>
+                <Text style={{ color: theme.muted }}>{field.name}</Text>
+                <Text selectable style={{ fontSize: 17, color: theme.ink }}>
+                  {typed}
+                </Text>
+              </View>
+            ) : null;
+          })
         ) : null}
-        {problem && (
+        {warning && (
           <Text
             accessibilityRole="alert"
             style={{ color: theme.danger }}
@@ -228,7 +282,7 @@ export function useListChanges(
                 : undefined
             }
           >
-            {problem}
+            {warning}
           </Text>
         )}
         {!busy && (
@@ -242,9 +296,9 @@ export function useListChanges(
               <ActionPill
                 label={form.edit ? fields.save : fields.create}
                 onPress={save}
-                disabled={issues?.some(Boolean)}
+                disabled={issues?.some(Boolean) || (conflict && !conflict.seen)}
               />
-            ) : (
+            ) : !draft || !revision ? (
               <ActionPill
                 label={fields.reload}
                 onPress={() => {
@@ -252,7 +306,7 @@ export function useListChanges(
                   reload();
                 }}
               />
-            )}
+            ) : null}
             {!!draft && (
               <ActionPill label={chatWords.discard} onPress={() => void discard()} destructive />
             )}
@@ -277,33 +331,37 @@ export function useListChanges(
         table.canCreate && table.createFields.every(supported)
           ? () => {
               const inputs = table.createFields;
-              setForm({
-                args,
-                writeRevision,
-                inputs,
-                drafts: Object.fromEntries(
-                  inputs.map((field) => [
-                    field.fieldId,
-                    draftOf(field, field.default, { emptyDate: true }),
-                  ]),
-                ),
-              });
+              const drafts = Object.fromEntries(
+                inputs.map((field) => [
+                  field.fieldId,
+                  draftOf(field, field.default, { emptyDate: true }),
+                ]),
+              );
+              setForm({ args, writeRevision, inputs, drafts, opened: JSON.stringify(drafts) });
             }
           : undefined,
       undo: canUndo ? () => void send(undo) : undefined,
       edit: (row: CollectionRecord, field: CollectionField) => {
         const expectedVersion = row.version;
         if (expectedVersion === null || !field.editable || !supported(field)) return undefined;
-        return () =>
+        return () => {
+          const drafts = {
+            [field.fieldId]: draftOf(field, row.values[field.fieldId], { emptyDate: true }),
+          };
           setForm({
             args,
             writeRevision,
             inputs: [{ ...field, required: false }],
-            edit: { recordId: row.id, expectedVersion, field },
-            drafts: {
-              [field.fieldId]: draftOf(field, row.values[field.fieldId], { emptyDate: true }),
+            edit: {
+              recordId: row.id,
+              name: recordName(leadField(table) ?? null, row.values, page.files, page.relations),
+              expectedVersion,
+              field,
             },
+            drafts,
+            opened: JSON.stringify(drafts),
           });
+        };
       },
       remove: (row: CollectionRecord) => {
         const expectedVersion = row.version;

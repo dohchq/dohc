@@ -22,7 +22,6 @@ import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import { hiddenFile } from "./accountFeed";
 import { createAppBackendAdmission } from "./appBackendAdmission";
 import type { AppBackendAuth } from "./appBackendAuthority";
-import type { PhoneMember } from "./phoneMember";
 import type { RelayDatasetHost } from "./datasetHost";
 import { badRequest, notFound, RelayError, relayError, RELAY_ERROR_MESSAGES } from "./errors";
 import type { SyncRelayStorage } from "./storage";
@@ -35,8 +34,8 @@ import { streamedBody } from "./streamedBody";
 // The phone reads its account's transactional Collections through each table's own read operation, changes one
 // field of a record through the field's edit operation, and adds and deletes records through the table's create and
 // delete operations, as the desktop does. The account route has checked the sign-in, its fence, the person's place in
-// the workspace and their Show on phone. A Member or an Admin acts through their own grant, so the dataset host gives
-// them their grants, the workspace's defaults and their folder ceiling, read-only below Edit. A Collection that is
+// the workspace and their Show on phone. Someone a canvas is shared with acts through their own grant, so the dataset
+// host gives them only what that grant reaches. A Collection that is
 // archived, still importing, or whose dataset.json is missing or under a hidden path answers as one that doesn't exist.
 
 export const PHONE_COLLECTION_PAGE = 50;
@@ -222,7 +221,7 @@ export function createPhoneCollections(options: {
     datasetId: string,
   ): DatasetDescription {
     if (!visible(workspaceId, datasetId)) throw notFound();
-    // The owner's authority describes an archived one, which answers as missing rather than refused. A Member's
+    // The owner's authority describes an archived one, which answers as missing rather than refused. A grant's
     // authority is refused one as archived, which answers the same.
     if (auth.kind === "named" && auth.grantId !== undefined) {
       try {
@@ -418,8 +417,8 @@ export function createPhoneCollections(options: {
 
   async function run(input: {
     caller: AccountSession;
-    /** A Member's or an Admin's reach, or null for the owner. */
-    member: Pick<PhoneMember, "grantId"> | null;
+    /** The canvas share grant the caller acts through, or null for the owner. */
+    grant: { grantId: string } | null;
     /** Only lists with an operation still allowed by this canvas invitation. */
     canvas?: { writeRevision?: string };
     /** What still lets the caller in. The phone's sign-in fence, place in the workspace and Show on phone by default. */
@@ -441,7 +440,7 @@ export function createPhoneCollections(options: {
       kind: "named",
       workspaceId,
       userId,
-      ...(input.member ? { grantId: input.member.grantId } : {}),
+      ...(input.grant ? { grantId: input.grant.grantId } : {}),
       launch: { authorizeOperation: check, recheck: authorize },
     });
     const auth = guarded(stillHolds);
@@ -946,7 +945,7 @@ export function createPhoneCollections(options: {
           {
             dataset: JSON.stringify([workspaceId, datasetId]),
             participant: userId,
-            organizer: input.member === null,
+            organizer: !input.grant,
           },
           "upload",
           Date.now(),
@@ -1008,7 +1007,7 @@ export function createPhoneCollections(options: {
         {
           dataset: JSON.stringify([workspaceId, datasetId]),
           participant: userId,
-          organizer: input.member === null,
+          organizer: !input.grant,
         },
         "app-file",
         Date.now(),

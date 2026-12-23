@@ -195,30 +195,15 @@ export function createShareReadQueries(
       relaySeq: row.relaySeq,
     });
 
-  // History needs Edit on the file. A member's level differs by folder, so
+  // History needs Edit on the file. A reader's level can differ by folder, so
   // it is judged at each path, never once for the reader.
   const editAt = (selector: ShareSelector, path: unknown) =>
     typeof path === "string" && pathLevel(selector, path) === "edit";
-  // A member also needs to have seen the path when the op was made. A folder
-  // opened later shows only its current files, so its hidden drafts and names
-  // stay out and the desktop first hears of each file at its current path.
-  const momentAtEdit = (
-    selector: ShareSelector,
-    served: Record<string, unknown>,
-    row: Pick<SyncRelayLogRow, "payloadJson">,
-  ) => {
+  const momentAtEdit = (selector: ShareSelector, served: Record<string, unknown>) => {
     const paths = [served.path, served.payloadBeforePath, served.payloadAfterPath].filter(
       (path) => path != null,
     );
-    if (served.path == null || !paths.every((path) => editAt(selector, path))) return false;
-    const reach = "reach" in selector ? selector.reach : undefined;
-    if (!reach) return true;
-    const { objectId, momentId } = JSON.parse(row.payloadJson) as Record<string, unknown>;
-    return (
-      typeof objectId === "string" &&
-      typeof momentId === "string" &&
-      paths.every((path) => reach.pathVisibleBeforeMoment(objectId, momentId, path as string))
-    );
+    return served.path != null && paths.every((path) => editAt(selector, path));
   };
   // One level everywhere: a named path share or a link.
   const levelEverywhere = (selector: ShareSelector) =>
@@ -244,7 +229,7 @@ export function createShareReadQueries(
       );
       return served;
     }
-    if (row.opKind !== "moment.append" || momentAtEdit(selector, served, row)) return served;
+    if (row.opKind !== "moment.append" || momentAtEdit(selector, served)) return served;
     served.payloadBeforeBlobSha256 = null;
     if (served.operation === "delete") {
       delete served.payloadAfterBlobSha256;
@@ -344,7 +329,7 @@ export function createShareReadQueries(
           ? createAccountlessPathProjection(fileSelector)
           : null;
       const currentFiles = new Map<string, ReturnType<typeof storage.currentObjectFile>>();
-      // A named recipient and a member's browser read history only where they
+      // A named recipient and a personal agent read history only where they
       // have Edit. A link keeps its own revision rule.
       const currentFilesSelector =
         fileSelector &&
@@ -584,8 +569,8 @@ export function createShareReadQueries(
   };
 
   // Everything that decides whether a selector admits a file op already in the
-  // log, or null when that can change for reasons it can't name: a member's
-  // reach follows the workspace's rules and where each file is now.
+  // log, or null when that can change for reasons it can't name: a
+  // whole-workspace reach follows where each file is now.
   const freshnessKey = (
     workspaceId: string,
     selector: ShareSelector,
@@ -684,7 +669,7 @@ export function createShareReadQueries(
             source,
             row.relaySeq,
           ) &&
-            (level === "edit" || momentAtEdit(selector, served, row));
+            (level === "edit" || momentAtEdit(selector, served));
     };
     const moments = {
       workspaceId,

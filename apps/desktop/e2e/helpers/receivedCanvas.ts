@@ -74,6 +74,8 @@ export async function withReceivedCanvas(
       level: "edit" | "comment" | "view",
     ): Promise<Exclude<McpConfigResult, { unavailable: true }>>;
     invokeAtRelay(input: object): Promise<Response>;
+    // Whether the server runs an automation on Stock yet. A record added before then starts none.
+    serverWatchesStock(): boolean;
     stock: List;
     prices: List;
     dataset<T>(input: Record<string, unknown>): Promise<T>;
@@ -94,6 +96,9 @@ export async function withReceivedCanvas(
   let relay: SyncRelayHandle | null = null;
   let owner: LaunchedDesktopApp | null = null;
   let recipient: LaunchedDesktopApp | null = null;
+  const { DatabaseSync } = createRequire(import.meta.url)(
+    "node:sqlite",
+  ) as typeof import("node:sqlite");
   try {
     const env: Record<string, string> = {};
     if (options.live) {
@@ -280,9 +285,6 @@ export async function withReceivedCanvas(
       );
       // The owner grants the recipient reading and changing Stock's records.
       // Prices gets no grant.
-      const { DatabaseSync } = createRequire(import.meta.url)(
-        "node:sqlite",
-      ) as typeof import("node:sqlite");
       const db = new DatabaseSync(relay!.dbPath, { readOnly: true });
       const { grant_id: grantId } = db
         .prepare(
@@ -441,6 +443,16 @@ export async function withReceivedCanvas(
             body: JSON.stringify(input),
           },
         ),
+      serverWatchesStock() {
+        const db = new DatabaseSync(relay!.dbPath, { readOnly: true });
+        try {
+          return !!db
+            .prepare("SELECT 1 FROM dohc_dataset_automation_subscriptions WHERE dataset_id = ?")
+            .get(stock.datasetId);
+        } finally {
+          db.close();
+        }
+      },
       stock,
       prices,
       dataset,

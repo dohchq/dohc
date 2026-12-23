@@ -22,10 +22,8 @@ import type { RelayDatasetHost } from "./datasetHost";
 import { hashLinkProfileSecret } from "./linkSecurity";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
-import { createMemberAppRoutes } from "./memberAppRoutes";
 import { createPhoneApps } from "./phoneApps";
 import { createPhoneCollections } from "./phoneCollections";
-import { createNamedAppsRoute, NAMED_APPS_PATH } from "./namedAppsRoute";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
 import {
   createNamedCollectionAttachmentsRoute,
@@ -70,15 +68,11 @@ import {
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
 import {
-  UnauthorizedError,
   type AccountSessions,
   type ResolveAccountSession,
   type ResolveActor,
 } from "@dohc/workspace-auth/session";
-import {
-  MEMBER_IDENTITY_MAX_AGE_MS,
-  createNamedShareTransportRoutes,
-} from "./namedShareTransportRoutes";
+import { createNamedShareTransportRoutes } from "./namedShareTransportRoutes";
 import { createKeyEnvelopeRoutes } from "./keyEnvelopeRoutes";
 import {
   createWorkspaceSecretRateLimiter,
@@ -196,7 +190,8 @@ import {
   verifyRelayExchangeKey,
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createWorkspaceMemberRoutes, type WorkspaceMemberRoute } from "./workspaceMemberRoutes";
+import { createMessageDeleteRoute } from "./messageDeleteRoute";
+import { createBrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
 import { createPresenceRoutes } from "./presenceRoutes";
@@ -656,11 +651,6 @@ export function createSyncRelayHandler({
       if (!datasetHost) throw notFound();
       return datasetHost.servedPublication(auth, publicationId, reviewing);
     },
-    async authorName(userId) {
-      const name = await accountDisplayName(lookupUserDisplayName, userId);
-      const email = await lookupUserEmail?.(userId);
-      return name || email ? formatShareSender(name, email) : null;
-    },
   });
   // Share-web, with the exchange key and no person's credential, redeeming a grant or acting under a launch ID.
   const fromShareWeb = (request: Request) =>
@@ -771,46 +761,27 @@ export function createSyncRelayHandler({
   };
 
   // Claim email invites only after the authenticated account verifies its address.
-  // One lookup per account at a time, so a slower lookup can't store an older
-  // email over a newer one. `refreshedAt` lets the member feed skip a repeat
-  // lookup within `maxAgeMs`.
+  // One lookup per account at a time.
   const accountRefreshes = new Map<
     string,
     { done: Promise<void>; callers: (AbortSignal | undefined)[] }
   >();
-  const refreshedAt = new Map<string, number>();
   const refreshAccount = async (
     userId: string,
     callers: (AbortSignal | undefined)[],
   ): Promise<void> => {
-    const startedAt = nowMs();
-    if (!lookupVerifiedUserEmail) {
-      storage.refreshAccountEmail(userId, null, startedAt);
-      return;
-    }
-    // A failed lookup throws and keeps the stored email: design §1 makes it an error.
+    if (!lookupVerifiedUserEmail) return;
+    // A failed lookup throws: design §1 makes it an error.
     const email = await lookupVerifiedUserEmail(userId);
-    // Once every caller has cancelled, the result is dropped: nothing is stored or claimed.
+    // Once every caller has cancelled, the result is dropped: nothing is claimed.
     if (callers.every((signal) => signal?.aborted)) return;
-    storage.refreshAccountEmail(userId, { verifiedEmail: email }, startedAt);
-    // Kept in refresh order and capped: forgetting the oldest only costs a lookup.
-    refreshedAt.delete(userId);
-    refreshedAt.set(userId, startedAt);
-    if (refreshedAt.size > 10_000) refreshedAt.delete(refreshedAt.keys().next().value!);
     if (email && storage.claimPendingSharesForEmail(email, userId) > 0) {
       await accountDisplayName(lookupUserDisplayName, userId);
     }
   };
   // Returns the shared refresh itself, adding no awaits of its own.
-  const claimPendingShares = (
-    userId: string,
-    signal?: AbortSignal,
-    maxAgeMs?: number,
-  ): Promise<void> => {
+  const claimPendingShares = (userId: string, signal?: AbortSignal): Promise<void> => {
     if (signal?.aborted) return Promise.reject(signal.reason);
-    const last = refreshedAt.get(userId);
-    if (maxAgeMs !== undefined && last !== undefined && nowMs() - last < maxAgeMs)
-      return Promise.resolve();
     let running = accountRefreshes.get(userId);
     if (!running) {
       const callers: (AbortSignal | undefined)[] = [];
@@ -1093,24 +1064,10 @@ export function createSyncRelayHandler({
           nowMs,
         })
       : undefined;
-  const namedApps =
-    accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
-      ? createNamedAppsRoute({
-          storage,
-          datasetHost,
-          resolveAccountSession: accountUsageSessions,
-          lookupUserDisplayName,
-          publicOrigin: shareWebOrigin,
-          hasExchangeKey: hasValidRelayExchangeKey,
-          limiter: accountOperationRateLimiter,
-          nowMs,
-        })
-      : undefined;
   const namedCanvases =
     accountUsageSessions && shareWebOrigin && relayExchangeKeyHash
       ? createNamedCanvasesRoute({
           storage,
-          datasetHost,
           collections: phoneCollections,
           resolveAccountSession: accountUsageSessions,
           publicOrigin: shareWebOrigin,
@@ -1130,8 +1087,6 @@ export function createSyncRelayHandler({
         wakeWaits: chatWakeWaits,
         lookupUserDisplayName,
         refreshMentionAccountNames,
-        refreshAccountEmail: (userId, signal) =>
-          claimPendingShares(userId, signal, MEMBER_IDENTITY_MAX_AGE_MS),
         serverUrl: relayPublicOrigin,
         phoneApps,
         ...(linkKey && shareWebOrigin
@@ -1193,25 +1148,11 @@ export function createSyncRelayHandler({
         : canvasInvitationUrlFor(shareId, { relay: relayPublicOrigin, browser: shareWebOrigin });
     return url === null ? {} : { canvasInvitationUrl: url };
   };
-  const respondToWorkspaceMembers = createWorkspaceMemberRoutes({
+  const respondToMessageDelete = createMessageDeleteRoute({ storage, nowMs, shareWebOrigin });
+  const respondToBrowserWorkspaces = createBrowserWorkspacesRoute({
     storage,
-    nowMs,
-    newId,
-    newShareId,
-    newGrantId,
-    claimPendingShares,
-    resolveUserIdByEmail,
-    lookupUserEmail,
-    lookupUserEmails,
-    lookupUserDisplayName,
-    lookupRecordedDisplayNames: lookupRecordedUserDisplayNames,
-    linkKey,
     shareWebOrigin,
     hasValidRelayExchangeKey,
-    discussionActivity,
-    emailInvitation,
-    browserOrigin: namedBrowser ? shareWebOrigin : undefined,
-    reachChanged: (workspaceId) => phoneApps.end({ joined: true, workspaceId }),
   });
   const respondToNamedShareTransport = createNamedShareTransportRoutes(
     storage,
@@ -1313,12 +1254,7 @@ export function createSyncRelayHandler({
     namedBrowserInvitation,
   } = createShareSummaries(
     storage,
-    (shareId, reader) => {
-      const membership = storage.members.membershipByShare(shareId);
-      return membership
-        ? { subjectName: membership.workspaceName }
-        : storage.getShareLabels(shareId, reader);
-    },
+    (shareId, reader) => storage.getShareLabels(shareId, reader),
     lookupUserEmail,
     namedBrowser ? shareWebOrigin : undefined,
   );
@@ -1341,7 +1277,6 @@ export function createSyncRelayHandler({
       lookupUserEmails,
       linkKey,
       shareWebOrigin,
-      lookupUserDisplayName,
       lookupRecordedUserDisplayNames,
       canvasInvitation,
     );
@@ -1468,17 +1403,7 @@ export function createSyncRelayHandler({
     nowMs,
     requireLinkCapability,
     requireFreshLinkRead,
-    // A member's browser reads refresh their account email as the feed does,
-    // so a rule that named their old address stops reaching them.
-    resolveActor: async (request, workspaceId) => {
-      const actor = await resolveActor(request, workspaceId);
-      if (actor.workspaceId === workspaceId)
-        await claimPendingShares(actor.userId, request.signal, MEMBER_IDENTITY_MAX_AGE_MS);
-      return actor;
-    },
-    // A personal agent's requests refresh its person's email on the same terms.
-    refreshAccountEmail: (userId) =>
-      claimPendingShares(userId, undefined, MEMBER_IDENTITY_MAX_AGE_MS),
+    resolveActor,
     publicOrigin: shareWebOrigin,
   });
   const respondToLinkCollectionWrites = linkKey
@@ -1651,7 +1576,6 @@ export function createSyncRelayHandler({
     admitLinkBlobBytes,
     respondWithLinkBytes,
     linkKey,
-    lookupUserDisplayName,
   );
 
   const respondToHeldDocuments = createHeldDocumentRoutes({ storage, host: heldDocumentHost });
@@ -1664,7 +1588,6 @@ export function createSyncRelayHandler({
     endShareWebLaunches: endShareWebAppLaunches,
     ...(datasetHost
       ? {
-          readiness: datasetHost.publicationReadiness,
           publishCanvasApp: datasetHost.publishCanvasApp,
           isOwnerPublicationServable(
             workspaceId: string,
@@ -1687,15 +1610,6 @@ export function createSyncRelayHandler({
       : {}),
     nowMs,
   });
-  const respondToMemberApps = datasetHost
-    ? createMemberAppRoutes({
-        host: datasetHost,
-        storage,
-        limits: appPublicationLimits,
-        ...(shareWebOrigin ? { shareWebOrigin } : {}),
-        authorName: (userId) => accountDisplayName(lookupUserDisplayName, userId),
-      })
-    : undefined;
   const respondToLinkAppPublication = createLinkAppPublicationRoutes({
     storage,
     limits: appPublicationLimits,
@@ -1982,18 +1896,12 @@ export function createSyncRelayHandler({
       fromDesktop(request, actor.userId),
     );
     // Withdrawing, reactivating, and changing Collection approval each move the authority revision.
-    if (
-      answer.ok &&
-      "publicationId" in route &&
-      route.action !== "read" &&
-      route.action !== "readiness"
-    )
-      for (const scope of [{ userId: actor.userId }, { joined: true as const }])
-        phoneApps.end({
-          ...scope,
-          workspaceId: route.workspaceId,
-          publicationId: route.publicationId,
-        });
+    if (answer.ok && "publicationId" in route && route.action !== "read")
+      phoneApps.end({
+        userId: actor.userId,
+        workspaceId: route.workspaceId,
+        publicationId: route.publicationId,
+      });
     return answer;
   };
   const respondToAppBackend: RelayRouteHandler<"app-backend"> | undefined = respondToDatasetApp
@@ -2145,11 +2053,6 @@ export function createSyncRelayHandler({
     route,
     actor,
   ) => respondToShareGrantTransition(request, route, actor);
-  const respondToMembers: RelayRouteHandler<Exclude<WorkspaceMemberRoute["route"], "members">> = (
-    request,
-    route,
-    actor,
-  ) => respondToWorkspaceMembers(request, route, actor);
   const respondToShareCreation: RelayRouteHandler<
     "share-link-create-atomic" | "share-link-create" | "shares-create"
   > = async (request, route, actor) => {
@@ -2218,22 +2121,6 @@ export function createSyncRelayHandler({
     "canvas-app": respondToCanvasApp,
     dataset: respondToWorkspaceDataset,
     "dataset-replica": respondToWorkspaceDataset,
-    "member-apps":
-      respondToMemberApps &&
-      (async (request, route) => {
-        const authorization = request.headers.get("authorization");
-        if (request.headers.has("cookie") || !/^Bearer [^\s]+$/.test(authorization ?? ""))
-          throw notFound();
-        const actor = await resolveNamedActor(
-          new Request(request.url, {
-            headers: { authorization: authorization! },
-            signal: request.signal,
-          }),
-          route.workspaceId,
-        );
-        if (actor.workspaceId !== route.workspaceId) throw notFound();
-        return await respondToMemberApps(request, route, actor.userId);
-      }),
     "owner-app-publication": respondToOwnerApps,
     "owner-app-responses": respondToOwnerApps,
     "app-backend": respondToAppBackend,
@@ -2283,31 +2170,6 @@ export function createSyncRelayHandler({
         })
       : undefined,
     "account-operation": respondToAccountOperation,
-    members: async (request, route) => {
-      // Phones released with Direct messages read this list for New message; answer like the removed routes
-      // rather than with a 401, which would sign them out.
-      if (
-        request.method === "GET" &&
-        resolvePhoneCapableAccountSession &&
-        !request.headers.has("cookie") &&
-        /^Bearer [^\s]+$/.test(request.headers.get("authorization") ?? "")
-      ) {
-        const session = await bearerAccountSession(
-          storage,
-          resolvePhoneCapableAccountSession,
-          request,
-        ).catch((error: unknown) => {
-          if (error instanceof UnauthorizedError) return null;
-          throw error;
-        });
-        if (session?.clientKind === "phone") throw notFound();
-      }
-      return await respondToWorkspaceMembers(
-        request,
-        route,
-        await callers.signedIn(request, route),
-      );
-    },
     "chat-runners": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
@@ -2377,22 +2239,8 @@ export function createSyncRelayHandler({
       automationPresses.respondToSharePress(request, route.shareId, actor.userId),
     "share-presence": (request, route, actor) =>
       respondToSharePresence(request, route.shareId, actor.userId),
-    "members-invite": respondToMembers,
-    "members-level": respondToMembers,
-    "members-invite-link": respondToMembers,
-    "members-leave": respondToMembers,
-    "members-end": respondToMembers,
-    "members-folder-rules": respondToMembers,
-    "members-folder-markers": respondToMembers,
-    "members-role": respondToMembers,
-    "members-remove": respondToMembers,
-    "members-let-back-in": respondToMembers,
-    "members-group-rule": respondToMembers,
-    "members-join-preview": respondToMembers,
-    "members-join": respondToMembers,
-    "members-workspaces": respondToMembers,
-    "members-group-create": respondToMembers,
-    "members-message-delete": respondToMembers,
+    "message-delete": respondToMessageDelete,
+    "browser-workspaces": respondToBrowserWorkspaces,
     "owner-collection-writes": (request, route, actor) =>
       readOwnerCollectionWrites(request, route, actor.userId, storage),
     // The granter's half. Ownership is derived from the workspace, never from
@@ -2464,9 +2312,6 @@ export function createSyncRelayHandler({
         return namedCollectionAttachments
           ? await namedCollectionAttachments.read(request)
           : errorResponse(notFound());
-      }
-      if (pathname === NAMED_APPS_PATH) {
-        return namedApps ? await namedApps(request) : errorResponse(notFound());
       }
       if (pathname === NAMED_CANVASES_PATH) {
         return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());

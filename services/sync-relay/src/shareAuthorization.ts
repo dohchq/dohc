@@ -1,4 +1,4 @@
-import { isShareAccessValue, shareAccessRank } from "@dohc/security-contract/share-selector";
+import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import {
   effectiveShareSelector,
   chatSideOf,
@@ -22,7 +22,6 @@ import type {
   SyncRelayShareWithGrantRow,
   SyncRelayStorage,
 } from "./storage";
-import type { WorkspaceMembers } from "./storage/workspaceMembers";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 import {
   readCurrentShareGrant,
@@ -52,8 +51,7 @@ export type ShareAction =
   | "list-own-proposals"
   | "withdraw-proposal";
 
-// A storage without the member check holds no workspace grant: it refuses them.
-// One without `sharedCollections` reaches no list a canvas share includes.
+// A storage without `sharedCollections` reaches no list a canvas share includes.
 type ShareAuthorizationStorage = Pick<
   SyncRelayStorage,
   | "canvasListFolders"
@@ -63,9 +61,7 @@ type ShareAuthorizationStorage = Pick<
   | "listActiveShareGrantsForRecipient"
 > &
   WorkspaceOwnerCheck &
-  Partial<Pick<SyncRelayStorage, "memberReach" | "sharedCollections">> & {
-    readonly members?: Pick<WorkspaceMembers, "grantRole">;
-  };
+  Partial<Pick<SyncRelayStorage, "sharedCollections">>;
 
 export interface AuthorizedShareAction<Selector extends AnyShareSelector = AnyShareSelector> {
   ok: true;
@@ -274,17 +270,9 @@ function validateCurrentShareGrant(
   const { share, grant } = current;
   const storedSelector = parseStoredAnyShareSelectorJson(share.selectorJson);
   if (!storedSelector) return { ok: false, reason: "gauntlet" };
-  // A workspace share is held only by people in the workspace, each through
-  // an independent grant on an active member entry.
-  const workspaceRole =
-    "kind" in storedSelector && storedSelector.kind === "workspace"
-      ? (storage.members?.grantRole(share.shareId, grant.grantId) ?? null)
-      : undefined;
-  if (
-    workspaceRole === null ||
-    (workspaceRole !== undefined &&
-      (grant.principalKind !== "user" || grant.parentGrantId !== null))
-  ) {
+  // Workspace membership was removed (ADR 0023): a grant on a workspace share
+  // a relay still holds authorizes nothing.
+  if ("kind" in storedSelector && storedSelector.kind === "workspace") {
     return { ok: false, reason: "gauntlet" };
   }
 
@@ -300,22 +288,6 @@ function validateCurrentShareGrant(
     namedOnShare(storage, share.shareId, grant.principalUserId, use)
   ) {
     return { ok: false, reason: "gauntlet" };
-  }
-  if (workspaceRole !== undefined) {
-    if (!isShareAccessValue(grant.access)) return { ok: false, reason: "gauntlet" };
-    const reach = storage.memberReach?.(
-      share.workspaceId,
-      grant.principalUserId!,
-      workspaceRole,
-      grant.access,
-    );
-    if (!reach) return { ok: false, reason: "gauntlet" };
-    return {
-      ok: true,
-      share,
-      grant,
-      effectiveSelector: { kind: "workspace", role: workspaceRole, reach },
-    };
   }
   const effectiveSelector = effectiveShareSelector(
     // Read at most once, when this selector first judges a path in a canvas.
@@ -353,23 +325,10 @@ function namedOnShare(
   });
 }
 
-// A workspace member has no one level. Their pushes and proposals pass here
-// when they hold the level on some folder or Group; the filter then judges
-// each op's path or Group. Every other member check names its path or Group,
-// because a workspace selector carries levels only per path (`pathLevel`) and
-// per Group (`workspaceChatAccess`).
 function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): boolean {
   const selector = authorized.effectiveSelector;
   const files = fileSideOf(selector);
   const level = files && "access" in files ? files.access : null;
-  const member = isWorkspaceSelector(selector) ? selector.reach : null;
-  const memberEdit = !!member && member.hasLevel("edit");
-  const memberComment =
-    memberEdit ||
-    (!!member &&
-      (member.hasLevel("comment") ||
-        member.hasGroupLevel("comment") ||
-        member.hasGroupLevel("edit")));
   switch (action) {
     case "read":
     case "presence":
@@ -380,18 +339,12 @@ function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): 
       if (authorized.grant.parentGrantId !== null) return false;
       const chat = chatSideOf(authorized.effectiveSelector);
       if (chat) return chat.access === "read-write";
-      // A workspace share posts in its Groups and comments on its files at
-      // Comment or Edit; the filter decides which Groups and files.
       return (
-        files !== null &&
-        takesFileComments(files) &&
-        (member ? memberComment : level === "comment" || level === "edit")
+        files !== null && takesFileComments(files) && (level === "comment" || level === "edit")
       );
     }
     case "propose": {
-      return (
-        files !== null && takesProposedChanges(files) && (member ? memberEdit : level === "edit")
-      );
+      return files !== null && takesProposedChanges(files) && level === "edit";
     }
     // Writing a Collection's own files straight into the owner's workspace
     // (ADR 0013), for an Edit share link. A named recipient keeps the
@@ -408,13 +361,13 @@ function actionAllowed(authorized: AuthorizedShareAction, action: ShareAction): 
       return (
         (authorized.grant.principalKind === "user" || authorized.grant.principalKind === "link") &&
         isLiveEditShareSelector(authorized.effectiveSelector) &&
-        (member ? memberEdit : level === "edit")
+        level === "edit"
       );
   }
 }
 
 function effectiveAccessRank(selector: AnyShareSelector): number {
-  if (isWorkspaceSelector(selector)) return shareAccessRank(selector.reach.evaluated.level);
+  if (isWorkspaceSelector(selector)) return shareAccessRank(selector.reach.level);
   if ("kind" in selector) {
     return selector.access === "read-write" ? 1 : 0;
   }

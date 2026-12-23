@@ -54,7 +54,6 @@ import {
   serviceHostEnrollmentsCoveredByShare,
 } from "./serviceHostEnrollment";
 import { retireAgentConnectionsInTransaction } from "./agentConnections";
-import { claimWorkspaceInvitesInTransaction } from "./workspaceMembers";
 import { canvasShareOf, claimCanvasDataGrants, retuneCanvasRoom } from "./canvasShares";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
 
@@ -979,7 +978,6 @@ export function claimPendingSharesForEmail(
         .all(normalized)
         .map((row) => String(row.workspace_id)),
     );
-    claimWorkspaceInvitesInTransaction(storage, normalized, userId, nowMs);
     claimCanvasDataGrants(storage, normalized, userId, nowMs);
     const result = storage.db
       .prepare(
@@ -1454,6 +1452,25 @@ export function revokeShare(
   revokedAtMs: number,
 ): boolean {
   return storage.tx(() => revokeShareInTransaction(storage, shareId, revokedAtMs));
+}
+
+/**
+ * Ends every share of a whole workspace. Only membership made them, and it was
+ * removed (ADR 0023). They open nothing, but while active they still counted as
+ * sharing the owner's Rooms and as a pending invitation. Runs at every start,
+ * and writes only when one is active.
+ */
+export function endWorkspaceShares(storage: StorageContext, nowMs: number): void {
+  const active = storage.db.prepare(
+    `SELECT s.share_id FROM sync_relay_shares AS s
+         WHERE s.selector_json = '{"kind":"workspace"}' AND EXISTS (
+           SELECT 1 FROM sync_relay_share_grants AS g
+            WHERE g.share_id = s.share_id AND g.status = 'active')`,
+  );
+  if (active.get() === undefined) return;
+  storage.tx(() => {
+    for (const row of active.all()) revokeShareInTransaction(storage, String(row.share_id), nowMs);
+  });
 }
 
 export function revokeShareInTransaction(

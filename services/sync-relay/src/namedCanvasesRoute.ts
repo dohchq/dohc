@@ -12,9 +12,7 @@ import {
   type BrowserCanvasSummary,
 } from "@dohc/workspace-contracts/canvas-view";
 import type { WorkTarget } from "@dohc/workspace-engine-client/daemon";
-import type { RelayDatasetHost } from "./datasetHost";
 import { notFound, relayError } from "./errors";
-import { browserAppUrl, browserPublication, MAX_APP_PAGES } from "./namedAppsRoute";
 import { admitBrowserCaller } from "./namedCollectionsRoute";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
@@ -29,7 +27,6 @@ import {
   workTargets,
 } from "./storage/browserCanvases";
 import type { StorageContext } from "./storage/context";
-import { workspaceAppPage } from "./storage/memberApps";
 import { workspaceGroupReachable } from "./workspaceReach";
 
 export const NAMED_CANVASES_PATH = "/sync/live/named-canvases";
@@ -48,7 +45,6 @@ type LayoutFile = NonNullable<ReturnType<typeof currentLayoutFiles>>[number];
  */
 export function createNamedCanvasesRoute(options: {
   storage: SyncRelayStorage;
-  datasetHost: Pick<RelayDatasetHost, "servedPublication"> | undefined;
   collections: Pick<PhoneCollections, "canvasTable">;
   resolveAccountSession: ResolveAccountSession;
   publicOrigin: string;
@@ -56,7 +52,7 @@ export function createNamedCanvasesRoute(options: {
   limiter: TokenBucketLimiter;
   nowMs(): number;
 }) {
-  const { storage, datasetHost, collections } = options;
+  const { storage, collections } = options;
   const context = storage as StorageContext;
   return async (request: Request): Promise<Response> => {
     const { caller, session } = await admitBrowserCaller(request, options, true);
@@ -82,7 +78,7 @@ export function createNamedCanvasesRoute(options: {
       // An intake's owner reads its records through its Collection, never as files.
       if (
         accountIsFenced(storage, userId) ||
-        storage.members.roleOf(workspaceId, userId)?.role !== "owner" ||
+        !storage.workspaces.isOwnedBy(workspaceId, userId) ||
         storage.workspaces.intake(workspaceId)
       )
         throw notFound();
@@ -172,12 +168,7 @@ export function createNamedCanvasesRoute(options: {
       });
       if (!objectId) return null;
       const folder = canvasFolder(file.id);
-      const reach = {
-        kind: "workspace",
-        role: "admin",
-        reach: storage.memberReach(workspaceId, userId, "admin", "edit"),
-      } as const;
-      const shown = fileSideOf(reach)!;
+      const shown = fileSideOf({ kind: "workspace", reach: storage.ownerReach(workspaceId) })!;
       const fileOf = (target: { versionId: string; objectId: string }) => {
         if (target.versionId !== "main") return null;
         // The newest entry in a file's history may be a change the server refused, which leaves the file as it was.
@@ -191,7 +182,6 @@ export function createNamedCanvasesRoute(options: {
         if (current === null || current === "reset") return null;
         return visibleSharePath(shown, current.path) === current.path ? current : null;
       };
-      let published: Map<string, string[]> | undefined;
       const destination = (target: WorkTarget | undefined): BrowserCanvasDestination => {
         switch (target?.kind) {
           case "file": {
@@ -219,14 +209,9 @@ export function createNamedCanvasesRoute(options: {
             const slash = path?.lastIndexOf("/") ?? -1;
             if (!path || slash < 1 || !APP_MARKERS.includes(path.slice(slash + 1)))
               return unavailable;
+            // A browser opens no app of the owner's: only a phone or a link does.
             const appRoot = path.slice(0, slash);
-            published ??= ownerWorkspaceApps();
-            const ids = published.get(appRoot) ?? [];
-            return {
-              kind: "app",
-              name: appRoot.slice(appRoot.lastIndexOf("/") + 1),
-              url: ids.length === 1 ? browserAppUrl(workspaceId, ids[0]!) : null,
-            };
+            return { kind: "app", name: appRoot.slice(appRoot.lastIndexOf("/") + 1), url: null };
           }
           default:
             return unavailable;
@@ -246,7 +231,7 @@ export function createNamedCanvasesRoute(options: {
         room:
           room?.folderPath === folder &&
           room.type === "chat" &&
-          workspaceGroupReachable(reach, layout.roomId, { channelKind: () => room.kind })
+          workspaceGroupReachable(layout.roomId, { channelKind: () => room.kind })
             ? { channelWireId: layout.roomId }
             : null,
         references: Object.fromEntries(
@@ -257,31 +242,6 @@ export function createNamedCanvasesRoute(options: {
           }),
         ),
       };
-    }
-
-    // Only what the owner published to the workspace, by its folder. A Member app names a folder its author chose,
-    // so one never matches a widget. A home with more than these pages gives no app an address, because a second
-    // publication of the same folder could be past them.
-    function ownerWorkspaceApps() {
-      const apps = new Map<string, string[]>();
-      let cursor: string | null = "w";
-      for (let page = 0; cursor?.startsWith("w"); page += 1) {
-        if (page === MAX_APP_PAGES) return new Map<string, string[]>();
-        const { rows, nextCursor } = workspaceAppPage(context, workspaceId, cursor);
-        for (const { publicationId, publisherUserId } of rows) {
-          if (publisherUserId !== userId) continue;
-          const served = browserPublication(
-            datasetHost,
-            { kind: "named", workspaceId, userId },
-            publicationId,
-          );
-          if (!served || served.member || served.candidate.versionId !== "main") continue;
-          const { appRoot } = served.candidate;
-          apps.set(appRoot, [...(apps.get(appRoot) ?? []), publicationId]);
-        }
-        cursor = nextCursor;
-      }
-      return apps;
     }
   };
 }

@@ -1,4 +1,3 @@
-import { isShareAccessValue } from "@dohc/security-contract";
 import {
   chatSideOf,
   groupChannelIsOrdinary,
@@ -17,7 +16,6 @@ import type {
   SyncRelayShareGrantRow,
   SyncRelayLinkInventoryRow,
 } from "./storage";
-import type { WorkspaceMembers } from "./storage/workspaceMembers";
 
 // The selector KIND from a stored row, without trusting the rest of it. A
 // row can be damaged in every other dimension and still say honestly which
@@ -41,8 +39,8 @@ function storedSelectorKind(
   return {};
 }
 
-// Whether a recipient sees the granter's email. A member sees the owner by
-// name only; the owner and admins see emails on the Members page.
+// Whether a recipient sees the granter's email. A stored workspace share, which
+// no longer reaches anything, names the owner by name only.
 export function showsGranterEmail(selectorJson: string): boolean {
   const kind: { selectorKind?: string } = storedSelectorKind(selectorJson);
   return kind.selectorKind !== "workspace";
@@ -50,9 +48,8 @@ export function showsGranterEmail(selectorJson: string): boolean {
 
 // A workspace share's grants carry a file level; chat and Group grants carry a chat level.
 export function createShareSummaries(
-  storage: Pick<SyncRelayStorage, "findChannelCreateKind" | "canvasRoomShareId"> & {
-    readonly members: Pick<WorkspaceMembers, "roleOf">;
-  } & Partial<Pick<SyncRelayStorage, "memberReach" | "sharedCollections">>,
+  storage: Pick<SyncRelayStorage, "findChannelCreateKind" | "canvasRoomShareId"> &
+    Partial<Pick<SyncRelayStorage, "sharedCollections">>,
   labels: (
     shareId: string,
     reader: ShareLabelReader,
@@ -177,26 +174,6 @@ export function createShareSummaries(
     const base = shareSummaryBase(row, "owner", selector);
     return {
       ...base,
-      ...ownerMembershipRole(row, base.selector),
-      ...(storage.memberReach &&
-      roster &&
-      selector &&
-      "kind" in selector &&
-      selector.kind === "workspace" &&
-      isShareAccessValue(grant.access)
-        ? {
-            memberReach: storage.memberReach(
-              share.workspaceId,
-              grant.principalUserId ?? `pending:${grant.grantId}`,
-              (grant.principalUserId
-                ? storage.members.roleOf(share.workspaceId, grant.principalUserId)?.role
-                : null) === "admin"
-                ? "admin"
-                : "member",
-              grant.access,
-            ).evaluated,
-          }
-        : {}),
       ...(roster
         ? {
             granterUserId: share.granterUserId,
@@ -219,35 +196,13 @@ export function createShareSummaries(
     };
   };
 
-  // A received membership says which role the recipient holds. The level
-  // alone cannot tell an admin from a member at Edit.
-  const workspaceRoleOfRow = (row: SyncRelayShareWithGrantRow, selector: unknown) => {
-    if (
-      !selector ||
-      typeof selector !== "object" ||
-      (selector as { kind?: unknown }).kind !== "workspace"
-    )
-      return {};
-    const userId = row.grant.principalUserId;
-    const role = userId ? storage.members.roleOf(row.share.workspaceId, userId)?.role : undefined;
-    return role === "admin" || role === "member"
-      ? { selector: { kind: "workspace", role } }
-      : { selector: null, damaged: true as const, selectorKind: "workspace" };
-  };
-
-  // The owner's listing names each member's role, as the Members page does. A
-  // membership whose person no longer holds a role keeps its plain selector.
-  const ownerMembershipRole = (row: SyncRelayShareWithGrantRow, selector: unknown) => {
-    if (
-      !selector ||
-      typeof selector !== "object" ||
-      (selector as { kind?: unknown }).kind !== "workspace"
-    )
-      return {};
-    const userId = row.grant.principalUserId;
-    const role = userId ? storage.members.roleOf(row.share.workspaceId, userId)?.role : undefined;
-    return role === "admin" || role === "member" ? { selector: { kind: "workspace", role } } : {};
-  };
+  // A stored workspace share reaches nothing now, so it lists as damaged.
+  const retiredWorkspaceShare = (selector: unknown) =>
+    selector &&
+    typeof selector === "object" &&
+    (selector as { kind?: unknown }).kind === "workspace"
+      ? { selector: null, damaged: true as const, selectorKind: "workspace" as const }
+      : {};
 
   const receivedShareSummary = (
     row: SyncRelayShareWithGrantRow,
@@ -263,7 +218,7 @@ export function createShareSummaries(
     const roomShareId = storage.canvasRoomShareId(row.share.shareId);
     return {
       ...base,
-      ...workspaceRoleOfRow(row, base.selector),
+      ...retiredWorkspaceShare(base.selector),
       ...(roomShareId ? { roomShareId } : {}),
       granterUserId: row.share.granterUserId,
       granterEmail,

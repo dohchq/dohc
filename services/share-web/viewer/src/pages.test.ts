@@ -8,7 +8,6 @@ const ROUTES = [
   "NamedRecipientApp.tsx",
   "NamedChatApp.tsx",
   "NamedApp.tsx",
-  "JoinApp.tsx",
   "WorkspaceApp.tsx",
 ];
 const EDITOR = [
@@ -61,7 +60,6 @@ it("loads only each route's own code before it renders", async () => {
     "edit.html": ["NamedRecipientApp.tsx"],
     "chat.html": ["NamedChatApp.tsx"],
     "apps.html": ["NamedApp.tsx"],
-    "join.html": ["JoinApp.tsx"],
     "workspace.html": ["WorkspaceApp.tsx"],
   });
   // A member's page loads the live editor only once a page opens for editing.
@@ -69,7 +67,6 @@ it("loads only each route's own code before it renders", async () => {
   expect(loads(pages["index.html"]!, EDITOR)).toEqual([]);
   expect(loads(pages["chat.html"]!, EDITOR)).toEqual([]);
   expect(loads(pages["apps.html"]!, EDITOR)).toEqual([]);
-  expect(loads(pages["join.html"]!, EDITOR)).toEqual([]);
   // The named-recipient page lazy-loads NamedDocumentEditor (TipTap) on file open,
   // and the view-only share page does not pull in yjs on initial load.
   expect(loads(pages["edit.html"]!, ["NamedDocumentEditor.tsx"])).toEqual([]);

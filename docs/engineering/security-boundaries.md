@@ -25,48 +25,46 @@ A person the owner named on a file share may also open its link in dohc, which g
 The owner signs in on share-web with their email and password. That makes a
 `browser` session, which share-web keeps in its host-only cookie. For the owner,
 share-web forwards that cookie to the relay with its own origin and the relay
-exchange key, as it does for a workspace member. The page names the workspace
+exchange key. The page names the workspace
 with `Authorization: DohcOwner <workspace>`. The relay finds the person from the
 cookie, checks that they own the workspace and that the account isn't fenced,
-and gives them an admin's reach. Secret files, ignored files, and folder markers
+and gives them the owner's reach. Secret files, ignored files, and folder markers
 stay hidden. The owner holds no share or grant, so the relay checks ownership
 again on every read.
 
 This is the one place a browser session carries authority: the owner's browser
 reads what the owner's computer reads. It reaches only the link read routes
 (`/sync/link/share`, `current`, `log`, and `blobs`) and the list of the
-account's workspaces at `/sync/members/workspaces`. It also reaches the
-named-chat routes for the Groups and file Comments an admin reaches. The owner
-posts there only as a person, under the relay's own `relay:owner-browser:`
-origin, and deletes messages there as an admin does. A new owner post wakes the
+workspaces the account owns at `/sync/members/workspaces`, which lists no other
+workspace. It also reaches the named-chat routes for the workspace's Groups and
+file Comments. The owner posts there only as a person, under the relay's own
+`relay:owner-browser:` origin, and deletes any message there. A new owner post wakes the
 owner's agents as the phone's does, in the append's transaction, after the relay
-checks ownership again. A member's or link holder's post never wakes them, and an
+checks ownership again. A share recipient's or link holder's post never wakes them, and an
 agent message counts only from the owner's own computers. Only the owner's
 scheme reaches `/sync/named-chat/wakes`, which answers each wake's state and
 agent name for one owner post in the named Group or file, never a computer.
-A member or link holder gets the 404 an unknown share gets. The owner's browser
+A share recipient or link holder gets the 404 an unknown share gets. The owner's browser
 edits a page live as the owner's phone does, through the page open and the
 one-use ticket for `/sync/workspaces/<id>/live/owner`, without the phone's Show
 on phone switch. Its edits are the owner's own and never an agent's, and the
 relay checks its sign-in every minute. The owner's browser also reads and edits
 the workspace's transactional Collections through `/sync/live/named-collections`
 (standard table read, edit, create, delete, and relation lookups only — never
-custom actions, bulk operations, webhooks, or raw SQL) and lists reachable
-workspace and Member apps through `/sync/live/named-apps`, re-checking ownership
+custom actions, bulk operations, webhooks, or raw SQL), re-checking ownership
 and account fence standing on every read and commit. `/sync/live/named-canvases`
 opens one of the owner's canvases: its layout, its Room's ID, and where each work
 reference on it leads. It takes only a workspace ID and a canvas ID, resolves only
 references that layout holds, and names only files the owner's file reads show. It
-gives an app an address only when the owner published that folder to the
-workspace, never a Member app with the same folder name. It checks the session
+gives no app an address. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
 an intake workspace. The answer names its account, so a page opened by one account
 shows nothing answered for another. The other account
-routes, member management, settings, and sharing still refuse a cookie. A
+routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
 waiting for changes does not check the session again, so it can return the
-changes made during its wait. A member's browser behaves the same way.
+changes made during its wait.
 
 ## An automation notifies someone who has an included list only through operations
 
@@ -522,47 +520,14 @@ summary. A level change, replacement or Undo requires a fresh launch. Ending
 the share or withdrawing the publication stops later requests. A new share
 has a new grant and inherits no app approvals.
 
-## A Member app runs within both its author's and viewer's reach
+## Workspace Publications and Member apps open for no one
 
-A Member app runs within both its author's and its viewer's reach
-([ADR 0018](adr/0018-member-apps-cap-every-viewer-to-both-reaches.md),
-[ADR 0022](adr/0022-member-apps-open-without-viewer-consent.md)). It opens
-directly for any workspace member whose intersection with the author is non-empty,
-without a per-viewer consent screen or browser-only review detour.
-
-To protect per-person private records without a viewer consent gate, any operation
-with a `rowFilter` is excluded whenever the viewer is not the app's author.
-The Owner never runs a Member app with `owner` authority, Admins never get
-automatic read-all on Member apps, and Member apps cannot declare outside calls
-(`external`), `workSummary`, `agent`, or `owner`-only operations. The `agent` label
-on a share records provenance and grants nothing.
-
-A Member app's source comes with its upload and never from the synced tree
-([ADR 0019](adr/0019-member-app-source-stays-off-the-synced-tree.md)). The
-relay refuses a share whose source sits outside the app's folder. It doesn't
-apply folder rules to that folder's name, because a Personal app's folder is
-not a workspace folder.
-
-The desktop checks every file's digest twice: before it uploads a share, and
-before it writes a copy into the person's Personal apps. A copy never replaces
-a folder that already exists. "Members can share apps" starts on by default.
-Turning it off stops members from sharing new apps while leaving already-shared
-Member apps running until withdrawn. The Owner and Admins can withdraw any
-Member app, and the author can withdraw their own.
-
-Only the Owner can promote a Member app into an official app, and only on Main
-of a synced workspace they own. Promote copies the source into a new workspace
-folder and publishes nothing. The desktop downloads every file and checks its
-digest before it writes any of them. It refuses an app that declares outside
-calls or reads files outside its folder, a folder that isn't shareable, such as
-`.env` or anything under `.dohc`, a folder reached through a link, a folder
-that already exists, and files the workspace can't keep: over 10 MiB, or with
-names that clash by case or that the computer can't save. It checks all of this
-before it writes anything. It writes under the version lock, creates each file
-exclusively and never deletes what it wrote. Opening the copy doesn't start a
-preview that runs its code. The copy runs for no one until the Owner publishes
-it through the same Review app as any official app, which shows what it can
-reach.
+A workspace has no members ([ADR 0023](adr/0023-share-is-the-only-access-model.md)).
+A publication whose audience is the workspace, a Workspace Publication or a
+Member app, opens for no one now, the owner included, on a phone, in a browser
+or through an agent. The relay keeps their rows until a later change drops
+them. The owner's own apps open on the owner's phone, and a link app opens
+through its link.
 
 ## Only the desktop window reads workspace files
 
@@ -664,11 +629,10 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 `/file` activity (and align the launch cookie's `Max-Age` on every renewal) up to a hard
 12-hour cap, still enforcing revocation, sign-out, Show on phone, and authority
 checks on every call; one that ends within a minute isn't opened again. The
-owner's own current publications and official workspace apps launch directly
-without a duplicate phone review ceremony. So the owner's desktop sends an app
+owner's own current publications launch directly without a duplicate phone
+review ceremony. So the owner's desktop sends an app
 someone else can edit, or could, only once the owner approved that exact source
-there (`phoneAppSender.ts`). Member apps still require
-explicit viewer consent (`consent === "current"`) before launch.
+there (`phoneAppSender.ts`).
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.
@@ -685,7 +649,7 @@ explicit viewer consent (`consent === "current"`) before launch.
 `GET /sync/account/received-canvases` requires a phone Bearer session. The first
 page can claim invitations for the account's verified address, including the
 linked Room and the owner's chosen list operations. It leaves workspace
-invitations and unrelated shares alone. A link, membership or Room ID cannot
+invitations and unrelated shares alone. A link or Room ID cannot
 open a canvas. The existing desktop and browser routes keep their session
 checks.
 
@@ -719,7 +683,7 @@ and retries only when the person asks. It clears history on backgrounding.
 
 The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
 The relay supplies the workspace and grant from the invitation. Only this
-person's data grants for this canvas apply, even when the recipient is an Admin.
+person's data grants for this canvas apply, even when another invitation allows more.
 The list catalog omits hidden and archived lists and lists with no remaining
 operations. Its cursor names a visible list. Descriptions and record pages use
 the same Collection operations as other phones, including the checks on
@@ -739,54 +703,18 @@ the request and its original key in memory until the person retries, discards
 it or leaves the session. It never queues a retry on disk. After the app
 quits, check the list before creating the same record again.
 
-## A Member reads a joined workspace on their phone
+## A phone lists only the workspaces its account owns
 
-The phone lists the workspaces its account owns and the ones it joined as a
-Member or an Admin, with its role in each (`GET /sync/account/workspaces`).
-"Show on phone" is each person's own choice. The owner turning it off ends the
-server copy's account reason. A Member or an Admin turning it off hides the
-workspace only on their own phones and never ends the owner's copy, and the
-owner hiding it never hides it from them.
+The phone lists the workspaces its account owns (`GET /sync/account/workspaces`).
+"Show on phone" is the owner's choice, and turning it off ends the server
+copy's account reason. A workspace someone shares with the account never
+appears there: the phone opens a received canvas only through
+`/sync/account/received-canvases`. The relay answers every phone read, write
+and live page for a workspace the account doesn't own exactly as it answers a
+workspace that does not exist, even when the account holds a share in it.
 
-The relay refuses a Member's or an Admin's read marks, wake reads and retries,
-conversation contexts, owner-only chat writes, single-file link creation
-(`shareFileLink`), and file, sketch, or Document
-Collection lifecycle writes exactly as it refuses a workspace that does not
-exist. A Member or Admin can view sketches (`readSketch`) within their folder
-reach (rechecked before and after copy sync, with member-scoped cursors), and
-cannot create or save them. A phone Member or Admin can open a rich page for live editing through
-`openPage` only when their active workspace-share grant gives Edit reach to that
-non-hidden path (including server-seeded Markdown pages covered by their Edit
-grant). `openPage` enrolls the
-page via `member-open` without touching `ServerCopies`, mints a phone-only named
-live ticket and one-use session discriminator bound to the phone Bearer session,
-grant, share, workspace, and document lineage, and connects on
-`/sync/live/phone`. That socket enforces `Show on phone`, active phone session
-standing, and active Edit reach through upgrade, per-frame checks, and commit,
-and closes immediately on sign-out, `Show on phone` off, grant revocation, or
-downgrade. Their reads, change feed, Collections and apps narrow by their grant
-on the workspace share, authorized as their browser's reads are
-(`services/sync-relay/src/phoneMember.ts`):
-
-- Files, pages, file Comments and attachments show only where their reach
-  shows the path. `.dohc-access` files never show.
-- Chat shows only the Groups their reach shows. General, direct messages and
-  agent chats never show.
-- The change feed names only objects and threads they reach. A Member's cursor
-  carries a keyed mark of their reach, so any change to it answers `replace`,
-  and the phone drops what it shows before it reads again.
-- Collections run through their own grant, so the dataset host applies their
-  grants, the workspace's defaults and their folder ceiling.
-- Apps list the workspace's official apps and the Member apps both reaches
-  allow, never the owner's link apps. A change to anyone's role, level or rules
-  through Members settings ends every joined person's phone app launches, and
-  each launch checks their reach again on every request.
-
-Their reads run on the owner's server copy. A Member's visits count toward the
-Member's own limit and never the owner's.
-
-See the [Member phone read tests](../../services/sync-relay/src/accountOperationRoutes.test.ts)
-and the [joined workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts).
+See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
+and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
 
 ## A phone shares a single file by link
 
@@ -795,8 +723,8 @@ share link for one visible, non-hidden current file on `main` via
 `POST /sync/:workspaceId/ops/shareFileLink`. The route requires a phone Bearer
 session, owner role, `Show on phone`, non-fenced account standing, a non-intake
 workspace, and an optional `expectedObjectId` match checked inside the commit
-transaction, and answers with `Cache-Control: no-store`. Member mutation routes
-and broader share-link creation remain refused for phone sessions.
+transaction, and answers with `Cache-Control: no-store`. Broader share-link creation remains
+refused for phone sessions.
 
 ## A phone changes its account's personal agents
 
@@ -804,19 +732,16 @@ and broader share-link creation remain refused for phone sessions.
 account session from the account's computer or phone (`resolvePhoneCapableAccountSession`). A
 cookie, or a Bearer beside one, answers 404. A phone may rename and recolor an agent, change what it
 reaches, and sign it out, remove, or restore it, with the same checks as the computer: the agent is
-the account's own, a reach names only workspaces the account owns or joined (never Edit in a joined
-one), and a reach change names the roster revision it was chosen from. A phone can already turn
+the account's own, a reach names only workspaces the account owns, and a reach change names the roster revision it was chosen from. A phone can already turn
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
 ## A personal agent stays out of a shared Room
 
 A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
-account's personal agent takes no part there. That covers a live grant, link, invite or membership
-on the workspace, on the Room, or on a path at, inside or holding the canvas folder, and a
-workspace invite link that is on. A selector the relay can't read counts as shared. A home with
-members counts too, so a member's personal agent takes no part in the canvas Rooms of a home they
-joined. The relay sends the agent no wake from the Room, its chat read answers not found, a wait
+account's personal agent takes no part there. That covers a live grant, link or invite on the
+workspace, on the Room, or on a path at, inside or holding the canvas folder. A selector the relay
+can't read counts as shared. The relay sends the agent no wake from the Room, its chat read answers not found, a wait
 drops a Room message whose share began while it held, and a new post there, in a new thread or a
 reply, is refused with `personal_agent_room_shared`. A retry of a post that landed before the share
 answers with that post and writes nothing. Once no one else can read the Room, the chat read pages
@@ -835,6 +760,9 @@ reaction an agent makes in the Room is refused when the write commits. An agent 
 messages it wrote there, and an agent that gives no name deletes none. The refusal says whether
 the Room is shared or dohc couldn't check it. Posts in the canvas's Group outside the Room's chat
 work as before.
+
+MCP's `dohc_delete_message` is owner-only everywhere. dohc refuses a Room's run, an automation,
+and a caller it can't identify while either works or a private question is open.
 
 dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
 tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
@@ -1677,12 +1605,10 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   in v1. A Collection action webhook doesn't pause when its Collection is shared, since the
   Collection's rules, not its sharing, decide what the action may do. Creating, retuning, claiming,
   or undoing the removal of any active share grant (View, Comment, or Edit, including whole-version
-  `paths: []` shares) — or any workspace membership, role, level, folder-rule, or verified-email
-  change — that exposes a document webhook's Collection or an ancestor folder to a non-owner
-  atomically pauses the webhook and clears queued payload bytes; resuming is refused with `409`
-  while that reach remains active. Unclaimed email or member invites and workspace members whose
-  folder access rules hide the Collection (`folderLevel === null`) do not pause it until an active
-  non-owner gains reach. Both the drain and `appendLogBatchInTransaction` (under SQLite
+  `paths: []` shares) — or a verified-email change — that exposes a document webhook's Collection
+  or an ancestor folder to a non-owner atomically pauses the webhook and clears queued payload
+  bytes; resuming is refused with `409` while that reach remains active. An unclaimed email invite
+  does not pause it until an active non-owner gains reach. Both the drain and `appendLogBatchInTransaction` (under SQLite
   `BEGIN IMMEDIATE`) enforce Collection privacy: any in-flight replica write from a webhook whose
   Collection was shared before replication commits is atomically marked
   `relay_admission = 'departed'` so zero rows enter `sync_relay_current_files` or

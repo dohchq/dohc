@@ -72,7 +72,6 @@ const BEARER_TIER_SAMPLES: Record<RouteOfTier<"bearer">, string> = {
 
 const CALLERS = {
   stranger: "Bearer user:stranger",
-  member: "Bearer user:mem",
   recipient: "Bearer user:ana",
 };
 
@@ -89,7 +88,7 @@ it("samples exactly the routes whose tier checks ownership or the workspace's Be
   }
 });
 
-it("refuses a stranger, a member and a share recipient exactly like a workspace that doesn't exist", async () => {
+it("refuses a stranger and a share recipient exactly like a workspace that doesn't exist", async () => {
   const storage = await testStorage();
   const h = testHandler(storage, {
     resolveAccountSession: resolveTestAccountSession,
@@ -97,18 +96,6 @@ it("refuses a stranger, a member and a share recipient exactly like a workspace 
   });
   await claimWorkspace(h, "owner", WS);
   await createShare(h, "owner", WS, { paths: ["trip"], recipientUserId: "ana", access: "edit" });
-  const invite = await h(
-    new Request(`http://relay.test/sync/${WS}/members/invites`, {
-      method: "POST",
-      headers: { authorization: "Bearer user:owner", "content-type": "application/json" },
-      body: JSON.stringify({ email: "mem@dohc.test", workspaceName: "Community" }),
-    }),
-  );
-  expect(invite.status).toBe(200);
-  const memberShares = await h(
-    new Request("http://relay.test/sync/shares", { headers: { authorization: CALLERS.member } }),
-  );
-  expect(await memberShares.text()).toContain(`"selector":{"kind":"workspace","role":"member"}`);
 
   const answer = async (path: string, method: string, authorization: string) => {
     const response = await h(

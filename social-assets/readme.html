@@ -1,0 +1,51 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>dohc README</title>
+<style>
+  @font-face {
+    font-family: Inter;
+    font-weight: 100 900;
+    src: url("../apps/site/node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2");
+  }
+  body {
+    margin: 0;
+    color: #101f2b;
+    font-family: Inter, sans-serif;
+    text-align: center;
+  }
+  body:target { color: #fff9ed; }
+  body::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    background: url("../apps/site/public/day.png") center top / 100% auto no-repeat;
+    image-rendering: pixelated;
+  }
+  body:target::before { background-image: url("../apps/site/public/night.png"); }
+  header {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    gap: .75vw;
+    padding-top: 3.3vw;
+    font-size: 3.8vw;
+    font-weight: 820;
+    letter-spacing: -.055em;
+  }
+  .mark { width: 3.9vw; }
+  h1 {
+    margin: 1.9vw 0 0;
+    font-size: 6.15vw;
+    font-weight: 655;
+    letter-spacing: -.059em;
+    line-height: 1.025;
+  }
+</style>
+<body id="dark">
+  <header>
+    <svg class="mark" viewBox="0 0 96 104" aria-hidden="true"><path d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z" fill="none" stroke="currentColor" stroke-width="9" stroke-linejoin="round"/><circle cx="38" cy="57.5" r="10" fill="currentColor"/></svg>
+    dohc
+  </header>
+  <h1>A home for your<br>agentic work.</h1>
+</body>

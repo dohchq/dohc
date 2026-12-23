@@ -713,76 +713,9 @@ it("saves a field's change, replays its retry, and undoes it with the prior valu
   ).toEqual(ok({ saved: { version: 6, priorValue: true } }));
 });
 
-it("reads a joined workspace's Collection through the Member's own grant, read-only below Edit", async () => {
-  const f = await phone();
-  expect(
-    (f.storage as SyncRelayStorage).members.invite({
-      workspaceId: "w",
-      actorUserId: "owner",
-      workspaceName: "Fundraiser",
-      email: "ana@example.test",
-      recipientUserId: "ana",
-      newMemberId: () => "member-ana",
-      newGrantId: () => "grant-ana",
-      newShareId: () => "share-w",
-      nowMs: 1,
-    }),
-  ).toMatchObject({ ok: true });
-  const ana = "ana:ana-phone:phone";
-  expect(await f.op("collections", {}, ana)).toEqual(ok({ collections: [], nextCursor: null }));
-  const offered = new Set(
-    definition.operations
-      .filter((operation) => operation.access !== "owner")
-      .map((operation) => operation.operationId),
-  );
-  const reads = f.host
-    .describe(owner, scope)
-    .operations.filter((operation) => operation.readOnly && offered.has(operation.operationId))
-    .map((operation) => operation.operationId);
-  f.host.setWorkspaceDefaults(owner, {
-    ...scope,
-    defaults: {
-      view: reads,
-      comment: reads,
-      edit: [...offered],
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-    },
-  });
-  expect(await f.op("collections", {}, ana)).toEqual(
-    ok({ collections: [{ datasetId: DATASET, name: "Registrations" }], nextCursor: null }),
-  );
-  const described = (await f.op("collection", { datasetId: DATASET }, ana)).body.result as {
-    tables: Array<{ fields: Array<{ editable: boolean }>; canCreate: boolean; canDelete: boolean }>;
-  };
-  expect(described.tables.flatMap((table) => table.fields).some((field) => field.editable)).toBe(
-    false,
-  );
-  expect(described.tables.some((table) => table.canCreate || table.canDelete)).toBe(false);
-  expect(rowKeys(await f.records(undefined, ana))).toEqual(["r00", "r01"]);
-  (f.storage as SyncRelayStorage).setShowOnPhone({
-    userId: "ana",
-    workspaceId: "w",
-    showOnPhone: false,
-  });
-  expect(await f.op("collections", {}, ana)).toEqual(notFound);
-  expect((await f.op("collections", {})).status, "the owner's phone still shows it").toBe(200);
-});
-
-it("opens a Collection's work links for its owner, and for a Member only once the workspace lets Members read it", async () => {
+it("opens a Collection's work links for its owner", async () => {
   const f = await phone();
   const storage = f.storage as SyncRelayStorage;
-  storage.members.invite({
-    workspaceId: "w",
-    actorUserId: "owner",
-    workspaceName: "Fundraiser",
-    email: "ana@example.test",
-    recipientUserId: "ana",
-    newMemberId: () => "member-ana",
-    newGrantId: () => "grant-ana",
-    newShareId: () => "share-w",
-    nowMs: 1,
-  });
   const table = "C".repeat(43),
     record = "R".repeat(43);
   const references = [
@@ -852,80 +785,13 @@ it("opens a Collection's work links for its owner, and for a Member only once th
   expect(reopened.body.result).toMatchObject({
     rows: [{ version: 2, values: { [NAME]: "Maya" } }],
   });
-  const ana = "ana:ana-phone:phone";
-  expect(await links(ana)).toEqual({ [table]: null, [record]: null });
-  const offered = new Set(
-    definition.operations
-      .filter((operation) => operation.access !== "owner")
-      .map((operation) => operation.operationId),
-  );
-  const reads = f.host
-    .describe(owner, scope)
-    .operations.filter((operation) => operation.readOnly && offered.has(operation.operationId))
-    .map((operation) => operation.operationId);
-  f.host.setWorkspaceDefaults(owner, {
-    ...scope,
-    defaults: {
-      view: reads,
-      comment: reads,
-      edit: reads,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-    },
-  });
-  expect(await links(ana)).toEqual({ [table]: people, [record]: people });
   // A Collection whose file is gone opens for nobody.
   pushFile(f.storage, "dataset", collectionFile, null);
   expect(await widget()).toBeNull();
   expect(await links()).toEqual({ [table]: null, [record]: null });
-  expect(await links(ana)).toEqual({ [table]: null, [record]: null });
 });
 
-it("commits no Member's change once their phone stops reaching the workspace as it starts", async () => {
-  const f = await phone();
-  const storage = f.storage as SyncRelayStorage;
-  storage.members.invite({
-    workspaceId: "w",
-    actorUserId: "owner",
-    workspaceName: "Fundraiser",
-    email: "ana@example.test",
-    recipientUserId: "ana",
-    newMemberId: () => "member-ana",
-    newGrantId: () => "grant-ana",
-    newShareId: () => "share-w",
-    nowMs: 1,
-  });
-  storage.members.setLevel({
-    workspaceId: "w",
-    actorUserId: "owner",
-    level: "edit",
-    workspaceName: undefined,
-    newShareId: () => "share-w-edit",
-    nowMs: 2,
-  });
-  const offered = definition.operations
-    .filter((operation) => operation.access !== "owner")
-    .map((operation) => operation.operationId);
-  f.host.setWorkspaceDefaults(owner, {
-    ...scope,
-    defaults: {
-      view: [READ],
-      comment: [READ],
-      edit: offered,
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-    },
-  });
-  const ana = "ana:ana-phone:phone";
-  f.during(() => storage.setShowOnPhone({ userId: "ana", workspaceId: "w", showOnPhone: false }));
-  expect(await edit(f, {}, ana)).toEqual(notFound);
-  f.during(() => undefined);
-  expect((await r01(f)).version).toBe(1);
-  storage.setShowOnPhone({ userId: "ana", workspaceId: "w", showOnPhone: true });
-  expect(await edit(f, {}, ana)).toEqual(ok({ saved: { version: 2, priorValue: "Person r01" } }));
-});
-
-it("resolves cross-dataset relation labels and enforces visibility and Member authorization on the target dataset", async () => {
+it("resolves cross-dataset relation labels and enforces visibility on the target dataset", async () => {
   const TARGET_DS = id(500),
     ACCOUNTS = id(501),
     ACC_ID = id(502),
@@ -1055,68 +921,12 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
     await f.op("collectionRelationOptions", { datasetId: DATASET, tableId: PEOPLE, fieldId: NAME }),
   ).toEqual(ok({ options: [{ value: "Person r00", label: "Globex Corp" }], nextCursor: null }));
 
-  // Member Ana can read DATASET (Registrations) ONLY, NOT TARGET_DS (Accounts): zero target labels leak.
-  const storage = f.storage as SyncRelayStorage;
-  storage.members.invite({
-    workspaceId: "w",
-    actorUserId: "owner",
-    workspaceName: "Fundraiser",
-    email: "ana@example.test",
-    recipientUserId: "ana",
-    newMemberId: () => "member-ana",
-    newGrantId: () => "grant-ana",
-    newShareId: () => "share-w",
-    nowMs: 1,
-  });
-  f.host.setWorkspaceDefaults(owner, {
-    ...scope,
-    defaults: {
-      view: [READ],
-      comment: [READ],
-      edit: [READ],
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-    },
-  });
-  const ana = "ana:ana-phone:phone";
   const related = () =>
-    f.op(
-      "collectionRecords",
-      {
-        datasetId: DATASET,
-        tableId: PEOPLE,
-        filters: [{ fieldId: NAME, value: "Person r00" }],
-      },
-      ana,
-    );
-  expect((await related()).status).toBe(400);
-  const anaPage = await f.records(undefined, ana);
-  expect(anaPage.status).toBe(200);
-  expect((anaPage.body.result as { relations: unknown }).relations).toEqual({});
-  expect(JSON.stringify(anaPage.body)).not.toContain("Globex");
-  expect(
-    await f.op(
-      "collectionRelationOptions",
-      { datasetId: DATASET, tableId: PEOPLE, fieldId: NAME },
-      ana,
-    ),
-  ).toEqual(notFound);
-
-  // Once Ana is granted read access to TARGET_DS, she sees Globex Corp.
-  f.host.setWorkspaceDefaults(owner, {
-    workspaceId: "w",
-    datasetId: TARGET_DS,
-    defaults: {
-      view: [ACC_READ],
-      comment: [ACC_READ],
-      edit: [ACC_READ],
-      revision: 1,
-      revisionSha256: targetRev.revisionSha256,
-    },
-  });
-  expect((await f.records(undefined, ana)).body.result).toMatchObject({
-    relations: { [NAME]: { '"Person r00"': "Globex Corp" } },
-  });
+    f.op("collectionRecords", {
+      datasetId: DATASET,
+      tableId: PEOPLE,
+      filters: [{ fieldId: NAME, value: "Person r00" }],
+    });
   expect(rowKeys(await related())).toEqual(["r00"]);
   let reads = 0;
   f.during(() => {
@@ -1130,7 +940,7 @@ it("resolves cross-dataset relation labels and enforces visibility and Member au
   f.during(() => {
     if (++targetCalls === 4) pushFile(f.storage, "accounts-dataset", targetFile, null);
   });
-  const midRevoked = await f.records(undefined, ana);
+  const midRevoked = await f.records();
   f.during(() => undefined);
   expect(midRevoked.status).toBe(200);
   expect((midRevoked.body.result as { relations: unknown }).relations).toEqual({});
@@ -1286,7 +1096,7 @@ function arriving(parts: Uint8Array[], before: (n: number) => void = () => undef
   });
 }
 
-it("uploads, attaches, and downloads Collection attachments for Owner and Member, enforces 100 MiB cap, rejects forged operationId, and revokes on row/access change", async () => {
+it("uploads, attaches, and downloads Collection attachments for the Owner, enforces 100 MiB cap, rejects forged operationId, and revokes on row change", async () => {
   const f = await attachments();
 
   const desc = await f.op("collection", { datasetId: ATT_DS });
@@ -1366,43 +1176,10 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
   });
   expect(forged.status).toBe(400);
 
-  const storage = f.storage as SyncRelayStorage;
-  storage.members.invite({
-    workspaceId: "w",
-    actorUserId: "owner",
-    workspaceName: "Work",
-    email: "ana@dohc.test",
-    recipientUserId: "ana",
-    newMemberId: () => "member-ana",
-    newGrantId: () => "grant-ana",
-    newShareId: () => "share-w",
-    nowMs: 100,
-  });
-  storage.members.setLevel({
-    workspaceId: "w",
-    actorUserId: "owner",
-    level: "edit",
-    workspaceName: undefined,
-    newShareId: () => "share-w-edit",
-    nowMs: 101,
-  });
-  storage.setShowOnPhone({ userId: "ana", workspaceId: "w", showOnPhone: true });
-  f.host.setWorkspaceDefaults(owner, {
-    workspaceId: "w",
-    datasetId: ATT_DS,
-    defaults: {
-      view: [ATT_READ],
-      comment: [ATT_READ],
-      edit: [ATT_READ, ATT_EDIT],
-      revision: 1,
-      revisionSha256: attRev.revisionSha256,
-    },
-  });
-  const ana = "ana:phone-ana:phone";
   const svgBytes = new TextEncoder().encode(
     '<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>',
   );
-  const memberUp = await f.upload(
+  const svgUp = await f.upload(
     attachmentMeta({
       idempotencyKey: id(213),
       name: "diagram.svg",
@@ -1410,85 +1187,45 @@ it("uploads, attaches, and downloads Collection attachments for Owner and Member
       byteLength: svgBytes.byteLength,
     }),
     svgBytes,
-    ana,
   );
-  expect(memberUp.status).toBe(200);
-  const svgFileId = (memberUp.body.result as { file: { fileId: string } }).file.fileId;
+  expect(svgUp.status).toBe(200);
+  const svgFileId = (svgUp.body.result as { file: { fileId: string } }).file.fileId;
   expect(
-    await f.op(
-      "collectionEdit",
-      {
-        datasetId: ATT_DS,
-        tableId: ATT_TBL,
-        recordId: "exp-1",
-        fieldId: ATT_FILE,
-        value: svgFileId,
-        expectedVersion: 2,
-        revision: 1,
-        revisionSha256: attRev.revisionSha256,
-        idempotencyKey: id(214),
-      },
-      ana,
-    ),
-  ).toEqual(ok({ saved: { version: 3, priorValue: file1.file.fileId } }));
-
-  const memberRead = await f.opRaw(
-    "collectionAttachmentRead",
-    {
+    await f.op("collectionEdit", {
       datasetId: ATT_DS,
       tableId: ATT_TBL,
       recordId: "exp-1",
       fieldId: ATT_FILE,
-      fileId: svgFileId,
-    },
-    ana,
-  );
-  expect(memberRead.status).toBe(200);
-  expect(memberRead.headers.get("content-type")).toBe("application/octet-stream");
-  expect(memberRead.headers.get("x-content-type-options")).toBe("nosniff");
-  expect(memberRead.headers.get("cache-control")).toBe("private, no-store");
-  expect(new Uint8Array(await memberRead.arrayBuffer())).toEqual(svgBytes);
-
-  expect(
-    (
-      await f.opRaw(
-        "collectionAttachmentRead",
-        {
-          datasetId: ATT_DS,
-          tableId: ATT_TBL,
-          recordId: "exp-1",
-          fieldId: ATT_FILE,
-          fileId: file1.file.fileId,
-        },
-        ana,
-      )
-    ).status,
-  ).toBe(404);
-
-  f.host.setWorkspaceDefaults(owner, {
-    workspaceId: "w",
-    datasetId: ATT_DS,
-    defaults: {
-      view: [],
-      comment: [],
-      edit: [],
+      value: svgFileId,
+      expectedVersion: 2,
       revision: 1,
       revisionSha256: attRev.revisionSha256,
-    },
+      idempotencyKey: id(214),
+    }),
+  ).toEqual(ok({ saved: { version: 3, priorValue: file1.file.fileId } }));
+
+  const svgRead = await f.opRaw("collectionAttachmentRead", {
+    datasetId: ATT_DS,
+    tableId: ATT_TBL,
+    recordId: "exp-1",
+    fieldId: ATT_FILE,
+    fileId: svgFileId,
   });
+  expect(svgRead.status).toBe(200);
+  expect(svgRead.headers.get("content-type")).toBe("application/octet-stream");
+  expect(svgRead.headers.get("x-content-type-options")).toBe("nosniff");
+  expect(svgRead.headers.get("cache-control")).toBe("private, no-store");
+  expect(new Uint8Array(await svgRead.arrayBuffer())).toEqual(svgBytes);
+
   expect(
     (
-      await f.opRaw(
-        "collectionAttachmentRead",
-        {
-          datasetId: ATT_DS,
-          tableId: ATT_TBL,
-          recordId: "exp-1",
-          fieldId: ATT_FILE,
-          fileId: svgFileId,
-        },
-        ana,
-      )
+      await f.opRaw("collectionAttachmentRead", {
+        datasetId: ATT_DS,
+        tableId: ATT_TBL,
+        recordId: "exp-1",
+        fieldId: ATT_FILE,
+        fileId: file1.file.fileId,
+      })
     ).status,
   ).toBe(404);
 });

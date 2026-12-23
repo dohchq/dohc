@@ -37,7 +37,6 @@ export function workspaceAccessFingerprint(ws: WorkspaceSummary): string {
     sv.recipientUserId,
     sv.relayUrl,
     sv.membership,
-    sv.role,
     sv.access,
     sv.ended,
     sv.updatingAccess,

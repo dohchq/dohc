@@ -15,7 +15,6 @@ import {
   OwnerAppPublicationResult,
   type AppFrontendDiagnostic,
   type AppFrontendSeedStep,
-  type AppReadiness,
 } from "@dohc/cli/app-publication";
 import {
   parseAppBackendInvokeRequest,
@@ -93,23 +92,11 @@ export interface VerifyLocalAppFrontendDeps {
     candidate: AppPublicationCandidate;
     files: ClosedAppBuild["files"];
   }>;
-  hasLocalPublication(publicationId: string): Promise<boolean>;
-  workspacePublication(
-    publicationId: string,
-    memberId: string | undefined,
-  ): Promise<{
-    readiness: AppReadiness;
-    served?: {
-      authorityRevision: number;
-      candidate: AppPublicationCandidate;
-      files: ClosedAppBuild["files"];
-    };
-  }>;
   runBrowser: typeof runAppFrontendBrowserVerification;
   /** A Personal app's files, read from outside the workspace. Collection files still come from the workspace. */
   appSource?(adapter: VersionedLiveAdapter): AppPublicationPreparationDependencies["adapter"];
   resolveDatasetCapability?: AppPublicationPreparationDependencies["resolveDatasetCapability"];
-  /** Runs Collection actions as a member with this access, in place of the owner. */
+  /** Runs Collection actions as a share recipient with this access, in place of the owner. */
   datasetCaller?(datasetId: string): { access: "view" | "comment" | "edit"; helper: boolean };
   /** A received share's files. Its app runs against the Collection rules in the share, never the owner's. */
   sharedPath?(path: string): boolean;
@@ -264,34 +251,6 @@ function outsideAppRootDiagnostics(candidate: AppPublicationCandidate): AppFront
   }));
 }
 
-function readinessDiagnostic(
-  readiness: AppReadiness,
-  memberId: string | undefined,
-  member: AppReadiness["members"][number] | undefined,
-): AppFrontendDiagnostic | null {
-  const notReady = readiness.collections.find((entry) => entry.state !== "ready");
-  if (readiness.state !== "active" || notReady)
-    return {
-      code: "publication_not_ready",
-      severity: "error",
-      detail: notReady
-        ? `Collection "${notReady.name}" is ${notReady.state}.`
-        : `This app is ${readiness.state}.`,
-      remedy:
-        "No member can open this app now. Run app readiness, then publish or approve the app again.",
-    };
-  if (memberId === undefined || member?.opens) return null;
-  return {
-    code: "member_cannot_open",
-    severity: "error",
-    detail: member
-      ? `Reason: ${member.reason ?? "unknown"}.`
-      : "No current member has this memberId.",
-    remedy:
-      "Give the member access to the app folder and every Collection it uses, or pick a memberId from members list.",
-  };
-}
-
 const failedBeforeLaunch = (
   target: VerifyFrontendResult["target"],
   diagnostic: AppFrontendDiagnostic,
@@ -401,45 +360,9 @@ export async function verifyLocalAppFrontend(
   let authorityRevision: number;
   let resolvedDatasets = new Map<string, DryRunDataset>();
   let collectionSchemaText: string | undefined;
-  let member: AppReadiness["members"][number] | undefined;
 
-  const workspace =
-    input.publicationId === undefined ||
-    (input.memberId === undefined && (await deps.hasLocalPublication(input.publicationId)))
-      ? null
-      : await deps.workspacePublication(input.publicationId, input.memberId);
   current();
-  if (workspace) {
-    const { readiness, served } = workspace;
-    member = readiness.members.find((entry) => entry.memberId === input.memberId);
-    target = {
-      kind: "publication",
-      publicationId: readiness.publicationId,
-      appRoot: readiness.appRoot,
-      authorityRevision: readiness.authorityRevision,
-      audience: "workspace",
-      ...(input.memberId === undefined ? {} : { memberId: input.memberId }),
-    };
-    const blocked = readinessDiagnostic(readiness, input.memberId, member);
-    if (blocked || !served)
-      return failedBeforeLaunch(
-        target,
-        blocked ?? {
-          code: "publication_not_ready",
-          severity: "error",
-          remedy: "Run app readiness to see why members cannot open this app.",
-        },
-      );
-    ({ authorityRevision, candidate, files } = served);
-    publicationId = readiness.publicationId;
-    for (const cap of candidate.capabilities) {
-      if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
-      const approved = await deps.approvedArtifacts(cap.datasetId);
-      current();
-      if (!approved.active) throw new Error("This Collection is unavailable on this device.");
-      resolvedDatasets.set(cap.datasetId, approved);
-    }
-  } else if (input.publicationId !== undefined) {
+  if (input.publicationId !== undefined) {
     const pub = await deps.verificationPublication(input.publicationId);
     current();
     ({ publicationId, authorityRevision, candidate, files } = pub);
@@ -487,7 +410,7 @@ export async function verifyLocalAppFrontend(
         error instanceof CollectionRulesNotSharedError
           ? rulesNotShared
           : error instanceof CollectionRulesUnavailableError ||
-              // A Personal app's dataset.json may be hidden from the member, or not synced yet.
+              // A Personal app's dataset.json may be hidden from the recipient, or not synced yet.
               (deps.resolveDatasetCapability && error instanceof DatasetAddressUnavailableError)
             ? rulesUnavailable(error, scrub)
             : classifyCompileDiagnostic(error, appRoot, scrub),
@@ -532,7 +455,6 @@ export async function verifyLocalAppFrontend(
       authorityRevision,
       resolvedDatasets,
       collectionSchemaText,
-      member,
       collectHints: true,
       ...(input.seed ? { seed: input.seed } : {}),
       exampleData: input.exampleData === true,
@@ -620,7 +542,6 @@ export async function createDryRunAppHost(
     checkBrowserPublication?: LocalAppLaunchBackend["checkBrowserPublication"];
     resolvedDatasets: ReadonlyMap<string, DryRunDataset>;
     collectionSchemaText?: string;
-    member?: AppReadiness["members"][number];
     /** Keep why backend calls failed, for a verification that reads them back. */
     collectHints?: boolean;
     /** Rows to add to the temporary data before the app starts. */
@@ -629,7 +550,7 @@ export async function createDryRunAppHost(
     timeoutMs?: number;
   },
 ) {
-  const { candidate, files, resolvedDatasets, collectionSchemaText, member } = input;
+  const { candidate, files, resolvedDatasets, collectionSchemaText } = input;
   const publicationId = input.publicationId ?? sha256(`dohc-verify:${candidate.buildDigest}`);
   const authorityRevision = input.authorityRevision ?? 1;
   const current = () => {
@@ -751,21 +672,16 @@ export async function createDryRunAppHost(
     string,
     { payloadSha256: string; receipt: AppCollectionReceipt }
   >();
-  const heldFor = (datasetId: string) =>
-    member?.collections.find((entry) => entry.datasetId === datasetId);
 
   const datasetChangeListeners = new Set<() => void>();
   async function runOp(
     state: DryDatasetState,
     operation: { name: string; operationId: string; readOnly: boolean },
-    held: ReturnType<typeof heldFor>,
     operationInput: JsonValue,
     signal: AbortSignal | undefined,
     requestId = nextRequestId(),
   ) {
-    const named = held
-      ? { access: held.access, helper: held.operations.length > 0 }
-      : input.datasetCaller?.(state.resolved.revision.datasetId);
+    const named = input.datasetCaller?.(state.resolved.revision.datasetId);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
@@ -825,7 +741,6 @@ export async function createDryRunAppHost(
   const seedDiagnostics: AppFrontendDiagnostic[] = [];
   const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
   const canSeedOp = (datasetId: string, operation: { name: string; access: string }) => {
-    if (member) return Boolean(heldFor(datasetId)?.operations.includes(operation.name));
     if (input.datasetCaller)
       return (
         operation.access !== "owner" &&
@@ -845,9 +760,9 @@ export async function createDryRunAppHost(
         if (!operation || operation.readOnly)
           throw new Error(`"${step.operation}" is not an action that adds or changes rows.`);
         if (!canSeedOp(capability.datasetId, operation))
-          throw new Error(`This member cannot run "${operation.name}".`);
+          throw new Error(`You can't run "${operation.name}" here.`);
         const json = parseAppBackendJson(step.input === undefined ? {} : step.input);
-        await runOp(state, operation, heldFor(capability.datasetId), json, seedSignal);
+        await runOp(state, operation, json, seedSignal);
       } else {
         if (!seedCollection)
           throw new Error("This app has no document Collection to add records to.");
@@ -866,7 +781,6 @@ export async function createDryRunAppHost(
   }
   if (input.exampleData) {
     for (const [datasetId, state] of dryDatasets) {
-      const held = heldFor(datasetId);
       for (const example of datasetExamples(state.resolved, (op) => canSeedOp(datasetId, op))) {
         if (typeof example === "string") {
           seedDiagnostics.push(exampleDataSkipped(example));
@@ -875,7 +789,7 @@ export async function createDryRunAppHost(
         const before = { db: state.currentDb, revision: state.dbRevision };
         try {
           for (const row of example.rows)
-            await runOp(state, example.operation, held, row.input, seedSignal, row.id);
+            await runOp(state, example.operation, row.input, seedSignal, row.id);
         } catch (error) {
           input.signal.throwIfAborted();
           state.currentDb = before.db;
@@ -1043,17 +957,6 @@ export async function createDryRunAppHost(
             previewWrite ? PREVIEW_READ_ONLY : "This action is not approved for the app.",
           );
         }
-        const held = heldFor(selectedCapability.datasetId);
-        if (member && !held?.operations.includes(operation.name)) {
-          failBackend(
-            op,
-            parsed.operation,
-            "operation_not_approved",
-            `This member cannot run "${parsed.operation}".`,
-            "Grant the action to the member's level in the Collection's workspace defaults or with a data grant, or keep the app from calling it for members. Owner-only actions never run for members.",
-            "This action is not approved for the app.",
-          );
-        }
         if (lookup) {
           if (operation.readOnly)
             failBackend(
@@ -1114,7 +1017,7 @@ export async function createDryRunAppHost(
               return { ...existing.response, replayed: true };
             }
             try {
-              const result = await runOp(datasetState, operation, held, parsed.input, signal);
+              const result = await runOp(datasetState, operation, parsed.input, signal);
               const response = { result, revision: datasetState.dbRevision, replayed: false };
               if (!operation.readOnly && datasetState.receipts.size < 256)
                 datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });

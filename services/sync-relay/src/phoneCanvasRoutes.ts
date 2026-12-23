@@ -451,7 +451,7 @@ export function createPhoneCanvasRoutes(
       await authorize();
       const response = await options.phoneCollections.respond({
         caller,
-        member: { grantId },
+        grant: { grantId },
         canvas: {
           writeRevision:
             operation === "collection" && initial.selector.access === "edit"

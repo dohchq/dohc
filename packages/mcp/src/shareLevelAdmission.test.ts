@@ -39,8 +39,6 @@ const OFFERED_BUT_REFUSED: Record<string, string> = {
   dohc_start_group_chat: CHAT_WRITE,
   dohc_reply_to_chat: CHAT_WRITE,
   dohc_start_file_chat: CHAT_WRITE,
-  dohc_members:
-    "Listed at every level while membership retires; only the original workspace manages its members.",
 };
 
 // Offered at a share level, but the audit cannot pair them. Most answer inside the MCP server and

@@ -23,8 +23,7 @@ afterEach(closeTestStorages);
 const OWNER = "owner";
 const WORKSPACE = "pull-guard";
 const TEAM = "wire-team";
-const THREAD_REF = "T".repeat(43);
-const FILE_REF = "F".repeat(43);
+const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const DATASET_REF = "D".repeat(43);
 
 // A held name lookup: each call waits for the test to let it go.
@@ -56,8 +55,8 @@ function heldNames() {
   };
 }
 
-// The owner's workspace: a file, and a Group, Team, with a thread and a
-// message, each with a registered reference. Ana is a member.
+// The owner's workspace: a canvas with a file, and its Room, Team, with a
+// thread and a message. The owner shares the canvas with Ana.
 async function seed(activity = new DiscussionActivityHub()) {
   const storage = (await testStorage()) as StorageContext;
   const names = heldNames();
@@ -73,7 +72,7 @@ async function seed(activity = new DiscussionActivityHub()) {
     h,
     OWNER,
     WORKSPACE,
-    [moment("notes/plan.md", "Plan", { originSeq: 0, objectId: "plan", recordedAtMs: 1 })],
+    [moment(`${CANVAS}/plan.md`, "Plan", { originSeq: 0, objectId: "plan", recordedAtMs: 1 })],
     { originId: "device" },
   );
   await appendLog(
@@ -81,7 +80,7 @@ async function seed(activity = new DiscussionActivityHub()) {
     OWNER,
     WORKSPACE,
     sequenced([
-      chatChannelCreate(TEAM, { name: "Team", kind: "channel", type: "both" }),
+      chatChannelCreate(TEAM, { name: "Team", kind: "channel", type: "both", folderPath: CANVAS }),
       chatThreadCreate("t-team", TEAM),
       chatMessageAppend("m-team", "t-team", "the surprise is on Friday", {
         authorUserId: OWNER,
@@ -89,62 +88,47 @@ async function seed(activity = new DiscussionActivityHub()) {
     ]),
     { originId: "chat-device" },
   );
-  const registered = await h(
+  const shared = await h(
     request(
       OWNER,
-      `/sync/${WORKSPACE}/log`,
+      `/sync/${WORKSPACE}/canvas-shares`,
       jsonBody({
-        originId: "reference-probe",
-        ops: [],
-        workReferences: [
-          {
-            reference: THREAD_REF,
-            target: { kind: "thread", threadId: "t-team", channelId: `channel-${TEAM}` },
-            createdAtMs: 1,
-          },
-          {
-            reference: FILE_REF,
-            target: { kind: "file", versionId: "main", objectId: "plan" },
-            createdAtMs: 2,
-          },
-        ],
+        canvasFolder: CANVAS,
+        channelWireId: TEAM,
+        recipientEmail: "ana@dohc.test",
+        subjectName: "Print fair",
+        access: "comment",
+        lists: [],
       }),
     ),
   );
-  expect(registered.status, await registered.clone().text()).toBe(200);
-  const invited = await h(
-    request(
-      OWNER,
-      `/sync/${WORKSPACE}/members/invites`,
-      jsonBody({ email: "ana@dohc.test", workspaceName: "Community" }),
-    ),
-  );
-  expect(invited.status, await invited.clone().text()).toBe(200);
-  const received = await json(await h(request("ana", "/sync/shares")));
-  const shareId = (received.received as Array<Record<string, unknown>>).find(
-    (row) => (row.selector as { kind?: string }).kind === "workspace",
-  )!.shareId as string;
+  expect(shared.status, await shared.clone().text()).toBe(200);
+  const ids = (await json(shared)) as { shareId: string; grantId: string; roomShareId: string };
+  expect((await h(request("ana", "/sync/shares"))).status).toBe(200);
+  const shareId = ids.roomShareId;
   expect((await h(request("ana", `/sync/shares/${shareId}/access`))).status).toBe(200);
-  const memberId = (
-    (await json(invited)).people as Array<{ memberId: string; email: string | null }>
-  ).find((person) => person.email === "ana@dohc.test")!.memberId;
-  const rule = async (level: string | null) => {
+  // The owner changes what the canvas share allows, and with it the Room's level.
+  const retune = async (access: "view" | "comment") => {
     const response = await h(
-      request(OWNER, `/sync/${WORKSPACE}/members/groups/${TEAM}/rule`, {
-        ...jsonBody({ level }),
-        method: "PUT",
-      }),
+      request(
+        OWNER,
+        `/sync/shares/${ids.shareId}/grants/${ids.grantId}/retune`,
+        jsonBody({ workspaceId: WORKSPACE, access }),
+      ),
+    );
+    expect(response.status, await response.clone().text()).toBe(200);
+  };
+  const revoke = async () => {
+    const response = await h(
+      request(OWNER, `/sync/shares/${ids.shareId}/revoke`, { method: "POST" }),
     );
     expect(response.status, await response.clone().text()).toBe(200);
   };
   const pull = (query = "since=0") => h(request("ana", `/sync/shares/${shareId}/log?${query}`));
-  return { storage, h, names, shareId, memberId, rule, pull };
+  return { storage, h, names, shareId, retune, revoke, pull };
 }
 
-const mappedTo = (body: Record<string, unknown>) =>
-  ((body.workReferences ?? []) as Array<{ reference: string }>).map((row) => row.reference);
-
-describe("a member's push", () => {
+describe("a recipient's push", () => {
   it("wakes every held log reader when it lands, and none on its replay", async () => {
     const activity = new DiscussionActivityHub();
     const s = await seed(activity);
@@ -170,41 +154,28 @@ describe("a member's push", () => {
   });
 });
 
-describe("a member's raw pull answered across a change", () => {
-  it("rebuilds the answer when a Group is hidden while it is assembled, and serves nothing of the Group", async () => {
-    const s = await seed();
-    const before = await json(await s.pull());
-    expect(JSON.stringify(before.ops)).toContain("the surprise");
-    expect(mappedTo(before)).toEqual(expect.arrayContaining([THREAD_REF, FILE_REF]));
-
-    const held = s.names.hold();
-    const reading = s.pull();
-    const release = await held;
-    await s.rule("none");
-    release();
-    const response = await reading;
+describe("a recipient's raw pull answered across a change", () => {
+  it("ends a held pull when the owner changes the share's level", async () => {
+    const activity = new DiscussionActivityHub();
+    const s = await seed(activity);
+    const first = await json(await s.pull());
+    const held = s.pull(`since=${first.nextCursor as string}&hold=30000`);
+    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
+    // Only the level change's wake ends the hold: nothing else is written.
+    await s.retune("view");
+    const response = await held;
     expect(response.status, await response.clone().text()).toBe(200);
-    const body = await json(response);
-    const text = JSON.stringify(body);
-    expect(text).not.toContain("Team");
-    expect(text).not.toContain("the surprise");
-    expect(text).not.toContain("t-team");
-    expect(mappedTo(body)).not.toContain(THREAD_REF);
-    expect(mappedTo(body)).toContain(FILE_REF);
-
-    const later = await json(await s.pull());
-    expect(mappedTo(later)).toEqual([FILE_REF]);
+    expect(await json(response)).toMatchObject({ ops: [], levelChanged: true });
   });
 
   it("rebuilds the answer when a level change lands during a dataset proof", async () => {
     const s = await seed();
-    await s.rule("comment");
     const registered = await s.h(
       request(
         OWNER,
         `/sync/${WORKSPACE}/log`,
         jsonBody({
-          originId: "reference-probe-2",
+          originId: "reference-probe",
           ops: [],
           workReferences: [
             {
@@ -214,13 +185,14 @@ describe("a member's raw pull answered across a change", () => {
                 datasetId: "00000000-0000-4000-8000-000000000001",
                 tableId: "00000000-0000-4000-8000-000000000002",
               },
-              createdAtMs: 3,
+              createdAtMs: 1,
             },
           ],
         }),
       ),
     );
     expect(registered.status, await registered.clone().text()).toBe(200);
+    let proofs = 0;
     let release!: () => void, entered!: () => void;
     const waiting = new Promise<void>((resolve) => {
       release = resolve;
@@ -229,40 +201,24 @@ describe("a member's raw pull answered across a change", () => {
       entered = resolve;
     });
     s.storage.workReferenceDatasetAccess = async () => {
-      s.storage.workReferenceDatasetAccess = async () => () => true;
-      entered();
-      await waiting;
+      if (++proofs === 1) {
+        entered();
+        await waiting;
+      }
       return () => true;
     };
     const reading = s.pull();
     await suspended;
-    await s.rule("view");
+    await s.retune("view");
     release();
     const response = await reading;
     expect(response.status, await response.clone().text()).toBe(200);
+    // The answer was assembled again at the new level, so its cursor still holds.
+    expect(proofs).toBe(2);
     const body = await json(response);
-    // The rerun reads the new level, as a fresh pull does.
-    const groupAt = (answer: Record<string, unknown>) =>
-      (answer.reach as { groups: Array<{ channelWireId: string; level: string }> }).groups;
-    expect(groupAt(body)).toEqual([{ channelWireId: TEAM, level: "view" }]);
-    expect(groupAt(await json(await s.pull()))).toEqual(groupAt(body));
-    const next = await s.pull(`since=${body.nextCursor as string}`);
-    expect(next.status, await next.clone().text()).toBe(200);
-  });
-
-  it("ends a held pull when a rule hides a Group, with none of its messages", async () => {
-    const activity = new DiscussionActivityHub();
-    const s = await seed(activity);
-    const first = await json(await s.pull());
-    const held = s.pull(`since=${first.nextCursor as string}&hold=30000`);
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    // Only the rule's wake ends the hold: nothing else is written.
-    await s.rule("none");
-    const response = await held;
-    expect(response.status, await response.clone().text()).toBe(200);
-    const body = await json(response);
-    expect(body).toMatchObject({ ops: [], levelChanged: true });
-    expect(JSON.stringify(body)).not.toContain("the surprise");
+    const next = await json(await s.pull(`since=${body.nextCursor as string}`));
+    expect(next).toMatchObject({ ops: [] });
+    expect(next).not.toHaveProperty("levelChanged");
   });
 
   it("answers busy when the rerun is stale too, and not-found when access ends", async () => {
@@ -270,12 +226,12 @@ describe("a member's raw pull answered across a change", () => {
     const first = s.names.hold();
     const reading = s.pull();
     const releaseFirst = await first;
-    await s.rule("view");
+    await s.retune("view");
     const second = s.names.hold();
     releaseFirst();
     // The rerun's own lookup is held while the level changes back.
     const releaseSecond = await second;
-    await s.rule("comment");
+    await s.retune("comment");
     releaseSecond();
     const busy = await reading;
     expect(busy.status, await busy.clone().text()).toBe(503);
@@ -287,10 +243,7 @@ describe("a member's raw pull answered across a change", () => {
     const held = s.names.hold();
     const revoked = s.pull();
     const release = await held;
-    expect(
-      (await s.h(request(OWNER, `/sync/${WORKSPACE}/members/${s.memberId}/remove`, jsonBody({}))))
-        .status,
-    ).toBe(200);
+    await s.revoke();
     release();
     expect((await revoked).status).toBe(404);
   });

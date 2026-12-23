@@ -302,7 +302,6 @@ type DemoDesktopBridge = Pick<
   | "listChatUnread"
   | "listChatChannelShares"
   | "listJoinedSharedChannels"
-  | "workspaceMembers"
   | "listPersonalChatFeed"
   | "listChannelThreads"
   | "listChatMessages"
@@ -871,9 +870,6 @@ const demoBridge = {
   },
   async listJoinedSharedChannels(payload: { channelWireIds: readonly string[] }) {
     return { joined: answerDemoJoinedLane(payload.channelWireIds) };
-  },
-  async workspaceMembers() {
-    return { status: "refused" as const };
   },
   async listPersonalChatFeed() {
     return { items: demoFeed(chat()) };

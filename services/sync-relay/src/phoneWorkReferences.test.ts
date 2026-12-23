@@ -1,7 +1,6 @@
 import { canvasReferences } from "./phoneWorkReferences";
 import { afterEach, describe, expect, it } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import { parseAccessRule } from "@dohc/security-contract/access-rules";
 import {
   UnauthorizedError,
   type AccountSession,
@@ -15,7 +14,6 @@ import {
   chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
-  createShare,
   denialBytes,
   json,
   jsonBody,
@@ -136,31 +134,6 @@ async function fixture() {
     },
   ]);
   await register("notes", [{ reference: refs.elsewhere, target: file("other"), createdAtMs: 1 }]);
-  expect(
-    storage.members.invite({
-      workspaceId: ws,
-      actorUserId: "ana",
-      workspaceName: "Lisbon",
-      email: "ben@dohc.test",
-      recipientUserId: "ben",
-      newMemberId: () => "member-ben",
-      newGrantId: () => "grant-ben",
-      newShareId: () => "share-trip",
-      nowMs: 1,
-    }),
-  ).toMatchObject({ ok: true });
-  expect(
-    storage.changeFolderRule({
-      workspaceId: ws,
-      actorUserId: "ana",
-      change: {
-        kind: "create",
-        folder: "private",
-        rule: parseAccessRule("people:\n  cara@dohc.test: edit\n")!,
-      },
-      nowMs: 2,
-    }),
-  ).toMatchObject({ ok: true });
   const read = async (userId: string, references: readonly string[], workspaceId = ws) => {
     const response = await h(ask(workspaceId, userId, { references }));
     expect(response.status, await response.clone().text()).toBe(200);
@@ -216,7 +189,6 @@ describe("a phone's work links", () => {
       [refs.plan]: { kind: "file", path: "docs/plan.md", objectId: "plan" },
       [refs.secret]: { kind: "file", path: "private/secret.md", objectId: "secret" },
     });
-    expect(await cards("ben")).toEqual(unavailable);
     const bytes = (expected: string) =>
       h(
         new Request(
@@ -228,29 +200,14 @@ describe("a phone's work links", () => {
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
   });
 
-  it("answers a Member only within their reach, and a stranger as a missing workspace", async () => {
-    const { h, read } = await fixture();
-    const member = await read("ben", Object.values(refs));
-    expect(member[refs.plan]).toEqual({ kind: "file", path: "docs/plan.md" });
-    expect(member[refs.thread]).toEqual({ kind: "thread", threadId: "thread" });
-    // A link out of reach answers as one that names nothing.
-    expect(
-      [refs.secret, refs.elsewhere, refs.env, refs.chat, refs.tasks, refs.unknown].map(
-        (each) => member[each],
-      ),
-    ).toEqual([null, null, null, null, null, null]);
-    expect(JSON.stringify(member)).not.toContain("private");
+  it("answers anyone but the owner as a missing workspace", async () => {
+    const { h } = await fixture();
     const missing = await denialBytes(await h(ask("nowhere", "cara", { references: [refs.plan] })));
-    expect(await denialBytes(await h(ask(ws, "cara", { references: [refs.plan] })))).toBe(missing);
+    for (const user of ["ben", "cara"])
+      expect(await denialBytes(await h(ask(ws, user, { references: [refs.plan] })))).toBe(missing);
     expect(await denialBytes(await h(ask("notes", "ben", { references: [refs.plan] })))).toBe(
       missing,
     );
-  });
-
-  it("reads a Member's links through their membership only, not a file share they also hold", async () => {
-    const { h, read } = await fixture();
-    await createShare(h, "ana", ws, { paths: ["private"], recipientUserId: "ben" });
-    expect((await read("ben", [refs.secret]))[refs.secret]).toBeNull();
   });
 
   it("refuses a request outside the read's shape, naming its fault", async () => {
