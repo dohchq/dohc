@@ -30,11 +30,12 @@ import {
   draftOf,
   draftProblem,
   editorKind,
-  fieldText,
+  draftText,
   leadField,
   recordName,
-  shownValue,
+  seeConflict,
   valueOf,
+  type Conflict,
   type Draft,
 } from "./collectionFields";
 import { undoChange } from "./collectionStore";
@@ -57,8 +58,7 @@ type Form = {
   drafts: Record<string, Draft>;
   /** `drafts` as the form opened, to tell whether anyone typed. */
   opened: string;
-  /** Someone else changed the record first. Saving again replaces the value shown beside this one. */
-  stale?: boolean;
+  conflict?: Conflict;
 };
 
 const supported = (field: CollectionField | CreateCollectionField) =>
@@ -146,7 +146,8 @@ export function useListChanges(
         }
       } else if (answer.kind === "rulesChanged") setProblem(fields.rulesChanged);
       else if (answer.code === "stale_record") {
-        if (form?.edit) setForm({ ...form, stale: true });
+        if (form?.edit && write.operation === "collectionEdit")
+          setForm({ ...form, conflict: { refused: write.args.expectedVersion } });
         else setProblem(fields.recordChanged);
       } else setProblem(fields.refused(answer.message));
     } catch {
@@ -165,9 +166,12 @@ export function useListChanges(
     draft?.writeRevision === revision &&
     tableResult?.table.tableId === draft.args.tableId;
   const page = tableResult?.page?.status === "ready" ? tableResult.page : null;
-  const latest = form?.stale
-    ? page?.rows.find((row) => row.id === form.edit?.recordId && row.version !== null)
-    : undefined;
+  const conflict = form?.conflict;
+  const current = page?.rows.find((row) => row.id === form?.edit?.recordId);
+  if (form?.edit && conflict && page) {
+    const next = seeConflict(conflict, current, form.edit.field, page.files);
+    if (next !== conflict) setForm({ ...form, conflict: next });
+  }
   const issues = form?.inputs.map((field) => draftProblem(field, form.drafts[field.fieldId]!));
   function save() {
     if (!valid || !form || issues?.some(Boolean)) return;
@@ -181,8 +185,8 @@ export function useListChanges(
     const args = { ...form.args, idempotencyKey: randomUUID() };
     if (edit) {
       const { recordId, field } = edit;
-      const expectedVersion = form.stale ? latest?.version : edit.expectedVersion;
-      if (expectedVersion == null) return;
+      const expectedVersion = conflict ? conflict.seen?.version : edit.expectedVersion;
+      if (expectedVersion === undefined) return;
       void send(
         {
           operation: "collectionEdit",
@@ -199,16 +203,15 @@ export function useListChanges(
       );
     } else void send({ operation: "collectionCreate", writeRevision, args: { ...args, values } });
   }
-  const stale = form?.stale && form.edit?.field;
-  const warning =
-    problem ??
-    (!valid || pending || !stale
+  const changed =
+    !valid || pending || !conflict
       ? null
-      : latest && page
-        ? `${fields.recordChanged} ${words.valueNow(
-            fieldText(shownValue(stale, latest.values[stale.fieldId], page.files), stale.name),
-          )}`
-        : fields.recordMissing);
+      : conflict.seen
+        ? `${fields.recordChanged} ${words.valueNow(conflict.seen.text)}`
+        : current
+          ? fields.recordChanged
+          : fields.recordMissing;
+  const warning = [problem, changed].filter(Boolean).join("\n\n");
   const editor =
     editing && result !== null ? (
       <KeyboardAwareScrollView
@@ -222,11 +225,12 @@ export function useListChanges(
         ) : draft && !valid && problem !== fields.rulesChanged ? (
           <Text style={{ color: theme.danger }}>{fields.rulesChanged}</Text>
         ) : null}
-        {pending ? (
+        {pending && (busy || valid || typeof result === "string") ? (
           <Text accessibilityRole="alert" style={{ color: theme.ink }}>
-            {busy ? fields.saving : words.pendingListChange}
+            {busy ? fields.saving : valid ? words.pendingListChange : words.discardListBody}
           </Text>
-        ) : valid && form ? (
+        ) : null}
+        {valid && form && !pending ? (
           <>
             <Text style={{ fontSize: 20, color: theme.ink }}>
               {form.edit?.field.name ?? fields.newRecord}
@@ -254,11 +258,11 @@ export function useListChanges(
               );
             })}
           </>
-        ) : form ? (
-          // The change can't be saved as it is. Keep what was typed on screen to copy.
+        ) : form && !valid ? (
+          // The change can't be saved as it is. Keep what was entered on screen to copy.
           form.inputs.map((field) => {
-            const typed = form.drafts[field.fieldId];
-            return typeof typed === "string" && typed ? (
+            const typed = draftText(field, form.drafts[field.fieldId]!);
+            return typed ? (
               <View key={field.fieldId} style={{ gap: 4 }}>
                 <Text style={{ color: theme.muted }}>{field.name}</Text>
                 <Text selectable style={{ fontSize: 17, color: theme.ink }}>
@@ -292,7 +296,7 @@ export function useListChanges(
               <ActionPill
                 label={form.edit ? fields.save : fields.create}
                 onPress={save}
-                disabled={issues?.some(Boolean) || (form.stale && !latest)}
+                disabled={issues?.some(Boolean) || (conflict && !conflict.seen)}
               />
             ) : !draft || !revision ? (
               <ActionPill

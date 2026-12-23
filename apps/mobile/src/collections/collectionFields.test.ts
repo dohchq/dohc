@@ -5,8 +5,10 @@ import {
   dateOf,
   dayOf,
   draftProblem,
+  draftText,
   editorKind,
   materialPickerDate,
+  seeConflict,
   utcDayOf,
   valueOf,
 } from "./collectionFields";
@@ -98,6 +100,45 @@ describe("a field's editor", () => {
         Array.from({ length: 101 }, (_, i) => `t-${i}`),
       ),
     ).toBe(collectionWords.tooManyRelations);
+  });
+});
+
+describe("a change someone else got to first", () => {
+  const price = { fieldId: "price", name: "Price", type: "number" as const };
+  const row = (version: number | null, value: number) => ({ version, values: { price: value } });
+
+  it("saves over the value shown, never one that arrived after it", () => {
+    const refused = { refused: 1 };
+    expect(seeConflict(refused, undefined, price, {})).toBe(refused);
+    expect(seeConflict(refused, row(null, 5), price, {})).toBe(refused);
+    // The list as it was before the refusal says nothing new.
+    expect(seeConflict(refused, row(1, 5), price, {})).toBe(refused);
+
+    const seen = seeConflict(refused, row(2, 7), price, {});
+    expect(seen).toEqual({ refused: 1, seen: { version: 2, text: "7" } });
+    expect(seeConflict(seen, row(3, 9), price, {})).toBe(seen);
+    // Saving over version 2 is then refused, and the third value is shown in its turn.
+    expect(seeConflict({ refused: 2 }, row(3, 9), price, {}).seen).toEqual({
+      version: 3,
+      text: "9",
+    });
+  });
+
+  it("keeps every kind of entered value as text to copy", () => {
+    const of = (type: DatasetColumnFieldType, options: string[] = []) => ({
+      name: "Finish",
+      type,
+      options,
+    });
+    expect(draftText(of("text"), "Glossy paper")).toBe("Glossy paper");
+    expect(draftText(of("number"), "not a number")).toBe("not a number");
+    expect(draftText(of("select", ["Matte", "Gloss"]), ["Gloss"])).toBe("Gloss");
+    expect(draftText(of("multi-select", ["Matte", "Gloss"]), ["Matte", "Gloss"])).toBe(
+      "Matte, Gloss",
+    );
+    expect(draftText(of("checkbox"), true)).toBe(collectionWords.checked);
+    expect(draftText(of("text"), "")).toBeNull();
+    expect(draftText(of("select", ["Matte"]), [])).toBeNull();
   });
 });
 

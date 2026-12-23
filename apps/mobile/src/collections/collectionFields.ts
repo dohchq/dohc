@@ -4,6 +4,7 @@ import { parseTypedNumber, typedNumberText } from "@dohc/workspace-contracts/typ
 import {
   isRelationKey,
   type CollectionField,
+  type CollectionRecord,
   type CollectionTable,
   type CreateCollectionField,
   type RecordId,
@@ -266,6 +267,37 @@ export function valueOf(
   if (field.type !== "number") return { value: typed };
   const number = parseTypedNumber(typed);
   return number === null ? null : { value: number };
+}
+
+/** What an editor holds, as text to copy when it can't be saved. Null when it holds nothing. */
+export function draftText(
+  field: Pick<CollectionField, "name" | "type" | "options" | "relation">,
+  draft: Draft,
+): string | null {
+  if (typeof draft === "string") return draft || null;
+  if (Array.isArray(draft) && draft.length === 0) return null;
+  return fieldText(shownValue(field, valueOf(field, draft)?.value, {}), field.name);
+}
+
+/**
+ * A change the server refused because someone else changed the record first. `seen` is the newer value once it is on
+ * screen, with its version: saving again replaces that one, never one that arrived later.
+ */
+export interface Conflict {
+  readonly refused: number;
+  readonly seen?: { readonly version: number; readonly text: string };
+}
+
+/** `conflict` once a read has the newer record. What the person has already seen stays. */
+export function seeConflict(
+  conflict: Conflict,
+  row: Pick<CollectionRecord, "version" | "values"> | undefined,
+  field: Pick<CollectionField, "fieldId" | "name" | "type">,
+  files: Readonly<Record<string, string>>,
+): Conflict {
+  if (conflict.seen || row?.version == null || row.version <= conflict.refused) return conflict;
+  const text = fieldText(shownValue(field, row.values[field.fieldId], files), field.name);
+  return { ...conflict, seen: { version: row.version, text } };
 }
 
 export function draftProblem(
