@@ -591,13 +591,13 @@ export function PersonalAgentPage(props: {
                         data-testid="personal-agent-reach-ended-note"
                         className="text-[12px] text-muted"
                       >
-                        {accountWords.agentEndedReach}
+                        {accountWords.agentGoneReach}
                       </span>
                     </span>
                     <span className={VALUE}>
                       <span className="inline-flex shrink-0 items-center gap-1">
                         <UserX size={12} aria-hidden />
-                        {accountWords.agentMembershipEnded}
+                        {accountWords.agentGoneWorkspaces}
                       </span>
                       <SecondaryButton
                         size="row"

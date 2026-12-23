@@ -10,7 +10,6 @@ import {
 import { workspaceNameError } from "@dohc/workspace-contracts/workspace-paths";
 import { type Model, isFields, okAnswer, parse, segment, text } from "./api";
 import type { ServerClient } from "./client";
-import { writesIn } from "./phoneWrites";
 import type { WorkspaceData } from "./workspaceData";
 
 export const FILE_WRITE_TIMEOUT_MS = 45_000;
@@ -38,9 +37,9 @@ export type FileWriteResult =
   | { readonly ok: false; readonly refusal: FileWriteRefusal; readonly reason: string };
 
 export const canWriteFiles = (
-  data: Pick<WorkspaceData, "joined"> | null,
+  data: Pick<WorkspaceData, "workspaceId"> | null,
   workspace: { readonly fileWritesAvailable?: boolean } | null | undefined,
-): boolean => writesIn(data) && workspace?.fileWritesAvailable === true;
+): boolean => data !== null && workspace?.fileWritesAvailable === true;
 
 export function newFileRequestId(): string {
   const randomUUID = globalThis.crypto?.randomUUID;

@@ -142,7 +142,7 @@ describe("Home's apps", () => {
     expect(
       rows(
         appGroups([
-          version(D, true, "events/signup", "workspace"),
+          version(D, true, "events/signup", "link"),
           owned(A, true, 1),
           owned(C, false, 3),
           owned(B, false, 2),

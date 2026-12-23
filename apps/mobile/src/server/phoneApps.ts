@@ -1,44 +1,24 @@
-import { MemberAppListItem, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import { accountOperations, each, isFields, parse, text, type Model } from "./api";
+import { accountOperations, each, isFields, text, type Model } from "./api";
 import { exchange, ServerError, statusProblem, type Fetch, type ServerClient } from "./client";
 
 // The account operations for a workspace's published apps (the relay's phoneApps.ts), and the launch exchange with the
 // server's share-web, each answer checked before the phone uses it. The sign-in's token goes only to the relay;
 // share-web gets the one-use grant alone, with no token, cookie or Origin.
 
-/** Whether the person allowed what a Member app can do: not yet, still, or not since it came to reach more. */
-const MemberConsent = z.enum(["none", "current", "changed"]);
-export type MemberConsent = Model<typeof MemberConsent>;
-
-/**
- * A Member app: one a workspace member shared, which runs within both its author's reach and the viewer's, and opens
- * only once the viewer allowed what it can do.
- */
-const MemberApp = z.object({
-  name: z.string(),
-  author: z.nullable(z.string()),
-  consent: MemberConsent,
-});
-export type MemberApp = Model<typeof MemberApp>;
-
-const AppAudience = z.enum(["owner", "workspace", "link"]);
+const AppAudience = z.enum(["owner", "link"]);
 export type AppAudience = Model<typeof AppAudience>;
 
-/**
- * One published version of an app. Approval holds only for this exact publication and revision, and for a Member app
- * only while the person's allowing still covers what it can do.
- */
+/** One published version of an app. Approval holds only for this exact publication and revision. */
 export const PhoneApp = z.object({
   publicationId: z.string(),
   authorityRevision: z.number(),
   appRoot: z.string(),
   sourceRevision: z.string(),
   approved: z.boolean(),
-  /** Who it was published to: the owner's phones alone, the workspace's members, or anyone with its link. */
+  /** Who it was published to: the owner's phones alone, or anyone with its link. */
   audience: AppAudience,
-  /** Null for the owner's own published app. */
-  member: z.nullable(MemberApp),
   /** When it was published. Older servers leave it out. */
   createdAtMs: z.optional(z.number()),
 });
@@ -83,18 +63,15 @@ export interface AppReview extends PhoneApp {
   readonly previousVersions: readonly PreviousAppVersion[];
   /** Null when no agent published it; an agent's label, or null when it gave none. */
   readonly agent: { readonly label: string | null } | null;
-  /** Each Collection it can use. A Member app lists only what both its author and the viewer can do, at their lower level. */
+  /** Each Collection it can use. */
   readonly reach: readonly {
     readonly datasetId: string;
     readonly name: string;
     readonly alias: string | null;
-    readonly access: "view" | "comment" | "edit" | null;
     readonly operations: readonly AppOperation[];
   }[];
   readonly sources: readonly string[];
-  /** The exact operations reviewed, which allowing a Member app pins. Null for the owner's own app. */
-  readonly scopeDigest: string | null;
-  /** An approval or an allowing stands to revoke, even when the app needs another review. */
+  /** An approval stands to revoke, even when the app needs another review. */
   readonly revocable: boolean;
 }
 
@@ -109,10 +86,8 @@ export interface AppLaunch {
 }
 
 type Version = Pick<PhoneApp, "publicationId" | "authorityRevision">;
-const ACCESS = ["view", "comment", "edit"] as const;
-const AUDIENCE: readonly unknown[] = [undefined, "link", "workspace", "owner"];
-const audience = (value: unknown): AppAudience =>
-  value === "owner" || value === "workspace" ? value : "link";
+const AUDIENCE: readonly unknown[] = [undefined, "link", "owner"];
+const audience = (value: unknown): AppAudience => (value === "owner" ? value : "link");
 
 const PUBLICATION = /^[0-9a-f]{64}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
@@ -123,17 +98,12 @@ const isPublication = (value: unknown): value is string =>
 /** A catalog read gives up past this many pages, as failed: the server pages stored publications 25 at a time. */
 const CATALOG_PAGES = 200;
 
-/** An app's name: a Member app's as its author shared it, otherwise the last folder of its root. */
-export const appName = (app: Pick<PhoneApp, "appRoot" | "member">) =>
-  app.member?.name ?? app.appRoot.split("/").filter(Boolean).at(-1) ?? app.appRoot;
+/** An app's name: the last folder of its root. */
+export const appName = (app: Pick<PhoneApp, "appRoot">) =>
+  app.appRoot.split("/").filter(Boolean).at(-1) ?? app.appRoot;
 /** A version's source revision, by its first characters. */
 export const shortVersion = (app: { readonly sourceRevision: string }) =>
   app.sourceRevision.slice(0, 7);
-
-const memberOf = (item: unknown): MemberApp | null => {
-  const app = parse(MemberAppListItem, item);
-  return app && { name: app.name, author: app.author.name, consent: app.consent };
-};
 
 function readOperation(item: unknown): AppOperation | null {
   if (!isFields(item) || !text(item.name, 256) || typeof item.readOnly !== "boolean") return null;
@@ -187,13 +157,6 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
     return null;
   const approved =
     typeof result.approved === "boolean" ? result.approved : result.approval !== null;
-  const member =
-    result.author === null && result.consent === null && result.scopeDigest === null
-      ? null
-      : isPublication(result.scopeDigest)
-        ? (memberOf({ ...result, approved }) ?? undefined)
-        : undefined;
-  if (member === undefined) return null;
   const by = result.publishedByAgent;
   const agent =
     by === null
@@ -203,21 +166,15 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         : undefined;
   const reach = each(result.capabilities, (item) => {
     const operations = isFields(item) ? each(item.operations, readOperation) : null;
-    const access =
-      isFields(item) && item.access === undefined
-        ? null
-        : ACCESS.find((value) => isFields(item) && value === item.access);
     return isFields(item) &&
       item.kind === "dataset" &&
       text(item.datasetId, 128) &&
       text(item.name, 256) &&
-      operations &&
-      access !== undefined
+      operations
       ? {
           datasetId: item.datasetId,
           name: item.name,
           alias: text(item.alias, 64) ? item.alias : null,
-          access,
           operations,
         }
       : null;
@@ -261,7 +218,6 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         sourceRevision: result.sourceRevision,
         approved,
         audience: audience(result.audience),
-        member,
         createdAtMs: result.createdAtMs,
         capabilityChange,
         restorable,
@@ -270,7 +226,6 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
         agent,
         reach,
         sources,
-        scopeDigest: member ? (result.scopeDigest as string) : null,
         revocable: result.revocable,
       }
     : null;
@@ -304,26 +259,16 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
   });
 
   /**
-   * Every app the phone can open: the owner's own, then the Member apps within reach. With them, the root folders of
-   * the owner's apps one of their computers couldn't send to their phones, which a server without them leaves out.
+   * Every app the phone can open. With them, the root folders of the owner's apps one of their computers couldn't send
+   * to their phones, which a server without them leaves out.
    */
   const catalog = async (): Promise<PhoneCatalog> => {
-    const [own, member] = await Promise.all([
-      all("apps", CATALOG_PAGES, PHONE_READS.apps),
-      all("memberApps", CATALOG_PAGES, PHONE_READS.memberApps),
-    ]);
-    const apps = [
-      ...own.flatMap((page) => page.apps.map((app) => ({ ...app, member: null }))),
-      ...member.flatMap((page) =>
-        page.memberApps.map(({ name, author, consent, ...app }) => ({
-          ...app,
-          member: { name, author: author.name, consent },
-        })),
-      ),
-    ];
+    const pages = await all("apps", CATALOG_PAGES, PHONE_READS.apps);
     return {
-      apps: apps.map((app) => ({ ...app, audience: app.audience ?? "link" })),
-      unsent: [...new Set(own[0]?.unsent?.map((item) => item.appRoot))],
+      apps: pages.flatMap((page) =>
+        page.apps.map((app) => ({ ...app, audience: app.audience ?? "link" })),
+      ),
+      unsent: [...new Set(pages[0]?.unsent?.map((item) => item.appRoot))],
     };
   };
 
@@ -344,10 +289,9 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
           : null;
       }),
 
-    /** A changed app refuses with code `conflict`. A Member app is allowed for exactly the reviewed `scopeDigest`. */
+    /** A changed app refuses with code `conflict`. */
     approve: (
       app: Version & {
-        readonly scopeDigest?: string | null;
         readonly restorable?: boolean;
         readonly expectedApprovedPublicationId?: string | null;
       },
@@ -356,7 +300,6 @@ export function appOperations(client: ServerClient, workspaceId: string, signal:
         "appApprove",
         {
           ...version(app),
-          ...(app.scopeDigest ? { scopeDigest: app.scopeDigest } : {}),
           ...(app.restorable
             ? { expectedApprovedPublicationId: app.expectedApprovedPublicationId ?? null }
             : {}),

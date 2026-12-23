@@ -17,7 +17,7 @@ const roster = (agents: PersonalAgent[], revision = 3): PersonalRoster => ({
   agents,
   workspaces: [
     { workspaceId: "own", name: "Home", role: "owner" },
-    { workspaceId: "joined", name: "Team", role: "member" },
+    { workspaceId: "team", name: "Team", role: "owner" },
     { workspaceId: "gone", name: "Old", role: "ended" },
   ],
 });
@@ -43,7 +43,7 @@ describe("the agent editor's Save", () => {
     });
   });
 
-  it("keeps an ended membership and a workspace the roster doesn't list exactly as held, until Remove", () => {
+  it("keeps a workspace the account doesn't own and one the roster doesn't list exactly as held, until Remove", () => {
     const a = agent({
       reach: [
         { workspaceId: "gone", level: "edit" },
@@ -51,12 +51,12 @@ describe("the agent editor's Save", () => {
       ],
     });
     const r = roster([a]);
-    expect(plan(a, r, withLevel(startDraft(a, r), r, "joined", "view"))).toEqual({
+    expect(plan(a, r, withLevel(startDraft(a, r), r, "team", "view"))).toEqual({
       changes: [
         {
           kind: "reach",
           reach: [
-            { workspaceId: "joined", level: "view" },
+            { workspaceId: "team", level: "view" },
             { workspaceId: "gone", level: "edit" },
             { workspaceId: "hidden", level: "view" },
           ],

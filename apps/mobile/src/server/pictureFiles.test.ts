@@ -81,7 +81,7 @@ vi.mock("expo-document-picker", () => ({}));
 vi.mock("expo-image-picker", () => ({}));
 
 import { createAccount, type SignIn } from "./account";
-import type { AccountWorkspace, WorkspaceRole } from "./api";
+import type { AccountWorkspace } from "./api";
 import { createCacheRows } from "./cacheRows";
 import { createServerClient } from "./client";
 import { createOpenWorkspace } from "./openWorkspace";
@@ -126,11 +126,7 @@ const onDisk = () =>
         .sort()
     : [];
 
-const workspace = (workspaceId = "ws-a", role: WorkspaceRole = "owner") => ({
-  workspaceId,
-  role,
-  isOpen: () => true,
-});
+const workspace = (workspaceId = "ws-a") => ({ workspaceId, isOpen: () => true });
 
 function setup(options: Parameters<typeof createPictureFiles>[0] = {}) {
   const server = testServer();
@@ -481,15 +477,14 @@ describe("a refusal", () => {
 });
 
 describe("whose picture it is", () => {
-  it("never shows one account's, workspace's or role's file as another's at the same path", async () => {
+  it("never shows one account's or workspace's file as another's at the same path", async () => {
     const { server, serve, signIn, signInAs, files } = setup();
     serve(PHOTO, () => picture(1));
     serve(PHOTO, () => picture(2), "ws-b");
     expect(await show(files, signIn)).toBe(1);
     expect(await show(files, signIn, PHOTO, workspace("ws-b"))).toBe(2);
-    await show(files, signIn, PHOTO, workspace("ws-a", "member"));
     await show(files, signInAs("u-2"));
-    expect(sent(server)).toEqual([null, null, null, null]);
+    expect(sent(server)).toEqual([null, null, null]);
 
     serve(PHOTO, () => "offline", "ws-b");
     serve(PHOTO, () => "offline");
@@ -508,7 +503,6 @@ describe("deleting pictures", () => {
     name: workspaceId,
     canOpen: true,
     showOnPhone,
-    role: "owner",
   });
 
   /** One run of the app's account, read cache and pictures over the same disk, following the saved sign-in. */
@@ -652,26 +646,25 @@ describe("deleting pictures", () => {
     }
   });
 
-  it("deletes a member's when the feed says that what they reach has changed", async () => {
+  it("deletes a workspace's when the feed says to read everything again", async () => {
     const context = setup();
     const { server } = context;
     context.serve(PHOTO, () => picture(1));
     const { files, cache, account, signedIn } = run(context, savedAs(server.origin));
     await account.restore();
-    await show(files, signedIn(), PHOTO, workspace("ws-a", "member"));
-    const since = "0.5.2.00000000000000aa";
+    await show(files, signedIn());
+    const since = "0.5.2";
     server.on("POST", "/sync/ws-a/ops/listFiles", {
       status: 200,
       body: { ok: true, result: { ok: true, files: [], folders: [] }, cursor: since },
     });
     server.on("GET", `/sync/ws-a/ops/changes?since=${since}&hold=${FEED_HOLD_MS}`, {
       status: 200,
-      body: { ok: true, cursor: "0.5.2.00000000000000bb", replace: true },
+      body: { ok: true, cursor: "1.5.2", replace: true },
     });
     const data = createWorkspaceData({
       signIn: signedIn(),
       workspaceId: "ws-a",
-      role: "member",
       cache,
     });
     data.subscribe(views.files, () => {});

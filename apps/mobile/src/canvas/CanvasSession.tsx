@@ -58,7 +58,7 @@ export function CanvasSession({ children }: { children: ReactNode }) {
   const [list, setList] = useState<ListTicket | null>(null);
   const openList = useCallback(
     (datasetId: string, target: TableTarget) => {
-      if (!data?.isOpen() || data.joined || !signIn.isCurrent()) return;
+      if (!data?.isOpen() || !signIn.isCurrent()) return;
       const ticket = Crypto.randomUUID();
       setList({
         ticket,
@@ -133,7 +133,6 @@ export function RoomScreen() {
     valid &&
     phase !== "lost" &&
     data?.isOpen() &&
-    data.role === "owner" &&
     signIn.isCurrent() &&
     data.instance === home.instance &&
     data.workspaceId === home.workspaceId

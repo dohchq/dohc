@@ -48,7 +48,7 @@ export interface OpenPicture {
 }
 
 type PictureSignIn = Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">;
-type PictureWorkspace = Pick<WorkspaceData, "workspaceId" | "role" | "isOpen">;
+type PictureWorkspace = Pick<WorkspaceData, "workspaceId" | "isOpen">;
 
 export type PictureFiles = ReturnType<typeof createPictureFiles>;
 
@@ -214,7 +214,7 @@ export function createPictureFiles(
         readonly expectedObjectId?: string;
       },
     ): Promise<OpenPicture> {
-      const scope = cacheScope(signIn, workspace.workspaceId, workspace.role);
+      const scope = cacheScope(signIn, workspace.workspaceId);
       if (!drops.has(scope)) drops.set(scope, 0);
       const started = generation(scope);
       const check = () => {

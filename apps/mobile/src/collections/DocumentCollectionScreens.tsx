@@ -129,7 +129,7 @@ export function DocumentCollectionScreen() {
   const elsewhere =
     (workspace !== undefined && workspace !== data?.workspaceId) ||
     (instance !== undefined && instance !== String(data?.instance));
-  if (!data || data.joined || !path || elsewhere)
+  if (!data || !path || elsewhere)
     // The header is the screen's, not the records', so it would keep the last list's name and buttons.
     return (
       <>
@@ -218,7 +218,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     ): Promise<
       { records: DocumentCollectionRecord[]; labels: Readonly<Record<string, string>> } | undefined
     > => {
-      if (!data || data.joined) return;
+      if (!data) return;
       const active = data;
       abortRef.current?.abort();
       const abort = new AbortController();

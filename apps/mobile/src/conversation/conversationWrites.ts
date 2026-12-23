@@ -7,7 +7,6 @@ import {
   type Outbox,
   type OutboxState,
 } from "../server/outbox";
-import { isWritableJoinedGroup, type GroupChatAccess } from "../server/phoneWrites";
 import type { OutboxScope } from "./outboxMessages";
 
 // What a conversation's write controls do, apart from how they look. The outbox is the only thing that keeps or sends a
@@ -29,11 +28,6 @@ export interface Lanes {
   readonly send: boolean;
 }
 
-export const joinedGroupLanes = (group: { readonly type?: "posts" | "chat" | "both" }): Lanes => ({
-  post: group.type !== "chat",
-  send: false,
-});
-
 export const laneSwitched = (
   group: { readonly kind: string; readonly type?: "posts" | "chat" | "both" } | null | undefined,
 ): boolean => group?.kind === "group" && group.type === "both";
@@ -42,16 +36,6 @@ export function groupForStream<
   Group extends { readonly id: string; readonly channelWireId?: string },
 >(groups: readonly Group[] | null | undefined, id: string): Group | null {
   return groups?.find((group) => group.id === id || group.channelWireId === id) ?? null;
-}
-
-export function writableJoinedThread(
-  groups:
-    | readonly (GroupChatAccess & { readonly threadIds: readonly string[] })[]
-    | null
-    | undefined,
-  threadId: string,
-): boolean {
-  return isWritableJoinedGroup(groups?.find((each) => each.threadIds.includes(threadId)));
 }
 
 /** The lanes the server says a stream takes. A DM or an agent's chat never offers New post. */
@@ -471,14 +455,11 @@ export function createConversationWrites(options: {
 
 export function fileCommentSendState(input: {
   readonly enabled: boolean;
-  readonly joined: boolean;
   readonly objectId: string | null;
   readonly readObjectId: string | null | undefined;
   readonly draftObjectId: string | null;
-  readonly access?: "read-write" | "read-only";
 }): { readonly canShow: boolean; readonly canSend: boolean; readonly replaced: boolean } {
-  const canShow =
-    input.enabled && input.objectId !== null && (!input.joined || input.access === "read-write");
+  const canShow = input.enabled && input.objectId !== null;
   const replaced =
     input.draftObjectId !== null &&
     (input.objectId !== input.draftObjectId ||

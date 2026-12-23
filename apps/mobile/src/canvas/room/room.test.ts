@@ -34,17 +34,12 @@ describe("a connected canvas Room", () => {
 
   it("belongs to one open sign-in and owner workspace activation", () => {
     const signIn = { isCurrent: () => true };
-    const home = { workspaceId: "home", instance: 3, joined: false, isOpen: () => true };
+    const home = { workspaceId: "home", instance: 3, isOpen: () => true };
     expect(currentHome(room, signIn, home)).toBe(true);
     expect(currentHome(room, null, home)).toBe(false);
     expect(currentHome(room, { isCurrent: () => false }, home)).toBe(false);
     expect(currentHome(room, signIn, null)).toBe(false);
-    for (const change of [
-      { workspaceId: "elsewhere" },
-      { instance: 4 },
-      { joined: true },
-      { isOpen: () => false },
-    ])
+    for (const change of [{ workspaceId: "elsewhere" }, { instance: 4 }, { isOpen: () => false }])
       expect(currentHome(room, signIn, { ...home, ...change })).toBe(false);
   });
 
@@ -62,8 +57,6 @@ describe("a connected canvas Room", () => {
       { kind: "dm" },
       { type: "posts" },
       { type: "both" },
-      { access: "read-only" },
-      { access: "read-write" },
     ];
     for (const change of changes) expect(roomGroup(room, [{ ...group, ...change }])).toBeNull();
     expect(roomGroup(room, [{ ...group, fileFolder: undefined }])).toBeNull();

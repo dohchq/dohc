@@ -71,7 +71,6 @@ vi.mock("../server/binaryFiles", () => ({
 }));
 vi.mock("../server/pictureFiles", () => ({ pictureFiles: { open: world.open } }));
 vi.mock("../server/phoneShareLinks", () => ({}));
-vi.mock("../server/phoneWrites", () => ({ writesIn: () => false }));
 vi.mock("../server/workspaceData", () => ({ views: {} }));
 vi.mock("../workspace/ListStates", () => ({
   ScreenFailure: ({ onRetry }: { onRetry?: () => void }) => {

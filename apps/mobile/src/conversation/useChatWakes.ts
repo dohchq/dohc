@@ -39,18 +39,10 @@ export function useChatWakes(
 } {
   const { wakes, data } = useAccountStores();
   const workspaceId = data?.workspaceId ?? null;
-  const joined = data?.joined === true;
   const [held] = useState(screenWant);
   const kept = useRef<{ readonly wakes: ChatWakes; readonly key: string } | null>(null);
   useEffect(() => {
-    if (
-      !wakes ||
-      workspaceId === null ||
-      joined ||
-      target === null ||
-      threads === null ||
-      !visible
-    ) {
+    if (!wakes || workspaceId === null || target === null || threads === null || !visible) {
       held.release();
       kept.current = null;
       return;
@@ -64,7 +56,7 @@ export function useChatWakes(
       return;
     held.want(wakes, workspaceId, target, threads);
     kept.current = { wakes, key };
-  }, [held, wakes, workspaceId, joined, target, threads, visible, content]);
+  }, [held, wakes, workspaceId, target, threads, visible, content]);
   useEffect(
     () => () => {
       held.release();

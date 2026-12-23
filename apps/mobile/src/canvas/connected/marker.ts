@@ -83,7 +83,6 @@ export function canvasView(id: string, objectId: string): View<Marker> {
   }
   return {
     id: `canvas:${id}:${objectId}`,
-    ownerOnly: true,
     mustConfirm: true,
     codec: Marker.refine((value) => value.status !== "ready" || value.layout.id === id),
     affectedBy: ({ files }) =>

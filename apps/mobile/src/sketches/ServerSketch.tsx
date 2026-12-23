@@ -34,7 +34,6 @@ import {
   saveSketch,
   type SketchScene,
 } from "../server/phoneSketches";
-import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { useLatest } from "../useLatest";
@@ -147,7 +146,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     viewState.value && viewState.value.kind !== "sketch" ? viewState.value.kind : null;
   const remoteGone = activeScene !== null && refusal !== null;
   const conflictReadOnly = activeScene?.readOnly === true;
-  const writable = writesIn(data) && !isCanvasFile(path);
+  const writable = data !== null && !isCanvasFile(path);
   const editable = writable && !conflictReadOnly && !mutating;
 
   // What this sketch kept unsaved on the phone, read once for each web view. A scene waits for it, so nothing is posted
@@ -280,10 +279,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   );
 
   useEffect(() => {
-    if (data?.joined && refusal !== null) {
-      if (latchedScene !== null) setLatchedScene(null);
-      return;
-    }
     if (!checkedMountRef.current) {
       checkedMountRef.current = true;
       if (data?.state(sketchView).loading) return;

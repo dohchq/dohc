@@ -2,7 +2,6 @@ import { marker, type ArrangeCanvas } from "@dohc/workspace-contracts/canvas";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { fileWriteOperations } from "../../server/fileWrites";
-import { writesIn } from "../../server/phoneWrites";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import { connectedCanvases, type CanvasCard, type ConnectedCanvas } from "./model";
 
@@ -43,7 +42,7 @@ export async function changeWidget(
   input: Model<typeof ArrangeCanvas>,
   allowed = () => true,
 ): Promise<Result> {
-  const current = () => allowed() && writesIn(data) && data.isOpen() && signIn.isCurrent();
+  const current = () => allowed() && data.isOpen() && signIn.isCurrent();
   const home = connectedCanvases(data, signIn);
   const read = () => home.snapshot().canvases.find((entry) => entry.id === input.id);
   if (!current()) return { status: "closed" };

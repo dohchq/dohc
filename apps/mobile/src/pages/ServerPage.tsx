@@ -54,7 +54,6 @@ import {
   readDocumentRecordLinks,
 } from "../server/phoneDocumentCollections";
 import { offerFileShareLink } from "../server/phoneShareLinks";
-import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -432,9 +431,8 @@ function PageScreen(props: {
       `window.__dohcSetPropertyContext?.(${JSON.stringify({ fields: propertyFields, relationLabels, linked: Object.keys(relationPaths) })}); true;`,
     );
   }, [painted, propertyFields, relationLabels, relationPaths]);
-  // A joined workspace's records aren't looked up: its owner's server answers only the owner.
   useEffect(() => {
-    if (!data || data.joined || relationIds.length === 0) {
+    if (!data || relationIds.length === 0) {
       setRelationPaths({});
       return;
     }
@@ -976,7 +974,7 @@ function PageScreen(props: {
     }
   }, [feedState.reach, liveState.phase, liveState.reason, live]);
 
-  const canShareLink = writesIn(data) && !deleted;
+  const canShareLink = data !== null && !deleted;
   const shareLink = () => {
     if (!data || !canShareLink) return;
     void offerFileShareLink({
@@ -993,8 +991,7 @@ function PageScreen(props: {
 
   const lostReason = liveState.phase === "lost" ? liveState.reason : null;
   const liveStrip =
-    liveState.phase === "refused" &&
-    (liveState.reason !== "read-only" || liveState.shown || liveState.unsent) ? (
+    liveState.phase === "refused" ? (
       <Strip
         theme={theme}
         icon="lock"

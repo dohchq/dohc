@@ -16,22 +16,20 @@ import type {
 
 // What the agent editor sends for one Save, worked out from the agent as the server last answered and the person's
 // draft. The server checks each change again: the agent is this account's, a reach names only workspaces the account
-// owns or joined, never Edit in a joined one, and it names the roster revision it was chosen from.
+// owns, and it names the roster revision it was chosen from.
 
 export type Reach = "none" | ReachLevel;
 
 // The server's PERSONAL_AGENT_REACH_LIMIT. It refuses more.
 export const REACH_LIMIT = 20;
-export const OWNED_LEVELS: readonly Reach[] = ["none", "view", "comment", "edit"];
-// A joined workspace takes no Collection change from an agent, so it offers no Edit.
-export const JOINED_LEVELS: readonly Reach[] = ["none", "view", "comment"];
+export const LEVELS: readonly Reach[] = ["none", "view", "comment", "edit"];
 
 export interface AgentDraft {
   readonly name: string;
   readonly hue: AgentHue;
   /** The roster revision the choices were made against. */
   readonly revision: number;
-  /** The levels chosen here, by workspace. An ended membership takes only "none", its Remove. */
+  /** The levels chosen here, by workspace. One the account doesn't own takes only "none", its Remove. */
   readonly choices: ReadonlyMap<string, Reach>;
 }
 
@@ -54,19 +52,17 @@ export const withLevel = (
   choices: new Map(draft.revision === roster.revision ? draft.choices : []).set(workspaceId, level),
 });
 
-/** The level a workspace's row shows: Edit in a joined workspace acts as Comment, as on the desktop. */
-export function levelOf(agent: PersonalAgent, workspace: RosterWorkspace): Reach {
-  const level = agent.reach.find((entry) => entry.workspaceId === workspace.workspaceId)?.level;
-  if (!level) return "none";
-  return workspace.role !== "owner" && level === "edit" ? "comment" : level;
-}
+/** The level a workspace's row shows. */
+export const levelOf = (agent: PersonalAgent, workspace: RosterWorkspace): Reach =>
+  agent.reach.find((entry) => entry.workspaceId === workspace.workspaceId)?.level ?? "none";
 
 /** The editor's view of a draft against the roster as it stands. */
 export function agentForm(agent: PersonalAgent, roster: PersonalRoster, draft: AgentDraft) {
   // Choices from an older roster no longer say what the agent holds, so they drop.
   const choices = draft.revision === roster.revision ? draft.choices : new Map<string, Reach>();
-  const listed = roster.workspaces.filter((workspace) => workspace.role !== "ended");
-  // An ended membership the agent still reaches waits for its Remove; until then its entry stays as the agent holds it.
+  const owned = roster.workspaces.filter((workspace) => workspace.role === "owner");
+  // A workspace the agent still names but the account doesn't own waits for its Remove; until then its entry stays as
+  // the agent holds it.
   const ended = roster.workspaces.filter(
     (workspace) =>
       workspace.role === "ended" &&
@@ -80,13 +76,11 @@ export function agentForm(agent: PersonalAgent, roster: PersonalRoster, draft: A
   const chosen = (workspace: RosterWorkspace): Reach =>
     choices.get(workspace.workspaceId) ?? levelOf(agent, workspace);
   const reachChanged =
-    removed.size > 0 || listed.some((workspace) => chosen(workspace) !== levelOf(agent, workspace));
+    removed.size > 0 || owned.some((workspace) => chosen(workspace) !== levelOf(agent, workspace));
   const name = nameFor(draft.name, agent, roster);
   return {
-    owned: listed.filter((workspace) => workspace.role === "owner"),
-    joined: listed.filter((workspace) => workspace.role !== "owner"),
+    owned,
     ended: ended.filter((workspace) => !removed.has(workspace.workspaceId)),
-    listedCount: listed.length,
     chosen,
     dirty: !("name" in name) || name.name !== agent.name || draft.hue !== agent.hue || reachChanged,
     /** The changes one Save sends, in order, or why it can't. */
@@ -102,9 +96,9 @@ export function agentForm(agent: PersonalAgent, roster: PersonalRoster, draft: A
       const changes: AgentChange[] = [];
       // Reach goes first, while the roster is at the revision it was chosen from: a rename moves it on.
       if (reachChanged) {
-        const shown = new Set(listed.map((workspace) => workspace.workspaceId));
+        const shown = new Set(owned.map((workspace) => workspace.workspaceId));
         const reach: ReachEntry[] = [
-          ...listed.flatMap((workspace) => {
+          ...owned.flatMap((workspace) => {
             const level = chosen(workspace);
             return level === "none" ? [] : [{ workspaceId: workspace.workspaceId, level }];
           }),

@@ -13,7 +13,6 @@ import type {
 import {
   createNoticeTargets,
   noticeAction,
-  candidateOf,
   replyCandidate,
   targetKey,
   type TargetRead,
@@ -41,7 +40,6 @@ const trip: AccountWorkspace = {
   name: "Trip",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const listed = (
   workspaces: readonly AccountWorkspace[] = [trip],
@@ -121,12 +119,6 @@ describe("which Notice offers Reply", () => {
       expect(actionFor(mention, verified, { list })).toEqual({ kind: "pending" });
       expect(replyCandidate(mention, list)).toBeNull();
     }
-  });
-
-  it("offers no reply or answer in a workspace the account joined, which the phone only reads", () => {
-    const list = listed([{ ...trip, role: "member" }]);
-    expect(replyCandidate(mention, list)).toBeNull();
-    expect(candidateOf(mention, list)).toBeNull();
   });
 });
 

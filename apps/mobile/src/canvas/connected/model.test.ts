@@ -80,8 +80,8 @@ function fixture() {
   server.on("POST", prefix + "listFiles", files());
   server.on("POST", prefix + "groupsFull", chats(group));
   server.on("POST", prefix + "readText", read(layout));
-  function open(role: "owner" | "member" = "owner", sleep?: () => Promise<void>) {
-    const data = createWorkspaceData({ signIn, workspaceId: "home", role, cache, sleep });
+  function open(sleep?: () => Promise<void>) {
+    const data = createWorkspaceData({ signIn, workspaceId: "home", cache, sleep });
     const model = connectedCanvases(data, signIn);
     const close = model.subscribe(() => {});
     return { data, model, close, rows: () => model.snapshot().canvases };
@@ -716,16 +716,8 @@ it("rejects archived, incomplete, malformed and inaccessible entries", async () 
   expect(rows()).toEqual([{ id, status: "room-unavailable", title: layout.title }]);
 });
 
-it("never reads a joined home or exposes an old sign-in, stopped store or cached binding", async () => {
+it("never exposes an old sign-in, stopped store or cached binding", async () => {
   const { open, server, current, cache, signIn } = fixture();
-  const joined = open("member");
-  await joined.model.refresh();
-  expect(joined.model.snapshot()).toMatchObject({
-    status: "unavailable",
-    workspaceId: null,
-    instance: null,
-  });
-  expect(server.calls).toHaveLength(0);
   const first = open();
   await expect.poll(() => first.rows()[0]?.status).toBe("ready");
   expect(
@@ -841,7 +833,7 @@ it.each<[string, Answer]>([
   ["busy", { status: 503 }],
 ])("keeps an open Room usable while the server is %s, until a refusal", async (_how, down) => {
   const { open, server } = fixture();
-  const { data, model, rows, close } = open("owner", async () => {});
+  const { data, model, rows, close } = open(async () => {});
   await expect.poll(() => rows()[0]?.status).toBe("ready");
   const pin = {
     workspaceId: data.workspaceId,
@@ -942,7 +934,7 @@ it.each(["refresh", "create"])(
     const { open, server, signIn } = fixture();
     let waits = 0;
     const held = deferred<void>();
-    const { model, data, rows } = open("owner", async () => {
+    const { model, data, rows } = open(async () => {
       if (++waits === FEED_FAILURES_SHOWN) await held.promise;
     });
     await expect.poll(() => rows()[0]?.status).toBe("ready");
@@ -1141,15 +1133,10 @@ it("retries the same intent after losing a reply, then only rereads until the ex
   data.stop();
 });
 
-it("does not create in a joined workspace or follow a reply into another home", async () => {
+it("does not follow a reply into another home", async () => {
   const { server, open, signIn, current } = fixture();
-  const member = open("member");
   const args = { title: "Fair", requestId: id };
   const route = prefix + "createCanvas";
-  expect(await canvasCreation(member.data, signIn, args)()).toBe("closed");
-  expect(server.calls.some((c) => c.path === route)).toBe(false);
-  member.close();
-  member.data.stop();
   const { data, close } = open();
   const reply = deferred<Answer>();
   server.on("POST", route, () => reply.promise);

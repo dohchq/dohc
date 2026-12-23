@@ -15,7 +15,6 @@ import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
 import { ActionPill } from "../notices/ActionPill";
 import { OfflineBand } from "../notices/OfflineBand";
-import { writesIn } from "../server/phoneWrites";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { views } from "../server/workspaceData";
 import type { ChatGroup } from "../server/workspaceReads";
@@ -202,7 +201,7 @@ export function ServerChats() {
   );
   const prefetch = useCallback(
     (row: ChatRowData) => {
-      if (data && !row.workspaceId) prefetchChat(data, row, writesIn(data));
+      if (data && !row.workspaceId) prefetchChat(data, row);
     },
     [data],
   );
@@ -215,7 +214,7 @@ export function ServerChats() {
   }, [data]);
   useEffect(() => {
     if (current && sections && data) {
-      warmUnread(data, sections, writesIn(data));
+      warmUnread(data, sections);
     }
   }, [current, sections, data, warmUnread]);
   return (

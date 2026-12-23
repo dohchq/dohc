@@ -7,20 +7,15 @@ import type { ServerClient } from "./client";
 // connection: it stays in this answer and the socket's protocols, never in the web view, a URL or a log.
 
 export type PageOpen =
-  | ({
+  | {
       readonly status: "ready";
       readonly objectId: string;
       readonly lineageClaimId: string;
       readonly ticket: string;
       readonly limits: NamedLiveBrowserLimits;
-    } & (
-      | { readonly mode: "owner" }
-      | { readonly mode: "named"; readonly session: string; readonly liveWorkspaceId: string }
-    ))
+    }
   | { readonly status: "preparing" }
   | { readonly status: "refused"; readonly reason: string };
-
-const SESSION_DISCRIMINATOR = /^[A-Za-z0-9_-]{12}$/;
 
 function readOpen(body: unknown): PageOpen | null {
   const result = okAnswer(body)?.result;
@@ -32,37 +27,20 @@ function readOpen(body: unknown): PageOpen | null {
   const limits = readLimits(result.editorLimits);
   if (
     result.status !== "ready" ||
+    (result.mode !== undefined && result.mode !== "owner") ||
     !text(result.objectId, 256) ||
     !text(result.lineageClaimId, 256) ||
     !text(result.ticket, 1024) ||
     !limits
   )
     return null;
-  const ready = {
-    status: "ready" as const,
+  return {
+    status: "ready",
     objectId: result.objectId,
     lineageClaimId: result.lineageClaimId,
     ticket: result.ticket,
     limits,
   };
-  if (result.mode === "named") {
-    return typeof result.session === "string" &&
-      SESSION_DISCRIMINATOR.test(result.session) &&
-      text(result.liveWorkspaceId, 256) &&
-      result.liveWorkspaceId.startsWith("named:")
-      ? {
-          ...ready,
-          mode: "named",
-          session: result.session,
-          liveWorkspaceId: result.liveWorkspaceId,
-        }
-      : null;
-  }
-  return (result.mode === undefined || result.mode === "owner") &&
-    result.session === undefined &&
-    result.liveWorkspaceId === undefined
-    ? { ...ready, mode: "owner" }
-    : null;
 }
 
 export function openPage(

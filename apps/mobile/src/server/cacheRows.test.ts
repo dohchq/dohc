@@ -368,7 +368,6 @@ describe("the saved workspace list", () => {
     name: workspaceId,
     canOpen: true,
     showOnPhone,
-    role: "owner",
   });
   const listAnswer = (...workspaces: ReturnType<typeof entry>[]): Answer => ({
     status: 200,
@@ -893,22 +892,22 @@ describe("persistent feed watermark and batched stale writes", () => {
     data.stop();
   });
 
-  it("keeps member-thread onDisk guard active after transient hydration and network failures", async () => {
+  it("keeps an unloaded thread's onDisk guard active after transient hydration and network failures", async () => {
     const server = testServer();
     const disk = keptDisk();
     const signIn = signInTo(server);
-    const scope = cacheScope(signIn, "ws-a", "member");
+    const scope = cacheScope(signIn, "ws-a");
     const first = launch(disk);
     first.files.write(scope, () => ({
       views: [
         saved(
-          "thread:t-file",
-          { kind: "thread", id: "t-file", title: "Comment", access: "read-write", messages: [] },
-          "0.10.0.0123456789abcdef",
+          "thread:t-1",
+          { kind: "thread", id: "t-1", title: "Comment", messages: [] },
+          "0.10.0",
           false,
         ),
       ],
-      watermark: "0.10.0.0123456789abcdef",
+      watermark: "0.10.0",
     }));
     await first.files.flush();
 
@@ -916,42 +915,35 @@ describe("persistent feed watermark and batched stale writes", () => {
       status: 503,
       body: { ok: false, code: "server_busy" },
     });
-    const fileChange = deferred<Answer>();
-    server.on("GET", feedPath("ws-a", "0.10.0.0123456789abcdef"), () => fileChange.promise);
-    server.on("GET", feedPath("ws-a", "0.20.0.0123456789abcdef"), held);
+    const change = deferred<Answer>();
+    server.on("GET", feedPath("ws-a", "0.10.0"), () => change.promise);
+    server.on("GET", feedPath("ws-a", "0.20.0"), held);
 
     const second = launch(disk);
     const data = createWorkspaceData({
       signIn,
       workspaceId: "ws-a",
-      role: "member",
       cache: second.cache,
       // A busy read tries again at once (BUSY_RETRIES), so the failure lands here without real waits.
       sleep: async () => {},
     });
     data.resume();
-    await vi.waitFor(() =>
-      expect(count(server, feedPath("ws-a", "0.10.0.0123456789abcdef"))).toBe(1),
-    );
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.10.0"))).toBe(1));
 
     // Hydrate fails transiently AND network fallback fails with 503.
     disk.cache.failReads = /WHERE scope = \? AND view_id = \?/;
-    const close = data.subscribe(views.thread("t-file"), () => {});
-    await vi.waitFor(() => expect(data.state(views.thread("t-file")).failures).toBe(1));
+    const close = data.subscribe(views.thread("t-1"), () => {});
+    await vi.waitFor(() => expect(data.state(views.thread("t-1")).failures).toBe(1));
     close();
     disk.cache.failReads = null;
 
-    // A file change must still mark the unloaded member thread stale on disk before advancing the watermark.
-    fileChange.resolve(
-      feed({ cursor: "0.20.0.0123456789abcdef", changed: { files: ["object-a"] } }),
-    );
-    await vi.waitFor(() =>
-      expect(count(server, feedPath("ws-a", "0.20.0.0123456789abcdef"))).toBe(1),
-    );
+    // A change to the thread must still mark it stale on disk, unloaded, before advancing the watermark.
+    change.resolve(feed({ cursor: "0.20.0", changed: { chats: ["t-1"] } }));
+    await vi.waitFor(() => expect(count(server, feedPath("ws-a", "0.20.0"))).toBe(1));
     await second.files.flush();
     data.stop();
 
-    const restored = await launch(disk).files.readView(scope, "thread:t-file");
+    const restored = await launch(disk).files.readView(scope, "thread:t-1");
     expect(restored?.stale).toBe(true);
   });
 

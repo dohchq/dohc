@@ -88,10 +88,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
   const state = useSyncExternalStore(alerts.subscribe, alerts.state);
   const now = useAlertsNow(state);
   const ownedShown = useMemo(
-    () =>
-      workspaces.status === "ready"
-        ? workspaces.workspaces.filter((w) => w.role === "owner" && w.showOnPhone)
-        : [],
+    () => (workspaces.status === "ready" ? workspaces.workspaces.filter((w) => w.showOnPhone) : []),
     [workspaces],
   );
 

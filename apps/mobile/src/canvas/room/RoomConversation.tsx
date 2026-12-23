@@ -2,7 +2,6 @@ import { useMemo } from "react";
 import { View } from "react-native";
 import { useAccountStores } from "../../account/AccountProvider";
 import { OwnerWritableStream, RoomStatus } from "../../conversation/ServerConversation";
-import { canWriteGroupChat } from "../../server/phoneWrites";
 import { views } from "../../server/workspaceData";
 import { useView } from "../../workspace/useView";
 import { currentHome, roomGroup, roomName, type RoomBinding } from "./room";
@@ -27,12 +26,7 @@ export function RoomConversation(room: RoomBinding & { readonly revalidating?: b
     );
   }
   const value = stream.state.value;
-  if (
-    value.kind !== "stream" ||
-    value.groupId !== group.id ||
-    value.groupKind !== "group" ||
-    !canWriteGroupChat(data, group)
-  )
+  if (value.kind !== "stream" || value.groupId !== group.id || value.groupKind !== "group")
     return <RoomStatus />;
   return (
     <View

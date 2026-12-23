@@ -1,4 +1,3 @@
-import type { WorkspaceRole } from "../server/api";
 import type { ScopedEnds } from "../pages/pageLive";
 import type { Account, SignIn } from "../server/account";
 import { requestGenerations, ServerError, shownProblem, type Fetch } from "../server/client";
@@ -160,7 +159,7 @@ export interface AppsState {
   readonly serverReads: number;
 }
 
-type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot" | "member">;
+type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot">;
 
 const sameApp = (a: PhoneApp, b: PhoneApp) =>
   a.publicationId === b.publicationId &&
@@ -169,13 +168,7 @@ const sameApp = (a: PhoneApp, b: PhoneApp) =>
   a.sourceRevision === b.sourceRevision &&
   a.approved === b.approved &&
   a.audience === b.audience &&
-  a.createdAtMs === b.createdAtMs &&
-  (a.member === b.member ||
-    (a.member !== null &&
-      b.member !== null &&
-      a.member.name === b.member.name &&
-      a.member.author === b.member.author &&
-      a.member.consent === b.member.consent));
+  a.createdAtMs === b.createdAtMs;
 
 const sameList = <T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean) =>
   a.length === b.length && a.every((item, index) => same(item, b[index]!));
@@ -202,12 +195,11 @@ export interface WorkspaceApps {
   isLive(): boolean;
   approve(
     app: Pick<PhoneApp, "publicationId" | "authorityRevision"> & {
-      readonly scopeDigest?: string | null;
       readonly restorable?: boolean;
       readonly expectedApprovedPublicationId?: string | null;
     },
   ): Promise<void>;
-  /** The app, and each other approved copy the last catalog lists for its root folder unless it is a Member app. */
+  /** The app, and each other approved copy the last catalog lists for its root folder. */
   copiesToRevoke(app: RevokedApp): readonly string[];
   /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
   revoke(app: RevokedApp): Promise<void>;
@@ -225,7 +217,6 @@ export function createWorkspaceApps(options: {
   readonly cache: ReadCache;
   readonly ends: Pick<ScopedEnds, "add">;
   readonly fetch: Fetch;
-  readonly role?: WorkspaceRole;
   /** Whether the workspace's store this one belongs to is still open. */
   readonly open?: () => boolean;
 }): WorkspaceApps {
@@ -235,7 +226,7 @@ export function createWorkspaceApps(options: {
   const operations = appOperations(signIn.client, workspaceId, signal);
   const reads = requestGenerations();
   const listeners = new Set<() => void>();
-  const saved = cachedList(options.cache, signIn, workspaceId, views.apps, options.role);
+  const saved = cachedList(options.cache, signIn, workspaceId, views.apps);
   let state: AppsState = {
     apps: saved.value(),
     unsent: [],
@@ -253,8 +244,6 @@ export function createWorkspaceApps(options: {
     ...catalog
       .filter(
         (entry) =>
-          !app.member &&
-          !entry.member &&
           entry.approved &&
           entry.appRoot === app.appRoot &&
           entry.publicationId !== app.publicationId,
@@ -336,8 +325,7 @@ export function createWorkspaceApps(options: {
             !entry ||
             !baseline ||
             entry.authorityRevision !== baseline.authorityRevision ||
-            entry.approved !== baseline.approved ||
-            entry.member?.consent !== baseline.member?.consent
+            entry.approved !== baseline.approved
           ) {
             dropReview(id);
             dropped = true;
@@ -450,7 +438,6 @@ export function createWorkspaceApps(options: {
       runner.end(mine(app.publicationId));
       try {
         await operations.revoke(app.publicationId);
-        if (app.member) return;
         const siblings = copiesToRevoke(app, await operations.list()).slice(1);
         runner.end((scope) => siblings.some((id) => mine(id)(scope)));
         for (const id of siblings) await operations.revoke(id);

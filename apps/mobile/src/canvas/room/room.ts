@@ -1,6 +1,5 @@
 import { z } from "zod";
 import type { SignIn } from "../../server/account";
-import { writesIn } from "../../server/phoneWrites";
 import type { WorkspaceData } from "../../server/workspaceData";
 import type { ChatGroup, MissingChat, StreamLanes } from "../../server/workspaceReads";
 
@@ -27,12 +26,11 @@ export function roomName(room: RoomBinding, name: string) {
 export function currentHome(
   room: RoomBinding,
   signIn: Pick<SignIn, "isCurrent"> | null,
-  data: Pick<WorkspaceData, "workspaceId" | "instance" | "joined" | "isOpen"> | null,
+  data: Pick<WorkspaceData, "workspaceId" | "instance" | "isOpen"> | null,
 ) {
   return (
     signIn?.isCurrent() === true &&
     data?.isOpen() === true &&
-    writesIn(data) &&
     data.workspaceId === room.workspaceId &&
     data.instance === room.instance
   );
@@ -44,8 +42,7 @@ export function roomGroup(room: RoomBinding, groups: readonly ChatGroup[] | null
   return group?.kind === "group" &&
     group.type === "chat" &&
     group.channelWireId === room.roomId &&
-    group.fileFolder === `canvas-${room.canvasId}` &&
-    group.access === undefined
+    group.fileFolder === `canvas-${room.canvasId}`
     ? group
     : null;
 }

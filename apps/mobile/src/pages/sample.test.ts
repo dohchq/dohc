@@ -25,7 +25,7 @@ function open(client: ReturnType<typeof createSampleClient>, path: string) {
 
 describe("the sample's packing list", () => {
   it("opens live, saves each edit, and keeps the edits for the next open", async () => {
-    const client = createSampleClient(ORIGIN, samplePageOps(null), createSampleRelay("sample"));
+    const client = createSampleClient(ORIGIN, samplePageOps, createSampleRelay("sample"));
     const first = open(client, LIVE_PAGE);
     await vi.waitFor(() => expect(first.live.state().facts?.status).toBe("live"));
     expect(yDocToMarkdown(first.provider().doc)).toBe(written);

@@ -2,14 +2,11 @@ import { describe, expect, it } from "vitest";
 import { createAccount } from "../server/account";
 import {
   A,
-  appServer,
   ACTION,
   answerLaunch,
   B,
   grantAnswer,
   HANDOFF,
-  memberPage,
-  memberVersion,
   page,
   signedIn,
   version,
@@ -35,7 +32,7 @@ function setup(
     ends?: ScopedEnds;
   } = {},
 ) {
-  const server = appServer();
+  const server = testServer();
   const signIn = options.signIn ?? signedIn(server);
   const runner = createAppRunner();
   const apps = createWorkspaceApps({
@@ -106,7 +103,7 @@ describe("a launch", () => {
 describe("teardown", () => {
   it("ends the app before Sign out's delete, and at a 401", async () => {
     for (const end of ["sign-out", "401"] as const) {
-      const server = appServer();
+      const server = testServer();
       serveSessionEnd(server);
       const stored = { origin: server.origin, token: "tok", userId: "u-1", email: "a@example.com" };
       const runner = createAppRunner();
@@ -159,25 +156,19 @@ describe("teardown", () => {
     expect(apps.state().apps).toEqual([version(A)]);
   });
 
-  it("revokes every approved version of the person's own app a fresh catalog lists, and only the Member app asked", async () => {
+  it("revokes every approved version of the person's own app a fresh catalog lists", async () => {
     const C = "c".repeat(64);
-    const D = "d".repeat(64);
     const E = "e".repeat(64);
     const listed = (eApproved: boolean) =>
       page([
         version(A, false, "events/signup", "owner"),
         version(B, true),
-        version(E, eApproved, "events/signup", "workspace"),
+        version(E, eApproved, "events/signup", "owner"),
         version(C, true, "trip"),
       ]);
     const revoked = async (app: ReturnType<typeof version>, ...answers: Answer[]) => {
       const { server, apps } = setup();
       server.on("POST", "/sync/ws-1/ops/apps", listed(false), listed(true));
-      server.on(
-        "POST",
-        "/sync/ws-1/ops/memberApps",
-        memberPage([memberVersion(D, "current", true)]),
-      );
       await apps.refresh();
       server.on("POST", "/sync/ws-1/ops/appRevoke", ...answers);
       const outcome = await apps.revoke(app).then(
@@ -202,9 +193,6 @@ describe("teardown", () => {
     });
     expect((await revoked(version(B), done)).sent).toEqual([B, E]);
     expect((await revoked(version(C, false, "events/signup"), done)).sent).toEqual([C, B, E]);
-    const member = await revoked(memberVersion(D, "current", true), done);
-    expect(member.sent).toEqual([D]);
-    expect(member.readAfter).toBe(true);
     const unread = setup();
     unread.server.on("POST", "/sync/ws-1/ops/apps", { status: 503 });
     unread.server.on("POST", "/sync/ws-1/ops/appRevoke", done);

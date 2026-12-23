@@ -31,7 +31,6 @@ import { useCanvasSession } from "../canvas/CanvasSession";
 import { useLatest } from "../useLatest";
 import { ProblemLine } from "../account/ProblemLine";
 import { outsideLink } from "../apps/appNavigation";
-import { offerLink } from "../apps/offerLink";
 import { openWebLink } from "../openWebLink";
 import { useBackCloses } from "../backCloses";
 import { choose, confirm } from "../confirm";
@@ -105,7 +104,6 @@ export function CollectionScreen() {
     ((ticket !== undefined || opened) &&
       (!opened ||
         ticket !== opened.ticket ||
-        data.joined ||
         opened.instance !== data.instance ||
         opened.workspaceId !== data.workspaceId))
   )
@@ -825,7 +823,6 @@ function FieldValue(props: {
   const theme = useTheme();
   const router = useRouter();
   const { origin } = useSignIn();
-  const { data } = useAccountStores();
   const shown = shownValue(
     props.field,
     props.record.values[props.field.fieldId],
@@ -889,7 +886,7 @@ function FieldValue(props: {
         <Pressable
           android_ripple={ripple(theme)}
           style={({ pressed }) => [styles.linkTarget, pressOpacity(pressed, 0.7)]}
-          onPress={() => (data?.role === "owner" ? openWebLink(allowed) : offerLink(allowed))}
+          onPress={() => openWebLink(allowed)}
           accessibilityRole="link"
         >
           <Text style={[styles.value, styles.link, { color: theme.accent }]}>{shown.url}</Text>

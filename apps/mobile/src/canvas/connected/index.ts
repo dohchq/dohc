@@ -26,12 +26,7 @@ export function useConnectedCanvases(): Inventory & Reads {
     workspaces.status === "ready" &&
     workspaces.workspaces.find((w) => w.workspaceId === currentWorkspaceId);
   const selected =
-    !loading &&
-    home &&
-    home.role === "owner" &&
-    home.canOpen &&
-    home.showOnPhone &&
-    home.workspaceId === data?.workspaceId
+    !loading && home && home.canOpen && home.showOnPhone && home.workspaceId === data?.workspaceId
       ? data
       : null;
   const model = useMemo(() => connectedCanvases(selected, signIn), [selected, signIn]);

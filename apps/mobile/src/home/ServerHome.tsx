@@ -57,7 +57,6 @@ import type { QueuedCapture } from "../server/captureQueue";
 import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
-import { writesIn } from "../server/phoneWrites";
 import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
 import { useExpectSketch } from "../sketches/useExpectSketch";
@@ -92,9 +91,9 @@ import { SpringPressable } from "../SpringPressable";
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const nothing = () => () => undefined;
 
-// All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder or Member
-// app (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections,
-// and last its other files.
+// All work in a signed-in build, in the desktop Home's order: the open workspace's apps, one row per root folder
+// (homeModel.ts); then its pages, in the folders that hold them, then its sketches, its transactional Collections, and
+// last its other files.
 // A page opens to read; a folder opens in place; an approved app opens, and one that waits for a review opens its
 // review (useOpenApp.ts); a Collection opens its records; other files open in the binary viewer.
 // The list reads again when the feed reports a file change.
@@ -339,10 +338,10 @@ function Files({
   );
   const docCollectionPaths = useMemo(
     () =>
-      !data?.joined && docCollectionsState.value?.length
+      docCollectionsState.value?.length
         ? new Set(docCollectionsState.value.map((c) => c.path))
         : undefined,
-    [data?.joined, docCollectionsState.value],
+    [docCollectionsState.value],
   );
   const { canvases, deleted } = useCanvasSession().home;
   const names = useMemo(() => canvasNames({ canvases, deleted }), [canvases, deleted]);
@@ -361,7 +360,7 @@ function Files({
   );
   const canOpenSketch = data !== null;
   const canCreateSketch =
-    writesIn(data) && rows !== null && !state.fromCache && state.problem === null;
+    data !== null && rows !== null && !state.fromCache && state.problem === null;
   useEffect(() => () => createAbort.current?.abort(), []);
   const toggle = useCallback((set: typeof setExpanded, key: string) => {
     haptics.tick();
@@ -656,7 +655,7 @@ function Files({
             />
           );
         case "unsent":
-          return <UnsentRow name={appName({ appRoot: item.appRoot, member: null })} />;
+          return <UnsentRow name={appName(item)} />;
         case "file":
           return (
             <Row
@@ -775,8 +774,7 @@ const NO_LIST: readonly never[] = [];
 
 /**
  * An app, which opens once approved, with its review on a button of its own and its newer version's review on Update,
- * and otherwise opens its review, or its newer version's, and says that it waits for one. A Member app shows who made
- * it.
+ * and otherwise opens its review, or its newer version's, and says that it waits for one.
  */
 const AppRow = memo(function AppRow(props: {
   app: PhoneApp;
@@ -793,11 +791,6 @@ const AppRow = memo(function AppRow(props: {
   const opens = props.app.approved;
   const app = opens ? props.app : (update ?? props.app);
   const state = appState(app, approvedBefore);
-  const made = app.member
-    ? app.member.author
-      ? appWords.sharedBy(app.member.author)
-      : appWords.sharedByMember
-    : null;
   const main = (
     <RowPressable
       onPressIn={opens ? undefined : () => onPressIn(app.publicationId)}
@@ -810,28 +803,23 @@ const AppRow = memo(function AppRow(props: {
         pressFill(theme, pressed),
       ]}
       accessibilityRole="button"
-      accessibilityLabel={[name, made, note, state].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, note, state].filter(Boolean).join(", ")}
     >
       <AppWindow size={18} color={theme.ink} strokeWidth={1.9} />
       <View style={styles.names}>
         <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
           {name}
         </Text>
-        {made ? (
-          <Text style={[styles.made, { color: theme.subtle }]} numberOfLines={1}>
-            {made}
-          </Text>
-        ) : null}
         {note ? (
-          <Text style={[styles.made, { color: theme.subtle }]} numberOfLines={1}>
+          <Text style={[styles.note, { color: theme.subtle }]} numberOfLines={1}>
             {note}
           </Text>
         ) : null}
       </View>
       {state ? (
         <Text
-          style={[made || note ? styles.state : styles.detail, { color: theme.accent }]}
-          numberOfLines={made || note ? 2 : 1}
+          style={[note ? styles.state : styles.detail, { color: theme.accent }]}
+          numberOfLines={note ? 2 : 1}
         >
           {state}
         </Text>
@@ -883,7 +871,7 @@ function UnsentRow({ name }: { name: string }) {
         <Text style={[styles.name, { color: theme.muted }]} numberOfLines={1}>
           {name}
         </Text>
-        <Text style={[styles.made, { color: theme.subtle }]}>{appWords.notSent}</Text>
+        <Text style={[styles.note, { color: theme.subtle }]}>{appWords.notSent}</Text>
       </View>
     </View>
   );
@@ -997,7 +985,7 @@ const styles = StyleSheet.create({
   detail: { flex: 1, fontSize: 15, textAlign: "right" },
   names: { flex: 1, paddingVertical: 4 },
   state: { maxWidth: "45%", fontSize: 15, textAlign: "right" },
-  made: { fontSize: 15 },
+  note: { fontSize: 15 },
   app: { paddingLeft: 32 },
   appOpens: { flex: 1, paddingRight: 4 },
   update: {

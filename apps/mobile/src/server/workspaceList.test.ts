@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { type AccountWorkspace } from "./api";
 import { createServerClient } from "./client";
 import { deferred, testServer, type Answer } from "./testServer";
-import { createWorkspaceList, isJoined, workspaceGroups } from "./workspaceList";
+import { createWorkspaceList } from "./workspaceList";
 
 const listed = (...workspaces: AccountWorkspace[]): Answer => ({
   status: 200,
@@ -13,14 +13,12 @@ const A: AccountWorkspace = {
   name: "Trip",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const B: AccountWorkspace = {
   workspaceId: "ws-b",
   name: "Budget",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const changed = (workspaceId: string, showOnPhone: boolean): Answer => ({
   status: 200,
@@ -129,15 +127,5 @@ describe("a read again", () => {
     list.reload();
     await vi.waitFor(() => expect(told).toHaveBeenCalledOnce());
     expect(list.state()).toMatchObject({ workspaces: [A, { ...B, name: "Costs" }] });
-  });
-});
-
-describe("the list's groups", () => {
-  it("puts the account's own workspaces first and those it joined after, and tells a joined one apart", () => {
-    const joined: AccountWorkspace = { ...B, workspaceId: "ws-c", role: "admin" };
-    expect(workspaceGroups([joined, A, B])).toEqual({ own: [A, B], shared: [joined] });
-    expect(isJoined([A, joined], "ws-c")).toBe(true);
-    expect(isJoined([A, joined], "ws-a")).toBe(false);
-    expect(isJoined([A], "ws-missing")).toBe(false);
   });
 });
