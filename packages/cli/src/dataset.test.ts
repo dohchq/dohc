@@ -3,7 +3,6 @@ import { executeCli } from "./index";
 import { parseCliResult } from "./protocol";
 import {
   DatasetRequest,
-  DatasetAdminRequest,
   DatasetResult,
   DesktopDatasetRequest,
   type DesktopDatasetResult,
@@ -167,7 +166,6 @@ describe("dataset CLI", () => {
     ]) {
       expect(DesktopDatasetRequest.parse(request)).toEqual(request);
       expect(DatasetRequest.safeParse(request).success).toBe(false);
-      expect(DatasetAdminRequest.safeParse(request).success).toBe(false);
     }
   });
 

@@ -404,24 +404,23 @@ The ordinary recipient log route reserves `browser-chat` for these server-assign
 
 `POST /api/named-chat/messages/delete` deletes one message. Send `{shareId, threadId, messageId}`.
 It answers `{shareId, deleted: {messageId, threadId, deletedAtMs}}`, and the same answer again on a retry.
-It works only on a workspace member's share. The owner and an admin delete any message they can read. A member deletes only messages the relay admitted for their account.
-The share's level does not matter: a member at View still deletes their own message.
+It works only on the owner's page (`shareId: owner:<workspace>`), for any message the owner can read.
 Every refusal, including another share's recipient, receives 404, so the answer never confirms a message the caller cannot delete.
 The relay replaces the message with a tombstone and removes every Notice of it. People who already read it may keep a copy.
 
 `POST /api/named-chat/wakes` reads where the agents an owner's post woke stand. Only the owner's page (`shareId: owner:<workspace>`) sends it, with `{shareId, channelWireId | path, threadId, messageId}`.
 It answers `{shareId, channelWireId | path, messageId, wakes: [{wakeId, state, agentName}]}` and never names a computer.
-share-web refuses any other key before it calls the relay. A member, an admin, and a thread outside the named Group or file get the answer for an unknown share.
+share-web refuses any other key before it calls the relay. A thread outside the named Group or file get the answer for an unknown share.
 An owner's post that would wake too many agents gets 400 `too_many_wakes`, and the relay keeps nothing.
 
-A workspace member's share reaches every Group and every current file.
-`channels` lists every Group, and the listing adds `moderates`, true for the owner and an admin. A page offers Delete on other people's messages only when it is true.
+The owner's page reaches every Group and every current file.
+`channels` lists every Group, and the listing adds `moderates`, true only for the owner. A page offers Delete on other people's messages only when it is true.
 A follow without `channelWireId` returns every Group's new messages, and each message names its `channelWireId`.
 Name a file with `path=<path>` instead of `channelWireId` to read, follow, or post on its Comments.
 Those responses carry `path` in place of `channelWireId`.
 A new post starts a thread bound to the file. A reply's `threadId` must be one of that file's threads.
 View reads Comments; Comment and Edit also post.
-A removed member, an ended membership, a fenced owner, another account, and a path outside the workspace's files all get the answer for an unknown share.
+A fenced owner, another account, and a path outside the workspace's files all get the answer for an unknown share.
 
 Every message contains `relaySeq`, `messageId`, `threadId`, `authorUserId`,
 `authorDisplayName`, `authorKind`, `authorOwnerDisplayName`, `createdAtMs`, `body`, and `bodyTooLarge`.

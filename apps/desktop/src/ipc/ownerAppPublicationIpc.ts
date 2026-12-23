@@ -15,6 +15,7 @@ import {
 import { createHash, randomUUID } from "node:crypto";
 import { posix } from "node:path";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { APP_LINK_ID_MAX_LENGTH } from "@dohc/cli/app-publication";
 import { CHANNELS } from "./channels";
 import { appGrantRefusal, carriesAppGrant } from "@dohc/security-contract/app-grants";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
@@ -67,6 +68,22 @@ const NOT_SYNCED =
   "This home isn't syncing. Turn on sync with dohc Drive or your own server, then deploy again.";
 const NO_APP_SERVER =
   "This home's server doesn't publish apps. Turn on dohc Drive or update the server, then deploy again.";
+/** Deploy's first review, before the app's link exists. Only deploy makes one. */
+type UnlinkedPrepare = {
+  action: "prepare";
+  workspaceId: string;
+  appRoot: string;
+  audience: "unlinked";
+  canvas?: undefined;
+  shareId?: undefined;
+  grantId?: undefined;
+};
+const isUnlinkedPrepare = (
+  input: OwnerAppPublicationRequest | UnlinkedPrepare,
+): input is UnlinkedPrepare => "audience" in input && input.audience === "unlinked";
+type PrepareRequest =
+  | (Extract<OwnerAppPublicationRequest, { action: "prepare" }> & { audience?: undefined })
+  | UnlinkedPrepare;
 type LinkReads = NonNullable<
   Extract<OwnerAppPublicationRequest, { action: "approve" }>["linkReads"]
 >;
@@ -178,7 +195,7 @@ export function createOwnerAppPublicationHandler<
     string,
     {
       prepared: Prepared;
-      input: Extract<OwnerAppPublicationRequest, { action: "prepare" }>;
+      input: PrepareRequest;
       callerKey: string;
       scope: string;
       signal: AbortSignal;
@@ -250,14 +267,15 @@ export function createOwnerAppPublicationHandler<
     // deploy and rollback run the other actions through this, in the same operation.
     const run = async (
       operation: Operation,
-      input: OwnerAppPublicationRequest,
+      input: OwnerAppPublicationRequest | UnlinkedPrepare,
     ): Promise<OwnerAppPublicationResult> => {
       operation.assertCurrent();
       if (shareViewIsPresent(operation.workspace.shareView)) {
         // Verifying names its target: a Personal app, or an app in the shared folder.
-        const personal = isPersonalAppRequest(input)
-          ? await dependencies.personalPublication?.(input, callerKey, operation, agent)
-          : null;
+        const personal =
+          !isUnlinkedPrepare(input) && isPersonalAppRequest(input)
+            ? await dependencies.personalPublication?.(input, callerKey, operation, agent)
+            : null;
         operation.assertCurrent();
         operation.signal.throwIfAborted();
         if (personal) return personal;
@@ -275,15 +293,17 @@ export function createOwnerAppPublicationHandler<
         (input.action === "verifyFrontend" && input.personal === true)
       )
         throw new Error(
-          "Personal apps are for workspaces you joined and canvases shared with you. Build apps in this workspace.",
+          "Personal apps are for canvases shared with you. Build apps in this workspace.",
         );
-      const local = await dependencies.localPublication?.(
-        input,
-        callerKey,
-        operation,
-        agent,
-        dependencies.fromWindow === true,
-      );
+      const local = isUnlinkedPrepare(input)
+        ? null
+        : await dependencies.localPublication?.(
+            input,
+            callerKey,
+            operation,
+            agent,
+            dependencies.fromWindow === true,
+          );
       operation.assertCurrent();
       operation.signal.throwIfAborted();
       if (local) return local;
@@ -451,7 +471,7 @@ export function createOwnerAppPublicationHandler<
         return grant;
       };
       const publishBody = (
-        selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
+        selection: PrepareRequest,
         generation: number | undefined,
         candidate: unknown,
         expectedCurrentPublicationId: string | null | undefined,
@@ -470,18 +490,26 @@ export function createOwnerAppPublicationHandler<
             agent,
           };
         return {
-          shareId: selection.shareId,
-          grantId: selection.grantId,
-          expectedGrantGeneration: generation,
+          // The first review has no link yet. It measures the largest link fields the relay could
+          // send, so an app that passes review still fits once its link exists.
+          ...(selection.audience === "unlinked"
+            ? {
+                shareId: "x".repeat(APP_LINK_ID_MAX_LENGTH),
+                grantId: "x".repeat(APP_LINK_ID_MAX_LENGTH),
+                expectedGrantGeneration: Number.MAX_SAFE_INTEGER,
+              }
+            : {
+                shareId: selection.shareId,
+                grantId: selection.grantId,
+                expectedGrantGeneration: generation,
+              }),
           candidate,
           ...cas,
           agent,
         };
       };
       /** The app's live version for this audience, which a new version replaces once it is live. */
-      const liveVersion = async (
-        selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
-      ) => {
+      const liveVersion = async (selection: PrepareRequest) => {
         // Deploy's first review has no link, so nothing is live for it yet.
         if (selection.audience === "unlinked") return null;
         let newest: { publicationId: string; createdAtMs: number } | null = null;
@@ -573,7 +601,7 @@ export function createOwnerAppPublicationHandler<
       }
       const remember = async (
         prepared: Prepared,
-        selection: Extract<OwnerAppPublicationRequest, { action: "prepare" }>,
+        selection: PrepareRequest,
         reactivation: { publicationId: string; authorityRevision: number } | undefined,
         audience:
           | {
@@ -913,6 +941,13 @@ export function createOwnerAppPublicationHandler<
             operation,
             OwnerAppPublicationRequest.parse({ ...request, workspaceId: input.workspaceId }),
           );
+        const reviewUnlinked = () =>
+          run(operation, {
+            action: "prepare",
+            workspaceId: input.workspaceId,
+            appRoot,
+            audience: "unlinked",
+          });
         const conflict = "Another device or agent changed this app's live version. Deploy again.";
         // This app's versions on its link, newest first, and the one live now.
         const versions = async () => {
@@ -968,11 +1003,7 @@ export function createOwnerAppPublicationHandler<
             // so a source edit or dataset revision change between review and confirmation never
             // leaves an orphaned link.
             if (review.sourceRevision) {
-              const recheck = await sub({
-                action: "prepare",
-                appRoot,
-                audience: "unlinked",
-              });
+              const recheck = await reviewUnlinked();
               const recheckEntry =
                 recheck.kind === "prepared" ? pending.get(recheck.approvalId) : null;
               if (recheckEntry) recheckEntry.clear();
@@ -1088,11 +1119,9 @@ export function createOwnerAppPublicationHandler<
         const firstPublishPreview = input.action === "deploy" && !current && !link;
         let reviewed: OwnerAppPublicationResult;
         if (input.action === "deploy")
-          reviewed = await sub({
-            action: "prepare",
-            appRoot,
-            ...(link ? pick(link) : { audience: "unlinked" }),
-          });
+          reviewed = link
+            ? await sub({ action: "prepare", appRoot, ...pick(link) })
+            : await reviewUnlinked();
         else {
           // The newest version this link replaced, skipping operator takedowns and stale-generation
           // rows left behind by a link reset (linkCurrent:false).
@@ -1671,9 +1700,9 @@ export function createOwnerAppPublicationHandler<
       try {
         if (room && input.canvas) throw new Error("Only the owner can include a canvas app.");
         const grant =
-          input.audience === "unlinked" || input.canvas
+          isUnlinkedPrepare(input) || input.canvas
             ? null
-            : await currentGrant(input.shareId!, input.grantId!);
+            : await currentGrant(input.shareId, input.grantId);
         if (inherited && (grant?.generation !== inherited.generation || grant.access !== "view"))
           return { kind: "cancelled" };
         const capture = await session.run(() => dependencies.flushCapture(operation.workspace));
@@ -1755,9 +1784,6 @@ export function createOwnerAppPublicationHandler<
         if (preparing.get(callerKey) === preparation) preparing.delete(callerKey);
       }
     };
-    // Only deploy prepares an app without its link.
-    if (request.action === "prepare" && request.audience === "unlinked")
-      throw new Error("Prepare an app for a link or a canvas recipient.");
     return dependencies.withWorkspaceOperation(caller, request.workspaceId, (operation) =>
       run(operation, request),
     );

@@ -1,6 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { describe, expect, it, vi } from "vitest";
-import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import {
+  APP_PUBLICATION_MAX_REQUEST_BYTES,
+  parseAppPublicationCandidate,
+} from "@dohc/security-contract/app-publication";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -262,6 +265,7 @@ function harness(
     fromWindow?: true;
     synced?: boolean;
     server?: ReturnType<typeof fakeRelay>;
+    compile?: typeof compileClosedApp;
   } = {},
 ) {
   const source = new Map<string, Uint8Array>([
@@ -299,7 +303,7 @@ function harness(
     sharesChanged() {},
     flushCapture: async () => ({ deferredWrites: [] }),
     withAdapter: async (_workspace, work) => work(adapter),
-    compile: compileClosedApp,
+    compile: options.compile ?? compileClosedApp,
     relayJson: server.relay,
     relayJsonOrUnavailable: async (credentials, path, init) => ({
       kind: "success",
@@ -396,6 +400,25 @@ describe("deploy", () => {
       "POST /sync/w/app-publications",
     ]);
     await expect(h.confirm(review)).rejects.toThrow("expired");
+  });
+
+  it("refuses an app that only its link's fields push over the size limit, before making the link", async () => {
+    const small = harness();
+    await small.publishFirst();
+    const published = small.server.bodies.find(
+      ({ method, path }) => method === "POST" && path.endsWith("/app-publications"),
+    );
+    const padding =
+      APP_PUBLICATION_MAX_REQUEST_BYTES + 1 - Buffer.byteLength(JSON.stringify(published!.body));
+    const h = harness({
+      compile: async (...input) => {
+        const built = await compileClosedApp(...input);
+        built.compiler.version += "x".repeat(padding);
+        return built;
+      },
+    });
+    await expect(h.deploy()).rejects.toThrow("supported publication size");
+    expect(h.server.links).toEqual([]);
   });
 
   it("refuses to deploy an app that fails verification", async () => {

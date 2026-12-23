@@ -8312,24 +8312,6 @@ describe("CLI socket server", () => {
         },
       }),
     ).rejects.toThrow(OWNER_ONLY);
-    await expect(
-      invoke("dataset", {
-        cwd: workspaceRoot,
-        actor: "agent",
-        request: {
-          action: "setDefaults",
-          workspaceId: WORKSPACE_ID,
-          datasetPath: "items/dataset.json",
-          defaults: {
-            view: [],
-            comment: [],
-            edit: [],
-            revision: 1,
-            revisionSha256: sha,
-          },
-        },
-      }),
-    ).rejects.toThrow(OWNER_ONLY);
     expect(dataset).toHaveBeenCalledTimes(2);
     agentRunSlot = null;
   });
@@ -8378,14 +8360,6 @@ describe("CLI socket server", () => {
           datasetPath: "items/dataset.json",
           grantId: "grant-1",
           grant: { revision: 1, revisionSha256: sha, operationIds: [id(4)], discover: true },
-        },
-      ],
-      [
-        "dataset",
-        {
-          action: "setDefaults",
-          datasetPath: "items/dataset.json",
-          defaults: { view: [], comment: [], edit: [], revision: 1, revisionSha256: sha },
         },
       ],
     ];

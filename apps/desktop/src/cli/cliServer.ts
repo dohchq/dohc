@@ -3038,8 +3038,7 @@ async function dispatchWorkspace(
       if (request.args.request.action === "export" && !request.args.request.savePath)
         throw new CliCommandError("Collection export requires an explicit savePath.");
       const action = request.args.request.action;
-      if (context.inRoomRun && (action === "setGrant" || action === "setDefaults"))
-        throw new CliCommandError(ROOM_IS_WORKING);
+      if (context.inRoomRun && action === "setGrant") throw new CliCommandError(ROOM_IS_WORKING);
       // Grants are owner-only everywhere (socketAdmission.ts). Approving in
       // another person's workspace is too.
       if (context.readOnly && (action === "approve" || action === "approveMigration"))

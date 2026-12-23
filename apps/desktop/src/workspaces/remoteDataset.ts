@@ -154,7 +154,6 @@ export interface OwnerDatasetData {
     input: Extract<DatasetRequest, { action: "permissions" }>,
   ): Promise<DatasetPermissionsPage>;
   setGrant?(input: Extract<DatasetRequest, { action: "setGrant" | "removeGrant" }>): Promise<void>;
-  setDefaults?(input: Extract<DatasetRequest, { action: "setDefaults" }>): Promise<void>;
   /** Presses a button on the server, which runs its automation. The owner's route only. */
   press?(input: DatasetServerPressInput): Promise<CollectionAutomationPress>;
   querySql?(input: {
@@ -173,7 +172,7 @@ export interface OwnerDatasetData {
 
 /** A Collection's data on a server, where its owner also reads its grants and presses its buttons. */
 export type RemoteDatasetData = OwnerDatasetData &
-  Required<Pick<OwnerDatasetData, "permissions" | "press" | "setGrant" | "setDefaults">> &
+  Required<Pick<OwnerDatasetData, "permissions" | "press" | "setGrant">> &
   DatasetGovernance;
 
 /** A Collection's rules on the server: who approved the ones it runs, and a new Collection's first ones. */
@@ -474,9 +473,14 @@ export function createRemoteDatasetData(input: {
       const query = new URLSearchParams();
       if (value.after) query.set("after", value.after);
       if (value.limit) query.set("limit", String(value.limit));
-      return DatasetPermissionsPage.parse(
-        await request(`${path(value.datasetId)}/permissions${query.size ? `?${query}` : ""}`),
-      );
+      const page = z
+        .looseObject({})
+        .parse(
+          await request(`${path(value.datasetId)}/permissions${query.size ? `?${query}` : ""}`),
+        );
+      // A server from before workspace membership ended still sends its members' defaults.
+      delete page.defaults;
+      return DatasetPermissionsPage.parse(page);
     },
     async press(value) {
       if (input.shareId !== undefined)
@@ -503,11 +507,6 @@ export function createRemoteDatasetData(input: {
       z.object({ ok: z.literal(true) })
         .strict()
         .parse(result);
-    },
-    async setDefaults(value) {
-      z.object({ generation: z.number().int().positive() })
-        .strict()
-        .parse(await request(`${path(value.datasetId)}/grants`, { defaults: value.defaults }));
     },
     async historyRevision(value) {
       if (input.shareId !== undefined)
@@ -1211,14 +1210,6 @@ export function routeEachDataset(
           "This Collection is only on this computer. Move it to your server to give a person access.",
         );
       await authority.setGrant(value);
-    },
-    setDefaults: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!("setDefaults" in authority) || !authority.setDefaults)
-        throw new Error(
-          "This Collection is only on this computer. Move it to your server to give members access.",
-        );
-      await authority.setDefaults(value);
     },
     querySql: async (value) => {
       const authority = await target(value.datasetId);

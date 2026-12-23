@@ -69,6 +69,7 @@ export const RETIRED_CAPABILITY_IDS: readonly string[] = [
   "members.end",
   "members.leave",
   "app.publication.readiness",
+  "dataset.defaults.set",
 ];
 
 export interface CapabilityMetadata {
@@ -93,7 +94,7 @@ export const SEPARATE_CAPABILITY_DOORS = {
   },
 } as const;
 
-const ADMIN_COLLECTION_ACCESS = {
+const SHARED_COLLECTION_ACCESS = {
   view: ["dohc_collection_access"],
   comment: ["dohc_collection_access"],
   edit: ["dohc_collection_access"],
@@ -718,10 +719,10 @@ const LISTED_CAPABILITIES = {
     },
   ),
   "dataset.list": capability("List Collections.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.describe": capability("Show a Collection's tables, fields, and operations.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"], ...SHARED_COLLECTION_ACCESS },
   }),
   "dataset.types.write": capability(
     "Write TypeScript types for a Collection's tables and operations.",
@@ -770,17 +771,13 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.permissions.read": capability("List app bindings and explicit data grants.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.grant.set": capability("Add or change an explicit data grant.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
-  "dataset.defaults.set": capability(
-    "Set the actions each workspace level gets in a Collection by default.",
-    { mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS } },
-  ),
   "dataset.grant.remove": capability("Remove an explicit data grant.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.holder.keep": capability(
     "Keep a workspace's Collections on this computer, after confirming when another computer may have them.",
@@ -814,14 +811,14 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.approval.read": capability("Show who approved the rules a Collection runs.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.approval.confirm": capability(
     "Approve the rules a Collection runs again as the Owner, without changing them.",
     { mcp: { owner: ["dohc_dataset"] } },
   ),
   "dataset.create": capability("Write source for a new Collection, ready to approve.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.prepare": capability("Capture existing Collection source for review.", {
     mcp: { owner: ["dohc_dataset"] },
@@ -831,26 +828,26 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.migration.prepare": capability("Prepare new source and migration SQL for review.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.change.ask": capability(
     "Write a prepared Collection change to a file a chat message can ask a person to apply.",
     { mcp: { owner: ["dohc_dataset"] } },
   ),
   "dataset.migration.preview": capability("Read more records a prepared migration changes.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.schema.change.prepare": capability("Prepare one field, table, or name change.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.migration.approve": capability("Apply a reviewed migration.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.migration.discard": capability("Discard a prepared migration.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.operation.invoke": capability("Run an approved operation.", {
-    mcp: { owner: ["dohc_dataset"], ...ADMIN_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset"], ...SHARED_COLLECTION_ACCESS },
   }),
   "dataset.operation.batch": capability("Run an approved operation on many records.", {
     mcp: { owner: ["dohc_dataset"] },

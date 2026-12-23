@@ -2210,22 +2210,15 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     notes: [migrationApproval],
   },
   permissions: {
-    summary: "Show where a Collection lives, its workspace defaults, grants, and bound apps.",
+    summary: "Show where a Collection lives, its grants, and its bound apps.",
     notes: [
       'place is { kind: "here" } on this computer or { kind: "server", host } on the workspace\'s server.',
-      "defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps, and forms published from a List kept on this computer, with their compatibility status.",
+      "rules names the approved revision and the actions a grant may hold; boundApps lists connected local, link, and owner apps, and forms published from a List kept on this computer, with their compatibility status.",
     ],
   },
   setGrant: {
     summary: "Add or change an explicit data grant.",
     notes: ["grant names revision, revisionSha256, operationIds, and discover."],
-  },
-  setDefaults: {
-    summary: "Set the actions each workspace level gets in a Collection by default.",
-    notes: [
-      "defaults names view, comment, and edit operationIds, with revision and revisionSha256. Read them from permissions rules.",
-      "View and Comment get only reads. No level gets an owner-only action.",
-    ],
   },
   removeGrant: {
     summary: "Remove an explicit data grant.",
@@ -2366,7 +2359,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run an approved operation.",
     notes: [
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
-      "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
+      "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
       "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
       "Retry an uncertain write with the same input and idempotencyKey.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",

@@ -30,12 +30,7 @@ import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-del
 import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
-import {
-  DATASET_CLI_BASE64_CHARS,
-  DatasetAdminRequest,
-  DatasetRequest,
-  ReceivedListRequest,
-} from "@dohc/cli/dataset";
+import { DATASET_CLI_BASE64_CHARS, DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
 import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
   chatWorkReportSchema,
@@ -369,7 +364,7 @@ function buildInstructions(exposes: (name: keyof typeof MCP_TOOL_CAPABILITIES) =
   const dataTool = exposes("dohc_dataset")
     ? ": use dohc_dataset"
     : exposes("dohc_collection_access")
-      ? ": as a workspace Admin, use dohc_collection_access"
+      ? ": use dohc_collection_access"
       : "";
   return [
     "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
@@ -597,7 +592,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_publish_app",
     {
       description:
-        "Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. In a workspace you joined or on a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, apps for members, and Personal apps.",
+        "Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.",
       inputSchema: { request: forServedWorkspace(OwnerAppPublicationRequest) },
       annotations: CHANGE_SERVER,
     },
@@ -625,18 +620,13 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_collection_access",
     {
       description:
-        "In a received canvas, use describe or invoke with datasetId from dohc_links_work. Invoke takes operationId, revision, revisionSha256, input and a stable idempotencyKey. Changes require Edit and the granted operation. As an Admin of a workspace you joined, read a Data Collection and manage its access and rules on the workspace's server. Address it with datasetPath, its dataset.json path relative to the MCP server folder. list and describe show every Collection on the server with the reads the Owner has. invoke runs a read operation with its described revision and a stable retry key; a write needs a grant that holds it. permissions lists per-person grants, the workspace defaults, and rules: the approved revision, revisionSha256, and the actions grants and defaults may hold. setDefaults sets the actions each member level holds (view, comment, edit), named under that revision; View and Comment hold only read-only actions. setGrant and removeGrant change one person's grant. create makes a new Collection from a dataset.json definition and approves it as you. prepareSchemaChange and prepareMigration prepare a rules change for review, migrationPreviewPage reads more of the records it changes, and approveMigration or discardMigration ends the review. approval says who approved the rules the Collection runs. The server refuses anyone who is not an Admin, and a Collection kept on the Owner's computer. Ask the person you work for before you narrow anyone's access or approve a rules change.",
+        "In a received canvas, use describe or invoke with datasetId from dohc_links_work. Invoke takes operationId, revision, revisionSha256, input and a stable idempotencyKey. Changes require Edit and the granted operation.",
       ...(ctx.privateAsk && {
         description:
           "Describe a granted list by datasetId or invoke one of its granted operations with the described revision and a stable idempotencyKey.",
       }),
       inputSchema: {
-        request: ctx.privateAsk
-          ? forServedWorkspace(ReceivedListRequest)
-          : z.union([
-              ...forServedWorkspace(DatasetAdminRequest).options,
-              ...forServedWorkspace(ReceivedListRequest).options,
-            ]),
+        request: forServedWorkspace(ReceivedListRequest),
       },
       annotations: CHANGE_SERVER,
     },
@@ -1274,7 +1264,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_database",
     {
       description:
-        "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access in a workspace you joined).",
+        "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access on a canvas shared with you).",
       inputSchema: {
         databasePath: z.string().min(1).max(4096),
         sql: z
@@ -1562,7 +1552,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_query_collection",
     {
       description:
-        "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access in a workspace you joined). Requires the workspace engine and the dohc app.",
+        "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
       inputSchema: {
         collectionPath: z.string().min(1).max(4096),
         filter: z
@@ -1611,7 +1601,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_set_record_fields",
     {
       description:
-        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke in a workspace you joined. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
+        'Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {"status": "done"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record\'s live frontmatter, open desktop views update, and record history attributes it to the agent.',
       inputSchema: {
         recordPath: z.string().min(1).max(4096),
         fields: z.record(z.string().min(1).max(200), z.unknown()),

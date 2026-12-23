@@ -58,6 +58,8 @@ it("lists only the account's own workspaces, with the account cookie and exchang
   expect(await response.json()).toEqual({
     ok: true,
     owned: [{ workspaceId: "ws-1", name: "Home" }],
+    // An already open page from before membership ended still reads this.
+    joined: [],
   });
   const sent = f.forwarded[0]!;
   expect(new URL(sent.url).pathname).toBe("/sync/members/workspaces");

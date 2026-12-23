@@ -17,12 +17,12 @@ import { datasetOwnerOnlyError } from "../ipc/errorWords";
 import type { DatasetApproval } from "@dohc/cli/dataset";
 
 /** Source View/Edit and Collection data permissions are separate. The relay resolves the named grant. */
-/** A recipient's Collection data through their share. Only the owner manages grants and defaults. */
+/** A recipient's Collection data through their share. Only the owner manages grants. */
 export type NamedDatasetData = Pick<
   OwnerDatasetData,
   "list" | "describe" | "inspect" | "invoke" | "upload" | "file"
 > &
-  Required<Pick<OwnerDatasetData, "permissions" | "setGrant" | "setDefaults">> & {
+  Required<Pick<OwnerDatasetData, "permissions" | "setGrant">> & {
     approval(datasetId: string): Promise<DatasetApproval>;
   };
 export function createNamedDatasetData(input: {
@@ -91,10 +91,9 @@ export function createNamedDatasetData(input: {
   const ownerOnly = async (): Promise<never> => {
     throw datasetOwnerOnlyError();
   };
-  const managed: Pick<NamedDatasetData, "permissions" | "setGrant" | "setDefaults" | "approval"> = {
+  const managed: Pick<NamedDatasetData, "permissions" | "setGrant" | "approval"> = {
     permissions: ownerOnly,
     setGrant: ownerOnly,
-    setDefaults: ownerOnly,
     approval: ownerOnly,
   };
   const exposed = {

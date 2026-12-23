@@ -135,7 +135,6 @@ const NAMED_ACTIONS: readonly string[] = [
   "permissions",
   "setGrant",
   "removeGrant",
-  "setDefaults",
   "approval",
 ];
 
@@ -461,11 +460,6 @@ export function createDatasetHandler<
               current();
               return { kind: "approval" as const, ...result };
             }
-            if (input.action === "setDefaults") {
-              await data.setDefaults(input);
-              current();
-              return { kind: "grant-updated" as const };
-            }
             if (input.action === "setGrant" || input.action === "removeGrant") {
               await data.setGrant(input);
               current();
@@ -661,7 +655,6 @@ export function createDatasetHandler<
             "prepareHistoryRestore",
             "permissions",
             "setGrant",
-            "setDefaults",
             "removeGrant",
             "lifecycle",
             "archive",
@@ -1510,11 +1503,7 @@ export function createDatasetHandler<
               ...bound,
             };
           }
-          if (
-            input.action === "setGrant" ||
-            input.action === "removeGrant" ||
-            input.action === "setDefaults"
-          ) {
+          if (input.action === "setGrant" || input.action === "removeGrant") {
             // A person reaches a Collection through the workspace's server.
             if (input.action !== "removeGrant") {
               const place = await dependencies.collectionPlace?.(
@@ -1526,15 +1515,9 @@ export function createDatasetHandler<
               if (place?.kind === "here")
                 throw new Error("Sync this workspace with a server before giving a person access.");
             }
-            if (input.action === "setDefaults") {
-              if (!("setDefaults" in data) || !data.setDefaults)
-                throw new Error("Collection access is unavailable on this computer.");
-              await data.setDefaults(input);
-            } else {
-              if (!("setGrant" in data) || !data.setGrant)
-                throw new Error("Collection access is unavailable on this computer.");
-              await data.setGrant(input);
-            }
+            if (!("setGrant" in data) || !data.setGrant)
+              throw new Error("Collection access is unavailable on this computer.");
+            await data.setGrant(input);
             current();
             return { kind: "grant-updated" as const };
           }

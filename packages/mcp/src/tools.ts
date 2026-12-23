@@ -74,13 +74,7 @@ import {
 import { sendCliRequest } from "@dohc/cli/client";
 import { DohcCliError } from "@dohc/cli/errors";
 import { OwnerAppPublicationRequest, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
-import {
-  DATASET_ADMIN_ACTIONS,
-  DATASET_CAPABILITIES,
-  DatasetAdminRequest,
-  ReceivedListRequest,
-  DatasetRequest,
-} from "@dohc/cli/dataset";
+import { DATASET_CAPABILITIES, ReceivedListRequest, DatasetRequest } from "@dohc/cli/dataset";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "@dohc/cli/browser";
 import {
   CLI_PROTOCOL_VERSION,
@@ -169,9 +163,7 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_automations: ["automation.list"],
     dohc_switch_automation: ["automation.switch"],
     dohc_dataset: Object.values(DATASET_CAPABILITIES),
-    dohc_collection_access: [...DATASET_ADMIN_ACTIONS].map(
-      (action) => DATASET_CAPABILITIES[action as keyof typeof DATASET_CAPABILITIES],
-    ),
+    dohc_collection_access: [DATASET_CAPABILITIES.describe, DATASET_CAPABILITIES.invoke],
     dohc_publish_app: Object.values(APP_PUBLICATION_CAPABILITIES),
     dohc_list_workspaces: ["workspace.list"],
     dohc_workspace_status: ["workspace.status"],
@@ -2864,15 +2856,11 @@ export async function publishApp(ctx: ToolContext, input: unknown) {
   return requestCli(ctx, "appPublication", { request: parsed.data });
 }
 
-/** Dataset authority comes from the owning desktop attachment. A joined workspace sends only an Admin's grants and defaults, which the relay checks. */
+/** Dataset authority comes from the owning desktop attachment. A received canvas uses the lists it includes by ID, which the desktop and the relay check. */
 export async function dataset(ctx: ToolContext, input: unknown, signal?: AbortSignal) {
-  const parsed = (
-    ctx.shareAccess === undefined
-      ? DatasetRequest
-      : input && typeof input === "object" && "datasetId" in input
-        ? ReceivedListRequest
-        : DatasetAdminRequest
-  ).safeParse(input);
+  const parsed = (ctx.shareAccess === undefined ? DatasetRequest : ReceivedListRequest).safeParse(
+    input,
+  );
   if (!parsed.success) {
     const datasetPathIssue = parsed.error.issues.find(
       (issue) => issue.path[0] === "datasetPath" && issue.code === "custom",

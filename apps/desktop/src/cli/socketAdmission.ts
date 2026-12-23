@@ -238,7 +238,6 @@ const ownerOnly = { share: "owner", ownerOnly: true } as const;
 // recovery replace the data.
 const OWNER_ONLY_DATASET = new Set([
   "setGrant",
-  "setDefaults",
   "removeGrant",
   "delete",
   "claimRecovery",

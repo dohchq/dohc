@@ -197,22 +197,9 @@ const DatasetDataGrant = z
     discover: z.boolean(),
   })
   .strict();
-/** The actions each workspace level holds in a Collection by default, chosen under one revision of its rules. */
-const DatasetWorkspaceDefaults = z
-  .object({
-    view: z.array(identity).max(128),
-    comment: z.array(identity).max(128),
-    edit: z.array(identity).max(128),
-    revision: z.number().int().positive(),
-    revisionSha256: sha256,
-  })
-  .strict();
 export const DatasetPermissionsPage = z
   .object({
-    defaults: DatasetWorkspaceDefaults.extend({ generation: z.number().int().positive() })
-      .nullable()
-      .optional(),
-    /** The approved rules that grants and defaults name, with the actions they may hold. */
+    /** The approved rules that grants name, with the actions they may hold. */
     rules: z
       .object({
         revision: z.number().int().positive(),
@@ -538,11 +525,6 @@ const DATASET_ACCESS_OPTIONS = [
   }),
   datasetAction({
     ...selection,
-    action: z.literal("setDefaults"),
-    defaults: DatasetWorkspaceDefaults,
-  }),
-  datasetAction({
-    ...selection,
     action: z.literal("removeGrant"),
     principalKey: z.string().min(1).max(256),
   }),
@@ -628,18 +610,6 @@ const DATASET_RULE_OPTIONS = {
     preparationId: identity,
   }),
 } as const;
-const DATASET_ADMIN_OPTIONS = [
-  ...DATASET_ACCESS_OPTIONS,
-  DATASET_RULE_OPTIONS.list,
-  DATASET_RULE_OPTIONS.describe,
-  DATASET_RULE_OPTIONS.invoke,
-  DATASET_RULE_OPTIONS.create,
-  DATASET_RULE_OPTIONS.prepareSchemaChange,
-  DATASET_RULE_OPTIONS.prepareMigration,
-  DATASET_RULE_OPTIONS.migrationPreviewPage,
-  DATASET_RULE_OPTIONS.approveMigration,
-  DATASET_RULE_OPTIONS.discardMigration,
-] as const;
 const uploadFields = {
   ...pinned,
   action: z.literal("upload"),
@@ -807,12 +777,6 @@ const DATASET_REQUEST_OPTIONS = [
 ] as const;
 
 const DATASET_ACTIONS = DATASET_REQUEST_OPTIONS.map((option) => option.shape.action.value);
-/** What an Admin does to a Collection in a workspace they joined: reads it, sets its access, and changes its rules on the server. The server checks their role. */
-export const DatasetAdminRequest = z.discriminatedUnion("action", DATASET_ADMIN_OPTIONS);
-export const DATASET_ADMIN_ACTIONS: ReadonlySet<string> = new Set(
-  DATASET_ADMIN_OPTIONS.map((option) => option.shape.action.value),
-);
-
 export const DatasetRequest = z.discriminatedUnion("action", DATASET_REQUEST_OPTIONS, {
   error: (issue) =>
     issue.code === "invalid_union"
@@ -1349,7 +1313,6 @@ export const DATASET_CAPABILITIES = {
   cancelAttempt: "dataset.attempt.cancel",
   permissions: "dataset.permissions.read",
   setGrant: "dataset.grant.set",
-  setDefaults: "dataset.defaults.set",
   removeGrant: "dataset.grant.remove",
   export: "dataset.export",
   prepareRecovery: "dataset.recovery.prepare",

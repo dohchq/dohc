@@ -11,7 +11,9 @@ import {
   parseAppDatasetCapability,
 } from "@dohc/security-contract/dataset";
 
-const id = z.string().min(1).max(200);
+/** The longest share or grant id a publication request holds. */
+export const APP_LINK_ID_MAX_LENGTH = 200;
+const id = z.string().min(1).max(APP_LINK_ID_MAX_LENGTH);
 const hash = z.string().regex(/^[a-f0-9]{64}$/);
 const canvasReference = z.string().regex(/^[a-zA-Z0-9_-]{43}$/);
 const canvasApproval = z.strictObject({
@@ -566,18 +568,10 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     action: z.literal("prepare"),
     workspaceId: id,
     appRoot: z.string().min(1).max(1024),
-    // Deploy's first review, before the app's link exists. Only deploy prepares an app this way.
-    audience: z.literal("unlinked").optional(),
     canvas: canvasApproval.optional(),
-    shareId: id.optional(),
-    grantId: id.optional(),
-  }).refine(
-    (value) =>
-      value.audience === "unlinked"
-        ? value.shareId === undefined && value.grantId === undefined && !value.canvas
-        : value.shareId !== undefined && value.grantId !== undefined,
-    'Specify "shareId" and "grantId" for a link or canvas.',
-  ),
+    shareId: id,
+    grantId: id,
+  }),
   appPublicationAction({
     action: z.literal("approve"),
     workspaceId: id,

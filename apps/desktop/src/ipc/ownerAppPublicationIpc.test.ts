@@ -919,7 +919,7 @@ it("keeps Personal apps out of a workspace you own", async () => {
     { action: "verifyFrontend", workspaceId: "w", appRoot: "app", personal: true },
   ])
     await expect(h.invoke(input), input.action).rejects.toThrow(
-      "Personal apps are for workspaces you joined and canvases shared with you. Build apps in this workspace.",
+      "Personal apps are for canvases shared with you. Build apps in this workspace.",
     );
   expect(h.relay).not.toHaveBeenCalled();
 });

@@ -563,7 +563,7 @@ describe("share-level tool profiles", () => {
       arguments: {
         request: {
           workspaceId: "ws",
-          datasetPath: "stock/dataset.json",
+          datasetId: "00000000-0000-4000-8000-000000000002",
           action: "invoke",
           operationId: "00000000-0000-4000-8000-000000000001",
           revision: 1,
@@ -577,66 +577,44 @@ describe("share-level tool profiles", () => {
     expect(result.isError).toBe(true);
   });
 
-  it("sends an Admin's Collection defaults and reads from a joined workspace to the desktop, and no other dataset action", async () => {
-    const sent: Array<{ verb: string; args: unknown }> = [];
+  it("sends only describe and invoke by list ID from a received canvas to the desktop", async () => {
+    const sent: unknown[] = [];
     const { client } = await connectedToolNames({
       ...base,
-      shareAccess: "view",
+      shareAccess: "edit",
       request: async (request) => {
-        sent.push({ verb: request.verb, args: request.args });
-        return { kind: "grant-updated" };
+        sent.push(request.args);
+        return { kind: "described" };
       },
     });
-    const defaults = {
-      view: [],
-      comment: [],
-      edit: ["00000000-0000-4000-8000-000000000001"],
-      revision: 1,
-      revisionSha256: "a".repeat(64),
-    };
-    const set = await client.callTool({
-      name: "dohc_collection_access",
-      arguments: {
-        request: {
-          action: "setDefaults",
-          workspaceId: "ws",
-          datasetPath: "tasks/dataset.json",
-          defaults,
+    const call = (request: object) =>
+      client.callTool({
+        name: "dohc_collection_access",
+        arguments: {
+          request: { workspaceId: "ws", ...request },
+        },
+      });
+    const datasetId = "00000000-0000-4000-8000-000000000002";
+    const datasetPath = "tasks/dataset.json";
+    await call({ action: "describe", datasetId });
+    for (const refused of [
+      { action: "describe", datasetPath },
+      { action: "sql", datasetPath, sql: "SELECT * FROM private" },
+      {
+        action: "setGrant",
+        datasetPath,
+        grantId: "grant-1",
+        grant: {
+          revision: 1,
+          revisionSha256: "a".repeat(64),
+          operationIds: ["00000000-0000-4000-8000-000000000001"],
+          discover: true,
         },
       },
-    });
-    expect(set.structuredContent).toEqual({ kind: "grant-updated" });
-    await client.callTool({
-      name: "dohc_collection_access",
-      arguments: {
-        request: { action: "describe", workspaceId: "ws", datasetPath: "tasks/dataset.json" },
-      },
-    });
-    const queried = await client.callTool({
-      name: "dohc_collection_access",
-      arguments: {
-        request: {
-          action: "sql",
-          workspaceId: "ws",
-          datasetPath: "tasks/dataset.json",
-          sql: "SELECT * FROM private",
-        },
-      },
-    });
-    expect(queried.isError).toBe(true);
+    ])
+      expect((await call(refused)).isError, refused.action).toBe(true);
     expect(sent).toEqual([
-      {
-        verb: "dataset",
-        args: expect.objectContaining({
-          request: expect.objectContaining({ action: "setDefaults", defaults }),
-        }),
-      },
-      {
-        verb: "dataset",
-        args: expect.objectContaining({
-          request: expect.objectContaining({ action: "describe" }),
-        }),
-      },
+      expect.objectContaining({ request: expect.objectContaining({ action: "describe" }) }),
     ]);
   });
 

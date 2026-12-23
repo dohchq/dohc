@@ -72,7 +72,6 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
   prepareHistoryRestore: ["migration-prepared"],
   permissions: ["permissions"],
   setGrant: ["grant-updated"],
-  setDefaults: ["grant-updated"],
   removeGrant: ["grant-updated"],
   lifecycle: ["lifecycle"],
   archive: ["lifecycle-updated"],
@@ -343,10 +342,9 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_set_share_level: { cli: "shareLevel" },
     dohc_end_share: { cli: "shareEnd" },
     dohc_dataset: "what that verb returns, listed under [`dohc dataset`](#dohc-dataset).",
-    dohc_collection_access:
-      "what that verb returns, listed under [`dohc dataset`](#dohc-dataset). The relay accepts it from an Admin alone.",
+    dohc_collection_access: "what that verb returns, listed under [`dohc dataset`](#dohc-dataset).",
     dohc_publish_app:
-      "the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient or workspace members returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.",
+      "the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.",
     dohc_list_workspaces: "`{ workspaces: { workspaceId, rootPath, kind, remote? }[] }`",
     dohc_stop_workspace_sync: { cli: "stopSync" },
     dohc_workspace_status:
@@ -777,7 +775,7 @@ const HAND_TOOL_GROUPS = {
   "sharing-and-agents": {
     title: "Sharing and connected agents",
     summary:
-      "Share a canvas and change or end a share, inspect owned share codes, manage agents connected through a share link, manage the workspace's members, and share and review Member apps.",
+      "Share a canvas and change or end a share, inspect owned share codes, and manage agents connected through a share link.",
     tools: [
       "dohc_share_canvas",
       "dohc_set_share_level",
@@ -1107,7 +1105,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 - **MCP.** In dohc, open **Settings**, then **Agents**. Select **Add agent**, choose **Another agent**, and copy the **MCP config** into your agent's MCP settings. Each agent's page also has its config. The server works on one workspace. The config names the agent with \`--agent-id <id>\` and proves it with the secret in \`DOHC_AGENT_SECRET\`, so your agent posts under that agent's name and waits for its own messages. Each copy makes a new secret. Copies made earlier keep working until you remove the agent, up to its last 20. If a config stops working, copy it again. Owner-only commands, such as sharing, are for you and agents you run. While a run is on, History shows changes in this workspace as that agent's. Use **Start run** and **Stop run** under **History** on the agent's page.
 - **CLI.** The \`dohc\` command talks to the running dohc app, so keep dohc open. Run it inside the workspace folder. Agents that dohc starts have it on their \`PATH\`.
 - **Share links.** A share link has its own MCP server, \`dohc-share\`, with other tools. This page does not list them. Its address is \`/mcp/s/<secret>\` on the share's server, where \`<secret>\` is the text after \`#\` in the link. Add that address to an MCP client that supports MCP sign-in. The client opens a consent page, and a person selects **Allow**. Anyone who has the address can do this and get the link's full access, so share it only as you share the link. The [share-web README](../../services/share-web/README.md) describes each step.
-- **Personal agents.** A remote agent signed in to your server account uses its own MCP server, \`dohc-personal\`, at \`/mcp/agent/w/<workspaceId>\` on that server (unrelated to a workspace named "Personal" or to Personal apps in a joined workspace). This page does not list its tools. Where the agent has Edit, \`dohc_read_document\` and \`dohc_edit_document\` read and edit a live document. They work only on a self-hosted server that runs its own session host. The owner must open the document in dohc on a desktop first. If a call answers with code \`preparing\`, call it again shortly. The [share-web README](../../services/share-web/README.md#live-documents) says what each other code means and what to tell the owner.
+- **Personal agents.** A remote agent signed in to your server account uses its own MCP server, \`dohc-personal\`, at \`/mcp/agent/w/<workspaceId>\` on that server (unrelated to a workspace named "Personal" or to Personal apps). This page does not list its tools. Where the agent has Edit, \`dohc_read_document\` and \`dohc_edit_document\` read and edit a live document. They work only on a self-hosted server that runs its own session host. The owner must open the document in dohc on a desktop first. If a call answers with code \`preparing\`, call it again shortly. The [share-web README](../../services/share-web/README.md#live-documents) says what each other code means and what to tell the owner.
 
 ## Versions and changes
 

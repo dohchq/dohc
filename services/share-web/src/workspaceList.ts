@@ -64,7 +64,8 @@ export function createWorkspaceListClient(options: {
       const result = parseBrowserWorkspaceList(
         await readBoundedJson(response, limits.maxResponseBytes, signal),
       );
-      return result ? Response.json(result, { headers }) : unavailable();
+      // A page opened before workspace membership ended reads `joined` and fails without it.
+      return result ? Response.json({ ...result, joined: [] }, { headers }) : unavailable();
     });
   };
 }
