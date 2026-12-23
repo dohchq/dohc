@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { useCallback, useMemo, useState, useSyncExternalStore } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo } from "react-native";
 import { confirm } from "../confirm";
 import { haptics } from "../haptics";
@@ -12,7 +12,7 @@ import {
 } from "./conversationWrites";
 import type { AnswerPlace } from "@dohc/workspace-contracts/conversation";
 import { answerWrite } from "./decisionAnswers";
-import { maySend, type OutboxScope } from "./outboxMessages";
+import { keptSince, maySend, type OutboxScope } from "./outboxMessages";
 import { nextReaction, reactionWait } from "./reactions";
 import type { LocalMark, Message } from "./types";
 
@@ -27,6 +27,33 @@ export function useOutboxState(outbox: WriteOutbox | null): OutboxState | null {
     outbox?.subscribe ?? never,
     outbox?.state ?? nothing,
   );
+}
+
+/** Long enough for a row to mount, short enough that one scrolled to later doesn't count as just sent. */
+const JUST_SENT_MS = 600;
+
+/** The messages this phone sent a moment ago, by ID. A row takes its own out as it mounts, so it rises once. */
+export type JustSent = Pick<Set<string>, "has" | "delete">;
+
+/**
+ * The messages the outbox keeps while the screen is open, each for a moment after it's kept. One already there when
+ * the outbox or the screen opens isn't among them, nor is one kept withheld.
+ */
+export function useJustSent(outbox: WriteOutbox | null): JustSent {
+  const [sent] = useState(() => new Set<string>());
+  useLayoutEffect(() => {
+    if (!outbox) return;
+    let before = outbox.state();
+    return outbox.subscribe(() => {
+      const now = outbox.state();
+      for (const messageId of keptSince(before, now)) {
+        sent.add(messageId);
+        setTimeout(() => sent.delete(messageId), JUST_SENT_MS);
+      }
+      before = now;
+    });
+  }, [outbox, sent]);
+  return sent;
 }
 
 /**
@@ -153,9 +180,10 @@ export function useLocalActions(writes: ConversationWrites, blocked: boolean): L
 export interface ReactActions {
   /**
    * Taps `emoji` on a message the server has: it asks for the state the tap should end in, from what shows, or
-   * cancels the emoji's reaction no request has carried. An emoji whose reaction is on its way takes none.
+   * cancels the emoji's reaction no request has carried. An emoji whose reaction is on its way takes none. Resolves
+   * true once the phone keeps a reaction it adds, and false for one it removes, cancels or can't keep.
    */
-  react(message: Message, emoji: string): void;
+  react(message: Message, emoji: string): Promise<boolean>;
   /** By message. */
   readonly problems: ReadonlyMap<string, string>;
 }
@@ -167,25 +195,21 @@ export function useReact(
 ): ReactActions {
   const [problems, setProblem] = useProblems();
   const react = useCallback(
-    (message: Message, emoji: string) => {
+    async (message: Message, emoji: string) => {
       const { threadId } = message;
-      if (scope === null || !threadId || message.local) return;
+      if (scope === null || !threadId || message.local) return false;
       setProblem(message.id, null);
-      void writes
-        .react(
-          scope,
-          { messageId: message.id, threadId },
-          emoji,
-          nextReaction(message.reactions, emoji),
-          reactionWait(message, emoji) ?? null,
-        )
-        .then((outcome) => {
-          if (outcome.kind === "kept") haptics.tick();
-          if (outcome.kind !== "not-kept") return;
-          haptics.refused();
-          setProblem(message.id, chatWords.reactionNotKept);
-          AccessibilityInfo.announceForAccessibility(chatWords.reactionNotKept);
-        });
+      const next = nextReaction(message.reactions, emoji);
+      const cancels = reactionWait(message, emoji) ?? null;
+      const target = { messageId: message.id, threadId };
+      const outcome = await writes.react(scope, target, emoji, next, cancels);
+      if (outcome.kind === "kept") haptics.tick();
+      if (outcome.kind === "not-kept") {
+        haptics.refused();
+        setProblem(message.id, chatWords.reactionNotKept);
+        AccessibilityInfo.announceForAccessibility(chatWords.reactionNotKept);
+      }
+      return outcome.kind === "kept" && next === "added" && cancels === null;
     },
     [writes, scope, setProblem],
   );

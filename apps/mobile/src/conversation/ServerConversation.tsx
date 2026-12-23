@@ -113,10 +113,12 @@ import { useVisible } from "./useVisible";
 import {
   useChoose,
   useConversationWrites,
+  useJustSent,
   useLocalActions,
   useOutboxState,
   useReact,
   type AnswerActions,
+  type JustSent,
   type LocalActions,
   type ReactActions,
 } from "./useOutbox";
@@ -278,6 +280,7 @@ interface ScreenWrites {
     questions: ReadonlySet<string>,
     lanes?: ReadonlyMap<string, Lane>,
   ): readonly Message[];
+  readonly justSent: JustSent;
   /** A message the server has, with this phone's reactions and answer over the server's. */
   message?(entry: ChatMessage, base: Message, shown: Shown): Message;
   readonly actions: LocalActions;
@@ -319,6 +322,7 @@ function useScreenWrites(target: string, threads: readonly string[] = [], paused
   const signIn = useSignIn();
   const { data, outbox } = useAccountStores();
   const state = useOutboxState(outbox);
+  const justSent = useJustSent(outbox);
   // The screen's store and target, from the commit that shows them until another replaces them or the screen closes,
   // so a controller made for them stops asking, and stays stopped if they return.
   const [scope] = useState(createWriteScope);
@@ -405,6 +409,7 @@ function useScreenWrites(target: string, threads: readonly string[] = [], paused
   );
   return {
     state,
+    justSent,
     writes,
     blocked,
     actions,
@@ -574,6 +579,7 @@ function WritableStream({
   const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
   const {
     state,
+    justSent,
     writes,
     blocked,
     actions,
@@ -803,6 +809,7 @@ function WritableStream({
   const streamWrites = useMemo<ScreenWrites>(
     () => ({
       local,
+      justSent,
       ...(joined ? {} : { message, react, answers }),
       actions,
       reply,
@@ -811,7 +818,20 @@ function WritableStream({
       writable,
       lane: { shown: lane, choose: chooseLane },
     }),
-    [local, joined, message, react, answers, actions, reply, composer, writable, lane, chooseLane],
+    [
+      local,
+      justSent,
+      joined,
+      message,
+      react,
+      answers,
+      actions,
+      reply,
+      composer,
+      writable,
+      lane,
+      chooseLane,
+    ],
   );
   return <Stream groupId={groupId} name={name} room={room} writes={streamWrites} />;
 }
@@ -835,6 +855,7 @@ function WritableThread({
 }) {
   const {
     state,
+    justSent,
     writes,
     blocked,
     actions,
@@ -1036,6 +1057,7 @@ function WritableThread({
   const threadWrites = useMemo<ScreenWrites>(
     () => ({
       local,
+      justSent,
       ...(joined ? {} : { message, react, answers }),
       actions,
       reply,
@@ -1043,7 +1065,20 @@ function WritableThread({
       lanesKnown: !picked && group !== null,
       writable,
     }),
-    [local, joined, message, react, answers, actions, reply, composer, picked, group, writable],
+    [
+      local,
+      justSent,
+      joined,
+      message,
+      react,
+      answers,
+      actions,
+      reply,
+      composer,
+      picked,
+      group,
+      writable,
+    ],
   );
   return <Thread threadId={threadId} messageId={messageId} writes={threadWrites} />;
 }
@@ -1327,6 +1362,7 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
       {...(writes && onReply
         ? {
             local: local ?? EMPTY_MESSAGES,
+            justSent: writes.justSent,
             actions: writes.actions,
             ...(writes.react ? { react: writes.react } : {}),
             onReply,
@@ -1476,6 +1512,7 @@ function Thread({
       {...(writes && onReply
         ? {
             local: local ?? EMPTY_MESSAGES,
+            justSent: writes.justSent,
             actions: writes.actions,
             ...(writes.react ? { react: writes.react } : {}),
             onReply,
@@ -1503,6 +1540,7 @@ const Conversation = memo(function Conversation({
   anchor = null,
   onShown,
   local,
+  justSent,
   actions,
   react,
   onReply,
@@ -1532,6 +1570,7 @@ const Conversation = memo(function Conversation({
   onShown?: (messageIds: readonly string[]) => void;
   /** Where writes are on: the messages only this phone has, after the server's. */
   local?: readonly Message[];
+  justSent?: JustSent;
   actions?: LocalActions;
   react?: ReactActions;
   onReply?: (message: Message) => void;
@@ -1666,6 +1705,7 @@ const Conversation = memo(function Conversation({
           afterExtras={item.afterExtras}
           onOpenReplies={openReplies}
           onPrefetchReplies={prefetchReplies}
+          {...(justSent && !feed ? { justSent } : {})}
           {...(actions ? { actions } : {})}
           {...(react ? { react } : {})}
           {...(onReply ? { onReply } : {})}
@@ -1683,6 +1723,7 @@ const Conversation = memo(function Conversation({
       openPost,
       openReplies,
       prefetchReplies,
+      justSent,
       actions,
       react,
       onReply,

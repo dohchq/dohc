@@ -83,6 +83,18 @@ export function localOffers(
   };
 }
 
+/**
+ * The messages the outbox kept between two of its states, by ID. None while it was still reading its records, and not
+ * one it keeps withheld, nor one it already held, as when a withheld one is sent again.
+ */
+export function keptSince(before: OutboxState, now: OutboxState): string[] {
+  if (before.status !== "ready" || now.records === before.records) return [];
+  const known = new Set(before.records.map((record) => record.operationId));
+  return now.records.flatMap(({ operationId, messageId, withheld }) =>
+    messageId === null || withheld || known.has(operationId) ? [] : [messageId],
+  );
+}
+
 /** Unsettled, it may still send after Discard: a request may have reached the server, or may start first. */
 export const maySend = (mark: LocalMark) =>
   mark.state.kind === "withheld"

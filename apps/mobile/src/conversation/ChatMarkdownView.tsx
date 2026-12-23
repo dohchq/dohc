@@ -15,6 +15,7 @@ import {
   type InlineRun,
 } from "./chatMarkdown";
 import { FileChip } from "./MessageFiles";
+import { KeepsDrags } from "./SwipeToReply";
 import type { Segment } from "./types";
 import { WorkChip } from "./WorkLinks";
 import { SpringPressable } from "../SpringPressable";
@@ -180,7 +181,13 @@ function Block({ block, theme }: { block: ChatBlock; theme: Theme }) {
       );
     case "codeBlock":
       return (
-        <CodeBlock code={block.code} {...(block.lang ? { lang: block.lang } : {})} theme={theme} />
+        <KeepsDrags>
+          <CodeBlock
+            code={block.code}
+            {...(block.lang ? { lang: block.lang } : {})}
+            theme={theme}
+          />
+        </KeepsDrags>
       );
     case "blockquote":
       return (

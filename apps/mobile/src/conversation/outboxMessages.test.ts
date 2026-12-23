@@ -4,6 +4,7 @@ import type { OutboxState } from "../server/outbox";
 import type { OutboxRecord } from "./conversationWrites";
 import {
   heldPause,
+  keptSince,
   localOffers,
   maySend,
   streamRows,
@@ -192,5 +193,28 @@ describe("Chats' marks", () => {
       groups,
     );
     expect([...chats].sort()).toEqual(["group-1", "joined", "quiet"]);
+  });
+});
+
+describe("what the outbox just kept", () => {
+  it("is each new message it will send, and no reaction", () => {
+    const old = record(send("Old"));
+    const sent = record(send("New"));
+    const reaction = record(
+      { operation: "react", args: { messageId: "m", emoji: "👍", state: "added" } },
+      { messageId: null },
+    );
+    expect(keptSince(state([old]), state([old, sent, reaction]))).toEqual([sent.messageId]);
+  });
+
+  it("isn't what was there when its records loaded", () => {
+    const loading: OutboxState = { ...state([]), status: "loading" };
+    expect(keptSince(loading, state([record(send("From last time"))]))).toEqual([]);
+  });
+
+  it("isn't a withheld message, nor that message once it's sent again", () => {
+    const withheld = record(send("Unsure"), { withheld: true });
+    expect(keptSince(state([]), state([withheld]))).toEqual([]);
+    expect(keptSince(state([withheld]), state([{ ...withheld, withheld: false }]))).toEqual([]);
   });
 });
