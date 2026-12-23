@@ -50,6 +50,9 @@ final class CaptureTests: XCTestCase {
     XCTAssertTrue(app.staticTexts["Paper bags"].exists, "The receipt should show what was saved")
     XCTAssertTrue(note.waitForNonExistence(timeout: 10), "Saving should close capture")
     attach("07-capture-saved")
+    app.buttons["Open"].tap()
+    XCTAssertTrue(app.webViews.firstMatch.staticTexts["Paper bags"].waitForExistence(timeout: 45), "Open should show the saved capture")
+    app.navigationBars.buttons.firstMatch.tap()
     app.assertOnCanvas()
   }
 

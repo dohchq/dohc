@@ -23,6 +23,8 @@ export interface QueuedCapture extends CaptureDraft {
   readonly requestId: string;
   readonly stage: "withheld" | "queued" | "sending" | "refused";
   readonly reason: string | null;
+  /** In memory only: drafts it replaces that an uncertain commit may have left on disk. */
+  readonly replaces?: readonly string[];
 }
 
 /** What became of a capture. `path` and `objectId` are where the server saved it. */
@@ -48,8 +50,8 @@ export interface CaptureQueue {
   subscribe(listener: () => void): () => void;
   /**
    * Resolves once the capture is kept and may send. The drafts it `replaces`, withheld or refused here, go in the
-   * commit that lets it send, so no crash leaves two that can. When that commit's outcome is unknown, only the new one
-   * stays here to try again.
+   * commit that first keeps it, so nothing ever holds both. When that commit's outcome is unknown, the new one stays
+   * here to try again and still replaces them.
    */
   enqueue(
     input: CaptureDraft & { readonly requestId?: string; readonly replaces?: readonly string[] },
@@ -403,7 +405,9 @@ export function createCaptureQueue(options: {
         // Only a draft withheld for this same account and workspace is replaced. An uncertain commit can leave one
         // queued on disk that this run withholds, and so never sent.
         const unsent = earlier?.stage === "withheld" ? 1 : 0;
-        const replaced = (input.replaces ?? []).filter((id) => {
+        const replaced = [
+          ...new Set([...(input.replaces ?? []), ...(earlier?.replaces ?? [])]),
+        ].filter((id) => {
           const item = items.get(id);
           return id !== requestId && item?.stage !== "queued" && item?.stage !== "sending";
         });
@@ -440,27 +444,24 @@ export function createCaptureQueue(options: {
             // One this run withholds can still be queued on disk, where a relaunch would send it beside this one.
             for (const id of replaced)
               await sql.run(
-                "UPDATE captures SET stage = 'withheld' WHERE request_id = ? AND origin = ? AND account_id = ? AND stage = 'queued'",
+                "DELETE FROM captures WHERE request_id = ? AND origin = ? AND account_id = ?",
                 [id, signIn.origin, signIn.userId],
               );
             return row.sequence;
           });
         } catch (error) {
           if (isUncertain(error) && epoch === at && !isHeld()) {
-            items.set(requestId, placeholder(seq));
+            items.set(requestId, { ...placeholder(seq), replaces: replaced });
+            forget();
             changed();
           }
           throw error;
         }
+        forget();
         try {
           await store.transaction(async (sql) => {
             if (epoch !== at || isHeld()) throw new Error("Capture queue is unavailable.");
             await sql.run("UPDATE captures SET stage = 'queued' WHERE request_id = ?", [requestId]);
-            for (const id of replaced)
-              await sql.run(
-                "DELETE FROM captures WHERE request_id = ? AND origin = ? AND account_id = ?",
-                [id, signIn.origin, signIn.userId],
-              );
           });
         } catch (error) {
           const persisted = isUncertain(error)
@@ -472,7 +473,6 @@ export function createCaptureQueue(options: {
           if (persisted !== "queued") {
             if (epoch === at && !isHeld()) {
               items.set(requestId, placeholder(seq));
-              if (isUncertain(error)) forget();
               changed();
             }
             throw error;
@@ -482,7 +482,6 @@ export function createCaptureQueue(options: {
         if (epoch === at && !isHeld()) {
           parked.delete(scope(signIn.origin, signIn.userId, input.workspaceId));
           items.set(requestId, item);
-          forget();
           changed();
           pump();
         }
@@ -492,7 +491,9 @@ export function createCaptureQueue(options: {
     async discard(requestId) {
       const at = epoch;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
-      if (await mutateDb(at, "DELETE FROM captures WHERE request_id = ?", [requestId])) {
+      const ids = [requestId, ...(items.get(requestId)?.replaces ?? [])];
+      const marks = ids.map(() => "?").join(", ");
+      if (await mutateDb(at, `DELETE FROM captures WHERE request_id IN (${marks})`, ids)) {
         items.delete(requestId);
         notified.delete(requestId);
         changed();

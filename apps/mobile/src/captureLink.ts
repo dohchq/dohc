@@ -1,3 +1,5 @@
+import { useEffect } from "react";
+
 let sheets = 0;
 
 /** Marks a sheet as open. Call the answer once it closes. */
@@ -7,6 +9,10 @@ export function holdLinks(): () => void {
     sheets -= 1;
   };
 }
+
+/** For every sheet drawn in React Native's Modal: the capture shortcut leaves it as it is while it is open. */
+export const useHoldsLinks = (open: boolean) =>
+  useEffect(() => (open ? holdLinks() : undefined), [open]);
 
 /**
  * The link to open, or "" for none. A new screen would close an open sheet on iOS and open behind it on Android, losing

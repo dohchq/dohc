@@ -438,12 +438,12 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       "uncertain",
     );
     await expect(queue.enqueue(move)).rejects.toThrow("failed commit");
-    // A relaunch here finds both drafts, and neither sends on its own.
-    expect(disk.sql("SELECT request_id, stage FROM captures ORDER BY request_id")).toEqual([
-      { request_id: "r-1", stage: "withheld" },
+    // A relaunch here finds only the moved draft, which doesn't send on its own.
+    expect(disk.sql("SELECT request_id, stage FROM captures")).toEqual([
       { request_id: "r-2", stage: "withheld" },
     ]);
-    await queue.enqueue(move);
+    // As the form does when that draft is opened again: it no longer knows what it replaced.
+    await queue.enqueue({ ...note, workspaceId: "ws-2", requestId: "r-2" });
     await waitFor(() => queue.state().lastEvent?.kind === "saved");
     stop();
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
@@ -452,47 +452,55 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
     expect(sent.map((c) => c.path)).toEqual(["/sync/ws-2/ops/captureInboxItem"]);
   });
 
-  it("offers only the new capture when replacing a refused one can't be confirmed", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on(
-      "POST",
-      CAPTURE_PATH,
-      { status: 400, body: { ok: false, code: "bad_request" } },
-      okCapture(),
-    );
-    const real = disk.launch();
-    let failing = false;
-    let commits = 0;
-    const queue = createCaptureQueue({
-      store: {
-        read: (source, params) =>
-          failing && source.startsWith("SELECT stage")
-            ? Promise.reject(new StoreError("failed", "unreadable"))
-            : real.read(source, params),
-        checkpoint: () => real.checkpoint(),
-        destroy: () => real.destroy(),
-        async transaction(body) {
-          const result = await real.transaction(body);
-          if (failing && ++commits === 2) throw new StoreError("uncertain", "Injected uncertain");
-          return result;
+  it.each([
+    ["the first commit stands", 1, true],
+    ["the first commit is lost", 1, false],
+    ["the second commit stands", 2, true],
+    ["the second commit is lost", 2, false],
+  ])(
+    "never brings back a refused capture once edited, when %s unconfirmed",
+    async (_, at, stands) => {
+      const disk = keptDisk();
+      const server = testServer();
+      const refusal = { status: 400, body: { ok: false, code: "bad_request" } };
+      server.on("POST", CAPTURE_PATH, refusal, okCapture());
+      const account = await signedInAccount(server);
+      const real = disk.launch();
+      let failing = false;
+      let commits = 0;
+      const queue = createCaptureQueue({
+        store: {
+          read: (source, params) =>
+            failing && source.startsWith("SELECT stage")
+              ? Promise.reject(new StoreError("failed", "unreadable"))
+              : real.read(source, params),
+          checkpoint: () => real.checkpoint(),
+          destroy: () => real.destroy(),
+          async transaction(body) {
+            const lost = failing && ++commits === at;
+            if (lost && !stands) throw new StoreError("uncertain", "Injected uncertain");
+            const result = await real.transaction(body);
+            if (lost) throw new StoreError("uncertain", "Injected uncertain");
+            return result;
+          },
         },
-      },
-    });
-    const stop = queue.follow(await signedInAccount(server));
-    const note = { workspaceId: "ws-1", kind: "note" } as const;
-    await queue.enqueue({ ...note, body: "Bags", requestId: "r-1" });
-    await waitFor(() => queue.state().items[0]?.stage === "refused");
-    failing = true;
-    const edited = { ...note, body: "Paper bags", requestId: "r-2", replaces: ["r-1"] };
-    await expect(queue.enqueue(edited)).rejects.toThrow("uncertain");
-    expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
-    await queue.enqueue(edited);
-    await waitFor(() => queue.state().lastEvent?.kind === "saved");
-    stop();
-    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
-    expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(2);
-  });
+      });
+      const stop = queue.follow(account);
+      const note = { workspaceId: "ws-1", kind: "note" } as const;
+      await queue.enqueue({ ...note, body: "Bags", requestId: "r-1" });
+      await waitFor(() => queue.state().items[0]?.stage === "refused");
+      failing = true;
+      const edited = { ...note, body: "Paper bags", requestId: "r-2" };
+      await expect(queue.enqueue({ ...edited, replaces: ["r-1"] })).rejects.toThrow("uncertain");
+      expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
+      // Opened again from All work, the draft no longer says what it replaced.
+      await queue.enqueue(edited);
+      await waitFor(() => queue.state().lastEvent?.kind === "saved");
+      stop();
+      expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+      expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(2);
+    },
+  );
 
   it("never lets a reused request ID replace or move another capture", async () => {
     const disk = keptDisk();

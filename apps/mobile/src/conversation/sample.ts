@@ -590,7 +590,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         const markdown = [args.title && `# ${args.title}`, args.url, args.body]
           .filter(Boolean)
           .join("\n\n");
-        reads.set(views.page(path).id, { kind: "page", markdown });
+        reads.set(views.page(path).id, { kind: "page", markdown, objectId: id });
         states.delete(views.page(path).id);
         return { ok: true, path, objectId: id, recordId: id };
       }

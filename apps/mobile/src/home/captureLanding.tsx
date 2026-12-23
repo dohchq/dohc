@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -30,7 +31,7 @@ export function useCaptureLanding(workspaceId: string | null, visible: boolean):
   }
   if (visible && landing !== saved) setLanding(saved);
   const shown = useRef(0);
-  return { seq: landing, shown };
+  return useMemo(() => ({ seq: landing, shown }), [landing]);
 }
 
 /** Settles Incoming's card or row once for each save its screen shows landing. */

@@ -34,6 +34,18 @@ import { captureFields } from "./captureFields";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
 
 const noSubscribe = () => () => {};
+interface Home {
+  readonly id: string;
+  readonly name: string;
+}
+/** A form as the session ended: what was typed, the home it is for, and the request ID of any try. */
+interface Unsent {
+  readonly note: string;
+  readonly title: string;
+  readonly link: string;
+  readonly home: Home | null;
+  readonly request: string | null;
+}
 const draftKey = ({ origin, userId }: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify(["capture", origin, userId]);
 
@@ -102,7 +114,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   // One form is one capture, under one request ID.
   const [request, setRequest] = useState<string | null>(null);
   // It stays with the home it was typed for, whichever home opens meanwhile.
-  const [home, setHome] = useState<{ readonly id: string; readonly name: string } | null>(null);
+  const [home, setHome] = useState<Home | null>(null);
   if (
     open &&
     current &&
@@ -121,7 +133,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   // From a cold launch the note can be typed before the phone has read which home is open.
   const opening = workspaces.status === "loading" || choosingWorkspace;
 
-  const typed = useLatest(dirty ? JSON.stringify({ note, title, link }) : "");
+  const unsent: Unsent = { note, title, link, home, request };
+  const typed = useLatest(dirty ? JSON.stringify(unsent) : "");
   const pending = useRef(false);
   const queued = useRef(false);
   useLayoutEffect(() => {
@@ -129,19 +142,25 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
     const kept = open && !draft && signIn ? drafts.take(draftKey(signIn)) : "";
-    const start = kept
-      ? (JSON.parse(kept) as { note: string; title: string; link: string })
-      : { note: draft?.body ?? "", title: draft?.title ?? "", link: draft?.url ?? "" };
+    const start: Unsent = kept
+      ? JSON.parse(kept)
+      : {
+          note: draft?.body ?? "",
+          title: draft?.title ?? "",
+          link: draft?.url ?? "",
+          home: null,
+          request: draft?.stage === "withheld" ? draft.requestId : null,
+        };
     setNote(start.note);
     setTitle(start.title);
     setLink(start.link);
     setDetails(!!(start.title || start.link));
     setSaving(false);
-    setHome(null);
+    setHome(start.home);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
-    setRequest(draft?.stage === "withheld" ? draft.requestId : null);
+    setRequest(start.request);
     if (!open || draft || !signIn) return;
     const { epoch } = drafts;
     return () => {
@@ -193,6 +212,8 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         ...(draft ? { replaces: [draft.requestId] } : {}),
       });
       queued.current = true;
+      // The session ended while it was being kept, and the form left it to be typed again.
+      if (!stillOpen() && !draft) drafts.take(draftKey(signIn));
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();

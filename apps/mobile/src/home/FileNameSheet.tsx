@@ -17,7 +17,7 @@ import {
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
-import { holdLinks } from "../captureLink";
+import { useHoldsLinks } from "../captureLink";
 import { useBackCloses } from "../backCloses";
 import { askDiscardEdits, choose, confirm } from "../confirm";
 import { useOptionalNoticesActions } from "../notices/NoticesState";
@@ -485,7 +485,7 @@ export function SheetModal(
     });
   };
   useBackCloses(props.open, close);
-  useEffect(() => (props.open ? holdLinks() : undefined), [props.open]);
+  useHoldsLinks(props.open);
   return (
     <Modal
       visible={props.open}
