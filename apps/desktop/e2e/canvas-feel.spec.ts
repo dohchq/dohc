@@ -3,15 +3,19 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { waitForVisibleAnimations } from "./helpers/animations";
+import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { DOCUMENT_END } from "./helpers/keys";
 import {
   cameraStill,
   cleanupDesktopWorkspace,
+  createCanvas,
+  createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasFile,
+  widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
 
@@ -231,6 +235,64 @@ test("@canvas-feel Undo with nothing typed in the focused field leaves the note 
     await note.getByText("Plant garlic.").click();
     await undoFromMenu();
     await expect(note).not.toContainText("Water it.");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel a tick and a sent message land once, and never again on a canvas switch", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const first = await createCanvas(page);
+    const table = await createCanvasList(page, "Packing");
+    await widgetMenu(table, "Fields and names");
+    const fields = page.getByRole("dialog", { name: "Fields and names" });
+    await fields.getByLabel("Name", { exact: true }).fill("Packed");
+    await fields.getByLabel("Type", { exact: true }).selectOption({ label: "Checkbox" });
+    await fields.getByRole("button", { name: "Add field", exact: true }).click();
+    await expect(fields).toBeHidden({ timeout: 60_000 });
+    await createRecord(table, "Tent");
+    await page.keyboard.press("Escape");
+    const boxes = (await fieldCells(table, "Packed")).getByRole("checkbox");
+    await expect(boxes).toHaveCount(1);
+    await expect(boxes).toHaveCSS("width", "15px");
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    const landings = await page.evaluateHandle(() => {
+      const seen: string[] = [];
+      document.addEventListener("animationstart", (event) => {
+        if (event.animationName === "dohc-landed" || event.animationName === "dohc-settle")
+          seen.push(event.animationName);
+      });
+      return seen;
+    });
+    const seen = () => landings.jsonValue();
+    await boxes.click();
+    await expect.poll(seen).toEqual(["dohc-landed"]);
+    // The class leaves with the motion, so nothing is left to play again.
+    await expect(table.locator(".dohc-landed")).toHaveCount(0);
+    await boxes.click();
+    await expect(boxes).not.toBeChecked();
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+
+    const composer = page.locator("[data-current-canvas]").getByTestId("chats-lane-composer");
+    await composer.fill("The tent is in the car");
+    await composer.press("Enter");
+    await expect.poll(seen).toEqual(["dohc-landed", "dohc-settle"]);
+    await expect(page.locator(".dohc-settle")).toHaveCount(0);
+
+    await createCanvas(page);
+    await page
+      .getByRole("navigation", { name: "Open canvases" })
+      .getByRole("button", { name: first, exact: true })
+      .click();
+    await expect(boxes).toBeVisible();
+    await waitForVisibleAnimations(page);
+    expect(await seen()).toEqual(["dohc-landed", "dohc-settle"]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
