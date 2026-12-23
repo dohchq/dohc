@@ -351,6 +351,17 @@ export function issuePhoneAppGrant(
   });
 }
 
+/** The sign-in an unredeemed grant was issued to. */
+export function phoneAppGrant(
+  storage: SyncRelayStorage,
+  grantHash: string,
+): Pick<PhoneAppBinding, "userId" | "sessionId"> | null {
+  const row = db(storage)
+    .prepare(`SELECT * FROM ${PHONE_APP_LAUNCHES} WHERE token_hash = ? AND launch_host IS NULL`)
+    .get(grantHash);
+  return row ? binding(row) : null;
+}
+
 /**
  * Consumes a grant: one statement turns it into a launch for `launchHost`, so
  * of two redemptions one wins. A grant that has expired, that names another

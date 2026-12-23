@@ -6661,7 +6661,10 @@ async function readWorkspaceSecrets(
     return {
       kind: "unavailable",
       storage: "server",
-      message: "This server is not configured for workspace secrets.",
+      message:
+        (listed.body as { code?: unknown } | null)?.code === "server_busy"
+          ? "Your server is busy. Try again later."
+          : "This server is not configured for workspace secrets.",
     };
   }
   if (listed.status !== 200) {
