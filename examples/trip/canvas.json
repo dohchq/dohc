@@ -1,0 +1,91 @@
+{
+  "name": "Lisbon trip",
+  "lists": [
+    "trip/lists/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Trip plan",
+      "link": {
+        "path": "trip/Trip plan.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 420,
+          "height": 560
+        }
+      }
+    },
+    {
+      "title": "Guests",
+      "link": {
+        "path": "trip/lists",
+        "tableId": "cb6c699a-ec48-586a-b1ba-4a1ceccdddc5"
+      },
+      "place": {
+        "view": {
+          "kind": "table"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 0,
+          "width": 690,
+          "height": 350
+        }
+      }
+    },
+    {
+      "title": "Expenses",
+      "link": {
+        "path": "trip/lists",
+        "tableId": "b0d51827-a361-5904-bea6-917d03be076f"
+      },
+      "place": {
+        "view": {
+          "kind": "table"
+        },
+        "bounds": {
+          "x": 1170,
+          "y": 0,
+          "width": 540,
+          "height": 350
+        }
+      }
+    },
+    {
+      "title": "Itinerary",
+      "link": {
+        "path": "trip/lists",
+        "tableId": "53489e26-b986-530c-ac00-3e855c13cf35"
+      },
+      "place": {
+        "view": {
+          "kind": "calendar",
+          "field": "a59627b5-9a5c-5007-842f-44a612d13929"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 380,
+          "width": 690,
+          "height": 520
+        }
+      }
+    },
+    {
+      "title": "Trip planner",
+      "link": {
+        "path": "trip/trip-planner"
+      },
+      "place": {
+        "bounds": {
+          "x": 1170,
+          "y": 380,
+          "width": 340,
+          "height": 420
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,74 @@
+{
+  "name": "Bookkeeping",
+  "lists": [
+    "bookkeeping/lists/dataset.json",
+    "accounting/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Books",
+      "link": {
+        "path": "accounting"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 960,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Month end",
+      "link": {
+        "path": "bookkeeping/Month end.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 990,
+          "y": 0,
+          "width": 420,
+          "height": 520
+        }
+      }
+    },
+    {
+      "title": "Receipts",
+      "link": {
+        "path": "bookkeeping/lists",
+        "tableId": "6b9cf7f2-7b43-5170-aafa-62202decdb4a"
+      },
+      "place": {
+        "view": {
+          "kind": "table"
+        },
+        "bounds": {
+          "x": 0,
+          "y": 670,
+          "width": 890,
+          "height": 330
+        }
+      }
+    },
+    {
+      "title": "Bills",
+      "link": {
+        "path": "bookkeeping/lists",
+        "tableId": "d38c38ca-c682-5115-b71d-c0a1bf362094"
+      },
+      "place": {
+        "view": {
+          "kind": "calendar",
+          "field": "b9e7181e-f65d-53ce-9be5-5b35d33c1a5b"
+        },
+        "bounds": {
+          "x": 920,
+          "y": 670,
+          "width": 640,
+          "height": 520
+        }
+      }
+    }
+  ]
+}

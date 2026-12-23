@@ -1,0 +1,191 @@
+{
+  "formatVersion": 2,
+  "datasetId": "e65b9433-c383-4989-8036-4eed3c234075",
+  "name": "Job search",
+  "tables": [
+    {
+      "name": "Applications",
+      "sqlName": "applications",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Company",
+          "sqlColumn": "company",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Role",
+          "sqlColumn": "role",
+          "type": "text"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "Saved",
+            "Applied",
+            "Interview",
+            "Offer"
+          ]
+        },
+        {
+          "name": "Next step",
+          "sqlColumn": "next_step",
+          "type": "text"
+        },
+        {
+          "name": "Next date",
+          "sqlColumn": "next_date",
+          "type": "date"
+        }
+      ]
+    },
+    {
+      "name": "People",
+      "sqlName": "people",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Name",
+          "sqlColumn": "name",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Company",
+          "sqlColumn": "company",
+          "type": "text"
+        },
+        {
+          "name": "How we met",
+          "sqlColumn": "how_we_met",
+          "type": "text"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listApplications",
+      "label": "Read applications",
+      "table": "applications",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "company",
+        "role",
+        "status",
+        "next_step",
+        "next_date"
+      ]
+    },
+    {
+      "name": "addApplication",
+      "label": "Add an application",
+      "table": "applications",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "company",
+        "role",
+        "status",
+        "next_step",
+        "next_date"
+      ]
+    },
+    {
+      "name": "editApplication",
+      "label": "Change an application",
+      "table": "applications",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "company",
+        "role",
+        "status",
+        "next_step",
+        "next_date"
+      ]
+    },
+    {
+      "name": "deleteApplication",
+      "label": "Delete an application",
+      "table": "applications",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listPeople",
+      "label": "Read people",
+      "table": "people",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "name",
+        "company",
+        "how_we_met"
+      ]
+    },
+    {
+      "name": "addPerson",
+      "label": "Add a person",
+      "table": "people",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "company",
+        "how_we_met"
+      ]
+    },
+    {
+      "name": "editPerson",
+      "label": "Change a person",
+      "table": "people",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "name",
+        "company",
+        "how_we_met"
+      ]
+    },
+    {
+      "name": "deletePerson",
+      "label": "Delete a person",
+      "table": "people",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

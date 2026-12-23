@@ -1,0 +1,198 @@
+{
+  "formatVersion": 2,
+  "datasetId": "7173caf3-f6c5-45ef-9ab5-0ccdac38b7db",
+  "name": "Print shop",
+  "tables": [
+    {
+      "name": "Stock",
+      "sqlName": "stock",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Print",
+          "sqlColumn": "print",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Price",
+          "sqlColumn": "price",
+          "type": "number"
+        },
+        {
+          "name": "Left",
+          "sqlColumn": "left",
+          "type": "number"
+        },
+        {
+          "name": "Reorder at",
+          "sqlColumn": "reorder_at",
+          "type": "number"
+        }
+      ]
+    },
+    {
+      "name": "Orders",
+      "sqlName": "orders",
+      "primaryKey": "id",
+      "fields": [
+        {
+          "name": "Record ID",
+          "sqlColumn": "id",
+          "type": "text",
+          "required": true,
+          "unique": true,
+          "generated": "record-id"
+        },
+        {
+          "name": "Customer",
+          "sqlColumn": "customer",
+          "type": "text",
+          "required": true
+        },
+        {
+          "name": "Print",
+          "sqlColumn": "print",
+          "type": "text"
+        },
+        {
+          "name": "Copies",
+          "sqlColumn": "copies",
+          "type": "number"
+        },
+        {
+          "name": "Status",
+          "sqlColumn": "status",
+          "type": "select",
+          "options": [
+            "New",
+            "Packed",
+            "Sent"
+          ]
+        },
+        {
+          "name": "Ordered",
+          "sqlColumn": "ordered",
+          "type": "date"
+        }
+      ]
+    }
+  ],
+  "operations": [
+    {
+      "name": "listStock",
+      "label": "Read stock",
+      "table": "stock",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "print",
+        "price",
+        "left",
+        "reorder_at"
+      ]
+    },
+    {
+      "name": "addPrint",
+      "label": "Add a print",
+      "table": "stock",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "print",
+        "price",
+        "left",
+        "reorder_at"
+      ]
+    },
+    {
+      "name": "editPrint",
+      "label": "Change a print",
+      "table": "stock",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "print",
+        "price",
+        "left",
+        "reorder_at"
+      ]
+    },
+    {
+      "name": "deletePrint",
+      "label": "Delete a print",
+      "table": "stock",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    },
+    {
+      "name": "listOrders",
+      "label": "Read orders",
+      "table": "orders",
+      "kind": "read",
+      "access": "helper",
+      "readOnly": true,
+      "fields": [
+        "id",
+        "customer",
+        "print",
+        "copies",
+        "status",
+        "ordered"
+      ]
+    },
+    {
+      "name": "addOrder",
+      "label": "Add an order",
+      "table": "orders",
+      "kind": "create",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "customer",
+        "print",
+        "copies",
+        "status",
+        "ordered"
+      ]
+    },
+    {
+      "name": "editOrder",
+      "label": "Change an order",
+      "table": "orders",
+      "kind": "edit",
+      "access": "helper",
+      "readOnly": false,
+      "fields": [
+        "customer",
+        "print",
+        "copies",
+        "status",
+        "ordered"
+      ]
+    },
+    {
+      "name": "deleteOrder",
+      "label": "Delete an order",
+      "table": "orders",
+      "kind": "delete",
+      "access": "owner",
+      "readOnly": false,
+      "fields": []
+    }
+  ]
+}

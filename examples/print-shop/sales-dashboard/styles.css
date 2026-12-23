@@ -1,0 +1,32 @@
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#17211d, #eef2ee);
+  --muted: light-dark(#5b665f, #a5afa8);
+  --line: light-dark(#e4e6e0, #34393a);
+  --bar: light-dark(#2f7d64, #8fd6b8);
+}
+body {
+  margin: 0;
+  color: var(--ink);
+  background: light-dark(#fff, #1f2224);
+  font-size: 14px;
+  line-height: 1.45;
+}
+main { padding: 14px 18px; }
+section + section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+p, ul { margin: 0; padding: 0; list-style: none; }
+strong { font-size: 24px; letter-spacing: -0.04em; }
+h2 { margin: 10px 0 4px; color: var(--muted); font-size: 13px; font-weight: 550; }
+section + section h2 { margin-top: 0; }
+li { display: flex; align-items: center; gap: 10px; min-height: 32px; }
+li span { width: 84px; font-weight: 550; }
+li b { width: 20px; text-align: right; }
+li em { flex: 1; color: var(--muted); font-style: normal; }
+progress { appearance: none; flex: 1; min-width: 0; height: 8px; border: 0; border-radius: 8px; overflow: hidden; background: var(--line); }
+progress::-webkit-progress-bar { background: var(--line); }
+progress::-webkit-progress-value { border-radius: 8px; background: var(--bar); }
+progress::-moz-progress-bar { background: var(--bar); }
+button { padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px; color: inherit; background: none; font: inherit; font-size: 13px; cursor: pointer; }
+button:hover { border-color: var(--muted); }
+button:disabled { opacity: 0.5; }
+[role="alert"] { margin-top: 8px; color: light-dark(#9c3326, #ffb3a4); }

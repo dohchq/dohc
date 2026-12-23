@@ -1,0 +1,78 @@
+{
+  "name": "House move",
+  "lists": [
+    "house-move/lists/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Moving day",
+      "link": {
+        "path": "house-move/Moving day.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 420,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Jobs",
+      "link": {
+        "path": "house-move/lists",
+        "tableId": "caab3eed-0d61-59cb-b192-e1ddad2bdcf9"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "ffb98f82-be3f-589f-b9e4-c36f774a5b50"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 0,
+          "width": 800,
+          "height": 480
+        }
+      }
+    },
+    {
+      "title": "Jobs",
+      "link": {
+        "path": "house-move/lists",
+        "tableId": "caab3eed-0d61-59cb-b192-e1ddad2bdcf9"
+      },
+      "place": {
+        "view": {
+          "kind": "calendar",
+          "field": "a157d0e2-094d-51c9-9337-82da4d407755"
+        },
+        "bounds": {
+          "x": 1280,
+          "y": 0,
+          "width": 640,
+          "height": 480
+        }
+      }
+    },
+    {
+      "title": "Boxes",
+      "link": {
+        "path": "house-move/lists",
+        "tableId": "b98449e3-837c-5793-93d2-228e1a5d94c2"
+      },
+      "place": {
+        "view": {
+          "kind": "table"
+        },
+        "bounds": {
+          "x": 450,
+          "y": 510,
+          "width": 800,
+          "height": 350
+        }
+      }
+    }
+  ]
+}

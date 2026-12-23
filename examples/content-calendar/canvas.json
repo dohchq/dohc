@@ -1,0 +1,60 @@
+{
+  "name": "Content calendar",
+  "lists": [
+    "content-calendar/lists/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Posts",
+      "link": {
+        "path": "content-calendar/lists",
+        "tableId": "2f9a1e42-7a68-5872-a82c-8172560fed34"
+      },
+      "place": {
+        "view": {
+          "kind": "calendar",
+          "field": "7e1b2cdd-dea6-5e28-acee-686788c3858c"
+        },
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 780,
+          "height": 560
+        }
+      }
+    },
+    {
+      "title": "Ideas",
+      "link": {
+        "path": "content-calendar/Ideas.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 810,
+          "y": 0,
+          "width": 420,
+          "height": 560
+        }
+      }
+    },
+    {
+      "title": "Posts",
+      "link": {
+        "path": "content-calendar/lists",
+        "tableId": "2f9a1e42-7a68-5872-a82c-8172560fed34"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "f05f2481-bcc2-5473-bd72-5981533aeb79"
+        },
+        "bounds": {
+          "x": 0,
+          "y": 590,
+          "width": 1230,
+          "height": 320
+        }
+      }
+    }
+  ]
+}

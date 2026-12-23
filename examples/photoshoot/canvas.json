@@ -1,0 +1,70 @@
+{
+  "name": "Photoshoot",
+  "lists": [
+    "photoshoot/lists/dataset.json",
+    "lightbox/proofing/dataset.json"
+  ],
+  "widgets": [
+    {
+      "title": "Client brief",
+      "link": {
+        "path": "photoshoot/Client brief.md"
+      },
+      "place": {
+        "bounds": {
+          "x": 0,
+          "y": 0,
+          "width": 420,
+          "height": 560
+        }
+      }
+    },
+    {
+      "title": "Lightbox studio",
+      "link": {
+        "path": "lightbox"
+      },
+      "place": {
+        "bounds": {
+          "x": 450,
+          "y": 0,
+          "width": 960,
+          "height": 640
+        }
+      }
+    },
+    {
+      "title": "Shot list",
+      "link": {
+        "path": "photoshoot/lists",
+        "tableId": "bc5c2b0f-beba-58e0-a804-2f4f4fc6e89e"
+      },
+      "place": {
+        "view": {
+          "kind": "board",
+          "field": "4a9edcf0-c31d-5f70-bad6-5289d35403a8"
+        },
+        "bounds": {
+          "x": 0,
+          "y": 670,
+          "width": 800,
+          "height": 440
+        }
+      }
+    },
+    {
+      "title": "Client gallery",
+      "link": {
+        "path": "lightbox/portal"
+      },
+      "place": {
+        "bounds": {
+          "x": 830,
+          "y": 670,
+          "width": 580,
+          "height": 560
+        }
+      }
+    }
+  ]
+}

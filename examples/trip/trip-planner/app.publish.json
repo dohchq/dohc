@@ -1,0 +1,9 @@
+{
+  "version": 5,
+  "entryPath": "index.tsx",
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "trip/lists/dataset.json",
+    "operations": ["listGuests", "editGuest", "listExpenses"]
+  }
+}
