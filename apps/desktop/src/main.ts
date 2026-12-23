@@ -7760,6 +7760,8 @@ function transferSession(workspace: RegistryEntry, signal: AbortSignal) {
     currentCredentialGeneration: () => credentialCacheGeneration,
     relayStream: relayShareJsonWithCredentials,
     signal,
+    holdAnnouncements: () =>
+      collectionAutomationsOf(workspace.workspaceId)?.holdMoveAnnouncements(),
   };
 }
 // The automations panel, buttons and presses ask here. None of them waits for an unfinished move or resumes a stopped
@@ -8256,8 +8258,8 @@ const localDatasetHostFor = async (
           automations?.notifyClaimed();
           if (failed) automations?.failuresChanged();
         },
-        onDatasetsChanged: () => {
-          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
+        onDatasetsChanged: (change) => {
+          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged(change);
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
         onAppsChanged: () => {

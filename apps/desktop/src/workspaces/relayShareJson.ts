@@ -3,11 +3,13 @@ import { liveStopHostCopy, liveStopRelayError } from "../ipc/liveEditingStop";
 import { publicationListUnavailable } from "../ipc/ownerAppPublicationIpc";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { abortable } from "../window/browserSessionControl";
 import {
   createRelayShareResponses,
   SERVER_SESSION_ENDED,
   type RelayShareCredentials,
 } from "./relayShareResponses";
+import { createBoundedTaskQueue } from "./workspaceFiles";
 
 export function relayShareErrorCopy(
   _status: number,
@@ -101,6 +103,21 @@ export type RelayShareJsonOptions =
   | { retainNotFound: true }
   | { retainUnavailable: true };
 
+// The server works on 8 of an owner's Collection requests at once, 4 of them for
+// one Collection, and refuses the rest (maxOrganizerPending in
+// services/sync-relay/src/appBackendAdmission.ts). Every open Collection reads
+// again when a workspace starts to sync, so they take turns here, which leaves
+// room for the owner's other devices.
+const COLLECTION_REQUESTS_AT_ONCE = 4;
+
+/** A short read or an operation of the owner's Collections, never a move, an export or a saved copy's download. */
+function takesTurns(path: string, method = "GET"): boolean {
+  if (/^\/sync\/[^/]+\/automation-host$/.test(path)) return method === "GET";
+  const action = path.startsWith("/sync/shares/") ? null : datasetResponseAction(path);
+  if (action === null || !/^\/sync\/[^/]+\/datasets/.test(path)) return false;
+  return method === "GET" ? action !== "export" : action === "invoke";
+}
+
 // A relay-share call that answers JSON: the signed-in session's bearer goes
 // only to the relay it signed in with, and a refusal becomes the error words
 // the person reads, unless `options` asks to keep that refusal as a result.
@@ -114,7 +131,23 @@ export function createRelayShareJson(dependencies: {
   sessionEnded(): boolean;
 }) {
   const responses = createRelayShareResponses(dependencies);
-  return async function relayShareJson(
+  const inTurn = createBoundedTaskQueue(COLLECTION_REQUESTS_AT_ONCE);
+  return function relayShareJson(
+    credentials: RelayShareCredentials,
+    path: string,
+    init?: RequestInit,
+    options?: RelayShareJsonOptions,
+  ): Promise<unknown> {
+    if (!takesTurns(path, init?.method)) return request(credentials, path, init, options);
+    const signal = init?.signal;
+    if (signal?.aborted) return Promise.reject(signal.reason);
+    const answer = inTurn(async () => {
+      signal?.throwIfAborted();
+      return request(credentials, path, init, options);
+    });
+    return signal ? abortable(answer, signal) : answer;
+  };
+  async function request(
     credentials: RelayShareCredentials,
     path: string,
     init?: RequestInit,
@@ -199,5 +232,5 @@ export function createRelayShareJson(dependencies: {
     }
     if (options) return { kind: "success", body: data };
     return data;
-  };
+  }
 }

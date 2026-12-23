@@ -1572,6 +1572,9 @@ export class CollectionAutomations {
   private readonly groupSkipsTold: Record<GroupMessagesSkipped, number> = { ahead: 0, late: 0 };
   /** Serializes index loads and subscription reconciles. */
   private chain: Promise<void> = Promise.resolve();
+  /** Who holds what moved datasets announce, and whether a move is waiting to. */
+  private moveHolds = 0;
+  private moveAnnouncementHeld = false;
   /** Missing identities are inconclusive until queued index reads finish. */
   private indexReads = 0;
   /** Serializes reach verdict updates. */
@@ -1813,19 +1816,47 @@ export class CollectionAutomations {
    * The dataset host opened, or a dataset's approved rules changed: an
    * approval, a migration, a restore, or an archive. Sources change before
    * approval, so the watcher alone cannot tell. Re-index every dataset
-   * Collection, reconcile, and drain what the host's ledger holds.
+   * Collection, reconcile, and drain what the host's ledger holds. `moved`
+   * says a dataset moved to a server, which `holdMoveAnnouncements` may hold.
    */
-  datasetsChanged(): void {
+  datasetsChanged(change?: { moved: true }): void {
     if (this.opened === null) return;
+    const held = change?.moved === true && this.moveHolds > 0;
+    if (held) this.moveAnnouncementHeld = true;
     void this.enqueue(() => this.indexDatasets(false))
       .then(() => {
-        this.rosterChanged();
         this.notifyClaimed();
-        this.failuresChanged();
-        // An approval can make a dataset's panel and field marks answer at last.
-        this.options.onAutomationsChanged();
+        if (!held) this.announceDatasets();
       })
       .catch((error: unknown) => this.options.onError("reload dataset automations", error));
+  }
+
+  private announceDatasets(): void {
+    if (this.state === "disposed") return;
+    this.rosterChanged();
+    this.failuresChanged();
+    // An approval can make a dataset's panel and field marks answer at last.
+    this.options.onAutomationsChanged();
+  }
+
+  /**
+   * Datasets are moving to a server one after another. Every open list reads
+   * the server again at each announcement, so the moves announce once, when
+   * the last holder releases. Each move still re-indexes at once, and any
+   * other change still announces at once.
+   */
+  holdMoveAnnouncements(): () => void {
+    this.moveHolds += 1;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.moveHolds -= 1;
+      if (this.moveHolds > 0 || !this.moveAnnouncementHeld) return;
+      this.moveAnnouncementHeld = false;
+      // After the last move's index, even one that failed.
+      void this.enqueue(async () => undefined).then(() => this.announceDatasets());
+    };
   }
 
   private indexDatasets(open: boolean): Promise<void> {

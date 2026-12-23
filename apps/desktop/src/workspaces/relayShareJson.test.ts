@@ -47,6 +47,57 @@ describe("a relay-share JSON call the relay refuses as signed out", () => {
   });
 });
 
+describe("the owner's Collection requests", () => {
+  function server() {
+    const waiting: Array<() => void> = [];
+    let most = 0;
+    const json = createRelayShareJson({
+      fetch: async () => {
+        await new Promise<void>((answer) => {
+          waiting.push(answer);
+          most = Math.max(most, waiting.length);
+        });
+        return new Response("{}", { headers: { "content-type": "application/json" } });
+      },
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    });
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+    return { json, waiting, most: () => most, settle };
+  }
+
+  it("go 4 at a time, and other requests don't wait for them", async () => {
+    const { json, waiting, most, settle } = server();
+    const reads = Array.from({ length: 10 }, () => json(credentials, "/sync/w/automation-host"));
+    await settle();
+    expect(waiting).toHaveLength(4);
+    const other = json(credentials, "/sync/w/shares");
+    await settle();
+    expect(waiting).toHaveLength(5);
+    waiting.pop()!();
+    await other;
+    for (let left = 10; left > 0; left -= 1) {
+      waiting.shift()!();
+      await settle();
+    }
+    await Promise.all(reads);
+    expect(most()).toBe(5);
+  });
+
+  it("stops one waiting its turn as soon as it is cancelled, and never sends it", async () => {
+    const { json, waiting, settle } = server();
+    const reads = Array.from({ length: 4 }, () => json(credentials, "/sync/w/automation-host"));
+    const closing = new AbortController();
+    const cancelled = json(credentials, "/sync/w/automation-host", { signal: closing.signal });
+    closing.abort(new Error("closed"));
+    await expect(cancelled).rejects.toThrow("closed");
+    for (const answer of waiting.splice(0)) answer();
+    await Promise.all(reads);
+    await settle();
+    expect(waiting).toHaveLength(0);
+  });
+});
+
 describe("a canvas share the relay refuses", () => {
   const refused = (path: string, body: { code: string; error: string }, status: number) =>
     createRelayShareJson({
