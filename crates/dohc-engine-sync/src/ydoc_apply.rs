@@ -4505,14 +4505,19 @@ fn queued_base_order_id(workspace_id: &str, origin_id: &str, origin_seq: i64) ->
 
 /// Keep the pull's proof beside a base it queues, for the drain that claims
 /// it. The drain may run before the local base is sent, when nothing else
-/// says which of the two came first. The order never changes once proved, so
-/// the record stays true after the local base is sent.
+/// says which of the two came first. The proof holds only for the sync
+/// identity it was made under: recovering this origin renames the local base
+/// and learns the relay's order again.
 fn keep_queued_base_order_in_tx(
     tx: &rusqlite::Transaction<'_>,
     op: &ReplicationEnvelope,
     unadmitted: &UnadmittedBase,
 ) -> Result<(), SyncError> {
-    let proof = serde_json::json!([unadmitted.lineage_claim_id, unadmitted.candidates]).to_string();
+    let Some(identity) = base_order_identity_in_tx(tx, &op.workspace_id)? else {
+        return Ok(());
+    };
+    let proof = serde_json::json!([identity, unadmitted.lineage_claim_id, unadmitted.candidates])
+        .to_string();
     tx.execute(
         "INSERT INTO engine_requests \
          (request_id,payload_hash,result_seq,committed_at,kind) \
@@ -4529,7 +4534,25 @@ fn keep_queued_base_order_in_tx(
     Ok(())
 }
 
+/// This device's origin, then the relay's epoch and stream.
+type BaseOrderIdentity = (String, String, String);
+
+fn base_order_identity_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    workspace_id: &str,
+) -> Result<Option<BaseOrderIdentity>, SyncError> {
+    tx.query_row(
+        "SELECT origin_id,replication_epoch,stream_identity FROM sync_identity \
+         WHERE workspace_id=?1",
+        [workspace_id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
 /// The local base a pull proved the relay orders after this queued base.
+/// `None` when the proof was made under another sync identity.
 fn queued_base_order_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -4547,16 +4570,16 @@ fn queued_base_order_in_tx(
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    proof
-        .map(|proof| {
-            let (lineage_claim_id, candidates) =
-                serde_json::from_str(&proof).map_err(SyncError::corrupt)?;
-            Ok(UnadmittedBase {
-                lineage_claim_id,
-                candidates,
-            })
-        })
-        .transpose()
+    let Some(proof) = proof else {
+        return Ok(None);
+    };
+    let (proved_under, lineage_claim_id, candidates): (BaseOrderIdentity, _, _) =
+        serde_json::from_str(&proof).map_err(SyncError::corrupt)?;
+    let current = base_order_identity_in_tx(tx, workspace_id)?;
+    Ok((current == Some(proved_under)).then_some(UnadmittedBase {
+        lineage_claim_id,
+        candidates,
+    }))
 }
 
 /// Record that the relay log holds none of `candidates`, the coordinates of
