@@ -38,6 +38,7 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { fileRoute } from "../workspace/fileRoute";
+import { withoutSavedRefusal } from "../workspace/savedRefusal";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import type { SketchDraft } from "./sketchDelta";
 import { cachedSketchHtmlUri, sketchFolderUri, sketchHtmlUri } from "./sketchFile";
@@ -110,7 +111,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const web = useRef<ComponentRef<typeof WebView>>(null);
 
   const sketchView = useMemo(() => views.sketch(path), [path]);
-  const { state: current, retry: retryView } = useView(sketchView);
+  const { state: found, retry: retryView } = useView(sketchView);
+  const current = expectedObjectId === undefined ? found : withoutSavedRefusal(found, "sketch");
   const viewState: typeof current =
     expectedObjectId !== undefined &&
     current.value?.kind === "sketch" &&

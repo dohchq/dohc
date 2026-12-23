@@ -60,6 +60,7 @@ import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { fileRoute } from "../workspace/fileRoute";
+import { withoutSavedRefusal } from "../workspace/savedRefusal";
 import { useFeed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
@@ -234,8 +235,9 @@ function PageScreen(props: {
   const router = useRouter();
   const name = path.split("/").pop() ?? path;
   const view = useMemo(() => views.page(path), [path]);
-  const { state: current, retry } = useView(view);
+  const { state: found, retry } = useView(view);
   const { expectedObjectId } = props;
+  const current = expectedObjectId === undefined ? found : withoutSavedRefusal(found, "page");
   // A path-keyed read may still contain a previous occupant, including its last text after deletion.
   const state: typeof current =
     expectedObjectId !== undefined &&

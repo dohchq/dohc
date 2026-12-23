@@ -11,10 +11,10 @@ import {
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { SignIn } from "../server/account";
-import type { ServerClient } from "../server/client";
+import { ServerError, type ServerClient } from "../server/client";
 import { createOpenWorkspace } from "../server/openWorkspace";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
-import { createReadCache, type View, type WorkspaceData } from "../server/workspaceData";
+import { createReadCache, views, type View, type WorkspaceData } from "../server/workspaceData";
 import type { WorkspaceListStore } from "../server/workspaceList";
 import { ServerSketch } from "./ServerSketch";
 import type { SketchDraft } from "./sketchDelta";
@@ -77,6 +77,7 @@ class Page {
 
 const world = vi.hoisted(() => ({
   open: null as unknown,
+  objectId: undefined as string | undefined,
   signIn: null as unknown,
   sketchDrafts: null as unknown,
   pages: [] as { page: unknown; initial: string | undefined }[],
@@ -130,7 +131,11 @@ vi.mock("expo-router", () => {
   return {
     Stack: { Screen: () => null, Toolbar: Object.assign(Pass, { Button, Menu, View: Pass }) },
     useFocusEffect: (effect: () => void) => (world.focus = effect),
-    useLocalSearchParams: () => ({ path: "Plan.excalidraw", workspace: "home" }),
+    useLocalSearchParams: () => ({
+      path: "Plan.excalidraw",
+      workspace: "home",
+      objectId: world.objectId,
+    }),
     usePreventRemove: (on: boolean, ask: typeof world.guard.ask) => (world.guard = { on, ask }),
     useRouter: () => ({}),
   };
@@ -178,12 +183,15 @@ vi.mock("./sketchFile", () => ({
 let disk: KeptDisk;
 let server: {
   objectId: string;
+  refusal?: "missing" | "too-large" | "invalid";
+  down?: true;
   readOnly?: true;
   slow?: Promise<void>;
   lost: string[];
   saved: string[][];
 };
 let shown: boolean;
+let screen: HTMLElement;
 let listeners: Set<() => void>;
 let unmount: (() => Promise<void>) | null = null;
 
@@ -195,6 +203,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
   server = { objectId: "sketch", lost: [], saved: [] };
+  world.objectId = undefined;
   world.pages = [];
   world.prompts = [];
 });
@@ -230,7 +239,9 @@ async function launch() {
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
       await server.slow;
-      return read({ ok: true, cursor: "0.1.0", result: scene });
+      if (server.down) throw new ServerError("offline");
+      const result = server.refusal ? { ok: false, refusal: server.refusal } : scene;
+      return read({ ok: true, cursor: "0.1.0", result });
     },
   } as unknown as ServerClient;
   const signIn = {
@@ -258,10 +269,25 @@ async function launch() {
   world.signIn = signIn;
   world.sketchDrafts = createSketchDrafts({ store: disk.launch(), held: () => false });
   world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
-  const root = createRoot(document.createElement("div"));
+  await mount();
+  return page();
+}
+
+async function mount() {
+  screen = document.createElement("div");
+  const root = createRoot(screen);
   unmount = () => act(async () => root.unmount());
   await act(async () => root.render(h(ServerSketch)));
-  return page();
+}
+
+/** A widget opens the sketch the server just found at the path, over what the phone saved for it in an earlier run. */
+async function openFound() {
+  await unmount?.();
+  await show(false);
+  await show(true);
+  world.objectId = "sketch";
+  openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
+  await mount();
 }
 
 /** The page of the web view on screen, loaded. */
@@ -442,4 +468,38 @@ it("keeps what it shows again when the same sketch, opened above it, let its row
   await act(async () => world.focus());
   await settle();
   expect(kept()).toEqual([["sketch", ["stroke"]]]);
+});
+
+it.each(["missing", "too-large", "invalid"] as const)(
+  "never answers for a sketch the server just found with an earlier %s",
+  async (refusal) => {
+    server.refusal = refusal;
+    await launch();
+    const refused = screen.textContent;
+    expect(refused).not.toBe("");
+    // Another device puts a sketch at the path.
+    delete server.refusal;
+    let answer = () => {};
+    server.slow = new Promise((resolve) => (answer = resolve));
+    await openFound();
+    expect(screen.textContent).toBe("");
+    answer();
+    await settle();
+    expect((await page()).handed).toMatchObject({ fresh: true });
+    // The server's own refusal still shows.
+    server.refusal = refusal;
+    await launch();
+    expect(screen.textContent).toBe(refused);
+  },
+);
+
+it("says a sketch couldn't be read when only an earlier refusal is saved", async () => {
+  server.refusal = "missing";
+  await launch();
+  const refused = screen.textContent;
+  server.down = true;
+  await openFound();
+  await settle();
+  expect(screen.textContent).not.toBe("");
+  expect(screen.textContent).not.toBe(refused);
 });
