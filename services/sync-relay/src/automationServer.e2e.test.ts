@@ -1,7 +1,7 @@
 import { createAccountFeedWaits, currentAccountFeedCursor, readAccountFeed } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, rename, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
@@ -436,8 +436,13 @@ it.skipIf(engine.missing)(
     expect(await after("write", { path: "other.txt", text: "x", createOnly: true })).toBe(false);
     expect(await after("write", { path: "note.md", text: "two" })).toBe(true);
     expect(await after("write", { path: "other.txt", text: "y" })).toBe(true);
+    // Whoever renames or deletes a file does it on disk too.
+    const onDisk = (path: string) => join(root, "owner", path);
+    await mkdir(onDisk("Plans"));
+    await rename(onDisk("note.md"), onDisk("Plans/note.md"));
     expect(await after("rename", { fromPath: "note.md", toPath: "Plans/note.md" })).toBe(false);
     expect(await after("write", { path: "Plans/note.md", text: "three" })).toBe(true);
+    await rm(onDisk("Plans/note.md"));
     expect(await after("delete", { path: "Plans/note.md" })).toBe(false);
     expect(await after("write", { path: "Plans/note.md", text: "four", createOnly: true })).toBe(
       false,
