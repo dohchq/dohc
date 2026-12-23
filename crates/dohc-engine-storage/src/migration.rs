@@ -5206,10 +5206,9 @@ fn validate_migration_order_uncached(migrations: &[Migration]) -> Result<(), Sto
 /// older build keeps opening every other store. Opening a store never applies
 /// one, and its absence is not a pending migration.
 ///
-/// Large files are unfinished, and a build that knows an id opens the store.
-/// One that cannot yet keep a large file out of sync must not, so the change
-/// that lets a person store one gives this entry its released id. Every build
-/// before it then refuses the store and asks for an update.
+/// A released id and its SQL stay as they are. Development builds before
+/// `v2-large-files` could not keep a large file out of sync, so they knew it by
+/// another id and refuse a store that has it.
 static OPTIONAL_MIGRATIONS: &[Migration] = &[LARGE_FILES];
 
 const LARGE_FILES: Migration = Migration {
@@ -5219,7 +5218,7 @@ const LARGE_FILES: Migration = Migration {
     sets_user_version: None,
 };
 
-const LARGE_FILES_MIGRATION_ID: &str = "unreleased-large-files";
+const LARGE_FILES_MIGRATION_ID: &str = "v2-large-files";
 
 fn optional_migration(id: &str) -> Option<&'static Migration> {
     OPTIONAL_MIGRATIONS
