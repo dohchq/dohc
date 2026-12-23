@@ -2,7 +2,9 @@
 
 Run a server to sync your devices or share work with others. Local work needs no server. [dohc Drive](https://dohc.computer/#drive) is paused.
 
-Follow the steps through [Check before inviting other people](#check-before-inviting-other-people). To share an app, also [turn on publishing](#publish-apps).
+- **New server:** follow the steps through [Check before inviting other people](#check-before-inviting-other-people).
+- **Server already running:** [connect a desktop](#connect-the-desktop-app), [set up app publishing](#publish-apps) or [manage accounts](#choose-who-can-create-an-account).
+- **Before an upgrade:** [back up your deployment](#back-up-and-maintain-the-deployment).
 
 ## Choose who can reach the server
 

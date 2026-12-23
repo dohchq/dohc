@@ -1,10 +1,12 @@
 # Set up your first canvas
 
-Arrange notes, lists and apps on a canvas. Try a packing list beside your trip notes, then reuse it on a second canvas for departure day.
+Make a packing list for your trip. Use a board to see what's left to pack and a table to check everything on departure day. You only need one list.
 
 ## Add a widget
 
-Each item on a canvas is a widget. Click the round **+** to open the Library. Choose **Note** to write, **Apps** to add an app or **Browser** to open a web page.
+[Open a folder](/docs#open-a-folder) if you haven't already. Choose the round **+** to open the Library. Each item you add to the canvas is a **widget**.
+
+Choose **Note** to write, **Apps** to add an app or **Browser** to open a web page.
 
 Choose **Files** for a file already in your folder. **Import files** copies files from your computer into the canvas folder.
 
@@ -29,7 +31,12 @@ To add a field, choose **… → Fields and names**. Add a date field for a cale
 
 ## Put the same list on two canvases
 
-At the bottom, choose **New canvas**. Open **+ → Table** and select **Packing**. Use the bottom tabs to switch between the original board and the new table. Change the passport's status in either view. Both update.
+1. At the bottom of the window, choose **New canvas**.
+2. Choose **+ → Table**. Select **Packing** from the existing lists.
+3. In the table, change **Passport** from **Done** to **To do**.
+4. Switch back to your first canvas using the tabs at the bottom.
+
+You should see **Passport** back in **To do**. Each canvas keeps its own layout. Both show the same record.
 
 Choose **… → Remove from canvas** to remove just that view. The list stays in your Library.
 
@@ -47,9 +54,17 @@ To ask privately about a message in your own Room, [connect your agent](/docs/bu
 
 ## Invite someone
 
-Sign in to [your own server](/docs/self-host#connect-the-desktop-app). This turns on sync. [dohc Drive](/#drive) is paused.
+> **Before you sign in:** sync starts automatically and uploads your whole home to your server. This includes every canvas and Room, your lists and your files with their History. Keep anything you want to leave off the server in a separate home that doesn't sync.
 
-Sync uploads your whole home to your server: every canvas and Room, your lists, and your files with their History. To keep some work off the server, keep it in a separate home that doesn't sync.
+[Connect to your own server](/docs/self-host#connect-the-desktop-app). [dohc Drive](/#drive) is paused. Connecting your home doesn't invite anyone.
+
+Choose how to share.
+
+- **A person you invite** gets the synced files in the canvas folder, the entire Room conversation and the lists you include.
+- **Anyone with a canvas link** gets the files and layout without an account. The link excludes the Room and lists.
+- **People who only need the app** can use a [published app link](/docs/share-an-app). Check which files its folder contains before you publish.
+
+### Invite by email
 
 1. Right-click the canvas tab and choose **Share canvas…**.
 2. Enter their email address and choose **Can view**, **Can comment** or **Can edit**.
@@ -58,7 +73,11 @@ Sync uploads your whole home to your server: every canvas and Room, your lists, 
 
 To include an app you built, open the person's access menu and choose **Manage apps…**. Choose **Review**, check the actions, then choose **Include app**. The app can only use list actions you've shared with that person.
 
-To share by link, go to **Anyone with the link**. Choose **Can view**, **Can comment** or **Can edit** if available. Choose **Create link**, then **Copy link**. Anyone with the link can open the files and layout without an account. The link excludes the Room and lists.
+### Share a canvas by link
+
+1. Right-click the canvas tab and choose **Share canvas…**.
+2. Under **Anyone with the link**, choose **Can view**, **Can comment** or **Can edit** if available.
+3. Check the folder for private files. Choose **Create link**, then **Copy link**.
 
 ## Change the look
 

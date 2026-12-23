@@ -1,5 +1,9 @@
 # Back up and recover a self-hosted server
 
+For routine backups, [set up hourly snapshots](#take-hourly-off-site-snapshots) and [verify one](#verify-an-encrypted-snapshot). To recover an old file, [salvage a copy](#salvage-portable-files-from-an-old-snapshot). To move a working server, follow [Move to a new host](#move-to-a-new-host).
+
+> **Before a repair**, [establish the recovery point](#establish-the-recovery-point). An older snapshot may contain access you've since revoked. A relay snapshot alone doesn't cover accounts, configuration or every service.
+
 Run commands from your self-host release folder or the repository root. Use the running server's environment file and Compose overrides.
 
 ## Choose the recovery operation

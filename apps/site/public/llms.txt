@@ -47,6 +47,8 @@ The desktop MCP server registers over 75 tools, including tools to recover sync 
 
 - [Documentation overview](https://dohc.computer/docs): Set up your first canvas.
 - [Use a canvas](https://dohc.computer/docs/canvas): Add widgets, reuse lists, draw, chat in a Room and undo changes.
+- [How the dohc runtime works](https://dohc.computer/docs/runtime): Follow a print sale through an app, its permissions and the underlying stock list.
+- [Troubleshooting](https://dohc.computer/docs/troubleshooting): Find missing work, undo edits and check app, agent or sharing access.
 - [Share an app](https://dohc.computer/docs/share-an-app): Publish a link and check what other people can see.
 - [Desktop requirements and features](https://dohc.computer/docs/desktop-capabilities): Platform requirements and limits by feature.
 - [Build an app connected to a Collection](https://dohc.computer/docs/app-backend): Set up Collections, forms, custom rules, migrations and sharing.
