@@ -10,6 +10,8 @@ import { requestGenerations, ServerError, shownProblem, type ServerClient } from
 
 /** How often the list is read again while something on screen wants it. */
 export const OPEN_QUESTIONS_RECHECK_MS = 30_000;
+/** How long the list outlives the last screen that wanted it, so one opening over another reads nothing again. */
+const LINGERS_MS = 1_000;
 
 export interface OpenQuestionList {
   /** The last asked first. */
@@ -72,6 +74,7 @@ export function createOpenQuestions(options: {
   let paused = false;
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let leaving: ReturnType<typeof setTimeout> | null = null;
 
   const set = (next: OpenQuestionList) => {
     state = next;
@@ -81,7 +84,8 @@ export function createOpenQuestions(options: {
     if (timer !== null) clearTimeout(timer);
     timer = null;
   };
-  const running = () => wants > 0 && !paused && !stopped && signIn.isCurrent();
+  const running = () =>
+    (wants > 0 || leaving !== null) && !paused && !stopped && signIn.isCurrent();
 
   function read(): number {
     idle();
@@ -94,7 +98,8 @@ export function createOpenQuestions(options: {
     }
     const settle = (next: OpenQuestionList) => {
       if (!reads.isLatest(id) || !running()) return;
-      timer = setTimeout(read, recheckMs);
+      // A server without the list won't grow one while the app is open.
+      if (!next.unsupported) timer = setTimeout(read, recheckMs);
       set(next);
     };
     void readOpenQuestions(signIn.client, signal).then(
@@ -125,16 +130,21 @@ export function createOpenQuestions(options: {
     },
     want() {
       wants += 1;
-      if (wants === 1) read();
+      if (leaving !== null) clearTimeout(leaving);
+      else if (wants === 1) read();
+      leaving = null;
       let wanted = true;
       return () => {
         if (!wanted) return;
         wanted = false;
         wants -= 1;
-        if (wants > 0) return;
-        idle();
-        reads.abort();
-        if (state !== NO_QUESTIONS) set(NO_QUESTIONS);
+        if (wants > 0 || stopped) return;
+        leaving = setTimeout(() => {
+          leaving = null;
+          idle();
+          reads.abort();
+          if (state !== NO_QUESTIONS) set(NO_QUESTIONS);
+        }, LINGERS_MS);
       };
     },
     reread: read,
@@ -151,6 +161,7 @@ export function createOpenQuestions(options: {
     },
     stop() {
       stopped = true;
+      if (leaving !== null) clearTimeout(leaving);
       idle();
       reads.abort();
     },

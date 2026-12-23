@@ -10,34 +10,43 @@ import { RipplePressable } from "../RipplePressable";
 import { WIDE_GIVE } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { pressFill, ripple, TOUCH } from "../touch";
-import { answerLookup } from "./noticeAnswers";
+import { answersStand } from "./decisionStack";
+import { answerLookup, outstandingQuestions } from "./noticeAnswers";
 
 const noSubscribe = () => () => undefined;
 const none = () => NO_QUESTIONS;
 
-/** The account's open questions, and how many still wait for the person, less those this phone's answers are on their way to. */
-export function useNeedsYou(): OpenQuestionList & { readonly waiting: number } {
+export interface NeedsYou extends OpenQuestionList {
+  /** How many listed questions still wait for the person: none of their answers is on its way or saved. */
+  readonly waiting: number;
+  /** The phone holds an answer that isn't settled, whatever the list says. */
+  readonly outstanding: boolean;
+}
+
+/** The account's open questions, with where this phone's answers to them stand. */
+export function useNeedsYou(): NeedsYou {
   const { questions, outbox } = useAccountStores();
   const signIn = useSignIn();
   const list = useSyncExternalStore(questions?.subscribe ?? noSubscribe, questions?.state ?? none);
   const outboxState = useOutboxState(outbox);
   return useMemo(() => {
-    const answers = answerLookup(outboxState, { origin: signIn.origin, accountId: signIn.userId });
-    const waiting = list.questions.filter(({ workspaceId, messageId }) =>
-      answers(workspaceId, messageId).every(
-        (record) => record.stage === "refused" || record.withheld,
-      ),
-    ).length;
-    return { ...list, waiting };
+    const scope = { origin: signIn.origin, accountId: signIn.userId };
+    const answers = answerLookup(outboxState, scope);
+    const waiting = list.questions.filter(({ workspaceId, messageId }) => {
+      const stand = answersStand(answers(workspaceId, messageId));
+      return stand === null || stand === "unsent";
+    }).length;
+    return { ...list, waiting, outstanding: outstandingQuestions(outboxState, scope).length > 0 };
   }, [list, outboxState, signIn]);
 }
 
-/** Opens the questions that wait for the person, over Notices' rows, while the server's latest list has any. */
+/** Opens the questions that wait for the person, over Notices' rows, while the server's last list has any. */
 export function NeedsYouRow() {
   const theme = useTheme();
   const router = useRouter();
-  const { confirmed, waiting, truncated } = useNeedsYou();
-  if (!confirmed || waiting === 0) return null;
+  const { problem, waiting, truncated } = useNeedsYou();
+  // It stays while the list is read again, and goes once a read fails.
+  if (problem !== null || waiting === 0) return null;
   const label = noticesWords.questionsNeedYou(waiting, truncated);
   return (
     <RipplePressable
@@ -50,7 +59,7 @@ export function NeedsYouRow() {
       android_ripple={ripple(theme)}
       style={({ pressed }) => [
         styles.row,
-        { backgroundColor: theme.raised, borderColor: theme.line },
+        { backgroundColor: theme.raised, borderColor: theme.raisedLine },
         pressFill(theme, pressed),
       ]}
     >

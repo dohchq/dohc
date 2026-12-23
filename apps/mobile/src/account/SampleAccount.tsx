@@ -81,8 +81,7 @@ const status: AccountStatus = {
   choosingWorkspace: false,
 };
 
-const sampleOutbox = createSampleOutbox(demoMode);
-const sampleStores = (): AccountStores => ({
+const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStores => ({
   account: inert("account"),
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
@@ -125,7 +124,7 @@ const sampleStores = (): AccountStores => ({
 });
 
 export function SampleAccount({ children }: { children: ReactNode }) {
-  const [stores] = useState(sampleStores);
+  const [stores] = useState(() => sampleStores());
   const { captureQueue, sharedText } = stores;
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };

@@ -1,7 +1,7 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { useContext, useMemo, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { useContext, useMemo, useState, type Ref } from "react";
+import { AccessibilityInfo, StyleSheet, Text, View, type ViewInstance } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useBackCloses } from "../backCloses";
 import { Composer } from "../conversation/Composer";
@@ -54,9 +54,12 @@ export function AnswerStatus({ answer }: { answer: NoticeAnswerView }) {
 export function NoticeAnswer({
   answer,
   stackedAs,
+  questionRef,
 }: {
   answer: NoticeAnswerView;
   stackedAs?: string;
+  /** The question's own element, for VoiceOver's focus. */
+  questionRef?: Ref<ViewInstance>;
 }) {
   const theme = useTheme();
   const { question, decision, editing, actions } = answer;
@@ -105,6 +108,8 @@ export function NoticeAnswer({
   const drafts = useContext(PollDrafts);
   const stacked = stackedAs !== undefined;
   const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
+  // Text left when another answer won, or before its question was read again.
+  const left = stacked && !open && answer.marks.length === 0 ? answer.draft().trim() : "";
   const cancelPoll = () => {
     if (pollDraftKey) drafts?.clear(pollDraftKey);
     void KeyboardController.dismiss();
@@ -115,6 +120,7 @@ export function NoticeAnswer({
     <View style={styles.answer}>
       {question && (open || stacked) ? (
         <View
+          ref={questionRef}
           accessible
           accessibilityLabel={`${question.authorName}. ${question.body}`}
           style={stacked ? styles.stacked : [styles.question, { borderLeftColor: theme.line }]}
@@ -128,8 +134,21 @@ export function NoticeAnswer({
         message={asked}
         decision={decision}
         {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
+        keepsDraft={stacked}
         {...(open && polls ? { answers: choices } : {})}
       />
+      {left ? (
+        <>
+          <Text selectable style={[styles.body, { color: theme.ink }]}>
+            {left}
+          </Text>
+          {answer.current ? (
+            <Text style={[styles.body, { color: theme.danger }]} accessibilityRole="alert">
+              {chatWords.answerClosed}
+            </Text>
+          ) : null}
+        </>
+      ) : null}
       {answer.wakes ? (
         <WakeState
           wakes={answer.wakes.wakes}

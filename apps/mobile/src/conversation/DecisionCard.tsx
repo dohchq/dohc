@@ -25,12 +25,15 @@ export function DecisionCard({
   decision,
   answers,
   draftKey,
+  keepsDraft = false,
 }: {
   message: Message;
   decision: Decision;
   answers?: AnswerActions;
   /** Overrides the draft store key, e.g. to scope a Notice's poll draft to its open visit. */
   draftKey?: string;
+  /** Leaves the draft in its store when another answer wins, for the screen to show. */
+  keepsDraft?: boolean;
 }) {
   const theme = useTheme();
   const { state, options, details } = decision;
@@ -67,7 +70,7 @@ export function DecisionCard({
     setOtherError(null);
     setSubmitting(false);
     if (state.kind !== "open") {
-      drafts?.clear(key);
+      if (!keepsDraft) drafts?.clear(key);
       setSelection(null);
       setOtherText("");
       return;
@@ -75,7 +78,7 @@ export function DecisionCard({
     const saved = drafts?.get(key);
     setSelection(saved?.selection ?? null);
     setOtherText(saved?.otherText ?? "");
-  }, [drafts, key, state.kind]);
+  }, [drafts, key, state.kind, keepsDraft]);
 
   const stagedOption = selection?.kind === "option" ? selection.option : null;
   const otherSelected = selection?.kind === "other";

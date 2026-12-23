@@ -1,8 +1,7 @@
-import type { OpenQuestion } from "@dohc/workspace-contracts/phone-reads";
 import type { OutboxRecord } from "../conversation/conversationWrites";
 import type { PollDraftStore } from "../conversation/pollDrafts";
 import type { OpenQuestionStore } from "../server/openQuestions";
-import { rereadSaved, type NoticeEditor } from "./noticeAnswers";
+import type { NoticeEditor } from "./noticeAnswers";
 import {
   shownQuestion,
   targetKey,
@@ -16,12 +15,14 @@ import {
 
 // The open questions the account's own agents asked, answered one after another. The server's list only names them:
 // the one on top and the one after it have their threads read, and the top one shows only once its read shows that exact
-// message. One already answered elsewhere is passed over. An answer leaves the stack once the outbox keeps it, and comes
-// back if it isn't sent. Skipping keeps the question, and its draft, for later. Nothing here marks a Notice or a thread
-// read by opening.
+// message. One a read shows answered is passed over, and so is one a later list drops. A read from before the list that
+// names a question, or drops it, settles nothing: its thread is read again. An answer leaves the stack once the outbox
+// keeps it, and comes back if it isn't sent. Skipping keeps the question, and its draft, for later. Nothing here marks a
+// Notice or a thread read by opening.
 //
 // It's all clear only when a list read since the last answer was sent names nothing else, and no question is skipped,
-// on its way, unsent or unread.
+// on its way, unsent, unread, or in a workspace the phone doesn't know to show. Answers the outbox still holds from an
+// earlier visit count too.
 
 /** How long an answered question stays in sight before the next takes its place. */
 export const LANDS_MS = 380;
@@ -33,12 +34,23 @@ export const questionId = (question: {
   readonly messageId: string;
 }) => JSON.stringify([question.workspaceId, question.threadId, question.messageId]);
 
+/** What this phone's answers say of their question, or null when they leave it open. */
+export function answersStand(
+  answers: readonly OutboxRecord[],
+): "saved" | "unsent" | "sending" | null {
+  if (answers.some((record) => record.stage === "saved")) return "saved";
+  if (answers.some((record) => record.stage === "refused" || record.withheld || record.held))
+    return "unsent";
+  return answers.length > 0 ? "sending" : null;
+}
+
 /**
  * Where a question stands, by this phone's answers to it and the latest read of its thread:
  * - `sending`: an answer is on its way;
- * - `unsent`: one needs the person, to send or discard it;
- * - `done`: an answer is saved, another won, or a current read no longer shows it open;
- * - `open`, `reading`, `unread`: it takes an answer, its read is under way, or its read failed.
+ * - `unsent`: one needs the person: it wasn't sent, or another answer won;
+ * - `done`: an answer is saved, or a current read shows it answered;
+ * - `open`, `reading`: it takes an answer, or its read is under way;
+ * - `unread`: its read failed, or doesn't show it.
  */
 export type Standing = "sending" | "unsent" | "done" | "open" | "reading" | "unread";
 
@@ -47,21 +59,18 @@ export function standingOf(
   read: TargetRead | undefined,
   answers: readonly OutboxRecord[],
 ): Standing {
-  const settled = (record: OutboxRecord) =>
-    record.stage === "saved" ||
-    (record.result?.kind === "refused" && record.result.reason === "already answered");
-  if (answers.some(settled)) return "done";
-  if (answers.some((record) => record.stage === "refused" || record.withheld || record.held))
-    return "unsent";
-  if (answers.length > 0) return "sending";
+  const stand = answersStand(answers);
+  if (stand !== null) return stand === "saved" ? "done" : stand;
   if (read === undefined || read.kind === "reading") return "reading";
-  if (read.kind === "failed") return "unread";
+  const shown = shownQuestion(target, read);
+  if (!shown) return "unread";
   return verifiedQuestion(target, read) ? "open" : "done";
 }
 
 export type StackQuestion = MessageTarget & {
   readonly id: string;
-  readonly askedAtMs: number;
+  /** Null for one only an answer on this phone names. */
+  readonly askedAtMs: number | null;
 };
 
 export type StackView =
@@ -73,6 +82,8 @@ export type StackView =
       readonly shown: ShownQuestion | null;
       readonly verified: VerifiedQuestion | null;
       readonly answers: readonly OutboxRecord[];
+      /** Its answer has just gone, so it takes nothing more. */
+      readonly landing: boolean;
       /** Another waits under it. */
       readonly more: boolean;
     }
@@ -93,17 +104,17 @@ export interface DecisionStack {
   /** A new object at each change. */
   state(): StackView;
   subscribe(listener: () => void): () => void;
-  /** Puts the top question aside, with its draft. */
-  skip(): void;
+  /** Puts the top question aside, with its draft, while it's still `id` and no answer to it is on its way. */
+  skip(id: string): void;
   /** Brings every skipped question back. */
   unskip(): void;
-  /** Reads what failed again: the top question's thread, or the list. */
+  /** Reads what failed again: the top question's thread, or the lists. */
   retry(): void;
   /** Judges every question again, as when a workspace shows or hides. */
   refresh(): void;
   /** The question `id` names, as the latest list and read verify it now, or null. */
   verify(id: string): VerifiedQuestion | null;
-  /** Follows its sources until the returned function is called. */
+  /** Follows its sources until the returned function is called, which keeps its skips and place. */
   start(): () => void;
 }
 
@@ -113,105 +124,145 @@ export function createDecisionStack(options: {
   readonly outbox: { subscribe(listener: () => void): () => void };
   /** This phone's answers to the question, from the outbox now. */
   answers(target: MessageTarget): readonly OutboxRecord[];
+  /** The questions the account's outstanding answers name, in any workspace. */
+  outstanding(): readonly MessageTarget[];
   /** Whether the phone shows and can open the workspace now. */
   shows(workspaceId: string): boolean;
+  /** A list names a question in a workspace the phone doesn't show: one of the two is old. */
+  onUnplaced(): void;
   readonly editor: () => Pick<NoticeEditor, "open" | "close" | "state">;
-  readonly drafts: Pick<PollDraftStore, "get">;
-  /** An answer to the question was saved, by this phone or before it. */
-  onDone?(target: MessageTarget): void;
-  readonly landsMs?: number;
+  readonly drafts: Pick<PollDraftStore, "get" | "clear">;
+  /** An answer to the question was saved. */
+  onDone(target: MessageTarget): void;
 }): DecisionStack {
   const { list, targets, outbox, answers, shows, drafts } = options;
-  const landsMs = options.landsMs ?? LANDS_MS;
   const listeners = new Set<() => void>();
-  /** Every question met since it started, in the order it shows them. */
+  /** Every question met since it was made, in the order it shows them. */
   const met = new Map<string, StackQuestion>();
   const skipped = new Set<string>();
   /** The list each done question was last on. A later list that still names it has it judged again. */
   const done = new Map<string, number>();
-  /** The list that last dropped the question the person is answering, whose thread was read again for it. */
-  let dropped = 0;
-  const reread = new Set<string>();
+  /** The list each question's thread was last read again for. */
+  const checked = new Map<string, number>();
+  /** Reads from before the list their thread was read again for. */
+  const old = new Map<string, TargetRead>();
   const counted = new Set<string>();
+  let listed: ReadonlySet<string> = new Set();
   let top: string | null = null;
   let landing: { readonly id: string; readonly timer: ReturnType<typeof setTimeout> } | null = null;
   /** The list read that holds every answer saved here. */
   let needs = 1;
+  /** The first and latest lists to name a question the phone can't place, or null. */
+  let unplaced: { readonly first: number; readonly latest: number } | null = null;
   let view: StackView = { kind: "rest", skipped: 0, sending: 0, list: "checking" };
   let running = false;
   let settling = false;
   let again = false;
 
+  const readOf = (question: MessageTarget) => {
+    const key = targetKey(question);
+    const read = targets.state().get(key);
+    return read === old.get(key) ? undefined : read;
+  };
   const judge = (question: StackQuestion) =>
-    standingOf(question, targets.state().get(targetKey(question)), answers(question));
-  const drafted = (id: string) => {
-    const draft = drafts.get(id);
-    return draft !== undefined && (draft.otherText.trim() !== "" || draft.selection !== null);
+    standingOf(question, readOf(question), answers(question));
+  /** Has its thread read once more for this list, and says whether it did. */
+  const check = (question: StackQuestion, asOf: number) => {
+    if (checked.get(question.id) === asOf) return false;
+    checked.set(question.id, asOf);
+    const key = targetKey(question);
+    const read = targets.state().get(key);
+    // With no read of it here, the next is new anyway.
+    if (read && targets.retry(question)) {
+      const now = targets.state().get(key);
+      if (now) old.set(key, now);
+    }
+    return true;
+  };
+  const written = (id: string) => (drafts.get(id)?.otherText.trim() ?? "") !== "";
+  const meet = (target: MessageTarget, askedAtMs: number | null) => {
+    const id = questionId(target);
+    const { workspaceId, threadId, messageId } = target;
+    if (met.get(id)?.askedAtMs == null)
+      met.set(id, { id, workspaceId, threadId, messageId, askedAtMs, answer: true });
+    return id;
   };
 
   /** Reads the list and the outbox into `met` and `done`. */
   function follow() {
     const now = list.state();
-    const listed = new Set<string>();
-    if (now.asOf > 0)
-      for (const question of now.questions) {
-        if (!shows(question.workspaceId)) continue;
-        const id = questionId(question);
-        listed.add(id);
-        if (!met.has(id)) met.set(id, toStack(question, id));
+    for (const target of options.outstanding()) meet(target, null);
+    if (now.asOf > 0) {
+      const names = new Set<string>();
+      let strange = false;
+      for (const question of now.questions)
+        if (shows(question.workspaceId))
+          names.add(meet({ ...question, answer: true }, question.askedAtMs));
+        else strange = true;
+      listed = names;
+      if (!strange) unplaced = null;
+      else if (unplaced?.latest !== now.asOf) {
+        unplaced = { first: unplaced?.first ?? now.asOf, latest: now.asOf };
+        options.onUnplaced();
       }
+    }
     for (const [id, question] of met) {
-      const standing = judge(question);
       for (const record of answers(question))
         if (record.stage === "saved" && !counted.has(record.operationId)) {
           counted.add(record.operationId);
-          options.onDone?.(question);
+          options.onDone(question);
           needs = list.reread();
         }
-      if (standing === "sending" || standing === "unsent") {
-        done.delete(id);
+      const stand = answersStand(answers(question));
+      if (stand !== null) {
+        if (stand === "saved") done.set(id, now.asOf);
+        else done.delete(id);
         continue;
       }
-      // One the person has begun to answer stays when another answer wins, so they see why theirs can't go.
-      const begun = id === top && !skipped.has(id) && answers(question).length === 0 && drafted(id);
-      if (standing === "done") {
-        if (begun) done.delete(id);
+      // No list yet, as on return from a chat opened over the stack: it says nothing of what it lacks.
+      if (now.asOf === 0) continue;
+      // Text the person has written stays with its question when another answer wins, so they can keep it.
+      const begun = id === top && !skipped.has(id) && written(id);
+      if (!listed.has(id)) {
+        if (begun) check(question, now.asOf);
         else done.set(id, now.asOf);
-      } else if (now.asOf === 0) {
-        // No list yet, as on return from a chat opened over the stack: it says nothing of what it lacks.
-      } else if (listed.has(id)) {
-        if ((done.get(id) ?? Infinity) < now.asOf) done.delete(id);
-      } else if (!begun) done.set(id, now.asOf);
-      else if (dropped !== now.asOf) {
-        dropped = now.asOf;
-        targets.retry(question);
+        continue;
+      }
+      if ((done.get(id) ?? Infinity) < now.asOf) done.delete(id);
+      const standing = judge(question);
+      const read = readOf(question);
+      if (standing === "done" || (standing === "unread" && read?.kind === "read")) {
+        if (!check(question, now.asOf) && standing === "done" && !begun) done.set(id, now.asOf);
       }
     }
   }
 
   /** Keeps the answered question in sight a moment, when its answer has just gone. */
   function land() {
-    if (landing || landsMs === 0 || view.kind !== "question" || view.question.id !== top) return;
-    const now = judge(view.question);
-    const went = now === "sending" || (now === "done" && answers(view.question).length > 0);
-    if (!went || view.standing === "sending" || view.standing === "done") return;
-    const timer = setTimeout(() => {
-      landing = null;
-      update();
-    }, landsMs);
-    landing = { id: view.question.id, timer };
+    if (landing || view.kind !== "question" || view.question.id !== top) return;
+    const { id } = view.question;
+    const stand = answersStand(answers(view.question));
+    if ((stand !== "sending" && stand !== "saved") || answersStand(view.answers) === stand) return;
+    if (view.standing === "sending") return;
+    // The choice went with the answer. A written answer's field clears its own text.
+    if (drafts.get(id)?.selection) drafts.clear(id);
+    landing = {
+      id,
+      timer: setTimeout(() => {
+        landing = null;
+        update();
+      }, LANDS_MS),
+    };
   }
 
   function settle() {
     follow();
     land();
-    const waiting = [...met.values()].filter(
-      ({ id, workspaceId }) =>
-        !done.has(id) &&
-        !skipped.has(id) &&
-        shows(workspaceId) &&
-        judge(met.get(id)!) !== "sending",
-    );
+    const waiting = [...met.values()].filter((question) => {
+      const standing = judge(question);
+      if (done.has(question.id) || skipped.has(question.id) || standing === "sending") return false;
+      return standing === "unsent" || shows(question.workspaceId);
+    });
     const held = landing ? met.get(landing.id) : undefined;
     if (!held && !waiting.some(({ id }) => id === top)) {
       const order = [...met.keys()];
@@ -222,18 +273,24 @@ export function createDecisionStack(options: {
     const next = waiting[waiting.findIndex(({ id }) => id === question?.id) + 1] ?? waiting[0];
     const under = next && next.id !== question?.id ? next : undefined;
     // A saved answer's thread is read once more, so the outbox can hand it off.
-    const saved = [...met.values()].filter((each) =>
-      answers(each).some((record) => record.stage === "saved"),
+    const saved = [...met.values()].filter(
+      (each) => answersStand(answers(each)) === "saved" && shows(each.workspaceId),
     );
-    targets.want([question, under, ...saved].filter((each) => each !== undefined));
-    rereadSaved(saved, answers, targets.retry, reread);
+    for (const each of saved) check(each, -1);
+    targets.want(
+      [question, under, ...saved].filter(
+        (each) => each !== undefined && shows(each.workspaceId),
+      ) as StackQuestion[],
+    );
 
+    const editor = options.editor();
     if (question) {
-      const read = targets.state().get(targetKey(question));
+      const read = readOf(question);
       const standing = judge(question);
-      const editor = options.editor();
-      if (standing === "open" && !held && editor.state()?.noticeId !== question.id)
-        editor.open(question.id);
+      const open = editor.state()?.noticeId === question.id;
+      if (standing === "open" && !held && !open) editor.open(question.id);
+      // The field stays only for text whose question is being read again, or was answered elsewhere.
+      else if (open && !held && standing === "unsent") editor.close();
       view = {
         kind: "question",
         question,
@@ -241,10 +298,11 @@ export function createDecisionStack(options: {
         shown: shownQuestion(question, read),
         verified: verifiedQuestion(question, read),
         answers: answers(question),
+        landing: held !== undefined,
         more: under !== undefined,
       };
     } else {
-      options.editor().close();
+      editor.close();
       const now = list.state();
       const left = [...met.values()];
       view = {
@@ -252,9 +310,9 @@ export function createDecisionStack(options: {
         skipped: left.filter(({ id }) => skipped.has(id) && !done.has(id)).length,
         sending: left.filter((each) => judge(each) === "sending").length,
         list:
-          now.problem !== null || now.unsupported
+          now.problem !== null || now.unsupported || (unplaced && unplaced.latest > unplaced.first)
             ? "failed"
-            : !now.confirmed || now.asOf < needs
+            : !now.confirmed || now.asOf < needs || unplaced
               ? "checking"
               : now.truncated
                 ? "cut"
@@ -280,21 +338,15 @@ export function createDecisionStack(options: {
     }
   }
 
-  const stopLanding = () => {
-    if (landing) clearTimeout(landing.timer);
-    landing = null;
-  };
-
   return {
     state: () => view,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
     },
-    skip() {
-      if (view.kind !== "question") return;
-      stopLanding();
-      skipped.add(view.question.id);
+    skip(id) {
+      if (view.kind !== "question" || view.question.id !== id || view.landing) return;
+      skipped.add(id);
       update();
     },
     unskip() {
@@ -304,15 +356,18 @@ export function createDecisionStack(options: {
     },
     retry() {
       if (view.kind === "question") targets.retry(view.question);
-      else needs = list.reread();
+      else {
+        unplaced = null;
+        needs = list.reread();
+      }
       update();
     },
     refresh: update,
     verify(id) {
       const question = met.get(id);
-      return question && shows(question.workspaceId)
-        ? verifiedQuestion(question, targets.state().get(targetKey(question)))
-        : null;
+      if (!question || !shows(question.workspaceId)) return null;
+      // A list that dropped it says it was answered, until its thread shows otherwise.
+      return verifiedQuestion(question, readOf(question));
     },
     start() {
       running = true;
@@ -321,20 +376,15 @@ export function createDecisionStack(options: {
       update();
       return () => {
         running = false;
-        stopLanding();
+        if (landing) clearTimeout(landing.timer);
+        landing = null;
         for (const stop of stops) stop();
         release();
+        options.editor().close();
         targets.stop();
+        old.clear();
+        checked.clear();
       };
     },
   };
 }
-
-const toStack = (question: OpenQuestion, id: string): StackQuestion => ({
-  id,
-  workspaceId: question.workspaceId,
-  threadId: question.threadId,
-  messageId: question.messageId,
-  askedAtMs: question.askedAtMs,
-  answer: true,
-});

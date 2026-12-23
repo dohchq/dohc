@@ -8,23 +8,30 @@ import {
 } from "../server/openQuestions";
 import type { ChatMessage, ChatThread, MissingChat } from "../server/workspaceReads";
 import { allClear, createDecisionStack, LANDS_MS, questionId } from "./decisionStack";
-import { answerLookup, createNoticeEditor, type NoticeEditor } from "./noticeAnswers";
+import {
+  answerLookup,
+  createNoticeEditor,
+  outstandingQuestions,
+  type NoticeEditor,
+} from "./noticeAnswers";
 import { createNoticeTargets, type MessageTarget } from "./noticeWrites";
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
+/** Question 5 is asked in question 4's thread. */
+const threadOf = (n: number) => (n === 5 ? "t4" : `t${n}`);
 const asked = (n: number, workspaceId = "w1") => ({
   workspaceId,
-  threadId: `t${n}`,
+  threadId: threadOf(n),
   messageId: `q${n}`,
   askedAtMs: n,
 });
 const id = (n: number, workspaceId = "w1") => questionId(asked(n, workspaceId));
 const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage => ({
   id: `q${n}`,
-  threadId: `t${n}`,
+  threadId: threadOf(n),
   authorKind: "agent",
   authorName: "Nova",
   body: `Question ${n}?`,
@@ -42,7 +49,7 @@ const message = (n: number, fields: Partial<ChatMessage> = {}): ChatMessage => (
 });
 
 function harness(first: readonly number[]) {
-  // The server: its open questions, and each thread's state.
+  // The server: how the thread of question n, `t<n>`, has it.
   const threads = new Map<string, "open" | "resolved" | "missing" | "fails">();
   for (const n of first) threads.set(`t${n}`, "open");
   const reads: string[] = [];
@@ -144,18 +151,17 @@ function harness(first: readonly number[]) {
     signIn,
     read: async (_workspaceId, threadId) => {
       reads.push(threadId);
-      const state = threads.get(threadId);
-      if (state === "fails") throw new Error("offline");
-      const n = Number(threadId.slice(1));
+      const here = [...threads].filter(([key]) => threadOf(Number(key.slice(1))) === threadId);
+      if (here.some(([, state]) => state === "fails")) throw new Error("offline");
+      const messages = here.flatMap(([key, state]) =>
+        state === "open" || state === "resolved"
+          ? [message(Number(key.slice(1)), { decisionState: state })]
+          : [],
+      );
       const value: ChatThread | MissingChat =
-        state === undefined || state === "missing"
+        messages.length === 0
           ? { kind: "missing" }
-          : {
-              kind: "thread",
-              id: threadId,
-              title: "",
-              messages: [message(n, { decisionState: state })],
-            };
+          : { kind: "thread", id: threadId, title: "", messages };
       return { value, cursor: "0.0.0" };
     },
     readChats: async () => ({ value: [], cursor: "0.0.0" }),
@@ -163,6 +169,7 @@ function harness(first: readonly number[]) {
   const answers = (target: MessageTarget) =>
     answerLookup(outbox.state(), SCOPE)(target.workspaceId, target.messageId);
   const drafts = createPollDraftStore();
+  let unplaced = 0;
   const done: string[] = [];
   const editor: NoticeEditor = createNoticeEditor({
     signIn,
@@ -175,7 +182,9 @@ function harness(first: readonly number[]) {
     targets,
     outbox,
     answers,
+    outstanding: () => outstandingQuestions(outbox.state(), SCOPE),
     shows: (workspaceId) => !hidden.has(workspaceId),
+    onUnplaced: () => void (unplaced += 1),
     editor: () => editor,
     drafts,
     onDone: (target) => done.push(target.messageId),
@@ -195,6 +204,7 @@ function harness(first: readonly number[]) {
   const lands = () => vi.advanceTimersByTimeAsync(LANDS_MS);
   return {
     stack,
+    stop: () => stop(),
     /** Leaves the stack for a chat, whose list and reads end with it, and comes back. */
     leaveAndReturn() {
       stop();
@@ -217,6 +227,12 @@ function harness(first: readonly number[]) {
     change,
     setRecords,
     rereads: () => rereads,
+    records: () => records,
+    unplaced: () => unplaced,
+    skip() {
+      const view = stack.state();
+      if (view.kind === "question") stack.skip(view.question.id);
+    },
     clear: () => allClear(stack.state()),
   };
 }
@@ -255,11 +271,10 @@ it("lands each answer, brings the next, and is all clear only once a later list 
   expect(h.clear()).toBe(true);
 });
 
-it("passes over a question answered elsewhere, or that its thread no longer shows", async () => {
-  const h = harness([1, 2, 3]);
+it("passes over a question answered elsewhere, and takes one asked again", async () => {
+  const h = harness([1, 3]);
   h.threads.set("t3", "resolved");
-  h.threads.set("t2", "missing");
-  await h.lists([3, 2, 1]);
+  await h.lists([3, 1]);
   expect(h.top()).toBe("q1 open");
   // Answered on the desktop while it's on top.
   await h.lists([]);
@@ -269,22 +284,51 @@ it("passes over a question answered elsewhere, or that its thread no longer show
   expect(h.top()).toBe("q1 open");
 });
 
+it("never takes a thread that lacks a question for its answer", async () => {
+  const h = harness([]);
+  h.threads.set("t2", "missing");
+  await h.lists([2]);
+  expect(h.top()).toBe("q2 unread");
+  expect(h.clear()).toBe(false);
+  // The server's copy catches up.
+  h.threads.set("t2", "open");
+  h.stack.retry();
+  await h.flush();
+  expect(h.top()).toBe("q2 open");
+});
+
+it("reads a thread again for a question asked in it since", async () => {
+  const h = harness([4]);
+  await h.lists([4]);
+  expect(h.top()).toBe("q4 open");
+  // Another device answers it, and the agent asks another in the same thread.
+  h.threads.set("t4", "resolved");
+  h.threads.set("t5", "open");
+  await h.lists([5]);
+  expect(h.top()).toBe("q5 open");
+  await h.answer();
+  await h.saves("op-1");
+  await h.lands();
+  await h.lists([]);
+  expect(h.clear()).toBe(true);
+});
+
 it("keeps a skipped question and its draft, and isn't clear until it's answered", async () => {
   const h = harness([1, 2]);
   await h.lists([2, 1]);
   h.drafts.set(id(2), { selection: null, otherText: "Half a thought" });
-  h.stack.skip();
+  h.skip();
   await h.flush();
   expect(h.top()).toBe("q1 open");
-  h.stack.skip();
+  h.skip();
   expect(h.top()).toEqual({ kind: "rest", skipped: 2, sending: 0, list: "whole" });
   expect(h.clear()).toBe(false);
   h.stack.unskip();
   await h.flush();
   expect(h.top()).toBe("q2 open");
   expect(h.drafts.get(id(2))?.otherText).toBe("Half a thought");
-  h.stack.skip();
-  h.stack.skip();
+  h.skip();
+  h.skip();
   // Answered elsewhere, a skipped question holds nothing back.
   await h.lists([]);
   expect(h.clear()).toBe(true);
@@ -328,40 +372,110 @@ it("isn't clear while a thread or the list can't be read, or the list is cut sho
   expect(h.clear()).toBe(false);
 });
 
-it("keeps the question being answered when another answer wins, without reading it forever", async () => {
+it("keeps what the person wrote when another answer wins, and takes no reply to it", async () => {
   const h = harness([1, 2]);
   await h.lists([2, 1]);
   h.drafts.set(id(2), { selection: null, otherText: "Mine" });
   h.threads.set("t2", "resolved");
   h.reads.length = 0;
-  await h.lists([1]);
+  h.publish({ questions: [asked(1)], asOf: 50 });
+  // The list dropped it, so nothing goes on the old read's word.
+  expect(h.top()).toBe("q2 reading");
+  expect(h.stack.verify(id(2))).toBeNull();
   await h.flush();
   expect(h.top()).toBe("q2 done");
   expect(h.reads).toEqual(["t2"]);
-  await h.lists([1]);
-  expect(h.reads.length).toBeLessThanOrEqual(2);
-  h.stack.skip();
+  h.publish({ asOf: 51 });
+  await h.flush();
+  expect(h.top()).toBe("q2 done");
+  expect(h.reads).toEqual(["t2", "t2"]);
+  expect(h.drafts.get(id(2))?.otherText).toBe("Mine");
+  h.skip();
   await h.flush();
   expect(h.top()).toBe("q1 open");
+  h.publish({ questions: [], asOf: 52 });
+  expect(h.clear()).toBe(true);
+});
+
+it("says so when an answer it sent loses to another", async () => {
+  const h = harness([1]);
+  await h.lists([1]);
+  await h.answer();
+  await h.lands();
+  h.threads.set("t1", "resolved");
+  await h.change("op-1", {
+    stage: "refused",
+    result: { kind: "refused", reason: "already answered", threadId: null, winnerMessageId: null },
+  });
+  expect(h.top()).toBe("q1 unsent");
+  await h.setRecords([]);
   await h.lists([]);
   expect(h.clear()).toBe(true);
 });
 
-it("keeps its place when a new question arrives, and drops a workspace that stops showing", async () => {
+it("isn't clear while the phone holds an answer from an earlier visit, whatever the list says", async () => {
+  const before = harness([1]);
+  await before.lists([1]);
+  await before.answer();
+  // Notices opens the stack anew, over the same outbox, and the server no longer lists the question.
+  const h = harness([1]);
+  await h.setRecords(before.records());
+  await h.lists([]);
+  await h.lands();
+  expect(h.top()).toMatchObject({ kind: "rest", sending: 1 });
+  expect(h.clear()).toBe(false);
+  // Its send failed, its thread can't be read, and its workspace went: the answer still shows, to discard.
+  h.threads.set("t1", "fails");
+  h.hidden.add("w1");
+  await h.change("op-1", { withheld: true });
+  expect(h.top()).toBe("q1 unsent");
+  await h.setRecords([]);
+  await h.lists([]);
+  expect(h.clear()).toBe(true);
+});
+
+it("isn't clear while a listed question's workspace isn't one the phone shows", async () => {
+  const h = harness([1]);
+  h.hidden.add("w1");
+  await h.lists([1]);
+  expect(h.top()).toMatchObject({ kind: "rest", list: "checking" });
+  expect(h.unplaced()).toBe(1);
+  // The workspace list agreed with nothing by the next one, so it says it couldn't check.
+  await h.lists([1]);
+  expect(h.top()).toMatchObject({ list: "failed" });
+  h.hidden.clear();
+  h.stack.refresh();
+  await h.flush();
+  expect(h.top()).toBe("q1 open");
+});
+
+it("closes the answer when the screen stops, and takes no skip while an answer lands", async () => {
+  const h = harness([1, 2]);
+  await h.lists([2, 1]);
+  expect(h.editor.state()).not.toBeNull();
+  h.stop();
+  expect(h.editor.state()).toBeNull();
+  h.leaveAndReturn();
+  await h.lists([2, 1]);
+  await h.answer();
+  expect(h.stack.state()).toMatchObject({ landing: true });
+  h.skip();
+  await h.lands();
+  h.skip();
+  expect(h.top()).toMatchObject({ kind: "rest", skipped: 1, sending: 1 });
+});
+
+it("keeps its place when a new question arrives", async () => {
   const h = harness([1, 2, 9]);
   await h.lists([2, 1]);
   await h.lists([9, 2, 1]);
   expect(h.top()).toBe("q2 open");
-  h.hidden.add("w1");
-  h.publish({});
-  await h.flush();
-  expect(h.top()).toMatchObject({ kind: "rest", skipped: 0 });
 });
 
 it("comes back from a chat to the question it was on, with its skips", async () => {
   const h = harness([1, 2, 3]);
   await h.lists([3, 2, 1]);
-  h.stack.skip();
+  h.skip();
   await h.flush();
   expect(h.top()).toBe("q2 open");
   h.leaveAndReturn();
@@ -374,6 +488,6 @@ it("comes back from a chat to the question it was on, with its skips", async () 
   h.threads.set("t2", "resolved");
   await h.lists([3, 1]);
   expect(h.top()).toBe("q1 open");
-  h.stack.skip();
+  h.skip();
   expect(h.top()).toMatchObject({ kind: "rest", skipped: 2 });
 });
