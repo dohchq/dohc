@@ -2,8 +2,8 @@
 //! that cannot change. After it starts, it names the ones it left unwritten.
 use dohc_engine_crypto::create_key_file;
 use dohc_engine_domain::{
-    CaptureIngest, CaptureIngestBinary, CreateNamedVersion, SecretDiskIntent, SecretFileStore,
-    SecretWrite, VersionedTextStore,
+    CaptureIngest, CreateNamedVersion, SecretDiskIntent, SecretFileStore, SecretWrite,
+    VersionedTextStore,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, BlockedFile, CancellationToken, LeftHolding, NoFaults,
@@ -549,6 +549,7 @@ impl Drop for LockedFolder {
 #[cfg(windows)]
 mod held_open {
     use super::*;
+    use dohc_engine_domain::CaptureIngestBinary;
     use dohc_engine_storage::capture_file_holds::{self, CaptureFileHold};
     use std::os::windows::fs::OpenOptionsExt as _;
 
