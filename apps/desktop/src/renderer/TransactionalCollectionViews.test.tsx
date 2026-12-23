@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BoardViewProps, CalendarViewProps } from "@dohc/collection-views";
@@ -677,6 +678,93 @@ it("keeps layout, search and grouping independent for two placements of the same
   expect(
     screen.getByRole("menuitemradio", { name: "Table", hidden: true }).getAttribute("aria-checked"),
   ).toBe("true");
+});
+it.each(["widget", "page"])(
+  "keeps letters typed in a %s's search while it reads, and its table until the new rows arrive",
+  async (place) => {
+    const reads: Array<{ search: unknown; answer(...names: string[]): void }> = [];
+    const invoke = ({ input }: TransactionalInvoke) =>
+      new Promise<{ result: AppBackendJson }>((resolve) => {
+        reads.push({
+          search: (input as Record<string, AppBackendJson>).search,
+          answer: (...names) =>
+            resolve({
+              result: {
+                ...empty,
+                rows: names.map((name) => ({
+                  id: name,
+                  version: 1,
+                  values: { name, status: "Todo" },
+                })),
+              },
+            }),
+        });
+      });
+    if (place === "widget") widgetList(table, { invoke });
+    else setup(invoke, table);
+    await waitFor(() => expect(reads).toHaveLength(1));
+    reads[0]!.answer("Rose", "Rice", "River");
+    await screen.findByText("Rose");
+    const grid = screen.getByRole("grid");
+    if (place === "widget") await pick("Search and filter");
+    const box = screen.getByRole<HTMLInputElement>("searchbox");
+    await waitFor(() => expect(box.disabled).toBe(false));
+    const user = userEvent.setup();
+    await user.click(box);
+    await user.keyboard("Ri");
+    await waitFor(() => expect(reads).toHaveLength(2));
+
+    // The pause sent "Ri". The rest is typed before its rows arrive, and waits for them.
+    await user.keyboard("ver");
+    expect(box.value).toBe("River");
+    expect(document.activeElement).toBe(box);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(reads.map((read) => read.search)).toEqual([undefined, "Ri"]);
+    expect(screen.getByRole("grid")).toBe(grid);
+    expect(screen.getByText("Rose")).toBeTruthy();
+
+    reads[1]!.answer("Rice", "River");
+    await waitFor(() => expect(reads).toHaveLength(3));
+    expect(reads[2]!.search).toBe("River");
+    expect(box.value).toBe("River");
+    expect(screen.queryByText("Rose")).toBeNull();
+
+    reads[2]!.answer("River");
+    await waitFor(() => expect(screen.queryByText("Rice")).toBeNull());
+    expect(screen.getByRole("grid")).toBe(grid);
+    expect(box.value).toBe("River");
+    expect(document.activeElement).toBe(box);
+
+    // The box follows a search changed outside it.
+    if (place === "page") return;
+    await user.click(screen.getByRole("button", { name: "Remove “River”" }));
+    await waitFor(() => expect(box.value).toBe(""));
+  },
+);
+it("takes no edit on a widget's old rows while a search reads", async () => {
+  let answer = () => {};
+  const rows = [{ id: 1, version: 1, values: { name: "Rose", status: "Todo" } }];
+  const invoke = async ({ input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if ((input as Record<string, AppBackendJson>).search)
+      await new Promise<void>((resolve) => (answer = resolve));
+    return { result: { ...empty, rows } };
+  };
+  widgetList(table, { invoke });
+  await screen.findByText("Rose");
+  await pick("Search and filter");
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Ro" } });
+  fireEvent.submit(screen.getByRole("search"));
+  const page = () => screen.getByTestId("collection-page");
+  await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("true"));
+  const edit = () => {
+    fireEvent.click(screen.getByText("Todo"));
+    fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
+    return page().querySelector("[data-cell-editor]");
+  };
+  expect(edit()).toBeNull();
+  answer();
+  await waitFor(() => expect(page().getAttribute("aria-busy")).toBe("false"));
+  expect(edit()).not.toBeNull();
 });
 it("offers layout changes to readers without owner view-source controls", async () => {
   const invoke = vi.fn(

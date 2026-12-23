@@ -791,6 +791,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     else placement.change(shownView);
   }, [placement, shownView, temporary, automatic, props.addingDateField]);
   const [search, setSearch] = useState("");
+  // The search the page last read with. A box that still shows it has no newer letters in it.
+  const searchRead = useRef("");
   const [query, setQuery] = useState<Query>({ after: null, search: "" });
   function changeQuery(next: Query) {
     if (!placement) return void load(next, []);
@@ -877,6 +879,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     readActive = useRef<AbortController | null>(null);
   // A full read of records holds the page's own controls. A change never does.
   const locked = useRef(false);
+  // The read in flight replaces a placement's rows with another search, filter or sort, so the old rows take no edits.
+  const [replacing, setReplacing] = useState(false);
   const trigger = useRef<HTMLElement | null>(null);
   const currentQuery = useRef(query);
   currentQuery.current = query;
@@ -942,8 +946,9 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setFailure(null);
     props.onSettled?.(loadIdentity);
   }
-  async function load(next: Query, history = previous): Promise<void> {
+  async function load(next: Query, history = previous, replaces = false): Promise<void> {
     if (!read || !alive.current) return;
+    searchRead.current = next.search;
     readActive.current?.abort();
     if (visual) {
       // A table read still in flight is stale now: it must not settle, or end a load, on the view's behalf.
@@ -963,6 +968,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       shows = view.readStarted();
     locked.current = true;
     setBusy(true);
+    setReplacing(replaces);
     let shown: readonly TransactionalRow[] | null = null;
     try {
       const response = await invoke(
@@ -971,6 +977,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       );
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      if (replaces) {
+        const grid = tableBox.current?.querySelector('[role="grid"]');
+        if (grid) grid.scrollTop = 0;
+      }
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       setQuery(next);
@@ -1223,19 +1233,27 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setInvalid({});
     setEditor(kept.editor);
   }, [page, visual, visualRefresh, visualBusy]);
+  // A search sent while a read held the page. It goes out once that read ends, with the sort and filters it brought.
+  const searchWanted = useRef<string | null>(null);
+  const shownViewId = useRef<string | null>(null);
   useEffect(() => {
-    const view = selectedView;
+    const view = selectedView,
+      viewId = JSON.stringify([view?.viewId, view?.kind]),
+      sameView = shownViewId.current === viewId,
+      next = view?.search ?? "",
+      read = searchRead.current;
+    shownViewId.current = viewId;
     setQueryView(activeViewKey);
-    setPage(null);
-    setSearch(view?.search ?? "");
+    // Another search, filter or sort of the same view keeps its rows until the new ones arrive, and letters typed since.
+    if (!sameView) {
+      searchWanted.current = null;
+      setPage(null);
+    }
+    setSearch((typed) => (sameView && typed !== read ? typed : next));
     void load(
-      {
-        after: null,
-        search: view?.search ?? "",
-        filters: view?.filters,
-        sort: view?.sort ?? undefined,
-      },
+      { after: null, search: next, filters: view?.filters, sort: view?.sort ?? undefined },
       [],
+      sameView && placement !== undefined,
     );
   }, [activeViewKey]);
   useEffect(() => {
@@ -1855,6 +1873,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const sent = awaiting === null ? undefined : queue.find(awaiting);
   // A full read, a view opening, or an upload holds the page's own controls. A change waiting to be confirmed never does.
   const disabled = busy || visualBusy || resourceBusy;
+  // The page's own controls wait for a read or a new record open in the panel.
+  const paused = disabled || editor !== null;
+  function submitSearch(text: string): void {
+    if (paused || locked.current) {
+      searchWanted.current = text;
+      return;
+    }
+    searchWanted.current = null;
+    changeQuery({ ...query, after: null, search: text });
+  }
+  useEffect(() => {
+    if (!paused && searchWanted.current !== null) submitSearch(searchWanted.current);
+  }, [paused]);
   // The new record's fields wait for a read, and while its change is with the host. An upload does not hold them,
   // so the file's own editor can still stop it.
   const draftLocked = busy || visualBusy || sent !== undefined;
@@ -1969,11 +2000,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       canSortField: (field: FieldDefinition) => sortable.has(field.name),
     };
   }, [fieldKey, buttonKey]);
+  const rowsReplacing = busy && replacing;
   // The page asks again when it sends, since the rules can change while an editor is open.
   const canEditCell = useMemo(() => {
-    const editable = new Set(editableIds);
+    const editable = new Set(rowsReplacing ? [] : editableIds);
     return (_record: CollectionRecord, field: FieldDefinition) => editable.has(field.name);
-  }, [editableKey]);
+  }, [editableKey, rowsReplacing]);
   const tableMarks = useMemo(
     () =>
       new Map(
@@ -2873,8 +2905,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     </div>
   );
   const canCreateForm = !offline && operations.some(isFormCreate);
-  // The page's own controls wait for a read or a new record open in the panel. A menu row says why.
-  const paused = disabled || editor !== null;
+  // A menu row says why the page's own controls wait.
   const why = (needsRecords = false) =>
     editor !== null
       ? NEW_RECORD_OPEN
@@ -3651,10 +3682,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       activeQuery={activeQuery}
       search={{
         value: search,
-        onChange: setSearch,
-        disabled: paused,
-        onSubmit: (nextSearch = search) =>
-          changeQuery({ ...query, after: null, search: nextSearch }),
+        onChange: (text) => {
+          searchWanted.current = null;
+          setSearch(text);
+        },
+        // A read never stops typing: what is sent during one waits for it.
+        disabled: editor !== null,
+        onSubmit: (nextSearch = search) => submitSearch(nextSearch),
       }}
       actions={[
         ...tools.actions,
@@ -3719,16 +3753,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             />
           </div>
         ) : null}
-        {/* Lines stand in only for records not yet shown; a page already shown keeps its records and says it is loading. */}
-        {busy ? (
-          page ? (
-            <p role="status" className="m-0 px-5 text-[12px] text-muted first:pt-3">
-              Loading records…
-            </p>
-          ) : (
-            <PendingState label="Loading records…" className="first:mt-3" />
-          )
-        ) : null}
+        {/* Lines stand in only for records not yet shown; a table already shown keeps its records under a loading line. */}
+        {busy && !page ? <PendingState label="Loading records…" className="first:mt-3" /> : null}
         {shownView?.kind === "calendar" &&
         !dateFields.length &&
         (!placement || props.onAddDateField) ? (
@@ -3886,6 +3912,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                       : "No records yet."
               }
             />
+            {busy ? (
+              <div
+                role="status"
+                className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
+              >
+                <span className="sr-only">Loading records…</span>
+                <div aria-hidden className="dohc-progress-slide h-full bg-accent" />
+              </div>
+            ) : null}
             {shownRowMenu}
           </div>
         ) : null}
