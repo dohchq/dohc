@@ -47,6 +47,7 @@ export function createLinkReadRoutes(
     | "getShareGrant"
     | "getShareLabels"
     | "getEpochLogFloor"
+    | "largeFiles"
     | "readCurrentFileState"
     | "currentFileBlobByteLength"
     | "currentFileBlobContentKind"
@@ -197,6 +198,10 @@ export function createLinkReadRoutes(
           versionId: targetVersionId(capability.effectiveSelector),
           selectorPaths: capability.effectiveSelector.paths,
           limit: linkCurrentFileLimit * CURRENT_SCAN_FACTOR,
+          // Only the owner's own list names files kept in parts. A share doesn't carry them.
+          ...(storage.largeFiles.present && !owner
+            ? { visible: (_, sha256) => !storage.largeFiles.holds(share.workspaceId, sha256) }
+            : {}),
         });
         // A link holder's refusal stays generic, so it can't hint at hidden work. Nothing is hidden from the owner.
         if (snapshot.tooMany) {
@@ -471,6 +476,7 @@ export function createLinkReadRoutes(
       pastHidden: true as const,
     });
     const permitted = (sha: string, source: BlobSource) => {
+      if (!owner && storage.largeFiles.holds(share.workspaceId, sha)) return null;
       const current = storage.currentFileBlobByteLength(
         blobLookup(capability.effectiveSelector, sha, source),
       );

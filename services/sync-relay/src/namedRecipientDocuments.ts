@@ -111,7 +111,8 @@ export function createNamedRecipientDocuments(options: {
           limit: options.maxFiles,
           // Only files the page shows count toward the limit. It shows the canvas's files alone:
           // the server takes an included list's record only once the desktop app opens it.
-          visible,
+          visible: (path, sha256) =>
+            visible(path) && !storage.largeFiles.holds(context.workspaceId, sha256),
         });
         if (snapshot.tooMany) return refuse();
         const files: { objectId: string; path: string }[] = [];

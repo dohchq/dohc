@@ -1,4 +1,5 @@
 import { collectionCreateGroups } from "@dohc/security-contract/share-proposal-bound";
+import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { type StorageContext } from "./context";
 import {
   type ShareProposalOpRow,
@@ -11,10 +12,11 @@ import { authorizeShareAction } from "../shareAuthorization";
 import { filterProposedChangeForShare } from "../shareFilter";
 import { stableJsonStringify } from "../canonicalJson";
 import { badRequest, notFound, relayError } from "../errors";
-import { proposalBase, proposalMomentPayload } from "../recipientMoments";
+import { destinationPath, proposalBase, proposalMomentPayload } from "../recipientMoments";
 import { PROPOSAL_ORIGIN_PREFIX } from "../shareProposals";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { folderNameTaken, pathsUnder } from "./collectionWrites";
+import { currentFileBlobSha256 } from "./currentFiles";
 import { appendLogBatchInTransaction, maxOriginSeq } from "./log";
 
 export function insertShareProposal(
@@ -70,6 +72,16 @@ export function insertShareProposal(
         state: existing.state as ShareProposalState,
       };
     }
+    assertProposedFilesFit(storage, input.workspaceId, input.ops);
+    assertBasedOnSharedFiles(storage, input.workspaceId, input.versionId, input.ops);
+    const taken = nameTakenByLargeFile(
+      storage,
+      input.workspaceId,
+      input.versionId,
+      input.ops.map((op) => ({ path: op.afterPath, inPlace: op.afterPath === op.basedOnPath })),
+    );
+    if (taken !== null)
+      throw relayError("conflict", `There is already a file at ${taken}. Use another name.`);
     storage.db
       .prepare(
         `INSERT INTO sync_relay_share_proposals (
@@ -110,6 +122,95 @@ export function insertShareProposal(
     }
     return { proposalId: input.proposalId, created: true, state: "open" };
   });
+}
+
+/**
+ * A home that takes larger files in parts takes none sent whole, so the owner
+ * couldn't accept one. Its sender hears that now.
+ */
+function assertProposedFilesFit(
+  storage: StorageContext,
+  workspaceId: string,
+  ops: readonly ShareProposalOpRow[],
+): void {
+  if (!storage.largeFiles.present) return;
+  // The recorded length can be damaged, so the content's own length counts too.
+  const length = storage.db.prepare(`SELECT max(byte_length,length(content)) AS bytes
+    FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+  const limit = MAX_VERSIONED_BINARY_FILE_BYTES;
+  for (const { afterPath, afterBlobSha256 } of ops) {
+    if (afterBlobSha256 === null) continue;
+    const bytes = Number(length.get(workspaceId, afterBlobSha256)?.bytes ?? 0);
+    if (bytes > limit)
+      throw relayError(
+        "payload_too_large",
+        `A file you propose can be up to ${limit / (1024 * 1024)} MiB (${limit} bytes). ` +
+          `${afterPath} is ${bytes} bytes.`,
+      );
+  }
+}
+
+/** A share leaves a file kept in parts out, so there is nothing there to change. */
+function assertBasedOnSharedFiles(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  ops: readonly ShareProposalOpRow[],
+): void {
+  if (!storage.largeFiles.present) return;
+  for (const { basedOnBlobSha256, basedOnPath } of ops) {
+    if (basedOnPath === null) continue;
+    // Not the object's latest moment: an outdated edit is logged but changes nothing.
+    const now = currentFileBlobSha256(storage, { workspaceId, versionId, path: basedOnPath });
+    if (
+      [now, basedOnBlobSha256].some(
+        (sha256) => sha256 && storage.largeFiles.holds(workspaceId, sha256),
+      )
+    )
+      throw badRequest(
+        `no file is shared at ${basedOnPath} any more, so this change ` +
+          `has nothing to build on; refresh the share and send again`,
+      );
+  }
+}
+
+/**
+ * The first name a change would give a file that a file kept in parts has, or that
+ * needs a folder where one is, in any spelling a disk may take for the same. The
+ * sender can't see that file. The file a change edits in place has its name
+ * already, and whoever calls checks that file.
+ */
+function nameTakenByLargeFile(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  changes: readonly { path: string | null; inPlace: boolean }[],
+): string | null {
+  if (!storage.largeFiles.present) return null;
+  const held = (where: string, ...keys: string[]) =>
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_current_file_keys k
+           JOIN sync_relay_current_files f
+             ON f.workspace_id=k.workspace_id AND f.version_id=k.version_id AND f.path=k.path
+           JOIN sync_relay_file_layouts l
+             ON l.workspace_id=f.workspace_id AND l.sha256=f.blob_sha256
+          WHERE k.workspace_id=? AND k.version_id=? AND ${where} LIMIT 1`,
+      )
+      .get(workspaceId, versionId, ...keys) !== undefined;
+  for (const { path, inPlace } of changes) {
+    if (path === null) continue;
+    const key = pathCollisionKey(path);
+    const parts = key.split("/");
+    const names = parts.map((_, i) => parts.slice(0, i + 1).join("/"));
+    // "/" sorts just before "0", so this range is everything under the name.
+    if (
+      names.some((name) => held("k.collision_key=? AND k.path<>?", name, inPlace ? path : "")) ||
+      held("k.collision_key>=? AND k.collision_key<?", `${key}/`, `${key}0`)
+    )
+      return path;
+  }
+  return null;
 }
 
 export function getShareProposal(
@@ -290,22 +391,39 @@ function clashingPath(added: readonly string[], owned: readonly string[]): strin
   return null;
 }
 
-// If something took one of an offered app's names after it was sent, accepting
-// would put two files in one place, so the owner clears it or declines.
-function assertOfferedAppFits(
+// If something took one of an offered app's names after it was sent, or a file
+// too large to share has any name in the changes, accepting would put two files
+// in one place, so the owner clears it or declines.
+function assertNamesFree(
   storage: StorageContext,
   workspaceId: string,
+  versionId: string,
   allOps: readonly ShareProposalOpRow[],
   selectedOps: readonly ShareProposalOpRow[],
 ): void {
   const folder = offeredAppFolder(allOps);
-  if (folder === null) return;
-  const taken = folderNameTaken(storage, workspaceId, folder)
-    ? folder
-    : clashingPath(
-        selectedOps.flatMap((op) => op.afterPath ?? []),
-        pathsUnder(storage, workspaceId, folder),
-      );
+  const taken =
+    folder === null
+      ? nameTakenByLargeFile(
+          storage,
+          workspaceId,
+          versionId,
+          // Where each change lands now: the owner can have moved or deleted its file.
+          selectedOps.map((op) => {
+            const { head } = proposalBase(storage, workspaceId, versionId, op);
+            const path =
+              op.operation === "delete"
+                ? null
+                : destinationPath(op, { currentPath: head?.path ?? null });
+            return { path, inPlace: op.afterPath === op.basedOnPath };
+          }),
+        )
+      : folderNameTaken(storage, workspaceId, folder)
+        ? folder
+        : clashingPath(
+            selectedOps.flatMap((op) => op.afterPath ?? []),
+            pathsUnder(storage, workspaceId, folder),
+          );
   if (taken !== null)
     throw relayError(
       "conflict",
@@ -359,9 +477,9 @@ export function acceptShareProposalOps(
       selectedOps = openOps.filter((op) => selectedSet.has(op.opIndex));
     }
 
-    assertOfferedAppFits(storage, input.workspaceId, proposal.ops, selectedOps);
-
     const versionId = proposal.versionId;
+    assertNamesFree(storage, input.workspaceId, versionId, proposal.ops, selectedOps);
+
     const originId = `share:${proposal.shareId}:${PROPOSAL_ORIGIN_PREFIX}${input.proposalId}`;
     let originSeq = maxOriginSeq(storage, input.workspaceId, originId);
     const logOps: SyncRelayLogInput[] = [];

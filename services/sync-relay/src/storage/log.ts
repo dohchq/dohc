@@ -28,7 +28,10 @@ import {
   referencedBlobShas,
   versionIdFromVersionCreatePayload,
 } from "./blobReferences";
-import { recordNamedLargeFilesInTransaction } from "./largeFiles";
+import {
+  recordNamedLargeFilesInTransaction,
+  recordOutdatedLargeFileOpInTransaction,
+} from "./largeFiles";
 import {
   OBJECT_PATH_UPSERT_SQL,
   OBJECT_MOMENT_INSERT_SQL,
@@ -440,11 +443,15 @@ export function appendLogBatchInTransaction(
       input.fileParts === true,
     );
     const inParts = new Set(large);
-    const missing = storage
-      .missingBlobs(input.workspaceId, [...named])
-      .filter((sha256) => whole.has(sha256) || !inParts.has(sha256));
-    if (missing.length + refused.length > 0)
-      throw logBlobsMissing([...new Set([...missing, ...refused])]);
+    const unusable = new Set([
+      ...refused,
+      ...storage
+        .missingBlobs(input.workspaceId, [...named])
+        .filter((sha256) => whole.has(sha256) || !inParts.has(sha256)),
+    ]);
+    // In the order the operations name them.
+    if (unusable.size > 0)
+      throw logBlobsMissing([...named].filter((sha256) => unusable.has(sha256)));
     if (large.length > 0)
       recordNamedLargeFilesInTransaction(
         storage.db,
@@ -630,6 +637,13 @@ export function appendLogBatchInTransaction(
       Number(result.lastInsertRowid),
       replacesStoredFile,
     );
+    if (op.opKind === "moment.append")
+      recordOutdatedLargeFileOpInTransaction(
+        storage,
+        input.workspaceId,
+        op.payloadJson,
+        Number(result.lastInsertRowid),
+      );
     if (landed !== null)
       endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
   }

@@ -76,6 +76,7 @@ export function createShareReadQueries(
     | "objectCurrentPath"
     | "objectIdAtPath"
     | "messageDeleted"
+    | "largeFiles"
     | "fetchLogPage"
     | "hasRefusedSettlement"
     | "fetchLogPageDescending"
@@ -237,16 +238,50 @@ export function createShareReadQueries(
     }
     if (isCurrentState(workspaceId, selector, row, served.payloadAfterPath ?? served.path))
       return served;
-    if (served.operation !== "rename" || typeof served.payloadBeforePath !== "string") return null;
-    return {
-      operation: "delete",
-      versionId: served.versionId,
-      metadata: served.metadata,
-      payloadBeforeBlobSha256: null,
-      path: served.payloadBeforePath,
-      payloadBeforePath: served.payloadBeforePath,
-      ...(served.objectId !== undefined ? { objectId: served.objectId } : {}),
-    };
+    return served.operation === "rename" ? removedBefore(served) : null;
+  };
+
+  // The delete of the path an op started from, without content. `before` is the
+  // digest of the file there, for a recipient that may know it.
+  const removedBefore = (served: Record<string, unknown>, before: unknown = null) =>
+    typeof served.payloadBeforePath !== "string"
+      ? null
+      : {
+          operation: "delete",
+          versionId: served.versionId,
+          metadata: served.metadata,
+          payloadBeforeBlobSha256: before,
+          path: served.payloadBeforePath,
+          payloadBeforePath: served.payloadBeforePath,
+          ...(served.objectId !== undefined ? { objectId: served.objectId } : {}),
+        };
+
+  // A share carries no file kept in parts. An op that leaves one becomes a delete
+  // of the path it started from, so a recipient never keeps an outdated copy there.
+  // One that starts from such a file becomes a new file, for they had none there.
+  // An outdated op that the relay only logged changes nothing for them.
+  const withoutLargeFiles = (
+    workspaceId: string,
+    row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
+    served: Record<string, unknown>,
+  ): Record<string, unknown> | null => {
+    const isLarge = (sha256: unknown) =>
+      typeof sha256 === "string" && storage.largeFiles.holds(workspaceId, sha256);
+    if (row.opKind === "version.create") {
+      if (Array.isArray(served.forkSnapshots))
+        served.forkSnapshots = served.forkSnapshots.filter(
+          (snapshot: Record<string, unknown>) => !isLarge(snapshot.blobSha256),
+        );
+      return served;
+    }
+    if (row.opKind !== "moment.append") return served;
+    if (storage.largeFiles.outdated(row.relaySeq)) return null;
+    const { payloadBeforeBlobSha256: before, payloadBeforePath: _, ...created } = served;
+    const fromLarge = isLarge(before);
+    // The engine records the deleted content as a delete's after-hash.
+    if (isLarge(served.payloadAfterBlobSha256) || (fromLarge && served.operation === "delete"))
+      return removedBefore(served, fromLarge ? null : before);
+    return fromLarge ? { ...created, operation: "write", payloadBeforeBlobSha256: null } : served;
   };
 
   const filteredLogPage = (
@@ -330,6 +365,12 @@ export function createShareReadQueries(
               ? matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver)
               : null;
           if (payload === null) return null;
+          // Before a replaced write is dropped: a recipient may still hold the
+          // smaller file that this one replaced.
+          if (!currentOnly && !owner && storage.largeFiles.present) {
+            payload = withoutLargeFiles(workspaceId, row, payload as Record<string, unknown>);
+            if (payload === null) return null;
+          }
           if (currentFilesSelector) {
             payload = currentFilesOp(
               workspaceId,
@@ -387,7 +428,9 @@ export function createShareReadQueries(
             const current = currentFiles.get(objectId)!;
             if (current === "reset") return reset;
             const projected =
-              current === null || visibleSharePath(fileSelector, current.path) === null
+              current === null ||
+              visibleSharePath(fileSelector, current.path) === null ||
+              (!owner && storage.largeFiles.holds(workspaceId, current.blobSha256))
                 ? null
                 : accountlessProjection.projectPath(current.path);
             const sha =
@@ -563,7 +606,8 @@ export function createShareReadQueries(
       return null;
     }
     const fileSelector = fileSideOf(selector);
-    if (!fileSelector) return null;
+    // A smaller upload can leave the same bytes here whole.
+    if (!fileSelector || storage.largeFiles.holds(workspaceId, sha256)) return null;
     selector = fileSelector;
     const versionId = targetVersionId(selector);
     const chatResolver = chatResolverFor(workspaceId);

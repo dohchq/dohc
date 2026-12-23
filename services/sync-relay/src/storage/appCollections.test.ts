@@ -440,6 +440,24 @@ it("refuses approval widening and unselected collections before updating revisio
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
 });
 
+it("lists a file kept in parts as no record, and still refuses a damaged one", () => {
+  const f = fixture();
+  f.accept();
+  f.write("responses/film.md", "film");
+  const film = f.raw.prepare("DELETE FROM sync_relay_blobs WHERE sha256=?");
+  film.run(hash("film"));
+  const read = () => f.storage.readAppCollection({ ...f.input, limit: 10 }).records;
+  expect(read).toThrow();
+  f.raw
+    .prepare("UPDATE sync_relay_current_files SET content_kind='binary' WHERE path=?")
+    .run("responses/film.md");
+  expect(read).toThrow();
+  vi.spyOn(f.storage.largeFiles, "holds").mockImplementation(
+    (_, sha256) => sha256 === hash("film"),
+  );
+  expect(read()).toMatchObject([{ fields: { destination: "Tokyo" } }]);
+});
+
 it("rolls back the blob, enrollment, public mapping and receipt when log append fails", () => {
   const f = fixture(),
     usage = Number(

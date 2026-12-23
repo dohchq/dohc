@@ -145,7 +145,7 @@ import type {
 import * as hostControlStorage from "./storage/hostControl";
 import * as workspacesStorage from "./storage/workspaces";
 import * as largeFilesStorage from "./storage/largeFiles";
-import { createLargeFileTables } from "./storage/fileLayouts";
+import { createLargeFileTables, hasLargeFileTables } from "./storage/fileLayouts";
 import * as blobsStorage from "./storage/blobs";
 import * as publicationStorage from "./storage/publications";
 import * as appCollectionStorage from "./storage/appCollections";
@@ -409,7 +409,7 @@ export function openSyncRelayStorage(
     if (createOwner) options.opened?.("continuity");
     owner.write(() => {
       initializeSyncRelaySchema(db);
-      if (options.largeFiles) createLargeFileTables(db);
+      if (options.largeFiles || hasLargeFileTables(db)) createLargeFileTables(db);
     });
     const startedAt = performance.now();
     const erased = removeDirectMessages(db, (operation) => owner!.write(operation));

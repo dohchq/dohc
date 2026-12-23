@@ -608,6 +608,25 @@ describe("direct writes through an Edit share link", () => {
     expect(read.status).toBe(200);
   });
 
+  it("doesn't name a file kept in parts that is in the way", async () => {
+    const r = await linkRelay();
+    const path = `${PACKING}/Big.md`;
+    await r.owner.write("object-big", path, "in parts");
+    const mine = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\n";
+    await upload(r, mine);
+    vi.spyOn(r.storage.largeFiles, "stored").mockImplementation(
+      (_, sha256s) => new Set([...sha256s].filter((sha) => sha === sha256("in parts"))),
+    );
+    for (const response of [
+      await write(r, [create(path, mine)]),
+      await linkWrite(r, [linkCreate(path, mine)]),
+    ])
+      expect(await expectCode(response, 409, "stale")).toMatchObject({
+        path,
+        currentBlobSha256: null,
+      });
+  });
+
   it("creates a record with link-principal provenance and obeys the owner's pause control", async () => {
     const r = await linkRelay();
     const path = `${PACKING}/One.md`;

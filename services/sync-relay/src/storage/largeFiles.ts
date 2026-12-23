@@ -59,6 +59,13 @@ export interface LargeFiles {
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
   stored(workspaceId: string, sha256s: Iterable<string>): Set<string>;
+  /** Whether this file is stored here in parts. Then only the home's owner may read it. */
+  holds(workspaceId: string, sha256: string): boolean;
+  /**
+   * Whether the operation at `relaySeq` was outdated when it came, and it or the
+   * file that stayed in its place is kept in parts. It changed no current file.
+   */
+  outdated(relaySeq: number): boolean;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -188,6 +195,17 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       for (const sha256 of sha256s) if (layout.get(workspaceId, sha256)) found.add(sha256);
       return found;
     },
+    holds(workspaceId, sha256) {
+      return this.stored(workspaceId, [sha256]).size > 0;
+    },
+    outdated(relaySeq) {
+      return (
+        present &&
+        db
+          .prepare("SELECT 1 FROM sync_relay_large_file_outdated_ops WHERE relay_seq=?")
+          .get(relaySeq) !== undefined
+      );
+    },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
       const refused: string[] = [];
@@ -242,6 +260,38 @@ export function recordNamedLargeFilesInTransaction(
     end.run(workspaceId, sha256);
     for (const objectId of objectIds) mark.run(workspaceId, objectId);
   }
+}
+
+/**
+ * Keeps what `outdated` answers, once the current files have taken in this
+ * `moment.append`. Later operations can change them, so it can't be asked then.
+ */
+export function recordOutdatedLargeFileOpInTransaction(
+  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
+  workspaceId: string,
+  payloadJson: string,
+  relaySeq: number,
+): void {
+  if (!largeFiles.present) return;
+  const op = JSON.parse(payloadJson) as Record<string, unknown>;
+  const isLarge = (sha256: unknown) =>
+    typeof sha256 === "string" && largeFiles.holds(workspaceId, sha256);
+  const current = db.prepare(`SELECT blob_sha256 FROM sync_relay_current_files
+    WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<>?`);
+  const stayed = (path: unknown) =>
+    typeof path === "string" && typeof op.versionId === "string"
+      ? current.get(workspaceId, op.versionId, path, relaySeq)?.blob_sha256
+      : undefined;
+  const { payloadBeforePath: from, payloadAfterPath: to } = op;
+  const involved = [
+    op.payloadBeforeBlobSha256,
+    op.payloadAfterBlobSha256,
+    stayed(from),
+    stayed(to),
+  ].some(isLarge);
+  // One that took effect left nothing where it deleted, moved from or wrote.
+  if (involved && [from, to].some((path) => stayed(path) !== undefined))
+    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
 }
 
 /** Not charged to the account: at most 1,000 short rows, gone within a day. */

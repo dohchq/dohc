@@ -529,6 +529,14 @@ export function readAppCollection(
     });
     function* projectedRows() {
       for (const row of scanned.rows) {
+        if (
+          row.contentKind !== "text" &&
+          storage.largeFiles.holds(authority.workspaceId, row.blobSha256)
+        ) {
+          // A file kept in parts has no length of its own here, and is never a record.
+          yield { path: row.path, record: null };
+          continue;
+        }
         if (row.byteLength === null || row.byteLength !== row.actualLength) throw notFound();
         if (row.contentKind !== "text" || row.byteLength > APP_COLLECTION_MAX_RECORD_BYTES) {
           yield { path: row.path, record: null };

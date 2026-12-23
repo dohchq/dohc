@@ -470,6 +470,12 @@ describe("a Document Collection in a canvas share", () => {
   it("lists the canvas's own files alone on the invitation page", async () => {
     const { storage, h } = await setup();
     const { grantId } = await shared(h, "edit");
+    // Nor does a file kept in parts, which no share carries.
+    const film = `${PLAN[0].slice(0, PLAN[0].lastIndexOf("/"))}/film.md`;
+    await add(h, [[film, "in parts", "film"]]);
+    vi.spyOn(storage.largeFiles, "holds").mockImplementation(
+      (_, digest) => digest === sha256("in parts"),
+    );
     const origin = "https://share.dohc.test";
     const key = "k".repeat(32);
     const documents = createNamedRecipientDocuments({

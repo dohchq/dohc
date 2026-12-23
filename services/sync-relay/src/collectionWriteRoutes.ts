@@ -150,17 +150,20 @@ function commit(
   input: CommitCollectionWriteInput,
   headers: Record<string, string> = {},
 ): Response {
+  const { workspaceId } = storage.getShare(input.shareId)!;
   // A canvas layout is named by the copy the share serves, as every read names it.
   const served = (path: string, sha256: string) => {
-    const layouts = projectLayouts(storage, storage.getShare(input.shareId)!.workspaceId);
+    const layouts = projectLayouts(storage, workspaceId);
     const hash = layouts.project(path, sha256, MAIN_VERSION_ID);
     layouts.save();
     return hash;
   };
-  return answer(() => storage.commitCollectionWrite(input), headers, served);
+  return answer(storage, workspaceId, () => storage.commitCollectionWrite(input), headers, served);
 }
 
 function answer(
+  storage: Pick<SyncRelayStorage, "largeFiles">,
+  workspaceId: string,
   write: () => CommittedCollectionWrite,
   headers: Record<string, string>,
   served: (path: string, sha256: string) => string | null = (_, sha256) => sha256,
@@ -170,13 +173,16 @@ function answer(
     committed = write();
   } catch (error) {
     if (!(error instanceof CollectionWriteStaleError)) throw error;
+    const { path, currentBlobSha256: current } = error;
+    // The writer can't read a file kept in parts, so it isn't named to them.
+    const named = current !== null && !storage.largeFiles.holds(workspaceId, current);
     return jsonResponse(
       {
         ok: false,
         error: error.message,
         code: RELAY_ERRORS.stale.code,
-        path: error.path,
-        currentBlobSha256: error.currentBlobSha256 && served(error.path, error.currentBlobSha256),
+        path,
+        currentBlobSha256: named ? served(path, current) : null,
       },
       RELAY_ERRORS.stale.status,
       headers,
@@ -364,7 +370,7 @@ export const PERSONAL_WRITE_WORKSPACE_HEADER = "x-dohc-agent-workspace";
 export function createPersonalCollectionWriteRoute(input: {
   storage: Pick<
     SyncRelayStorage,
-    "checkPersonalCollectionWriter" | "commitPersonalCollectionWrite"
+    "checkPersonalCollectionWriter" | "commitPersonalCollectionWrite" | "largeFiles"
   >;
   rateLimiter: TokenBucketLimiter;
   admission: LinkCollectionWriteAdmission;
@@ -426,6 +432,8 @@ export function createPersonalCollectionWriteRoute(input: {
       const { changes, content } = personalChanges(body.changes);
       const owner = await ownerName;
       return answer(
+        input.storage,
+        workspaceId,
         () =>
           input.storage.commitPersonalCollectionWrite({
             ...credential,

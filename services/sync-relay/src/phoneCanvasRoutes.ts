@@ -182,9 +182,11 @@ export function createPhoneCanvasRoutes(
       selectorPaths: canvas.selector.paths,
       limit: options.maxFiles,
       // A layout renamed without changes keeps the owner's private view settings, so it stays out.
+      // So does a file kept in parts, which a share doesn't carry.
       visible: (path, blobSha256) =>
         visible(canvas, path) &&
-        !storage.movedLayout(canvas.share.workspaceId, "main", path, blobSha256),
+        !storage.movedLayout(canvas.share.workspaceId, "main", path, blobSha256) &&
+        !storage.largeFiles.holds(canvas.share.workspaceId, blobSha256),
     });
     if (snapshot.tooMany)
       return previewRefusal(
