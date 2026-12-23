@@ -192,7 +192,7 @@ impl Devices {
             version_id: "main".into(),
             from_path: kind.path(from),
             to_path: kind.path(to),
-            moment_id: format!("renamed-{to}"),
+            moment_id: format!("renamed-{from}-{to}"),
             request_id: None,
             metadata_origin: "local-file".into(),
             metadata_summary: None,
@@ -629,9 +629,65 @@ fn the_kept_name_is_taken(kind: Kind) {
     }
 }
 
-/// A names its file again while everyone is asked. B answers about that name.
+/// A names its file again while everyone is asked. Someone else answers about
+/// that name.
 fn a_new_name_before_the_answer(kind: Kind) {
-    the_next_answer_settles(kind, &[B], |d| d.renames(A, "left", "final", 2_000));
+    the_next_answer_settles(kind, &[B, C], |d| d.renames(A, "left", "final", 2_000));
+}
+
+/// A gives its file B's name while everyone is asked. B's question doesn't
+/// show that, so the others are asked once more after B answers.
+#[test]
+fn the_other_name_before_the_answer() {
+    for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
+        for who in [B, C] {
+            for (side, answer) in [KeepCurrent, ApplyIncoming].into_iter().enumerate() {
+                let case = format!("{kind:?}, {} {answer:?}", ORIGINS[who]);
+                let mut d = renamed_apart(kind, A);
+                d.renames(A, "left", "right", 2_000);
+                d.syncs();
+                let kept = d.sides(who)[side].clone();
+                d.answers(who, answer, "answer");
+                d.syncs();
+                if who == B {
+                    assert_eq!(d.open(), [1, 0, 1], "{case}");
+                    d.answers(C, KeepCurrent, "again");
+                    d.syncs();
+                }
+                assert_eq!(d.settled(&case), kept, "{case}");
+            }
+        }
+    }
+}
+
+/// The third device gives its file A's name before A's answer reaches it. A
+/// note is still asked about, and never recorded under the name it gave up.
+#[test]
+fn the_kept_name_before_the_answer() {
+    for kind in [Kind::Text, Kind::Note, Kind::Pdf] {
+        let mut d = devices(kind);
+        for (who, name) in [(A, "left"), (B, "right"), (C, "final")] {
+            d.renames(who, "order", name, 100);
+        }
+        d.sends(B);
+        d.pulls(C, &NoLiveLeases);
+        d.answers(C, KeepCurrent, "c-answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        assert_eq!(d.sides(C)[1].0, kind.path("left"), "{kind:?}");
+        d.renames(C, "final", "left", 2_600);
+        d.pulls(A, &NoLiveLeases);
+        d.answers(A, KeepCurrent, "a-answer");
+        d.sends(A);
+        d.pulls(C, &NoLiveLeases);
+        if kind == Kind::Note {
+            assert_eq!(d.open()[C], 1, "{kind:?}: C is still asked");
+            d.answers(C, KeepCurrent, "again");
+        }
+        assert_eq!(d.open()[C], 0, "{kind:?}: C has the kept name");
+        let last = decisions(&d.stores[C]).pop();
+        assert_eq!(last, Some(kind.path("left")), "{kind:?}: C records it");
+    }
 }
 
 /// B edits its file and the edit travels before anyone answers. B's own

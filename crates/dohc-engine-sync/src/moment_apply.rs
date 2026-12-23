@@ -1304,7 +1304,7 @@ fn apply_moment_append(
                 .unwrap_or(require_binary_blob(tx, &payload.payload_after_blob_sha256)?),
         };
         upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
-        if mode.ordinary() && payload.operation == "write" {
+        if mode.ordinary() {
             show_this_name_in_tx(
                 tx,
                 &envelope.workspace_id,
@@ -1669,8 +1669,9 @@ fn apply_moment_append(
     })
 }
 
-/// Show `current` in a question about this file's two names. A question about
-/// an older version of this machine's own file can't be answered.
+/// Show `current`, which may have a new name, in a question about this file's
+/// two names. A question about an older version of this machine's own file
+/// can't be answered.
 fn show_this_name_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -1685,17 +1686,22 @@ fn show_this_name_in_tx(
                AND status='open' AND metadata_origin='sync' \
                AND current_exists=1 AND incoming_exists=1 \
                AND current_object_id=?3 AND incoming_object_id=?3 \
-               AND current_path=?4 AND incoming_path<>?4",
+               AND current_path<>incoming_path",
         )
         .map_err(SyncError::corrupt)?
         .query_map(
-            params![workspace_id, version_id, current.object_id, current.path],
+            params![workspace_id, version_id, current.object_id],
             |row| row.get::<_, String>(0),
         )
         .map_err(SyncError::corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
     for conflict_id in asked {
+        tx.execute(
+            "UPDATE conflicts SET path=?3 WHERE workspace_id=?1 AND conflict_id=?2",
+            params![workspace_id, conflict_id, current.path],
+        )
+        .map_err(SyncError::persist)?;
         coalesce_conflict_side(
             tx,
             workspace_id,

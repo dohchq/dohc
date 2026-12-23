@@ -2276,8 +2276,8 @@ fn reviewed_names_apart(payload: &ConflictResolveV1) -> bool {
 }
 
 /// The open question here about the two names the resolution reviewed. Once
-/// this machine has a third name, it is the one about a version the resolution
-/// reviewed, which the result replaces.
+/// this machine has a third name, or the same one, it is the one about a
+/// version the resolution reviewed, which the result replaces.
 fn open_question_about_the_names(
     tx: &Transaction<'_>,
     payload: &ConflictResolveV1,
@@ -2294,10 +2294,11 @@ fn open_question_about_the_names(
            AND status='open' AND metadata_origin='sync' \
            AND current_exists=1 AND incoming_exists=1 \
            AND current_object_id=?3 AND incoming_object_id=?3 \
-           AND CASE WHEN current_path IN (?4,?5) THEN incoming_path IN (?4,?5) \
+           AND CASE WHEN current_path IN (?4,?5) AND current_path<>incoming_path \
+             THEN incoming_path IN (?4,?5) \
              ELSE incoming_latest_moment_id IN (?7,?8) END \
-           AND current_path<>incoming_path \
-         ORDER BY current_path NOT IN (?4,?5),conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
+         ORDER BY current_path NOT IN (?4,?5) OR current_path=incoming_path, \
+           conflict_id<>?6,created_at_ms,conflict_id LIMIT 1",
         params![
             payload.workspace_id,
             payload.target_version_id,
@@ -2333,7 +2334,7 @@ fn show_this_file_as_it_is_in_tx(
              WHERE c.workspace_id=?1 AND c.target_version_id=?2 AND c.status='open' \
                AND c.metadata_origin='sync' AND c.current_exists=1 AND c.incoming_exists=1 \
                AND c.current_object_id=?3 AND c.incoming_object_id=?3 \
-               AND c.current_path<>c.incoming_path AND s.path<>c.incoming_path \
+               AND c.current_path<>c.incoming_path \
                AND (s.path<>c.current_path \
                  OR ?4 AND s.latest_moment_id IS NOT c.current_latest_moment_id) \
              ORDER BY c.conflict_id",
