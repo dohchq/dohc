@@ -39,3 +39,16 @@ it("still takes a Collection upload that long, up to its own limit", async () =>
   expect(replies.map(({ id }) => id)).toEqual(["two"]);
   expect(replies[0]!.error.message).toContain(`${MAX_UPLOAD_LINE} bytes`);
 });
+
+it("answers the message it refused, whatever its shape, and never ends on one it can't read", async () => {
+  const text = "x".repeat(11 * MB);
+  const { passed, replies } = await send([
+    JSON.stringify({ method: "tools/call", id: -7, params: { text } }),
+    `{"id":01,"method":"${text}"}`,
+    JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { text } }),
+    `{"id":01,"method":"${"x".repeat(MAX_UPLOAD_LINE)}"}`,
+    list(3),
+  ]);
+  expect(passed).toEqual([3]);
+  expect(replies.map(({ id }) => id)).toEqual([-7, null, 1]);
+});

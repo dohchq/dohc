@@ -14,15 +14,29 @@ const uploadCall = z.object({
 });
 
 const EDGE = 512;
-const ID = String.raw`"id"\s*:\s*(\d+|"[^"\\]{0,200}")`;
+const ID = String.raw`"id"\s*:\s*(-?\d{1,16}|"[^"\\]{0,200}")\s*[,}]`;
 const FIRST = new RegExp(String.raw`^\s*\{\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*,\s*)?${ID}`);
-const LAST = new RegExp(String.raw`${ID}\s*(?:,\s*"jsonrpc"\s*:\s*"2\.0"\s*)?\}\s*$`);
+const LAST = new RegExp(String.raw`${ID}\s*(?:"jsonrpc"\s*:\s*"2\.0"\s*\}\s*)?$`);
 
-/** The id of a message too long to parse, which clients write first or last. */
-function messageId(head: string, tail: string): string | number | null {
+type Id = string | number | null;
+
+/** The id of a message too long to keep, which clients write first or last. */
+function edgeId(head: string, tail: string): Id {
   const id = FIRST.exec(head)?.[1] ?? LAST.exec(tail)?.[1];
-  return id === undefined ? null : (JSON.parse(id) as string | number);
+  if (id === undefined) return null;
+  return id.startsWith('"') ? id.slice(1, -1) : Number(id);
 }
+
+function parse(line: Buffer): unknown {
+  try {
+    return JSON.parse(line.toString("utf8"));
+  } catch {
+    return undefined;
+  }
+}
+
+const withId = z.object({ id: z.union([z.string(), z.number()]) });
+const notification = z.object({ method: z.string(), id: z.never().optional() });
 
 /**
  * Splits stdin into messages. One over its limit gets an error reply through
@@ -52,15 +66,14 @@ export async function* messageLines(
         chunks = [];
       }
       if (newline === -1) continue;
-      const line = Buffer.concat(chunks, chunks.length ? size : 0);
+      const line = head ? null : Buffer.concat(chunks, size);
       const length = size;
-      const oversized = head !== "";
-      const id = oversized ? messageId(head, tail.toString("utf8")) : null;
+      const id = head ? edgeId(head, tail.toString("utf8")) : null;
       chunks = [];
       size = 0;
       head = "";
       tail = Buffer.alloc(0);
-      const refuse = (to: string | number | null, limit: number) =>
+      const refuse = (to: Id, limit: number) =>
         reply(
           JSON.stringify({
             jsonrpc: "2.0",
@@ -71,20 +84,16 @@ export async function* messageLines(
             },
           }) + "\n",
         );
-      if (oversized) {
+      if (!line) {
         refuse(id, MAX_UPLOAD_LINE);
         continue;
       }
       if (length > STDIO_DEFAULT_MAX_BUFFER_SIZE) {
-        const text = line.toString("utf8");
-        let message: unknown;
-        try {
-          message = JSON.parse(text);
-        } catch {
-          message = undefined;
-        }
+        const message = parse(line);
         if (!uploadCall.safeParse(message).success) {
-          refuse(messageId(text.slice(0, EDGE), text.slice(-EDGE)), STDIO_DEFAULT_MAX_BUFFER_SIZE);
+          // A notification takes no reply.
+          if (!notification.safeParse(message).success)
+            refuse(withId.safeParse(message).data?.id ?? null, STDIO_DEFAULT_MAX_BUFFER_SIZE);
           continue;
         }
       }
