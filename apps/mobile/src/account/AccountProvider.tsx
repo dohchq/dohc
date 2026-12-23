@@ -46,6 +46,7 @@ import {
   createNoticeStore,
   type NoticeStore,
 } from "../server/noticeStore";
+import { createOpenQuestions, type OpenQuestionStore } from "../server/openQuestions";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts } from "../server/pushRegistration";
@@ -84,6 +85,8 @@ export interface AccountStores {
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
+  /** The open questions the account's agents asked, in memory only. It reads while a screen wants it. */
+  readonly questions: OpenQuestionStore | null;
   /** The wakes of the conversations on screen, one sign-in's and open workspace's, in memory only. */
   readonly wakes: ChatWakes | null;
   /** The app running on the phone, in memory only. */
@@ -369,6 +372,28 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [wakes]);
 
+  const questions = useMemo(() => (signIn ? createOpenQuestions({ signIn }) : null), [signIn]);
+  useEffect(() => {
+    if (!questions) return;
+    if (AppState.currentState === "background") questions.pause();
+    const subscription = AppState.addEventListener("change", (next) =>
+      next === "background" ? questions.pause() : questions.resume(),
+    );
+    // A Notice that arrives, or goes, can come with a question asked or answered.
+    let listed = notices?.state().notices;
+    const unfollow = notices?.subscribe(() => {
+      const now = notices.state().notices;
+      if (now === listed) return;
+      listed = now;
+      questions.reread();
+    });
+    return () => {
+      subscription.remove();
+      unfollow?.();
+      questions.stop();
+    };
+  }, [questions, notices]);
+
   const alerts = useMemo(
     () =>
       signIn && Platform.OS === "ios"
@@ -440,6 +465,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     sharedText,
     data,
     notices,
+    questions,
     wakes,
     runner,
     apps,

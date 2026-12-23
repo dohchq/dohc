@@ -14,6 +14,7 @@ const screens = [
   ["canvas", "dohc:///", 'content-desc="Room"'],
   ["chats", "dohc:///chats", 'content-desc="planning, unread, 2 new"'],
   ["notices", "dohc:///notices", 'content-desc="Mark all read"'],
+  ["needs-you", "dohc:///needs-you", 'text="All clear"'],
   ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
