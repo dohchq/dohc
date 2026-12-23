@@ -297,8 +297,8 @@ body, .nav.scrolled { transition: background-color .6s; }
 :is(.lists, #downloads) .section-head { text-align: center; }
 :is(.lists, #downloads) .section-lede { margin-inline: auto; }
 
-/* One list on two canvases */
-.lists { padding-top: clamp(120px, 13vw, 210px); }
+/* Keep the gap below the demo out of the way when jumping to Lists. */
+.section.lists { --lists-gap: clamp(120px, 13vw, 210px); padding-top: var(--lists-gap); scroll-margin-top: calc(24px - var(--lists-gap)); }
 .stands { display: grid; grid-template-columns: minmax(0, 1fr) clamp(80px, 11vw, 150px) minmax(0, 1fr); align-items: center; margin-top: clamp(36px, 5vw, 70px); }
 .stands .link-arrow { width: 100%; padding-inline: 12px; }
 .mini { padding: clamp(18px, 2.4vw, 34px) clamp(16px, 2.4vw, 34px) 22px; border-radius: 28px; color: var(--cx-ink); background: var(--cx-dots) 0 0 / 19px 19px var(--cx-paper); box-shadow: 0 0 0 1px var(--cx-line), 0 30px 60px -34px var(--cx-depth); }
@@ -502,11 +502,14 @@ body, .nav.scrolled { transition: background-color .6s; }
 @media (max-width: 760px) {
   .section { padding-block: 62px; }
   .section h2 { font-size: clamp(36px, 10.4vw, 52px); }
-  .lists { padding-top: 110px; }
+  .section.lists { --lists-gap: 110px; }
   .agents, .under { grid-template: auto / 1fr; row-gap: 34px; }
-  .stands { grid-template-columns: 1fr; justify-items: stretch; }
+  .stands { grid-template-columns: 1fr; margin-top: 22px; }
+  .mini { padding: 12px; }
+  .mini-tab { margin-top: 10px; }
+  .stand li { padding-block: 6px; }
   .bench-top .link-arrow { display: none; }
-  .stands .link-arrow { width: 96px; padding: 0; margin: 12px auto; rotate: 74deg; }
+  .stands .link-arrow { width: 52px; padding: 0; margin: 7px auto; rotate: 74deg; }
   .mini + .link-arrow + .mini { transform: none; }
   :is(.lists, #downloads) .section-head { text-align: left; }
   :is(.lists, #downloads) .section-lede { margin-inline: 0; }
