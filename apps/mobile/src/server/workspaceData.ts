@@ -4,7 +4,6 @@ import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
 import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
 import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
-import type { PictureFiles } from "./pictureFiles";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
 import { appOperations, PhoneApp } from "./phoneApps";
@@ -656,6 +655,14 @@ export interface ReadCache {
   }): () => void;
 }
 
+/** Files kept by the cache's scopes, which go when it drops them (pictureFiles.ts). */
+interface ScopedFiles {
+  drop(scope: string): void;
+  keep(scopes: ReadonlySet<string>): void;
+  clear(): void;
+  flush(): void;
+}
+
 /** Reads saved under one role never show under another: a joined workspace's scope names the role. */
 export const cacheScope = (
   signIn: Pick<SignIn, "origin" | "userId">,
@@ -674,10 +681,7 @@ const listScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
 const choiceScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify([signIn.origin, signIn.userId, "chosen"]);
 
-export function createReadCache(
-  files?: CacheRows,
-  pictures?: Pick<PictureFiles, "drop" | "keep" | "clear" | "flush">,
-): ReadCache {
+export function createReadCache(files?: CacheRows, pictures?: ScopedFiles): ReadCache {
   const scopes = new Map<string, Map<string, Cached>>();
   const lazyScopes = new Map<string, Map<string, LazyCached>>();
   const watermarks = new Map<string, string>();

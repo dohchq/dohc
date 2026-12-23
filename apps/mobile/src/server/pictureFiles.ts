@@ -69,8 +69,10 @@ export function createPictureFiles(
   // As in the read cache: a deletion moves its scope's generation on, so a download it overtakes keeps nothing.
   let epoch = 0;
   const drops = new Map<string, number>();
-  /** How often the server refused each picture, by scope and path. A download it overtakes shows, but isn't kept. */
-  const refusals = new Map<string, number>();
+  // Each open takes the next number. `latest` has the newest the server has answered for each picture, by scope and
+  // path, and a refusal takes a number of its own. A download that either overtakes shows, but isn't kept.
+  let opens = 0;
+  const latest = new Map<string, number>();
   const generation = (scope: string) => `${epoch}.${drops.get(scope) ?? 0}`;
   let saving: ReturnType<typeof setTimeout> | null = null;
 
@@ -239,7 +241,11 @@ export function createPictureFiles(
         );
       const here = (kept: Kept) => kept.scope === scope && kept.path === path;
       const key = JSON.stringify([scope, path]);
-      const refused = refusals.get(key);
+      const own = ++opens;
+      const answered = () => {
+        check();
+        latest.set(key, Math.max(own, latest.get(key) ?? 0));
+      };
       const show = (kept: Kept) => {
         kept.usedAt = now();
         if (request.expectedObjectId !== undefined) kept.objectId = request.expectedObjectId;
@@ -255,12 +261,12 @@ export function createPictureFiles(
         let answer: Awaited<ReturnType<typeof read>>;
         try {
           answer = await read(kept?.etag ?? null);
-          check();
+          answered();
           if (answer.notModified) {
             if (kept && intact(kept)) return show(kept);
             // The system deleted it meanwhile.
             answer = await read(null);
-            check();
+            answered();
             if (answer.notModified) throw new ServerError("invalid", 304);
           }
         } catch (error) {
@@ -268,7 +274,7 @@ export function createPictureFiles(
           const { problem, status } = error;
           // A picture past this screen's own limit says nothing of one kept for a screen with a higher limit.
           if (problem === "not-found" || (problem === "refused" && (kept || status !== 413))) {
-            refusals.set(key, (refusals.get(key) ?? 0) + 1);
+            latest.set(key, ++opens);
             remove(here);
           }
           // After the refusal, which counts even when this screen's workspace is no longer the open one.
@@ -314,7 +320,7 @@ export function createPictureFiles(
         }
         const shown = hold(fresh);
         // Without an ETag it can't be checked again, so it goes when the screen does.
-        if (etag !== null && refusals.get(key) === refused) {
+        if (etag !== null && latest.get(key) === own) {
           const last = load().filter(here);
           entries = load().filter((each) => !here(each));
           entries.push({

@@ -196,6 +196,29 @@ describe("a picture opened again", () => {
     expect(onDisk()).toEqual([2]);
   });
 
+  it("keeps the newer version when an older download finishes after it", async () => {
+    const { serve, signIn, files, launch } = setup();
+    let now: Answer = picture(1);
+    serve(PHOTO, () => now);
+    const writing = deferred<void>();
+    const reached = deferred<void>();
+    disk.beforeWrite = () => {
+      disk.beforeWrite = null;
+      reached.resolve();
+      return writing.promise;
+    };
+    const older = show(files, signIn);
+    await reached.promise;
+    now = picture(2);
+    expect(await show(files, signIn)).toBe(2);
+    writing.resolve();
+    expect(await older).toBe(1);
+    files.flush();
+    expect(onDisk()).toEqual([2]);
+    now = "offline";
+    expect(await show(launch(), signIn)).toBe(2);
+  });
+
   it("keeps one file when iOS answers the 304 from its own cache, as a 200 with the same ETag", async () => {
     const { server, signIn, files } = setup();
     server.on("GET", route(PHOTO), picture(1));
