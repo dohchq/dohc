@@ -80,20 +80,22 @@ it("splits a trip to the cent, even when two guests share a name", () => {
   expect(owed([], [{ by: "Maya", amount: 100 }])).toEqual([]);
 });
 
-it("counts what each order paid, with or without a print", () => {
+it("counts what each order paid, and says how many have no total", () => {
   const sales = salesByPrint(
     [{ name: "Fig tree" }, { name: "Low tide" }],
     [
       { print: "Low tide", copies: 2, total: 55.5 },
       { print: "", copies: 1, total: 20 },
+      { print: "Fig tree", copies: 5, total: null },
     ],
   );
   expect(sales).toEqual({
     total: 75.5,
     copies: 3,
+    leftOut: 1,
     prints: [
+      { name: "Fig tree", copies: 5 },
       { name: "Low tide", copies: 2 },
-      { name: "Fig tree", copies: 0 },
     ],
   });
 });
@@ -101,7 +103,8 @@ it("counts what each order paid, with or without a print", () => {
 it("keeps focus on the widget when a change removes its own button", () => {
   const body = document.createElement("div");
   body.className = "cx-card";
-  body.innerHTML = '<button class="cx-grip"></button><div><button data-key="add">Add 5</button></div>';
+  body.innerHTML =
+    '<button class="cx-grip"></button><div><button data-key="add">Add 5</button></div>';
   document.body.append(body);
   body.querySelector<HTMLElement>("[data-key]")!.focus();
   repaint(body.querySelector("div")!, "<p>Nothing to reprint.</p>");
@@ -114,6 +117,17 @@ it("changes the stock everywhere it shows when a print sells", () => {
   click('[data-stand="fair"] [data-sell="0"]');
   expect(get('[data-stand="shop"] output').textContent).toBe(`${left - 1} left`);
   expect(get(`${card("stock")} output`).textContent).toBe(String(left - 1));
+});
+
+it("widens a list on a phone when its new view needs more room", () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const content = vi.spyOn(Element.prototype, "scrollWidth", "get").mockReturnValue(1245);
+  const width = () => Number(get(card("guests")).style.getPropertyValue("--pw"));
+  const before = width();
+  click(`${card("guests")} [data-more]`);
+  click('.cx-pop [data-view="calendar"]');
+  content.mockRestore();
+  expect(width()).toBe(before + 45);
 });
 
 it("puts a removed widget back with Undo", () => {

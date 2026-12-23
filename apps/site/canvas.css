@@ -265,7 +265,7 @@
 .cx-count button:hover:not(:disabled) { background: var(--cx-hover); }
 .cx-count button:disabled { opacity: .4; cursor: default; }
 
-.cx-board { display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); gap: 8px; min-height: 100%; padding: 8px; }
+.cx-board { display: grid; grid-template-columns: repeat(var(--columns), minmax(min-content, 1fr)); gap: 8px; min-height: 100%; padding: 8px; }
 .cx-board section { padding: 5px; border-radius: 13px; background: color-mix(in srgb, var(--cx-ink) 4%, transparent); }
 .cx-board section[data-over] { background: color-mix(in srgb, var(--cx-accent) 15%, transparent); }
 .cx-board h3 { display: flex; justify-content: space-between; gap: 5px; margin-bottom: 6px; padding: 5px 9px; white-space: nowrap; overflow: hidden; }
