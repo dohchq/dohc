@@ -11,11 +11,7 @@ import {
 } from "./shareFilter";
 import { destinationPath, proposalBase } from "./recipientMoments";
 import { assertMemberChanges } from "./memberActions";
-import {
-  SyncRelayBlobMissingError,
-  type ShareProposalOpRow,
-  type SyncRelayStorage,
-} from "./storage";
+import type { ShareProposalOpRow, SyncRelayStorage } from "./storage";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 export type ShareProposalRoute =
@@ -87,7 +83,7 @@ export function createProposalRoutes(
     SyncRelayStorage,
     | "objectMoment"
     | "objectIdAtPathInVersion"
-    | "missingBlobs"
+    | "assertUploadedBy"
     | "insertShareProposal"
     | "listShareProposalsForShare"
     | "getShareProposal"
@@ -242,19 +238,11 @@ export function createProposalRoutes(
         if (change.afterBlobSha256 !== null) referencedShas.add(change.afterBlobSha256);
         ops.push({ opIndex: index, basedOnObjectId, ...change });
       }
-      // The same data-integrity gate appendLogBatch applies, run at SUBMIT
-      // so a recipient learns its blob is missing while it can still
+      // A proposal names only what its proposer uploaded. Run at SUBMIT so
+      // a recipient learns its blob is missing while it can still
       // re-upload — rather than at accept, where the granter would meet a
       // failure it did not cause.
-      if (referencedShas.size > 0) {
-        const missing = storage.missingBlobs(share.workspaceId, [...referencedShas]);
-        if (missing.length > 0) {
-          throw new SyncRelayBlobMissingError(
-            `this submit references ${missing.length} blob(s) not stored on the relay ` +
-              `(first: ${missing[0]}); (re-)upload the blob(s) and retry`,
-          );
-        }
-      }
+      storage.assertUploadedBy(share.workspaceId, actorUserId, referencedShas);
       const result = storage.insertShareProposal({
         proposalId: newId(),
         shareId: share.shareId,

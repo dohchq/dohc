@@ -1561,6 +1561,16 @@ export interface SyncRelayStorage {
     content: Uint8Array;
     createdAtMs: number;
   }): PutBlobResult;
+  /** A person's upload through a share, recorded as theirs. */
+  putShareBlob(input: {
+    workspaceId: string;
+    sha256: string;
+    content: Uint8Array;
+    createdAtMs: number;
+    userId: string;
+  }): PutBlobResult;
+  /** Refuses, as `blob_missing`, any hash this person has not uploaded through a share. */
+  assertUploadedBy(workspaceId: string, userId: string, sha256s: Iterable<string>): void;
   // Async + chunked so a large sweep never monopolizes the event loop on the
   // request path. Only reclaims blobs that are both unreferenced and older than
   // the retention grace window (created_at_ms <= nowMs - grace), which is what

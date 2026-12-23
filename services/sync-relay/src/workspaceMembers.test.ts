@@ -693,6 +693,7 @@ describe("what a member reaches", () => {
     expect(await listed("ana")).toEqual([proposalId]);
     expect(await listed("ben")).toEqual([]);
     // Ana's submit id from Ben is not a resend of Ana's proposal.
+    expect((await uploadBlob(h, "ben", shareId, "ana's edit")).status).toBe(200);
     expect((await submit("ben")).status).toBe(409);
 
     const withdrawn = (userId: string) =>

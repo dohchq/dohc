@@ -1091,6 +1091,13 @@ epoch floor. Deletion or movement outside the share withdraws that file's
 history from the link immediately. Moving it back does not restore earlier
 access. A content hash alone grants nothing.
 
+A named person's direct write or proposal names each file's content by its hash. The
+relay takes only hashes that person uploaded to the workspace through a share, and asks
+for any other as a missing upload, whether or not the workspace stores it. The record of
+an upload goes with its blob and with the person's account. Links and agents send
+content in the request, and the relay computes the hash.
+See [who uploaded each blob](../../services/sync-relay/src/storage/shareUploads.ts).
+
 An overwrite leaves previous content readable to Edit within retention. Removing
 sensitive text from an Edit share requires withdrawing the file or revoking the grant.
 Every read rechecks current authority and uses bounded history scans.
