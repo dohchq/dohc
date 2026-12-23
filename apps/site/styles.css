@@ -5,9 +5,28 @@
   font-display: swap;
   src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
 }
+/* Arial at Inter's size, so text stays put when Inter arrives late. */
+@font-face {
+  font-family: 'Inter stand-in';
+  font-weight: 100 500;
+  src: local('Arial');
+  size-adjust: 106.6%;
+  ascent-override: 90.9%;
+  descent-override: 22.6%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: 'Inter stand-in';
+  font-weight: 501 900;
+  src: local('Arial Bold');
+  size-adjust: 101.2%;
+  ascent-override: 95.7%;
+  descent-override: 23.8%;
+  line-gap-override: 0%;
+}
 :root {
   color-scheme: light;
-  --font-sans: 'Inter', system-ui, sans-serif;
+  --font-sans: 'Inter', 'Inter stand-in', system-ui, sans-serif;
   --bg: #f8faf6;
   --panel: #fff;
   --panel-2: #eaf1ed;
