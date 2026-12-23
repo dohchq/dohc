@@ -11,6 +11,7 @@ import {
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import { handleOfflineWriteSessionChange } from "./transactionalWriteQueue";
 import {
+  hasKeptRecordDraft,
   resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalDatasetDescription,
@@ -626,6 +627,21 @@ describe("the changes this computer kept for the owner of a Collection on a serv
       .map((found) => found.textContent)
       .find((text) => text?.startsWith("Offline")) ?? "";
 
+  const typeRow = async (text: string) => {
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    await waitFor(() => expect(editor()).not.toBeNull());
+    fireEvent.change(editorInput(), { target: { value: text } });
+  };
+  const inputs = () => [...document.querySelectorAll("input")].map((input) => input.value);
+  const noNewRecords = () => {
+    const rules = dataset();
+    return {
+      ...rules,
+      revision: 2,
+      operations: rules.operations.filter(({ kind }) => kind !== "create"),
+    };
+  };
+
   it("shows a new row nobody confirmed by its name, and sends it only when the person says so", async () => {
     const { invoke } = setup(onServer([kept(1, { uncertain: true })]));
     await screen.findByText("Alice");
@@ -691,6 +707,109 @@ describe("the changes this computer kept for the owner of a Collection on a serv
       expect([...left.values()].join()).not.toContain("Secret town");
     },
   );
+
+  it("takes back what was typed though the shell it was said in closed first", async () => {
+    handleOfflineWriteSessionChange("one");
+    const left = new Map<string, string>();
+    const { props, rerender } = setup(onServer([]));
+    const close = openCollectionChangeShell("workspace-A", {
+      onError: vi.fn(),
+      onSettled: (identity) => void left.delete(identity),
+    });
+    const report = vi.fn((message: string, _error: unknown, _retry: unknown, identity?: string) => {
+      if (identity) left.set(identity, message);
+    });
+    rerender(<TransactionalCollectionPage {...props} onError={report} />);
+    await screen.findByText("Alice");
+    await typeRow("Secret town");
+    rerender(<TransactionalCollectionPage {...props} onError={report} dataset={noNewRecords()} />);
+    await waitFor(() => expect([...left.values()].join()).toContain("Secret town"));
+    close();
+    act(() => handleOfflineWriteSessionChange("two"));
+    expect([...left.values()]).toEqual([]);
+  });
+
+  it.each([
+    ["the first account", undefined],
+    ["another account", "one"],
+  ])(
+    "hands back what is typed in a list that moved to a server after %s signed in",
+    async (_, earlier) => {
+      if (earlier) handleOfflineWriteSessionChange(earlier);
+      const { props, rerender, onError } = setup({ owner: true });
+      await screen.findByText("Alice");
+      act(() => handleOfflineWriteSessionChange("two"));
+      rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+      await screen.findByText("Alice");
+      await typeRow("Porto");
+      rerender(
+        <TransactionalCollectionPage {...props} {...onServer([])} dataset={noNewRecords()} />,
+      );
+      await waitFor(() => expect(JSON.stringify(onError.mock.calls)).toContain("Porto"));
+    },
+  );
+
+  it("drops a draft the account before left in a list, once the list is found on a server", async () => {
+    handleOfflineWriteSessionChange("one");
+    // A create that needs a value the table can't show opens in the panel, not in a row.
+    const rules = dataset();
+    const panelled = {
+      ...rules,
+      tables: rules.tables.map((table) => ({
+        ...table,
+        fields: table.fields.map((field) =>
+          field.fieldId === secret ? { ...field, required: true } : field,
+        ),
+      })),
+      operations: rules.operations.map((entry) =>
+        entry.kind === "create" ? { ...entry, fieldIds: [name, amount, status, secret] } : entry,
+      ),
+    };
+    const { props, unmount } = setup({ owner: true, dataset: panelled });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByRole("button", { name: "New record" }));
+    await screen.findByRole("complementary");
+    fireEvent.click(panel().querySelector("[data-property-value]")!);
+    const input = await waitFor(() => {
+      const found = panel().querySelector<HTMLInputElement>("[data-cell-editor] input");
+      expect(found).not.toBeNull();
+      return found!;
+    });
+    fireEvent.change(input, { target: { value: "Secret town" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    unmount();
+    expect(hasKeptRecordDraft("workspace-A")).toBe(true);
+    handleOfflineWriteSessionChange("two");
+    const shown = render(<TransactionalCollectionPage {...props} />);
+    // On this computer alone, a list belongs to no account.
+    await waitFor(() => expect(document.body.textContent).toContain("Secret town"));
+    shown.rerender(<TransactionalCollectionPage {...props} {...onServer([])} />);
+    await screen.findByText("Alice");
+    expect(document.body.textContent).not.toContain("Secret town");
+    expect(inputs()).not.toContain("Secret town");
+    shown.unmount();
+    expect(hasKeptRecordDraft("workspace-A")).toBe(false);
+  });
+
+  it("sends nothing the account before typed once a list is found on a server", async () => {
+    handleOfflineWriteSessionChange("one");
+    const { props, rerender, invoke, onError } = setup({ owner: true });
+    await screen.findByText("Alice");
+    await typeRow("Secret town");
+    act(() => handleOfflineWriteSessionChange("two"));
+    // What this computer kept for the account signed in now shows at once.
+    rerender(
+      <TransactionalCollectionPage {...props} {...onServer([kept(1, { uncertain: true })])} />,
+    );
+    await screen.findByText(/City 1/);
+    expect(
+      [...document.querySelectorAll("input")].some((input) => input.value === "Secret town"),
+    ).toBe(false);
+    expect(document.body.textContent).not.toContain("Secret town");
+    expect(sent(invoke, create)).toHaveLength(0);
+    expect(collectionWriteFailures()).toEqual([]);
+    expect(JSON.stringify(onError.mock.calls)).not.toContain("Secret town");
+  });
 
   it("shows another account nothing of a list that moved to a server while it was open", async () => {
     handleOfflineWriteSessionChange("one");

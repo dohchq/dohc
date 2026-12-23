@@ -425,6 +425,115 @@ describe("a save that fails or hangs", () => {
   });
 });
 
+describe("a save that hangs or loses its turn", () => {
+  const persist = () => tableChangesAtRisk().filter(({ key }) => key.includes(":persist"));
+
+  it("no longer holds quitting once Try again saved the change", async () => {
+    vi.useFakeTimers();
+    const pc = computer();
+    pc.hold(() => new Promise(() => undefined));
+    const { queue, onError } = windowOn(pc, { offline: true });
+    queue.enqueue(create("Lisbon"));
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(persist()).toHaveLength(1);
+    pc.hold();
+    (canNotKeep(onError)[0]![2] as () => void)();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pc.disk.size).toBe(1);
+    expect(persist()).toEqual([]);
+  });
+
+  it("is made again for a discarded change when a later save works", async () => {
+    vi.useFakeTimers();
+    const pc = computer(),
+      { queue } = windowOn(pc, { offline: true });
+    const id = queue.enqueue(create("Lisbon"));
+    await vi.advanceTimersByTimeAsync(10);
+    pc.hold(() => new Promise(() => undefined));
+    queue.discardQueued(id);
+    await vi.advanceTimersByTimeAsync(2_100);
+    pc.hold();
+    queue.enqueue(create("Porto"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
+    expect(persist()).toEqual([]);
+  });
+
+  it("is made again when it failed for a change main had already let go of", async () => {
+    const pc = computer(),
+      gates: Array<Deferred<void>> = [];
+    const { queue } = windowOn(pc, { offline: true });
+    const id = queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+    pc.hold(() => {
+      const gate = deferred<void>();
+      gates.push(gate);
+      return gate.promise;
+    });
+    // A longer save is out as the person discards the change.
+    Object.assign(queue.find(id)!, { values: { name: { value: "Lisbon 2", under: name } } });
+    queue.dismissRecord(-1);
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    queue.discardQueued(id);
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    // Main answers the first as gone, then can't write the removal.
+    gates[0]!.resolve();
+    await tick();
+    gates[1]!.reject(new Error("EPERM"));
+    await tick();
+    expect(persist()).toHaveLength(1);
+    pc.hold();
+    queue.enqueue(create("Porto"));
+    await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Porto"]));
+  });
+
+  it("takes its notice back when it fails after a newer one worked", async () => {
+    vi.useFakeTimers();
+    const pc = computer(),
+      gates: Array<Deferred<void>> = [];
+    pc.hold(() => {
+      const gate = deferred<void>();
+      gates.push(gate);
+      return gate.promise;
+    });
+    const { queue, onError, onSettled } = windowOn(pc, { offline: true });
+    const id = queue.enqueue(create("Lisbon"));
+    await vi.advanceTimersByTimeAsync(10);
+    Object.assign(queue.find(id)!, { values: { name: { value: "Porto", under: name } } });
+    queue.dismissRecord(-1);
+    await vi.advanceTimersByTimeAsync(10);
+    gates[1]!.resolve();
+    await vi.advanceTimersByTimeAsync(2_100);
+    expect(canNotKeep(onError)).toHaveLength(1);
+    gates[0]!.reject(new Error("EPERM"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(onSettled).toHaveBeenCalledWith(canNotKeep(onError)[0]![3]);
+    expect(queue.delivery("w")).toBe("waiting");
+  });
+
+  it("never counts an older save over a newer one that had no room", async () => {
+    const pc = computer(),
+      gates: Array<Deferred<void>> = [];
+    pc.hold(() => {
+      const gate = deferred<void>();
+      gates.push(gate);
+      return gate.promise;
+    });
+    pc.refuse((entry) => (valuesOf(entry) === "long" ? "This change is too long." : undefined));
+    const { queue } = windowOn(pc, { offline: true });
+    const id = queue.enqueue(create("short"));
+    await vi.waitFor(() => expect(gates).toHaveLength(1));
+    Object.assign(queue.find(id)!, { values: { name: { value: "long", under: name } } });
+    queue.dismissRecord(-1);
+    await vi.waitFor(() => expect(gates).toHaveLength(2));
+    gates[1]!.resolve();
+    await vi.waitFor(() => expect(queue.delivery("w")).toBe("attention"));
+    gates[0]!.resolve();
+    await tick();
+    expect(queue.delivery("w")).toBe("attention");
+  });
+});
+
 describe("a change goes at most once", () => {
   it("asks the server again when the connection dropped while it was asking", async () => {
     const pc = computer(),
@@ -471,6 +580,77 @@ describe("a change goes at most once", () => {
     await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["record", "Lisbon", false]]));
     expect(opened.sent).toHaveLength(0);
   });
+
+  it("asks again about every change once a check found the server out of reach", async () => {
+    const pc = computer(),
+      before = windowOn(pc, { offline: true });
+    before.queue.enqueue(create("Lisbon"));
+    before.queue.enqueue(create("Porto"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+    const [lisbon, porto] = pc.entries();
+    pc.disk.delete(porto!.key);
+    kill(pc);
+    const now = windowOn(pc, {}, { read: false });
+    now.queue.enqueue(edit("Faro"));
+    await vi.waitFor(() => expect(now.sent).toHaveLength(1));
+    now.queue.hydrateOfflineWrites([lisbon!]);
+    await vi.waitFor(() => expect(now.checkChanges).toHaveBeenCalledTimes(1));
+    await tick();
+    // The server goes away as the second one asks, and comes back from a backup.
+    now.checkChanges.mockResolvedValueOnce({ serverOnline: false, otherEpoch: [], gone: [] });
+    now.queue.hydrateOfflineWrites([lisbon!, porto!]);
+    await vi.waitFor(() => expect(now.checkChanges).toHaveBeenCalledTimes(2));
+    await tick();
+    now.checkChanges.mockResolvedValue({
+      serverOnline: true,
+      otherEpoch: [lisbon!.key, porto!.key],
+      gone: [],
+    });
+    now.sent[0]!.answer.resolve({ result: { id: 1, version: 2 } });
+    await tick();
+    now.page.readShown(now.page.readStarted(), []);
+    await vi.waitFor(() =>
+      expect(seen(now.queue).filter(([kind]) => kind === "record")).toHaveLength(2),
+    );
+    expect(now.sent).toHaveLength(1);
+  });
+
+  it.each([
+    ["discarded", true],
+    ["discarded, with no version in the newest receipt", false],
+  ])(
+    "never saves an older edit over a newer one when the change before it is %s",
+    async (_, versioned) => {
+      const pc = computer(),
+        before = windowOn(pc);
+      before.queue.enqueue(edit("oldest", 1, 2));
+      await vi.waitFor(() => expect(before.sent).toHaveLength(1));
+      before.sent[0]!.answer.reject(new Error("lost"));
+      await vi.waitFor(() => expect(before.queue.attention()).toHaveLength(1));
+      before.page.sync({ ...before, offline: true });
+      before.queue.enqueue(edit("middle", 1, 2));
+      await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+      const kept = pc.entries();
+      kill(pc);
+      const now = windowOn(pc, {}, { read: false });
+      now.queue.enqueue(edit("newest", 1, 2));
+      await vi.waitFor(() => expect(now.sent).toHaveLength(1));
+      now.sent[0]!.answer.resolve({ result: versioned ? { id: 1, version: 3 } : { id: 1 } });
+      await tick();
+      now.queue.hydrateOfflineWrites(kept);
+      const oldest = now.queue.attention().find((item) => item.kind === "unconfirmed");
+      if (oldest?.kind !== "unconfirmed") throw new Error("the oldest change is not here");
+      now.queue.discard(oldest.write.id);
+      now.page.readShown(now.page.readStarted(), [
+        { id: 1, version: 3, values: { name: "newest" } },
+      ]);
+      await vi.waitFor(() => expect(now.sent).toHaveLength(2));
+      expect(now.sent[1]!.request.input).toMatchObject({
+        values: { name: "middle" },
+        expectedVersion: 2,
+      });
+    },
+  );
 
   it("never sends a change another window discarded while an earlier one was out", async () => {
     const pc = computer(),
@@ -724,6 +904,63 @@ describe("one account's changes", () => {
     expect(opened.queue.attention()).toEqual([]);
   });
 
+  it("go when the page that read their Collection on its server closed, and another still shows it here", async () => {
+    seedOfflineWriteSessionKey("one");
+    const pc = computer(),
+      stale = windowOn(pc, local, { read: false }),
+      fresh = windowOn(pc);
+    fresh.queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(fresh.sent).toHaveLength(1));
+    fresh.sent[0]!.answer.reject(new Error("lost"));
+    await vi.waitFor(() => expect(fresh.queue.attention()).toHaveLength(1));
+    fresh.close();
+    stale.page.sync({ ...stale });
+    expect(pc.disk.size).toBe(1);
+    handleOfflineWriteSessionChange("two");
+    expect(stale.queue.attention()).toEqual([]);
+    expect(stale.queue.size).toBe(0);
+    expect(pc.disk.size).toBe(1);
+  });
+
+  it("never reach the next account's file when the page reads their Collection on its server first", async () => {
+    seedOfflineWriteSessionKey("one");
+    const opened = windowOn(computer(), local),
+      next = computer();
+    opened.queue.enqueue(create("Lisbon"));
+    handleOfflineWriteSessionChange("two");
+    opened.page.sync({
+      ...opened,
+      onServer: true,
+      allowOfflineQueue: true,
+      saveChanges: next.save,
+    });
+    await tick();
+    opened.sent[0]!.answer.reject(refused("moved"));
+    await tick();
+    expect(next.puts).toEqual([]);
+    expect(opened.queue.attention()).toEqual([]);
+    expect(opened.sent).toHaveLength(1);
+  });
+
+  it("leave the next account's own change alone when its Collection moves", async () => {
+    seedOfflineWriteSessionKey("one");
+    const opened = windowOn(computer(), local);
+    handleOfflineWriteSessionChange("two");
+    const again = writeQueueFor(scope).page();
+    again.sync({ ...opened });
+    again.open();
+    opened.queue.enqueue(create("Lisbon"), again);
+    opened.sent[0]!.answer.reject(refused("moved"));
+    await vi.waitFor(() => expect(opened.describe).toHaveBeenCalled());
+    again.sync({ ...opened, onServer: true });
+    await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
+    // The page the account before opened is over, and what it still held goes nowhere.
+    expect(opened.page.ended()).toBe(true);
+    expect(again.ended()).toBe(false);
+    opened.queue.enqueue(create("Faro"), opened.page);
+    expect(opened.queue.size).toBe(1);
+  });
+
   it("come back when the same account signs in after dohc started signed out", async () => {
     const pc = computer(),
       before = windowOn(pc);
@@ -833,6 +1070,18 @@ it("opening another home waits for a change's removal from the file too", async 
   gate.resolve();
   await waiting;
   expect(pc.disk.size).toBe(0);
+});
+
+it("counts a change behind an unconfirmed one once", async () => {
+  const pc = computer(),
+    { queue, page, sent, ...host } = windowOn(pc);
+  queue.enqueue(edit("Lisbon"));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  sent[0]!.answer.reject(new Error("lost"));
+  await vi.waitFor(() => expect(queue.attention()).toHaveLength(1));
+  page.sync({ ...host, offline: true });
+  queue.enqueue(edit("Porto"));
+  expect([queue.offlineQueuedCount(), queue.needPersonCount()]).toEqual([0, 2]);
 });
 
 it("says a window holds a table only for its own list, and once it read the file", () => {

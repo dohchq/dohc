@@ -148,7 +148,6 @@ import {
 } from "./transactionalVisualQueries";
 import type { HistoryRecords } from "./CollectionHistoryPanel";
 import {
-  accountGeneration,
   onAccountChanged,
   recordOf,
   resetWriteQueuesForTests,
@@ -613,7 +612,13 @@ function withoutStale(
       }
     : row;
 }
-type KeptEdit = { editor: Editor; draft: Record<string, Typed>; onServer?: boolean };
+type KeptEdit = {
+  editor: Editor;
+  draft: Record<string, Typed>;
+  onServer?: boolean;
+  /** The account signed in as it was typed. */
+  account: string | null;
+};
 // A new record in the panel, with changes, that a page held when it closed without asking, as when another file
 // opens in its tab group, by workspace, Collection and table. The page opens it in the panel again.
 const keptEdits = new Map<string, KeptEdit>();
@@ -649,17 +654,25 @@ export function TransactionalCollectionPage(props: TransactionalCollectionPagePr
   });
   useLayoutEffect(
     () =>
-      onAccountChanged((ended) => {
+      onAccountChanged((ended, switched) => {
         const { offlineWrites } = now.current;
         if (ended.has(scope))
-          setAccount(({ number }) => ({ number: number + 1, before: offlineWrites }));
+          setAccount(({ number, before }) => ({
+            number: number + 1,
+            before: switched ? offlineWrites : before,
+          }));
       }),
     [scope],
+  );
+  const reopen = useCallback(
+    () => setAccount(({ number, before }) => ({ number: number + 1, before })),
+    [],
   );
   return (
     <ScopedCollectionPage
       key={`${scope}:${account.number}`}
       {...props}
+      reopen={reopen}
       // Read for the account before, until the page is given a newer read.
       offlineWrites={props.offlineWrites === account.before ? undefined : props.offlineWrites}
     />
@@ -727,7 +740,7 @@ function rememberFieldLookup(
 export function clearRememberedFieldLookupsForTests(): void {
   rememberedFieldLookups.clear();
 }
-function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
+function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen: () => void }) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   const offline = props.copy?.offline ?? false;
   const savedPages =
@@ -903,14 +916,13 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const queue = useState(() =>
     writeQueueFor(JSON.stringify([workspaceId, dataset.datasetId, tableId])),
   )[0];
-  // Another account signed in since this page opened, so what is typed here is not that account's.
-  const openedFor = useState(accountGeneration)[0],
-    ended = () => queue.ended || (props.onServer === true && openedFor !== accountGeneration());
   // A page in a dialog or a shared canvas gives no way to take a notice back, so its workspace's shell does.
   const settleNotice = (identity: string) =>
     (props.onSettled ?? collectionChangeShell(workspaceId)?.onSettled)?.(identity);
   // This page's view of it, with the confirmed values this page's own records do not show yet.
-  const view = useState(() => queue.page())[0];
+  const view = useState(() => queue.page(keptEdits.get(queue.scope)?.account ?? undefined))[0];
+  // Another account signed in, and the Collection is on a server, so what is typed here is not that account's.
+  const ended = view.ended;
   useSyncExternalStore(queue.subscribe, queue.version);
   // The change the panel's new record sent, while the panel waits for its answer.
   const [awaiting, setAwaiting] = useState<number | null>(null),
@@ -1107,6 +1119,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       read: readForQueue,
       describe: () => props.onRefresh?.(),
     });
+    // The Collection turned out to be on a server, and another account opened this page.
+    if (view.ended()) props.reopen();
   });
   // A page that closes leaves the queue to go on without it: it sends what is unsent, and what it could not
   // confirm is on its cells when a page of the table opens again.
@@ -1263,7 +1277,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   endedNow.current = ended;
   keeping.current =
     editor && typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))
-      ? { editor: { operation: editor.operation }, draft, onServer: queue.ofAccount() }
+      ? {
+          editor: { operation: editor.operation },
+          draft,
+          onServer: queue.ofAccount(),
+          account: view.account(),
+        }
       : null;
   useEffect(() => {
     keptEdits.delete(keptKey);
@@ -1640,6 +1659,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       editor: record,
       draft: draftNow.current,
       onServer: queue.ofAccount(),
+      account: view.account(),
     };
     keptEdits.set(keptKey, {
       ...kept,
@@ -1759,14 +1779,17 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       Object.entries(values).map(([fieldId, value]) => [named(fieldId), value]),
     );
     if (text) kept[named(text.field)] = text.text;
-    if (collectionChangeShell(workspaceId)) {
+    const shell = collectionChangeShell(workspaceId);
+    if (shell) {
       const typed = Object.entries(kept)
         .map(([field, value]) => `${field}: ${display(jsonValue(value))}`)
         .join(", ");
       const message = `${words} You typed: ${typed}`;
       const identity = `collection-typed:${crypto.randomUUID()}`;
       onError(message, new TextNotSavedError(message, typed), null, identity);
-      typedNotices.set(() => settleNotice(identity), {
+      // The shell can close before the account changes, with its notices still on screen.
+      const settle = props.onSettled ?? shell.onSettled;
+      typedNotices.set(() => settle?.(identity), {
         scope: keptKey,
         onServer: queue.ofAccount(),
       });
@@ -2113,11 +2136,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       }
       const operation = now.editOperation(fieldId);
       if (!operation || !now.editable.has(fieldId))
-        return queue.hold(row, field, value ?? null, RULES_DISALLOW, name);
+        return queue.hold(row, field, value ?? null, RULES_DISALLOW, name, view);
       if (value === undefined)
-        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, name);
+        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, name, view);
       const problem = inputProblem(field, value);
-      if (problem !== null) return queue.hold(row, field, value, problem, name);
+      if (problem !== null) return queue.hold(row, field, value, problem, name, view);
       return queue.enqueue(
         {
           kind: "edit",
@@ -2160,6 +2183,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         draft.text,
         EDIT_LEFT_OPEN,
         row && now ? recordLabel(row, now.fields) : undefined,
+        view,
       );
     },
     [queue, view],
