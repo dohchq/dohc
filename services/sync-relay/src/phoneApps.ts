@@ -438,9 +438,6 @@ export function createPhoneApps(options: {
             approved && approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
               : null,
-          author: null,
-          consent: null,
-          scopeDigest: null,
           capabilities: candidate.capabilities,
         };
       }

@@ -65,7 +65,7 @@ async function readAction(request: Request, limit: number) {
   throw badRequest("Expected a JSON object.");
 }
 
-/** A canvas invitation cannot be inferred from a path, workspace membership, or a Room. */
+/** A canvas invitation cannot be inferred from a path, a home the account owns, or a Room. */
 function received(storage: SyncRelayStorage, userId: string, shareId: string) {
   if (storage.canvasShareRecipient(shareId)?.userId !== userId) return null;
   const read = authorizeShareAction({ storage, actorUserId: userId, shareId, action: "read" });
