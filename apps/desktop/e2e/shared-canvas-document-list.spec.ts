@@ -264,8 +264,11 @@ test("@canvas-cutover-shares a canvas share includes a list whose records are fi
     const lists = async () => {
       const sharing = await openCanvasSyncSettings(desk);
       await sharing.getByTestId("canvas-sharing-tab").click();
-      const canvasRow = sharing.getByTestId("sharing-item-toggle").first();
-      if ((await canvasRow.getAttribute("aria-expanded")) === "false") await canvasRow.click();
+      // The canvas and its Room are separate rows, in no fixed order.
+      const rows = sharing.getByTestId("sharing-item-toggle");
+      await expect(rows).toHaveCount(2, { timeout: 30_000 });
+      for (const row of await rows.all())
+        if ((await row.getAttribute("aria-expanded")) === "false") await row.click();
       return sharing.getByTestId("sharing-person-lists");
     };
     await expect(await lists()).toHaveText("Includes Tasks", { timeout: 30_000 });
