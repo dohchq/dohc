@@ -9,7 +9,7 @@ import { createAppRunner, createWorkspaceApps } from "../../apps/appStore";
 import { createScopedEnds } from "../../pages/pageLive";
 import { A, answerLaunch, appServer, signedIn, version } from "../../server/testApps";
 import { deferred, type Answer } from "../../server/testServer";
-import { createReadCache } from "../../server/workspaceData";
+import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
 import { canvasSources, type Canvas } from "./sources";
 
 const path = "/sync/ws-1/ops/workReferences";
@@ -21,6 +21,7 @@ const reply = (references: Record<string, unknown>): Answer => ({
 const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
 const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
 const scope = { workspace: "ws-1", instance: "4" };
+const tapped = { t0: expect.stringMatching(/^\d+$/) };
 
 function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], android = false) {
   const server = appServer();
@@ -36,7 +37,20 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     cache: createReadCache(),
     ends: createScopedEnds(),
   });
-  const data = { workspaceId, instance: 4, isOpen: () => true, joined: false, invalidate: vi.fn() };
+  const held = new Map<string, unknown>();
+  const data = {
+    workspaceId,
+    instance: 4,
+    isOpen: () => true,
+    joined: false,
+    state: <T>(view: View<T>): ViewState<T> => ({
+      value: (held.get(view.id) as T | undefined) ?? null,
+      loading: false,
+      problem: null,
+      failures: 0,
+    }),
+    invalidate: vi.fn(),
+  };
   const browser = {
     openBrowserAsync: vi.fn(async (_url: string, _options?: { browserPackage: string }) => {}),
     getCustomTabsSupportingBrowsersAsync: vi.fn(
@@ -66,7 +80,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     void actions.refresh();
     return stop;
   };
-  return { ...actions, start, changed, browser, ...host, server, session, runner };
+  return { ...actions, start, changed, browser, ...host, held, server, session, runner };
 }
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
@@ -165,12 +179,12 @@ it("opens two placements of one table with their own labels and exact queries", 
 });
 
 it.each([
-  ["new/Price.md", "/page"],
-  ["new/Price.excalidraw", "/sketch"],
-  ["new/Price.pdf", "/file"],
+  ["new/Price.md", "/page", tapped],
+  ["new/Price.excalidraw", "/sketch", {}],
+  ["new/Price.pdf", "/file", {}],
 ])(
   "resolves again on tap, carrying the current path %s and original identity",
-  async (moved, pathname) => {
+  async (moved, pathname, also) => {
     const s = setup();
     s.server.on(
       "POST",
@@ -184,7 +198,7 @@ it.each([
     await s.open("one");
     expect(s.push).toHaveBeenCalledWith({
       pathname,
-      params: { ...scope, path: moved, objectId: note.objectId },
+      params: { ...scope, path: moved, objectId: note.objectId, ...also },
     });
     await s.open("one");
     expect(s.source("one")).toEqual({ kind: "unavailable" });
@@ -192,6 +206,25 @@ it.each([
     close();
   },
 );
+
+it.each([
+  ["page", "Price.md", "original", false],
+  ["page", "Price.md", "earlier", true],
+  ["missing", "Price.md", undefined, true],
+  ["sketch", "Price.excalidraw", "original", false],
+  ["sketch", "Price.excalidraw", "earlier", true],
+  [null, "Price.md", undefined, false],
+])("a tap on a held %s at %s from %s drops the copy: %s", async (kind, at, objectId, drop) => {
+  const s = setup();
+  const id = (at.endsWith(".md") ? "page:" : "sketch:") + at;
+  if (kind) s.held.set(id, { kind, objectId });
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, path: at } }));
+  const close = s.start();
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledOnce();
+  expect(s.data.invalidate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id }), drop);
+  close();
+});
 
 it("keeps a failed retry on its widget and opens the recovered source on a later tap", async () => {
   const s = setup();
@@ -208,7 +241,7 @@ it("keeps a failed retry on its widget and opens the recovered source on a later
   await s.open("one");
   expect(s.push).toHaveBeenCalledWith({
     pathname: "/page",
-    params: { ...scope, path: note.path, objectId: note.objectId },
+    params: { ...scope, path: note.path, objectId: note.objectId, ...tapped },
   });
   close();
 });

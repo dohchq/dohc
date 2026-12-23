@@ -51,12 +51,43 @@ the workspace's transactional Collections through `/sync/live/named-collections`
 (standard table read, edit, create, delete, and relation lookups only — never
 custom actions, bulk operations, webhooks, or raw SQL) and lists reachable
 workspace and Member apps through `/sync/live/named-apps`, re-checking ownership
-and account fence standing on every read and commit. The other account
+and account fence standing on every read and commit. `/sync/live/named-canvases`
+opens one of the owner's canvases: its layout, its Room's ID, and where each work
+reference on it leads. It takes only a workspace ID and a canvas ID, resolves only
+references that layout holds, and names only files the owner's file reads show. It
+gives an app an address only when the owner published that folder to the
+workspace, never a Member app with the same folder name. It checks the session
+again, then checks ownership and builds the whole answer in one read. It refuses
+an intake workspace. The other account
 routes, member management, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
 waiting for changes does not check the session again, so it can return the
 changes made during its wait. A member's browser behaves the same way.
+
+## An automation notifies someone who has an included list only through operations
+
+A notice carries what its text read, so it is a way to read the list. Someone who
+cannot view the list's folder gets one only when all of this holds:
+
+- They hold a data grant on the list through one canvas share made to them by name.
+  A grant opened from a share link never counts.
+- The list is active and dohc generated its operations.
+- For every table the run touches, that share's granted reads show every record and
+  every field. A read limited to a person's own records does not count, and neither
+  does an operation that only adds or changes records.
+- The automation uses only that list, runs no code or action, reads no web response,
+  and its formulas name only records and dohc's own helpers. A formula dohc cannot
+  follow does not count.
+
+Only the workspace's server sends these. The run checks when the text is written and
+again before it sends. A saved notice whose text was written while the person could
+not read it is never sent to them. The server then asks the dataset host again, as
+that person, in the transaction that stores the notice (`noticeShare` in
+`services/sync-relay/src/datasetAutomations.ts`). No request can name a list this way.
+The stored notice names the canvas share and no file or record. When any check fails,
+the step stops for the owner, as it does for anyone who cannot view the list. A
+notice already delivered stays with its person when their operations narrow.
 
 ## A person invited by name edits a Collection's records in a browser
 
@@ -105,7 +136,8 @@ told whether access changed or the check failed. A membership or a folder under
 `shared-with-me` cannot use this route.
 
 The agent sees only widget references that resolve to available files inside
-the share or lists with a current read operation for that table. Lists open
+the share, including the records of an included Document Collection, or lists
+with a current read operation for that table. Lists open
 by ID. The agent gets no private app paths, browser addresses, or Room
 conversations from these operations. It also gets no saved views, revisions,
 or Room and web-page bounds, so the owner's saved searches and filters are
@@ -592,7 +624,7 @@ A web page on a canvas runs in a `<webview>` like a Chrome tab with less reach
 - **Input.** dohc attaches no debugger to a page. Middle-drag panning, Escape and
   dohc's shortcuts reach the canvas from `before-*-event`. Ctrl or Cmd+wheel zoom
   comes from a sandboxed preload in every frame (`browserViewPreload.ts`) that
-  sends only a screen point and a delta. A press or key lets the page open one
+  sends only a screen point and a delta, or that the page scrolled. A press or key lets the page open one
   window, tab or mail link within 5 seconds, until the page navigates.
 
 ## A phone runs an app in a locked web view
@@ -987,6 +1019,21 @@ as choice or the app's own pressed Sign in or Sign out changes the visitor. See
 the [preview tests](../../apps/desktop/src/workspaces/localDatasetApps.test.ts)
 and [synced preview tests](../../apps/desktop/src/workspaces/serverDatasetApps.test.ts).
 
+## Document Collections in a canvas share
+
+A canvas share can include lists whose records are Markdown files. Their folders aren't paths of the grant. The relay keeps each folder with the share, pinned to the object that was its `collection.yaml` when the owner shared, and checks it on every read, comment, proposal and live edit.
+
+- Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
+- A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that its comments come with it, including any written while it was elsewhere.
+- The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
+- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
+- Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
+- Records a person changes at Edit can run the list's automations, which act as the owner. The person can't change what those automations do. If one runs code kept in a record, that person counts as its editor, and dohc stops the steps they couldn't take themselves.
+- The browser page an invitation opens at Edit lists the canvas's own files, not a list's records.
+- The recipient's desktop keeps the folders with its copy and applies the same limits, but the relay decides. Files already delivered stay on the recipient's computer when access ends.
+
+The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
+
 ## Canvas layouts in a share
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
@@ -1140,7 +1187,9 @@ automations file, or code it runs. A workspace member counts only when their acc
 reaches Edit on one of those paths: members at the default Comment level or at View don't
 hold the step. Unclaimed pending invites don't hold the step until claimed, because nobody
 can edit through an unclaimed invite; claiming an Edit invite stops the step before its next
-send. See the
+send. Someone a canvas share gives a Document Collection at Edit changes its records only, so
+they hold the step only when it runs code kept in one of those records. Records they change can
+still start the owner's automations, HTTP steps included. See the
 [outbound webhook route tests](../../services/sync-relay/src/outboundWebhookRoutes.test.ts).
 
 Shared outbound HTTPS transport (`packages/service-http/src/safeOutboundHttps.ts`)
@@ -1166,7 +1215,7 @@ and [local secret store tests](../../apps/desktop/src/workspaces/localWorkspaceS
 
 An automation's `http` step sends `POST` (the default) or `GET` to a static HTTPS URL or an
 `http-url` secret, with optional `http-header` secrets. It runs only while no one else can
-edit the Collection. The owner must Allow it in Desktop (directly from Notice Center or the
+edit the Collection, except [people a canvas share gives its records](#document-collections-in-a-canvas-share). The owner must Allow it in Desktop (directly from Notice Center or the
 Automations panel). That approval is a digest of the Collection, automation, URL target,
 method, response-reading mode (`as !== null`), secret header names/secrets/prefixes, and each
 named secret's usage and creation time. Unrelated edits (renaming, step reordering, body/formula
@@ -1358,8 +1407,8 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   CLI and MCP. Creating, renaming, pausing, resuming, rotating, and deleting a webhook are
   owner-only commands, so the socket refuses a Room's agent and an automation in any home. An
   automation's run can't move the host. An agent you run proves who it is with its own secret from
-  Settings › Agents, and while a Room run or an automation works on this computer, a caller of an
-  owner-only command must prove it is neither. The
+  Settings › Agents, and while a Room run or an automation works on this computer, or your agent
+  answers a private question, a caller of an owner-only command must prove it is none of them. The
   MCP tools are owner-level only, and the socket refuses a received share. The desktop handler then
   refuses a shared view and a workspace the caller doesn't own. The relay checks stay the same:
   these doors use the desktop owner session.

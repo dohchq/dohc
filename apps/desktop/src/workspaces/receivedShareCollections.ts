@@ -1,3 +1,4 @@
+import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import type { EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import type {
   CollectionQueryResult,
@@ -52,7 +53,8 @@ function receivedSource(
     selected: (path) =>
       grant.paths.length === 0
         ? grant.versionId !== null
-        : grant.paths.some((root) => path === root || path.startsWith(`${root}/`)),
+        : grant.paths.some((root) => path === root || path.startsWith(`${root}/`)) ||
+          sharedCollectionOf(grant.collectionFolders ?? [], path) !== null,
   };
 }
 

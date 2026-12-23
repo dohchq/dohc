@@ -58,6 +58,18 @@ it("assembles over 1,000 shares and removals, schema-parsing away secrets on eve
   expect(current).toHaveBeenCalledTimes(4);
 });
 
+it("keeps which included lists ended, so access answers leave them out", async () => {
+  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Contacts", "Tasks"] };
+  const { received } = await listReceivedInventory(
+    async () => ({
+      ...empty,
+      received: [{ ...row("s"), selector, endedCollections: ["Tasks"] }],
+    }),
+    () => undefined,
+  );
+  expect(received).toEqual([expect.objectContaining({ selector, endedCollections: ["Tasks"] })]);
+});
+
 it("stops paging when the credential generation or account changes while a response is pending", async () => {
   for (const change of ["generation", "account"]) {
     const pending = deferred<unknown>();

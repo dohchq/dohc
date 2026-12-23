@@ -12,6 +12,7 @@ import { isNoticeTarget, type PostNoticeRequest } from "@dohc/workspace-contract
 import { ChatsLiveAdapter } from "@dohc/workspace-engine-client";
 import type { TokenBucketLimiter } from "@dohc/service-http";
 import type { AutomationReplica } from "./automationReplicas";
+import type { NoticeListRead } from "./datasetAutomations";
 import { RelayError } from "./errors";
 import { parsePostNotice } from "./noticeRoutes";
 import type { SyncRelayStorage } from "./storage";
@@ -174,19 +175,22 @@ export type ServerNotice = Pick<
 /**
  * Sends an automation's notice from this server, in process, as the relay's
  * notice route would for the workspace owner: the owner is the sender, and
- * the relay checks that the person can read what the notice points to. A
- * notice to someone else counts against the owner's limit on the route.
+ * the relay checks that the person can read what the notice points to, or,
+ * with `list`, that their list operations read all it can say. A notice to
+ * someone else counts against the owner's limit on the route.
  */
 export function replicaNoticePoster(input: {
   replica: Pick<AutomationReplica, "workspaceId" | "ownerUserId" | "signal">;
   storage: Pick<SyncRelayStorage, "postNotice">;
   /** The notice route's limiter, so the server and the owner's computers share one limit. */
   noticeLimiter: TokenBucketLimiter;
+  /** The canvas share through which a person's list operations read all of a notice, or null. */
+  noticeShare?(userId: string, list: NoticeListRead): string | null;
   ownerName(): Promise<string>;
   nowMs(): number;
-}): (notice: ServerNotice, signal: AbortSignal) => Promise<void> {
+}): (notice: ServerNotice, signal: AbortSignal, list?: NoticeListRead | null) => Promise<void> {
   const { replica, storage } = input;
-  return async (notice, signal) => {
+  return async (notice, signal, list = null) => {
     const run = AbortSignal.any([signal, replica.signal]);
     run.throwIfAborted();
     const senderLabel = await input.ownerName();
@@ -218,6 +222,9 @@ export function replicaNoticePoster(input: {
         senderUserId: replica.ownerUserId,
         senderLabel,
         nowMs,
+        ...(list === null
+          ? {}
+          : { listShare: () => input.noticeShare?.(notice.recipientUserId, list) ?? null }),
       });
     } catch (error) {
       if (error instanceof RelayError && error.code === "bad_request") {

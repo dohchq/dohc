@@ -854,7 +854,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
   testIdPrefix: string;
   messages: readonly ChatMessageRecord[];
   loading: boolean;
-  emptyLabel: string;
+  emptyLabel: string | undefined;
   // A chat that fills its own panel shows this picture over the label; without
   // it the label is one muted line, for a chat inside a surface with more in it.
   emptyPicture?: ReactNode;
@@ -1382,7 +1382,7 @@ export const ChatMessageList = memo(function ChatMessageList(props: {
         onItemSizeChanged={({ itemKey, size }) => {
           queueMicrotask(() => {
             const viewport = list.current?.getScrollableNode();
-            if (!viewport?.closest("[data-canvas-room]")) return;
+            if (!viewport?.closest(".cv-room")) return;
             const row = viewport.querySelector<HTMLElement>(
               `[data-message-id="${CSS.escape(itemKey)}"]`,
             );

@@ -23,6 +23,7 @@ import {
   SAVE_STATE,
   StateMark,
 } from "./ui/StateMark";
+import { useInWidget } from "./canvas/WidgetSettings";
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
 import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactSource";
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
@@ -754,6 +755,10 @@ export function MarkdownView(props: {
       !orphanedDrafts.some((draft) => draft.id === engine.permanentFailureDraftId),
     livePaused: props.liveEditingPaused,
   }).join(" ");
+
+  // A widget has no disabled Edit to say so.
+  const saysReadOnly =
+    useInWidget() && !!props.forceReadOnly && !props.levelMark && !opening && chipState === "saved";
 
   useEffect(() => {
     if (surfaceMode === "read") preloadMarkdownEditor();
@@ -1658,6 +1663,7 @@ export function MarkdownView(props: {
             <DocumentControls
               toggle={{
                 label: showSource ? "Editor" : "Source",
+                rowLabel: showSource ? "Back to editor" : "View Markdown",
                 testId: "markdown-source-toggle",
                 pressed: showSource,
                 title: `${COMMAND_ROWS["toggle-markdown-source"].label} (${shortcutText("toggle-markdown-source", window.dohcDesktop?.platform)})`,
@@ -1819,13 +1825,13 @@ export function MarkdownView(props: {
                 that fails inside the opening window must still surface. While
                 opening, `editing` is always false, so the chip appears there
                 only when the state is not "saved". */}
-            {editing || chipState !== "saved" ? (
+            {editing || chipState !== "saved" || saysReadOnly ? (
               <StateMark
                 testId="markdown-save-state"
                 truncate
                 quietWhenCalm
-                state={chipState}
-                shown={chipState}
+                state={saysReadOnly ? "read-only" : chipState}
+                shown={saysReadOnly ? "read-only" : chipState}
                 title={readOnly ? readOnlyWords : undefined}
               />
             ) : null}
@@ -1844,7 +1850,9 @@ export function MarkdownView(props: {
                         : surfaceMode === "wysiwyg"
                           ? "Source"
                           : "Editor",
+                    rowLabel: surfaceMode === "wysiwyg" ? "View Markdown" : "Back to editor",
                     testId: "markdown-edit-toggle",
+                    startsEditing: surfaceMode === "read",
                     disabled: readOnly || opening,
                     title: opening ? OPENING_TITLE : readOnly ? editReason : undefined,
                     onIntent:

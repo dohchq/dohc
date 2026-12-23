@@ -2,7 +2,7 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { haptics } from "../haptics";
 import { Check, Search, X } from "../icons";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Platform, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, StyleSheet, Text, TextInput, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ProblemLine } from "../account/ProblemLine";
@@ -19,6 +19,7 @@ import { pressFill, pressOpacity, ripple, slopTo, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
+import { SpringPressable } from "../SpringPressable";
 
 export interface RelationPickerProps {
   readonly name: string;
@@ -126,7 +127,7 @@ export function RelationPicker(props: RelationPickerProps) {
           style={[styles.searchInput, { color: theme.ink }]}
         />
         {search ? (
-          <Pressable
+          <SpringPressable
             onPress={() => setSearch("")}
             android_ripple={ripple(theme, true)}
             style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.85)]}
@@ -134,7 +135,7 @@ export function RelationPicker(props: RelationPickerProps) {
             accessibilityLabel={collectionWords.clearSearch}
           >
             <X size={18} color={theme.subtle} strokeWidth={2} />
-          </Pressable>
+          </SpringPressable>
         ) : null}
       </View>
       <KeyboardAvoidingView
@@ -156,7 +157,7 @@ export function RelationPicker(props: RelationPickerProps) {
                     const key = JSON.stringify(item);
                     const label = known.current[key] ?? String(item);
                     return (
-                      <Pressable
+                      <SpringPressable
                         key={key}
                         onPress={() => toggle(item)}
                         hitSlop={slopTo(36)}
@@ -173,7 +174,7 @@ export function RelationPicker(props: RelationPickerProps) {
                           {label}
                         </Text>
                         <X size={15} color={theme.muted} strokeWidth={2} />
-                      </Pressable>
+                      </SpringPressable>
                     );
                   })}
                 </View>

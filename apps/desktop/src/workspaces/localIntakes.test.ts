@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
 import { createDatasetHandler } from "../ipc/datasetIpc";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { collectionReview } from "../testing/collectionReview";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -485,17 +486,12 @@ it.each(["rename", "add", "type"])(
     });
     files.set("data/migration.sql", migrationSql);
     const apply = async () => {
-      const review = await f.host.prepareMigration({
-        datasetId: id(1),
-        descriptorPath: "data/dataset.json",
-        migrationPath: "data/migration.sql",
+      const { prepare, approval, approve } = collectionReview(f.host, {
         adapter: sourceCaptureAdapter(files),
+        datasetPath: "data/dataset.json",
+        migrationPath: "data/migration.sql",
       });
-      return f.host.approveMigration({
-        preparationId: review.preparationId,
-        revisionSha256: review.revision.revisionSha256,
-        approvalDigest: review.approvalDigest,
-      });
+      return approve(approval(await prepare()));
     };
     const nonBreaking = change === "rename" || change === "add";
     if (nonBreaking) {
@@ -697,17 +693,12 @@ it("replays receipts across default-changing migrations and accounts binding byt
       numberMarks: { group: ",", decimal: "." },
     });
     files.set("data/migration.sql", migrationSql);
-    const review = await f.host.prepareMigration({
-      datasetId: id(1),
-      descriptorPath: "data/dataset.json",
-      migrationPath: "data/migration.sql",
+    const { prepare, approval, approve } = collectionReview(f.host, {
       adapter: sourceCaptureAdapter(files),
+      datasetPath: "data/dataset.json",
+      migrationPath: "data/migration.sql",
     });
-    await f.host.approveMigration({
-      preparationId: review.preparationId,
-      revisionSha256: review.revision.revisionSha256,
-      approvalDigest: review.approvalDigest,
-    });
+    await approve(approval(await prepare()));
   };
 
   // 2. Migrate rev 1 -> rev 2 adding a default on Note (hasDefault changes false -> true!).

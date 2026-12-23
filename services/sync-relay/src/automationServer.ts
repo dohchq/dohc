@@ -550,6 +550,8 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       replica: ws.replica,
       storage,
       noticeLimiter: options.noticeLimiter,
+      noticeShare: (userId, list) =>
+        options.datasetHost?.automations.noticeShare(ws.replica.workspaceId, userId, list) ?? null,
       ownerName: () => ownerName(ws),
       nowMs,
     });
@@ -1126,6 +1128,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       readMessageBody: async (messageId) =>
         (await replicaChatStore(replica).getMessage({ workspaceId, messageId })).body,
       postNotice: posterOf(ws),
+      serverSends: true,
       onRunsChanged: () => undefined,
       ...unsentRunHooks(ws, self),
       reportFailure: (report) =>

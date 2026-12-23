@@ -2,9 +2,10 @@ import { collectionWords } from "@dohc/interface-words/collections";
 import { useEffect, useState } from "react";
 import { useBackCloses } from "../backCloses";
 import { Search, X } from "../icons";
-import { Pressable, StyleSheet, TextInput, View } from "react-native";
+import { StyleSheet, TextInput, View } from "react-native";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { SpringPressable } from "../SpringPressable";
 
 /** The relay refuses Collection queries longer than 200 characters. */
 export const COLLECTION_SEARCH_MAX_LENGTH = 200;
@@ -39,7 +40,7 @@ export function CollectionSearchBar({
         style={[styles.input, { color: theme.ink }]}
       />
       {value.length > 0 ? (
-        <Pressable
+        <SpringPressable
           onPress={onClear}
           android_ripple={ripple(theme, true)}
           style={({ pressed }) => [styles.clear, pressOpacity(pressed, 0.85)]}
@@ -47,7 +48,7 @@ export function CollectionSearchBar({
           accessibilityLabel={collectionWords.clearSearch}
         >
           <X size={18} color={theme.subtle} strokeWidth={2} />
-        </Pressable>
+        </SpringPressable>
       ) : null}
     </View>
   );

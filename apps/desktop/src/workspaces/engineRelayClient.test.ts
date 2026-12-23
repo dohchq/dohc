@@ -1,7 +1,12 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
-import { type JsonValue, Request, type Response } from "@dohc/workspace-engine-client";
+import {
+  DaemonRefusalError,
+  type JsonValue,
+  Request,
+  type Response,
+} from "@dohc/workspace-engine-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   EngineWorkspaceSessions,
@@ -726,6 +731,113 @@ describe("EngineRelayClient", () => {
       expect(
         send.mock.calls.find(([request]) => request.method === "share.channel.pull")?.[3],
       ).toBe(stop.signal);
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
+  // The engine takes the page before it applies it, so the session's second
+  // try after a busy store finds the page gone.
+  function daemonThatLosesPages(busyApplies: number) {
+    let fetches = 0;
+    let taken = true;
+    return {
+      fetches: () => fetches,
+      daemon: new MockDaemon((request) => {
+        if (request.method === "sync.fetchPull") {
+          fetches += 1;
+          taken = false;
+          return { pageToken: `page-${fetches}` };
+        }
+        if (request.method !== "sync.applyPull") return undefined;
+        const { pageToken } = request.params as { pageToken: string };
+        if (taken || pageToken !== `page-${fetches}`) {
+          throw new DaemonRefusalError(
+            {
+              code: "INVALID_PARAMS",
+              message: "pull page token is stale or foreign",
+              retry: "no",
+            },
+            undefined,
+          );
+        }
+        taken = true;
+        if (fetches > busyApplies) return undefined;
+        throw new DaemonRefusalError(
+          { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
+          undefined,
+        );
+      }),
+    };
+  }
+
+  it("fetches a page again when a busy store used it up", async () => {
+    const { daemon, fetches } = daemonThatLosesPages(1);
+    const { sessions, client } = await harness(daemon);
+    try {
+      const pulled = await client.pull(async (apply) => apply(async () => undefined));
+      expect(pulled).toMatchObject({ fetched: 4, nextCursor: 9, refetched: true });
+      expect(fetches()).toBe(2);
+      expect(daemon.requests.filter(({ method }) => method === "sync.commitCursor")).toHaveLength(
+        1,
+      );
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
+  it("fetches again when a busy store used up the cursor it was saving", async () => {
+    let applies = 0;
+    let commits = 0;
+    const daemon = new MockDaemon((request) => {
+      // The first try already wrote these files, so the second reports none.
+      if (request.method === "sync.applyPull" && ++applies > 1) {
+        return {
+          status: "complete",
+          refused: 0,
+          pushed: 0,
+          ownerAdmissionPending: [],
+          fetched: 4,
+          applied: 0,
+          skipped: 4,
+          conflictsOpened: 0,
+          hasMore: false,
+          nextCursor: 9,
+          pendingCursor: { kind: "relay", token: "cursor-9-again" },
+          changedPaths: [],
+          sharingDeclined: [],
+          refusals: [],
+        };
+      }
+      if (request.method !== "sync.commitCursor") return undefined;
+      commits += 1;
+      if (commits > 2) return undefined;
+      throw new DaemonRefusalError(
+        commits === 1
+          ? { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" }
+          : { code: "INVALID_PARAMS", message: "invalid-pending-cursor", retry: "no" },
+        undefined,
+      );
+    });
+    const { sessions, client } = await harness(daemon);
+    try {
+      const pulled = await client.pull(async (apply) => apply(async () => undefined));
+      expect(pulled).toMatchObject({ applied: 0, nextCursor: 9, refetched: true });
+      expect(pulled.fastForwardedPaths).toHaveLength(2);
+      expect(daemon.requests.filter(({ method }) => method === "sync.fetchPull")).toHaveLength(2);
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
+  it("stops fetching a page that is used up every time", async () => {
+    const { daemon, fetches } = daemonThatLosesPages(Number.POSITIVE_INFINITY);
+    const { sessions, client } = await harness(daemon);
+    try {
+      await expect(client.pull(async (apply) => apply(async () => undefined))).rejects.toThrow(
+        "pull page token is stale or foreign",
+      );
+      expect(fetches()).toBe(6);
     } finally {
       await sessions.closeAll();
     }

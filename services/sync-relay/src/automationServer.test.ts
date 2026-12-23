@@ -414,6 +414,54 @@ const payRunRecord = (claimId: string): StoredRun => ({
 });
 
 describe("a server that runs a workspace's automations", () => {
+  it("sends a notice about an included list through the canvas share that reads it", async () => {
+    const { storage, h } = await relay();
+    const shareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientUserId: "ben",
+      paths: ["Plan"],
+      access: "view",
+    });
+    const asked: unknown[] = [];
+    const s = await server(storage, h, {
+      datasetHost: {
+        observeAutomationClaims: () => () => undefined,
+        automations: {
+          wantedWorkspaces: () => [],
+          metadata: () => "",
+          noticeShare: (...input: unknown[]) => {
+            asked.push(input);
+            return shareId;
+          },
+        },
+      } as unknown as RelayDatasetHost,
+    });
+    const { options } = await s.openReplica();
+    // Without this the executor never counts operations as reading a list.
+    expect(options.serverSends).toBe(true);
+    const list = { datasetId: "stock", tables: [{ tableId: "items", fields: [] }] };
+    await options.postNotice(
+      {
+        noticeId: "automation-notify:1",
+        kind: "automation-notify",
+        title: "Tell Ben",
+        body: "Ink came in",
+        target: {
+          path: "Library/Stock",
+          record: "a",
+          automation: "collection:stock#tell",
+          run: "run-1",
+        },
+        recipientUserId: "ben",
+      },
+      new AbortController().signal,
+      list as unknown as Parameters<typeof options.postNotice>[2],
+    );
+    expect(asked).toEqual([[WORKSPACE, "ben", list]]);
+    expect(notices(storage, "ben")).toMatchObject([
+      { kind: "automation-notify", body: "Ink came in", recipientShareId: shareId },
+    ]);
+  });
+
   it("notifies the owner, last editor and triggering person of a breaker with current permission checks", async () => {
     const { storage, h } = await relay();
     await createShare(h, OWNER, WORKSPACE, {

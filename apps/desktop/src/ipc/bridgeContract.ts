@@ -51,6 +51,7 @@ import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
 import {
   isValidShareVersionId,
+  MAX_CANVAS_SHARE_LISTS,
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
@@ -371,6 +372,13 @@ export const WorkspaceSummary = z.object({
       // none of their comments. The shell shows no comments for it and names it
       // at View and Comment.
       savedVersion: z.literal(true).optional(),
+      // The folders of the Document Collections a canvas share includes. Their
+      // records take the share's level, and their definitions stay the owner's.
+      // Main and the relay enforce it either way.
+      collectionFolders: z
+        .array(z.string().min(1).max(4096))
+        .max(MAX_CANVAS_SHARE_LISTS)
+        .optional(),
       // A membership's role as the relay last named it. It shows admin actions
       // before the next check; the relay decides each one.
       role: z.enum(["admin", "member"]).optional(),
@@ -4204,7 +4212,8 @@ const CanvasInputEvent = z.strictObject({
   kind: z.literal("canvas-input"),
   viewId: AppViewId,
   placementId: AppViewId,
-  phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom"]),
+  // "stop" is a scroll or a key that stays in the page. It only stops a canvas that is coasting.
+  phase: z.enum(["focus", "heading", "start", "move", "end", "cancel", "zoom", "stop"]),
   x: z.number(),
   y: z.number(),
   delta: z.number(),
@@ -4827,6 +4836,8 @@ export type CloudJoinWorkspaceResult = z.infer<typeof CloudJoinWorkspaceResult>;
 export const RelayShareSelector = z.object({
   paths: z.array(PATH_STRING).max(100),
   versionId: SHARE_VERSION_ID.nullable(),
+  // The folders of the Document Collections a canvas share includes.
+  collections: z.array(PATH_STRING).max(MAX_CANVAS_SHARE_LISTS).optional(),
 });
 export type RelayShareSelector = z.infer<typeof RelayShareSelector>;
 
@@ -4987,7 +4998,10 @@ export const CreateRelaySharePayload = z.object({
             })
             .strict(),
         )
-        .max(64),
+        .max(MAX_CANVAS_SHARE_LISTS),
+      // The folders of the Document Collections it includes. Absent when none,
+      // since an older server refuses a key it doesn't know.
+      collections: z.array(PATH_STRING).min(1).max(MAX_CANVAS_SHARE_LISTS).optional(),
     })
     .strict()
     .optional(),
@@ -5001,6 +5015,10 @@ export const InvitationEmailLimit = z.object({
   sent: z.number().int().nonnegative(),
 });
 
+export const SharedDocumentLists = z
+  .array(z.object({ path: PATH_STRING, records: z.number().int().nonnegative() }))
+  .max(MAX_CANVAS_SHARE_LISTS);
+
 export const CreateRelayShareResult = z.object({
   shareId: OPAQUE_ID,
   grantId: OPAQUE_ID,
@@ -5009,6 +5027,8 @@ export const CreateRelayShareResult = z.object({
   recipientEmail: EMAIL_STRING,
   invitationEmail: InvitationEmail,
   invitationEmailLimit: InvitationEmailLimit.optional(),
+  // The Document Collections that went along, with the records the server holds for each.
+  collections: SharedDocumentLists.optional(),
 });
 export type CreateRelayShareResult = z.infer<typeof CreateRelayShareResult>;
 
@@ -6848,6 +6868,10 @@ export const AutomationShareImpactPayload = z.object({
   recipientEmail: EMAIL_STRING.nullable(),
   paths: z.array(PATH_STRING).min(1).max(100),
   access: SHARE_ACCESS,
+  // The folders of the Document Collections a canvas share includes. They can
+  // pause an incoming webhook. They never make anyone an editor of a list's
+  // automations, which stay the owner's.
+  collections: z.array(PATH_STRING).max(MAX_CANVAS_SHARE_LISTS).optional(),
 });
 export type AutomationShareImpactPayload = z.infer<typeof AutomationShareImpactPayload>;
 export interface IncomingWebhookSharePause {

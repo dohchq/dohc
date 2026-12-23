@@ -1,8 +1,9 @@
 import { expect, it } from "vitest";
-import { CollectionTableView, type WorkCard } from "@dohc/workspace-contracts/canvas";
+import { CollectionTableView, type Card, type WorkCard } from "@dohc/workspace-contracts/canvas";
 import { isWorkCard, Layout, newCanvas } from "./canvasStore";
 import {
   changeView,
+  onNewestPage,
   placeCards,
   placement,
   removeCard,
@@ -41,6 +42,31 @@ it("tidies mixed sizes without changing order, size or stacking", () => {
     }
   }
   expect(cards.every((c) => c.bounds.x === 30 && c.bounds.y === 20)).toBe(true);
+});
+it("stacks an agent's web pages on the newest in view, clear of other widgets", () => {
+  const page = (id: string, bounds: Card["bounds"]) =>
+    ({ id, reference: "browser", bounds, z: 0, browser: { url: "https://example.com/" } }) as const;
+  const first = { x: 320, y: 40, width: 760, height: 580 };
+  const view = { x: 4, y: 10, width: 1392, height: 718 };
+  const note = { bounds: { x: 320, y: 640, width: 336, height: 244 } };
+  const cards: Card[] = [page("0", first)];
+  const next = () => onNewestPage(cards, [note], first, view);
+  // Each page ends where the first does, so the note below stays clear and the camera stays put.
+  while (cards.length < 6) {
+    const y = first.y + cards.length * 50;
+    const bounds = next()!;
+    expect(bounds).toEqual({ ...first, y, height: first.y + first.height - y });
+    cards.push(page(String(cards.length), bounds));
+  }
+  // The sixth is too short to stack a shorter one on, and a full one would reach the note.
+  expect(next()).toBeNull();
+  expect(onNewestPage(cards, [], first, view)).toEqual({ ...first, y: first.y + 300 });
+
+  // A page out of view, or one of the person's own size, doesn't change where the next one goes or how big it is.
+  const away = page("away", { ...first, x: 4000 });
+  expect(onNewestPage([away], [], first, view)).toBeNull();
+  const wide = page("wide", { ...first, width: 3000, height: 2000 });
+  expect(onNewestPage([wide, away], [], first, view)).toEqual({ ...first, y: first.y + 50 });
 });
 it("finds free paper next to a double-click and keeps later pastes clear", () => {
   const room = { bounds: { x: 483, y: 95, width: 434, height: 610 } };

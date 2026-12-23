@@ -38,6 +38,15 @@ it("takes each --list with or without its operations", () => {
   });
 });
 
+it("takes each --collection as a list's folder", () => {
+  const canvas = ["canvas", "Shop", "--to", "sam@example.com"];
+  expect(share(...canvas, "--collection", "Work/Leads", "--collection", "Contacts")).toMatchObject({
+    collections: ["Work/Leads", "Contacts"],
+  });
+  expect(share(...canvas)).not.toHaveProperty("collections");
+  expect(() => share(...canvas, "--collection", "")).toThrow();
+});
+
 it.each([
   [
     ["canvas", "Shop", "--to", "sam@example.com", "--level", "owner"],
@@ -175,3 +184,14 @@ it.each(["canvasFolder", "channelWireId", "subjectName", "workspaceId", "recipie
     ).toBe(false);
   },
 );
+
+it("says how many records each included list of files brought", async () => {
+  const { stdout } = await shareShop({
+    collections: [
+      { path: "Work/Leads", records: 12 },
+      { path: "Contacts", records: 1 },
+    ],
+  });
+  expect(stdout).toContain("Included Work/Leads: 12 records now, and any added later.\n");
+  expect(stdout).toContain("Included Contacts: 1 record now, and any added later.\n");
+});

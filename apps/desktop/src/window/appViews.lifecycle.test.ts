@@ -304,6 +304,8 @@ it("isolates two received widgets, denies outside links and never asks for local
     setWebRTCIPHandlingPolicy: vi.fn(),
     debugger: fakeDebugger(),
   });
+  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 1 });
   app.emit("web-contents-created", {}, guest);
   expect(guest.setWebRTCIPHandlingPolicy).toHaveBeenCalledWith("disable_non_proxied_udp");
   const canvasNumber = { preventDefault: vi.fn() };
@@ -333,6 +335,42 @@ it("isolates two received widgets, denies outside links and never asks for local
   ends[0]!.abort("needs-approval");
   await vi.waitFor(() => expect(guest.close).toHaveBeenCalledOnce());
   expect(ends[1]!.signal.aborted).toBe(false);
+});
+
+it("says a received app stopped working in dohc's own words, in its widget alone", async () => {
+  const publicationId = "a".repeat(64);
+  const crashes: Array<() => void> = [];
+  const f = fixture({
+    receivedApp: async () => ({
+      publicationId,
+      launch: async (onCrash) => {
+        crashes.push(onCrash);
+        return {
+          url: `http://127.0.0.1:${43000 + crashes.length}/bootstrap#${"a".repeat(43)}`,
+          ended: new AbortController().signal,
+          isAlive: () => true,
+          stop: async () => {},
+        };
+      },
+    }),
+  });
+  for (const viewId of ["one", "two"])
+    await f.invoke({
+      action: "openReceived",
+      workspaceId: "w",
+      reference: "b".repeat(43),
+      viewId,
+      publicationId,
+      canvasPlacementId: viewId,
+      colorScheme: "light",
+    });
+  expect(f.owner.send).not.toHaveBeenCalled();
+  crashes[0]!();
+  expect(f.owner.send).toHaveBeenCalledExactlyOnceWith(CHANNELS.appViewEvent, {
+    kind: "app-crashed",
+    viewId: "one",
+    message: "This app stopped working. Tell the person who shared it with you.",
+  });
 });
 
 it("opens the version's approved app in that version's partition", async () => {
@@ -471,7 +509,13 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
     isComposing: false,
   });
   expect(event.preventDefault).not.toHaveBeenCalled();
-  expect(f.owner.send).not.toHaveBeenCalled();
+  // A key only ends a camera motion. The app still gets it.
+  expect(f.owner.send).toHaveBeenCalledOnce();
+  expect(f.owner.send).toHaveBeenLastCalledWith(
+    CHANNELS.appViewEvent,
+    expect.objectContaining({ kind: "canvas-input", phase: "stop" }),
+  );
+  f.owner.send.mockClear();
   const canvasNumber = { preventDefault: vi.fn() };
   guest.emit("before-input-event", canvasNumber, canvasNumberPress);
   expect(canvasNumber.preventDefault).toHaveBeenCalledOnce();
@@ -549,6 +593,13 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
     y: 100,
     delta: -30,
   });
+  wheel("unrelated", "");
+  expect(f.owner.send).toHaveBeenCalledTimes(2);
+  wheel("app", "");
+  expect(f.owner.send).toHaveBeenLastCalledWith(
+    CHANNELS.appViewEvent,
+    expect.objectContaining({ ...route, phase: "stop", delta: 0 }),
+  );
   guest.emit("before-mouse-event", event, { type: "mouseDown", button: "left" });
   expect(event.preventDefault).toHaveBeenCalledOnce();
   expect(f.owner.send).toHaveBeenLastCalledWith(
@@ -557,7 +608,7 @@ it("allows a pressed canvas app to open verified targets but gives camera gestur
   );
   guest.debugger.emit("message", {}, "Target.detachedFromTarget", { sessionId: "app" });
   wheel("app", "300,180,-30");
-  expect(f.owner.send).toHaveBeenCalledTimes(3);
+  expect(f.owner.send).toHaveBeenCalledTimes(4);
   const target = {
     datasetPath: "app/dataset.json",
     datasetId: "stock",
@@ -1389,6 +1440,8 @@ it("keeps the first baseline through unrelated changes and latches review on a s
     versionId: "main",
     autoUpdate: true,
   });
+  Object.assign(f.window, { getContentBounds: () => ({ x: 0, y: 0 }) });
+  Object.assign(f.owner, { getZoomFactor: () => 1 });
   const opened = (await f.invoke({
     action: "open",
     workspaceId: "w",

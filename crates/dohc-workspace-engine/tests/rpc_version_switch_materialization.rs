@@ -181,7 +181,7 @@ async fn version_fork_replays_pending_secret_write_before_capture_scan() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn switching_does_not_clobber_untracked_content() {
+async fn a_file_too_large_to_save_refuses_the_switch() {
     let (scratch, transport, handle, workspace_id) = fixture("foreign").await;
     write_text(&transport, &handle, 2, "main", "foreign.md", "tracked").await;
     let feature = create_feature(&transport, &handle, 3, &workspace_id).await;
@@ -189,8 +189,29 @@ async fn switching_does_not_clobber_untracked_content() {
     let foreign = vec![b'x'; (dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1) as usize];
     std::fs::write(scratch.path().join("foreign.md"), &foreign).expect("foreign disk");
 
-    switch_to(&transport, &handle, 5, &workspace_id, &feature).await;
+    let refused = call_with_busy_retry(
+        &transport,
+        RequestContext::unbounded(),
+        request(
+            5,
+            "versions.setActive",
+            Some(handle.clone()),
+            json!({ "workspaceId": workspace_id, "versionId": feature }),
+        ),
+    )
+    .await
+    .expect("switch answers")
+    .result;
 
+    let limit = dohc_engine_files::MAX_CAPTURE_TEXT_BYTES;
+    assert_eq!(
+        refused,
+        json!({ "blocked": [{ "reason": "too-large", "count": 1, "files": [
+            { "path": "foreign.md", "byteLength": limit + 1, "limitBytes": limit },
+        ] }] })
+    );
+    let active = call(&transport, &handle, 6, "versions.active", json!({})).await;
+    assert_eq!(active["id"], "main");
     assert_eq!(
         std::fs::read(scratch.path().join("foreign.md")).expect("foreign preserved"),
         foreign

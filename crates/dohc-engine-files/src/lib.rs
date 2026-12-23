@@ -41,6 +41,7 @@ pub mod reconcile;
 pub mod scan;
 pub mod search_policy;
 pub mod search_text;
+mod switch_check;
 pub mod watch;
 
 pub use actor::{FilesActor, FilesHandle, FilesStats, LifecycleState, StatHintSnapshot};
@@ -84,6 +85,7 @@ pub use scan::{
     FailedPath, FileEntry, ScanIoFaultInjector, ScanIoOperation, ScanListing, ScanOutcome, Scanner,
     SkipReason, SkippedPath,
 };
+pub use switch_check::{ChangeBlock, PlannedChange, Unsaveable};
 pub use watch::{
     MAX_SCOPED_WATCH_HINTS, NativeWatcher, StubWatchSource, WATCH_EVENT_QUEUE_CAPACITY,
     WATCH_HARD_DEADLINE, WATCH_SETTLE, WATCH_STARTUP_DEADLINE, WatchBurst, WatchEvent, WatchStart,

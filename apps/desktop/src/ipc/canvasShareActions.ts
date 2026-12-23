@@ -16,6 +16,8 @@ export type CanvasShareBody = {
   access: ShareLevel;
   subjectName: string;
   lists: { datasetId: string; operationIds: string[]; revision: number; revisionSha256: string }[];
+  /** The folders of the Document Collections it includes, or absent when none. */
+  collections?: string[];
   recipientEmail: string;
 };
 
@@ -35,7 +37,7 @@ export function createCanvasShareActions<W extends Workspace>(
     webhooksAShareWouldPause(
       workspaceId: string,
       paths: readonly string[],
-      options: { pushed: true },
+      options: { pushed: true; collections?: readonly string[] },
     ): Promise<Array<{ name: string; collectionPath: string }> | "unknown">;
   },
 ) {
@@ -54,7 +56,10 @@ export function createCanvasShareActions<W extends Workspace>(
       operation.assertCurrent();
       // Asked first: once shared, the relay has paused them.
       const paused = await dependencies
-        .webhooksAShareWouldPause(workspaceId, [canvasFolder], { pushed: true })
+        .webhooksAShareWouldPause(workspaceId, [canvasFolder], {
+          pushed: true,
+          ...(canvas.collections ? { collections: canvas.collections } : {}),
+        })
         .catch(() => "unknown" as const);
       const shared = await grants.create(
         operation,
@@ -73,6 +78,7 @@ export function createCanvasShareActions<W extends Workspace>(
         ...(shared.invitationEmailLimit
           ? { invitationEmailLimit: shared.invitationEmailLimit }
           : {}),
+        ...(shared.collections ? { collections: shared.collections } : {}),
         ...(paused === "unknown"
           ? { webhooksUnchecked: true as const }
           : paused.length > 0

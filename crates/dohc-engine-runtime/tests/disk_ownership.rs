@@ -560,7 +560,9 @@ impl Fixture {
                 token(),
             )
             .await
-            .unwrap();
+            .unwrap()
+            .complete()
+            .expect("every file switched");
         for path in paths {
             assert_eq!(std::fs::read(self.disk(path)).unwrap(), b"switch body");
         }

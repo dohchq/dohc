@@ -3,11 +3,13 @@ import type {
   WorkspaceVersionConflictResolution,
 } from "../workspaces/workspaceEngineCapture";
 import type { createVersionRounds, VersionChange } from "../versionRounds";
+import { VersionFilesError } from "@dohc/workspace-engine-client";
 
 type VersionCapture = Pick<
   WorkspaceEngineCapture,
   | "createVersion"
   | "switchVersion"
+  | "finishVersionSwitch"
   | "mergeVersionIntoMain"
   | "updateVersionFromMain"
   | "setVersionArchived"
@@ -54,9 +56,20 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
     const run = async () => {
       // The round can wait for the windows, so check again.
       operation.assertCurrent();
-      const result = await write(capture);
-      deps.notifyRenderer({ workspaceId });
-      return result;
+      try {
+        const result = await write(capture);
+        // Null is a change that did not apply.
+        if (result !== null) deps.notifyRenderer({ workspaceId });
+        return result;
+      } catch (error) {
+        // Files can stop a change after it made or switched the version.
+        if (
+          error instanceof VersionFilesError &&
+          (error.versionMade || error.outcome.kind === "unwritten")
+        )
+          deps.notifyRenderer({ workspaceId });
+        throw error;
+      }
     };
     try {
       // A window saved its own edits before it asked. An agent's change waits
@@ -77,11 +90,21 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         done: (snapshot) => ({ activeVersionId: snapshot.activeVersionId }),
         failed: {},
       }),
-    switch: (operation: VersionOperation, input: { versionId: string }, door: VersionDoor) =>
-      change(operation, door, (capture) => capture.switchVersion(input.versionId), {
+    async switch(operation: VersionOperation, input: { versionId: string }, door: VersionDoor) {
+      // The active version can only have files left to write, so no window has
+      // to save and reopen its editors.
+      const finished = await change(
+        operation,
+        door,
+        (capture) => capture.finishVersionSwitch(input.versionId),
+        null,
+      );
+      if (finished) return finished;
+      return change(operation, door, (capture) => capture.switchVersion(input.versionId), {
         done: (switched) => ({ activeVersionId: switched.activeVersionId }),
         failed: {},
-      }),
+      });
+    },
     merge: (operation: VersionOperation, input: { versionId: string }, door: VersionDoor) =>
       change(
         operation,

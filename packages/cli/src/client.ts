@@ -10,7 +10,7 @@ import {
   MAX_CLI_REQUEST_BYTES,
   NEXT_UPLOAD_PART,
   UPLOAD_PART_CHARS,
-  cliRequestSchema,
+  parseCliRequest,
   cliVersionMismatch,
   cliTransportResponseSchema,
   declaredWait,
@@ -384,7 +384,7 @@ export async function sendCliRequest<Verb extends CliVerb>(
     const endpoint = endpoints[index]!;
     try {
       const token = await readToken(endpoint.tokenPath);
-      const request: CliRequest = cliRequestSchema.parse({
+      const request = parseCliRequest({
         ...requestWithoutToken,
         door: requestWithoutToken.door ?? "cli",
         token,

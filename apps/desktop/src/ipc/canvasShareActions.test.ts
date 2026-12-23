@@ -81,7 +81,11 @@ function harness(
   }));
   const pushRecorded = vi.fn(async (_workspaceId: string) => {});
   const webhooksAShareWouldPause = vi.fn(
-    async (_workspaceId: string, _paths: readonly string[], _options: { pushed: true }) => paused,
+    async (
+      _workspaceId: string,
+      _paths: readonly string[],
+      _options: { pushed: true; collections?: readonly string[] },
+    ) => paused,
   );
   const sharesChanged = vi.fn();
   const actions = createCanvasShareActions<{ workspaceId: string; shareView?: unknown }>({
@@ -341,4 +345,37 @@ it("gives the Share dialog every field of a retuned or ended grant", async () =>
         : grants.revoke(operation, grant),
     ).resolves.toEqual(fields);
   }
+});
+
+it("brings lists of files along, asks about their webhooks, and returns the server's count of their records", async () => {
+  const collections = [{ path: "Work/Leads", records: 3 }];
+  const { actions, relayShareJsonWithCredentials, webhooksAShareWouldPause, operation } = harness({
+    status: 200,
+    json: { ...created, collections },
+  });
+  await expect(
+    actions.create(operation(), { ...body, collections: ["Work/Leads"] }),
+  ).resolves.toMatchObject({ collections });
+  expect(webhooksAShareWouldPause).toHaveBeenCalledWith("ws 1", ["canvas-1"], {
+    pushed: true,
+    collections: ["Work/Leads"],
+  });
+  const [, , init] = relayShareJsonWithCredentials.mock.calls[0]!;
+  expect(JSON.parse(init!.body as string)).toEqual({ ...body, collections: ["Work/Leads"] });
+});
+
+it("says so when the server is too old to share a list of files, and passes on any other refusal", async () => {
+  const older = {
+    error:
+      "A canvas share accepts only canvasFolder, channelWireId, access, subjectName, lists, recipientUserId, recipientEmail.",
+  };
+  const withList = { ...body, collections: ["Work/Leads"] };
+  const old = harness({ status: 400, json: older });
+  await expect(old.actions.create(old.operation(), withList)).rejects.toThrow(
+    "This server can't share a list whose records are files yet. Update it, or leave out Work/Leads.",
+  );
+  const missing = harness({ status: 400, json: { error: "No list is at Work/Leads." } });
+  await expect(missing.actions.create(missing.operation(), withList)).rejects.toThrow(
+    "No list is at Work/Leads.",
+  );
 });

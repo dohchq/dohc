@@ -1760,7 +1760,6 @@
   "services/sync-relay/src/relayUsage.test.ts": 2.257,
   "services/sync-relay/src/relayWriteChanges.test.ts": 0.05,
   "services/sync-relay/src/replacedLineage.test.ts": 6.503,
-  "services/sync-relay/src/replicaWatches.test.ts": 0.202,
   "services/sync-relay/src/requestInputs.test.ts": 0.67,
   "services/sync-relay/src/requestLog.test.ts": 1.849,
   "services/sync-relay/src/selfHostedLiveHost.test.ts": 12.045,

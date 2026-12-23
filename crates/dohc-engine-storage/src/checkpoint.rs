@@ -110,6 +110,23 @@ fn frames(conn: &Connection) -> rusqlite::Result<(i64, i64)> {
     })
 }
 
+/// Run a checkpoint that takes only the locks it can get at once; whether it
+/// completed.
+fn checkpoint_without_waiting(conn: &Connection, mode: &str) -> Result<bool, crate::StorageError> {
+    let timeout: u32 = conn
+        .query_row("PRAGMA busy_timeout", [], |row| row.get(0))
+        .map_err(crate::StorageError::persist)?;
+    conn.busy_timeout(std::time::Duration::ZERO)
+        .map_err(crate::StorageError::persist)?;
+    let busy = conn.query_row(&format!("PRAGMA main.wal_checkpoint({mode})"), [], |row| {
+        row.get::<_, i64>(0)
+    });
+    let restored = conn.busy_timeout(std::time::Duration::from_millis(u64::from(timeout)));
+    let busy = busy.map_err(crate::StorageError::persist)?;
+    restored.map_err(crate::StorageError::persist)?;
+    Ok(busy == 0)
+}
+
 impl Checkpoints {
     /// The background connection. It never waits for a lock, and it syncs
     /// copied pages as the writer's connection does.
@@ -250,26 +267,17 @@ impl Checkpoints {
                 if latest >= 0 && latest == finished {
                     // Full backfill alone does not release readers at the
                     // current header. Restart without waiting before admission.
-                    let timeout: u32 = conn
-                        .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
-                        .map_err(crate::StorageError::persist)?;
-                    conn.busy_timeout(std::time::Duration::ZERO)
-                        .map_err(crate::StorageError::persist)?;
-                    let restart = conn.query_row("PRAGMA main.wal_checkpoint(RESTART)", [], |r| {
-                        r.get::<_, i64>(0)
-                    });
-                    conn.busy_timeout(std::time::Duration::from_millis(u64::from(timeout)))
-                        .map_err(crate::StorageError::persist)?;
+                    let restarted = checkpoint_without_waiting(conn, "RESTART");
                     #[cfg(feature = "fault-injection")]
-                    phase.finish(if matches!(&restart, Ok(0)) {
+                    phase.finish(if matches!(&restarted, Ok(true)) {
                         "admitted-after-restart"
                     } else {
                         "refused-restart"
                     });
-                    return match restart {
-                        Ok(0) => Ok(()),
-                        Ok(_) => Err(crate::StorageError::FileLocked),
-                        Err(error) => Err(crate::StorageError::persist(error)),
+                    return if restarted? {
+                        Ok(())
+                    } else {
+                        Err(crate::StorageError::FileLocked)
                     };
                 }
             }
@@ -322,6 +330,26 @@ impl Checkpoints {
             #[cfg(feature = "fault-injection")]
             Some(&mut phase),
         );
+    }
+
+    /// Finish a WAL already long enough to refuse writes, as a large commit
+    /// right before a stop leaves it. SQLite forgets how far a checkpoint got
+    /// once every connection closes, so without this each open would start
+    /// over, refuse its first write and close again. TRUNCATE empties the
+    /// file, which a close keeps.
+    ///
+    /// It runs before the background worker's first request, which would hold
+    /// the checkpoint lock. It never waits for another connection: writes may
+    /// stay refused while one uses the WAL, and a later open finishes it.
+    pub(crate) fn finish_leftover_wal(&self, conn: &Connection) -> Result<(), crate::StorageError> {
+        let (log, _) = frames(conn).map_err(crate::StorageError::persist)?;
+        if log >= MAX_PENDING_WAL_FRAMES && !checkpoint_without_waiting(conn, "TRUNCATE")? {
+            eprintln!(
+                "engine: another connection is using this store's {log}-frame WAL; \
+                 writes may be refused until it finishes"
+            );
+        }
+        Ok(())
     }
 
     /// Upgrades contain user data and may have readers pinning an old prefix.
@@ -591,12 +619,43 @@ mod tests {
     fn store(path: &Path) -> EngineStore {
         let mut s = EngineStore::open_for_actor(path, 1, None, None).unwrap();
         s.write_with(&NoFaults, |tx| {
-            tx.execute_batch("CREATE TABLE checkpoint_load(id INTEGER PRIMARY KEY, body BLOB)")
-                .map_err(StorageError::persist)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS checkpoint_load(id INTEGER PRIMARY KEY, body BLOB)",
+            )
+            .map_err(StorageError::persist)?;
             Ok::<_, StorageError>(())
         })
         .unwrap();
         s
+    }
+
+    /// Stop a store right after one large commit, as quitting after a first
+    /// search does: its log stays past the write limit.
+    fn stop_with_a_large_log(path: &Path) {
+        let s = store(path);
+        s.read_with(|c| {
+            c.execute(
+                "INSERT OR REPLACE INTO checkpoint_load VALUES(0,?1)",
+                [vec![42_u8; 28 * 1024 * 1024]],
+            )
+        })
+        .unwrap();
+        assert!(s.read_with(frames).unwrap().0 >= MAX_PENDING_WAL_FRAMES);
+    }
+
+    #[test]
+    fn a_reopened_store_writes_at_once_after_a_stop_left_a_large_log() {
+        let scratch = ScratchDir::new().unwrap();
+        let path = scratch.path().join("engine.db");
+        stop_with_a_large_log(&path);
+        // An open that stops before it writes keeps what it finished.
+        drop(EngineStore::open_for_actor(&path, 2, None, None).unwrap());
+        let wal = std::fs::metadata(path.with_extension("db-wal")).map_or(0, |wal| wal.len());
+        assert_eq!(wal, 0);
+        stop_with_a_large_log(&path);
+        let mut s = EngineStore::open_for_actor(&path, 3, None, None).unwrap();
+        write(&mut s, 1, 4096);
+        assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
     }
 
     #[test]
@@ -712,24 +771,37 @@ mod tests {
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 1024);
         drop(s);
         assert_eq!(reader.table_row_count("checkpoint_load").unwrap(), 64);
+        // The store opens beside the reader without waiting for it.
+        let mut s = EngineStore::open_for_actor(&path, 2, None, None).unwrap();
+        let checkpoints = Checkpoints::start(&path).unwrap();
+        s.read_with(|c| {
+            let busy_timeout = crate::limits::ENGINE_SQLITE_BUSY_TIMEOUT_MS;
+            let began = Instant::now();
+            checkpoints.finish_leftover_wal(c).unwrap();
+            assert!(began.elapsed() < Duration::from_millis(u64::from(busy_timeout)));
+            let restored: u32 = c.query_row("PRAGMA busy_timeout", [], |row| row.get(0))?;
+            assert_eq!(restored, busy_timeout);
+            // Only another connection's lock lets the open go on. SQLite
+            // refuses a checkpoint inside this connection's own transaction.
+            c.execute_batch("BEGIN; SELECT * FROM checkpoint_load")?;
+            assert!(checkpoints.finish_leftover_wal(c).is_err());
+            c.execute_batch("ROLLBACK")
+        })
+        .unwrap();
+        drop(checkpoints);
+        assert!(matches!(
+            s.write_with(&NoFaults, |_| Ok::<_, StorageError>(())),
+            Err(StorageError::FileLocked)
+        ));
+        assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 1024);
+        assert_eq!(reader.table_row_count("checkpoint_load").unwrap(), 64);
+        drop(s);
         reader.read_with(|c| c.execute_batch("ROLLBACK")).unwrap();
         drop(reader);
-        let mut s = EngineStore::open_for_actor(&path, 2, None, None).unwrap();
+        let mut s = EngineStore::open_for_actor(&path, 3, None, None).unwrap();
         assert_eq!(s.synchronous_setting().unwrap(), 1);
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 1024);
-        let previous = s.read_with(frames).unwrap().0;
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            write_after_checkpoint(&mut s, 1024, 4096);
-            if s.read_with(frames).unwrap().0 < previous {
-                break;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "WAL did not recycle after reader release"
-            );
-            std::thread::yield_now();
-        }
+        write(&mut s, 1024, 4096);
     }
 
     #[test]
@@ -826,12 +898,7 @@ mod tests {
                 .chain(std::iter::once((130, vec![42_u8; 28 * 1024 * 1024])))
                 .collect::<Vec<_>>()
         );
-        let before = s.read_with(frames).unwrap().0;
-        write_after_checkpoint(&mut s, 131, 4096);
-        assert!(
-            s.read_with(frames).unwrap().0 < before,
-            "recovered WAL did not recycle"
-        );
+        write(&mut s, 131, 4096);
         drop(s);
         let s = EngineStore::open_for_actor(&path, 3, None, None).unwrap();
         let rows: Vec<(i64, Vec<u8>)> = s

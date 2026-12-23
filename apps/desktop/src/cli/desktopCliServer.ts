@@ -487,6 +487,8 @@ interface DesktopCliServerDependencies<State> {
   anyAgentRun(): boolean;
   /** Whether a Room run or an automation-chained run is active in any workspace (main.ts). */
   anyRoomOrAutomationRun(): boolean;
+  /** Whether your agent is answering a private question (main.ts). */
+  anyPrivateQuestion(): boolean;
   /** Whether a Room's run is active in any workspace (main.ts). */
   anyRoomRun(): boolean;
   /** Settings' automation host and incoming webhooks, without a workspace lease (main.ts). */
@@ -1838,6 +1840,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(dependencies.agentCommented ? { agentCommented: dependencies.agentCommented } : {}),
       anyAgentRun: dependencies.anyAgentRun,
       anyRoomOrAutomationRun: dependencies.anyRoomOrAutomationRun,
+      anyPrivateQuestion: dependencies.anyPrivateQuestion,
       anyRoomRun: dependencies.anyRoomRun,
       ...(dependencies.agentSetup ? { agentSetup: dependencies.agentSetup } : {}),
       ...(dependencies.updates ? { updates: dependencies.updates } : {}),

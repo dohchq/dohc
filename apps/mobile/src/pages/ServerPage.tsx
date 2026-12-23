@@ -60,6 +60,7 @@ import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
+import { fileRoute } from "../workspace/fileRoute";
 import { useFeed, useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorFolderUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
@@ -77,6 +78,7 @@ import {
 import { unwrittenText } from "./pageNotices";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
+import { propertySave } from "./propertySave";
 import {
   explanationOf,
   labelOf,
@@ -124,8 +126,8 @@ const pageScript = (
     touchSize: TOUCH,
   })}; true;`;
 
-// A page opened from a Notice names its workspace. It shows only while that workspace is the one open, so it never
-// reads the page from another.
+// A link names the workspace it was made in. The page never shows from another, which may hold the same path. With none
+// open, it says why, unless the link also names a store instance, as a canvas card does.
 export function ServerPage() {
   const { data } = useAccountStores();
   const signIn = useSignIn();
@@ -133,7 +135,7 @@ export function ServerPage() {
   const path = one(params.path) ?? "";
   const workspace = one(params.workspace);
   const heading = one(params.heading);
-  const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
+  const elsewhere = workspace !== undefined && data !== null && data.workspaceId !== workspace;
   const heldRef = useRef<HeldPageMount | null>(null);
   const holdingRef = useRef(false);
   const activeKey = useRef("");
@@ -275,6 +277,8 @@ function PageScreen(props: {
   );
   const [relationPaths, setRelationPaths] = useState<Readonly<Record<string, string>>>({});
   const [editingProp, setEditingProp] = useState<{
+    /** The file the edit was opened on, which another may since have replaced at this path. */
+    readonly objectId: string;
     readonly key: string;
     readonly field: FieldDefinition;
     readonly value: RecordValue;
@@ -488,7 +492,12 @@ function PageScreen(props: {
     if (!editingProp || propSaving) return;
     if (nextLabels && Object.keys(nextLabels).length > 0)
       setRelationLabels((cur) => ({ ...cur, ...nextLabels }));
-    if (liveProps) {
+    const save = propertySave(editingProp.objectId, {
+      objectId,
+      live: liveProps,
+      fallback: fallbackProps,
+    });
+    if (save.to === "live") {
       const reqId = newFileRequestId();
       pendingPropReq.current = reqId;
       setPropSaving(true);
@@ -498,8 +507,8 @@ function PageScreen(props: {
       );
       return;
     }
-    if (!fallbackProps || !data || !objectId) {
-      setPropError(collectionWords.editPropertyFailed);
+    if (save.to === "nowhere" || !data) {
+      setPropError(save.to === "nowhere" ? save.reason : collectionWords.editPropertyFailed);
       return;
     }
     const active = data;
@@ -517,7 +526,7 @@ function PageScreen(props: {
         active.workspaceId,
       ).editRecordFields({
         path,
-        expectedObjectId: objectId,
+        expectedObjectId: save.expectedObjectId,
         fields: { [editingProp.key]: nextValue },
         requestId: fallbackPropReq.current.id,
       });
@@ -569,7 +578,7 @@ function PageScreen(props: {
       onDone: (nextPath) =>
         expectedObjectId
           ? router.setParams({ path: encodeURIComponent(nextPath) })
-          : router.replace({ pathname: "/page", params: { path: nextPath } }),
+          : data && router.replace(fileRoute("page", data.workspaceId, nextPath)),
       onCancel: cancelMutation,
     });
   };
@@ -630,19 +639,9 @@ function PageScreen(props: {
           );
         return;
       }
-      router.push({
-        pathname: "/page",
-        params: {
-          path: link.path,
-          t0: String(Date.now()),
-          ...(link.heading ? { heading: link.heading } : {}),
-        },
-      });
-    } else
-      router.push({
-        pathname: link.kind === "sketch" ? "/sketch" : "/file",
-        params: { path: link.path },
-      });
+      if (data)
+        router.push(fileRoute("page", data.workspaceId, link.path, { heading: link.heading }));
+    } else if (data) router.push(fileRoute(link.kind, data.workspaceId, link.path));
   };
   const openLink = (href: string, linkKind: LinkKind) => {
     const token = (linkRequest.current += 1);
@@ -678,6 +677,7 @@ function PageScreen(props: {
       .catch(() => {});
   };
   const editProperty = (key: string, val: RecordValue) => {
+    if (objectId === null) return;
     const defined = propertyFields.find((f) => f.name === key);
     if (
       defined
@@ -691,7 +691,7 @@ function PageScreen(props: {
     fallbackPropReq.current = null;
     setPropError(null);
     setPropSaving(false);
-    setEditingProp({ key, field, value: val });
+    setEditingProp({ objectId, key, field, value: val });
   };
   // A relation's row opens the record it links to, or offers each record and Edit; any other row edits.
   const tapProperty = (key: string, val: RecordValue, editable: boolean) => {
@@ -703,7 +703,7 @@ function PageScreen(props: {
         : [],
     );
     const open = (linkPath: string) =>
-      router.push({ pathname: "/page", params: { path: linkPath, t0: String(Date.now()) } });
+      data && router.push(fileRoute("page", data.workspaceId, linkPath));
     if (links.length === 0) {
       if (editable) editProperty(key, val);
       return;

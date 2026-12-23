@@ -114,6 +114,8 @@ export const collectionWords = {
   invalidRecordName: "That record name cannot be used here.",
   emptyProperty: "Empty",
   editPropertyFailed: "dohc could not update this property.",
+  /** Phone: the file a property edit was opened on is gone, and another is at its path. */
+  propertyFileReplaced: "This change wasn't saved, because the file was replaced.",
   recordLinksFailed: "dohc could not find the records this page links to.",
   propertyRefused: "This property cannot be edited here.",
   creating: "Creating…",

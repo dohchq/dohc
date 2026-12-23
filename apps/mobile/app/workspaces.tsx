@@ -117,6 +117,7 @@ function WorkspaceRow({
   const disabled = workspace.canOpen === false;
   return (
     <RipplePressable
+      give={0}
       radius={12}
       accessibilityRole="button"
       accessibilityState={{ selected: chosen, disabled }}

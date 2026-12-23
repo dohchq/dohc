@@ -16,7 +16,6 @@ import {
   createCanvas,
   createCanvasList,
   createTempWorkspace,
-  manageList,
   openWorkspaceFromFirstRun,
   seedCloudCredentials,
   seedWorkspaceManifest,
@@ -31,7 +30,7 @@ const userId = "e2e-owner";
 async function publish(page: Page) {
   await createCanvas(page);
   const orders = await createCanvasList(page, "Orders");
-  await manageList(orders, "Create form");
+  await widgetMenu(orders, "Create form");
   const create = page.getByTestId("create-dataset-form-dialog");
   await create.getByRole("button", { name: "Create form", exact: true }).click();
   await expect(create).toBeHidden();

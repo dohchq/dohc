@@ -43,4 +43,22 @@ describe("mobile architectural invariants", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  it("opens every file by its path through fileRoute", () => {
+    // The sample build has one workspace, and its test routes open a page before any screen has read it.
+    const allowed = new Set(["src/testRoute/sample.ts", "src/workspace/fileRoute.ts"]);
+    const link =
+      /pathname:[^,]*(?:"\/(?:page|sketch|file|document-collection)"|`\/\$\{)[^,]*,\s*params\b(?::\s*(\{(?:[^{}]|\{[^{}]*\})*\}))?/g;
+    const handWritten: string[] = [];
+    for (const file of allSources()) {
+      const rel = slashed(relative(ROOT, file));
+      if (allowed.has(rel)) continue;
+      const source = readFileSync(file, "utf8");
+      for (const match of source.matchAll(link))
+        // A record's attachment opens by its ID instead. Values built elsewhere can hold a path.
+        if (!match[1] || /\bpath\b/.test(match[1]))
+          handWritten.push(`${rel}:${source.slice(0, match.index).split("\n").length}`);
+    }
+    expect(handWritten).toEqual([]);
+  });
 });

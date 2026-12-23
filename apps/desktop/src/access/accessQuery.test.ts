@@ -318,3 +318,49 @@ it("reports unreadable when a stored roster cannot establish grants", () => {
     rows: [],
   });
 });
+
+it("names the canvas share that brings a received list's records", () => {
+  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks"] };
+  const inventory = parseReceivedInventory({
+    received: [{ ...grant("canvas", { selector }), createdAtMs: 1, genericChatWritable: false }],
+    removed: [],
+  })!;
+  const reached = (path: string) =>
+    createAccessQuery().answer({
+      ...input(),
+      observation: { inventory, checkedAtMs: 100, freshness: "fresh" },
+      recipientUserId: "recipient",
+      coverage: "received-own-grant",
+      ref: { ...ref, path },
+    }).rows.length;
+  expect(reached("Tasks/a.md")).toBe(1);
+  expect(reached("Tasks/automations.yaml")).toBe(0);
+});
+
+it("names who a canvas share brings a list's records to, until the list leaves its folder", () => {
+  const selector = { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] };
+  const { rows } = createAccessQuery().answer({
+    ...input(listing([grant("g", { selector, endedCollections: ["Contacts"] })])),
+    ref: { ...ref, path: "Tasks/a.md" },
+  });
+  expect(rows).toEqual([expect.objectContaining({ selector, endedCollections: ["Contacts"] })]);
+  const index = createAccessIndex([row("g", { selector, endedCollections: ["Contacts"] })]);
+  const reached = (path: string) => index.forPath({ ...ref, path }).length;
+  expect(reached("Tasks/collection.yaml")).toBe(1);
+  expect(reached("canvas-1/Plan.md")).toBe(1);
+  for (const path of ["Tasks/automations.yaml", "Tasks/photo.png", "Contacts/a.md", "Notes/a.md"])
+    expect(reached(path), path).toBe(0);
+});
+
+it("counts an ended list inside the canvas's own folder as out of reach", () => {
+  const selector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    collections: ["canvas-1/Log", "canvas-1/Log/Open"],
+  };
+  const index = createAccessIndex([row("g", { selector, endedCollections: ["canvas-1/Log"] })]);
+  const reached = (path: string) => index.forPath({ ...ref, path }).length;
+  expect(reached("canvas-1/Log/a.md")).toBe(0);
+  expect(reached("canvas-1/Log/Open/a.md")).toBe(1);
+  expect(reached("canvas-1/Logbook.md")).toBe(1);
+});

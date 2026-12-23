@@ -35,7 +35,7 @@ import {
   type RunRef,
 } from "./automationPlan";
 import { AutomationChatSessionWait, type ChatDirectory } from "./automationChat";
-import type { ReachCollection, ReachRoster } from "./automationReach";
+import type { ReachCollection, ReachNoticeList, ReachRoster } from "./automationReach";
 import {
   engineWrite,
   RUN_PLAN_BUDGET_BYTES,
@@ -92,7 +92,7 @@ export interface StepReads {
   effects(
     ordinal: number,
     planned: readonly PlannedEffect[],
-  ): StoredStep["effects"] | { problem: string };
+  ): Promise<StoredStep["effects"] | { problem: string }>;
 }
 
 /** How a run's steps read and write one kind of Collection. */
@@ -158,6 +158,10 @@ export interface StepRunInput {
   /** The claim's run: 1, plus one per Try again. */
   claimRun: number;
   engineClaimId?: string;
+  /** Who is there as last read, once later than `roster`. */
+  lastRoster?: () => StepRunInput["roster"];
+  /** What a notice can say, as last read, for people who have the list only through its operations; else null. */
+  noticeList?: () => ReachNoticeList | null;
 }
 
 const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
@@ -533,7 +537,7 @@ async function walkSteps(
             codeRecords,
           });
           if ("problem" in planned) return { outcome: failed(planned.problem) };
-          const effects = reads.effects(ordinal, planned.step.effects);
+          const effects = await reads.effects(ordinal, planned.step.effects);
           if ("problem" in effects) return { outcome: failed(effects.problem) };
           return {
             step: {
@@ -584,7 +588,8 @@ async function walkSteps(
               automationId: ctx.claim.automationId,
               automation,
               collection: input.collection,
-              roster: input.roster,
+              roster: input.lastRoster?.() ?? input.roster,
+              noticeList: input.noticeList?.() ?? null,
             },
             [unsent],
             ctx.chat,
@@ -803,7 +808,7 @@ export async function coordinateSourceRun(
   try {
     const prepared = await prepareRecordBackend(dependencies, input, source);
     if ("outcome" in prepared) return prepared.outcome;
-    const { backend, ctx, state, resuming } = prepared;
+    const { backend, ctx, state, resuming, lastRoster, noticeList } = prepared;
     const spent = { prepareMs: 0, runMs: 0 };
     if (!resuming) {
       let started: CollectionAutomationRunOutcome | null;
@@ -818,7 +823,13 @@ export async function coordinateSourceRun(
     return await runSteps(
       dependencies,
       backend,
-      { ...input, claimRun: input.claim.run, engineClaimId: source.engineClaim?.claimId },
+      {
+        ...input,
+        claimRun: input.claim.run,
+        engineClaimId: source.engineClaim?.claimId,
+        lastRoster,
+        noticeList,
+      },
       ctx,
       state,
       resuming,

@@ -1399,10 +1399,12 @@ fn refuse_history_behind_disk(
         return Ok(());
     }
     // A write parked behind a hold puts History ahead of the file until it lands.
+    // A version switch's write never lands once this one replaces its text.
     let queued: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM materialization_jobs WHERE workspace_id IN (?1,'')
-               AND target_path=?2 AND status='pending' AND job_id<>?3)",
+               AND target_path=?2 AND status='pending' AND job_id<>?3
+               AND job_id NOT GLOB 'version-switch-mat_*')",
             params![job.workspace_id, job.target_path, job_id],
             |row| row.get(0),
         )

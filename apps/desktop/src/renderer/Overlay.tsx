@@ -26,6 +26,10 @@ const HELD_FIELD = "[data-unsaved]";
 // A transformed canvas card clips fixed descendants to its own bounds.
 export const PortalOverlays = createContext(false);
 
+// Marks every dialog's backdrop, for getElementsByClassName: the browser keeps
+// that list and searches the page again only after the page changes.
+export const MODAL_CLASS = "dohc-modal";
+
 type PanelProps = Omit<HTMLAttributes<HTMLDivElement>, "children" | "onClick" | "tabIndex"> & {
   "data-testid"?: string;
 };
@@ -62,7 +66,7 @@ export function OverlayFrame(props: {
   return (
     <div
       data-dohc-modal="true"
-      className={`fixed inset-0 ${props.appearance === "warning" ? "z-50" : "z-30"} flex flex-col items-center overflow-auto ${props.scrim === false ? "" : "bg-scrim transition-opacity duration-[120ms] ease-out starting:opacity-0"} px-4 pb-[calc(var(--dohc-toast-room,0px)+1rem)] scroll-pb-[var(--dohc-toast-room,0px)]`}
+      className={`${MODAL_CLASS} fixed inset-0 ${props.appearance === "warning" ? "z-50" : "z-30"} flex flex-col items-center overflow-auto ${props.scrim === false ? "" : "bg-scrim transition-opacity duration-[120ms] ease-out starting:opacity-0"} px-4 pb-[calc(var(--dohc-toast-room,0px)+1rem)] scroll-pb-[var(--dohc-toast-room,0px)]`}
       {...(props.onBackdropClick
         ? {
             onPointerDown: (event: PointerEvent<HTMLDivElement>) => {

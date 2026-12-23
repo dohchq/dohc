@@ -1,7 +1,11 @@
 import { useId, useMemo, useState } from "react";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
-import { visibleSharePath } from "@dohc/security-contract/share-selector";
+import {
+  SHARED_COLLECTION_DEFINITION,
+  sharedCollectionOf,
+  visibleSharePath,
+} from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { isBrowserCard, isKnownCard } from "../../canvasLayout";
@@ -17,6 +21,14 @@ type Props = {
   access: ShareAccess;
   lists: CanvasListsRead;
   included: ReturnType<typeof includedLists>;
+  /** The folders of the Document Collections the owner includes. */
+  collections: readonly string[];
+};
+
+const RECORDS: Record<ShareAccess, string> = {
+  view: "List included · read records",
+  comment: "List included · read and comment on records",
+  edit: "List included · read and change records",
 };
 
 // Delete and custom operations are grants, but the shared desktop grid
@@ -43,6 +55,8 @@ function widgetRows(
   inventory: CanvasListsRead["inventory"],
   lists: CanvasListsRead["lists"],
   included: Props["included"],
+  collections: Props["collections"],
+  access: ShareAccess,
 ) {
   const rows = new Map<string, { name: string; detail: string }>();
   if (!inventory) return [];
@@ -112,6 +126,17 @@ function widgetRows(
       rows.set(path, { name: basenameOf(path), detail });
     } else {
       const name = fileDisplayName(path);
+      const list = sharedCollectionOf(collections, path);
+      if (list !== null) {
+        rows.set(path, {
+          name: path === `${list}/${SHARED_COLLECTION_DEFINITION}` ? basenameOf(list) : name,
+          detail:
+            path === `${list}/${SHARED_COLLECTION_DEFINITION}`
+              ? RECORDS[access]
+              : `Comes with ${basenameOf(list)}`,
+        });
+        continue;
+      }
       if (inside && (!policy || policy(path).visibility === "hidden")) {
         rows.set(path, { name: "File", detail: "Couldn’t confirm sharing" });
         continue;
@@ -121,7 +146,7 @@ function widgetRows(
       if (file === "collection.yaml" || file === "dataset.json") {
         rows.set(path, {
           name: basenameOf(dirnameOf(path)) || "List",
-          detail: "List folder left out",
+          detail: isSharedWithMePath(path) ? "Another owner’s list · left out" : "List left out",
         });
         continue;
       }
@@ -168,12 +193,12 @@ function widgetRows(
 }
 
 const FIRST = 5;
-export function CanvasInvitation({ paths, access, lists, included }: Props) {
+export function CanvasInvitation({ paths, access, lists, included, collections }: Props) {
   const heading = useId();
   const [all, setAll] = useState(false);
   const rows = useMemo(
-    () => widgetRows(paths, lists.inventory, lists.lists, included),
-    [paths, lists.inventory, lists.lists, included],
+    () => widgetRows(paths, lists.inventory, lists.lists, included, collections, access),
+    [paths, lists.inventory, lists.lists, included, collections, access],
   );
   return (
     <section
@@ -221,7 +246,7 @@ export function CanvasInvitation({ paths, access, lists, included }: Props) {
               ? "Read and comment"
               : "Read only"}
           . This includes synced files here, even those added later or never placed on the canvas.
-          Current and former list folders stay out.
+          Current and former list folders stay out, except the records of a list you include.
         </p>
         <p className="m-0">
           <strong className="font-medium text-ink">Room</strong> ·{" "}

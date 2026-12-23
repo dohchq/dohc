@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
+import { WidgetFrame } from "./canvas/WidgetSettings";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
@@ -134,6 +135,23 @@ describe("FileInspector renders markdown through the shared component map", () =
     const mark = await screen.findByTestId("level-mark");
     expect(mark.textContent).toBe("View only");
     expect(mark.getAttribute("title")).toBe("Grace lets members view only");
+    expect(screen.queryByTestId("markdown-edit-toggle")).toBeNull();
+  });
+
+  it("says in a widget that a page is shared to read", async () => {
+    render(
+      <WidgetFrame title="Plan" actions={[]}>
+        <FileInspector
+          workspaceId="ws-1"
+          path="a.md"
+          allows={pathAllows({ shareView: true }, "a.md")}
+        />
+      </WidgetFrame>,
+    );
+    const mark = await screen.findByText("Read-only");
+    expect(mark.closest("[data-state]")!.getAttribute("title")).toBe(
+      "This page is shared with you to read.",
+    );
     expect(screen.queryByTestId("markdown-edit-toggle")).toBeNull();
   });
 

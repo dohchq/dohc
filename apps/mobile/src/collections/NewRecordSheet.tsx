@@ -7,7 +7,6 @@ import {
   ActivityIndicator,
   Modal,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -29,6 +28,7 @@ import type { RecordAction, WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 import type { ChangeLineProps } from "./CollectionScreens";
+import { SpringPressable } from "../SpringPressable";
 
 const initialDrafts = (
   fields: readonly CreateCollectionField[],
@@ -200,7 +200,7 @@ export function NewRecordSheet(props: {
                 <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
                   {picking.name}
                 </Text>
-                <Pressable
+                <SpringPressable
                   onPress={() => setPickingId(null)}
                   android_ripple={ripple(theme)}
                   style={({ pressed }) => [
@@ -214,11 +214,11 @@ export function NewRecordSheet(props: {
                   <Text style={[styles.btnText, styles.strong, { color: theme.ink }]}>
                     {collectionWords.done}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               </>
             ) : (
               <>
-                <Pressable
+                <SpringPressable
                   onPress={close}
                   disabled={saving || upload.uploadingField !== null}
                   android_ripple={ripple(theme)}
@@ -236,7 +236,7 @@ export function NewRecordSheet(props: {
                   >
                     {confirmWords.cancel}
                   </Text>
-                </Pressable>
+                </SpringPressable>
                 <Text style={[styles.title, { color: theme.ink }]} numberOfLines={1}>
                   {collectionWords.newRecord}
                 </Text>
@@ -245,7 +245,7 @@ export function NewRecordSheet(props: {
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => void submit()}
                     disabled={locked}
                     android_ripple={ripple(theme)}
@@ -267,7 +267,7 @@ export function NewRecordSheet(props: {
                     >
                       {collectionWords.create}
                     </Text>
-                  </Pressable>
+                  </SpringPressable>
                 )}
               </>
             )}

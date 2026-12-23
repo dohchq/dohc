@@ -5,6 +5,7 @@ import {
   type CollectionTableView,
 } from "@dohc/workspace-contracts/canvas";
 import {
+  isBrowserCard,
   isWorkCard,
   type Bounds,
   type CanvasView,
@@ -101,6 +102,29 @@ export function restoreCard(layout: Layout, card: Card): Layout {
 
 export function changeView(layout: Layout, id: string, view: CanvasView): Layout {
   return { ...layout, cards: layout.cards.map((c) => (c.id === id ? { ...c, view } : c)) };
+}
+
+const overlaps = (a: Bounds, b: Bounds) =>
+  a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y;
+
+/**
+ * Stacks an agent's next web page on the newest one in view, with that page's heading showing. An agent acts only on
+ * a page in view, so each page taking its own space would strand the earlier ones. Null when no page is in view or
+ * another Widget lies there.
+ */
+export function onNewestPage(
+  cards: Layout["cards"],
+  others: readonly { bounds: Bounds }[],
+  next: Bounds,
+  view: Bounds,
+): Bounds | null {
+  const page = cards.filter((c) => isBrowserCard(c) && overlaps(c.bounds, view)).at(-1)?.bounds;
+  if (!page) return null;
+  // Ending where the page below ends keeps the camera still, until that would leave too little to read.
+  const left = page.height - 50;
+  const height = left >= 300 ? Math.min(next.height, left) : next.height;
+  const spot = { ...next, x: page.x, y: page.y + 50, height };
+  return others.some((c) => overlaps(c.bounds, spot)) ? null : spot;
 }
 
 type Size = Pick<Bounds, "width" | "height">;

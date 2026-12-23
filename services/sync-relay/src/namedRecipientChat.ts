@@ -48,6 +48,7 @@ import { readAuthorized, type AuthorizedShareAction } from "./shareAuthorization
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/workspace-members";
 import {
+  chatInCollections,
   chatSideOf,
   filterOpForShare,
   filterOpForShareAppend,
@@ -425,7 +426,7 @@ export async function prepareNamedShareAppendOps(
     if (boundChannel !== null) {
       pendingThreadBindings.set(tid, boundChannel);
     } else if (typeof created.linkedPath === "string" && created.linkedPath) {
-      const objectId = storage.objectIdAtPath(workspaceId, created.linkedPath);
+      const objectId = chatInCollections(selector, resolver).objectIdAtPath(created.linkedPath);
       if (!objectId) throw relayError("share_op_rejected");
       const { linkedPath: _removed, ...rest } = created;
       op.payloadJson = JSON.stringify({ ...rest, linkedObjectId: objectId });

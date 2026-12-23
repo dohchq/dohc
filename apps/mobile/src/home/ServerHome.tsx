@@ -43,7 +43,6 @@ import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
 import type { AppsState } from "../apps/appStore";
 import { NewDocumentCollectionSheet } from "../collections/DocumentCollectionScreens";
-import { documentCollectionRoute } from "../collections/documentCollectionRoute";
 import { SectionHeader } from "../chats/SectionHeader";
 import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
@@ -61,6 +60,7 @@ import { views, type ReadProblem } from "../server/workspaceData";
 import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
+import { fileRoute } from "../workspace/fileRoute";
 import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
@@ -84,6 +84,7 @@ import {
 import { RowPressable, useRowPress } from "../useRowPress";
 import { Rotating } from "../Rotating";
 import { useLatest } from "../useLatest";
+import { SpringPressable } from "../SpringPressable";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const nothing = () => () => undefined;
@@ -124,10 +125,9 @@ export function ServerHome() {
     setCreatingCollection(false);
     setCapturing(false);
   }, [data?.workspaceId, data?.instance]);
+  // A workspace switch closes the sheet, so the page is made in the workspace that opened it.
   const openCreate = () =>
-    lifecycle.openCreate((path) =>
-      router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } }),
-    );
+    data && lifecycle.openCreate((path) => router.push(fileRoute("page", data.workspaceId, path)));
   // Both platforms keep the choices from the workspace that opened the sheet. Native toolbar
   // menu events carry only an item position, which can resolve to a different workspace's action.
   const openCreateMenu = () => {
@@ -239,7 +239,7 @@ export function ServerHome() {
             onClose={() => setCreatingCollection(false)}
             onCreated={(folder) => {
               setCreatingCollection(false);
-              if (data) router.push(documentCollectionRoute(data.workspaceId, folder));
+              if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
             }}
           />
         </>
@@ -369,14 +369,13 @@ function Files({
   const press = useCallback(
     (row: HomeRow) => {
       if (row.kind === "folder") toggle(setExpanded, row.path);
-      else if (row.kind === "page")
-        router.push({ pathname: "/page", params: { path: row.path, t0: String(Date.now()) } });
+      else if (row.kind === "page") router.push(fileRoute("page", workspaceId, row.path));
       else if (row.kind === "sketch" && canOpenSketch)
-        router.push({ pathname: "/sketch", params: { path: row.path } });
+        router.push(fileRoute("sketch", workspaceId, row.path));
       else if (row.kind === "other")
-        router.push({ pathname: "/file", params: { path: row.path, objectId: row.objectId } });
+        router.push(fileRoute("file", workspaceId, row.path, { objectId: row.objectId }));
     },
-    [router, toggle, canOpenSketch],
+    [router, toggle, canOpenSketch, workspaceId],
   );
   const startNewSketch = useCallback(async () => {
     if (!data || !canCreateSketch || creatingSketch) return;
@@ -401,7 +400,7 @@ function Files({
         createAttempt.current = null;
         if (result.kind === "created") {
           void data.refresh(views.files);
-          router.push({ pathname: "/sketch", params: { path: result.path } });
+          router.push(fileRoute("sketch", data.workspaceId, result.path));
           return;
         }
         known.push({ path: current.path, objectId: "", page: false });
@@ -590,7 +589,7 @@ function Files({
                   : (capture.reason ?? "")}
               </Text>
               {canEditFiles ? (
-                <Pressable
+                <SpringPressable
                   onPress={() => onEditCapture(capture)}
                   android_ripple={ripple(theme, true)}
                   style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
@@ -599,9 +598,9 @@ function Files({
                   <Text style={[styles.discardText, { color: theme.accent }]}>
                     {workspaceWords.edit}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               ) : null}
-              <Pressable
+              <SpringPressable
                 onPress={() => void captureQueue.discard(capture.requestId)}
                 android_ripple={ripple(theme, true)}
                 style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
@@ -610,7 +609,7 @@ function Files({
                 <Text style={[styles.discardText, { color: theme.ink }]}>
                   {workspaceWords.discard}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             </View>
           );
         }
@@ -709,7 +708,7 @@ function Files({
               onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
               onPress={() => {
                 if (datasetId) router.push({ pathname: "/collection", params: { id: datasetId } });
-                else if (path) router.push(documentCollectionRoute(workspaceId, path));
+                else if (path) router.push(fileRoute("document-collection", workspaceId, path));
               }}
               android_ripple={ripple(theme)}
               style={({ pressed }) => [styles.row, styles.app, pressFill(theme, pressed)]}
@@ -835,7 +834,7 @@ const AppRow = memo(function AppRow(props: {
     <View style={styles.rowWrap}>
       {main}
       {update ? (
-        <Pressable
+        <SpringPressable
           onPressIn={() => onPressIn(update.publicationId)}
           onPress={() => actions.review(update)}
           android_ripple={ripple(theme)}
@@ -845,9 +844,9 @@ const AppRow = memo(function AppRow(props: {
         >
           <View style={[styles.dot, { backgroundColor: theme.warning }]} />
           <Text style={[styles.updateText, { color: theme.ink }]}>{appWords.update}</Text>
-        </Pressable>
+        </SpringPressable>
       ) : null}
-      <Pressable
+      <SpringPressable
         onPressIn={() => onPressIn(app.publicationId)}
         onPress={() => actions.review(app)}
         android_ripple={ripple(theme, true)}
@@ -856,7 +855,7 @@ const AppRow = memo(function AppRow(props: {
         accessibilityLabel={appWords.reviewThis(name)}
       >
         <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-      </Pressable>
+      </SpringPressable>
     </View>
   ) : (
     main
@@ -932,7 +931,7 @@ const Row = memo(function Row({
           <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
         </View>
       ) : (
-        <Pressable
+        <SpringPressable
           onPress={() => onActions(row)}
           android_ripple={ripple(theme, true)}
           style={({ pressed }) => [styles.rowMenu, pressOpacity(pressed)]}
@@ -940,7 +939,7 @@ const Row = memo(function Row({
           accessibilityLabel={workspaceWords.fileActions(row.name)}
         >
           <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-        </Pressable>
+        </SpringPressable>
       )
     ) : null;
   const style = [

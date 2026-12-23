@@ -1316,6 +1316,52 @@ describe("people and links on one surface", () => {
     await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(code));
   });
 
+  it("checks the lists that came with a canvas before raising someone to Edit", async () => {
+    const id = "11111111-2222-4333-8444-555555555555";
+    const paths: [string] = [`canvas-${id}`];
+    bridgeMock.listSharingAccess.mockResolvedValue(
+      sharingAccess([
+        invitedRow("ana", "ana@dohc.test", {
+          selector: { paths, versionId: null, collections: ["Contacts", "Tasks"] },
+          endedCollections: ["Contacts"],
+        }),
+      ]),
+    );
+    bridgeMock.automationShareImpact.mockResolvedValue({
+      stops: [
+        {
+          automationId: "collection:Tasks#tidy",
+          automationName: "Tidy",
+          collectionPath: "Tasks",
+          target: "Budget",
+          action: "change",
+        },
+      ],
+    });
+    const user = userEvent.setup();
+    render(
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "paths", paths, canvas: { id } }}
+        onClose={() => {}}
+      />,
+    );
+    const ana = await screen.findByTestId("share-invited-ana");
+    await user.click(within(ana).getByRole("button", { name: /: Can view$/ }));
+    await user.click(await screen.findByTestId("share-person-access-ana-edit"));
+    expect((await within(ana).findByTestId("share-automation-warning")).textContent).toContain(
+      '"Tidy" in Tasks',
+    );
+    expect(bridgeMock.automationShareImpact).toHaveBeenCalledExactlyOnceWith({
+      workspaceId: "ws-1",
+      recipientEmail: "ana@dohc.test",
+      paths,
+      access: "edit",
+      collections: ["Tasks"],
+    });
+    expect(bridgeMock.retuneRelayShareGrant).not.toHaveBeenCalled();
+  });
+
   it("keeps only the current person's app review open", async () => {
     const id = "11111111-2222-4333-8444-555555555555";
     const paths: [string] = [`canvas-${id}`];

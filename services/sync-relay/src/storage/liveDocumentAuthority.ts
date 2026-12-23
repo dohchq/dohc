@@ -79,6 +79,7 @@ import {
   fileSideOf,
   isLiveEditShareSelector,
   pathVisibleThroughShare,
+  inSharedCollection,
   pathLevel,
 } from "../shareFilter";
 import { validateUserWritePath } from "@dohc/workspace-core";
@@ -1778,6 +1779,8 @@ export function currentLiveDocumentMoment(
     typeof latest.recorded_at_ms !== "number" ||
     !Number.isSafeInteger(latest.recorded_at_ms) ||
     latest.recorded_at_ms < 0 ||
+    // A canvas layout is not a page, whatever its path.
+    storage.isLayoutRevision(document.workspaceId, document.objectId, latest.blob_sha256) ||
     storage.objectIdAtPathInVersion({
       workspaceId: document.workspaceId,
       versionId: "main",
@@ -2108,7 +2111,8 @@ function bindLiveDocument(
   const view = liveRecipientView(
     bound.binding,
     actor,
-    "kind" in selector ? [path] : selector.paths,
+    // A record of a list a canvas share includes is outside the share's own paths.
+    "kind" in selector || inSharedCollection(selector, path) ? [path] : selector.paths,
   );
   return view ? { ...bound, view } : { kind: "refused", reason: "stale-selector" };
 }

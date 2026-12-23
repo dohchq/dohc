@@ -42,12 +42,17 @@ const anchor = "Bring the blue lanterns.";
 const now = () => performance.now();
 const intervals = [20];
 
-async function signIn(temp: TempWorkspace, origin: string, userId: string) {
+async function signIn(
+  temp: TempWorkspace,
+  origin: string,
+  userId: string,
+  token = `test:${userId}`,
+) {
   await seedCloudCredentials(temp, {
     serverUrl: origin,
     relayUrl: origin,
     userId,
-    token: `test:${userId}`,
+    token,
     email: `${userId}@dohc.test`,
   });
 }
@@ -277,7 +282,8 @@ async function files({ page, proxy, temp, env, upload }: Fixture, record: Record
   let peer: LaunchedDesktopApp | undefined;
   try {
     await synced(page);
-    await signIn(second, proxy.origin, owner);
+    // Its own sign-in, like a real second computer.
+    await signIn(second, proxy.origin, owner, `test-session:second:${owner}`);
     peer = await launchDesktopApp({ workspace: second, env });
     const right = peer.page;
     await right.getByTestId("first-run-join-synced").click();

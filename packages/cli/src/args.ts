@@ -81,7 +81,7 @@ import {
   type DeclaredWriteOf,
   type DeclaredWriteVerb,
   type InputFields,
-  cliRequestSchema,
+  cliRequestSchemas,
 } from "./protocol";
 import { CHAT_WORK_STATUSES, isChatWorkStatus } from "@dohc/workspace-contracts/chat-work";
 import { DohcCliError } from "./errors";
@@ -744,8 +744,11 @@ function recordFields(input: VerbInput): Record<string, unknown> {
 
 function socketCommand(verb: CollectionVerb, given: Record<string, unknown>): CliCommandBody {
   const args = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
-  const option = cliRequestSchema.options.find((candidate) => candidate.shape.verb.value === verb)!;
-  const parsed = option.shape.args.safeParse({ cwd: ".", actor: "agent", ...args });
+  const parsed = cliRequestSchemas[verb].shape.args.safeParse({
+    cwd: ".",
+    actor: "agent",
+    ...args,
+  });
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     fail(`invalid ${issue?.path.join(".") || "input"}: ${issue?.message ?? "unrecognized shape"}`);
@@ -2129,13 +2132,23 @@ function describeJsonSyntaxLocation(error: unknown): string | undefined {
   return undefined;
 }
 
+/** A JSON request with one option per action. */
+interface ActionRequest {
+  readonly options: readonly {
+    readonly shape: Readonly<Record<string, z.ZodType>> & { readonly action: z.ZodLiteral<string> };
+  }[];
+}
+
+const actionsOf = <Action extends string>(help: Record<Action, unknown>) =>
+  Object.keys(help) as Action[];
+
 function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
   capabilityId: CapabilityId,
   command: string,
   name: string,
   action: string,
   verb: Verb,
-  fields: Readonly<Record<string, z.ZodType>>,
+  request: () => ActionRequest,
   help: JsonVerbHelp,
   build: (value: object) => Extract<JsonRequestCommand, { verb: Verb }>,
 ): CliVerbSpec {
@@ -2170,7 +2183,10 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
     capabilityId,
     ...help,
     operands: "'<JSON>'",
-    fields,
+    // Help reads these. Every command makes this table, so it must not build them.
+    get fields() {
+      return request().options.find(({ shape }) => shape.action.value === action)?.shape;
+    },
     parse: ({ operands }) => {
       const [json, ...extra] = operands;
       if (!json) fail(`${label} requires one JSON object; run dohc ${label} --help`);
@@ -2620,34 +2636,27 @@ const APP_RESPONSE_VERBS: Record<
   },
 };
 
-const datasetHelpOrder = Object.keys(DATASET_HELP);
 const DATASET_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
-  DatasetRequest.options
-    .map((option) => {
-      const action = option.shape.action.value;
-      return [
-        action,
-        jsonVerb(
-          DATASET_CAPABILITIES[action],
-          "dataset",
-          action,
-          action,
-          "dataset",
-          option.shape,
-          DATASET_HELP[action],
-          (value) => ({
-            verb: "dataset",
-            request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
-          }),
-        ),
-      ] as const;
-    })
-    .sort(([left], [right]) => datasetHelpOrder.indexOf(left) - datasetHelpOrder.indexOf(right)),
+  actionsOf(DATASET_HELP).map((action) => [
+    action,
+    jsonVerb(
+      DATASET_CAPABILITIES[action],
+      "dataset",
+      action,
+      action,
+      "dataset",
+      () => DatasetRequest,
+      DATASET_HELP[action],
+      (value) => ({
+        verb: "dataset",
+        request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
+      }),
+    ),
+  ]),
 );
 
 const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
-  ...OwnerAppPublicationRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  ...actionsOf(APP_HELP).map((action) => {
     return [
       action,
       jsonVerb(
@@ -2656,7 +2665,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
         action,
         action,
         "appPublication",
-        option.shape,
+        () => OwnerAppPublicationRequest,
         APP_HELP[action],
         (value) => ({
           verb: "appPublication",
@@ -2665,8 +2674,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
       ),
     ] as const;
   }),
-  ...OwnerAppResponsesRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  ...actionsOf(APP_RESPONSE_VERBS).map((action) => {
     const { name, ...help } = APP_RESPONSE_VERBS[action];
     return [
       name,
@@ -2676,7 +2684,7 @@ const APP_VERBS: Record<string, CliVerbSpec> = Object.fromEntries([
         name,
         action,
         "ownerAppResponses",
-        option.shape,
+        () => OwnerAppResponsesRequest,
         help,
         (value) => ({
           verb: "ownerAppResponses",
@@ -2713,8 +2721,7 @@ const BROWSER_HELP: Record<BrowserRequest["action"], JsonVerbHelp> = {
   close: { summary: "Pause a page on its canvas. Its card stays.", required: ["placementId"] },
 };
 const BROWSER_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
-  BrowserRequest.options.map((option) => {
-    const action = option.shape.action.value;
+  actionsOf(BROWSER_HELP).map((action) => {
     return [
       action,
       jsonVerb(
@@ -2723,7 +2730,7 @@ const BROWSER_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
         action,
         action,
         "browser",
-        option.shape,
+        () => BrowserRequest,
         BROWSER_HELP[action],
         (value) => ({ verb: "browser", request: BrowserRequest.parse(value) }),
       ),
@@ -2952,6 +2959,7 @@ const SHARE_CANVAS_ISSUES: Record<string, string> = {
   canvas: "Provide a canvas.",
   to: "Provide the person's email with --to.",
   level: "Choose view, comment, or edit.",
+  collections: "Give each --collection as a list's folder, at most 64.",
 };
 
 export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclaredVerbs({
@@ -3354,10 +3362,16 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             value: "datasetId[=operationId,...]",
             text: "Include a list by its datasetId from dohc dataset list, with these operations or its read operations. Repeat for each list.",
           },
+          {
+            name: "--collection",
+            value: "folder",
+            text: "Include a Document Collection by its folder in this home, with the Markdown records in it now and later. Repeat for each one.",
+          },
         ],
         notes: [
           "<canvas> is a folder, an id or a title. dohc canvas list gives each canvas's folder and title.",
           "They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Lists come only when named, and below edit can only be read.",
+          "A Document Collection's records come at the share's level, with their comments and, at edit, their earlier versions. Its fields and views stay yours to change. Its automations, images and other files aren't shared.",
           SHARE_WHO,
         ],
         parse: (input) => {
@@ -3369,11 +3383,13 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
               ? { datasetId: entry }
               : { datasetId: entry.slice(0, at), operationIds: entry.slice(at + 1).split(",") };
           });
+          const collections = allValues(input, "--collection");
           const parsed = ShareCanvasInput.safeParse({
             canvas,
             to: lastValue(input, "--to"),
             level: lastValue(input, "--level"),
             ...(lists.length ? { lists } : {}),
+            ...(collections.length ? { collections } : {}),
           });
           if (!parsed.success)
             return fail(

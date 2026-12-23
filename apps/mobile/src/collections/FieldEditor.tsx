@@ -4,7 +4,7 @@ import { haptics } from "../haptics";
 import { Stack, useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import { X } from "../icons";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text } from "react-native";
+import { Platform, ScrollView, StyleSheet, Text } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
@@ -24,6 +24,7 @@ import { draftOf, editorKind, valueOf, type Draft, type EditorKind } from "./col
 import { recordKey, type WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
+import { SpringPressable } from "../SpringPressable";
 
 // One field of the open record, changed in a sheet: Cancel and Save in its header, as iOS edits a value. Save sends the
 // change and closes the sheet; the record's screen shows it saving, or the Collection's refusal.
@@ -253,7 +254,7 @@ function HeaderButton(props: {
 }) {
   const theme = useTheme();
   return (
-    <Pressable
+    <SpringPressable
       onPress={props.onPress}
       disabled={props.disabled}
       hitSlop={8}
@@ -271,7 +272,7 @@ function HeaderButton(props: {
       >
         {props.label}
       </Text>
-    </Pressable>
+    </SpringPressable>
   );
 }
 

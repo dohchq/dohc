@@ -15,6 +15,7 @@ const mockView = {
     launch: 1,
     liveReload: true,
     visitors: true,
+    temporary: false,
   },
   viewId: "v-1",
   attach: vi.fn(),
@@ -62,12 +63,14 @@ afterEach(() => {
     launch: 1,
     liveReload: true,
     visitors: true,
+    temporary: false,
   };
   mockView.liveReload = false;
   mockView.liveIssue = null;
   mockView.visitor = undefined;
   mockView.toggleLiveReload.mockReset();
   mockView.viewAs.mockReset();
+  mockView.relaunch.mockReset();
   reviewStatus = null;
 });
 
@@ -84,21 +87,29 @@ const ctx = {
   report: vi.fn(),
 } as unknown as CanvasContext;
 
-function renderAppWidget() {
-  return render(
-    <WorkspaceSessionProvider workspaceId="w-1">
-      <WidgetFrame title="Shop" actions={[{ id: "remove", label: "Remove", onSelect: vi.fn() }]}>
+const appWidget = (focused = true) => (
+  <WorkspaceSessionProvider workspaceId="w-1">
+    <article className="cv-card" aria-labelledby="name">
+      <WidgetFrame
+        title={
+          <div className="cv-grip">
+            <span id="name">Shop</span>
+          </div>
+        }
+        actions={[{ id: "remove", label: "Remove", onSelect: vi.fn() }]}
+      >
         <CanvasLive
           ctx={ctx}
           placement={placement}
           expanded={false}
-          focused={true}
+          focused={focused}
           visible={true}
         />
       </WidgetFrame>
-    </WorkspaceSessionProvider>,
-  );
-}
+    </article>
+  </WorkspaceSessionProvider>
+);
+const renderAppWidget = () => render(appWidget());
 
 describe("CanvasLive app mode controls", () => {
   it("exposes Live reload and View as controls in the widget … menu without showing a bar while idle", () => {
@@ -123,37 +134,39 @@ describe("CanvasLive app mode controls", () => {
     expect(mockView.viewAs).toHaveBeenCalledWith("a");
   });
 
-  it("shows the compact mode bar only when Live reload or Visitor Preview is active, and hides Update app while Live reload is on", () => {
+  it("names the visitor with an exit, marks Live reload in the head, and hides Review update while it is on", () => {
     reviewStatus = { status: "changed" };
     const { rerender } = renderAppWidget();
-    expect(screen.getByRole("button", { name: "Update app" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
 
     mockView.liveReload = true;
     mockView.visitor = "a";
-    rerender(
-      <WorkspaceSessionProvider workspaceId="w-1">
-        <WidgetFrame title="Shop" actions={[{ id: "remove", label: "Remove", onSelect: vi.fn() }]}>
-          <CanvasLive
-            ctx={ctx}
-            placement={placement}
-            expanded={false}
-            focused={false}
-            visible={true}
-          />
-        </WidgetFrame>
-      </WorkspaceSessionProvider>,
-    );
+    rerender(appWidget(false));
 
     const bar = screen.getByTestId("canvas-app-mode-bar");
     expect(bar.textContent).toContain("Viewing as Visitor A");
-    expect(bar.textContent).toContain("Live reload on");
-    expect(screen.queryByRole("button", { name: "Update app" })).toBeNull();
+    const mark = screen.getByRole("img", { name: "Live reload on" });
+    expect(mark.title).toBe("Live reload on");
+    expect(mark.closest(".cv-head")).not.toBeNull();
+    // The mark leaves the widget's own name alone.
+    expect(screen.getByRole("article", { name: "Shop" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Review update" })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: "Exit preview" }));
     expect(mockView.viewAs).toHaveBeenCalledWith(undefined);
 
-    fireEvent.click(screen.getByRole("button", { name: "Turn off" }));
+    fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+    fireEvent.click(screen.getByRole("menuitemradio", { name: "Live reload", hidden: true }));
     expect(mockView.toggleLiveReload).toHaveBeenCalledOnce();
+  });
+
+  it("marks an app open for this session only and closes it from the menu", () => {
+    mockView.state = { ...mockView.state, liveReload: false, visitors: false, temporary: true };
+    renderAppWidget();
+    expect(screen.getByRole("img", { name: "This session only" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Close app", hidden: true }));
+    expect(mockView.relaunch).toHaveBeenCalledOnce();
   });
 
   it("leaves a paused reload to the app's banner, keeping the visitor label and Exit preview", () => {
@@ -163,17 +176,17 @@ describe("CanvasLive app mode controls", () => {
     renderAppWidget();
     const bar = screen.getByTestId("canvas-app-mode-bar");
     expect(bar.textContent).toContain("Viewing as Visitor B");
-    expect(bar.textContent).not.toContain("Live reload");
+    expect(screen.queryByRole("img", { name: "Live reload on" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Exit preview" }));
     expect(mockView.viewAs).toHaveBeenCalledWith(undefined);
-    expect(screen.getByRole("button", { name: "Turn off" })).toBeTruthy();
   });
 
-  it("hides the mode bar when live reload is paused for review without visitor preview", () => {
+  it("shows no bar or mark when live reload is paused for review without visitor preview", () => {
     mockView.liveReload = true;
     mockView.liveIssue = { kind: "review" };
     renderAppWidget();
     expect(screen.queryByTestId("canvas-app-mode-bar")).toBeNull();
+    expect(screen.queryByRole("img", { name: "Live reload on" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Widget settings" }));
     expect(screen.getByRole("menuitemradio", { name: "Live reload", hidden: true })).toBeTruthy();
   });

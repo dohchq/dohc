@@ -43,6 +43,7 @@ import {
   type OutboundWebhookDispatchResponse,
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { isShareAccessValue } from "@dohc/security-contract";
+import { sharedCollectionLevel } from "@dohc/security-contract/share-selector";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { isSharedWithMePath, stripWindowsAliasSuffix } from "@dohc/workspace-core";
 import {
@@ -166,6 +167,17 @@ function hasActiveNonOwnerEditGrantForPaths(
     if (fileSide === null) continue;
     if (!("access" in fileSide)) return true;
     if (fileSide.access !== "edit") continue;
+    // At Edit a canvas share also changes the records of the lists it includes.
+    const included = storage.sharedCollections(grant.shareId);
+    if (
+      included &&
+      sourcePaths.some(
+        (_, index) =>
+          sharedCollectionLevel(included.active.map(loosePathKey), looseSources[index]!, "edit") ===
+          "edit",
+      )
+    )
+      return true;
     for (const granted of fileSide.paths) {
       const looseGranted = loosePathKey(granted);
       if (

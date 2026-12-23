@@ -130,6 +130,8 @@ export interface DatasetRunHost {
   generated(datasetId: string): boolean;
   resolves(reference: { datasetId: string; revision: number; revisionSha256: string }): boolean;
   dataGrants(datasetId: string): ReachDatasetGrants;
+  /** Whether people can use the dataset now. An archived one keeps its grants. */
+  active(datasetId: string): boolean;
 }
 
 export interface DatasetAutomationRunDependencies
@@ -160,6 +162,7 @@ export interface DatasetAutomationRunDependencies
         | "collectionPathOf"
         | "isIndexReading"
         | "checkReach"
+        | "serverSends"
       >
     > {
   /** The dataset host; resolves null when it is not open. */

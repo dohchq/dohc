@@ -343,8 +343,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     await test.step("A page edit from the other canvas arrives before the owner's next build", async () => {
       await widget.getByRole("button", { name: "Widget settings" }).click();
       await page.getByRole("menuitemradio", { name: "Live reload", exact: true }).click();
-      const bar = page.getByTestId("canvas-app-mode-bar");
-      await expect(bar).toContainText("Live reload on");
+      await expect(widget.getByRole("img", { name: "Live reload on" })).toBeVisible();
 
       await note.getByText("Bring tea.").click();
       await editor.keyboard.press(process.platform === "darwin" ? "Meta+ArrowRight" : "End");

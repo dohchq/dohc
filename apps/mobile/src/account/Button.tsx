@@ -2,6 +2,7 @@ import { ActivityIndicator, Platform, StyleSheet, Text } from "react-native";
 import { RipplePressable } from "../RipplePressable";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple } from "../touch";
+import { WIDE_GIVE } from "../SpringPressable";
 
 // Connect's full-width buttons: the accent fill for the step to take, or quiet text for the way back.
 export function Button({
@@ -26,6 +27,7 @@ export function Button({
   const ink = quiet ? theme.ink : dim ? theme.subtle : theme.bg;
   return (
     <RipplePressable
+      give={WIDE_GIVE}
       radius={12}
       accessibilityRole="button"
       accessibilityLabel={Platform.OS === "android" ? (busy ?? label) : busy}

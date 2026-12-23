@@ -1,11 +1,12 @@
 // Every socket verb's admission, as a caller sees it. One minimal request per
 // verb goes through the socket's request line in each situation below: a
-// received share, a read-only view, a joined workspace, an agent run, a path
-// that escapes the workspace, and more. Every port answers by throwing
-// `reached:<port>`, so a request admission lets through names the first port
-// its handler reached. socketAdmission.audit.expected.txt records each answer,
-// how the request counts as a tool outcome, and what the handler reached, so a
-// change to admission cannot hide a changed refusal.
+// received share, a read-only view, a canvas someone shared, a joined
+// workspace, an agent run, a private question, a path that escapes the
+// workspace, and more. Every port answers by throwing `reached:<port>`, so a
+// request admission lets through names the first port its handler reached.
+// socketAdmission.audit.expected.txt records each answer, how the request
+// counts as a tool outcome, and what the handler reached, so a change to
+// admission cannot hide a changed refusal.
 import { CLI_PROTOCOL_VERSION, type CliVerb } from "@dohc/cli/protocol";
 import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -24,6 +25,7 @@ import { SOCKET_SAMPLES } from "./socketAdmission.samples.testSupport";
 
 const TOKEN = "a".repeat(64);
 const RUN_SECRET = "b".repeat(64);
+const ASK_SECRET = `ask-${"d".repeat(64)}`;
 const AGENT_SECRET = "c".repeat(64);
 const WORKSPACE_ID = "ws-1";
 const RUN_ID = "run-1";
@@ -31,7 +33,9 @@ const RUN_ID = "run-1";
 type Args = Record<string, unknown>;
 interface Situation {
   cwd: "subfolder" | "root" | "received share" | "outside";
-  view?: "read-only" | "joined";
+  // "canvas" is one canvas shared with you by name, so it builds Personal apps.
+  // One opened from a link does not. "read-only" is any other received share.
+  view?: "read-only" | "canvas" | "joined";
   // "none": every optional port is absent, on the options and the workspace.
   ports?: "none";
   // An agent run in another workspace, one in this workspace that the caller
@@ -42,6 +46,9 @@ interface Situation {
   // unless the situation is unproven. Any other run is an automation's.
   room?: true;
   unproven?: true;
+  // Your agent is answering a private question about this workspace, and is
+  // the caller or not.
+  privateQuestion?: "caller" | "not the caller";
   // The request names its workspace by id, so it runs from the workspace's folder.
   namesWorkspace?: true;
   // A request naming an agent carries that agent's secret unless it sends
@@ -93,6 +100,29 @@ const SITUATIONS: Readonly<Record<string, Situation>> = {
   "received share, workspace named by id": { cwd: "received share", namesWorkspace: true },
   "outside any workspace": { cwd: "outside" },
   "read-only view": { cwd: "root", view: "read-only" },
+  "received canvas": { cwd: "root", view: "canvas" },
+  "received canvas, no optional ports": { cwd: "root", view: "canvas", ports: "none" },
+  "received canvas, agent you run": { cwd: "root", view: "canvas", args: asAgentYouRun },
+  "received canvas, proven agent run": { cwd: "root", view: "canvas", run: "proven" },
+  "received canvas, agent run elsewhere": { cwd: "root", view: "canvas", run: "elsewhere" },
+  "received canvas, Room agent run elsewhere, caller proven": {
+    cwd: "root",
+    view: "canvas",
+    run: "elsewhere",
+    room: true,
+  },
+  "received canvas, private question past its own check": {
+    cwd: "root",
+    view: "canvas",
+    privateQuestion: "caller",
+  },
+  "received canvas, during a private question": {
+    cwd: "root",
+    view: "canvas",
+    privateQuestion: "not the caller",
+  },
+  "own home, private question past its own check": { cwd: "root", privateQuestion: "caller" },
+  "own home, during a private question": { cwd: "root", privateQuestion: "not the caller" },
   "joined workspace": { cwd: "root", view: "joined" },
   "read-only view, no optional ports": { cwd: "root", view: "read-only", ports: "none" },
   "read-only view, proven agent run": { cwd: "root", view: "read-only", run: "proven" },
@@ -375,11 +405,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     rootPath: root,
     readOnly: situation.view !== undefined,
     joined: situation.view === "joined",
-    canvasShareId:
-      situation.view === "read-only" &&
-      ["documentRead", "documentEdit", "fileList", "fileWrite"].includes(verb)
-        ? "share-1"
-        : undefined,
+    canvasShareId: situation.view === "canvas" ? "share-1" : undefined,
   };
   const runHere = situation.run === "here" || situation.run === "proven";
   const roomElsewhere =
@@ -400,7 +426,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
     {
       ...workspace,
       readOnly: workspace.readOnly === true,
-      personalApps: workspace.joined === true,
+      personalApps: workspace.joined === true || situation.view === "canvas",
       signal: undefined,
       connected: undefined,
       run: undefined,
@@ -425,13 +451,29 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
         : null;
     },
     agentRunSlot: (): AgentRunSlot => (runHere ? runSlot : null),
-    anyAgentRun: () => situation.run !== undefined && situation.run !== "ended",
+    anyAgentRun: () =>
+      situation.privateQuestion !== undefined ||
+      (situation.run !== undefined && situation.run !== "ended"),
     // Every run here is a Room's or an automation's.
     anyRoomOrAutomationRun: () => situation.run !== undefined && situation.run !== "ended",
+    anyPrivateQuestion: () => situation.privateQuestion !== undefined,
     anyRoomRun: () => !!situation.room && situation.run !== undefined && situation.run !== "ended",
     agentRunWorkspace: (runId: string) => (runHere && runId === RUN_ID ? WORKSPACE_ID : undefined),
     agentRunBySecret: (secret: string): AgentRunSlot =>
       (runHere || roomElsewhere) && secret === RUN_SECRET ? runSlot : null,
+    // Its own check, which keeps a question to the page or list it is about,
+    // passes everything here, so each answer is what admission does without it.
+    privateAsk: (secret: string) =>
+      situation.privateQuestion !== undefined && secret === ASK_SECRET
+        ? {
+            workspaceId: WORKSPACE_ID,
+            agentId: "agent-1",
+            signal: new AbortController().signal,
+            check: async () => void reached.push("privateAsk.check"),
+            project: (list: unknown) => list,
+            assertCurrent: () => void reached.push("privateAsk.assertCurrent"),
+          }
+        : undefined,
     agentSecretHashes: async (agentId: string) => ({
       hashes: agentId === AGENT_YOU_RUN ? [secretHash(AGENT_SECRET)] : [],
     }),
@@ -473,7 +515,9 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
       protocolVersion: CLI_PROTOCOL_VERSION,
       ...(situation.run === "proven" || situation.run === "ended" || roomElsewhere
         ? { runSecret: RUN_SECRET }
-        : {}),
+        : situation.privateQuestion === "caller"
+          ? { runSecret: ASK_SECRET }
+          : {}),
       ...(situation.namesWorkspace ? { workspaceId: WORKSPACE_ID } : {}),
       ...agentSecret,
       verb,

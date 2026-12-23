@@ -27,6 +27,9 @@ export function listObjectMomentLogRowsByBlob(
     source?: import("../sharedLayout").BlobSource;
     // Leave list folders out before the limit, for a share that leaves them out.
     outsideCanvasLists?: true;
+    // Each historical moment before this position, newest first, instead of
+    // each object's latest: the caller pages past the ones it refuses.
+    everyMomentBefore?: number;
   },
 ): SyncRelayLogRow[] {
   if (input.selectorPaths?.length === 0) return [];
@@ -46,6 +49,7 @@ export function listObjectMomentLogRowsByBlob(
   const outsideListsCondition = input.outsideCanvasLists
     ? `AND ${outsideCanvasListFoldersSql("candidate_moment.path", "candidate_moment.workspace_id")}`
     : "";
+  const everyMoment = input.everyMomentBefore !== undefined;
   const candidateCtes =
     input.semantics === "current-state"
       ? `candidate_objects AS MATERIALIZED (
@@ -80,7 +84,7 @@ export function listObjectMomentLogRowsByBlob(
              LIMIT ?
            )`
       : `candidates AS (
-             SELECT MAX(candidate_moment.relay_seq) AS relay_seq
+             SELECT ${everyMoment ? "candidate_moment.relay_seq" : "MAX(candidate_moment.relay_seq)"} AS relay_seq
              FROM sync_relay_object_moments candidate_moment
              WHERE candidate_moment.workspace_id = ?
                AND candidate_moment.version_id = ?
@@ -88,7 +92,7 @@ export function listObjectMomentLogRowsByBlob(
                ${selectorPathsCondition}
                ${outsideListsCondition}
              ${layoutSourceSql("candidate_moment", input.source)}
-             GROUP BY candidate_moment.object_id
+             ${everyMoment ? "AND candidate_moment.relay_seq < ?" : "GROUP BY candidate_moment.object_id"}
              ORDER BY relay_seq DESC
              LIMIT ?
            )`;
@@ -109,7 +113,9 @@ export function listObjectMomentLogRowsByBlob(
       input.sha256,
       ...(input.semantics === "current-state"
         ? [input.workspaceId, input.versionId, input.workspaceId, input.sha256]
-        : []),
+        : everyMoment
+          ? [input.everyMomentBefore!]
+          : []),
       SHARED_BLOB_CANDIDATE_LIMIT,
     )
     .map(rowToLogRow);
@@ -174,6 +180,33 @@ export function findThreadCreateChannelWireId(
   return undefined;
 }
 
+/** The kind a channel's earliest create claims, or null when that create is malformed. */
+export function channelCreateKind(
+  record: Record<string, unknown>,
+  channelWireId: string,
+): "channel" | "dm" | "agent" | null {
+  // The earliest exact create is authoritative even when malformed; do not
+  // skip forward to a later op that could forge a shareable kind. Require
+  // the engine's basic replay shape and reserved agent-wire/kind invariant
+  // before trusting a human kind; malformed creates resolve permanently
+  // unshareable.
+  if (
+    typeof record.channelId !== "string" ||
+    record.channelId.length === 0 ||
+    typeof record.name !== "string" ||
+    record.name.length === 0 ||
+    typeof record.slug !== "string" ||
+    record.slug.length === 0 ||
+    (record.kind !== "channel" && record.kind !== "dm" && record.kind !== "agent") ||
+    typeof record.createdAtMs !== "number" ||
+    !Number.isFinite(record.createdAtMs) ||
+    (record.kind === "agent") !== (agentIdForChannelWireId(channelWireId) !== null)
+  ) {
+    return null;
+  }
+  return record.kind;
+}
+
 export function findChannelCreateKind(
   storage: StorageContext,
   workspaceId: string,
@@ -204,26 +237,7 @@ export function findChannelCreateKind(
     }
     const record = asRecord(payload);
     if (!record || record.wireId !== channelWireId) continue;
-    // The earliest exact create is authoritative even when malformed; do not
-    // skip forward to a later op that could forge a shareable kind. Require
-    // the engine's basic replay shape and reserved agent-wire/kind invariant
-    // before trusting a human kind; malformed creates resolve permanently
-    // unshareable.
-    if (
-      typeof record.channelId !== "string" ||
-      record.channelId.length === 0 ||
-      typeof record.name !== "string" ||
-      record.name.length === 0 ||
-      typeof record.slug !== "string" ||
-      record.slug.length === 0 ||
-      (record.kind !== "channel" && record.kind !== "dm" && record.kind !== "agent") ||
-      typeof record.createdAtMs !== "number" ||
-      !Number.isFinite(record.createdAtMs) ||
-      (record.kind === "agent") !== (agentIdForChannelWireId(channelWireId) !== null)
-    ) {
-      return null;
-    }
-    return record.kind;
+    return channelCreateKind(record, channelWireId);
   }
   return undefined;
 }

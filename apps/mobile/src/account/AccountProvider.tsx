@@ -188,6 +188,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }),
       pendingSignOuts: pendingSignOuts(kept),
       onSaved: (saved) => cache.preload(saved),
+      currentOwnerHome: () => {
+        const data = openRef.current?.state().data;
+        return data?.role === "owner" ? data.workspaceId : null;
+      },
     }),
   );
   const state = useSyncExternalStore(account.subscribe, account.state);

@@ -1,9 +1,23 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent,
+} from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import {
+  SHARED_COLLECTION_DEFINITION,
+  sharedCollectionOf,
+} from "@dohc/security-contract/share-selector";
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
+import { isCanvasFolder } from "../../canvasFolder";
 import { canvasFolder, workReferences } from "../../canvasLayout";
 import type { ShareAccess } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
@@ -11,7 +25,7 @@ import { OperationPicker, shareableOperations } from "../CollectionPermissionsDi
 import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { dirnameOf, isDatasetDescriptor } from "../path";
+import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
 import {
   activityMovesSources,
   markerId,
@@ -19,6 +33,7 @@ import {
   readRoomWire,
   resolveCardsReporting,
 } from "./canvasStore";
+import type { Source } from "./types";
 
 /** A list the owner included, under the rules they saw when they picked. */
 export type ListPick = {
@@ -29,12 +44,31 @@ export type ListPick = {
 export type Picked = Readonly<Record<string, ListPick>>;
 export type CanvasListsRead = ReturnType<typeof useCanvasShareLists>;
 
+/** A Document Collection on the canvas, by its folder, with its records' names. */
+export type DocumentList = {
+  path: string;
+  name: string;
+  records: readonly string[];
+  /** The list has automations, which a record someone changes can start. */
+  automated?: true;
+};
+
 /**
- * The lists of this home with a widget on the canvas, each a Data Collection.
+ * The lists of this home with a widget on the canvas: Data Collections, and
+ * Document Collections, whose records are the files directly in their folder.
  * Another owner's list, received under shared-with-me, can't come with it.
  * The Room's wire id follows the canvas's chats and layout while the sheet is open.
  */
 const NO_LISTS: readonly DatasetDescription[] = [];
+const NO_COLLECTIONS: readonly DocumentList[] = [];
+
+// The folder whose list a file widget shows, when this home can share it.
+function collectionFolderOf(source: Source): string | null {
+  if (source.kind !== "file" || basenameOf(source.path) !== SHARED_COLLECTION_DEFINITION)
+    return null;
+  const folder = dirnameOf(source.path);
+  return folder && !isCanvasFolder(folder) && !isSharedWithMePath(folder) ? folder : null;
+}
 
 export function useCanvasShareLists(workspaceId: string, canvasId: string | null) {
   const session = useWorkspaceSession();
@@ -63,9 +97,14 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       signal.throwIfAborted();
       // File references can point inside a list folder, which the relay leaves out.
       const folder = canvasFolder(canvasId!);
-      const checkFiles = [...sources.values()].some(
-        (s) => s.kind === "file" && s.path.startsWith(folder + "/"),
-      );
+      const placed = new Set<string>();
+      for (const source of sources.values()) {
+        const list = collectionFolderOf(source);
+        if (list) placed.add(list);
+      }
+      const checkFiles =
+        placed.size > 0 ||
+        [...sources.values()].some((s) => s.kind === "file" && s.path.startsWith(folder + "/"));
       const listing = checkFiles
         ? await bridge()
             .listWorkspaceFiles({ workspaceId, allowCached: true })
@@ -83,6 +122,14 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         if (isDatasetDescriptor(normalized) || normalized.endsWith("/collection.yaml"))
           listFolders.add(dirnameOf(normalized));
       }
+      const collections = policy
+        ? documentLists(
+            [...placed],
+            (listing?.files ?? [])
+              .map((file) => file.path)
+              .filter((path) => policy(path).visibility !== "hidden"),
+          )
+        : [];
       const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
       // Sync can report activity during the share check without changing any widget.
       // Pin the layout, its resolved sources and the rules behind the offered actions.
@@ -93,12 +140,14 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         lists.map((list) => [list.datasetId, list.revision, list.revisionSha256, !!list.archived]),
         listing?.visibility,
         [...listFolders].sort(),
+        collections,
       ]);
       return {
         inventory: { cards: layout.cards, sources, unread, policy, listFolders },
         signature,
         hash,
         lists,
+        collections,
         missed:
           missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
@@ -155,6 +204,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   return {
     inventory: unavailable ? undefined : query.value?.inventory,
     lists: query.value?.lists ?? NO_LISTS,
+    collections: query.value?.collections ?? NO_COLLECTIONS,
     missed: !!query.value?.missed || unavailable,
     retry,
     /** The lists are being read, as again after a refusal. */
@@ -179,6 +229,32 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       return wire;
     },
   };
+}
+
+/** The lists in `folders` that `files` hold, each with the records a share would bring. */
+export function documentLists(folders: readonly string[], files: readonly string[]) {
+  const records = new Map<string, string[]>();
+  const defined = new Set<string>();
+  const automated = new Set<string>();
+  for (const path of files) {
+    if (basenameOf(path) === "automations.yaml") automated.add(dirnameOf(path));
+    const folder = sharedCollectionOf(folders, path);
+    if (folder === null) continue;
+    if (basenameOf(path) === SHARED_COLLECTION_DEFINITION) defined.add(folder);
+    else {
+      const names = records.get(folder);
+      if (names) names.push(fileDisplayName(path));
+      else records.set(folder, [fileDisplayName(path)]);
+    }
+  }
+  return folders
+    .filter((path) => defined.has(path))
+    .map((path): DocumentList => ({
+      path,
+      name: basenameOf(path),
+      records: (records.get(path) ?? []).sort((a, b) => a.localeCompare(b)),
+      ...(automated.has(path) ? { automated: true as const } : {}),
+    }));
 }
 
 /** The actions each list offers at this level: below Edit, only reads. */
@@ -232,6 +308,15 @@ export function includedLists(
   );
 }
 
+// Opening or closing a picker can move a button or checkbox label under a
+// second click. Cancel the label's native activation too.
+function onlyFirstClick(event: MouseEvent) {
+  if (event.detail > 1) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
 /** Why a list offers nothing at this level, said in one line. */
 function nothingOffered(dataset: DatasetDescription) {
   return shareableOperations(dataset).length
@@ -239,8 +324,61 @@ function nothingOffered(dataset: DatasetDescription) {
     : "It has no actions you can share.";
 }
 
+const RECORD_ACCESS: Record<ShareAccess, string> = {
+  view: "They can read the records and their comments.",
+  comment: "They can read the records and comment on them.",
+  edit: "They can add, change and delete records, and see earlier versions.",
+};
+const FIRST_RECORDS = 5;
+
+// What including this list sends, before it's sent: which files, and what stays.
+function DocumentListReach({ list, access }: { list: DocumentList; access: ShareAccess }) {
+  const [all, setAll] = useState(false);
+  const { records } = list;
+  const shown = all ? records : records.slice(0, FIRST_RECORDS);
+  const more = records.length - FIRST_RECORDS;
+  return (
+    <div
+      data-testid={`canvas-share-collection-reach-${list.path}`}
+      className="flex flex-col gap-1 pl-3 text-[12px] leading-4 text-muted"
+    >
+      <p className="m-0 wrap-anywhere">
+        {records.length === 0 ? (
+          "No records yet. Any added later are shared."
+        ) : (
+          <>
+            {records.length === 1 ? "1 record" : `${records.length} records`}, and any added later:{" "}
+            <span className="text-ink">{shown.join(", ")}</span>
+          </>
+        )}{" "}
+        {more > 0 ? (
+          <button
+            type="button"
+            className="text-ink underline underline-offset-2"
+            aria-expanded={all}
+            onClick={() => setAll(!all)}
+          >
+            {all ? "Show fewer" : `Show ${more} more`}
+          </button>
+        ) : null}
+      </p>
+      <p className="m-0">
+        {RECORD_ACCESS[access]} Only you change its fields and views. Automations, images and other
+        files in {list.name} stay private.
+        {access === "edit" && list.automated
+          ? " Records they change can run its automations."
+          : null}
+      </p>
+    </div>
+  );
+}
+
 export function CanvasShareLists(props: {
   lists: readonly DatasetDescription[];
+  collections: readonly DocumentList[];
+  /** The folders of the Document Collections the owner includes. */
+  pickedFolders: readonly string[];
+  onPickFolder: (path: string, include: boolean) => void;
   missed: boolean;
   onRetry: () => void;
   access: ShareAccess;
@@ -249,7 +387,7 @@ export function CanvasShareLists(props: {
   onPick: (dataset: DatasetDescription, operationIds: string[] | null) => void;
 }) {
   const heading = useId();
-  if (!props.lists.length && !props.missed) return null;
+  if (!props.lists.length && !props.collections.length && !props.missed) return null;
   const shown = pickedAt(props.lists, props.picked, props.access);
   return (
     <section aria-labelledby={heading} className="flex flex-col gap-2">
@@ -272,14 +410,7 @@ export function CanvasShareLists(props: {
           <div
             key={datasetId}
             data-testid={`canvas-share-list-${datasetId}`}
-            onClickCapture={(event) => {
-              // Opening or closing a picker can move a button or checkbox label
-              // under a second click. Cancel the label's native activation too.
-              if (event.detail > 1) {
-                event.preventDefault();
-                event.stopPropagation();
-              }
-            }}
+            onClickCapture={onlyFirstClick}
             className="flex flex-col gap-2"
           >
             <div className="flex items-center gap-2 text-[13px]">
@@ -319,6 +450,34 @@ export function CanvasShareLists(props: {
                 />
               </div>
             ) : null}
+          </div>
+        );
+      })}
+      {props.collections.map((list) => {
+        const included = props.pickedFolders.includes(list.path);
+        const label = included ? "Leave out" : "Include";
+        return (
+          <div
+            key={list.path}
+            data-testid={`canvas-share-collection-${list.path}`}
+            onClickCapture={onlyFirstClick}
+            className="flex flex-col gap-2"
+          >
+            <div className="flex items-center gap-2 text-[13px]">
+              <span title={list.path} className="min-w-0 flex-1 truncate text-ink">
+                {list.name}
+              </span>
+              {included ? null : <span className="text-[12px] text-muted">Not shared</span>}
+              <SecondaryButton
+                size="compact"
+                disabled={props.disabled}
+                aria-label={`${label} ${list.name}`}
+                onClick={() => props.onPickFolder(list.path, !included)}
+              >
+                {label}
+              </SecondaryButton>
+            </div>
+            {included ? <DocumentListReach list={list} access={props.access} /> : null}
           </div>
         );
       })}

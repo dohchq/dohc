@@ -47,7 +47,7 @@ function fixture(
     webhookStops?: (
       workspaceId: string,
       paths: readonly string[],
-      options: { pushed: true },
+      options: { pushed: true; collections?: readonly string[] },
     ) => Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown">;
     /** Who main lists as able to edit, for a share's automation check. */
     roster?: ReachRoster;
@@ -367,6 +367,29 @@ describe("checking what a share would pause", () => {
     });
     expect(f.pushRecorded).toHaveBeenCalledTimes(1);
     expect(webhookStops).toHaveBeenCalledWith(WORKSPACE_ID, ["Trip"], { pushed: true });
+  });
+
+  it("asks about the automations and webhooks on the lists of files a canvas includes", async () => {
+    const webhookStops = vi.fn(async () => []);
+    const f = fixture({ webhookStops });
+    const share = {
+      paths: ["canvas-11111111-2222-4333-8444-555555555555"],
+      collections: ["Trip"],
+      recipientEmail: "ana@dohc.test",
+    };
+    await expect(
+      f.call(CHANNELS.automationShareImpact, { ...share, access: "view" }),
+    ).resolves.toEqual({ stops: [] });
+    await f.call(CHANNELS.automationShareImpact, { ...share, access: "edit" });
+    expect(f.shareImpact).toHaveBeenCalledWith(
+      { ...share, versionId: null, access: "edit" },
+      expect.anything(),
+    );
+    expect(webhookStops).toHaveBeenCalledWith(
+      WORKSPACE_ID,
+      ["canvas-11111111-2222-4333-8444-555555555555"],
+      { pushed: true, collections: ["Trip"] },
+    );
   });
 });
 

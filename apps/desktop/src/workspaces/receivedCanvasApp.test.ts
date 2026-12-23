@@ -75,9 +75,10 @@ function fixture() {
     currentView: () => view,
     send,
   };
+  const onCrash = vi.fn();
   const launch = async () => {
     const selected = await receivedCanvasApp(input);
-    const session = await selected!.launch();
+    const session = await selected!.launch(onCrash);
     launches.push(session);
     const { origin, hash } = new URL(session.url);
     const post = (route: string, body: unknown, proof?: string) =>
@@ -93,7 +94,7 @@ function fixture() {
     const enter = () => post("/session", { handoff: hash.slice(1) });
     return { session, origin, post, enter };
   };
-  return { manifest, view, input, send, launch };
+  return { manifest, view, input, send, launch, onCrash };
 }
 
 it("rejects another account, relay, ended grant, membership and changed share before reading", async () => {
@@ -118,7 +119,7 @@ it("rejects another account, relay, ended grant, membership and changed share be
   expect(f.send).not.toHaveBeenCalled();
   const selected = await receivedCanvasApp(f.input);
   f.view.shareId = "two";
-  await expect(selected!.launch()).rejects.toThrow();
+  await expect(selected!.launch(f.onCrash)).rejects.toThrow();
   expect(f.send).toHaveBeenCalledOnce();
 });
 
@@ -126,15 +127,17 @@ it("rejects a damaged built file and rechecks a selected build at the one-use ha
   const f = fixture();
   const selected = await receivedCanvasApp(f.input);
   f.send.mockResolvedValueOnce(new Response(Buffer.alloc(source.length)));
-  await expect(selected!.launch()).rejects.toThrow("digest mismatch");
-  const { enter } = await f.launch();
+  await expect(selected!.launch(f.onCrash)).rejects.toThrow("digest mismatch");
+  const { enter, session } = await f.launch();
   f.manifest.accessRevision = "d".repeat(64);
   expect((await enter()).status).toBe(404);
+  // The page has spent its one handoff, so the widget hears now and not at the next 15 s check.
+  expect(session.ended.reason).toBe("needs-approval");
 });
 
 it("runs a restricted local session with grant-bound query, upload and file, and rechecks resume", async () => {
   const f = fixture();
-  const { origin, enter, post } = await f.launch();
+  const { session, origin, enter, post } = await f.launch();
   const tab = await fetch(origin + "/bootstrap");
   expect(tab.headers.get("content-security-policy")).toContain("connect-src 'self'");
   expect(tab.headers.get("content-security-policy")).not.toContain("https:");
@@ -195,8 +198,10 @@ it("runs a restricted local session with grant-bound query, upload and file, and
   );
   expect(f.send).toHaveBeenCalledTimes(calls);
   f.manifest.accessRevision = "d".repeat(64);
-  expect((await post("/resume", {}, proof)).status).toBe(404);
   expect((await post("/backend", invoke, proof)).ok).toBe(false);
+  expect(session.isAlive()).toBe(true);
+  expect((await post("/resume", {}, proof)).status).toBe(404);
+  expect(session.ended.reason).toBe("needs-approval");
 });
 
 it.each([
@@ -249,6 +254,15 @@ it("keeps a write retryable when the connection drops or its answer is cut short
   expect((await post("/backend", invoke, proof)).status).toBe(200);
   for (const [, init] of f.send.mock.calls.slice(-3))
     expect(JSON.parse(String(init.body)).idempotencyKey).toBe(invoke.idempotencyKey);
+});
+
+it("reports that the app stopped without its error, which can name private data", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  const crash = { op: "host.crashed", message: "Error: Ana owes 40" };
+  expect(await (await post("/host", crash, proof)).json()).toEqual({ recorded: true });
+  expect(f.onCrash.mock.calls).toEqual([[]]);
 });
 
 it("drops a held response and ends the launch when the signed-in account changes", async () => {

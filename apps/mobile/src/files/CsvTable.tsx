@@ -3,7 +3,6 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { memo, useCallback, useMemo, useState } from "react";
 import {
   FlatList,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -18,6 +17,7 @@ import { useShowToast } from "../notices/Toast";
 import { useTheme, type Theme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { ParsedCsv } from "./csvParse";
+import { SpringPressable } from "../SpringPressable";
 
 const LINE = 20;
 const PAD_Y = 12;
@@ -113,7 +113,7 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
           <Text selectable numberOfLines={3} style={[styles.selectedText, { color: theme.ink }]}>
             {selected}
           </Text>
-          <Pressable
+          <SpringPressable
             onPress={() => copy(selected)}
             android_ripple={ripple(theme, true)}
             accessibilityRole="button"
@@ -121,8 +121,8 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
             style={({ pressed }) => [styles.barAction, pressOpacity(pressed)]}
           >
             <Copy size={16} color={theme.ink} strokeWidth={2} />
-          </Pressable>
-          <Pressable
+          </SpringPressable>
+          <SpringPressable
             onPress={() => setSelected(null)}
             android_ripple={ripple(theme, true)}
             accessibilityRole="button"
@@ -130,7 +130,7 @@ export function CsvTable({ parsed }: { parsed: ParsedCsv }) {
             style={({ pressed }) => [styles.barAction, pressOpacity(pressed)]}
           >
             <X size={16} color={theme.muted} strokeWidth={2} />
-          </Pressable>
+          </SpringPressable>
         </View>
       ) : null}
       {parsed.truncated ? (

@@ -7,6 +7,7 @@ import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ComposerBar } from "./revealAboveComposer";
+import { WIDE_GIVE } from "../SpringPressable";
 
 export type Lane = "posts" | "chat";
 
@@ -22,6 +23,7 @@ export function LaneSwitch({ lane, onChoose }: { lane: Lane; onChoose(lane: Lane
         {LANES.map((value) => (
           <View key={value} style={styles.tab}>
             <RipplePressable
+              give={WIDE_GIVE}
               radius={7}
               clipStyle={styles.segmentWrap}
               hitSlop={{ top: 8, bottom: 8 }}

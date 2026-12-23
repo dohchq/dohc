@@ -625,6 +625,44 @@ describe("lists inside a shared canvas", () => {
     expect(run(withFolders([`${CANVAS}/STOCK`], canvasShare()))).toEqual(steps.map(() => allowed));
   });
 
+  it("counts whoever a share lets change an included list's records as an editor of code kept in one", () => {
+    const tasks = { path: "Tasks", name: "Tasks" };
+    const runs = [http, change(tasks), change(trip)];
+    const includes = (access: "view" | "edit", collections = [tasks.path]) => {
+      const shared = canvasShare([CANVAS], access);
+      return withFolders([], { ...shared, files: { ...shared.files!, collections } });
+    };
+    const verdicts = (roster: ReachRoster, codeFile?: string) =>
+      checkAutomationReach(roster, {
+        id: "a",
+        collection: tasks,
+        codeFiles: codeFile ? [codeFile] : [],
+        steps: runs,
+      }).map((verdict) => verdict.allowed);
+    const all = [true, true, true];
+    // They can view and change the list, and nothing outside it.
+    expect(verdicts(includes("edit"), "Tasks/code.md")).toEqual([false, true, false]);
+    expect(verdicts(includes("edit"), "tasks/Code.MD")).toEqual([false, true, false]);
+    expect(verdicts(includes("edit"))).toEqual(all);
+    for (const kept of ["Tasks/code.js", "Tasks/lib/code.md", "Tasks/collection.yaml"])
+      expect(verdicts(includes("edit"), kept), kept).toEqual(all);
+    expect(verdicts(includes("view"), "Tasks/code.md")).toEqual(all);
+    expect(verdicts(includes("edit", ["Contacts"]), "Tasks/code.md")).toEqual(all);
+    expect(
+      shareImpactOf(
+        withFolders([]),
+        {
+          paths: [CANVAS],
+          versionId: null,
+          collections: [tasks.path],
+          access: "edit",
+          recipientEmail: ana.email,
+        },
+        [{ id: "a", collection: tasks, codeFiles: ["Tasks/code.md"], steps: runs }],
+      ).map(({ step }) => step),
+    ).toEqual([0, 2]);
+  });
+
   it("keeps a folder that once held a list left out, from the server's history alone", () => {
     // Stock's automation runs code kept in a folder that held a list once and
     // holds none now. The server's history still names it, so the recipient

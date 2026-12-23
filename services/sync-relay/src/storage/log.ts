@@ -52,6 +52,7 @@ import {
 import { MESSAGE_TOMBSTONE_OP_KIND, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
 import { stableJsonStringify } from "../canonicalJson";
 import { recordChatMessageAlerts } from "./chatMessageAlerts";
+import { endReplacedCollections } from "./sharedCollections";
 import { NO_LIVE_AUTHORITY } from "../relayWriteChanges";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { deletedAppendDigests, tombstoneForDeletedAppend } from "./messageDeletes";
@@ -526,6 +527,7 @@ export function appendLogBatchInTransaction(
         isOwnerSaveOfUnhostedNote(storage, ownerSave)
       );
     };
+    let landed: string | null = null;
     if (op.opKind === "moment.append") {
       const resolved = objectPathFromMomentPayload(op.payloadJson);
       if (resolved) {
@@ -542,6 +544,7 @@ export function appendLogBatchInTransaction(
       // proposal's base resolves to at accept.
       const moment = objectMomentFromMomentPayload(op.payloadJson);
       if (moment) {
+        if (moment.versionId === "main") landed = moment.path;
         updateWorkReferenceScopes(
           storage,
           input.workspaceId,
@@ -605,6 +608,8 @@ export function appendLogBatchInTransaction(
       accessRulesChanged = true;
       pauseIncomingWebhooksForWorkspaceSharesInTx(storage, input.workspaceId, closedAtMs);
     }
+    if (landed !== null)
+      endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
   }
   // Applying a folder marker charges its folder's rule span, which the check above
   // couldn't count. A batch that took the workspace over rolls back.

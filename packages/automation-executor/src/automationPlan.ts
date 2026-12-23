@@ -1513,6 +1513,26 @@ function boundScope(bound: ReadonlyMap<string, Bound>): JsonObject {
  */
 export function namesUsed(step: AutomationStep): ReadonlySet<string> | "all" {
   if (step.kind === "run" || step.kind === "run-file") return "all";
+  const names = new Set<string>();
+  // Every name, a function's own parameters too: reading one result too many
+  // costs a read, and one too few would leave it out. A formula that is not
+  // one expression fails when it runs, and says why.
+  for (const source of formulasIn(step) ?? []) {
+    const parsed = parseFormula(source);
+    if (parsed !== null) for (const name of namesRead(parsed)) names.add(name);
+  }
+  if (step.kind === "set" && step.records !== null) names.add(step.records);
+  return names;
+}
+
+/** A formula as one parsed expression, or null when it is not one. */
+export function parseFormula(source: string): Expression | null {
+  return isOneExpression(source) ? parseExpressionAt(source, 0, { ecmaVersion: "latest" }) : null;
+}
+
+/** Every formula a step evaluates, or null for code, which can read anything. */
+export function formulasIn(step: AutomationStep): string[] | null {
+  if (step.kind === "run" || step.kind === "run-file") return null;
   const sources: string[] = [];
   const formulas = (values: readonly AutomationValue[]) => {
     for (const value of values) if (isFormula(value)) sources.push(value.expression);
@@ -1545,17 +1565,7 @@ export function namesUsed(step: AutomationStep): ReadonlySet<string> | "all" {
         if (part.kind === "expression") sources.push(part.expression);
       if (step.kind === "notify") formulas(step.to);
   }
-  const names = new Set<string>();
-  // Every name, a function's own parameters too: reading one result too many
-  // costs a read, and one too few would leave it out. A formula that is not
-  // one expression fails when it runs, and says why.
-  for (const source of sources) {
-    if (isOneExpression(source))
-      for (const name of namesRead(parseExpressionAt(source, 0, { ecmaVersion: "latest" })))
-        names.add(name);
-  }
-  if (step.kind === "set" && step.records !== null) names.add(step.records);
-  return names;
+  return sources;
 }
 
 /** An automation's bindings by name: which step makes each, as runs count steps. */
@@ -1814,6 +1824,8 @@ export type PlannedEffect =
       name: string;
       /** A formula named the person, so their reach is checked once the plan names them. */
       byFormula?: boolean;
+      /** The person's operations on the list read everything in it when it was written. */
+      readInList?: true;
     }
   /** A dataset action to run, by name, with its input as the formulas gave it. */
   | { kind: "invoke"; operation: string; input: JsonObject }

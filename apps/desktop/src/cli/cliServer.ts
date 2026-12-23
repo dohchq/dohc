@@ -144,6 +144,7 @@ import {
   type VersionResolution,
 } from "@dohc/cli/protocol";
 import { versionNameRefusal } from "../ipc/errorWords";
+import { versionFilesWords } from "./versionFilesWords";
 import { nextStepWords } from "../ipc/bridgeContract";
 import { renderThreadMarkdown } from "@dohc/cli/thread-markdown";
 import { collectionVersionError } from "@dohc/workspace-contracts/collection";
@@ -194,6 +195,7 @@ import {
   type KeptCopySaveResult,
   type RetainedCopiesDeleteResult,
   type RetainedCopiesListResult,
+  VersionFilesError,
 } from "@dohc/workspace-engine-client";
 import type { AwaitableAgentDispatchStore } from "../agents/awaitableAgentDispatchStore";
 import type { ChatDispatchService, QuietRunRefusal } from "../agents/chatDispatchService";
@@ -928,6 +930,8 @@ export interface CliServerOptions {
   anyAgentRun(): boolean;
   // Whether a Room run or an automation-chained run is active in any workspace.
   anyRoomOrAutomationRun(): boolean;
+  // Whether your agent is answering a private question on this computer.
+  anyPrivateQuestion(): boolean;
   // Whether a Room's run is active in any workspace on this computer.
   anyRoomRun(): boolean;
   // The driver of canvas web pages, once the windows can show them.
@@ -2973,6 +2977,7 @@ async function dispatchWorkspace(
         to: request.args.to,
         level: request.args.level,
         ...(request.args.lists ? { lists: request.args.lists } : {}),
+        ...(request.args.collections ? { collections: request.args.collections } : {}),
       });
     case "shareLevel":
     case "shareEnd": {
@@ -3829,7 +3834,7 @@ async function dispatchWorkspace(
         const version =
           all.find((candidate) => candidate.name === name) ??
           all.find((candidate) => candidate.id === name);
-        return { version, activeVersionId };
+        return { version, active: all.find((candidate) => candidate.id === activeVersionId) };
       };
       const unknown = (name: string) => ({
         ok: false as const,
@@ -3874,21 +3879,41 @@ async function dispatchWorkspace(
                   ok: false as const,
                   reason: "dohc can't use that name. Choose another name.",
                 };
+              if (error instanceof VersionFilesError) {
+                const { active } = await named(name);
+                const reason = versionFilesWords(
+                  error.outcome,
+                  error.versionMade ? "created" : "create",
+                  name,
+                  error.outcome.kind === "blocked" && active ? active.name : null,
+                );
+                return { ok: false as const, reason };
+              }
               return pathFreeFailure(error, `dohc could not create the version ${name}.`);
             }
           }
           case "versionSwitch": {
-            const { version, activeVersionId } = await named(request.args.version);
+            const { version, active } = await named(request.args.version);
             if (!version) return unknown(request.args.version);
-            const changed =
-              version.id === activeVersionId
-                ? { changedFileCount: 0 }
-                : await versions.switch(version.id);
-            return {
-              ok: true as const,
-              version: { id: version.id, name: version.name },
-              changedFileCount: changed.changedFileCount,
-            };
+            try {
+              // Also for the active version: its last switch may have left
+              // files unwritten.
+              const { changedFileCount } = await versions.switch(version.id);
+              return {
+                ok: true as const,
+                version: { id: version.id, name: version.name },
+                changedFileCount,
+              };
+            } catch (error) {
+              if (!(error instanceof VersionFilesError)) throw error;
+              const reason = versionFilesWords(
+                error.outcome,
+                "switch",
+                version.name,
+                active && active.id !== version.id ? active.name : null,
+              );
+              return { ok: false as const, reason };
+            }
           }
           case "versionMerge":
           case "versionUpdate": {

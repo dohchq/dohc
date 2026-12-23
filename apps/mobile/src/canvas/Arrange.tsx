@@ -33,6 +33,7 @@ import { shownCards, type ConnectedCanvas } from "./connected/model";
 import { AddWidget } from "./AddWidget";
 import type { useCanvasSources } from "./sources/useCanvasSources";
 import { widgetInfo, widgetBackground } from "./Widget";
+import { SpringPressable } from "../SpringPressable";
 
 type Props = {
   canvas: Extract<ConnectedCanvas, { status: "ready" }>;
@@ -342,7 +343,7 @@ export default function Arrange(props: Props) {
     disabled = false,
     active = false,
   ) => (
-    <Pressable
+    <SpringPressable
       accessibilityRole="button"
       accessibilityLabel={label}
       accessibilityState={active ? { selected: true } : undefined}
@@ -356,7 +357,7 @@ export default function Arrange(props: Props) {
       ]}
     >
       <Icon size={21} color={active ? theme.bg : disabled ? theme.outline : theme.ink} />
-    </Pressable>
+    </SpringPressable>
   );
   const nudge = (x: number, y: number) => {
     if (!selected) return;

@@ -4,21 +4,13 @@ import type { BarcodeScanningResult } from "expo-camera";
 import { haptics } from "../haptics";
 import { CameraOff } from "../icons";
 import { useEffect, useState } from "react";
-import {
-  AppState,
-  Linking,
-  Modal,
-  Platform,
-  Pressable,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { AppState, Linking, Modal, Platform, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { Button } from "./Button";
 import { cameraAccess, scanReader } from "./scan";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { SpringPressable } from "../SpringPressable";
 
 type Camera = typeof import("expo-camera");
 
@@ -134,7 +126,7 @@ function ScanContent({
       ]}
     >
       <View style={styles.header}>
-        <Pressable
+        <SpringPressable
           accessibilityRole="button"
           onPress={onClose}
           hitSlop={8}
@@ -142,7 +134,7 @@ function ScanContent({
           style={({ pressed }) => [styles.cancel, pressOpacity(pressed)]}
         >
           <Text style={[styles.cancelLabel, { color: theme.ink }]}>{confirmWords.cancel}</Text>
-        </Pressable>
+        </SpringPressable>
       </View>
       {step.kind === "opening" || step.kind === "scanning" ? (
         <>

@@ -55,7 +55,8 @@
 //!   switch can probe from disk. An empty file needs no blob but is known only
 //!   against an empty preimage: a writer that truncated the file is still
 //!   writing. On Windows a file another handle still has open for writing is
-//!   never known.
+//!   never known. A version switch does not move such a file: its job waits
+//!   until the file closes.
 //! - A known POSIX file gets an ordinary retained row before the job ends.
 //!   Recovery rebuilds lost rows from staged names. Windows deletes it while
 //!   inspection denies write sharing. Any
@@ -646,7 +647,7 @@ pub enum ProjectionTargetStamp {
 
 /// A projection probe bound to one canonical workspace root.
 pub struct ProjectionProbe {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl ProjectionProbe {
@@ -663,6 +664,10 @@ impl ProjectionProbe {
     }
     pub fn stored_under_other_spelling(&self, rel: &str) -> bool {
         crate::reconcile::stored_spelling_in(&self.root, rel).is_some()
+    }
+    /// [`crate::may_share_entry`] below this root.
+    pub fn may_share_entry(&self, a: &str, b: &str) -> bool {
+        crate::reconcile::may_share_entry_in(&self.root, &self.root.join(a), &self.root.join(b))
     }
 }
 
@@ -740,14 +745,9 @@ fn probe_projection_target_in(
     if !existing_ancestor_is_contained(canonical_root, &target) {
         return ProjectionTargetState::UntrackedContent;
     }
-    // Read each file up to the cap capture owns it under: text up to the text
-    // cap, anything else up to the binary cap. A larger file reads untracked.
+    // A file over its cap reads untracked.
     let text_media = is_text_media_type(media_type_for_path(rel), rel);
-    let cap = match kind {
-        ProjectionTargetKind::Plaintext if text_media => MAX_CAPTURE_TEXT_BYTES,
-        ProjectionTargetKind::Plaintext => MAX_CAPTURE_BINARY_BYTES,
-        ProjectionTargetKind::Secret => MAX_CAPTURE_TEXT_BYTES,
-    };
+    let cap = capture_cap(rel, kind);
     if metadata.len() > cap {
         return ProjectionTargetState::UntrackedContent;
     }
@@ -780,6 +780,17 @@ fn probe_projection_target_in(
             }
             Err(_) => ProjectionTargetState::UntrackedContent,
         },
+    }
+}
+
+/// The size capture owns a file up to: text up to the text cap, anything else
+/// up to the binary cap.
+pub(crate) fn capture_cap(rel: &str, kind: ProjectionTargetKind) -> u64 {
+    match kind {
+        ProjectionTargetKind::Plaintext if !is_text_media_type(media_type_for_path(rel), rel) => {
+            MAX_CAPTURE_BINARY_BYTES
+        }
+        ProjectionTargetKind::Plaintext | ProjectionTargetKind::Secret => MAX_CAPTURE_TEXT_BYTES,
     }
 }
 
@@ -820,7 +831,7 @@ pub fn write_precondition_sha256(
     })
 }
 
-fn existing_ancestor_is_contained(root: &Path, target: &Path) -> bool {
+pub(crate) fn existing_ancestor_is_contained(root: &Path, target: &Path) -> bool {
     let mut candidate = Some(target);
     while let Some(path) = candidate {
         match std::fs::canonicalize(path) {
@@ -2633,6 +2644,21 @@ fn stage_target(
             if !metadata.is_file() || metadata_is_reparse_point(&metadata) {
                 return Ok(Attempt::Done(Some(false)));
             }
+            // Kept open until the file has moved, so nothing opens it to
+            // write in between.
+            #[cfg(windows)]
+            let _no_writer = if job.job_id.starts_with("version-switch-mat_") {
+                match open_displaced(target) {
+                    Ok(file) => Some(file),
+                    Err(err) if err.kind() == ErrorKind::NotFound => {
+                        return Ok(Attempt::Done(None));
+                    }
+                    Err(err) if is_transient_lock(&err) => return Ok(Attempt::Locked(err)),
+                    Err(err) => return Err(MaterializeError::io(target, &err)),
+                }
+            } else {
+                None
+            };
             if write {
                 match reads.check(target, &preimage)? {
                     TargetHolds::Expected => {}
@@ -4950,7 +4976,7 @@ pub fn creation_segment_is_safe(segment: &str) -> bool {
 
 /// Resolve a workspace-relative forward-slash path to an absolute target under
 /// `root`, rejecting escapes, absolute inputs, and path-floor entries.
-fn resolve_target(root: &Path, rel: &str) -> Result<PathBuf, MaterializeError> {
+pub(crate) fn resolve_target(root: &Path, rel: &str) -> Result<PathBuf, MaterializeError> {
     if rel.is_empty() || is_excluded_file(rel) || crate::policy::is_shared_with_me_path(rel) {
         return Err(MaterializeError::UnsafeTargetPath);
     }
@@ -5042,7 +5068,10 @@ pub fn ensure_target_symlink_free(root: &Path, target: &Path) -> Result<(), Mate
     walk_target_components(root, target, reject_link_or_reparse)
 }
 
-fn projection_has_file_ancestor(root: &Path, target: &Path) -> Result<bool, MaterializeError> {
+pub(crate) fn projection_has_file_ancestor(
+    root: &Path,
+    target: &Path,
+) -> Result<bool, MaterializeError> {
     let mut blocked = false;
     walk_target_components(root, target, |path| {
         if blocked {
@@ -6243,7 +6272,7 @@ fn resolve_replace_exhaustion(
 /// denial std maps such handles to). A non-transient error is returned at once.
 /// EPERM on Unix is not a lock: a macOS privacy refusal or an immutable file
 /// does not clear while dohc waits.
-fn is_transient_lock(err: &std::io::Error) -> bool {
+pub(crate) fn is_transient_lock(err: &std::io::Error) -> bool {
     if cfg!(unix) && err.raw_os_error() == Some(1) {
         return false;
     }

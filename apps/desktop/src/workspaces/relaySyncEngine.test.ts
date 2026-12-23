@@ -43,6 +43,7 @@ function pullResult(
     applied: 0,
     skipped: 0,
     conflictsOpened: 0,
+    refetched: false,
     fastForwardedPaths: [],
     nextCursor: 0,
     ...overrides,
@@ -77,6 +78,7 @@ function capture(): WorkspaceEngineCapture {
     mergeVersionIntoMain: vi.fn(),
     listOpenConflicts: vi.fn(),
     countOpenConflicts: vi.fn(async () => 0),
+    combineCanvasLayouts: vi.fn(async () => 0),
     resolveConflict: vi.fn(),
     listMoments: vi.fn(),
     readMoment: vi.fn(),
@@ -195,6 +197,42 @@ afterEach(() => {
 });
 
 describe("relaySyncEngine", () => {
+  it.each([
+    { opened: "in this pull", result: { conflictsOpened: 1 } },
+    // A page fetched again doesn't count what its first try opened.
+    { opened: "by a page's first try", result: { refetched: true } },
+  ])("combines canvas layouts with a conflict opened $opened and uploads them", async (page) => {
+    const events: string[] = [];
+    const local = capture();
+    vi.mocked(local.combineCanvasLayouts).mockImplementation(async () => {
+      events.push("combine");
+      return 1;
+    });
+    pushMock.mockImplementation(async () => {
+      events.push("push");
+      return {
+        pushed: 0,
+        hasMore: false,
+        originsPushed: [],
+        ownerAdmissionPending: [],
+        sharingDeclined: [],
+      };
+    });
+    pullMock.mockImplementationOnce(async () => pullResult({ fetched: 1, ...page.result }));
+    const sync = engine({
+      capture: local,
+      afterSuccessfulPull: async () => void events.push("after pull"),
+    });
+    await sync.start();
+    await vi.advanceTimersByTimeAsync(0);
+    await vi.waitFor(() =>
+      expect(events).toEqual(["push", "combine", "after pull", "push", "after pull"]),
+    );
+    // A pass with no conflict to look at does not list them.
+    expect(local.combineCanvasLayouts).toHaveBeenCalledTimes(1);
+    sync.stop();
+  });
+
   it("opens documents and writes while a push waits on the relay, and pulls between drain passes", async () => {
     const events: string[] = [];
     const fake = serialCaptureFake();
@@ -454,6 +492,25 @@ describe("relaySyncEngine", () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(listRoster).toHaveBeenCalledTimes(2);
     expect(rosters.observation("w").freshness).toBe("fresh");
+    await sync.stop();
+  });
+
+  // The first try can apply a page and then fail. The page then comes back
+  // all skipped, and what waits for its changes must still hear of them.
+  it("reports changes from a page that was fetched again", async () => {
+    const heard: boolean[] = [];
+    const sync = engine({
+      capture: capture(),
+      afterSuccessfulPull: async ({ applied }) => void heard.push(applied),
+    });
+    await sync.start();
+    heard.length = 0;
+    pullMock.mockImplementationOnce(async () =>
+      pullResult({ fetched: 1, skipped: 1, refetched: true }),
+    );
+    await sync.retryNow({ countsAsAttempt: true });
+    await sync.retryNow({ countsAsAttempt: true });
+    expect(heard).toEqual([true, false]);
     await sync.stop();
   });
 

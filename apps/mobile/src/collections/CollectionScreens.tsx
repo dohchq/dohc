@@ -49,7 +49,14 @@ import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
-import { editorKind, recordName, rowText, shownValue, supportsSearch } from "./collectionFields";
+import {
+  editorKind,
+  fieldEditorRoute,
+  recordName,
+  rowText,
+  shownValue,
+  supportsSearch,
+} from "./collectionFields";
 import { CollectionSearchBar } from "./CollectionSearchBar";
 import {
   canUndo,
@@ -63,6 +70,8 @@ import {
   type WorkspaceCollections,
 } from "./collectionStore";
 import { NewRecordSheet } from "./NewRecordSheet";
+import { SpringPressable } from "../SpringPressable";
+import { RipplePressable } from "../RipplePressable";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
 // a time, the next page as it nears its end. Pulling down, and a return to the foreground, read the Collection again.
@@ -298,7 +307,7 @@ function Records({
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.pickSort()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -311,14 +320,14 @@ function Records({
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {!showCreate ? null : savingNew ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.create()}
                     disabled={createDisabled}
                     hitSlop={8}
@@ -328,7 +337,7 @@ function Records({
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 )}
               </View>
             )
@@ -412,28 +421,28 @@ function Records({
           {description.tables.map((each) => {
             const chosen = each.tableId === view.tableId;
             return (
-              <View key={each.tableId} style={styles.tableClip}>
-                <Pressable
-                  onPress={() => {
-                    haptics.tick();
-                    setSearchInput("");
-                    void collections.chooseTable(each.tableId);
-                  }}
-                  android_ripple={ripple(theme, false, chosen ? theme.bg : theme.ink)}
-                  style={({ pressed }) => [
-                    styles.table,
-                    { borderColor: theme.line },
-                    chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
-                    pressOpacity(pressed, chosen ? 0.85 : 0.7),
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityState={{ selected: chosen }}
-                >
-                  <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
-                    {each.name}
-                  </Text>
-                </Pressable>
-              </View>
+              <RipplePressable
+                key={each.tableId}
+                radius={22}
+                onPress={() => {
+                  haptics.tick();
+                  setSearchInput("");
+                  void collections.chooseTable(each.tableId);
+                }}
+                android_ripple={ripple(theme, false, chosen ? theme.bg : theme.ink)}
+                style={({ pressed }) => [
+                  styles.table,
+                  { borderColor: theme.line },
+                  chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
+                  pressOpacity(pressed, chosen ? 0.85 : 0.7),
+                ]}
+                accessibilityRole="button"
+                accessibilityState={{ selected: chosen }}
+              >
+                <Text style={[styles.tableName, { color: chosen ? theme.bg : theme.ink }]}>
+                  {each.name}
+                </Text>
+              </RipplePressable>
             );
           })}
         </ScrollView>
@@ -645,10 +654,7 @@ export function RecordScreen() {
   const lead = leadField(table);
   const title = recordName(lead, record.values, files, relations);
   const edit = (fieldId: string, value?: RecordValue) =>
-    router.push({
-      pathname: "/collection-field",
-      params: { field: fieldId, ...(value === undefined ? {} : { value: JSON.stringify(value) }) },
-    });
+    router.push(fieldEditorRoute(fieldId, value));
   // Reads the record again, then opens the editor with what the person entered, if the same record is still open and
   // on top, so no editor opened meanwhile sits under it, and its field still takes a change.
   const reload = async ({ change }: RecordChange) => {
@@ -936,7 +942,7 @@ function RecordHeader({
           ? () => (
               <View style={styles.headerButtons}>
                 {undo ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => headerActions.current.undo()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -945,14 +951,14 @@ function RecordHeader({
                     accessibilityLabel={collectionWords.undoLastEdit}
                   >
                     <Undo2 size={22} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {!canDelete ? null : deleting ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => void headerActions.current.askDelete()}
                     disabled={deleteBlocked}
                     hitSlop={8}
@@ -962,7 +968,7 @@ function RecordHeader({
                     accessibilityLabel={collectionWords.deleteRecord}
                   >
                     <Trash2 size={22} color={theme.danger} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 )}
               </View>
             )
@@ -993,8 +999,6 @@ const styles = StyleSheet.create({
     borderRadius: 22,
     borderWidth: StyleSheet.hairlineWidth,
   },
-  // Android draws a ripple under the Pressable's own clip, so the rounded clip sits on a wrapper.
-  tableClip: { borderRadius: 22, overflow: "hidden" },
   tableName: { fontSize: 15 },
   unsupported: { alignItems: "center", gap: 8, paddingHorizontal: 16 },
   problem: { paddingHorizontal: 16 },

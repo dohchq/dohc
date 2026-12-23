@@ -886,7 +886,7 @@ import {
   RelayUnauthorizedError,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
-import { type ShareAccess } from "@dohc/security-contract/share-selector";
+import { type ShareAccess, visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
   fetchShareViewInfo,
   fetchShareViewAccess,
@@ -961,7 +961,11 @@ import {
   type WorkspaceActivityScope,
 } from "./ipc/workspaceActivityBroadcast";
 import { WorkspaceFileListingCache } from "./workspaces/workspaceFileListingCache";
-import { fetchRelayKeyEnvelope, probeRelayWorkspace } from "./workspaces/relayWorkspaceProbe";
+import {
+  assertServerKeepsWorkspace,
+  fetchRelayKeyEnvelope,
+  probeRelayWorkspace,
+} from "./workspaces/relayWorkspaceProbe";
 import {
   relayOpenConfiguration,
   type EngineRelayWorkspaceClient,
@@ -3588,7 +3592,13 @@ function engineForWorkspace(
     rootDir: workspace.rootPath,
     relay,
     operations: {
-      claim: () => daemonRelay.claim(),
+      // Turning sync on already claimed this workspace.
+      claim: async () => {
+        await assertServerKeepsWorkspace((signal) =>
+          probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
+        );
+        await daemonRelay.claim();
+      },
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
@@ -6737,21 +6747,26 @@ async function deleteIncomingWebhookState(
 async function incomingWebhookShareStops(
   workspaceId: string,
   sharePaths: readonly string[],
-  // `pushed` says the caller already sent what sync recorded.
-  options?: { pushed: true },
+  // `pushed` says the caller already sent what sync recorded, and `collections`
+  // are the Document Collections a canvas share includes.
+  options?: { pushed: true; collections?: readonly string[] },
 ): Promise<Array<{ webhookId: string; name: string; collectionPath: string }> | "unknown"> {
   // The server's own list folders, which a canvas share leaves out. Without
   // them every webhook within a shared path counts.
-  const reached = await webhooksAShareWouldPause(sharePaths, {
-    pushRecorded: async () => {
-      if (!options?.pushed)
-        await pushRecordedFirst(
-          () => activity.pushRecorded(workspaceId),
-          "a share's webhook check",
-        );
+  const reached = await webhooksAShareWouldPause(
+    sharePaths,
+    {
+      pushRecorded: async () => {
+        if (!options?.pushed)
+          await pushRecordedFirst(
+            () => activity.pushRecorded(workspaceId),
+            "a share's webhook check",
+          );
+      },
+      list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
     },
-    list: async () => webhookListingOf(await readIncomingWebhooksState(workspaceId)),
-  });
+    options?.collections,
+  );
   if (reached === "unknown") return "unknown";
   return reached.map((webhook) => ({
     webhookId: webhook.webhookId,
@@ -8588,8 +8603,7 @@ const activeRuns = () =>
         (lease) => workspaceActivity.agentRunSlot(lease.state.activity)?.run,
       ),
     );
-const anyRoomOrAutomationRun = () =>
-  privateAsks.active() || activeRuns().some((run) => isRoomOrAutomationRun(run));
+const anyRoomOrAutomationRun = () => activeRuns().some((run) => isRoomOrAutomationRun(run));
 const anyRoomRun = () => activeRuns().some((run) => !!run?.room);
 // Each declared read once, for the window and the socket alike. Chat's and the
 // Inbox's window rows register with their own hosts in chatsIpc and inboxIpc.
@@ -8696,17 +8710,19 @@ type AgentDoors = Pick<ButtonsIpc, "pressNamed" | "inspectNamed"> &
   };
 const agentDoors = Promise.withResolvers<AgentDoors>();
 async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
-  const { canvas, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
+  const { selector, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
   const { files } = await createShareViewFilesForOperation(operation).list(
     { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-    { under: canvas.folder, projectedOnly: true, includeIcons: false },
+    { projectedOnly: true, includeIcons: false },
   );
   assertCurrent();
   operation.assertCurrent();
   return {
     assertCurrent,
     access: grant.access,
-    paths: files.map((file) => file.path).filter((path) => path.startsWith(canvas.folder + "/")),
+    paths: files
+      .map((file) => file.path)
+      .filter((path) => visibleSharePath(selector, path) === path),
   };
 }
 const cliOptions = (doors: AgentDoors): CliOptions => ({
@@ -8745,6 +8761,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
     ),
   anyAgentRun,
   anyRoomOrAutomationRun,
+  anyPrivateQuestion: () => privateAsks.active(),
   anyRoomRun,
   privateAsk: privateAsks.caller,
   agentSetup: {
@@ -11609,6 +11626,7 @@ function registerIpcHandlers(): AgentDoors {
       const entry = findWorkspace(workspace.workspaceId);
       if (entry) sendCollectionsUpFor(entry);
     },
+    readSyncHistory,
     setWorkspaceRemote: async (workspaceId, remote) => {
       await setWorkspaceRemote(workspaceId, remote);
       shareRosters.sharesChanged(workspaceId);

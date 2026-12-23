@@ -93,13 +93,15 @@ it("posts in the Room's channel at Comment or Edit", async () => {
   });
 });
 
-it("says an empty Room has no messages at View, and invites a post at Comment", async () => {
+it("says an empty Room has no messages at View, and shows its mark and the composer at Comment", async () => {
   chat.addChannel("empty-wire");
   const view = render(panel({ ...atView, channelWireId: "empty-wire" }));
   await screen.findByText("No messages in this Room yet");
   view.unmount();
   render(panel({ ...atComment, channelWireId: "empty-wire" }));
-  await screen.findByText("Send a message to the Room");
+  await waitFor(() => expect(document.querySelector(".cv-room-mark")).toBeTruthy());
+  expect(composer()).toBeTruthy();
+  expect(screen.queryByText("No messages in this Room yet")).toBeNull();
 });
 
 it("says the Room can't be shown when this device has no copy of it", async () => {

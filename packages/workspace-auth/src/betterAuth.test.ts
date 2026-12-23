@@ -534,7 +534,7 @@ describeWithPostgres("session validation middleware shape", () => {
       }),
       "ws-1",
     );
-    expect(actor).toEqual({ userId: signup.user.id, workspaceId: "ws-1" });
+    expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-1" });
 
     // Missing/expired/invalid tokens are rejected with the unauthorized shape
     // the API layer maps to a 401 — identity never falls back to client input.
@@ -720,7 +720,7 @@ describeWithPostgres("browser cookie sessions (web client)", () => {
       new Request("http://localhost:1786/workspaces/ws-cookie/files", { headers: { cookie } }),
       "ws-cookie",
     );
-    expect(actor).toEqual({ userId: signup.user.id, workspaceId: "ws-cookie" });
+    expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-cookie" });
 
     // Route-level: a request handler built on this resolver serves a
     // cookie-authenticated request and 401s an anonymous one (the same
@@ -912,10 +912,13 @@ describeWithPostgres("session kinds", () => {
       userId: user.id,
       clientKind: "phone",
     });
-    await expect(createSessionActorResolver(auth)(request(desktop), "ws-1")).resolves.toEqual({
-      userId: user.id,
-      workspaceId: "ws-1",
-    });
+    await expect(createSessionActorResolver(auth)(request(desktop), "ws-1")).resolves.toMatchObject(
+      {
+        userId: user.id,
+        workspaceId: "ws-1",
+        signIn: { clientKind: "desktop" },
+      },
+    );
     await expect(createAccountSessionResolver(auth)(request(desktop))).resolves.toMatchObject({
       clientKind: "desktop",
     });

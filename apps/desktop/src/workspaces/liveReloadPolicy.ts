@@ -47,11 +47,17 @@ export function grantCanEditFiles(grant: OwnerRosterGrant): boolean {
 // whole saved version, or a scope that names no paths.
 type Scope = readonly string[] | null;
 const filesScope = (files: FileScope): Scope =>
-  files.memberReach || files.paths.length === 0 ? null : files.paths;
+  files.memberReach || files.paths.length === 0
+    ? null
+    : [...files.paths, ...(files.collections ?? [])];
 // A chat grant serves no files, so it reaches no app. A missing selector reaches every app.
 const selectorScope = (selector: ListedGrant["selector"] | undefined): Scope => {
   if (selector && "kind" in selector && selector.kind === "chat") return [];
-  return selector && "paths" in selector && selector.paths.length > 0 ? selector.paths : null;
+  if (!selector || !("paths" in selector) || selector.paths.length === 0) return null;
+  // An ended list's records could once be changed too.
+  return "collections" in selector && selector.collections
+    ? [...selector.paths, ...selector.collections]
+    : selector.paths;
 };
 
 /**
@@ -133,6 +139,13 @@ export function isSoloPersonalLiveReloadAllowed(input: {
     if (!rosterListing || rosterListing.grants === null) return false;
     if (
       rosterListing.endedGrants.some((grant) => reachesAny(selectorScope(grant.selector), paths)) ||
+      // A list can end while the canvas it came with stays shared.
+      rosterListing.grants.some(
+        (grant) =>
+          grant.access === "edit" &&
+          "endedCollections" in grant &&
+          reachesAny(grant.endedCollections ?? [], paths),
+      ) ||
       rosterListing.formerGrants.some(({ grant }) =>
         reachesAny(selectorScope(grant.selector), paths),
       ) ||

@@ -3,7 +3,7 @@ import { documentWords } from "@dohc/interface-words/documents";
 import { PERSONAL_AGENT_JOINED_NOTE } from "@dohc/security-contract/workspace-members";
 import { AGENT_HUES, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { useEffect, useRef, useState } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import { choose } from "../confirm";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
@@ -23,6 +23,7 @@ import {
   type Reach,
 } from "./agentChanges";
 import { SettingsGroup, SettingsLinkRow, SettingsRow } from "./SettingsChrome";
+import { SpringPressable } from "../SpringPressable";
 
 // Rename, recolor, and change what one personal agent reaches, in a sheet over the agents list, as the desktop's
 // agent page does. One Save sends each change in turn and applies each answer, so a failure leaves the rest unsent.
@@ -182,7 +183,7 @@ export function AgentEditor(props: {
             {AGENT_HUES.map((hue) => {
               const picked = draft.hue === hue;
               return (
-                <Pressable
+                <SpringPressable
                   key={hue}
                   accessibilityRole="radio"
                   accessibilityLabel={hueLabel(hue)}
@@ -199,7 +200,7 @@ export function AgentEditor(props: {
                   <View style={[styles.swatch, { backgroundColor: hueInk(theme, hue) }]}>
                     {picked ? <Check size={16} color={theme.bg} strokeWidth={3} /> : null}
                   </View>
-                </Pressable>
+                </SpringPressable>
               );
             })}
           </View>

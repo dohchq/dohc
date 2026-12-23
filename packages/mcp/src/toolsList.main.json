@@ -2154,7 +2154,7 @@
       "owner"
     ],
     "name": "dohc_create_version",
-    "description": "Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the edits open in dohc, and refuses when it can't. Owner workspace only.",
+    "description": "Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the active version's files and the edits open in dohc. When dohc can tell which file stopped that, the reason names it and says whether the version was made. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -9760,7 +9760,7 @@
       "owner"
     ],
     "name": "dohc_share_canvas",
-    "description": "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed and the incoming webhooks the share pauses once they accept.",
+    "description": "Share a canvas with one person by email at view, comment or edit (default view), with its Room and the lists you name. canvas is a folder, an id or a title; dohc_list_canvases gives each canvas's folder and title. Each list is a datasetId from dohc_dataset's list action; without operationIds it brings its read operations, and below edit it can only be read. Each of collections is a Document Collection's folder; its Markdown records, now and later, come at the share's level with their comments, while its fields and views stay the owner's to change and its automations, images and other files aren't shared. They see the Room's whole history. Updated servers omit web widgets, saved searches and filters from shared layouts, including earlier layouts at Edit. Older servers and existing copies may still show them. Only the original workspace's owner or an agent they run can share. A Room's agent or an automation can't, and while one is working on this computer only an agent the owner runs can. Returns the canvas, shareId, grantId, the share code that opens it in dohc (send them this), at edit a browser link to its files only, whether the invitation was emailed, how many records each of collections holds and the incoming webhooks the share pauses once they accept.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -9809,6 +9809,15 @@
               "datasetId"
             ],
             "additionalProperties": false
+          }
+        },
+        "collections": {
+          "maxItems": 64,
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024
           }
         }
       },
@@ -10201,7 +10210,7 @@
       "owner"
     ],
     "name": "dohc_switch_version",
-    "description": "Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, and refuses when it can't. Owner workspace only.",
+    "description": "Switch the workspace folder to a version, named by its name or id from dohc_list_versions. dohc first saves the active version's files and the edits open in dohc, then checks every file it has to change. When a file stops that, nothing switches, and the reason names the file when dohc can tell which one. If a file could not be replaced after the switch, the reason says so. Switch to the same version again to finish just those files. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {

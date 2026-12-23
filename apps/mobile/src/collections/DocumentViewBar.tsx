@@ -1,11 +1,13 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { ReactNode } from "react";
-import { Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { haptics } from "../haptics";
 import { CalendarDays, List, ListFilter, SquareKanban, X } from "../icons";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { viewKeyOf, type PhoneView, type RecordFilter } from "./documentViews";
+import { SpringPressable } from "../SpringPressable";
+import { RipplePressable } from "../RipplePressable";
 
 const VIEW_ICONS = { list: List, board: SquareKanban, calendar: CalendarDays } as const;
 
@@ -19,29 +21,28 @@ function Pill(props: {
 }) {
   const theme = useTheme();
   return (
-    <View style={styles.clip}>
-      <Pressable
-        onPress={props.onPress}
-        android_ripple={ripple(theme, false, props.chosen ? theme.bg : theme.ink)}
-        style={({ pressed }) => [
-          styles.pill,
-          { borderColor: theme.line },
-          props.chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
-          pressOpacity(pressed, props.chosen ? 0.85 : 0.7),
-        ]}
-        accessibilityRole="button"
-        accessibilityLabel={props.accessibilityLabel ?? props.label}
-        accessibilityState={{ selected: props.chosen }}
+    <RipplePressable
+      radius={22}
+      onPress={props.onPress}
+      android_ripple={ripple(theme, false, props.chosen ? theme.bg : theme.ink)}
+      style={({ pressed }) => [
+        styles.pill,
+        { borderColor: theme.line },
+        props.chosen ? { backgroundColor: theme.ink, borderColor: theme.ink } : null,
+        pressOpacity(pressed, props.chosen ? 0.85 : 0.7),
+      ]}
+      accessibilityRole="button"
+      accessibilityLabel={props.accessibilityLabel ?? props.label}
+      accessibilityState={{ selected: props.chosen }}
+    >
+      {props.icon}
+      <Text
+        style={[styles.label, { color: props.chosen ? theme.bg : theme.ink }]}
+        numberOfLines={1}
       >
-        {props.icon}
-        <Text
-          style={[styles.label, { color: props.chosen ? theme.bg : theme.ink }]}
-          numberOfLines={1}
-        >
-          {props.label}
-        </Text>
-      </Pressable>
-    </View>
+        {props.label}
+      </Text>
+    </RipplePressable>
   );
 }
 
@@ -96,7 +97,7 @@ export function DocumentViewBar(props: {
             onPress={props.onPickFilter}
           />
           {filter ? (
-            <Pressable
+            <SpringPressable
               onPress={() => {
                 haptics.tick();
                 props.onClearFilter();
@@ -107,7 +108,7 @@ export function DocumentViewBar(props: {
               accessibilityLabel={collectionWords.clearFilter}
             >
               <X size={18} color={theme.muted} strokeWidth={2} />
-            </Pressable>
+            </SpringPressable>
           ) : null}
         </View>
       ) : null}
@@ -128,23 +129,25 @@ export function RelationPills(props: {
   return (
     <View style={styles.links}>
       {props.links.map((link) => (
-        <View key={link.id} style={styles.linkClip}>
-          <Pressable
-            onPress={() => props.onOpen(link.path)}
-            android_ripple={ripple(theme)}
-            style={({ pressed }) => [
-              styles.link,
-              { backgroundColor: theme.panel, borderColor: theme.line },
-              pressOpacity(pressed, 0.7),
-            ]}
-            accessibilityRole="link"
-            accessibilityLabel={collectionWords.openRecord(link.label)}
-          >
-            <Text style={[styles.linkText, { color: theme.accent }]} numberOfLines={1}>
-              {link.label}
-            </Text>
-          </Pressable>
-        </View>
+        <RipplePressable
+          key={link.id}
+          radius={10}
+          clipStyle={styles.fits}
+          onPress={() => props.onOpen(link.path)}
+          android_ripple={ripple(theme)}
+          style={({ pressed }) => [
+            styles.link,
+            styles.fits,
+            { backgroundColor: theme.panel, borderColor: theme.line },
+            pressOpacity(pressed, 0.7),
+          ]}
+          accessibilityRole="link"
+          accessibilityLabel={collectionWords.openRecord(link.label)}
+        >
+          <Text style={[styles.linkText, { color: theme.accent }]} numberOfLines={1}>
+            {link.label}
+          </Text>
+        </RipplePressable>
       ))}
     </View>
   );
@@ -153,7 +156,6 @@ export function RelationPills(props: {
 const styles = StyleSheet.create({
   wrap: { flexGrow: 0 },
   strip: { gap: 8, paddingHorizontal: 16, paddingBottom: 8, alignItems: "center" },
-  clip: { borderRadius: 22, overflow: "hidden" },
   pill: {
     minHeight: TOUCH,
     flexDirection: "row",
@@ -173,7 +175,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingBottom: 10,
   },
-  linkClip: { borderRadius: 10, overflow: "hidden", maxWidth: "100%" },
+  fits: { maxWidth: "100%" },
   link: {
     minHeight: TOUCH,
     minWidth: TOUCH,

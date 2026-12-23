@@ -206,6 +206,21 @@ describe("closeSessions", () => {
     expect(trace).toEqual(["settle a.md", "settle b.md", "close b.md"]);
   });
 
+  it("throws the failure its caller makes of the note that failed", async () => {
+    const { host, trace, openSession } = harness();
+    openSession("a.md");
+    openSession("b.md").session.settleNow = async () => {
+      throw new Error("locked");
+    };
+    openSession("c.md");
+    await expect(
+      host.closeSessions("all", "s", {
+        failure: (path, error) => new Error(`${path}: ${(error as Error).message}`),
+      }),
+    ).rejects.toThrow("b.md: locked");
+    expect(trace).toEqual(["settle a.md", "close a.md"]);
+  });
+
   it("leaves pending writes alone", async () => {
     const { host, owe } = harness();
     const write = owe("a.md");

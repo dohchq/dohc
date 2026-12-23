@@ -53,6 +53,7 @@ type List = Pick<Described["dataset"], "datasetId" | "revision" | "revisionSha25
 export async function withReceivedCanvas(
   check: (share: {
     owner: LaunchedDesktopApp;
+    recipient: LaunchedDesktopApp;
     whileOwnerOffline(work: () => Promise<void>): Promise<LaunchedDesktopApp>;
     // Closes the recipient's dohc and opens it again on the same profile.
     reopenRecipient(): Promise<LaunchedDesktopApp>;
@@ -151,7 +152,8 @@ export async function withReceivedCanvas(
       const room = owner.page.locator("[data-current-canvas] [data-canvas-room]");
       await room.getByTestId("chats-lane-composer").fill(options.room.post);
       await room.getByRole("button", { name: "Send message", exact: true }).click();
-      await room.getByTestId("chats-lane-message").hover();
+      // Focus holds the message's actions open. A hover loses them when the list moves under it.
+      await room.getByTestId("chats-lane-reply-in-thread").focus();
       await room.getByTestId("chats-lane-reply-in-thread").click();
       await room.getByTestId("chats-lane-thread-composer").fill(options.room.reply);
       await room.getByRole("button", { name: "Send reply", exact: true }).click();
@@ -391,6 +393,7 @@ export async function withReceivedCanvas(
         return profile();
       },
       owner,
+      recipient,
       async whileOwnerOffline(work) {
         await owner!.close();
         owner = null;

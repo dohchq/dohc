@@ -172,6 +172,7 @@ import {
   appKey,
   changeView,
   nextZ,
+  onNewestPage,
   placeCards,
   placement,
   removeCard,
@@ -1175,10 +1176,16 @@ function Desk({
       const center = world(camera, area.center);
       let placed: string | undefined;
       const added = edit(canvasId, (now) => {
-        const next = placeCards(now, [{ source, reference: "browser" }], center, size);
-        placed = next.focus?.id;
-        placedBounds = next.focus?.bounds;
-        return next.layout;
+        const { focus } = placeCards(now, [{ source, reference: "browser" }], center, size, center);
+        if (!focus) return now;
+        placed = focus.id;
+        const links = canvasId === id ? (localThreads ?? []) : [];
+        const others = [...now.cards.filter((c) => !isBrowserCard(c)), ...links];
+        const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
+        placedBounds =
+          onNewestPage(now.cards, others, focus.bounds, view) ??
+          freeSpace([...now.cards, ...links], focus.bounds, center, size);
+        return { ...now, cards: [...now.cards, { ...focus, bounds: placedBounds }] };
       });
       placementId = added ? placed : undefined;
     }
@@ -1195,7 +1202,7 @@ function Desk({
     if (!confirmed || !live.current) return;
     // The canvas is on screen before the guest mounts, so the agent's next request finds it visible.
     if (selected.current !== canvasId) flushSync(() => select(canvasId));
-    // A new browser keeps clear of the Room and can land past the window's edge.
+    // A new browser keeps clear of the other widgets and can land past the window's edge.
     // Bring it into view, as placing one from Add does, so the person sees what the agent drives.
     if (placedBounds) stage.current?.reveal(placedBounds);
     if (!wasRunning) launches.current.set(key, event.url);
@@ -1706,7 +1713,7 @@ function Desk({
           }),
         })),
       );
-      if (selected.current === canvas) stage.current?.restore(before);
+      if (selected.current === canvas) stage.current?.restore(before, "glide");
     });
   }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
@@ -2625,13 +2632,6 @@ function Desk({
       {!current && !starting && (
         <div className="cv-empty cv-start">
           <h1>{allRecords.length ? "Ready for another canvas?" : "Your first canvas"}</h1>
-          <p>
-            {settledCount
-              ? "Reopen a settled canvas or start fresh."
-              : deleted.length
-                ? "Restore a deleted canvas or start fresh."
-                : "Bring your apps, files and conversations together."}
-          </p>
           <button className="cv-primary" disabled={creating} onClick={() => void create()}>
             <Plus size={16} />
             {createLabel}
@@ -2846,7 +2846,7 @@ function Desk({
             </Panel>
           )}
           {(sheet === "records" || sheet === "connections") && ctx && current && (
-            <Panel title={sheet === "records" ? "Connected tables" : "Connections"} close={close}>
+            <Panel title={sheet === "records" ? "Connected lists" : "Connections"} close={close}>
               <LazyCanvasData
                 ctx={ctx}
                 alsoOn={
@@ -3617,7 +3617,7 @@ const CanvasLayer = memo(function CanvasLayer({
             canAsk,
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !d.position.current && !expandedId) d.stage.current?.fit();
+              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             cards,
@@ -4063,11 +4063,6 @@ const CanvasLayer = memo(function CanvasLayer({
       {!placements.length && !threadsPending && !drawingHere && (
         <div className="cv-welcome">
           <h2>{record.layout.title}</h2>
-          <p>
-            {offerThreads
-              ? "Work privately in T3 Code or open Room for group chat."
-              : "Open Room for group chat, or double-click for a note."}
-          </p>
           <div className="cv-welcome-actions">
             {offerThreads && (
               <>

@@ -40,6 +40,8 @@ export type SharedPerson = {
   email: string | null;
   access: ShareAccess | null;
   signedIn?: boolean;
+  /** The Document Collections that came with their canvas. */
+  collections?: readonly string[];
 };
 
 export type ChangedAccess = { access: ShareAccess; generation: number };
@@ -474,6 +476,7 @@ export function PersonAccessRow(props: {
     recipientName: person.name,
     access,
     shareId: person.shareId,
+    collections: person.collections,
   });
   const note = asked ? automations.noteFor(shareOf(asked)) : null;
   const busy = changing || props.busy === true;

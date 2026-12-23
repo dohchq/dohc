@@ -10,7 +10,6 @@ import {
   ActivityIndicator,
   FlatList,
   Platform,
-  Pressable,
   RefreshControl,
   ScrollView,
   SectionList,
@@ -44,6 +43,7 @@ import { useLatest } from "../useLatest";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
 import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
+import { fileRoute } from "../workspace/fileRoute";
 import { useProblemText, useView } from "../workspace/useView";
 import { draftOf, rowText, shownValue, type Draft } from "./collectionFields";
 import { COLLECTION_SEARCH_MAX_LENGTH, CollectionSearchField } from "./CollectionSearchBar";
@@ -77,6 +77,7 @@ import {
 } from "./documentViews";
 import { FieldInput, type FieldInputSpec } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
+import { SpringPressable } from "../SpringPressable";
 
 function openedDraft(field: FieldDefinition, value: RecordValue): Draft {
   const spec = fieldSpec(field);
@@ -101,6 +102,8 @@ const SORTABLE: ReadonlySet<FieldDefinition["type"]> = new Set([
 ]);
 /** At most this many linked records show under a row. */
 const ROW_LINKS = 3;
+/** Rows, day headers and footers that fill the tallest tablet, even with one record a day. */
+const SCREEN_ROWS = 64;
 /** At most this many tries to scroll a calendar to today while its rows are still being measured. */
 const TODAY_RETRIES = 10;
 
@@ -143,6 +146,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const router = useRouter();
   const problemText = useProblemText();
   const { data } = useAccountStores();
+  const workspaceId = data?.workspaceId;
   const signIn = useSignIn();
   const { current } = useShownWorkspaces();
   const canEdit = canWriteFiles(data, current);
@@ -188,6 +192,13 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const lifecycle = useFileLifecycle(current?.name ?? "");
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
+  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
+  const scrollsToToday = useRef(true);
+  const laidOut = useRef(false);
+  const todayRetries = useRef(0);
+  // Counts the reads that ended with a calendar still to open at today. Each starts its list again: on iOS, day headers
+  // already drawn keep their old offsets when the list scrolls as days are added above them, and cover records.
+  const [calendarTurn, setCalendarTurn] = useState(0);
   const mounted = useMounted();
   const recordsRef = useRef(records);
   recordsRef.current = records;
@@ -290,6 +301,11 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           const held = new Set(cur.map((r) => r.path));
           return [...cur, ...found.filter((r) => !held.has(r.path))];
         });
+        if (scrollsToToday.current) {
+          laidOut.current = false;
+          todayRetries.current = 0;
+          setCalendarTurn((turn) => turn + 1);
+        }
         showReading(null);
         return { records: found, labels };
       } catch (error) {
@@ -343,7 +359,8 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     });
   }, [collectionPath, data, filesRef, follow, shownRef]);
   useEffect(() => {
-    if (reading !== null || !changedAgain.current) return;
+    // A read can start before this runs, as when a view is picked: it isn't cut short, and one more follows it.
+    if (reading !== null || readingNow.current !== null || !changedAgain.current) return;
     changedAgain.current = false;
     if (focused && loadedRef.current) void load("changed");
   }, [focused, load, reading]);
@@ -384,15 +401,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
     const { sections: list, todayIndex } = calendarSections(shownRecords, view.field, new Date());
     return { list, todayIndex };
   }, [view, shownRecords, relationLabels]);
-  // A calendar opens at today: once its days are laid out and read, and again each time it's picked.
   const sectionListRef = useRef<SectionList<DocumentCollectionRecord, RecordSection>>(null);
-  const scrollsToToday = useRef(true);
-  const laidOut = useRef(false);
   const scrollToToday = () => {
     if (
       !scrollsToToday.current ||
       !laidOut.current ||
-      reading !== null ||
+      // A newer read is still to be drawn: that draw tries again.
+      reading !== readingNow.current ||
+      // Changes made elsewhere can come faster than they're read, so a read for them doesn't hold this up.
+      (reading !== null && reading !== "changed") ||
       view?.kind !== "calendar" ||
       !sections?.list.length
     )
@@ -411,7 +428,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // The list can lay out before it measures today's rows: a failed scroll tries again, a few times at most.
   const latestScrollToToday = useRef(scrollToToday);
   latestScrollToToday.current = scrollToToday;
-  const todayRetries = useRef(0);
   const pickView = useCallback(
     (next: PhoneView) => {
       // The view showing stays as it is: its list doesn't lay out again to scroll.
@@ -520,10 +536,15 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   // The rows' callbacks keep one identity, so a read or a delete re-renders only the rows it changes.
   const removeRef = useRef(removeRecord);
   removeRef.current = removeRecord;
+  const openPath = useCallback(
+    (path: string) => {
+      if (workspaceId !== undefined) router.push(fileRoute("page", workspaceId, path));
+    },
+    [router, workspaceId],
+  );
   const openRecord = useCallback(
-    (record: DocumentCollectionRecord) =>
-      router.push({ pathname: "/page", params: { path: record.path, t0: String(Date.now()) } }),
-    [router],
+    (record: DocumentCollectionRecord) => openPath(record.path),
+    [openPath],
   );
   const openRecordActions = useCallback(
     (record: DocumentCollectionRecord) =>
@@ -534,10 +555,6 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
         if (idx === 0) removeRef.current(record);
       }),
     [],
-  );
-  const openPath = useCallback(
-    (path: string) => router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } }),
-    [router],
   );
   // A board's lane and a calendar's day already say the field they group by, so rows leave it out.
   const grouped =
@@ -692,7 +709,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => void pickSort.current()}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -705,10 +722,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
                 {canEdit ? (
-                  <Pressable
+                  <SpringPressable
                     onPress={() => setCreating(true)}
                     hitSlop={8}
                     android_ripple={ripple(theme, true)}
@@ -717,7 +734,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </Pressable>
+                  </SpringPressable>
                 ) : null}
               </View>
             )
@@ -772,17 +789,25 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
       {cappedNotice}
       {sections ? (
         <SectionList
-          key={view ? viewKeyOf(view) : ""}
+          key={
+            view?.kind === "calendar"
+              ? `${viewKeyOf(view)} ${calendarTurn}`
+              : view && viewKeyOf(view)
+          }
           ref={sectionListRef}
           sections={sections.list}
           renderSectionHeader={renderSectionHeader}
           stickySectionHeadersEnabled
-          // A calendar renders every row read, so it can open at any day.
+          // A calendar renders every row down to today and a screen more, so it can open there.
           {...(view?.kind === "calendar"
-            ? { initialNumToRender: shownRecords.length + sections.list.length * 2 }
+            ? {
+                initialNumToRender: sections.list
+                  .slice(0, sections.todayIndex)
+                  .reduce((rows, day) => rows + day.data.length + 2, SCREEN_ROWS),
+              }
             : {})}
           onContentSizeChange={() => {
-            // Mid-read this waits: the read's end scrolls, even when it brought no new days to lay out.
+            // Mid-read this waits: the list the read's end starts scrolls, or this one if the read fails.
             laidOut.current = true;
             scrollToToday();
           }}
@@ -792,7 +817,10 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
             setTimeout(() => latestScrollToToday.current(), 50);
           }}
           {...listProps}
-          // Once someone scrolls, the calendar stays where they put it.
+          // Once someone touches or scrolls the calendar, it stays where it is, so the row under a finger keeps its tap.
+          onTouchStart={() => {
+            if (sections.list.length) scrollsToToday.current = false;
+          }}
           onScrollBeginDrag={() => {
             scrollsToToday.current = false;
             listProps.onScrollBeginDrag();
@@ -835,7 +863,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
           onClose={() => setCreating(false)}
           onCreated={(path) => {
             setCreating(false);
-            router.push({ pathname: "/page", params: { path, t0: String(Date.now()) } });
+            openPath(path);
           }}
         />
       ) : null}
@@ -854,7 +882,7 @@ type RowField = {
 function CapAction(props: { readonly label: string; readonly onPress: () => void }) {
   const theme = useTheme();
   return (
-    <Pressable
+    <SpringPressable
       onPress={props.onPress}
       hitSlop={8}
       android_ripple={ripple(theme)}
@@ -863,7 +891,7 @@ function CapAction(props: { readonly label: string; readonly onPress: () => void
       accessibilityLabel={props.label}
     >
       <Text style={[styles.sortCapAction, { color: theme.accent }]}>{props.label}</Text>
-    </Pressable>
+    </SpringPressable>
   );
 }
 
@@ -926,7 +954,7 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
               <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
             </View>
           ) : (
-            <Pressable
+            <SpringPressable
               onPress={() => props.onActions(record)}
               android_ripple={ripple(theme, true)}
               style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.7)]}
@@ -934,7 +962,7 @@ const DocumentRecordRow = memo(function DocumentRecordRow(props: {
               accessibilityLabel={collectionWords.actionsFor(record.title)}
             >
               <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-            </Pressable>
+            </SpringPressable>
           )
         ) : null}
       </View>

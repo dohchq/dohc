@@ -610,7 +610,9 @@ export interface VersionedTextStore {
   getActiveVersion(input: { workspaceId: WorkspaceId }): Promise<VersionRecord | null>;
   // Fails closed: an unknown or other-workspace version id throws
   // (version-not-found / workspace-mismatch) and the active version is
-  // unchanged.
+  // unchanged. A file that stops the switch throws too, also unchanged. Files
+  // the switch could not write throw after the version changed; asking for the
+  // same version again finishes them.
   setActiveVersion(input: {
     workspaceId: WorkspaceId;
     versionId: VersionId;
