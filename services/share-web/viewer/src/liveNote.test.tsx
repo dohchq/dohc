@@ -5,7 +5,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import type { NamedDocumentSession } from "./NamedDocumentEditor";
-import { useLiveNote, type Admission, type LiveNote, type LiveNoteDoor } from "./liveNote";
+import {
+  LEAVE_SAVING_MS,
+  useLiveNote,
+  type Admission,
+  type LiveNote,
+  type LiveNoteDoor,
+} from "./liveNote";
 
 // The live-note session through its hook, with a door the test answers by hand.
 
@@ -175,4 +181,42 @@ it("asks before leaving while edits are unsent or the page is dirty, and keeps n
   expect(opened.close).toHaveBeenCalledOnce();
   expect(d.keep).not.toHaveBeenCalled();
   expect(d.admit).toHaveBeenCalledTimes(2);
+});
+
+it("lets an ordinary save finish before leaving, and asks only when it can't", async () => {
+  vi.useFakeTimers();
+  const d = door();
+  await render(d);
+  const opened = await d.open();
+  const typing = () => act(async () => opened.report({ status: "live", unsent: true }));
+  const leave = async () => {
+    const action = vi.fn();
+    await act(async () => note.leave(action, true));
+    expect(action).not.toHaveBeenCalled();
+    expect(note.leaving).toBeNull();
+    return action;
+  };
+  await typing();
+  const saved = await leave();
+  await act(async () => opened.report({ unsent: false }));
+  expect(saved).toHaveBeenCalledOnce();
+  expect(note.leaving).toBeNull();
+
+  await typing();
+  const slow = await leave();
+  await act(async () => vi.advanceTimersByTime(LEAVE_SAVING_MS));
+  expect(note.leaving).not.toBeNull();
+  await act(async () => note.leaving!.cancel());
+
+  const dropped = await leave();
+  await act(async () => opened.report({ status: "disconnected" }));
+  expect(note.leaving).not.toBeNull();
+  await act(async () => note.leaving!.cancel());
+
+  // A session that closes meanwhile takes its leave with it.
+  await typing();
+  const closed = await leave();
+  await render(null);
+  await act(async () => vi.advanceTimersByTime(LEAVE_SAVING_MS));
+  for (const action of [slow, dropped, closed]) expect(action).not.toHaveBeenCalled();
 });

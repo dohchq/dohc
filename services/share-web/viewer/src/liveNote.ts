@@ -5,6 +5,8 @@ import type { NamedDocumentSession } from "./NamedDocumentEditor";
 
 /** How long a page waits for its owner's dohc before it says so. The desktop waits as long. */
 export const LIVE_HOST_WAIT_REPORT_MS = 15_000;
+/** How long a leave that lets an ordinary save finish waits before it asks. */
+export const LEAVE_SAVING_MS = 3_000;
 const RETRY_MS = 1_000,
   RETRY_MAX_MS = 30_000;
 
@@ -46,8 +48,11 @@ export interface LiveNote {
   open(): void;
   /** Keeps the unsent edits as discarded, then opens the note again. */
   discard(): void;
-  /** Runs `action` now, or asks first while unsent edits (or `dirty()`) would go with it. */
-  leave(action: () => void): void;
+  /**
+   * Runs `action` now, or asks first while unsent edits (or `dirty()`) would go with it. With `saving`, a live
+   * session gets LEAVE_SAVING_MS to send them, and `action` runs once it has.
+   */
+  leave(action: () => void, saving?: boolean): void;
 }
 
 type Held = {
@@ -95,10 +100,12 @@ export function useLiveNote(
   doorRef.current = door;
   dirtyRef.current = options.dirty;
   const held = useRef<Held | null>(null),
-    ask = useRef<AbortController | null>(null);
+    ask = useRef<AbortController | null>(null),
+    stopWaiting = useRef<(() => void) | null>(null);
 
   // Stops asking and closes the session once, handing unsent edits to the door that opened it.
   const close = useCallback(() => {
+    stopWaiting.current?.();
     ask.current?.abort();
     ask.current = null;
     const closing = held.current;
@@ -211,7 +218,29 @@ export function useLiveNote(
     return () => window.removeEventListener("beforeunload", warn);
   }, [holding]);
   const leave = useCallback(
-    (action: () => void) => (holding() ? setLeaving(() => action) : action()),
+    (action: () => void, saving = false) => {
+      stopWaiting.current?.();
+      if (!holding()) return action();
+      const question = () => setLeaving(() => action),
+        session = held.current?.session;
+      if (!saving || dirtyRef.current?.() || session?.state().status !== "live") return question();
+      const stop = () => {
+        clearTimeout(timer);
+        unsubscribe();
+        stopWaiting.current = null;
+      };
+      const timer = setTimeout(() => {
+        stop();
+        question();
+      }, LEAVE_SAVING_MS);
+      const unsubscribe = session.subscribe((value) => {
+        if (value.unsent && value.status === "live") return;
+        stop();
+        if (value.unsent) question();
+        else action();
+      });
+      stopWaiting.current = stop;
+    },
     [holding],
   );
   const discard = useCallback(() => {

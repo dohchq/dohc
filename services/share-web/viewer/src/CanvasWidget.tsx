@@ -1,8 +1,19 @@
 import { isBrowserCard, isWorkCard, type Card } from "@dohc/workspace-contracts/canvas";
 import type { BrowserCanvases } from "@dohc/workspace-contracts/canvas-view";
-import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ComponentProps,
+  type MouseEvent,
+  type MutableRefObject,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import type { Ended } from "./ChatChannel";
 import { fileIcon, type IconName } from "./icons";
+import type { LiveNote } from "./liveNote";
 import { MemberChats, useMemberListing } from "./MemberChats";
 import { isMarkdown, type SharedFile } from "./model";
 import { CollectionTable } from "./NamedCollections";
@@ -49,6 +60,26 @@ export function widgetFace(
   }
 }
 
+/** The page a card shows, by its object ID, when this browser can edit it. */
+export function pageToEdit(card: Card | undefined, canvas: OpenCanvas): string | null {
+  const to = card && canvas.references[card.reference];
+  return to?.kind === "file" && to.contentKind === "text" && isMarkdown(to.path)
+    ? to.objectId
+    : null;
+}
+
+/** What the one page being edited shares with the rest of the canvas. */
+export type PageEditing = {
+  /** Where the page says how its saving goes. */
+  status: HTMLElement | null;
+  toastSlot: HTMLElement | null;
+  leave: MutableRefObject<LiveNote["leave"] | null>;
+  nameFor(path: string): string;
+  onUnsent(path: string, text: string, discarded?: boolean): void;
+  /** The page moved since the canvas was read. */
+  onMoved(): void;
+};
+
 /** A widget's contents. One that can't work here still says what it is and where it opens. */
 export function WidgetBody(props: {
   card: Card;
@@ -62,6 +93,8 @@ export function WidgetBody(props: {
   files: HomeFiles;
   /** Counts the times the person discarded unsaved list changes. */
   discards: number;
+  /** Set while this card's page is being edited. */
+  editing: PageEditing | null;
   onNeedFiles(): void;
   onStaleBlob(path: string, blobSha256: string): Promise<boolean>;
   /** Opens a file a page links to: its own widget here, else the home's files. */
@@ -156,18 +189,27 @@ function Note({ children, action }: { children: ReactNode; action?: ReactNode })
 function FileBody(
   props: Pick<
     Parameters<typeof WidgetBody>[0],
-    "workspaceId" | "cache" | "files" | "onNeedFiles" | "onStaleBlob" | "onOpenFile"
+    | "workspaceId"
+    | "accountId"
+    | "editing"
+    | "cache"
+    | "files"
+    | "onNeedFiles"
+    | "onStaleBlob"
+    | "onOpenFile"
   > & { file: SharedFile },
 ) {
-  const { file, files } = props;
+  const { file, files, editing } = props;
   const [names, setNames] = useState(false);
   const { onNeedFiles } = props;
   const need = useCallback(() => {
     setNames(true);
     onNeedFiles();
   }, [onNeedFiles]);
-  return (
-    <div className="cv-page">
+  const [band, setBand] = useState<HTMLElement | null>(null),
+    [draft, setDraft] = useState<HTMLElement | null>(null);
+  const readView = (
+    <>
       <FileView
         key={`${file.path}\n${file.blobSha256}`}
         session={`owner.${props.workspaceId}`}
@@ -183,7 +225,74 @@ function FileBody(
           Open this page in the dohc app to see its images and linked files.
         </p>
       )}
-    </div>
+    </>
+  );
+  if (!editing) return <div className="cv-page">{readView}</div>;
+  return (
+    <>
+      <div className="page-band" ref={setBand} />
+      <div className="workspace-kept" ref={setDraft} />
+      <div className="cv-page">
+        <PageEditor
+          key={`${file.path}\n${file.objectId}`}
+          target={{ workspaceId: props.workspaceId }}
+          accountId={props.accountId}
+          path={file.path}
+          objectId={file.objectId}
+          draftName={editing.nameFor(file.path)}
+          readView={readView}
+          statusSlot={editing.status}
+          bandSlot={band}
+          draftSlot={draft}
+          toastSlot={editing.toastSlot}
+          leave={editing.leave}
+          onUnsent={(text, discarded) => editing.onUnsent(file.path, text, discarded)}
+          onMoved={editing.onMoved}
+        />
+      </div>
+    </>
+  );
+}
+
+type LivePage = typeof import("./MemberLivePage").default;
+/** The live editor, which loads only once someone edits a page. The page stays to read until then, and when it can't load. */
+function PageEditor(props: ComponentProps<LivePage>) {
+  const [editor, setEditor] = useState<{ Page: LivePage } | "loading" | "failed">("loading");
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let gone = false;
+    setEditor("loading");
+    import("./MemberLivePage").then(
+      (module) => {
+        if (!gone) setEditor({ Page: module.default });
+      },
+      () => {
+        if (!gone) setEditor("failed");
+      },
+    );
+    return () => {
+      gone = true;
+    };
+  }, [attempt]);
+  if (typeof editor === "object") return <editor.Page {...props} />;
+  return (
+    <>
+      {editor === "failed" &&
+        props.bandSlot &&
+        createPortal(
+          <>
+            <p role="alert">
+              dohc could not open the editor. Check your connection, then choose Try again. If that
+              doesn't help, reload this page.
+            </p>
+            <button type="button" onClick={() => setAttempt((value) => value + 1)}>
+              Try again
+            </button>
+          </>,
+          props.bandSlot,
+        )}
+      {props.readView}
+    </>
   );
 }
 const NO_FILES: SharedFile[] = [];

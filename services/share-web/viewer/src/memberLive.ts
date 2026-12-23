@@ -30,7 +30,7 @@ export type MemberPageAdmission =
 
 async function memberLive(
   path: string,
-  body: LivePageTarget & { path: string },
+  body: LivePageTarget & { path: string; expectedObjectId?: string },
   signal: AbortSignal,
 ): Promise<{ status: number; value: unknown }> {
   const response = await fetchShareWeb(path, {
@@ -55,16 +55,20 @@ async function memberLive(
   return { status: response.status, value };
 }
 
-/** Opens a page for editing. The host's refusal keeps its code, so the page can say why. */
+/**
+ * Opens a page for editing. The host's refusal keeps its code, so the page can say why.
+ * An owner's `expectedObjectId` refuses another page that took the same path.
+ */
 export async function openMemberPage(
   target: LivePageTarget,
   path: string,
   signal: AbortSignal,
+  expectedObjectId?: string,
 ): Promise<MemberPageAdmission> {
   const owner = "workspaceId" in target;
   const { status, value } = await memberLive(
     owner ? "/api/live/owner-open" : "/api/live/member-open",
-    { ...target, path },
+    { ...target, path, ...(expectedObjectId ? { expectedObjectId } : {}) },
     signal,
   );
   if (
@@ -128,6 +132,7 @@ export type MemberDocument = {
 export function memberDocument(input: {
   target: LivePageTarget;
   path: string;
+  expectedObjectId?: string;
   accountId: string;
   admission: Extract<MemberPageAdmission, { kind: "open" | "owner" }>;
   onRefused(code: string): void;
@@ -142,7 +147,8 @@ export function memberDocument(input: {
     reopenOnLineage: true,
     recordingContext: (selection) => ({ kind: "account", accountId: selection.accountId }),
     async authorize(_selection, signal) {
-      const admitted = first ?? (await openMemberPage(input.target, input.path, signal));
+      const admitted =
+        first ?? (await openMemberPage(input.target, input.path, signal, input.expectedObjectId));
       first = null;
       if (admitted.kind === "refused") {
         input.onRefused(admitted.code);
