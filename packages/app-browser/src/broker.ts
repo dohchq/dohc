@@ -106,7 +106,8 @@ function attachBroker(
     signal: AbortSignal,
     // `bodyJson`, when present, is `JSON.stringify(body)`, already made for the size check.
     // `pageRows` says the app is reading this whole list, so the answer may hold that many rows.
-    request: { activated: boolean; bodyJson?: string; pageRows?: number },
+    // `changes` asks for the list's state, or for only what changed since the state it names.
+    request: { activated: boolean; bodyJson?: string; pageRows?: number; changes?: string },
   ) => Promise<Response>,
   lifetime: AbortSignal,
   observe?: (event: AppBrokerObservation) => void,
@@ -132,6 +133,11 @@ function attachBroker(
     quickMs = 250,
     maxPageRows = 900,
     pageBytes = 230_000,
+    maxListBytes = 8 * 1024 * 1024,
+    // Together these leave room for any cursor beside the input it goes back with, which may take 64 KiB.
+    maxKeyLength = 1000,
+    maxListInput = 8000,
+    listServeMs = 5000,
     copyCooldownMs = 1000,
     printCooldownMs = 5500,
     maxPrintHeight = 50_000;
@@ -163,6 +169,223 @@ function attachBroker(
       fit: number;
     }
   >();
+  type ListKey = { id: unknown; value: unknown };
+  type ListRow = { id: unknown; values: Record<string, unknown> };
+  /**
+   * The start of a list, or all of it, as one revision holds it. Never changed in place: a longer or newer list is a new
+   * one, so a late answer can only add to the list it was asked for.
+   */
+  interface ListCopy {
+    rows: ListRow[];
+    /** Where the next page starts, or null once the copy holds the whole list. */
+    end: ListKey | null;
+    revision: number;
+    /** The host's name for this state, sent back to ask what changed since. */
+    token: string;
+    /** The rest of a page's result, such as its range. */
+    rest: Record<string, unknown>;
+    /** How many answers it was read from. */
+    pages: number;
+    bytes: number;
+    /** When the host last said what changed. Pages come from the copy only straight after that. */
+    checkedAt: number;
+  }
+  const jsonBytes = (value: unknown) => encoder.encode(JSON.stringify(value)).byteLength;
+  const lists = new Map<string, ListCopy>();
+  // The newest revision heard of for each Collection. An older copy is brought up to date before it answers again.
+  const newest = new Map<string, number>();
+  const heard = (dataset: string, revision: number) => {
+    if (revision > (newest.get(dataset) ?? -1)) newest.set(dataset, revision);
+  };
+  const keepList = (list: string, copy: ListCopy) => {
+    lists.delete(list);
+    lists.set(list, copy);
+    let total = 0;
+    for (const [key, { bytes }] of lists) total += jsonBytes(key) + bytes;
+    for (const [key, { bytes }] of lists) {
+      if (total <= maxListBytes) break;
+      lists.delete(key);
+      total -= jsonBytes(key) + bytes;
+    }
+  };
+  // The order SQLite keeps: text by its UTF-8 bytes, which is by code point. NaN for values it does not order alike.
+  const compareValues = (a: unknown, b: unknown): number => {
+    if (a === undefined || typeof a !== typeof b) return NaN;
+    if (a === b) return 0;
+    if (typeof a === "string" && typeof b === "string") {
+      const length = Math.min(a.length, b.length);
+      for (let index = 0; index < length; index++) {
+        const x = a.charCodeAt(index),
+          y = b.charCodeAt(index);
+        if (x === y) continue;
+        // A surrogate stands for a code point above every other unit.
+        const high = (unit: number) => unit >= 0xd800 && unit <= 0xdfff;
+        return high(x) === high(y) ? x - y : high(x) ? 1 : -1;
+      }
+      return a.length - b.length;
+    }
+    return typeof a === "number" || typeof a === "boolean"
+      ? Number(a) - Number(b as number | boolean)
+      : NaN;
+  };
+  const listOrder = (input: Record<string, unknown>) => {
+    const sort = record(input.sort) ? input.sort : undefined,
+      sign = sort?.direction === "desc" ? -1 : 1;
+    const keyOf = (row: ListRow): ListKey => ({
+      id: row.id,
+      value: sort ? row.values[String(sort.fieldId)] : row.id,
+    });
+    const compare = (a: ListKey, b: ListKey): number => {
+      // Empty values come first in both directions.
+      if (a.value === null && b.value !== null) return b.value === undefined ? NaN : -1;
+      if (b.value === null && a.value !== null) return a.value === undefined ? NaN : 1;
+      const order = compareValues(a.value, b.value);
+      return sign * (order === 0 ? compareValues(a.id, b.id) : order);
+    };
+    return {
+      keyOf,
+      compare,
+      /**
+       * Whether `rows` are rows, each after the one before and the first after `from`. Any row of a copy can end a page,
+       * so each must also make a cursor short enough to send.
+       */
+      ordered: (rows: unknown, from: ListKey | null): rows is ListRow[] => {
+        if (!Array.isArray(rows)) return false;
+        let last = from;
+        for (const row of rows) {
+          if (!record(row) || !record(row.values)) return false;
+          const key = keyOf(row as ListRow);
+          if (
+            [key.id, key.value].some(
+              (part) => typeof part === "string" && part.length > maxKeyLength,
+            )
+          )
+            return false;
+          if (last ? !(compare(last, key) < 0) : compare(key, key) !== 0) return false;
+          last = key;
+        }
+        return true;
+      },
+      /** How many of `rows` come before `key` or are it. */
+      upTo: (rows: ListRow[], key: ListKey) => {
+        let low = 0,
+          high = rows.length;
+        while (low < high) {
+          const middle = (low + high) >> 1;
+          if (compare(keyOf(rows[middle]!), key) <= 0) low = middle + 1;
+          else high = middle;
+        }
+        return low;
+      },
+    };
+  };
+  /** A page's rows, next cursor and the rest of its result, when the page can be part of a copy. */
+  const listPage = (input: Record<string, unknown>, result: unknown, from: ListKey | null) => {
+    if (!record(result)) return null;
+    const { rows, nextCursor, ...rest } = result,
+      order = listOrder(input);
+    if (!order.ordered(rows, from)) return null;
+    if (nextCursor === null) return { rows, end: null, rest };
+    const last = rows.at(-1);
+    if (!record(nextCursor) || !last) return null;
+    const end = { id: nextCursor.id, value: nextCursor.value };
+    return order.compare(order.keyOf(last), end) === 0 ? { rows, end, rest } : null;
+  };
+  /** The copy with every changed row taken out and those that belong in it now put back in order. */
+  const applyChanges = (
+    copy: ListCopy,
+    input: Record<string, unknown>,
+    reply: Record<string, unknown>,
+    changes: Record<string, unknown>,
+  ): ListCopy | null => {
+    const page = listPage(input, reply.result, null);
+    if (
+      !page ||
+      page.end ||
+      !Array.isArray(changes.ids) ||
+      typeof changes.token !== "string" ||
+      typeof reply.revision !== "number"
+    )
+      return null;
+    const order = listOrder(input),
+      gone = new Set<unknown>(changes.ids),
+      // The rest of the list is still to be read, and rows past the end come with it.
+      added = copy.end ? page.rows.slice(0, order.upTo(page.rows, copy.end)) : page.rows;
+    let bytes = copy.bytes + jsonBytes(page.rest) - jsonBytes(copy.rest);
+    const kept = copy.rows.filter((row) => {
+      if (!gone.has(row.id)) return true;
+      bytes -= jsonBytes(row) + 1;
+      return false;
+    });
+    for (const row of added) bytes += jsonBytes(row) + 1;
+    const rows: ListRow[] = [];
+    let from = 0;
+    for (const row of added) {
+      const to = order.upTo(kept, order.keyOf(row));
+      while (from < to) rows.push(kept[from++]!);
+      rows.push(row);
+    }
+    while (from < kept.length) rows.push(kept[from++]!);
+    if (!rows.length && copy.end) return null;
+    return {
+      ...copy,
+      rows,
+      revision: reply.revision,
+      token: changes.token,
+      rest: page.rest,
+      bytes,
+      checkedAt: Date.now(),
+    };
+  };
+  /** Up to `count` rows of the copy, as many as one answer has room for, and their size. */
+  const pageFrom = (
+    copy: ListCopy,
+    input: Record<string, unknown>,
+    from: number,
+    count: number,
+  ) => {
+    let to = from,
+      size = jsonBytes(copy.rest);
+    for (; to < copy.rows.length && to < from + count; to++) {
+      const row = jsonBytes(copy.rows[to]) + 1;
+      if (to > from && size + row > pageBytes) break;
+      size += row;
+    }
+    const rows = copy.rows.slice(from, to);
+    const page = {
+      result: {
+        rows,
+        nextCursor: to < copy.rows.length ? listOrder(input).keyOf(rows.at(-1)!) : copy.end,
+        ...copy.rest,
+      },
+      revision: copy.revision,
+      replayed: false,
+    };
+    return { page, size };
+  };
+  // Remember where a page ended, to see the app follow it, and how many rows like its own one answer has room for.
+  const notePage = (
+    list: string,
+    page: { rows?: unknown; nextCursor?: unknown },
+    size: number,
+    quick: number,
+    pageRows: number,
+  ) => {
+    const { rows, nextCursor = null } = page;
+    if (nextCursor === null || !Array.isArray(rows)) return;
+    // An answer shorter than asked for met a limit the bytes may not show. A full one lets the next grow again.
+    const most = !pageRows
+      ? maxPageRows
+      : rows.length < pageRows
+        ? rows.length
+        : Math.min(maxPageRows, rows.length * 2);
+    pageEnds.set(list + JSON.stringify(nextCursor), {
+      at: Date.now(),
+      quick,
+      fit: Math.min(most, Math.floor((pageBytes * rows.length) / (size || 1))),
+    });
+    if (pageEnds.size > maxPageEnds) pageEnds.delete(pageEnds.keys().next().value!);
+  };
   const pause = (ms: number) =>
     new Promise<void>((resolve) => {
       if (controller.signal.aborted) return resolve();
@@ -279,6 +502,7 @@ function attachBroker(
     closed = true;
     controller.abort();
     pageEnds.clear();
+    lists.clear();
     channel.port1.close();
     channel.port2.close();
     ids.clear();
@@ -326,7 +550,7 @@ function attachBroker(
   });
   const record = (value: unknown): value is Record<string, unknown> =>
     !!value && typeof value === "object" && !Array.isArray(value);
-  channel.port1.onmessage = async (event) => {
+  const receive = async (event: MessageEvent): Promise<void> => {
     if (closed || !loaded) return;
     const inputActive = active();
     if (!inputActive) armed = true;
@@ -552,15 +776,47 @@ function attachBroker(
     const read = body.op === "backend.invoke" && body.readOnly === true;
     let list: string | undefined,
       quick = 0,
-      pageRows = 0;
+      pageRows = 0,
+      // The copy this list had when the app asked.
+      copy: ListCopy | undefined,
+      changes: string | undefined,
+      again = false;
+    const input = read && record(body.input) ? body.input : {},
+      { after = null, ...rest } = input,
+      shortRows = typeof rest.limit === "number" ? rest.limit : 50;
     if (read && record(body.input)) {
-      const { after = null, ...rest } = body.input;
       list = JSON.stringify([body.dataset ?? "", body.operation, rest]);
       const end = after === null ? undefined : pageEnds.get(list + JSON.stringify(after));
       if (end && Date.now() - end.at < quickMs) quick = end.quick + 1;
       // An app that follows two pages in a row this fast reads the whole list.
       // One that asks for fewer rows than it may wants pages of that size.
       if (end && quick > 1 && (rest.limit === undefined || rest.limit === 100)) pageRows = end.fit;
+      copy = lists.get(list);
+      if (after === null && list.length <= maxListInput)
+        // The first page alone is no longer to read than what changed.
+        changes = copy && copy.pages > 1 ? `${copy.revision}.${copy.token}` : "0";
+      else if (
+        copy &&
+        record(after) &&
+        Date.now() - copy.checkedAt < listServeMs &&
+        copy.revision >= (newest.get(String(body.dataset ?? "")) ?? 0)
+      ) {
+        // The host has just said this list is current, so the pages after the first cost no call.
+        const order = listOrder(rest),
+          from = order.upTo(copy.rows, { id: after.id, value: after.value }),
+          before = copy.rows[from - 1];
+        if (
+          before &&
+          (from < copy.rows.length || !copy.end) &&
+          JSON.stringify(order.keyOf(before)) === JSON.stringify(after)
+        ) {
+          const { page, size } = pageFrom(copy, rest, from, pageRows || shortRows);
+          emit({ kind: "started", id, op, ...opMeta });
+          notePage(list, page.result, size, quick, pageRows);
+          channel.port1.postMessage({ id, ok: true, value: page });
+          return emit({ kind: "completed", id, op, ...opMeta, status: 200, ok: true });
+        }
+      }
     }
     refill();
     if (pending >= maxPending)
@@ -614,6 +870,7 @@ function attachBroker(
             activated,
             bodyJson: encoded,
             ...(pageRows ? { pageRows } : {}),
+            ...(changes ? { changes } : {}),
           });
           if (response.status !== 429 || closed || waitingReads >= maxWaitingReads) return response;
           // The host's own limits count other tabs and people too, so spread the retries out.
@@ -652,6 +909,8 @@ function attachBroker(
         response.status === 200 &&
         response.headers.get("x-dohc-app-refusal") === "1" &&
         response.headers.get("content-type")?.split(";", 1)[0] === "application/json";
+      // Too fast says nothing about the list. After anything else it is read whole, so a copy cannot keep failing.
+      if (list && (refusal || (!response.ok && response.status !== 429))) lists.delete(list);
       if (!response.ok) {
         const status = [400, 404, 409, 413, 429].includes(response.status) ? response.status : 503;
         if (status === 429) {
@@ -826,23 +1085,66 @@ function attachBroker(
           );
         return finish(200, true);
       }
-      const value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-      if (!refusal && list && record(value) && record(value.result)) {
-        const { rows, nextCursor = null } = value.result;
-        if (nextCursor !== null && Array.isArray(rows)) {
-          // An answer shorter than asked for met a limit the bytes may not show. A full one lets the next grow again.
-          const most = !pageRows
-            ? maxPageRows
-            : rows.length < pageRows
-              ? rows.length
-              : Math.min(maxPageRows, rows.length * 2);
-          pageEnds.set(list + JSON.stringify(nextCursor), {
-            at: Date.now(),
-            quick,
-            fit: Math.min(most, Math.floor((pageBytes * rows.length) / size)),
-          });
-          if (pageEnds.size > maxPageEnds) pageEnds.delete(pageEnds.keys().next().value!);
+      let value: unknown = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
+      if (body.op === "backend.invoke" && record(value) && typeof value.revision === "number")
+        heard(String(body.dataset ?? ""), value.revision);
+      if (!refusal && list && record(value)) {
+        // The app never sees what the host says about its list.
+        const { changes: told, ...reply } = value;
+        const state = record(told) ? told : {},
+          current = lists.get(list);
+        let shownBytes = size;
+        value = reply;
+        if (state.ids !== undefined) {
+          const next = copy && changes !== "0" && applyChanges(copy, rest, reply, state);
+          if (!next) {
+            // Read it whole, as if there had been no copy.
+            if (current === copy) lists.delete(list);
+            again = copy !== undefined && changes !== "0";
+            if (again) return;
+            reject(503);
+            return finish(503, false);
+          }
+          if (!current || current === copy || next.revision >= current.revision)
+            keepList(list, next);
+          const shown = pageFrom(next, rest, 0, shortRows);
+          shownBytes = shown.size;
+          value = shown.page;
+        } else if (after === null) {
+          const page = typeof state.token === "string" && listPage(rest, reply.result, null),
+            revision = Number(reply.revision);
+          if (!current || current === copy || revision >= current.revision) {
+            // One page is as quick to read again as what changed in it.
+            if (page && page.end)
+              keepList(list, {
+                ...page,
+                revision,
+                token: state.token as string,
+                pages: 1,
+                bytes: size,
+                checkedAt: 0,
+              });
+            else lists.delete(list);
+          }
+        } else if (
+          copy?.end &&
+          copy === current &&
+          reply.revision === copy.revision &&
+          JSON.stringify(after) === JSON.stringify(copy.end)
+        ) {
+          const page = listPage(rest, reply.result, copy.end);
+          if (page)
+            keepList(list, {
+              ...copy,
+              rows: copy.rows.concat(page.rows),
+              end: page.end,
+              pages: copy.pages + 1,
+              bytes: copy.bytes + size,
+            });
+          else lists.delete(list);
         }
+        const shown = (value as Record<string, unknown>).result;
+        if (record(shown)) notePage(list, shown, shownBytes, quick, pageRows);
       }
       if (refusal) {
         if (
@@ -875,8 +1177,10 @@ function attachBroker(
       if (!finished) emit({ kind: "aborted", id, op, ...opMeta });
       pending--;
       ids.delete(id);
+      if (again) void receive(event);
     }
   };
+  channel.port1.onmessage = receive;
   channel.port1.start();
   return {
     notifyDatasetChanged(dataset: string, revision: number) {
@@ -889,6 +1193,7 @@ function attachBroker(
         revision < 0
       )
         return;
+      heard(dataset, revision);
       channel.port1.postMessage({ kind: "dataset.changed", dataset, revision });
     },
   };

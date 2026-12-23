@@ -26,6 +26,7 @@ import {
   APP_BACKEND_CATCH_UP_BYTES,
   APP_BACKEND_CATCH_UP_HEADER,
   parseAppBackendJson,
+  appBackendChanges,
   appBackendPageRows,
   parseAppBackendInvokeRequest,
   parseAppBackendUploadMeta,
@@ -1262,6 +1263,7 @@ export function createDatasetAppRoutes(
       }
     }
     const pageRows = appBackendPageRows(request.headers);
+    const changes = appBackendChanges(request.headers);
     const linkMayRun = () => {
       // An upload was authorized above.
       if (meta) return true;
@@ -1541,7 +1543,7 @@ export function createDatasetAppRoutes(
             requestBytes,
             idempotencyKey: body.idempotencyKey,
             access: { kind: "app", appId: route.publicationId },
-            ...(readOnly ? { pageRows } : {}),
+            ...(readOnly ? { pageRows, changes } : {}),
             signal,
           }),
         );

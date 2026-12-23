@@ -6,6 +6,7 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_INPUT_BYTES,
+  APP_BACKEND_LONG_PAGE_ROWS,
   APP_BACKEND_REQUEST_BYTES,
   AppBackendLimitError,
   DATASET_BATCH_REQUEST_BYTES,
@@ -46,6 +47,7 @@ export {
   hasGeneratedDatasetSchema,
   hasGeneratedDatasetSources,
 };
+import { DatasetChangeFactsError, decodeChangeset } from "./dataset-change-facts.js";
 import { validateDatasetReadResult } from "./dataset-read-result.js";
 import {
   describeDatasetRevision,
@@ -55,6 +57,7 @@ import { initializeAppDatabase, type AppBackendRuntimeOptions } from "./index.js
 import type { PersistentRuntimeOptions } from "./persistent.js";
 import type { DatasetCursor, DatasetJournal, DatasetScope, JournalDb } from "./journal.js";
 import {
+  JournalError,
   preparedStatement,
   readDatasetApprover,
   readOnly,
@@ -426,6 +429,11 @@ export interface InvokeDatasetInput extends DatasetScope {
   access?: DatasetAccess;
   /** Answer a generated read with up to this many rows in place of its own `limit`. The app never sets it. */
   pageRows?: number;
+  /**
+   * With the first page of a generated read: "0" to learn the list's state, or `<revision>.<token>` to get only what
+   * changed since. When only the changes cannot be told, the answer is the ordinary page. The app never sets it.
+   */
+  changes?: string;
   signal?: AbortSignal;
 }
 /** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
@@ -507,13 +515,18 @@ export function missingUndo(
     message: `${operation.label} is reversed by ${operation.reversedBy}, so it must return undo: the input ${operation.reversedBy} takes to reverse it, at most 16 KB.`,
   };
 }
+// The most history one read goes through to find what changed. Past it, the caller reads its list again.
+const CHANGES_MAX_EVENTS = 1000;
+const CHANGES_MAX_BYTES = 1024 * 1024;
 /** A list page's input and its row limit, or null for anything the read answers otherwise or refuses. */
 function listPage(input: JsonValue) {
   if (
     !input ||
     typeof input !== "object" ||
     Array.isArray(input) ||
-    Object.hasOwn(input, "groupBy")
+    Object.hasOwn(input, "groupBy") ||
+    // Only the host names rows, so an app that does is refused by its own rules.
+    Object.hasOwn(input, "ids")
   )
     return null;
   const { limit = 50 } = input;
@@ -669,6 +682,56 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       approved.revisionSha256,
       hasGeneratedDatasetRevision(approved),
     );
+  }
+  /** Whether dohc generated the tables of the Collection's approved revision, so text sorts by its bytes. */
+  function generatedSchema(key: DatasetScope, approved: DatasetRevision): boolean {
+    const { schemaSql } = approvedSource(key, approved);
+    return (
+      hash(schemaSql) === approved.schemaSha256 &&
+      hasGeneratedDatasetSchema(schemaSql, approved.definition)
+    );
+  }
+  /**
+   * Add each record of `table` changed after `after` to `changed`, with whether it existed at the first change seen.
+   * Returns the last change read, or null when there is too much to read or it cannot be read exactly.
+   */
+  function collectChanged(
+    key: DatasetScope,
+    after: DatasetCursor,
+    table: string,
+    changed: Map<string | number, boolean>,
+    authorize: () => void,
+  ): DatasetCursor | null {
+    try {
+      const { events, head } = journal.events({
+        scope: key,
+        after,
+        limit: CHANGES_MAX_EVENTS,
+        byteLimit: CHANGES_MAX_BYTES,
+        authorize,
+      });
+      if ((events.at(-1)?.cursor ?? after).revision !== head.revision) return null;
+      for (const { changeset } of events)
+        for (const row of decodeChangeset(changeset)) {
+          if (row.table !== table) continue;
+          const column = row.primaryKey.indexOf(true);
+          const value = (row.operation === "insert" ? row.new : row.old)[column];
+          const id = typeof value === "bigint" ? Number(value) : value;
+          if (
+            row.primaryKey.lastIndexOf(true) !== column ||
+            // SQLite's JSON functions end text at a NUL.
+            !(typeof id === "string" ? !id.includes("\0") : Number.isSafeInteger(id))
+          )
+            return null;
+          const known = id as string | number;
+          if (!changed.has(known)) changed.set(known, row.operation !== "insert");
+          if (changed.size > APP_BACKEND_LONG_PAGE_ROWS) return null;
+        }
+      return head;
+    } catch (error) {
+      if (error instanceof JournalError || error instanceof DatasetChangeFactsError) return null;
+      throw error;
+    }
   }
   const grantedOperations = new WeakMap<DatasetRevision, Map<string, DatasetOperation[]>>();
   function boundOperations(
@@ -2875,6 +2938,24 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           );
         }
       };
+      // Names the list's state at a revision: its history, the rules in force, this caller's access and this read.
+      const stateToken = (at: number) => {
+        const cursor = journal.cursorAt({ scope: key, revision: at, authorize });
+        return cursor
+          ? {
+              cursor,
+              token: hash(
+                JSON.stringify([
+                  cursor,
+                  permitted.token,
+                  callerKey,
+                  raw.revisionSha256,
+                  operationId,
+                ]),
+              ),
+            }
+          : null;
+      };
       authorize();
       const resources = options.operationResources
         ? synchronous(() =>
@@ -2943,6 +3024,46 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (!list) response = await run(input);
         else {
           let longSource: string | undefined;
+          // Only a table dohc generated sorts the way the page around the app does. A row rule hides whose rows changed.
+          const tracked =
+            raw.changes !== undefined &&
+            (list.input.after ?? null) === null &&
+            operation.rowFilter === undefined &&
+            // The changed rows are named through SQLite's own json_each, which a table of that name hides.
+            !permitted.revision.definition.tables.some(
+              ({ sqlName }) => sqlName.toLowerCase() === "json_each",
+            ) &&
+            generatedSchema(key, permitted.revision);
+          // The rows changed since the state the caller holds, or undefined when only a whole read can tell.
+          const changedRows = async (): Promise<
+            { answer: DatasetInvocationResult; ids: Array<string | number> } | undefined
+          > => {
+            const [since, token] = raw.changes!.split(".");
+            const state = token === undefined ? null : stateToken(Number(since));
+            if (!state || state.token !== token) return;
+            const changed = new Map<string | number, boolean>();
+            let read = state.cursor;
+            for (let tries = 0; tries < 2; tries++) {
+              const head = collectChanged(key, read, table.sqlName, changed, authorize);
+              if (!head) return;
+              read = head;
+              const { after: _after, ...rest } = list.input;
+              page = { ...rest, limit: APP_BACKEND_LONG_PAGE_ROWS, ids: [...changed.keys()] };
+              let answer: DatasetInvocationResult;
+              try {
+                answer = await run(
+                  page,
+                  (longSource ??= longPageDatasetOperations(pinnedDefinition)),
+                );
+              } catch (error) {
+                if (!overLimit(error)) throw error;
+                return;
+              }
+              // A record added since then was never in the caller's list, so one already gone again stays unsaid.
+              if (answer.revision <= read.revision)
+                return { answer, ids: [...changed].flatMap(([id, held]) => (held ? [id] : [])) };
+            }
+          };
           // Answers fewer rows, with a cursor for the rest, while the rows asked for hold too much.
           const upTo = async (limit: number): Promise<DatasetInvocationResult> => {
             for (;;) {
@@ -2958,8 +3079,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               }
             }
           };
+          const changes = tracked ? await changedRows() : undefined;
           let long: DatasetInvocationResult | undefined;
-          if (raw.pageRows !== undefined && raw.pageRows > list.limit)
+          if (!changes && raw.pageRows !== undefined && raw.pageRows > list.limit)
             try {
               const answer = await upTo(raw.pageRows);
               if (canFollow(list.input, answer.result, profile)) long = answer;
@@ -2967,7 +3089,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               if (!overLimit(error)) throw error;
             }
           // A long page that cannot run, or whose cursor is too large to send back, gives way to the app's own.
-          if (long) response = long;
+          if (changes) response = changes.answer;
+          else if (long) response = long;
           else
             try {
               page = input;
@@ -2976,6 +3099,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               if (!tooLong(error)) throw error;
               response = await upTo(Math.max(1, Math.floor(list.limit / 2)));
             }
+          const state = tracked ? stateToken(response.revision) : null;
+          if (state)
+            response = {
+              ...response,
+              changes: { token: state.token, ...(changes ? { ids: changes.ids } : {}) },
+            };
         }
         if (approvedLinkRead)
           response = {

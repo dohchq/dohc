@@ -27,6 +27,38 @@ export function appBackendPageRows(headers: Headers): number | undefined {
   const rows = value !== null && /^[1-9]\d{0,2}$/.test(value) ? Number(value) : 0;
   return rows > 0 && rows <= APP_BACKEND_LONG_PAGE_ROWS ? rows : undefined;
 }
+/**
+ * The page around an app sends this header with the first page of a list it keeps a copy of: `0` to learn the list's
+ * state, or `<revision>.<token>` to ask what changed since that state. Only plain generated reads heed it.
+ */
+export const APP_BACKEND_CHANGES_HEADER = "x-dohc-app-changes";
+/** A reply to that header. With `ids`, the result holds only the changed rows that belong in the list now. */
+export interface AppBackendChanges {
+  /** Names the list's exact state at the reply's revision, for this caller and these rules. */
+  token: string;
+  /** Every record of the earlier state that changed since, whether or not it is still in the list. */
+  ids?: Array<string | number>;
+}
+export function appBackendChanges(headers: Headers): string | undefined {
+  const value = headers.get(APP_BACKEND_CHANGES_HEADER);
+  return value !== null && /^(?:0|(?:0|[1-9]\d{0,14})\.[0-9a-f]{64})$/.test(value)
+    ? value
+    : undefined;
+}
+export function parseAppBackendChanges(value: unknown): AppBackendChanges {
+  const { token, ids, ...rest } = value as Record<string, unknown>;
+  if (
+    Object.keys(rest).length ||
+    typeof token !== "string" ||
+    !/^[0-9a-f]{64}$/.test(token) ||
+    (ids !== undefined &&
+      (!Array.isArray(ids) ||
+        ids.length > APP_BACKEND_LONG_PAGE_ROWS ||
+        !ids.every((id) => typeof id === "string" || Number.isSafeInteger(id))))
+  )
+    throw new Error("Invalid list changes.");
+  return { token, ...(ids === undefined ? {} : { ids: ids as Array<string | number> }) };
+}
 export const APP_BACKEND_JSON_MAX_DEPTH = 32;
 export const APP_BACKEND_JSON_MAX_NODES = 16_384;
 export const APP_BACKEND_BULK_LIMITS = Object.freeze({

@@ -5,6 +5,7 @@ import {
   APP_BACKEND_OPERATION_FILES,
   AppBackendLimitError,
   appBackendLimit,
+  type AppBackendChanges,
 } from "@dohc/security-contract/app-backend";
 import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
@@ -165,6 +166,8 @@ export interface DatasetMigration extends DatasetAccess {
 }
 export interface DatasetInvocationResult {
   profile?: "bulk";
+  /** Answers `changes` of an invoke. With `ids`, `result` holds only the changed rows. */
+  changes?: AppBackendChanges;
   result: JsonValue;
   revision: number;
   replayed: boolean;

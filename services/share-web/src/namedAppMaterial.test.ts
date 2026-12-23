@@ -79,6 +79,25 @@ it("maps only the bound publication routes and forwards filtered account authori
   }
 });
 
+it("forwards how a read asks for its list, on a read alone", async () => {
+  const f = await fixture();
+  const asked = { "x-dohc-app-page-rows": "900", "x-dohc-app-changes": `8.${"a".repeat(64)}` };
+  for (const [suffix, kept] of [
+    ["/backend/invoke", asked],
+    ["/backend/file", {}],
+  ] as const) {
+    await f.material.fetchRelay(
+      new Request(prefix + suffix, {
+        method: "POST",
+        body: "{}",
+        headers: { "content-type": "application/json", ...asked },
+      }),
+    );
+    const sent = [...f.requests.at(-1)!.headers].filter(([name]) => name.startsWith("x-dohc-app-"));
+    expect(Object.fromEntries(sent)).toEqual(kept);
+  }
+});
+
 it("refuses destination, publication, query, and method widening before forwarding credentials", async () => {
   const f = await fixture();
   for (const [url, method] of [

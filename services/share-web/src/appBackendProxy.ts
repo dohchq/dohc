@@ -5,12 +5,15 @@ import {
   parseDatasetAttemptResult,
 } from "@dohc/security-contract/dataset-attempts";
 import {
+  APP_BACKEND_CHANGES_HEADER,
   APP_BACKEND_PAGE_ROWS_HEADER,
+  appBackendChanges,
   appBackendPageRows,
   APP_BACKEND_REQUEST_BYTES,
   APP_BACKEND_RESULT_BYTES,
   APP_BACKEND_REFUSAL_BYTES,
   AppBackendLimitError,
+  parseAppBackendChanges,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
   parseAppBackendJson,
@@ -188,10 +191,9 @@ export async function forwardAppBackend(input: {
     return readError(cause);
   }
 
-  const pageRows =
-    action === "invoke" && body.readOnly === true
-      ? appBackendPageRows(input.request.headers)
-      : undefined;
+  const listRead = action === "invoke" && body.readOnly === true;
+  const pageRows = listRead ? appBackendPageRows(input.request.headers) : undefined;
+  const changes = listRead ? appBackendChanges(input.request.headers) : undefined;
   const url = new URL(
     `/sync/link/app-publications/${input.publicationId}/backend/${action}`,
     input.relayUrl,
@@ -214,6 +216,7 @@ export async function forwardAppBackend(input: {
               }
             : { "content-type": "application/json" }),
           ...(pageRows === undefined ? {} : { [APP_BACKEND_PAGE_ROWS_HEADER]: String(pageRows) }),
+          ...(changes === undefined ? {} : { [APP_BACKEND_CHANGES_HEADER]: changes }),
           ...(input.capability && input.profileSecret
             ? {
                 authorization: `LinkCapability ${input.capability}`,
@@ -280,7 +283,11 @@ export async function forwardAppBackend(input: {
     let result: unknown;
     if (action === "invoke") {
       if (
-        !exact(value, ["result", "revision", "replayed"]) ||
+        !exact(
+          value,
+          ["result", "revision", "replayed"],
+          changes === undefined ? [] : ["changes"],
+        ) ||
         !Number.isSafeInteger(value.revision) ||
         (value.revision as number) < 0 ||
         typeof value.replayed !== "boolean"
@@ -290,6 +297,7 @@ export async function forwardAppBackend(input: {
         result: parseAppBackendJson(value.result),
         revision: value.revision,
         replayed: value.replayed,
+        ...(value.changes === undefined ? {} : { changes: parseAppBackendChanges(value.changes) }),
       };
     } else if (action === "external") {
       if (
