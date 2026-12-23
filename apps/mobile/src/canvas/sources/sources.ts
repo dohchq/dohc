@@ -29,6 +29,7 @@ import { sketchTitle } from "../../sketches/sketchList";
 
 type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
 type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
+const isWeb = (card: Card): card is Web => card.reference === "browser";
 export type Canvas = { workspaceId: string; instance: number; cards: readonly Card[] };
 export type Source =
   | { kind: "browser"; name: string; host: string; desktop: boolean }
@@ -110,17 +111,17 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const work = new Set(workReferences(canvas.cards));
   const references = [...work];
   const cards = new Map(
-    canvas.cards.filter((c) => "browser" in c || work.has(c.reference)).map((c) => [c.id, c]),
+    canvas.cards.filter((c) => isWeb(c) || work.has(c.reference)).map((c) => [c.id, c]),
   );
   const pages = new Map(
     canvas.cards.flatMap((c) =>
-      "browser" in c ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
+      isWeb(c) ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
     ),
   );
   const labels = new Map<string, { presentation?: string; caption: string }>();
   const counts = new Map<string, number>();
   for (const card of cards.values()) {
-    if ("browser" in card) continue;
+    if (isWeb(card)) continue;
     const { kind, search, filters } = card.view ?? { kind: "table" };
     const key = card.reference + kind;
     const count = (counts.get(key) ?? 0) + 1;
@@ -199,7 +200,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     const card = cards.get(cardId);
     if (!card || !live()) return;
     const address = pages.get(cardId)?.address;
-    if ("browser" in card && !address) return;
+    if (isWeb(card) && !address) return;
     const { reference } = card;
     const { id, signal } = taps.nextAbortable();
     const here = () => live() && taps.isLatest(id);
@@ -232,7 +233,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       }
       return;
     }
-    const view = "view" in card ? card.view : undefined;
+    const view = isWeb(card) ? undefined : card.view;
     const lookup = ++lookups;
     const found = await read([reference], signal);
     if (!here()) return;

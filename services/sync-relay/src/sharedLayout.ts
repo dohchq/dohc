@@ -23,20 +23,29 @@ export const matchesSource = (
       storage.movedLayout(workspaceId, versionId, path, sha256, relaySeq, side)) ===
       (source === "layout"));
 
-// Only the owner's copy carries browser cards, future widget data, and private
-// list queries. Keep the same representation across grants and list changes.
+// Only the owner's copy carries browser cards, future widget data, private list
+// queries and settings from a newer dohc. A field reaches invited people only
+// when it is named here. Keep the same representation across grants and list changes.
 // An invalid layout stays unreadable, even on an older recipient.
 export function sharedLayout(bytes: Uint8Array) {
   try {
     const layout = Layout.parse(
       JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
     );
-    layout.cards = layout.cards.filter(isWorkCard).map((card) => {
-      if (!card.view) return card;
-      const { kind, field, sort } = card.view;
-      return { ...card, view: { kind, field, sort } };
-    });
-    const safe = Buffer.from(print(layout));
+    const { version, deleted, id, title, autoTitle, channelName, roomId } = layout;
+    const cards = layout.cards
+      .filter(isWorkCard)
+      .map(({ id, reference, z, bounds, sticky, view }) => ({
+        id,
+        reference,
+        z,
+        bounds,
+        sticky,
+        view: view && { kind: view.kind, field: view.field, sort: view.sort },
+      }));
+    const safe = Buffer.from(
+      print({ version, deleted, id, title, autoTitle, channelName, roomId, cards }),
+    );
     if (safe.length <= MAX_BLOB_BYTES) return safe;
   } catch {
     // Never deliver the original bytes on a parse failure.

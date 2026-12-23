@@ -45,8 +45,15 @@ const placed = {
   z: z.int().nonnegative(),
   bounds: WidgetBounds,
 };
+// A layout and its Room, work and browser cards keep fields this version doesn't know, so a canvas a newer dohc saved
+// still opens and is saved whole by older ones. Everything else here refuses them. For that to keep working:
+// - Save something new as a new optional field on the layout or a card, declared last. A new value in an old field, a
+//   new field inside bounds, view or browser, or a new version closes the canvas on every older dohc.
+// - Never give a card a field another card type has, or `source`, `choice` or `privateThread`, which the apps add to a
+//   card in memory.
+// - Invited people get only the fields services/sync-relay/src/sharedLayout.ts names.
 /** The Room or a widget for a work reference. */
-export const WorkCard = z.strictObject({
+export const WorkCard = z.looseObject({
   sticky: z.literal(true).optional(),
   view: WidgetView.optional(),
   id: z.uuid(),
@@ -98,7 +105,7 @@ const BrowserStartUrl = z
     }
   }, "Use an http or https address without a name or password.");
 /** A web page placed on the canvas. Each card is its own browser, even for the same address. */
-export const BrowserCard = z.strictObject({
+export const BrowserCard = z.looseObject({
   id: z.uuid(),
   reference: z.literal("browser"),
   ...placed,
@@ -124,10 +131,12 @@ const opaque = z.looseObject({
   ...placed,
 });
 const placement = z.union([KnownCard, opaque]);
-export type WorkCard = z.infer<typeof WorkCard>;
-export type BrowserCard = z.infer<typeof BrowserCard>;
-export type KnownCard = z.infer<typeof KnownCard>;
-export type Card = z.infer<typeof placement>;
+// Code sees only the fields it knows. The others travel with the object.
+type Known<T> = { [K in keyof T as string extends K ? never : K]: T[K] };
+export type WorkCard = Known<z.infer<typeof WorkCard>>;
+export type BrowserCard = Known<z.infer<typeof BrowserCard>>;
+export type KnownCard = WorkCard | BrowserCard;
+export type Card = KnownCard | z.infer<typeof opaque>;
 export const isKnownCard = (card: Card): card is KnownCard => isKnownReference(card.reference);
 export const isWorkCard = (card: Card): card is WorkCard =>
   card.reference === "room" || isWork(card.reference);
@@ -136,7 +145,7 @@ export const isBrowserCard = (card: Card): card is BrowserCard => card.reference
 export const workReferences = (cards: readonly Pick<Card, "reference">[]) =>
   cards.flatMap((card) => (isWork(card.reference) ? [card.reference] : []));
 
-export const Layout = z.strictObject({
+export const Layout = z.looseObject({
   version: z.literal(1),
   deleted: z.literal(true).optional(),
   id: z.uuid(),
@@ -159,7 +168,7 @@ export const Layout = z.strictObject({
     return true;
   }),
 });
-export type Layout = z.infer<typeof Layout>;
+export type Layout = Omit<Known<z.infer<typeof Layout>>, "cards"> & { cards: Card[] };
 
 export const print = (layout: Layout) => JSON.stringify(Layout.parse(layout), null, 2) + "\n";
 
@@ -251,10 +260,9 @@ export const CanvasReadResult = z.strictObject({
   folder: z.string(),
   references: z.array(WorkReference),
   widgets: z.array(
-    WorkCard.pick({ id: true, bounds: true, view: true }).extend({
-      reference: WorkReference,
-      revision: WidgetRevision.optional(),
-    }),
+    WorkCard.pick({ id: true, bounds: true, view: true })
+      .extend({ reference: WorkReference, revision: WidgetRevision.optional() })
+      .strict(),
   ),
   // Where the Room and web pages are, without a page's address.
   occupied: z
@@ -305,6 +313,10 @@ function merge<T>(before: T, mine: T, theirs: T) {
   throw new LayoutConflict();
 }
 
+/** What a newer dohc saved on a layout or a card, beside the fields this one knows. */
+const newerFields = (known: { shape: object }, saved: object): Record<string, unknown> =>
+  Object.fromEntries(Object.entries(saved).filter(([name]) => !Object.hasOwn(known.shape, name)));
+
 // Cards are independent. A concurrent edit or removal of the same card needs a choice.
 export function sameCanvas(a: Layout, b: Pick<Layout, "id" | "roomId" | "channelName">) {
   return a.id === b.id && a.roomId === b.roomId && a.channelName === b.channelName;
@@ -327,7 +339,13 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
   // Equivalent concurrent placements can differ only in generated identity.
   // Preserve the local widget and its mounted guest; keep browsers and unfamiliar card types by id.
   const placement = (c: WorkCard) =>
-    JSON.stringify([c.reference, c.bounds, c.view ?? { kind: "table" }, c.sticky]);
+    JSON.stringify([
+      c.reference,
+      c.bounds,
+      c.view ?? { kind: "table" },
+      c.sticky,
+      newerFields(WorkCard, c),
+    ]);
   const added = new Set(
     [...mine.values()]
       .filter((c): c is WorkCard => !before.has(c.id) && isWorkCard(c))
@@ -341,12 +359,25 @@ export function mergeLayout(base: Layout, local: Layout, disk: Layout): Layout {
     (id) => merge(before.get(id), mine.get(id), theirs.get(id)) ?? [],
   );
   if (cards.filter((c) => c.reference === "room").length > 1) throw new LayoutConflict();
+  const [was, ours, saved] = [base, local, disk].map((layout) => newerFields(Layout, layout)) as [
+    Record<string, unknown>,
+    Record<string, unknown>,
+    Record<string, unknown>,
+  ];
+  // A field one side removed stays undefined here, which print leaves out.
+  const newer = Object.fromEntries(
+    Object.keys({ ...saved, ...ours }).map((name) => [
+      name,
+      merge(was[name], ours[name], saved[name]),
+    ]),
+  );
+  const kept = { ...disk, ...newer, cards };
   // A person naming an automatic tab wins even if they kept its original text.
   if (base.autoTitle && !local.autoTitle && disk.autoTitle)
-    return { ...disk, title: local.title, autoTitle: undefined, cards };
-  if (base.autoTitle && !disk.autoTitle && local.autoTitle) return { ...disk, cards };
+    return { ...kept, title: local.title, autoTitle: undefined };
+  if (base.autoTitle && !disk.autoTitle && local.autoTitle) return kept;
   const name = ({ title, autoTitle }: Layout) => ({ title, autoTitle });
-  return { ...disk, ...merge(name(base), name(local), name(disk)), cards };
+  return { ...kept, ...merge(name(base), name(local), name(disk)) };
 }
 
 /**
