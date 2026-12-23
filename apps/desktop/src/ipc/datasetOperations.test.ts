@@ -27,10 +27,11 @@ function fixture() {
   const keep = vi.fn(async () => ({ kept: true }));
   const readOfflineCollectionWrites = vi.fn(async () => ({
     writes: [],
-    hostEpochMismatch: false,
     serverOnline: false,
+    otherEpoch: [],
+    gone: [],
   }));
-  const saveOfflineCollectionWrites = vi.fn(async () => undefined);
+  const saveOfflineCollectionWrites = vi.fn(async () => ({ notKept: [], gone: [] }));
   registerOperations(boundary, datasetOperations, {
     dataset: handler,
     keepCollectionsHere: keep,

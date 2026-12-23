@@ -227,7 +227,6 @@ export function CanvasFileModal(props: {
                 onError={props.report}
                 onNotice={props.notice}
                 automationFocus={props.automationFocus ?? null}
-                tableFocus={props.tableFocus ?? null}
                 onAutomationFocused={props.onAutomationFocused ?? NOOP}
               />
             </div>

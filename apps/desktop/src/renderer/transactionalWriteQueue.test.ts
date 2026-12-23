@@ -434,11 +434,11 @@ describe("owner offline write queue", () => {
       value: 42,
       reason: "Waiting to sync when relay.test is reachable",
     });
-    expect(saved.at(-1)).toHaveLength(2);
+    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(2));
 
     // Reconnect: sends in strict FIFO order and chains version 7 -> 8 -> 9.
     page.sync({ ...rules, offline: false });
-    expect(rules.calls).toHaveLength(1);
+    await vi.waitFor(() => expect(rules.calls).toHaveLength(1));
     expect(rules.calls[0]!.request.input).toEqual({
       id: 1,
       expectedVersion: 7,
@@ -453,7 +453,7 @@ describe("owner offline write queue", () => {
     });
     rules.calls[1]!.answer.resolve({ result: { id: 1, version: 9 } });
     await vi.waitFor(() => expect(queue.size).toBe(0));
-    expect(saved.at(-1)).toEqual([]);
+    await vi.waitFor(() => expect(saved.at(-1)).toEqual([]));
     await vi.waitFor(() => expect(tableDelivery("workspace")).toBeNull());
   });
 
@@ -526,8 +526,8 @@ describe("owner offline write queue", () => {
     rulesV1.calls[0]!.answer.reject(new Error("Connection reset"));
     await vi.waitFor(() => expect(queue1.attention()[0]?.kind).toBe("unconfirmed"));
 
-    // Unconfirmed write is still reported atRisk even though persisted, and disk snapshot carries sentRequest + uncertain.
-    expect(queue1.atRisk().length).toBeGreaterThan(0);
+    // Closing loses nothing once the disk holds the change with its request and its doubt.
+    await vi.waitFor(() => expect(queue1.atRisk()).toEqual([]));
     const persisted = snapshots.at(-1)!;
     expect(persisted).toHaveLength(1);
     expect(persisted[0]!.uncertain).toBe(true);
