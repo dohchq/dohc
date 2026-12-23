@@ -3,7 +3,6 @@ import type { AccountState, SignIn } from "../server/account";
 import type { ChatWrite } from "../server/chatWrites";
 import { createServerClient } from "../server/client";
 import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
-import { canWriteGroupChat, writesIn } from "../server/phoneWrites";
 import { keptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import {
@@ -12,9 +11,7 @@ import {
   createConversationWrites,
   createWriteScope,
   groupForStream,
-  joinedGroupLanes,
   replyWrite,
-  writableJoinedThread,
   type WriteActivation,
   type WriteOutbox,
 } from "./conversationWrites";
@@ -360,54 +357,11 @@ describe("a reaction", () => {
   });
 });
 
-describe("joined Member per-Group chat gating", () => {
-  const groups = [
-    {
-      id: "g-rw",
-      channelWireId: "wire-rw",
-      kind: "group" as const,
-      access: "read-write" as const,
-      threadIds: ["thread-rw"],
-    },
-    {
-      id: "g-ro",
-      channelWireId: "wire-ro",
-      kind: "group" as const,
-      access: "read-only" as const,
-      threadIds: ["thread-ro"],
-    },
-    { id: "g-nowire", kind: "group" as const, access: "read-write" as const, threadIds: ["t-nw"] },
-    {
-      id: "dm-1",
-      channelWireId: "wire-dm",
-      kind: "dm" as const,
-      access: "read-write" as const,
-      threadIds: ["thread-dm"],
-    },
-  ];
-
-  it("matches streams by engine ID or wire ID and allows writes only on read-write Groups", () => {
-    expect(groupForStream(groups, "g-rw")?.id).toBe("g-rw");
-    expect(groupForStream(groups, "wire-rw")?.id).toBe("g-rw");
-    expect(groupForStream(groups, "missing")).toBeNull();
-    expect(joinedGroupLanes({ type: "both" })).toEqual({ post: true, send: false });
-    expect(joinedGroupLanes({ type: "posts" })).toEqual({ post: true, send: false });
-    expect(joinedGroupLanes({})).toEqual({ post: true, send: false });
-    expect(joinedGroupLanes({ type: "chat" })).toEqual({ post: false, send: false });
-    expect(writableJoinedThread(groups, "thread-rw")).toBe(true);
-    expect(writableJoinedThread(groups, "thread-ro")).toBe(false);
-    expect(writableJoinedThread(groups, "t-nw")).toBe(false);
-    expect(writableJoinedThread(groups, "thread-dm")).toBe(false);
-    expect(writableJoinedThread(groups, "thread-file-comment")).toBe(false);
-
-    expect(writesIn({ joined: true })).toBe(false);
-    expect(canWriteGroupChat({ joined: true }, groups[0])).toBe(true);
-    expect(canWriteGroupChat({ joined: true }, groups[1])).toBe(false);
-    expect(canWriteGroupChat({ joined: true }, groups[2])).toBe(false);
-    expect(canWriteGroupChat({ joined: true }, groups[3])).toBe(false);
-    expect(canWriteGroupChat({ joined: true }, null)).toBe(false);
-    expect(canWriteGroupChat({ joined: false }, null)).toBe(true);
-  });
+it("finds a stream's chat by its engine ID or its wire ID", () => {
+  const groups = [{ id: "g-1", channelWireId: "wire-1" }, { id: "g-2" }];
+  expect(groupForStream(groups, "g-1")?.id).toBe("g-1");
+  expect(groupForStream(groups, "wire-1")?.id).toBe("g-1");
+  expect(groupForStream(groups, "missing")).toBeNull();
 });
 
 /** An outbox record of this account, for a fake outbox's state. */

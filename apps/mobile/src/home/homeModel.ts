@@ -79,9 +79,6 @@ export interface HomeTree {
   readonly othersSorted: readonly HomeRow[];
 }
 
-const LANES = ["owner", "workspace", "link"] as const;
-const lane = (app: PhoneApp) => LANES.indexOf(app.audience);
-
 const newest = (apps: readonly PhoneApp[]) =>
   apps.reduce<PhoneApp | null>(
     (best, app) => (!best || (app.createdAtMs ?? 0) >= (best.createdAtMs ?? 0) ? app : best),
@@ -89,17 +86,13 @@ const newest = (apps: readonly PhoneApp[]) =>
   );
 
 /**
- * Home's apps, one row each: a Member app by its publication, and the person's other apps by root folder. A root
- * folder's row is its approved copy for the owner's phones, with `update` its newer copy that waits for a review. With
- * none approved, the row is its copy for the owner's phones, else its workspace copy, else its link copy.
+ * Home's apps, one row for each root folder: its approved copy for the owner's phones, with `update` its newer copy
+ * that waits for a review. With none approved, the row is its copy for the owner's phones, else its link copy.
  * `approvedBefore` says whether any of its copies was approved.
  */
 export function appGroups(apps: readonly PhoneApp[]) {
   const groups = new Map<string, PhoneApp[]>();
-  for (const app of apps) {
-    const key = app.member ? `member:${app.publicationId}` : app.appRoot;
-    groups.set(key, [...(groups.get(key) ?? []), app]);
-  }
+  for (const app of apps) groups.set(app.appRoot, [...(groups.get(app.appRoot) ?? []), app]);
   return [...groups].map(([key, all]) => {
     const owned = all.filter((app) => app.audience === "owner");
     const approved = newest(owned.filter((app) => app.approved));
@@ -112,7 +105,7 @@ export function appGroups(apps: readonly PhoneApp[]) {
       : null;
     return {
       key,
-      app: approved ?? all.reduce((best, app) => (lane(app) < lane(best) ? app : best)),
+      app: approved ?? owned[0] ?? all[0]!,
       update,
       approvedBefore: all.some((app) => app.approved),
     };
@@ -120,7 +113,7 @@ export function appGroups(apps: readonly PhoneApp[]) {
 }
 
 export const unsentOnly = (groups: ReturnType<typeof appGroups>, unsent: readonly string[]) =>
-  unsent.filter((root) => !groups.some((group) => !group.app.member && group.key === root));
+  unsent.filter((root) => !groups.some((group) => group.key === root));
 
 type Listed = Pick<PhoneApp, "publicationId" | "appRoot" | "audience">;
 
@@ -452,7 +445,7 @@ export function homeItems(input: HomeInput): HomeItem[] {
           app,
           update,
           approvedBefore,
-          unsent: !app.member && input.unsentKeys.includes(key),
+          unsent: input.unsentKeys.includes(key),
         });
       for (const appRoot of input.unsentApps)
         items.push({ kind: "unsent", key: `unsent:${appRoot}`, appRoot });

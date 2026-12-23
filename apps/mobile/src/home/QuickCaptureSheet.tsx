@@ -47,7 +47,6 @@ export function useQuickCaptureSheet(props: CaptureProps) {
     signIn?.isCurrent() &&
     !!data &&
     current?.id === data.workspaceId &&
-    current.role === "owner" &&
     canWriteFiles(data, current);
   const allowed = useLatest(writable);
   const [note, setNote] = useState("");

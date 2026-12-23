@@ -31,7 +31,6 @@ import { ProblemLine } from "../account/ProblemLine";
 import { chatTitle } from "../chats/chatLabels";
 import type { ChatKind } from "../chats/types";
 import type { WakeTarget } from "../server/chatWakes";
-import { canWriteGroupChat, writesIn } from "../server/phoneWrites";
 import { views, type ViewState, type WorkspaceData } from "../server/workspaceData";
 import type {
   ChatGroup,
@@ -69,13 +68,11 @@ import {
   chatWrite,
   createWriteScope,
   groupForStream,
-  joinedGroupLanes,
   laneSwitched,
   lanesOf,
   replyWrite,
   routeReply,
   threadReplyTarget,
-  writableJoinedThread,
   type Lanes,
   type ReplyTarget,
 } from "./conversationWrites";
@@ -147,71 +144,31 @@ export function ServerConversation() {
     answer?: string;
   }>();
   const { data } = useAccountStores();
-  const { state: chatsState, retry: retryChats } = useView(views.chats);
-  const chats = chatsState.value;
-  const joined = data?.joined === true;
+  const chats = useView(views.chats).state.value;
   const elsewhere = workspace !== undefined && data?.workspaceId !== workspace;
   const isThread = thread === "1" || id.startsWith("thread-") || id.startsWith("browser-thread:");
-  const joinedThreadId = !elsewhere && isThread && joined ? id : null;
-  const threadView = useMemo(
-    () => (joinedThreadId !== null ? views.thread(joinedThreadId) : null),
-    [joinedThreadId],
-  );
-  const { state: joinedThreadState } = useView(threadView);
-  const threadKnown =
-    joinedThreadId !== null &&
-    chats?.some((each) => each.threadIds.includes(joinedThreadId)) === true;
-  useEnsureThreadListed(
-    joinedThreadId,
-    chats,
-    threadKnown,
-    chatsState.loading,
-    chatsState.problem,
-    retryChats,
-  );
   if (elsewhere) return <ElsewhereChat />;
   const listedGroup = isThread ? null : groupForStream(chats, id);
   const streamId = listedGroup?.id ?? id;
   const writesKey = `${data?.instance ?? 0}:${isThread ? id : streamId}`;
-  const writes = writesIn(data);
-  if (isThread) {
-    const joinedWritable =
-      joinedThreadId !== null &&
-      (writableJoinedThread(chats, joinedThreadId) ||
-        (joinedThreadState.value?.kind === "thread" &&
-          joinedThreadState.value.access === "read-write"));
-    return writes || joinedWritable ? (
+  if (isThread)
+    return data ? (
       <WritableThread
         key={writesKey}
         threadId={id}
         messageId={message ?? null}
-        replyId={routeReply(reply, workspace, data?.workspaceId ?? null)}
-        answerId={joinedWritable ? null : routeReply(answer, workspace, data?.workspaceId ?? null)}
-        joined={joinedWritable}
+        replyId={routeReply(reply, workspace, data.workspaceId)}
+        answerId={routeReply(answer, workspace, data.workspaceId)}
       />
     ) : (
       <Thread threadId={id} messageId={message ?? null} />
     );
-  }
-  if (writes) return <OwnerWritableStream key={writesKey} groupId={streamId} name={name ?? ""} />;
-  if (canWriteGroupChat(data, listedGroup) && listedGroup?.channelWireId) {
-    return (
-      <WritableStream
-        key={writesKey}
-        groupId={streamId}
-        postGroupId={listedGroup.channelWireId}
-        name={name ?? listedGroup.name}
-        lanes={joinedGroupLanes(listedGroup)}
-        lanesProblem={null}
-        joined
-      />
-    );
-  }
+  if (data) return <OwnerWritableStream key={writesKey} groupId={streamId} name={name ?? ""} />;
   return <Stream groupId={streamId} name={name ?? listedGroup?.name ?? ""} />;
 }
 
 function useEnsureThreadListed(
-  threadId: string | null,
+  threadId: string,
   chats: readonly ChatGroup[] | null,
   known: boolean,
   loading: boolean,
@@ -222,9 +179,9 @@ function useEnsureThreadListed(
     readonly threadId: string;
     readonly phase: "asked" | "reading" | "read";
   } | null>(null);
-  const phase = threadId !== null && listRead?.threadId === threadId ? listRead.phase : null;
+  const phase = listRead?.threadId === threadId ? listRead.phase : null;
   useEffect(() => {
-    if (threadId === null || chats === null || known || phase === "read") return;
+    if (chats === null || known || phase === "read") return;
     if (phase === null) {
       setListRead({ threadId, phase: "asked" });
       retryChats();
@@ -450,7 +407,6 @@ interface StreamReply {
 const excerptOf = (message: Message) =>
   message.local?.body ?? message.body.map(segmentWords).join("");
 
-const EMPTY_QUESTIONS: ReadonlySet<string> = new Set();
 const NO_POSTS: ReadonlySet<string> = new Set();
 const noPosts = () => NO_POSTS;
 
@@ -549,11 +505,9 @@ export function OwnerWritableStream({ groupId, name, room }: StreamProps) {
     <WritableStream
       groupId={groupId}
       room={room}
-      postGroupId={groupId}
       name={name}
       lanes={lanes}
       lanesProblem={lanesProblem}
-      joined={false}
     />
   );
 }
@@ -563,17 +517,13 @@ export function OwnerWritableStream({ groupId, name, room }: StreamProps) {
 // waits for the thread that write will name.
 function WritableStream({
   groupId,
-  postGroupId,
   name,
   room,
   lanes,
   lanesProblem,
-  joined,
 }: StreamProps & {
-  postGroupId: string;
   lanes: Lanes | null;
   lanesProblem: { readonly text: string; readonly retry: () => void } | null;
-  joined: boolean;
 }) {
   const router = useRouter();
   const listed = useView(views.chats).state.value?.find((each) => each.id === groupId);
@@ -592,13 +542,13 @@ function WritableStream({
     waiting,
     chooser,
     writable,
-  } = useScreenWrites(postGroupId, listed?.threadIds, room === "revalidating");
+  } = useScreenWrites(groupId, listed?.threadIds, room === "revalidating");
   const { wakes } = useAccountStores();
   const refreshMentions = useCallback(() => {
     if (workspaceId !== null) wakes?.refresh(workspaceId);
   }, [workspaceId, wakes]);
   const switched = laneSwitched(listed);
-  const folder = useFileFolder(joined ? null : listed);
+  const folder = useFileFolder(listed);
   const files = useChatFiles(folder);
   const chatFiles = useChatFiles(switched ? folder : null);
   const [replyTo, setReplyTo] = useState<StreamReply | null>(null);
@@ -619,18 +569,12 @@ function WritableStream({
       read?: ReadonlyMap<string, Lane>,
     ) => {
       if (!state || !rowScope) return [];
-      const rows = streamRows(
-        state,
-        rowScope,
-        postGroupId,
-        shown,
-        joined ? EMPTY_QUESTIONS : questions,
-      );
+      const rows = streamRows(state, rowScope, groupId, shown, questions);
       return (shownLane && read ? laneRows(rows, shownLane, read) : rows).map((row) =>
         localMessage(row, you),
       );
     },
-    [state, rowScope, postGroupId, joined, you, shownLane],
+    [state, rowScope, groupId, you, shownLane],
   );
   const answers = useCallback(
     (
@@ -732,16 +676,14 @@ function WritableStream({
           setReplyTo((current) => (current === chosen ? null : current));
         return outcome;
       }
-      if (joined && (kind === "send" || (kind === "post" && !lanes?.post)))
-        return { kind: "blocked" as const };
       const write = chatWrite(
-        kind === "send" ? { kind, streamId: groupId } : { kind, groupId: postGroupId },
+        kind === "send" ? { kind, streamId: groupId } : { kind, groupId },
         body,
         title,
       );
       return write ? writes.submit(workspaceId, write) : { kind: "blocked" as const };
     },
-    [writes, workspaceId, groupId, postGroupId, joined, lanes, replyTo],
+    [writes, workspaceId, groupId, replyTo],
   );
   const cancelReply = useCallback(() => setReplyTo(null), []);
   const composerFor = useCallback(
@@ -810,7 +752,9 @@ function WritableStream({
     () => ({
       local,
       justSent,
-      ...(joined ? {} : { message, react, answers }),
+      message,
+      react,
+      answers,
       actions,
       reply,
       composer,
@@ -821,7 +765,6 @@ function WritableStream({
     [
       local,
       justSent,
-      joined,
       message,
       react,
       answers,
@@ -845,13 +788,11 @@ function WritableThread({
   messageId,
   replyId,
   answerId,
-  joined = false,
 }: {
   threadId: string;
   messageId: string | null;
   replyId: string | null;
   answerId: string | null;
-  joined?: boolean;
 }) {
   const {
     state,
@@ -880,9 +821,9 @@ function WritableThread({
   const { state: chatsState, retry: retryChats } = useView(views.chats);
   const chats = chatsState.value;
   const group = chats?.find((each) => each.threadIds.includes(threadId)) ?? null;
-  const files = useChatFiles(useFileFolder(joined ? null : group));
+  const files = useChatFiles(useFileFolder(group));
   const phase = useEnsureThreadListed(
-    joined ? null : threadId,
+    threadId,
     chats,
     group !== null,
     chatsState.loading,
@@ -894,8 +835,8 @@ function WritableThread({
     return chats !== null && phase === "read" ? false : null;
   }, [chats, group, phase, threadId]);
   // The message a reply goes under, or the question it answers, never both.
-  const [chosen, setChosen] = useState<string | null>(joined || answerId === null ? replyId : null);
-  const [answering, setAnswering] = useState<string | null>(joined ? null : answerId);
+  const [chosen, setChosen] = useState<string | null>(answerId === null ? replyId : null);
+  const [answering, setAnswering] = useState<string | null>(answerId);
   const drafts = useDraftLanes(threadId);
   const picked = chosen !== null || answering !== null;
   useEffect(() => drafts.choose(picked ? "reply" : null), [drafts, picked]);
@@ -935,7 +876,6 @@ function WritableThread({
   // A failed read of the chat list shows in the composer while it keeps an answer off, chosen or offered by an open
   // question in the thread, with its cause and Try again. The outbox's own problem comes first.
   const answersWait =
-    !joined &&
     post === null &&
     (question !== null ||
       (thread?.messages.some(
@@ -1058,27 +998,16 @@ function WritableThread({
     () => ({
       local,
       justSent,
-      ...(joined ? {} : { message, react, answers }),
-      actions,
-      reply,
-      composer,
-      lanesKnown: !picked && group !== null,
-      writable,
-    }),
-    [
-      local,
-      justSent,
-      joined,
       message,
       react,
       answers,
       actions,
       reply,
       composer,
-      picked,
-      group,
+      lanesKnown: !picked && group !== null,
       writable,
-    ],
+    }),
+    [local, justSent, message, react, answers, actions, reply, composer, picked, group, writable],
   );
   return <Thread threadId={threadId} messageId={messageId} writes={threadWrites} />;
 }
@@ -1305,14 +1234,8 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
     () => (stream ? new Set(stream.items.map((item) => item.message.threadId)) : null),
     [stream],
   );
-  const writable = writes !== undefined && !writes.actions.blocked && !data?.joined;
-  const wakes = useChatWakes(
-    wakeTarget,
-    wakeThreads,
-    visible,
-    stream,
-    data?.joined ? null : (writes?.writable ?? null),
-  );
+  const writable = writes !== undefined && !writes.actions.blocked;
+  const wakes = useChatWakes(wakeTarget, wakeThreads, visible, stream, writes?.writable ?? null);
   const lanes = useMemo(
     () => (shownLane ? <LaneSwitch lane={shownLane} onChoose={chooseLane} /> : null),
     [shownLane, chooseLane],
@@ -1488,14 +1411,8 @@ function Thread({
   );
   const wakeTarget = useMemo<WakeTarget>(() => ({ kind: "thread", threadId }), [threadId]);
   const wakeThreads = useMemo(() => (thread ? new Set([threadId]) : null), [thread, threadId]);
-  const writable = writes !== undefined && !writes.actions.blocked && !data?.joined;
-  const wakes = useChatWakes(
-    wakeTarget,
-    wakeThreads,
-    visible,
-    thread,
-    data?.joined ? null : (writes?.writable ?? null),
-  );
+  const writable = writes !== undefined && !writes.actions.blocked;
+  const wakes = useChatWakes(wakeTarget, wakeThreads, visible, thread, writes?.writable ?? null);
   return (
     <Conversation
       title={thread?.title || workspaceWords.thread}

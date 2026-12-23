@@ -405,7 +405,7 @@ it.skipIf(engine.missing)(
     await owner.sync();
     await openCopy();
     expect(await listWorkspaces(client)).toMatchObject([
-      { workspaceId, role: "owner", showOnPhone: true, canOpen: true },
+      { workspaceId, showOnPhone: true, canOpen: true },
     ]);
     const disk = keptDisk().cache;
     function phone() {

@@ -384,8 +384,8 @@ describe("a stream's lanes", () => {
   });
 });
 
-describe("a joined workspace's cursor", () => {
-  it("preserves per-Group channelWireId, type, and access from groupsFull", async () => {
+describe("Groups and cursors", () => {
+  it("preserves per-Group channelWireId and type from groupsFull", async () => {
     const server = testServer();
     server.on(
       "POST",
@@ -399,7 +399,6 @@ describe("a joined workspace's cursor", () => {
             name: "Team",
             kind: "group",
             type: "both",
-            access: "read-write",
             threads: [],
           },
           {
@@ -408,7 +407,6 @@ describe("a joined workspace's cursor", () => {
             name: "News",
             kind: "group",
             type: "chat",
-            access: "read-only",
             threads: [],
           },
           {
@@ -416,7 +414,6 @@ describe("a joined workspace's cursor", () => {
             name: "No wire",
             kind: "group",
             type: "invalid",
-            access: "unknown",
             threads: [],
           },
         ],
@@ -434,27 +431,24 @@ describe("a joined workspace's cursor", () => {
         id: "channel-1",
         channelWireId: "wire-team",
         type: "both",
-        access: "read-write",
       }),
       expect.objectContaining({
         id: "channel-2",
         channelWireId: "wire-news",
         type: "chat",
-        access: "read-only",
       }),
       expect.not.objectContaining({
         channelWireId: expect.anything(),
         type: expect.anything(),
-        access: expect.anything(),
       }),
     ]);
   });
 
-  it("validates safe-integer cursors and compares floor, reach, log, and journal coverage", () => {
+  it("validates safe-integer cursors and compares floor, log, and journal coverage", () => {
     expect(isCursor("0.9007199254740991.0")).toBe(true);
     expect(isCursor("0.9007199254740992.0")).toBe(false);
     expect(isCursor("0.9999999999999999.0")).toBe(false);
-    expect(isCursor("1.20.5.0123456789abcdef")).toBe(true);
+    expect(isCursor("1.20.5.0123456789abcdef")).toBe(false);
     expect(floorOf("2.10.3")).toBe(2);
 
     expect(cursorCovers("0.20.5", "0.20.5")).toBe(true);
@@ -462,7 +456,5 @@ describe("a joined workspace's cursor", () => {
     expect(cursorCovers("0.21.4", "0.20.5")).toBe(false);
     expect(cursorCovers("0.19.6", "0.20.5")).toBe(false);
     expect(cursorCovers("1.20.5", "0.20.5")).toBe(false);
-    expect(cursorCovers("0.20.5.0123456789abcdef", "0.20.5")).toBe(false);
-    expect(cursorCovers("0.20.5.0123456789abcdef", "0.20.5.0123456789abcdef")).toBe(true);
   });
 });

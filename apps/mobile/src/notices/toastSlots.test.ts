@@ -40,9 +40,7 @@ it("keeps an unread refusal in Notices even when the owner has switched homes", 
   } as const;
   const list = {
     status: "ready",
-    workspaces: [
-      { workspaceId: "shop", name: "Print fair", role: "owner", canOpen: true, showOnPhone: true },
-    ],
+    workspaces: [{ workspaceId: "shop", name: "Print fair", canOpen: true, showOnPhone: true }],
     pending: new Set<string>(),
     problem: null,
   } as const;

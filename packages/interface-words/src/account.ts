@@ -169,10 +169,7 @@ export const accountWords = {
   notSyncedYet: "Not synced yet",
   noneSynced: "No workspace on this phone is synced yet. Turn on sync for one on your computer.",
   workspaces: "Workspaces",
-  /** Headings that split the workspace list once the account has joined someone else's workspace. */
   yourWorkspaces: "Your workspaces",
-  sharedWithYou: "Shared with you",
-  roles: { admin: "Admin", member: "Member" },
 
   sessions: "Sessions",
   thisPhone: "This phone",
@@ -210,8 +207,8 @@ export const accountWords = {
   agentReachLimit: (limit: number) => `Choose up to ${limit} workspaces.`,
   agentNoReachable: (server: string, agent: string) =>
     `Sync a workspace to ${server} to let ${agent} reach it.`,
-  agentEndedReach: "Reaches nothing here. If you rejoin, choose its reach again.",
-  agentMembershipEnded: "Membership ended",
+  agentGoneReach: "Reaches nothing here anymore.",
+  agentGoneWorkspaces: "No longer in your account",
   agentColorLabel: (agent: string) => `Color of ${agent}`,
   agentLevelIn: (agent: string, workspace: string) => `What ${agent} can do in ${workspace}`,
   removeFromReach: (workspace: string, agent: string) =>
@@ -219,5 +216,4 @@ export const accountWords = {
   // The phone's
   agentName: "Name",
   agentColor: "Color",
-  agentJoinedReach: "Workspaces you joined",
 } as const;

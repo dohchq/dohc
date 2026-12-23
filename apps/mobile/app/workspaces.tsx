@@ -7,7 +7,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import type { PhoneWorkspace } from "../src/chats/types";
 import { useShownWorkspaces } from "../src/chats/Workspaces";
 import { RipplePressable } from "../src/RipplePressable";
-import { workspaceGroups } from "../src/server/workspaceList";
 import { useTheme } from "../src/theme";
 import { signedInOnly } from "../src/sampleOnly";
 import { pressFill, ripple } from "../src/touch";
@@ -15,16 +14,13 @@ import { useRowPress } from "../src/useRowPress";
 import { WorkspaceMark } from "../src/WorkspaceMark";
 
 // The workspace switcher, a small sheet from the workspace in the Chats and Home headers. It lists the workspaces that
-// show on this phone; Settings chooses which those are. Once the account has joined someone else's workspace, the
-// list splits under two headings, its own first. Choosing one opens it and closes the sheet. One whose sync isn't set
-// up yet is listed, dimmed, with why, and can't be chosen.
+// show on this phone; Settings chooses which those are. Choosing one opens it and closes the sheet. One whose sync
+// isn't set up yet is listed, dimmed, with why, and can't be chosen.
 function WorkspacesSheet() {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const { current, workspaces, choose, preload } = useShownWorkspaces();
-  const { own, shared } = workspaceGroups(workspaces);
-  const split = shared.length > 0;
   const open = (workspaceId: string) => {
     haptics.tick();
     choose(workspaceId);
@@ -45,56 +41,16 @@ function WorkspacesSheet() {
       {workspaces.length === 0 ? (
         <Text style={[styles.empty, { color: theme.muted }]}>{accountWords.noneShown}</Text>
       ) : null}
-      <Group
-        heading={split && own.length > 0 ? accountWords.yourWorkspaces : null}
-        rows={own}
-        chosenId={chosenId}
-        onChoose={open}
-        onPreload={preload}
-      />
-      <Group
-        heading={split ? accountWords.sharedWithYou : null}
-        rows={shared}
-        chosenId={chosenId}
-        onChoose={open}
-        onPreload={preload}
-      />
-    </ScrollView>
-  );
-}
-
-function Group({
-  heading,
-  rows,
-  chosenId,
-  onChoose,
-  onPreload,
-}: {
-  heading: string | null;
-  rows: readonly PhoneWorkspace[];
-  chosenId: string | null;
-  onChoose(workspaceId: string): void;
-  onPreload?(workspaceId: string): void;
-}) {
-  const theme = useTheme();
-  if (rows.length === 0) return null;
-  return (
-    <View style={heading ? styles.group : null}>
-      {heading ? (
-        <Text style={[styles.heading, { color: theme.muted }]} accessibilityRole="header">
-          {heading}
-        </Text>
-      ) : null}
-      {rows.map((workspace) => (
+      {workspaces.map((workspace) => (
         <WorkspaceRow
           key={workspace.id}
           workspace={workspace}
           chosen={workspace.id === chosenId}
-          onChoose={onChoose}
-          onPreload={onPreload}
+          onChoose={open}
+          onPreload={preload}
         />
       ))}
-    </View>
+    </ScrollView>
   );
 }
 
@@ -150,8 +106,6 @@ const styles = StyleSheet.create({
   sheet: { paddingHorizontal: 8, paddingTop: 20, paddingBottom: 24 },
   title: { fontSize: 17, fontWeight: "600", paddingHorizontal: 12, paddingBottom: 8 },
   empty: { fontSize: 15, lineHeight: 20, paddingHorizontal: 12, paddingVertical: 8 },
-  group: { paddingTop: 8 },
-  heading: { fontSize: 13, fontWeight: "600", paddingHorizontal: 12, paddingVertical: 6 },
   row: {
     flexDirection: "row",
     alignItems: "center",

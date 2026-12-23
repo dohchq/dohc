@@ -1,5 +1,5 @@
 import type { SignIn } from "./account";
-import { selectOpenWorkspace, type WorkspaceRole } from "./api";
+import { selectOpenWorkspace } from "./api";
 import {
   cacheScope,
   createWorkspaceData,
@@ -55,11 +55,10 @@ export function createOpenWorkspace(options: {
   };
   let unsubscribe: (() => void) | null = null;
 
-  function open(workspaceId: string, role: WorkspaceRole): WorkspaceData {
+  function open(workspaceId: string): WorkspaceData {
     const data = createWorkspaceData({
       signIn,
       workspaceId,
-      role,
       cache,
       probes: options.probes,
       onGone: () => {
@@ -76,20 +75,11 @@ export function createOpenWorkspace(options: {
     return data;
   }
 
-  const roleNow = (workspaceId: string): WorkspaceRole => {
-    const listed = list.state();
-    return (
-      (listed.status === "ready"
-        ? listed.workspaces.find((entry) => entry.workspaceId === workspaceId)?.role
-        : undefined) ?? "owner"
-    );
-  };
-
   /** Opens `workspaceId`, or none, in a new store, and stops the last one. */
   function show(workspaceId: string | null) {
     if (state.data) beforeSwitch?.(workspaceId);
     state.data?.stop();
-    const data = workspaceId === null ? null : open(workspaceId, roleNow(workspaceId));
+    const data = workspaceId === null ? null : open(workspaceId);
     if (active) data?.resume();
     state = { currentWorkspaceId: workspaceId, data, choosing: false };
     for (const listener of listeners) listener();
@@ -108,19 +98,16 @@ export function createOpenWorkspace(options: {
     if (resumeHome && listed.status === "ready" && signIn.isCurrent()) {
       const home = listed.workspaces.find((entry) => entry.workspaceId === resumeHome);
       resumeHome = undefined;
-      if (home?.role === "owner" && home.canOpen && home.showOnPhone) {
+      if (home?.canOpen && home.showOnPhone) {
         chosen = home.workspaceId;
         saved?.chose(chosen);
       }
     }
-    const selected =
-      listed.status === "ready" ? selectOpenWorkspace(listed.workspaces, chosen) : null;
-    const current = selected?.workspaceId ?? null;
-    if (
-      current !== state.currentWorkspaceId ||
-      (selected !== null && state.data !== null && state.data.role !== selected.role)
-    )
-      show(current);
+    const current =
+      listed.status === "ready"
+        ? (selectOpenWorkspace(listed.workspaces, chosen)?.workspaceId ?? null)
+        : null;
+    if (current !== state.currentWorkspaceId) show(current);
   }
 
   update();
@@ -147,7 +134,7 @@ export function createOpenWorkspace(options: {
     },
     setShowOnPhone(workspaceId, showOnPhone) {
       list.setShowOnPhone(workspaceId, showOnPhone);
-      if (!showOnPhone) cache.drop(cacheScope(signIn, workspaceId, roleNow(workspaceId)));
+      if (!showOnPhone) cache.drop(cacheScope(signIn, workspaceId));
     },
     resume() {
       active = true;

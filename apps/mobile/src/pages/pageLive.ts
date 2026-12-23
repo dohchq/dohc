@@ -216,11 +216,7 @@ export function createPageLive(options: {
 
   function connect(answer: Extract<PageOpen, { status: "ready" }>) {
     const held = open!;
-    const socketPath =
-      answer.mode === "named"
-        ? `/sync/live/phone?session=${encodeURIComponent(answer.session)}`
-        : `/sync/workspaces/${segment(options.workspaceId)}/live/owner?objectId=${encodeURIComponent(answer.objectId)}&lineageClaimId=${encodeURIComponent(answer.lineageClaimId)}`;
-    const liveWorkspaceId = answer.mode === "named" ? answer.liveWorkspaceId : options.workspaceId;
+    const socketPath = `/sync/workspaces/${segment(options.workspaceId)}/live/owner?objectId=${encodeURIComponent(answer.objectId)}&lineageClaimId=${encodeURIComponent(answer.lineageClaimId)}`;
     const socket = options.client.liveSocket(socketPath, [
       "dohc-live-v1",
       `dohc-live-ticket.${answer.ticket}`,
@@ -246,7 +242,7 @@ export function createPageLive(options: {
       next.toPage({
         type: "connect",
         limits: answer.limits,
-        workspaceId: liveWorkspaceId,
+        workspaceId: options.workspaceId,
         objectId: answer.objectId,
       });
     };
@@ -378,13 +374,9 @@ export function liveMark(state: PageLiveState): MarkKey {
               ? "tooLarge"
               : state.reason === "live_host_full"
                 ? "readOnlyServerFull"
-                : state.reason === "read-only"
-                  ? "readOnlyShared"
-                  : state.reason === "live_paused_by_owner"
-                    ? "readOnlyPausedByOwner"
-                    : state.reason === "authority-refused"
-                      ? "readOnlyEnded"
-                      : "readOnlyRefused";
+                : state.reason === "authority-refused"
+                  ? "readOnlyEnded"
+                  : "readOnlyRefused";
     case "ended":
       return "readOnlyPhone";
   }

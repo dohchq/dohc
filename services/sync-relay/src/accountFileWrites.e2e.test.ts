@@ -609,7 +609,6 @@ function openPhoneCanvases(stack: Awaited<ReturnType<typeof startRealStack>>) {
   const data = createWorkspaceData({
     workspaceId: WORKSPACE,
     signIn,
-    role: "owner",
     cache: createReadCache(),
   });
   const model = connectedCanvases(data, signIn);

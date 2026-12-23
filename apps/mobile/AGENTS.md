@@ -5,7 +5,7 @@ Reuse `@dohc/interface-words`.
 ## Builds and access
 
 - Keep sample data out of installable builds: wrap build-specific routes in `sampleOnly` or `signedInOnly`, copy the inline condition from [sampleBuild.ts](src/sampleBuild.ts) at each sample `require` (Metro cannot fold an imported flag), and reuse signed-in screens through `SampleAccount`.
-- Gate owner writes with `writesIn` and Group chat with `canWriteGroupChat` in [phoneWrites.ts](src/server/phoneWrites.ts). Joined workspaces allow no owner writes; members can post only in reachable read-write Groups. Write gates do not apply to revoking an app or managing personal agents.
+- The phone opens homes the account owns and canvases received by a named invitation (`app/received*.tsx`, [receivedCanvases.ts](src/server/receivedCanvases.ts)). Keep the two apart: a received canvas never opens a home's store or offers its owner's controls.
 - Open only approved apps. Keep Kotlin navigation in `modules/app-web-view` aligned with `src/apps/appNavigation.ts` and `AppRunner.tsx`.
 - Send iOS push directly through APNs using the raw token from `expo-notifications`.
 

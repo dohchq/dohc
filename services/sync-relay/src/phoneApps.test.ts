@@ -403,6 +403,10 @@ it("lists, reviews and shows the source of the owner's published apps, and nothi
     approved: true,
     approval: null,
     revocable: false,
+    // Phone builds from before #6216 refuse a review without these.
+    author: null,
+    consent: null,
+    scopeDigest: null,
     sources: [
       { path: "docs/app/index.ts", byteLength: source.byteLength },
       { path: "docs/app/lost.ts", byteLength: 3 },

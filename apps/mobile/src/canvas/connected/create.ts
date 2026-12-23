@@ -1,7 +1,6 @@
 import { createdRoomId, marker, type CreateCanvas } from "@dohc/workspace-contracts/canvas";
 import type { SignIn } from "../../server/account";
 import { fileWriteOperations } from "../../server/fileWrites";
-import { writesIn } from "../../server/phoneWrites";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import { connectedCanvases } from "./model";
 
@@ -13,7 +12,7 @@ export function canvasCreation(
   input: CreateCanvas,
 ) {
   const id = input.requestId;
-  const current = () => writesIn(data) && data.isOpen() && signIn.isCurrent();
+  const current = () => data.isOpen() && signIn.isCurrent();
   let objectId: string | undefined;
   return async () => {
     if (!current()) return "closed";

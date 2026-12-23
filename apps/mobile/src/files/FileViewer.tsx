@@ -32,7 +32,6 @@ import {
 import { ServerError, shownProblem } from "../server/client";
 import { pictureFiles } from "../server/pictureFiles";
 import { offerFileShareLink } from "../server/phoneShareLinks";
-import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { RipplePressable } from "../RipplePressable";
@@ -252,7 +251,7 @@ function FileViewer() {
   );
   const pinnedObjectId = loaded?.pinnedObjectId ?? null;
   const canShareLink =
-    filePath !== null && !attachment && writesIn(data) && !elsewhere && pinnedObjectId !== null;
+    filePath !== null && !attachment && data !== null && !elsewhere && pinnedObjectId !== null;
   const shareLink = useCallback(() => {
     if (!workspaceId || !filePath || !canShareLink || !pinnedObjectId) return;
     void offerFileShareLink({

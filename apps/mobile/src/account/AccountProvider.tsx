@@ -193,10 +193,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }),
       pendingSignOuts: pendingSignOuts(kept),
       onSaved: (saved) => cache.preload(saved),
-      currentOwnerHome: () => {
-        const data = openRef.current?.state().data;
-        return data?.role === "owner" ? data.workspaceId : null;
-      },
+      currentOwnerHome: () => openRef.current?.state().data?.workspaceId ?? null,
     }),
   );
   const state = useSyncExternalStore(account.subscribe, account.state);
@@ -234,9 +231,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (workspaces.status !== "ready") return;
     captureQueue.workspaces(
-      workspaces.workspaces
-        .filter((w) => w.showOnPhone && w.canOpen && w.role === "owner")
-        .map((w) => w.workspaceId),
+      workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
     );
   }, [captureQueue, workspaces]);
   useEffect(() => list?.reload(), [list]);
@@ -275,7 +270,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             fetch,
             cache,
             ends: stores,
-            role: data.role,
             open: data.isOpen,
           })
         : null,
@@ -396,7 +390,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       if (!current || shown.status !== "ready") return;
       const entry = shown.workspaces.find((each) => each.workspaceId === workspaceId);
       if (entry && entry.showOnPhone && entry.canOpen)
-        void cache.restore(cacheScope(current, entry.workspaceId, entry.role));
+        void cache.restore(cacheScope(current, entry.workspaceId));
     },
     [cache],
   );

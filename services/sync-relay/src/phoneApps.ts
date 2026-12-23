@@ -438,6 +438,7 @@ export function createPhoneApps(options: {
             approved && approval && approval.authorityRevision === row.authorityRevision
               ? { approvalId: approval.approvalId, approvedAtMs: approval.approvedAtMs }
               : null,
+          // Phone builds that still knew Member apps can't read a review without these three.
           author: null,
           consent: null,
           scopeDigest: null,

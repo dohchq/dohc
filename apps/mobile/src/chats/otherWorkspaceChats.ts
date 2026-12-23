@@ -43,7 +43,7 @@ export async function readOtherWorkspaceChats(input: {
   const { signIn, workspaces, currentWorkspaceId, cacheRows } = input;
   if (!signIn.isCurrent()) return null;
   const scopes = otherChatWorkspaces(workspaces, currentWorkspaceId).map((ws) =>
-    cacheScope(signIn, ws.workspaceId, ws.role),
+    cacheScope(signIn, ws.workspaceId),
   );
   const found = await Promise.all(
     scopes.map(async (scope) => [scope, await cacheRows.readView(scope, views.chats.id)] as const),
@@ -66,7 +66,7 @@ export function buildOtherWorkspaceSections(
   toRow: (group: ChatGroup, workspaceId: string) => ChatRowData,
 ): readonly OtherWorkspaceSection[] {
   return otherChatWorkspaces(workspaces, currentWorkspaceId).map((ws) => {
-    const cached = cachedByScope.get(cacheScope(signIn, ws.workspaceId, ws.role));
+    const cached = cachedByScope.get(cacheScope(signIn, ws.workspaceId));
     const rows =
       cached === undefined
         ? null

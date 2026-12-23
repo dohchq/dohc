@@ -25,9 +25,6 @@ export const appWords = {
   publishedBy: (agent: string) => `Published by ${agent}`,
   publishedByAgent: "Published by an agent",
 
-  // A Member app: one a workspace member shared. Its review uses share-web's words (NamedApp.tsx).
-  sharedBy: (person: string) => `Made by ${person}`,
-  sharedByMember: "Made by a workspace member",
   /** Home's cue on an app whose newer version waits for a review. */
   update: "Update",
   /** Home's button beside an approved app, which opens its newer version's review. */
@@ -58,9 +55,6 @@ export const appWords = {
   newMark: "New",
   changedMark: "Changed",
   toReview: "Review",
-  memberNote:
-    "A workspace member made this app. It can only do what both of you can do, and only in these Collections.",
-  access: (level: string) => `${level} access`,
 
   reach: "What it can reach",
   /** An app that requests nothing in the workspace. It may still reach other websites. */

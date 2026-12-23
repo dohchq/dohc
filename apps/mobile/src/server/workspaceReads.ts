@@ -14,11 +14,8 @@ export interface Read<T> {
   readonly cursor: string;
 }
 
-/**
- * A cursor as the server writes one: the log floor, the log and the live-edit journal, and in a workspace the account
- * joined, a mark of what it reaches, which the server answers `replace` for once that changes.
- */
-const CURSOR = /^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})(\.[0-9a-f]{16})?$/;
+/** A cursor as the server writes one: the log floor, the log and the live-edit journal. */
+const CURSOR = /^(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})\.(0|[1-9]\d{0,15})$/;
 export const isCursor = (value: unknown): value is string => {
   if (typeof value !== "string") return false;
   const match = CURSOR.exec(value);
@@ -104,7 +101,6 @@ const isGroupKind = (value: unknown): value is ChatGroupKind =>
 const ChatGroupType = z.enum(["posts", "chat", "both"]);
 export type ChatGroupType = Model<typeof ChatGroupType>;
 
-const Access = z.enum(["read-write", "read-only"]);
 const ByThread = z.record(z.string(), z.number());
 
 export const ChatGroup = z.object({
@@ -113,7 +109,6 @@ export const ChatGroup = z.object({
   name: z.string(),
   kind: ChatGroupKind,
   type: z.optional(ChatGroupType),
-  access: z.optional(Access),
   /** The threads in it, so a change to one can find the chat it's in. */
   threadIds: z.array(z.string()),
   /** The threads in its posts lane, each a post's own, whose answers go at its top. Absent when it has none. */
@@ -158,7 +153,7 @@ type GroupAnswer = Extract<z.output<typeof PHONE_READS.groupsFull>, { ok: true }
 
 /** A group as the phone keeps it, or null when its unread count is past a safe integer. */
 function chatGroup(group: GroupAnswer): ChatGroup | null {
-  const { threads, channelWireId, type, access, fileFolder } = group;
+  const { threads, channelWireId, type, fileFolder } = group;
   const unreadCount = threads.reduce((sum, thread) => sum + thread.unreadCount, 0);
   if (!Number.isSafeInteger(unreadCount)) return null;
   const unread = threads.filter((thread) => thread.unreadCount > 0);
@@ -174,7 +169,6 @@ function chatGroup(group: GroupAnswer): ChatGroup | null {
     ...(group.archived ? { archived: true as const } : {}),
     kind: group.kind,
     ...(type ? { type } : {}),
-    ...(access ? { access } : {}),
     ...(typeof fileFolder === "string" ? { fileFolder } : {}),
     threadIds: threads.map((thread) => thread.id),
     ...(posts.length > 0
@@ -466,7 +460,6 @@ const ChatThread = z.object({
   kind: z.literal("thread"),
   id: z.string(),
   title: z.string(),
-  access: z.optional(Access),
   /** Oldest first. */
   messages: z.array(ChatMessage),
 });
@@ -487,12 +480,11 @@ export function readThread(
     (result) => {
       const answer = parse(PHONE_READS.chatThread, result);
       if (!answer?.ok) return answer?.refusal === "missing" ? { kind: "missing" } : null;
-      const { id, title, access } = answer.thread;
+      const { id, title } = answer.thread;
       return {
         kind: "thread",
         id,
         title,
-        ...(access ? { access } : {}),
         messages: answer.messages.map(chatMessage),
       };
     },
@@ -517,8 +509,8 @@ export function readFileChats(
     (result) => {
       const answer = parse(PHONE_READS.fileChats, result);
       if (!answer?.ok) return null;
-      const { fileObjectId, access, threads } = answer;
-      return { fileObjectId, ...(access ? { access } : {}), threads };
+      const { fileObjectId, threads } = answer;
+      return { fileObjectId, threads };
     },
     signal,
   );
@@ -653,19 +645,13 @@ export function readChanges(
 }
 
 const parts = (cursor: string) => {
-  const [floor, log, journal, reach] = cursor.split(".");
-  return [
-    Number(floor),
-    Number(log),
-    Number(journal),
-    reach === undefined ? "" : `.${reach}`,
-  ] as const;
+  const [floor, log, journal] = cursor.split(".");
+  return [Number(floor), Number(log), Number(journal)] as const;
 };
 
 /**
  * The cursor that misses neither's changes. Two cursors past one restore take each position's lower value; across a
- * restore, the one from before it, which the server answers with `replace`. Two cursors from different reaches combine
- * to one with no mark, which the server also answers with `replace`.
+ * restore, the one from before it, which the server answers with `replace`.
  */
 export function earlierCursor(a: string, b: string): string {
   return pick(a, b, Math.min);
@@ -676,25 +662,21 @@ export function laterCursor(a: string, b: string): string {
   return pick(a, b, Math.max);
 }
 
-/** The mark of what the account reached when the server wrote the cursor, or "" for the owner's. */
-export const reachOf = (cursor: string) => parts(cursor)[3];
-
 /** The restore floor the server wrote in the cursor. */
 export const floorOf = (cursor: string) => parts(cursor)[0];
 
-/** Whether `a` is at or past `b` on both log and journal within the same restore floor and reach. */
+/** Whether `a` is at or past `b` on both log and journal within the same restore floor. */
 export function cursorCovers(a: string, b: string): boolean {
-  const [floorA, logA, journalA, reachA] = parts(a);
-  const [floorB, logB, journalB, reachB] = parts(b);
-  return floorA === floorB && reachA === reachB && logA >= logB && journalA >= journalB;
+  const [floorA, logA, journalA] = parts(a);
+  const [floorB, logB, journalB] = parts(b);
+  return floorA === floorB && logA >= logB && journalA >= journalB;
 }
 
 function pick(a: string, b: string, choose: (x: number, y: number) => number): string {
-  const [floorA, logA, journalA, reachA] = parts(a);
-  const [floorB, logB, journalB, reachB] = parts(b);
+  const [floorA, logA, journalA] = parts(a);
+  const [floorB, logB, journalB] = parts(b);
   if (floorA !== floorB) return choose(floorA, floorB) === floorA ? a : b;
-  const reach = reachA === reachB ? reachA : "";
-  return `${floorA}.${choose(logA, logB)}.${choose(journalA, journalB)}${reach}`;
+  return `${floorA}.${choose(logA, logB)}.${choose(journalA, journalB)}`;
 }
 
 /** Where a work reference opens, or null where this account can't open it. */

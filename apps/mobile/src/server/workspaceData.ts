@@ -2,7 +2,7 @@ import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { z } from "zod";
 import { canvasView } from "../canvas/connected/marker";
 import type { AccountState, SignIn } from "./account";
-import { accountWorkspace, each, selectOpenWorkspace, type WorkspaceRole } from "./api";
+import { accountWorkspace, each, selectOpenWorkspace } from "./api";
 import type { CacheRows, SavedView, SavedViewMeta } from "./cacheRows";
 import { requestGenerations, ServerError, shownProblem, type ServerClient } from "./client";
 import { sleep } from "./deviceFlow";
@@ -15,7 +15,6 @@ import {
   cursorCovers,
   earlierCursor,
   floorOf,
-  reachOf,
   FEED_HOLD_MS,
   isCursor,
   laterCursor,
@@ -116,7 +115,6 @@ export interface Known {
 
 export interface View<T> {
   readonly id: string;
-  readonly ownerOnly?: true;
   /**
    * A saved or changed value may show, but never counts as current: `fromCache` or `stale` says so until the server
    * answers. A saved one always reads again, and a change during a read withholds its answer for the next.
@@ -211,7 +209,6 @@ const sameChatGroup = (a: ChatGroup, b: ChatGroup) =>
   a.name === b.name &&
   a.kind === b.kind &&
   a.type === b.type &&
-  a.access === b.access &&
   a.archived === b.archived &&
   a.fileFolder === b.fileFolder &&
   a.unreadCount === b.unreadCount &&
@@ -376,7 +373,6 @@ export const views = {
   } satisfies View<readonly PhoneCollection[]>,
   documentCollections: {
     id: "documentCollections",
-    ownerOnly: true,
     codec: z.array(DocumentCollectionSummary),
     read: readDocumentCollections,
     affectedBy: (changes) => changes.files !== undefined,
@@ -388,7 +384,6 @@ export const views = {
    */
   widgetNames: {
     id: "widgetNames",
-    ownerOnly: true,
     codec: z.record(z.string(), WidgetName),
     read: () => Promise.reject(new ServerError("cancelled")),
     affectedBy: () => false,
@@ -433,7 +428,7 @@ export const views = {
   },
 
   /**
-   * Which writes a chat's stream takes. Read only where writes are on. A change to one of its threads, or to a thread
+   * Which writes a chat's stream takes. A change to one of its threads, or to a thread
    * the store can't place in a chat yet, reads it again, since that's where a chat's own changes show.
    */
   lanes(groupId: string): View<StreamLanes | MissingChat> {
@@ -465,19 +460,17 @@ export const views = {
         const messages = keep(previous.messages, next.messages, (each) => each.id, sameMessage);
         return messages === previous.messages &&
           previous.id === next.id &&
-          previous.title === next.title &&
-          previous.access === next.access
+          previous.title === next.title
           ? previous
           : { ...next, messages };
       },
       messages: (value) => (value.kind === "thread" ? value.messages : []),
-      affectedBy: (changes, known, value) =>
-        (changes.chats !== undefined &&
-          (changes.chats.length === 0 ||
-            (known.changedChatsSet
-              ? known.changedChatsSet.has(threadId)
-              : changes.chats.includes(threadId)))) ||
-        (changes.files !== undefined && value?.kind === "thread" && value.access !== undefined),
+      affectedBy: (changes, known) =>
+        changes.chats !== undefined &&
+        (changes.chats.length === 0 ||
+          (known.changedChatsSet
+            ? known.changedChatsSet.has(threadId)
+            : changes.chats.includes(threadId))),
     };
   },
 
@@ -695,17 +688,8 @@ interface ScopedFiles {
   flush(): void;
 }
 
-/** Reads saved under one role never show under another: a joined workspace's scope names the role. */
-export const cacheScope = (
-  signIn: Pick<SignIn, "origin" | "userId">,
-  workspaceId: string,
-  role: WorkspaceRole = "owner",
-) =>
-  JSON.stringify(
-    role === "owner"
-      ? [signIn.origin, signIn.userId, workspaceId]
-      : [signIn.origin, signIn.userId, workspaceId, role],
-  );
+export const cacheScope = (signIn: Pick<SignIn, "origin" | "userId">, workspaceId: string) =>
+  JSON.stringify([signIn.origin, signIn.userId, workspaceId]);
 
 const listScope = (signIn: Pick<SignIn, "origin" | "userId">) =>
   JSON.stringify([signIn.origin, signIn.userId]);
@@ -1049,7 +1033,7 @@ export function createReadCache(files?: CacheRows, pictures?: ScopedFiles): Read
           if (!workspaces) return;
           const chosen = typeof foundChoice === "string" ? foundChoice : null;
           const selected = selectOpenWorkspace(workspaces, chosen);
-          if (selected) void cache.restore(cacheScope(signIn, selected.workspaceId, selected.role));
+          if (selected) void cache.restore(cacheScope(signIn, selected.workspaceId));
         })
         .catch(() => undefined);
     },
@@ -1075,7 +1059,7 @@ export function createReadCache(files?: CacheRows, pictures?: ScopedFiles): Read
           const kept = new Set(
             workspaces
               .filter((entry) => entry.showOnPhone && entry.canOpen)
-              .map((entry) => cacheScope(signIn, entry.workspaceId, entry.role)),
+              .map((entry) => cacheScope(signIn, entry.workspaceId)),
           );
           for (const known of new Set([
             ...scopes.keys(),
@@ -1125,9 +1109,8 @@ export function cachedList<T>(
   signIn: Pick<SignIn, "origin" | "userId">,
   workspaceId: string,
   view: View<T>,
-  role: WorkspaceRole = "owner",
 ) {
-  const scope = cacheScope(signIn, workspaceId, role);
+  const scope = cacheScope(signIn, workspaceId);
   return {
     // The view's codec checked a restored value, and `save` takes only a T.
     value: () => (cache.get(scope, view.id)?.value as T | undefined) ?? null,
@@ -1138,11 +1121,8 @@ export function cachedList<T>(
 
 export interface WorkspaceData {
   readonly workspaceId: string;
-  readonly role: WorkspaceRole;
   /** False once the store has stopped, as when the workspace opens afresh: answers for it no longer count. */
   isOpen(): boolean;
-  /** The account joined this workspace rather than owns it, so the phone only reads it: it marks nothing read. */
-  readonly joined: boolean;
   /** This store's number, different for each one made, so a screen can start afresh with a new store. */
   readonly instance: number;
   state<T>(view: View<T>): ViewState<T>;
@@ -1238,16 +1218,12 @@ interface Entry {
 export function createWorkspaceData(options: {
   readonly signIn: Pick<SignIn, "client" | "isCurrent" | "origin" | "userId">;
   readonly workspaceId: string;
-  readonly role?: WorkspaceRole;
   readonly cache: ReadCache;
   readonly holdMs?: number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** The server answered 404 for the workspace: the store has stopped and cleared. */
   readonly onGone?: () => void;
-  /**
-   * Try again on a store that has gone, and the feed's `replace` in a workspace the account joined: the account opens
-   * the workspace in a new store.
-   */
+  /** Try again on a store that has gone: the account opens the workspace in a new store. */
   readonly reopen?: () => void;
   /** A read from the server that still counts showed these messages. */
   readonly onMessages?: (messages: readonly ChatMessage[]) => void;
@@ -1259,8 +1235,7 @@ export function createWorkspaceData(options: {
   const { signIn, workspaceId, cache } = options;
   const holdMs = options.holdMs ?? FEED_HOLD_MS;
   const wait = options.sleep ?? sleep;
-  const role = options.role ?? "owner";
-  const scope = cacheScope(signIn, workspaceId, role);
+  const scope = cacheScope(signIn, workspaceId);
   const lane = readLane(signIn);
   const everything = new AbortController();
   const entries = new Map<string, Entry>();
@@ -1367,14 +1342,6 @@ export function createWorkspaceData(options: {
     lazy: readonly LazyCached[] = [],
     savedWatermark: string | null = null,
   ) {
-    const reaches = new Set([
-      ...found.flatMap((cached) => (cached.cursor ? [reachOf(cached.cursor)] : [])),
-      ...lazy.flatMap((meta) => (meta.cursor ? [reachOf(meta.cursor)] : [])),
-    ]);
-    if (reaches.size > 1) {
-      cache.drop(scope);
-      return;
-    }
     let oldestCursor: string | null = null;
     const floors = new Set<number>();
     const noteCursor = (c: string | null) => {
@@ -1456,9 +1423,7 @@ export function createWorkspaceData(options: {
       isCursor(savedWatermark) &&
       oldestCursor !== null &&
       floors.size === 1 &&
-      floors.has(floorOf(savedWatermark)) &&
-      reaches.size === 1 &&
-      reaches.has(reachOf(savedWatermark))
+      floors.has(floorOf(savedWatermark))
         ? savedWatermark
         : null;
     const seeded = validWatermark ?? oldestCursor;
@@ -1532,24 +1497,13 @@ export function createWorkspaceData(options: {
       }
       if (hydrated) {
         applyCached(target, hydrated);
-        if (
-          target.listeners.size > 0 &&
-          live() &&
-          !(target.view.ownerOnly && role !== "owner") &&
-          (target.stale || target.view.mustConfirm)
-        )
+        if (target.listeners.size > 0 && live() && (target.stale || target.view.mustConfirm))
           void read(target);
         return;
       }
       // Preserve onDisk when lazy metadata survived a transient SQLite read failure so feed guards still apply.
       target.onDisk = cache.hasLazy?.(scope, target.view.id) ?? false;
-      if (
-        target.listeners.size > 0 &&
-        live() &&
-        !(target.view.ownerOnly && role !== "owner") &&
-        target.state.value === null
-      )
-        void read(target);
+      if (target.listeners.size > 0 && live() && target.state.value === null) void read(target);
       else if (target.state.loading) set(target, { ...target.state, loading: false });
     });
     return true;
@@ -1601,7 +1555,6 @@ export function createWorkspaceData(options: {
         if (
           target.listeners.size > 0 &&
           live() &&
-          !(target.view.ownerOnly && role !== "owner") &&
           (target.state.value === null || target.stale || target.view.mustConfirm)
         )
           void read(target);
@@ -1661,7 +1614,6 @@ export function createWorkspaceData(options: {
 
   const due = (target: Entry) =>
     live() &&
-    !(target.view.ownerOnly && role !== "owner") &&
     !target.state.loading &&
     !target.hydrating &&
     (target.state.value === null ||
@@ -1741,7 +1693,6 @@ export function createWorkspaceData(options: {
     /** How many busy failures in a row this read follows (BUSY_RETRIES). */
     attempt = 0,
   ): Promise<unknown> {
-    if (target.view.ownerOnly && role !== "owner") return Promise.resolve();
     target.ahead = null;
     if (typeof by === "string") {
       // A screen's or feed's read starts after every change reported so far, so it answers them all.
@@ -2137,8 +2088,7 @@ export function createWorkspaceData(options: {
         target.feedAgainCursor = atCursor;
       } else if (target.feedAgainCursor !== "mismatch") {
         target.feedAgainCursor =
-          floorOf(target.feedAgainCursor) === floorOf(atCursor) &&
-          reachOf(target.feedAgainCursor) === reachOf(atCursor)
+          floorOf(target.feedAgainCursor) === floorOf(atCursor)
             ? laterCursor(target.feedAgainCursor, atCursor)
             : "mismatch";
       }
@@ -2178,7 +2128,6 @@ export function createWorkspaceData(options: {
         forget(target);
         entries.delete(id);
       }
-      if (role !== "owner") options.reopen?.();
       return;
     }
     const filesEntry = entries.get(views.files.id);
@@ -2235,14 +2184,7 @@ export function createWorkspaceData(options: {
         cursorCovers(target.cursor, answer.cursor)
       )
         continue;
-      const affected =
-        target.view.affectedBy(answer.changed, known, target.state.value) ||
-        // An unloaded member thread may be a file-comment thread whose access depends on files.
-        (target.onDisk === true &&
-          role !== "owner" &&
-          answer.changed.files !== undefined &&
-          target.view.id.startsWith("thread:"));
-      if (!affected) continue;
+      if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
       if (target.listeners.size > 0) {
         if (target.view.mustConfirm) markStale(target);
         else markCacheStale(target);
@@ -2256,8 +2198,6 @@ export function createWorkspaceData(options: {
 
   const store: WorkspaceData = {
     workspaceId,
-    role,
-    joined: role !== "owner",
     isOpen: () => !stopped,
     instance: ++instances,
     state: <T>(view: View<T>) => entry(view).state as ViewState<T>,
@@ -2419,7 +2359,7 @@ export function createWorkspaceData(options: {
       everything.abort();
     },
     markRead(threadId, messageId, clears) {
-      if (store.joined || !live()) return Promise.resolve();
+      if (!live()) return Promise.resolve();
       const known = [marked.get(threadId), sending.get(threadId)].find(
         (mark) => mark?.messageId === messageId,
       );

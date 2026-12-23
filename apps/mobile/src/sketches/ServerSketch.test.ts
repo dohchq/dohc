@@ -266,7 +266,6 @@ async function launch(load = true): Promise<Page> {
     workspaceId,
     name: workspaceId,
     canOpen: true,
-    role: "owner" as const,
     showOnPhone,
   });
   const list = {

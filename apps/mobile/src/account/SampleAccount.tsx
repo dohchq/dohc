@@ -40,14 +40,15 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
-const pages = samplePageOps(demoMode);
+
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) => data.ops(name, args) ?? pages(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) =>
+      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -65,7 +66,6 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
-        role: demoMode === "read-only" ? "member" : "owner",
       },
     ],
     problem: null,

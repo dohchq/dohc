@@ -114,15 +114,9 @@ export interface AccountWorkspace {
   /** It has a sync identity, so the server can make a copy for the phone to read. */
   readonly canOpen: boolean;
   readonly showOnPhone: boolean;
-  /** The account's role: it owns the workspace, or joined it as an Admin or a Member, which the phone only reads. */
-  readonly role: WorkspaceRole;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
 }
-
-export type WorkspaceRole = "owner" | "admin" | "member";
-const isRole = (value: unknown): value is WorkspaceRole =>
-  value === "owner" || value === "admin" || value === "member";
 
 export function selectOpenWorkspace(
   workspaces: readonly AccountWorkspace[],
@@ -132,21 +126,20 @@ export function selectOpenWorkspace(
   return openable.find((entry) => entry.workspaceId === chosen) ?? openable[0] ?? null;
 }
 
-/** One entry of the account's workspace list, as the server sends it and the phone saves it, or null. */
+/** One workspace the account owns, as the server lists it and the phone saves it, or null. */
 export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   isFields(item) &&
   text(item.workspaceId, 256) &&
   textOrNull(item.name) &&
   typeof item.canOpen === "boolean" &&
   typeof item.showOnPhone === "boolean" &&
-  isRole(item.role) &&
+  (item.role === undefined || item.role === "owner") &&
   (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
         canOpen: item.canOpen,
         showOnPhone: item.showOnPhone,
-        role: item.role,
         ...(item.fileWritesAvailable !== undefined
           ? { fileWritesAvailable: item.fileWritesAvailable }
           : {}),
@@ -232,13 +225,13 @@ export interface PersonalAgent {
 }
 
 /**
- * A workspace a reach can name: one the account owns, one it joined as admin or member, or, last, one an agent still
- * reaches whose membership ended, which a reach can only drop.
+ * A workspace a reach can name: one the account owns, or, last, one an agent still names that the account doesn't own,
+ * which a reach can only drop.
  */
 export interface RosterWorkspace {
   readonly workspaceId: string;
   readonly name: string | null;
-  readonly role: WorkspaceRole | "ended";
+  readonly role: "owner" | "ended";
 }
 
 export interface PersonalRoster {
@@ -281,7 +274,7 @@ export function listAgents(client: ServerClient): Promise<PersonalRoster> {
       isFields(item) &&
       text(item.workspaceId, 256) &&
       textOrNull(item.name) &&
-      (isRole(item.role) || item.role === "ended")
+      (item.role === "owner" || item.role === "ended")
         ? { workspaceId: item.workspaceId, name: item.name, role: item.role }
         : null,
     );

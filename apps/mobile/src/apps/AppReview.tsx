@@ -1,6 +1,5 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { documentWords } from "@dohc/interface-words/documents";
-import { sharingWords } from "@dohc/interface-words/sharing";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { Stack, useIsFocused, useLocalSearchParams, useRouter } from "expo-router";
 import { ChevronRight, FileCode, ShieldAlert, ShieldCheck, ShieldQuestion } from "../icons";
@@ -25,14 +24,13 @@ import { reviewControls, reviewStatus } from "./reviewControls";
 import { RowPressable } from "../useRowPress";
 import { Rotating } from "../Rotating";
 
-// An app's review, from Home: when it was published, who published or made it, what it can reach, its version and
+// An app's review, from Home: when it was published, who published it, what it can reach, its version and
 // declared source under Details, and Approve, Open and Revoke. A newer copy of the person's approved app says whether
 // its permissions changed, by the server's exact comparison, and marks each Collection and operation it newly or
-// differently reaches. Approve and Allow open the app too.
-// Revoke on the person's own app revokes every approved version of it (appStore.ts), and shows while any one stands. A
-// Member app lists only what both its author and the person can do, and Allow and open allows exactly that. Revoke
-// shows on every phone, as an account-wide approval's way back. Answers land only while their request is the latest
-// and their sign-in and workspace are still open. Errors show in place, as on any screen outside the tabs.
+// differently reaches. Approve opens the app too.
+// Revoke revokes every approved version of the app (appStore.ts), and shows while any one stands. It shows on every
+// phone, as an account-wide approval's way back. Answers land only while their request is the latest and their sign-in
+// and workspace are still open. Errors show in place, as on any screen outside the tabs.
 
 let publishedOffset = Number.NaN;
 let publishedDate: Intl.DateTimeFormat;
@@ -278,8 +276,7 @@ function Review({
         <HoldRow />
       </>
     );
-  const { member } = review;
-  const change = review.approved || member ? null : review.capabilityChange;
+  const change = review.approved ? null : review.capabilityChange;
   const status = !change
     ? {
         Mark: review.approved ? ShieldCheck : ShieldQuestion,
@@ -338,11 +335,6 @@ function Review({
       {review.restorable && !review.approved ? (
         <Text style={[styles.note, { color: theme.muted }]}>{appWords.restoreNote}</Text>
       ) : null}
-      {member ? (
-        <Text style={[styles.note, { color: theme.muted }]}>
-          {member.author ? appWords.sharedBy(member.author) : appWords.sharedByMember}
-        </Text>
-      ) : null}
       <Text style={[styles.note, { color: theme.muted }]}>
         {appWords.published(publishedOn(review.createdAtMs))}
       </Text>
@@ -379,9 +371,6 @@ function Review({
       <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
         {appWords.reach}
       </Text>
-      {member ? (
-        <Text style={[styles.note, { color: theme.muted }]}>{appWords.memberNote}</Text>
-      ) : null}
       {review.reach.length === 0 ? (
         <Text style={[styles.body, { color: theme.ink }]}>{appWords.reachesNothing}</Text>
       ) : null}
@@ -394,11 +383,6 @@ function Review({
             ) : null}
             {tag(mark(collection.datasetId))}
           </Text>
-          {collection.access ? (
-            <Text style={[styles.note, { color: theme.muted }]}>
-              {appWords.access(sharingWords.level[collection.access])}
-            </Text>
-          ) : null}
           {collection.operations.map((operation) => (
             <View key={operation.name} accessible>
               <Text style={[styles.body, { color: theme.ink }]}>
@@ -419,7 +403,7 @@ function Review({
       ))}
       <Text style={[styles.note, { color: theme.muted }]}>{appWords.sendsElsewhere}</Text>
 
-      {!review.restorable && !member && review.previousVersions.length > 0 ? (
+      {!review.restorable && review.previousVersions.length > 0 ? (
         <>
           <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
             {appWords.earlierVersions}

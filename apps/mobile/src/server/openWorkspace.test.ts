@@ -12,14 +12,12 @@ const A: AccountWorkspace = {
   name: "Trip",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const B: AccountWorkspace = {
   workspaceId: "ws-b",
   name: "Budget",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const listed = (...workspaces: AccountWorkspace[]): Answer => ({
   status: 200,
@@ -88,8 +86,7 @@ function opening(resumeHome: string | undefined, ...lists: Answer[]) {
     switched,
     gone,
     list,
-    scope: (workspaceId: string, role?: AccountWorkspace["role"]) =>
-      cacheScope(signIn, workspaceId, role),
+    scope: (workspaceId: string) => cacheScope(signIn, workspaceId),
   };
 }
 
@@ -101,7 +98,7 @@ describe("returning after browser approval", () => {
     expect(context.server.paths()).not.toContain("GET " + feedPath("ws-a"));
   });
 
-  it.each([{ role: "member" as const }, { showOnPhone: false }, { canOpen: false }])(
+  it.each([{ showOnPhone: false }, { canOpen: false }])(
     "drops an unavailable choice even if it later becomes eligible (%o)",
     async (changed) => {
       const context = opening("ws-b", listed(A, { ...B, ...changed }), listed(A, B));
@@ -188,32 +185,5 @@ describe("a switch of the open workspace", () => {
     await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
     expect(heard).toEqual([["ws-b", 0]]);
     expect(stop).toHaveBeenCalledOnce();
-  });
-});
-
-describe("a workspace the account joined", () => {
-  async function readJoined(context: ReturnType<typeof setup>) {
-    await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-a"));
-    const data = context.open.state().data!;
-    data.subscribe(views.files, () => {});
-    await vi.waitFor(() => expect(data.state(views.files).value).toHaveLength(1));
-    return data;
-  }
-
-  it("opens after the account's own, read-only, and afresh without its saved reads when the role changes", async () => {
-    const context = setup(listed(B, { ...A, role: "member" }), listed({ ...A, role: "owner" }));
-    context.server.on("GET", feedPath("ws-a"), held);
-    context.server.on("GET", feedPath("ws-b"), held);
-    await vi.waitFor(() => expect(context.open.state().currentWorkspaceId).toBe("ws-b"));
-    expect(context.open.state().data!.joined).toBe(false);
-    context.open.choose("ws-a");
-    const a = await readJoined(context);
-    expect(a.joined).toBe(true);
-
-    context.list.reload();
-    await vi.waitFor(() => expect(context.open.state().data).not.toBe(a));
-    const now = context.open.state().data!;
-    expect(now).toMatchObject({ workspaceId: "ws-a", joined: false });
-    expect(now.state(views.files).value).toBeNull();
   });
 });

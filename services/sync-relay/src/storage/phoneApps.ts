@@ -401,10 +401,8 @@ export function redeemPhoneAppGrant(
 
 /**
  * An unexpired launch whose approval still stands at the launch's revision,
- * for the account's publication, one of the workspace's official apps or a
- * Member app in its workspace, while it is
- * active at that revision. One statement and no transaction of its own, so it
- * runs inside a commit.
+ * for the account's own publication, while it is active at that revision. One
+ * statement and no transaction of its own, so it runs inside a commit.
  */
 export function phoneAppLaunch(
   storage: SyncRelayStorage,
