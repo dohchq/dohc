@@ -97,7 +97,10 @@ test("an owner signs in on a browser, lands on their canvas, and edits its page 
       await createVerifiedAccount(approvalPage, stack!.account, account, approval);
       await approveDesktop(approvalPage, account);
       await expect(desk.getByTestId("settings-row-account")).toContainText(account.email);
-      await desk.getByRole("switch", { name: "Sync this workspace" }).click();
+      await expect(desk.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
       await expect(desk.getByTestId("cloud-sync-code")).toBeVisible();
       await closeCanvasSyncSettings(desk);
       await waitForWorkspaceFile(desk, opened.workspaceId, PATH);
