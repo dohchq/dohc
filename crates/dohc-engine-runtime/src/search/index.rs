@@ -48,8 +48,9 @@ const SEARCH_INDEX_CERTIFICATION: i64 = -2;
 const SEARCH_INDEX_BUILDING: i64 = -3;
 
 /// How long one build step may hold the writer. A step ends with the row that
-/// passes it.
-const SEARCH_INDEX_STEP: Duration = Duration::from_millis(5);
+/// passes it. Each step is a commit, and FTS5 merges what each commit adds, so
+/// 5 ms steps made a build from nothing about three times slower than these.
+const SEARCH_INDEX_STEP: Duration = Duration::from_millis(25);
 
 /// Keys a sweep reads before it deletes from the table it walks.
 const SWEEP_KEYS: usize = 64;
