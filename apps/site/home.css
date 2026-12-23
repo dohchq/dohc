@@ -299,8 +299,8 @@ body, .nav.scrolled { transition: background-color .6s; }
 :is(.lists, #downloads) .section-head { text-align: center; }
 :is(.lists, #downloads) .section-lede { margin-inline: auto; }
 
-/* Keep the gap below the demo out of the way when jumping to Lists. */
-.section.lists { --lists-gap: clamp(120px, 13vw, 210px); padding-top: var(--lists-gap); scroll-margin-top: calc(24px - var(--lists-gap)); }
+/* Keep the gap below the demo out of the way when jumping to Agents. */
+.section.agents { --demo-gap: clamp(120px, 13vw, 210px); padding-top: var(--demo-gap); scroll-margin-top: calc(24px - var(--demo-gap)); }
 .stands { display: grid; grid-template-columns: minmax(0, 1fr) clamp(80px, 11vw, 150px) minmax(0, 1fr); align-items: center; margin-top: clamp(36px, 5vw, 70px); }
 .stands .link-arrow { width: 100%; padding-inline: 12px; }
 .mini { padding: clamp(18px, 2.4vw, 34px) clamp(16px, 2.4vw, 34px) 22px; border-radius: 28px; color: var(--cx-ink); background: var(--cx-dots) 0 0 / 19px 19px var(--cx-paper); box-shadow: 0 0 0 1px var(--cx-line), 0 30px 60px -34px var(--cx-depth); }
@@ -431,21 +431,20 @@ body, .nav.scrolled { transition: background-color .6s; }
 .drive-offer .drive-updates { font-size: 13px; margin-top: 5px; color: var(--muted); overflow-wrap: anywhere; }
 
 /* Examples */
-.idea-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 26px; margin-top: clamp(36px, 4.5vw, 64px); }
-.idea { position: relative; transition: translate .25s cubic-bezier(.2, .8, .2, 1); }
+.idea-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; gap: 26px; margin-top: clamp(36px, 4.5vw, 64px); }
+.idea { position: relative; min-width: 0; padding: 9px 9px 22px; border-radius: 19px; color: var(--cx-ink); background: var(--cx-card); box-shadow: 0 0 0 1px var(--cx-line), 0 2px 4px -2px var(--cx-depth), 0 14px 30px -15px var(--cx-depth); transition: translate .25s cubic-bezier(.2, .8, .2, 1); }
 .idea:nth-child(2) { margin-top: 38px; }
 .idea:nth-child(3) { margin-top: 12px; }
 .idea:hover { translate: 0 -6px; }
-.idea .w-body { padding: 9px 9px 22px; }
-.idea .w-body > img { display: block; width: 100%; height: auto; border-radius: 12px; }
-.idea :is(h3, .w-body > p, .w-body > a) { margin-inline: 13px; }
-.idea h3 { margin-top: 20px; font-size: clamp(22px, 2vw, 29px); font-weight: 640; line-height: 1.1; letter-spacing: -.045em; }
-.idea .w-body > p { margin-top: 10px; color: var(--cx-muted); }
-.idea .w-body > a { display: inline-block; margin-top: 14px; color: var(--link); font-weight: 600; text-decoration: none; letter-spacing: -.02em; }
-.idea .w-body > a::before { content: ''; position: absolute; inset: 0; border-radius: 20px; }
-.idea:hover .w-body > a { text-decoration: underline; }
-.idea .w-body > a:focus-visible { outline: none; }
-.idea .w-body > a:focus-visible::before { outline: 2px solid var(--ink); outline-offset: 4px; }
+.idea .cx { border-radius: 12px; }
+.idea > :is(h3, p, a) { margin-inline: 13px; }
+.idea > h3 { margin-top: 20px; font-size: clamp(22px, 2vw, 29px); font-weight: 640; line-height: 1.1; letter-spacing: -.045em; }
+.idea > p { margin-top: 10px; color: var(--cx-muted); }
+.idea > a { display: inline-block; margin-top: 14px; color: var(--link); font-weight: 600; text-decoration: none; letter-spacing: -.02em; }
+.idea > a::before { content: ''; position: absolute; inset: 0; border-radius: 20px; }
+.idea:hover > a { text-decoration: underline; }
+.idea > a:focus-visible { outline: none; }
+.idea > a:focus-visible::before { outline: 2px solid var(--ink); outline-offset: 4px; }
 
 /* Downloads */
 #downloads { max-width: 1060px; }
@@ -506,7 +505,7 @@ body, .nav.scrolled { transition: background-color .6s; }
 @media (max-width: 760px) {
   .section { padding-block: 62px; }
   .section h2 { font-size: clamp(36px, 10.4vw, 52px); }
-  .section.lists { --lists-gap: 110px; }
+  .section.agents { --demo-gap: 110px; }
   .agents, .under { grid-template: auto / 1fr; row-gap: 34px; }
   .stands { grid-template-columns: 1fr; margin-top: 22px; }
   .mini { padding: 12px; }

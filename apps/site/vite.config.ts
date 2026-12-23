@@ -11,7 +11,7 @@ import {
   siteHeader,
   siteFooter,
 } from "./pages.ts";
-import { liveHtml } from "./kits.ts";
+import { kits, liveHtml, stillHtml } from "./kits.ts";
 import { home } from "./src/canvas/content.ts";
 import { standHtml } from "./src/canvas/stand.ts";
 import { prefersMarkdown } from "./src/worker.ts";
@@ -48,7 +48,10 @@ function renderHomeCanvas(html: string): string {
   return html
     .replace("<!-- canvas-demo -->", () => liveHtml(home))
     .replace("<!-- stand-shop -->", () => standHtml(home.lists.Stock!, "shop"))
-    .replace("<!-- stand-fair -->", () => standHtml(home.lists.Stock!, "fair"));
+    .replace("<!-- stand-fair -->", () => standHtml(home.lists.Stock!, "fair"))
+    .replace(/<!-- still-([\w-]+) -->/g, (_, slug) =>
+      stillHtml(kits.find((kit) => kit.slug === slug)!),
+    );
 }
 
 function escapeStyleContent(css: string): string {
