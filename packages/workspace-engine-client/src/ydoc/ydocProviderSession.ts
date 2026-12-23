@@ -22,6 +22,8 @@ import type { YdocPendingEdits } from "./ydocPendingEdits";
 import type {
   YdocContentKind,
   ArtifactAssetDescriptor,
+  PutSceneAssetResult,
+  SceneAssetFile,
   YdocSettleResult,
 } from "./ydocWireContract";
 
@@ -175,6 +177,8 @@ export interface EngineYdocProviderSession {
   // Resolves once the engine's current state has landed. When the engine
   // holds another history, `onLineageReplaced` has announced it by then.
   resync?(): Promise<void>;
+  // Stores an image for this Sketch. The caller adds it to the Sketch after.
+  putSceneAsset?(file: SceneAssetFile): Promise<PutSceneAssetResult>;
   // Runs `leave` between this document's edits, given the edits the engine
   // has not acknowledged. Once it succeeds, `onLineageReplaced` announces the
   // engine's state in place of this document. A caller that queues edits
@@ -554,6 +558,11 @@ export async function openEngineYdocProviderSession(
     async reestablishAcknowledgedState(update) {
       await journalChain;
       await session.reestablishAcknowledgedState(update);
+    },
+
+    async putSceneAsset(file) {
+      if (closed) throw new Error(`Y.Doc provider session for ${options.path} is closing.`);
+      return retryWhileEngineBusy(() => session.putSceneAsset(file), new AbortController().signal);
     },
 
     async resync() {

@@ -358,6 +358,31 @@ describe("engine Y.Doc provider — renderer bridge", () => {
     fixture.mainDoc.destroy();
   });
 
+  it("keeps an image added since the open with the document, for its recovery", async () => {
+    const mock = mockTransport();
+    const added = {
+      id: "image",
+      mimeType: "image/png",
+      created: 1,
+      ref: "assets/excalidraw/image.png",
+      sha256: "a".repeat(64),
+    };
+    const late = { ...added, id: "late", ref: "assets/excalidraw/late.png" };
+    mock.transport.addImage = async () => ({ status: "stored", asset: added });
+    mock.transport.readArtifactAsset = async (descriptor) => ({
+      descriptor,
+      bytes: new Uint8Array([1]),
+    });
+    const binding = await bindEngineYDoc(mock.transport);
+    const file = { ...added, bytes: new Uint8Array([1]), reservedBytes: 0 };
+    expect(await binding.addImage(file)).toEqual({ status: "stored", asset: added });
+    await binding.readArtifactAsset(late);
+    await binding.readArtifactAsset(late);
+    expect(binding.artifactAssets).toEqual([added, late]);
+    await binding.destroy();
+    expect(await binding.addImage(file)).toEqual({ status: "unavailable" });
+  });
+
   it("replaces an independent lineage instead of merging it and rejects stale updates", async () => {
     const mock = mockTransport(["Losing root."]);
     const binding = await bindEngineYDoc(mock.transport);

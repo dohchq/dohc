@@ -228,6 +228,7 @@
   "document.file.export",
   "document.held.change",
   "document.held.read",
+  "document.image.add",
   "document.read",
   "document.save.retry",
   "document.shared.admission.wait",

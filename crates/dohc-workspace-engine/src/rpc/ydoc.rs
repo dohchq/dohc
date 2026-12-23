@@ -21,6 +21,7 @@ use dohc_engine_protocol::wire::Response;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::NoFaults;
 use dohc_engine_runtime::RuntimeError;
+use dohc_engine_runtime::actor::YdocPutSceneAsset;
 use serde::Deserialize;
 use serde::Serialize;
 use serde_json::Value;
@@ -357,6 +358,40 @@ struct YdocEvictParams {
 #[serde(rename_all = "camelCase")]
 struct YdocEvictResult {
     evicted: bool,
+}
+
+/// An image someone is adding to the Sketch a session edits. The engine
+/// derives where it is stored.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(super) struct YdocPutSceneAssetParams {
+    pub(super) session_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub(super) expected_lineage_claim_id: Option<String>,
+    pub(super) id: String,
+    pub(super) mime_type: String,
+    pub(super) created: u64,
+    pub(super) content_base64: String,
+    /// The saved size of the images this editor stored earlier and has yet to
+    /// add to the Sketch, so several added at once share the limit.
+    #[serde(default)]
+    pub(super) reserved_bytes: usize,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "status",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum YdocPutSceneAssetResult {
+    Stored {
+        asset: ArtifactAssetDescriptorResult,
+    },
+    TooLarge {
+        actual_bytes: usize,
+        limit_bytes: usize,
+    },
 }
 
 #[derive(Deserialize)]
@@ -1579,6 +1614,39 @@ impl EngineService {
         self.live_evict(&turn, &params.session_id)?;
         serde_json::to_value(YdocEvictResult { evicted: true })
             .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+    }
+
+    pub(super) async fn ydoc_put_scene_asset(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: YdocPutSceneAssetParams = parse(params)?;
+        let cancellation = OperationCancellation::new(ctx);
+        let turn = self
+            .session_turn(
+                handle.as_ref(),
+                &cancellation,
+                "ydoc.putSceneAsset (queued)",
+            )
+            .await?;
+        let put = self
+            .live_put_scene_asset(turn, params, &cancellation)
+            .await?;
+        serde_json::to_value(match put {
+            YdocPutSceneAsset::Stored { asset, .. } => YdocPutSceneAssetResult::Stored {
+                asset: artifact_asset_result(asset),
+            },
+            YdocPutSceneAsset::TooLarge {
+                actual_bytes,
+                limit_bytes,
+            } => YdocPutSceneAssetResult::TooLarge {
+                actual_bytes,
+                limit_bytes,
+            },
+        })
+        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
     }
 
     pub(super) async fn ydoc_resync(

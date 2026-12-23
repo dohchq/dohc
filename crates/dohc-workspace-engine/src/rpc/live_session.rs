@@ -25,6 +25,7 @@ use crate::rpc::request::landed_wait_until;
 use crate::rpc::request::now_ms;
 use crate::rpc::workspace::OpenWorkspace;
 use crate::rpc::ydoc::YdocOpenParams;
+use crate::rpc::ydoc::YdocPutSceneAssetParams;
 use crate::rpc::ydoc::YdocRecordUpdateParams;
 use base64::Engine as _;
 use dohc_engine_collab::CollabError;
@@ -49,6 +50,7 @@ use dohc_engine_runtime::YdocSettleOutcome;
 use dohc_engine_runtime::YdocSettlement;
 use dohc_engine_runtime::YdocWriteState;
 use dohc_engine_runtime::actor::YdocCloseMaterialization;
+use dohc_engine_runtime::actor::YdocPutSceneAsset;
 use dohc_engine_runtime::actor::YdocResyncState;
 use dohc_engine_runtime::actor::YdocSeedMaterialization;
 use std::collections::HashMap;
@@ -761,29 +763,9 @@ impl EngineService {
         let (turn, lease) = if state.seed_materialization_jobs.is_empty() {
             (turn, lease)
         } else {
-            let actor = open.actor.clone();
-            let root = open.root.clone();
-            let workspace_id = open.workspace_id.clone();
             let job_ids = state.seed_materialization_jobs.clone();
-            let self_writes = Arc::new(self.self_writes.scoped(&open.root));
-            let materialization_now_ms = now_ms()?;
-            let materialization = async move {
-                actor
-                    .ydoc_materialize_scene_seed_assets(
-                        root,
-                        workspace_id,
-                        job_ids,
-                        self_writes,
-                        materialization_now_ms,
-                    )
-                    .await
-            };
-            let (materialization, held) =
-                complete_scene_seed_materialization(materialization, (turn, lease)).await?;
-            if !materialization.materialized {
-                return Err(scene_seed_materialization_error(materialization));
-            }
-            held
+            self.write_scene_assets(&open, job_ids, (turn, lease))
+                .await?
         };
         let session_id = self.next_session_id();
         // The landed open has no deadline, so its wait for owner room ends
@@ -899,6 +881,107 @@ impl EngineService {
             initial_update,
             byte_permit,
         })
+    }
+
+    /// Write the image files `job_ids` still owe. `held` stays held until
+    /// they are written, whatever becomes of the request.
+    async fn write_scene_assets<Held: Send + 'static>(
+        &self,
+        open: &OpenWorkspace,
+        job_ids: Vec<String>,
+        held: Held,
+    ) -> Result<Held, WireError> {
+        let actor = open.actor.clone();
+        let root = open.root.clone();
+        let workspace_id = open.workspace_id.clone();
+        let self_writes = Arc::new(self.self_writes.scoped(&open.root));
+        let now_ms = now_ms()?;
+        let materialization = async move {
+            actor
+                .ydoc_materialize_scene_seed_assets(
+                    root,
+                    workspace_id,
+                    job_ids,
+                    self_writes,
+                    now_ms,
+                )
+                .await
+        };
+        let (materialization, held) =
+            complete_scene_seed_materialization(materialization, held).await?;
+        if !materialization.materialized {
+            return Err(scene_seed_materialization_error(materialization));
+        }
+        Ok(held)
+    }
+
+    /// Store an image the session's editor is adding to its Sketch, and write
+    /// its file. The path comes from the session's own document. The editor
+    /// adds the image to the document after this answers.
+    pub(super) async fn live_put_scene_asset(
+        &self,
+        turn: SessionTurn,
+        params: YdocPutSceneAssetParams,
+        cancellation: &OperationCancellation,
+    ) -> Result<YdocPutSceneAsset, WireError> {
+        let (open, session) = self.ydoc_session(Some(&turn.handle), &params.session_id)?;
+        if params.expected_lineage_claim_id != session.lineage_claim_id {
+            return Err(map_runtime(RuntimeError::Collab(
+                CollabError::LineageWriteStale {
+                    expected: params.expected_lineage_claim_id,
+                    observed: session.lineage_claim_id,
+                },
+            )));
+        }
+        if session.content_kind != ContentKind::Scene || session.owner_draft.is_some() {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "ydoc-scene-asset-unsupported",
+            ));
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(&params.content_base64)
+            .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid image encoding"))?;
+        if bytes.is_empty() || params.id.is_empty() {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "invalid scene asset",
+            ));
+        }
+        if bytes.len() > dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES {
+            return Ok(YdocPutSceneAsset::TooLarge {
+                actual_bytes: bytes.len(),
+                limit_bytes: dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES,
+            });
+        }
+        let now_ms = now_ms()?;
+        let put = open
+            .actor
+            .ydoc_put_scene_asset(
+                session.key,
+                dohc_engine_collab::ImportedSceneFile {
+                    id: params.id,
+                    mime_type: params.mime_type,
+                    created: params.created,
+                    last_retrieved: None,
+                    version: None,
+                    bytes,
+                },
+                params.reserved_bytes,
+                format!("{}\0{now_ms}", params.session_id),
+                now_ms,
+                cancellation.token(),
+                session.restore_generation,
+            )
+            .await
+            .map_err(map_ydoc_open_runtime)?;
+        if let YdocPutSceneAsset::Stored { pending_jobs, .. } = &put
+            && !pending_jobs.is_empty()
+        {
+            self.write_scene_assets(&open, pending_jobs.clone(), turn)
+                .await?;
+        }
+        Ok(put)
     }
 
     /// Record one update from the session's editor, into the note's lineage

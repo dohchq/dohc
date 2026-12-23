@@ -52,7 +52,6 @@ function apply(doc: Y.Doc, elements: readonly unknown[]) {
       gridSize: 20,
       scrollX: 400,
     },
-    files: {},
   });
 }
 
@@ -98,7 +97,7 @@ describe("Excalidraw scene adapter", () => {
   it("stores locked groups once there are some, not when a drawing is opened", () => {
     const doc = new Y.Doc();
     const lock = (lockedMultiSelections: Record<string, true>) => {
-      bindingFor(doc).apply({ elements: [], appState: { lockedMultiSelections }, files: {} });
+      bindingFor(doc).apply({ elements: [], appState: { lockedMultiSelections } });
       return foldScene(doc).appState;
     };
     expect(lock({})).toEqual({});
@@ -118,26 +117,20 @@ describe("Excalidraw scene adapter", () => {
     expect(foldScene(left).elements[0]?.x).toBe(20);
   });
 
-  it("rejects an unbacked image but keeps other changes working", () => {
+  it("keeps an element that waits out of the document until it no longer does", () => {
     const doc = new Y.Doc();
-    const secret = "BASE64_BYTES_MUST_NOT_ENTER_YDOC";
-    const result = bindingFor(doc).apply({
-      elements: [rectangle(1, 1, 1), image(1, 2)],
-      appState: {},
-      files: {
-        image: { dataURL: `data:image/png;base64,${secret}` },
-      },
+    const binding = bindingFor(doc);
+    const change = { elements: [rectangle(1, 1, 1), image(1, 2)], appState: {} };
+    expect(binding.apply({ ...change, waits: (element) => element.type === "image" })).toEqual({
+      changed: true,
     });
-
-    expect(result).toEqual({ changed: true, assetsRefused: true });
-    const update = Y.encodeStateAsUpdate(doc);
-    expect(new TextDecoder().decode(update)).not.toContain(secret);
     expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1)]);
 
-    expect(apply(doc, [rectangle(2, 3, 20)])).toEqual({
-      changed: true,
-      assetsRefused: false,
-    });
-    expect(foldScene(doc).elements).toEqual([rectangle(2, 3, 20)]);
+    expect(binding.apply({ ...change, waits: () => false })).toEqual({ changed: true });
+    expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1), image(1, 2)]);
+
+    // Only an element that is new to the document can wait.
+    binding.apply({ elements: [image(2, 3)], appState: {}, waits: () => true });
+    expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1), image(2, 3)]);
   });
 });

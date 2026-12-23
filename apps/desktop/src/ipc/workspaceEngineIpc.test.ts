@@ -25,6 +25,7 @@ import {
   captureRecoveryOperations,
   fileObservationOperations,
   engineYDocAdmissionOperations,
+  engineYDocImageOperations,
   engineYDocSaveOperations,
 } from "./bridgeContract";
 import { engineMomentSourceLabel } from "../renderer/workbench/EngineHistory";
@@ -232,6 +233,17 @@ async function harness(
     }),
     applyLocalUpdate: vi.fn((_update, onArmed) => onArmed?.()),
     applyDecidedLocalUpdate: vi.fn(async () => false),
+    putSceneAsset: vi.fn(async (file) => ({
+      status: "stored" as const,
+      asset: {
+        id: file.id,
+        mimeType: file.mimeType,
+        created: file.created,
+        ref: "assets/excalidraw/added.png",
+        sha256: "c".repeat(64),
+      },
+    })),
+    refreshArtifactAssets: vi.fn(async () => []),
     readArtifactAsset: vi.fn(async (value) => ({
       descriptor: value,
       bytes: new Uint8Array([1, 2, 3]),
@@ -554,6 +566,7 @@ const channels = [
   CHANNELS.rebuildEngineStore,
   engineYDocAdmissionOperations.waitForEngineYDocAdmission.channel,
   engineYDocSaveOperations.retryEngineYDocSave.channel,
+  engineYDocImageOperations.addEngineYDocImage.channel,
   CHANNELS.engineYDocOpen,
   CHANNELS.engineYDocReadArtifactAsset,
   CHANNELS.engineYDocApplyUpdate,

@@ -3,7 +3,9 @@ import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState"
 
 import * as Y from "yjs";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
-import type { ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
+import type { ArtifactAssetDescriptor, SceneAssetFile } from "@dohc/workspace-engine-client";
+import type { AddEngineYDocImageResult } from "../../ipc/bridgeContract";
+import { sameArtifactAssetDescriptor } from "../excalidrawAssets";
 import {
   YDOC_PENDING_MAX_BYTES,
   YDOC_PENDING_MAX_RECORDS,
@@ -101,6 +103,8 @@ export interface EngineYDocTransport {
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
   }>;
+  // Store an image's bytes before the document names it.
+  addImage?(file: SceneAssetFile): Promise<AddEngineYDocImageResult>;
   // Reserve the save sequence synchronously when a local edit occurs. The
   // provider can delay transport without letting an older settle report the
   // pending edit as saved. null refuses the write before it enters a batch.
@@ -294,6 +298,8 @@ export interface EngineYDocBinding {
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
   }>;
+  // Store an image's bytes. The caller adds the image to the document after.
+  addImage(file: SceneAssetFile): Promise<AddEngineYDocImageResult>;
   onDocumentReplaced(listener: (doc: Y.Doc, recoveredPaths: string[]) => void): () => void;
   // Force every accepted local edit through the transport and wait for main's
   // acknowledgement. Path mutations use this barrier before main settles and
@@ -367,6 +373,9 @@ export async function bindEngineYDoc(
         return Promise.reject(
           new Error(`Artifact asset ${descriptor.id} cannot load without a live document session.`),
         );
+      },
+      addImage() {
+        return Promise.resolve({ status: "unavailable" as const });
       },
       onDocumentReplaced() {
         return () => undefined;
@@ -684,6 +693,13 @@ export async function bindEngineYDoc(
   const retiredDocs = new Set<Y.Doc>();
   let replacementHandoff: Promise<void> | null = null;
   let artifactAssets = opened.artifactAssets ?? [];
+  // An image added since the open, here or on another device, belongs to this
+  // document's recovery as much as one it opened with.
+  const noteAsset = (asset: ArtifactAssetDescriptor, generation: number): void => {
+    if (generation !== lineageGeneration) return;
+    if (artifactAssets.some((known) => sameArtifactAssetDescriptor(known, asset))) return;
+    artifactAssets = [...artifactAssets.filter((known) => known.id !== asset.id), asset];
+  };
   // A newer replacement wins over an older one still waiting to install.
   let newestReplacement = lineageGeneration;
   const queueReplacement = (input: LineageReplacement): Promise<void> => {
@@ -812,7 +828,20 @@ export async function bindEngineYDoc(
       if (!transport.readArtifactAsset) {
         return Promise.reject(new Error("This document transport cannot load artifact assets."));
       }
-      return transport.readArtifactAsset(descriptor);
+      const generation = lineageGeneration;
+      return transport.readArtifactAsset(descriptor).then((loaded) => {
+        noteAsset(loaded.descriptor, generation);
+        return loaded;
+      });
+    },
+    async addImage(file) {
+      const generation = lineageGeneration;
+      if (!transport.addImage || destroyed || replacementInProgress || localUpdatesRefused) {
+        return { status: "unavailable" };
+      }
+      const added = await transport.addImage(file);
+      if (added.status === "stored") noteAsset(added.asset, generation);
+      return added;
     },
     onDocumentReplaced(listener) {
       replacementListeners.add(listener);

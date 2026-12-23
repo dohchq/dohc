@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { createRecord, editCell, fieldCells } from "./helpers/dataCollection";
 import { DOCUMENT_END } from "./helpers/keys";
 import { randomBytes } from "node:crypto";
@@ -16,6 +16,7 @@ import { installWorkspaceDataKey } from "../src/workspaces/workspaceDataKey";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { readHistoryMoments } from "./helpers/history";
 import { withEngineDb } from "./helpers/engineDb";
+import { dropImage, EMPTY_SKETCH, pixelsOf, savedImages, sketchReady } from "./helpers/sketch";
 import { spawnSyncRelay } from "./helpers/syncRelay";
 import {
   canvasWidget,
@@ -681,6 +682,102 @@ test("@two-client two desktops that open a document offline each show the other'
         "Live editing unavailable",
       );
     }
+  } finally {
+    try {
+      await logSyncStatus(workspaceId, [
+        ["left", left],
+        ["right", right],
+      ]);
+    } finally {
+      await cleanupDesktopWorkspace(right, second);
+      try {
+        if (left) await left.close();
+      } finally {
+        try {
+          await relay?.stop();
+        } finally {
+          await first.cleanup();
+        }
+      }
+    }
+  }
+});
+
+test("@two-client an image added to an open sketch shows on the other desktop and stays after both reopen it", async () => {
+  test.setTimeout(300_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const workspaceId = "two-desktop-sketch-image";
+  const sketch = "plan.excalidraw";
+  const red = "rgb(220, 30, 40)";
+  const blue = "rgb(30, 80, 210)";
+  const green = "rgb(20, 160, 70)";
+  let left: Desktop | null = null;
+  let right: Desktop | null = null;
+  let relay: Relay | null = null;
+  const shows = (canvas: Locator, colour: string) =>
+    expect.poll(() => pixelsOf(canvas, colour), { timeout: 60_000 }).toBeGreaterThan(50);
+  const drop = (page: Page, canvas: Locator, colour: string, at: { x: number; y: number }) =>
+    dropImage(page, canvas, { name: "image.png", colour, width: 160, height: 120 }, at);
+  try {
+    relay = await seedSharedWorkspace(workspaceId, first, second, [
+      { path: sketch, contents: EMPTY_SKETCH },
+    ]);
+    left = await joinWorkspace(first, workspaceId, relay.baseUrl);
+    right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+    await waitForWorkspaceFile(left.page, workspaceId, sketch);
+    await waitForWorkspaceFile(right.page, workspaceId, sketch);
+
+    const onLeft = await sketchReady(await openHomeFile(left.page, sketch));
+    // Opening a sketch starts its live copy, which sync then shares. An edit made
+    // before that reaches the other desktop as a second version of the file.
+    await expect
+      .poll(() =>
+        withEngineDb(first.rootPath, (db) =>
+          db.prepare("SELECT lineage_claim_id AS claim FROM ydoc_docs WHERE path = ?").get(sketch),
+        ),
+      )
+      .toMatchObject({ claim: expect.any(String) });
+    await drop(left.page, onLeft, red, { x: 0.25, y: 0.4 });
+    await shows(onLeft, red);
+    // The second desktop opens the sketch once it has the first one's edit.
+    await expect
+      .poll(async () => (await savedImages(second.rootPath, sketch)).length, { timeout: 60_000 })
+      .toBe(1);
+    const onRight = await sketchReady(await openHomeFile(right.page, sketch));
+    await shows(onRight, red);
+
+    // Both have it open now, so each shows the other's image as it is added.
+    await drop(right.page, onRight, blue, { x: 0.75, y: 0.6 });
+    await shows(onLeft, blue);
+    await drop(left.page, onLeft, green, { x: 0.5, y: 0.75 });
+    await shows(onRight, green);
+
+    for (const [desktop, workspace] of [
+      [left, first],
+      [right, second],
+    ] as const) {
+      await closeHomeFile(desktop.page);
+      await expect
+        .poll(async () => (await savedImages(workspace.rootPath, sketch)).length, {
+          timeout: 60_000,
+        })
+        .toBe(3);
+      const canvas = await sketchReady(await openHomeFile(desktop.page, sketch));
+      for (const colour of [red, blue, green]) await shows(canvas, colour);
+    }
+    for (const desktop of [left, right]) {
+      await expect
+        .poll(
+          async () => {
+            const { sync, conflicts } = await syncState(desktop.page, workspaceId);
+            return [sync.state, conflicts.conflicts];
+          },
+          { timeout: 60_000 },
+        )
+        .toEqual(["synced", []]);
+    }
+    await right.page.screenshot({ path: test.info().outputPath("other-desktop.png") });
   } finally {
     try {
       await logSyncStatus(workspaceId, [
