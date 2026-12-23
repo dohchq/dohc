@@ -322,6 +322,11 @@ export async function readCanvases(
   return { records, unavailable };
 }
 
+// The T3 Code threads on a canvas. They stay on this device, so its layout doesn't list them.
+export async function threadsOn(workspaceId: string, canvasId: string) {
+  return (await bridge().listCanvasThreads({ workspaceId, canvasId })) ?? [];
+}
+
 export async function referenceFor(workspaceId: string, source: Source) {
   if (source.kind === "room" || source.kind === "browser") return source.kind;
   return bridge().makeWorkReference({

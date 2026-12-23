@@ -1,14 +1,18 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Locator } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { mkdir, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
+  cameraStill,
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  openWorkspaceFromFirstRun,
+  placeCanvasFile,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  writeWorkspaceFiles,
 } from "./helpers/workspace";
 
 test("canvas threads stay on this device and send directly to T3 Code", async () => {
@@ -256,6 +260,66 @@ test("a signed-out connected home still opens Room without private thread contro
     await page.keyboard.press("Escape");
     await welcome.getByRole("button", { name: "Room" }).click();
     await expect(page.getByTestId("chats-lane-composer")).toBeVisible();
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+// Where a widget sits on the canvas, whatever the pan and zoom.
+const placed = (widget: Locator) =>
+  widget.evaluate((element: HTMLElement) => {
+    const at = new DOMMatrix(element.style.transform);
+    return {
+      x: at.e,
+      y: at.f,
+      width: parseFloat(element.style.width),
+      height: parseFloat(element.style.height),
+    };
+  });
+
+test("a widget dragged to another canvas lands clear of the thread there", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | undefined;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
+    const canvas = page.locator("[data-current-canvas]");
+    const tab = (name: string) =>
+      page
+        .getByRole("navigation", { name: "Open canvases" })
+        .getByRole("button", { name, exact: true });
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    // The other canvas holds one thread, in the middle, where the note would land.
+    const bounds = await placed(garden);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    await expect(canvas.locator(".cv-welcome")).toBeVisible();
+    const canvasId = await canvas.getAttribute("data-current-canvas");
+    const thread = { id: randomUUID(), threadId: "launch", title: "Review the launch", bounds };
+    await writeFile(
+      join(workspace.homeDir, "canvas-threads.json"),
+      JSON.stringify([{ ...thread, workspaceId, canvasId }]),
+    );
+    await tab("Canvas").click();
+    const note = canvas.locator(".cv-card", { hasText: "Garden plan" });
+    await expect(note).toBeVisible();
+    await cameraStill(page);
+    await note.locator(".cv-grip").dragTo(tab("Canvas 2"));
+    await expect(page.getByText("Added to Canvas 2.")).toBeVisible();
+    await tab("Canvas 2").click();
+    const link = canvas.locator(".cv-card", { hasText: thread.title });
+    await expect(link).toBeVisible();
+    await expect(note).toBeVisible();
+    const [a, b] = [await placed(note), await placed(link)];
+    expect(b).toEqual(bounds);
+    expect(
+      a.x >= b.x + b.width ||
+        b.x >= a.x + a.width ||
+        a.y >= b.y + b.height ||
+        b.y >= a.y + a.height,
+    ).toBe(true);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
