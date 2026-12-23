@@ -204,12 +204,14 @@ export function shownThreadPaths(paths: ReturnType<typeof threadPathsInTransacti
 /**
  * `accountFeedThreadPaths`, inside the caller's transaction: whether the
  * create was found, and the object it links, if any, tell a plain thread
- * from one the log holds no create for.
+ * from one the log holds no create for. `floor` leaves out creates from
+ * before a restore, which no copy pulls.
  */
 export function threadPathsInTransaction(
   storage: StorageContext,
   workspaceId: string,
   threadId: string,
+  floor = 0,
 ): {
   created: boolean;
   linkedObjectId: string | null;
@@ -219,7 +221,7 @@ export function threadPathsInTransaction(
   named: string[];
 } {
   let create: Record<string, unknown> | undefined;
-  for (const row of threadCreateRows(storage, workspaceId, threadId)) {
+  for (const row of threadCreateRows(storage, workspaceId, threadId, floor)) {
     let payload: unknown;
     try {
       payload = JSON.parse(String(row.payload_json));

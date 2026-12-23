@@ -726,15 +726,23 @@ nothing awaited between the sign-in's check and the answer.
 A question counts only when an agent wrote it as this account. The relay admits
 a message's author account from the signed-in sender, never from the message's
 words, so a question asked by a recipient of a share, or by that person's agent,
-is left out of the list and its count. A thread the phone's other reads hide, a
-deleted question, and anything before the last restore are left out too, and
-the answer doesn't say so.
+is left out of the list and its count. So are a thread the log puts on a hidden
+file, a deleted question, and anything from before the last restore, and the
+answer doesn't say so.
 
 The answer holds IDs and the time asked, and none of the question's words. It
-authorizes nothing: the phone shows and answers a question only after its
-ordinary thread read shows that message still open, and the answer's write
-checks again. A share recipient who can write to a Room can already mark a
-question there open or resolved, and the list follows that as every copy does.
+authorizes nothing. Before a phone shows a question it reads the thread as any
+phone read does, and an answer is written as any reply is: when another answer
+already won, the reply still posts and the question keeps the first.
+
+A decision counts only when every copy would take it, so a malformed one neither
+hides a question nor breaks the list. A share recipient who can write to a Room
+can still send a valid decision that marks a question open or resolved. The relay
+checks the thread it names and not the question's own, so that reaches any
+question whose ID they know, here and in every copy alike.
+
+Each read takes a fixed number of decisions and messages, shared across the
+account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 

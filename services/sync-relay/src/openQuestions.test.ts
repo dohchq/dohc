@@ -2,6 +2,8 @@ import { afterEach, expect, it } from "vitest";
 import { OpenQuestions, PHONE_OPEN_QUESTIONS_MAX } from "@dohc/workspace-contracts/phone-reads";
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
+import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import { OPEN_QUESTION_DECISIONS, OPEN_QUESTION_LOOKUPS } from "./storage/openQuestions";
 import {
   chatChannelCreate,
   chatMessageAppend,
@@ -9,8 +11,10 @@ import {
   closeTestStorages,
   denialBytes,
   json,
+  reopenTestStorage,
   resolveTestAccountSession,
   sequenced,
+  storagePath,
   testHandler,
   testStorage,
   type ChatOp,
@@ -83,7 +87,7 @@ it("lists the account's own agents' open questions across its workspaces, newest
   append("notes", asks("q-second", "notes-room"));
   append("trip", asks("q-third", "trip-room"));
   append("bens", asks("q-bens", "bens-room", "ben"));
-  const at = { channelWireId: "wire-room", askedAtMs: 3 };
+  const at = { askedAtMs: 3 };
   expect(await phone()).toEqual({
     truncated: false,
     questions: [
@@ -139,6 +143,10 @@ it("answers only a phone's Bearer session, and only for workspaces that are the 
     ...asks("q-unopened", "unopened-room"),
   ]);
   expect(await listed()).toEqual(["q-notes", "q-trip"]);
+
+  initializeAccountDeletion(storage, "test-key");
+  fenceAccount(storage, "test-key", "ana", "ana@dohc.test");
+  expect((await ask({ authorization: "Bearer phone:ana" })).status).toBe(404);
 });
 
 it("leaves out a question on a hidden file, in a thread the log doesn't hold, deleted, or before a restore", async () => {
@@ -157,7 +165,7 @@ it("leaves out a question on a hidden file, in a thread the log doesn't hold, de
   ]);
   expect((await phone()).questions).toMatchObject([
     { messageId: "q-deleted" },
-    { messageId: "q-plan", channelWireId: null },
+    { messageId: "q-plan" },
   ]);
   expect(
     storage.deleteWorkspaceMessage({
@@ -180,53 +188,172 @@ it("leaves out a question on a hidden file, in a thread the log doesn't hold, de
     }),
   ).toBe("rotated");
   expect(await listed()).toEqual([]);
+  // No copy pulls the thread's create from before the restore, so its question waits for one after it.
   append("trip", asks("q-after", "trip-room"), "origin-b");
+  expect(await listed()).toEqual([]);
+  append("trip", [chatThreadCreate("trip-room", "wire-room")], "origin-b");
+  expect(await listed()).toEqual(["q-after"]);
+  // A thread that showed before the restore and is on a hidden file after it.
+  append("trip", [onFile("on-plan", ".env"), ...asks("q-moved", "on-plan")], "origin-b");
   expect(await listed()).toEqual(["q-after"]);
 });
 
 it("stands a question where the engine's order puts it, whatever order its decisions arrive in", async () => {
   const { append, listed } = await relay();
-  type Cell = { atMs: number; state: "open" | "resolved"; originId: string; seq: number };
-  // (at, resolved over open, origin, sequence), as apply_decision compares them.
-  const wins = (a: Cell, b: Cell) =>
-    a.atMs - b.atMs ||
-    Number(a.state === "resolved") - Number(b.state === "resolved") ||
-    (a.originId < b.originId ? -1 : a.originId > b.originId ? 1 : 0) ||
-    a.seq - b.seq;
-  let seed = 7;
-  const pick = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
-  const expected: string[] = [];
-  let seq = 0;
-  for (let question = 0; question < 60; question += 1) {
-    const messageId = `q-${question}`;
-    append("trip", [
-      chatMessageAppend(messageId, "trip-room", "?", { authorUserId: "ana", authorKind: "agent" }),
-    ]);
-    const cells = Array.from({ length: 1 + pick(5) }, (): Cell => ({
-      atMs: 10 + pick(3),
-      state: pick(2) === 0 ? "open" : "resolved",
-      originId: `origin-${"xyz"[pick(3)]!}`,
-      seq: (seq += 1),
-    }));
-    for (const cell of cells)
-      append("trip", [decision("trip-room", messageId, cell.state, cell.atMs)], cell.originId);
-    if (cells.toSorted(wins).at(-1)!.state === "open") expected.push(messageId);
-  }
-  expect(expected.length).toBeGreaterThan(10);
-  expect((await listed()).toSorted()).toEqual(expected.toSorted());
+  append("trip", [chatThreadCreate("trip-other", "wire-room")]);
+  const open = (atMs: number, threadId = "trip-room") =>
+    ({ atMs, threadId, state: "open" }) as const;
+  const resolved = (atMs: number) => ({ atMs, threadId: "trip-room", state: "resolved" }) as const;
+  // Each pair's first stands over its second. Two open ones differ only in whose thread holds the question.
+  const pairs = {
+    later: [open(9), resolved(8)],
+    "later-resolved": [resolved(9), open(8)],
+    "resolved-over-open": [resolved(9), open(9)],
+    origin: [open(9), open(9, "trip-other")],
+  } as const;
+  for (const [name, [winner, loser]] of Object.entries(pairs))
+    for (const first of ["winner", "loser"]) {
+      const messageId = `${name}-${first}`;
+      append("trip", [
+        chatMessageAppend(messageId, "trip-room", "?", {
+          authorUserId: "ana",
+          authorKind: "agent",
+        }),
+      ]);
+      const put = (cell: typeof winner | typeof loser, originId: string) =>
+        append("trip", [decision(cell.threadId, messageId, cell.state, cell.atMs)], originId);
+      const both = [() => put(winner, "origin-z"), () => put(loser, "origin-y")];
+      for (const write of first === "winner" ? both : both.toReversed()) write();
+    }
+  // One origin's later decision stands over its own earlier one.
+  append("trip", [
+    ...asks("sequence", "trip-room"),
+    decision("trip-other", "sequence", "open", 9),
+    decision("trip-room", "sequence", "open", 9),
+  ]);
+  expect((await listed()).toSorted()).toEqual([
+    "later-loser",
+    "later-winner",
+    "origin-loser",
+    "origin-winner",
+    "sequence",
+  ]);
 });
 
-it("cuts a long list at its limit, keeping the newest, and says so", async () => {
+it("keeps its list whole past a decision or message every copy refuses", async () => {
+  const { append, listed } = await relay();
+  const refused: Record<string, unknown>[] = [
+    { state: "resolved", atMs: 2 ** 53 },
+    { state: "resolved", atMs: 1.5 },
+    { state: "resolved", atMs: 50, resolvedByMessageId: "" },
+    { state: "resolved", atMs: 50, resolvedByMessageId: null },
+    { state: "resolved", atMs: 50, chosenOption: "none of them" },
+    { state: "done", atMs: 50 },
+  ];
+  for (const [index, fields] of refused.entries())
+    append("trip", [
+      ...asks(`q-${index}`, "trip-room"),
+      {
+        opKind: "chat.decision.set",
+        payload: { threadId: "trip-room", messageId: `q-${index}`, ...fields },
+      },
+    ]);
+  append("trip", [
+    ...asks("q-answered", "trip-room"),
+    decision("trip-room", "q-answered", "resolved", 9),
+    {
+      opKind: "chat.decision.set",
+      payload: {
+        threadId: "trip-room",
+        messageId: "q-answered",
+        state: "open",
+        atMs: 50,
+        resolvedByMessageId: "m",
+      },
+    },
+    { opKind: "chat.decision.set", payload: { ...decision("trip-room", "", "open", 9).payload } },
+    {
+      opKind: "chat.decision.set",
+      payload: { threadId: "trip-room", messageId: 1e16, state: "open", atMs: 9 },
+    },
+  ]);
+  for (const createdAtMs of [2 ** 53, 1.5, "3"]) {
+    const messageId = `q-at-${createdAtMs}`;
+    append("trip", [
+      chatMessageAppend(messageId, "trip-room", "?", {
+        authorUserId: "ana",
+        authorKind: "agent",
+        createdAtMs,
+      }),
+      decision("trip-room", messageId, "open", 3),
+    ]);
+  }
+  expect((await listed()).toSorted()).toEqual(refused.map((_, index) => `q-${index}`));
+});
+
+it("cuts a long list at its limit across workspaces, keeping the last asked, and says so", async () => {
   const { append, phone } = await relay();
-  const ask = (index: number) => asks(`q-${index}`, "trip-room");
-  append("trip", Array.from({ length: PHONE_OPEN_QUESTIONS_MAX }, (_, index) => ask(index)).flat());
+  const half = PHONE_OPEN_QUESTIONS_MAX / 2;
+  const some = (workspaceId: string, from: number) =>
+    append(
+      workspaceId,
+      Array.from({ length: half }, (_, index) =>
+        asks(`q-${from + index}`, `${workspaceId}-room`),
+      ).flat(),
+    );
+  some("trip", 0);
+  some("notes", half);
   const full = await phone();
   expect(full.questions).toHaveLength(PHONE_OPEN_QUESTIONS_MAX);
   expect(full.truncated).toBe(false);
-  append("trip", ask(PHONE_OPEN_QUESTIONS_MAX));
+  append("trip", asks("q-last", "trip-room"));
+  // Asked again with other choices, an old question keeps its place, the first to go.
+  append("trip", [decision("trip-room", "q-0", "open", 60)]);
   const cut = await phone();
-  expect(cut.questions).toHaveLength(PHONE_OPEN_QUESTIONS_MAX);
+  const ids = cut.questions.map((question) => question.messageId);
   expect(cut.truncated).toBe(true);
-  expect(cut.questions[0]!.messageId).toBe(`q-${PHONE_OPEN_QUESTIONS_MAX}`);
-  expect(cut.questions.map((question) => question.messageId)).not.toContain("q-0");
+  expect(ids).toHaveLength(PHONE_OPEN_QUESTIONS_MAX);
+  expect(ids.slice(0, 2)).toEqual(["q-last", `q-${PHONE_OPEN_QUESTIONS_MAX - 1}`]);
+  expect(ids).not.toContain("q-0");
+});
+
+it("says its list is cut short when it can't reach the oldest decisions, and still lists another workspace's", async () => {
+  const { append, phone } = await relay();
+  append("notes", asks("q-notes", "notes-room"));
+  append("trip", asks("q-old", "trip-room"));
+  const noise = Array.from({ length: OPEN_QUESTION_DECISIONS }, (_, index) =>
+    decision("trip-room", `gone-${index}`, "resolved", 3),
+  );
+  append("trip", noise.slice(0, OPEN_QUESTION_DECISIONS - 2));
+  expect(await phone()).toMatchObject({
+    truncated: false,
+    questions: [{ messageId: "q-old" }, { messageId: "q-notes" }],
+  });
+  append("trip", noise.slice(OPEN_QUESTION_DECISIONS - 2));
+  append("trip", asks("q-new", "trip-room"));
+  expect(await phone()).toMatchObject({
+    truncated: true,
+    questions: [{ messageId: "q-new" }, { messageId: "q-notes" }],
+  });
+});
+
+it("isn't kept from another workspace's questions by a Room full of other people's", async () => {
+  const { append, phone } = await relay();
+  append("notes", asks("q-notes", "notes-room"));
+  append(
+    "trip",
+    Array.from({ length: OPEN_QUESTION_LOOKUPS }, (_, index) =>
+      decision("trip-room", `theirs-${index}`, "open", 3),
+    ),
+  );
+  expect(await phone()).toMatchObject({ truncated: true, questions: [{ messageId: "q-notes" }] });
+});
+
+it("reads a store made before its index", async () => {
+  const { storage, append } = await relay();
+  append("trip", asks("q-trip", "trip-room"));
+  storage.db.exec("DROP INDEX idx_sync_relay_log_decisions");
+  expect(reopenTestStorage(storagePath(storage)).listOpenQuestions("ana").questions).toMatchObject([
+    { messageId: "q-trip" },
+  ]);
 });
