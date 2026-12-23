@@ -1142,6 +1142,13 @@ const migrationResult = DatasetMigrationPreparation.extend({
 });
 // Only the desktop window can request the unused-field check.
 const cliMigrationResult = migrationResult.omit({ unusedField: true });
+const descriptionResult = z
+  .object({
+    kind: z.literal("description"),
+    dataset: description,
+    copy: DatasetCopyStatus.optional(),
+  })
+  .strict();
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1205,14 +1212,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     })
     .strict(),
   DatasetTracePage.extend({ kind: z.literal("trace") }),
-  z
-    .object({
-      kind: z.literal("description"),
-      dataset: description,
-      copy: DatasetCopyStatus.optional(),
-      place: DatasetPlace.optional(),
-    })
-    .strict(),
+  descriptionResult,
   DatasetPermissionsPage.extend({
     kind: z.literal("permissions"),
     place: DatasetPlace.optional(),
@@ -1264,17 +1264,18 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type DatasetResult = z.infer<typeof DatasetResult>;
-/** The desktop window receives raw file bytes and can request field-removal checks. */
+/** The desktop window receives raw file bytes and where a Collection is, and can request field-removal checks. */
 export const DesktopDatasetResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("file"), file, bytes: rawBytes }).strict(),
+  descriptionResult.extend({ place: DatasetPlace.optional() }).strict(),
   migrationResult,
   ...DatasetResult.options.filter(
     (
       option,
     ): option is Exclude<
       (typeof DatasetResult.options)[number],
-      typeof fileResult | typeof cliMigrationResult
-    > => option !== fileResult && option !== cliMigrationResult,
+      typeof fileResult | typeof descriptionResult | typeof cliMigrationResult
+    > => option !== fileResult && option !== descriptionResult && option !== cliMigrationResult,
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
