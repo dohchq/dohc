@@ -323,12 +323,7 @@ it("lists and groups published apps across pages on a synced home", async () => 
         kind: "listed",
         publications: [
           { ...baseRow, publicationId: "1".repeat(64), appRoot: "apps/shop" },
-          {
-            ...baseRow,
-            publicationId: "2".repeat(64),
-            appRoot: "apps/shop",
-            audience: "workspace",
-          },
+          { ...baseRow, publicationId: "2".repeat(64), appRoot: "apps/shop" },
         ],
         nextCursor: cursor,
       };
@@ -381,7 +376,6 @@ it("lists and groups published apps across pages on a synced home", async () => 
   const shop = await screen.findByRole("button", { name: /apps\/shop/ });
   expect(shop.textContent).toContain("Published (2) · Disabled");
   expect(shop.textContent).toContain("Anyone with the link");
-  expect(shop.textContent).toContain("Workspace members");
   const formButton = screen.getByRole("button", { name: /apps\/form/ });
   expect(formButton.textContent).toContain("Link changed");
   expect(screen.queryByRole("button", { name: /apps\/moved-revoked/ })).toBeNull();
@@ -519,7 +513,7 @@ it("retries the pre-sync inventory without hiding synced apps or repeating their
       {
         appRoot: "catalog",
         publicationId: "p",
-        audience: "workspace",
+        audience: "link",
         active: true,
         linkCurrent: true,
       },

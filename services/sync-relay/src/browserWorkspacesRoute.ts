@@ -1,4 +1,7 @@
-import type { BrowserWorkspaceList } from "@dohc/security-contract/workspace-members";
+import {
+  BROWSER_WORKSPACES_ROUTE,
+  type BrowserWorkspaceList,
+} from "@dohc/security-contract/workspace-members";
 import { jsonResponse } from "@dohc/service-http";
 import { notFound, relayError } from "./errors";
 import type { RelayRouteDeclarations } from "./relayRoutes";
@@ -8,7 +11,7 @@ import type { SyncRelayStorage } from "./storage";
 export type BrowserWorkspacesRoute = { route: "browser-workspaces" };
 
 export const BROWSER_WORKSPACES_ROUTE_DECLARATIONS = {
-  "browser-workspaces": { tier: "signed-in", pattern: "/sync/members/workspaces" },
+  "browser-workspaces": { tier: "signed-in", pattern: BROWSER_WORKSPACES_ROUTE },
 } as const satisfies RelayRouteDeclarations<BrowserWorkspacesRoute>;
 
 /** Parses `/sync/members/workspaces`; null for any other path. */
@@ -25,8 +28,7 @@ export function parseBrowserWorkspacesRoute(
 
 /**
  * GET → BrowserWorkspaceList: the workspaces the signed-in browser's account
- * owns, so the share site can open the person's own canvas. Nobody joins a
- * workspace any more, so `joined` is always empty.
+ * owns, so the share site can open the person's own canvas.
  */
 export function createBrowserWorkspacesRoute(options: {
   storage: SyncRelayStorage;
@@ -47,7 +49,7 @@ export function createBrowserWorkspacesRoute(options: {
     )
       throw notFound();
     if (request.method !== "GET") throw relayError("method_not_allowed");
-    const body: BrowserWorkspaceList = {
+    const body: BrowserWorkspaceList & { joined: [] } = {
       ok: true,
       // A fenced account owns nothing.
       owned: accountIsFenced(options.storage, actor.userId)
@@ -55,6 +57,7 @@ export function createBrowserWorkspacesRoute(options: {
         : options.storage
             .listAccountWorkspaces(actor.userId)
             .map(({ workspaceId, name }) => ({ workspaceId, name })),
+      // A share-web from before joined workspaces ended still reads this list.
       joined: [],
     };
     return jsonResponse(body, 200, { "cache-control": "private, no-store" });

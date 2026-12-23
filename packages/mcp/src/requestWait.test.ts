@@ -3,7 +3,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createGroup, requestDeclaredTool, switchVersion, type ToolContext } from "./tools";
+import { requestDeclaredTool, switchVersion, type ToolContext } from "./tools";
 
 const transport = vi.hoisted(() => ({
   socket: undefined as undefined | EventEmitter,
@@ -38,14 +38,6 @@ it.each([
     timeoutMs: 90_000,
     reason:
       "desktop app did not respond within 90 seconds. The version change may still be finishing. Run dohc version list or dohc version conflicts before you try again.",
-  },
-  // A Group made through the relay may take 30 s more to arrive on this computer.
-  {
-    tool: "dohc_create_group",
-    call: (ctx: ToolContext) => createGroup(ctx, { name: "Garden", level: "view" }),
-    timeoutMs: 90_000,
-    reason:
-      "desktop app did not respond within 90 seconds. If you asked for a change, check whether it happened before you try again.",
   },
 ])("bounds $tool by the CLI's wait and names it", async ({ call, timeoutMs, reason }) => {
   const home = await mkdtemp(join(tmpdir(), "dohc-mcp-wait-"));

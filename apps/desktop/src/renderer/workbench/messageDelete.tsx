@@ -10,8 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { MembersResult } from "@dohc/cli/members";
-import { MESSAGE_DELETE_FAILED } from "@dohc/security-contract/workspace-members";
+import { MESSAGE_DELETE_FAILED } from "@dohc/security-contract/message-delete";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -25,74 +24,38 @@ import {
   FOCUS_RING,
   useOpeningFocus,
 } from "../ui/ConfirmDialog";
-import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
-import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { chatAuthorLabel, TOOLBAR_BUTTON } from "./chatMessages";
 
-type Role = Extract<MembersResult, { status: "ready" }>["view"]["viewer"]["role"];
-
-// The reader's role in the open workspace, or null where they delete nothing.
-const DeleteRole = createContext<Role | null>(null);
+// Whether the reader owns the open workspace and it syncs, so they delete any
+// message in it. Elsewhere they delete nothing.
+const OwnerDeletes = createContext(false);
 type Deletable = { id: string; deletedAtMs?: number };
 type DeletedHere = { at: ReadonlyMap<string, number>; mark: (messageId: string) => void };
 const NONE_DELETED: DeletedHere = { at: new Map(), mark: () => {} };
 const DeletedHere = createContext<DeletedHere>(NONE_DELETED);
 
 /**
- * Reads the reader's role once main admits this window's workspace, and again
- * when `refreshKey` changes: the workspace reconnected, or the relay named a
- * new membership role. Main refuses a read made before it admits the window.
- * A failed read also tries again on each "current" event from
- * `shareAccessCurrent`, the shared view's access check. A workspace that
- * never synced lists no Members, so it offers no Delete: deleting asks the
- * server to stop serving the text.
+ * Offers Delete on every message below to the owner of a workspace that
+ * syncs. Deleting asks the server to stop serving the text, so a workspace
+ * that never synced, or a share view, offers none.
  */
-export function MessageDeleteRole(props: {
-  workspaceId: string;
-  refreshKey: string;
-  admitted: boolean;
-  shareAccessCurrent?: EventTarget;
-  children: ReactNode;
-}) {
-  const { workspaceId, refreshKey, admitted, shareAccessCurrent } = props;
-  const members = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `message-delete:${workspaceId}`,
-    load: () => bridge().workspaceMembers({ workspaceId, request: { action: "list" } }),
-    manual: !admitted,
-  });
-  const { retry, retryIfFailed } = members;
-  // A new workspace starts its own read.
-  const readFor = useRef({ workspaceId, refreshKey, admitted });
-  useEffect(() => {
-    const previous = readFor.current;
-    readFor.current = { workspaceId, refreshKey, admitted };
-    if (previous.workspaceId !== workspaceId || !admitted) return;
-    if (!previous.admitted || previous.refreshKey !== refreshKey) void retry();
-  }, [workspaceId, refreshKey, admitted, retry]);
-  useEffect(() => {
-    if (!admitted || !shareAccessCurrent) return;
-    const tryAgain = () => void retryIfFailed();
-    shareAccessCurrent.addEventListener("current", tryAgain);
-    return () => shareAccessCurrent.removeEventListener("current", tryAgain);
-  }, [admitted, shareAccessCurrent, retryIfFailed]);
-  const role = members.value?.status === "ready" ? members.value.view.viewer.role : null;
+export function MessageDeleteRole(props: { owner: boolean; children: ReactNode }) {
   const [at, setAt] = useState(NONE_DELETED.at);
   const deleted = useMemo(
     () => ({ at, mark: (id: string) => setAt((was) => new Map(was).set(id, Date.now())) }),
     [at],
   );
   return (
-    <DeleteRole.Provider value={role}>
+    <OwnerDeletes.Provider value={props.owner}>
       <DeletedHere.Provider value={deleted}>{props.children}</DeletedHere.Provider>
-    </DeleteRole.Provider>
+    </OwnerDeletes.Provider>
   );
 }
 
 /**
- * Delete for the messages of a Group or a file's Comments. The reader sees it
- * on their own messages, and as the owner or an admin on every message. The
- * relay decides each delete; this only leaves Delete off where it would
- * refuse.
+ * Delete for the messages of a Group or a file's Comments, for the
+ * workspace's owner. The relay decides each delete; this only leaves Delete
+ * off where it would refuse.
  */
 export function useMessageDelete(input: {
   workspaceId: string;
@@ -122,17 +85,15 @@ export function useMessageDelete(input: {
       return next;
     };
   }, [at]);
-  const workspaceRole = useContext(DeleteRole);
-  const role = enabled ? workspaceRole : null;
+  const owner = useContext(OwnerDeletes) && enabled;
   const [asking, setAsking] = useState<{ message: ChatMessageRecord; own: boolean } | null>(null);
   const action = useCallback(
     (message: ChatMessageRecord, testId: string) => {
-      if (role === null || message.deletedAtMs !== undefined) return null;
+      if (!owner || message.deletedAtMs !== undefined) return null;
       const own =
         message.authorKind === "human" &&
         viewerAuthorId !== "" &&
         message.authorUserId === viewerAuthorId;
-      if (role === "member" && !own) return null;
       return (
         <button
           type="button"
@@ -146,7 +107,7 @@ export function useMessageDelete(input: {
         </button>
       );
     },
-    [role, viewerAuthorId],
+    [owner, viewerAuthorId],
   );
   const dialog = asking ? (
     <MessageDeleteDialog
@@ -193,13 +154,10 @@ function MessageDeleteDialog(props: {
     setFailure(null);
     try {
       // Nothing here changes until the relay answers.
-      await bridge().workspaceMembers({
+      await bridge().deleteMessage({
         workspaceId: props.workspaceId,
-        request: {
-          action: "deleteMessage",
-          threadId: props.message.threadId,
-          messageId: props.message.id,
-        },
+        threadId: props.message.threadId,
+        messageId: props.message.id,
       });
       props.onDeleted(props.message.id);
       if (alive.current) props.onClose();

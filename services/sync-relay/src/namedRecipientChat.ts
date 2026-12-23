@@ -46,7 +46,7 @@ import {
 import { parseLimit, parseString, parseLinkLogHold } from "./requestInputs";
 import { readAuthorized, type AuthorizedShareAction } from "./shareAuthorization";
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
-import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/workspace-members";
+import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-delete";
 import {
   chatInCollections,
   chatSideOf,

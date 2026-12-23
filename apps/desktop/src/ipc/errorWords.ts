@@ -917,16 +917,6 @@ export const DATASET_SERVER_NOT_FOUND = "dataset_not_found";
 export function isDatasetServerNotFound(error: unknown): boolean {
   return parse(error).code === DATASET_SERVER_NOT_FOUND;
 }
-/** Main's code for the server's refusal of a Collection rules request from someone who isn't the Owner or an Admin. */
-export const DATASET_SERVER_NOT_ADMIN = "dataset_not_admin";
-export function isDatasetServerNotAdmin(error: unknown): boolean {
-  return parse(error).code === DATASET_SERVER_NOT_ADMIN;
-}
-/** Main's code for the server's answer to an Admin that a Collection is kept on the Owner's computer, not on the server. */
-export const DATASET_SERVER_KEPT_BY_OWNER = "dataset_kept_by_owner";
-export function isDatasetServerKeptByOwner(error: unknown): boolean {
-  return parse(error).code === DATASET_SERVER_KEPT_BY_OWNER;
-}
 /** Main's code for an owner's action on a Collection asked from a shared view, which only its owner can take. */
 export const DATASET_OWNER_ONLY = "dataset_owner_only";
 export function datasetOwnerOnlyError(): Error {
@@ -945,7 +935,7 @@ const datasetServerErrors = new WeakMap<Error, DatasetServerErrorInfo>();
 export function readDatasetServerError(error: unknown): DatasetServerErrorInfo | undefined {
   return error instanceof Error ? datasetServerErrors.get(error) : undefined;
 }
-/** Gives a Collection route's 404 "not found", its Owner's-computer answer, and its 403 role refusal their codes, so callers can name the cause. Their words stay. */
+/** Gives a Collection route's 404 "not found" its code, so callers can name the cause. Its words stay. */
 export function markDatasetServerNotFound(
   failure: Error,
   status: number,
@@ -962,10 +952,6 @@ export function markDatasetServerNotFound(
   });
   if (status === 404 && body?.code === "not_found")
     return Object.assign(failure, { code: DATASET_SERVER_NOT_FOUND });
-  if (status === 404 && body?.code === DATASET_SERVER_KEPT_BY_OWNER)
-    return Object.assign(failure, { code: DATASET_SERVER_KEPT_BY_OWNER });
-  if (status === 403 && body?.code === "members_forbidden")
-    return Object.assign(failure, { code: DATASET_SERVER_NOT_ADMIN });
   return failure;
 }
 

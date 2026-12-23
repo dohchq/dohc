@@ -1,9 +1,9 @@
 import { getCookies } from "better-auth/cookies";
 import { expect, it, vi } from "vitest";
-import { createWorkspaceJoinClient } from "./workspaceJoin";
+import { createWorkspaceListClient } from "./workspaceList";
 
 const origin = "https://share.example.test",
-  exchangeKey = "workspace-join-exchange-key-at-least-32";
+  exchangeKey = "workspace-list-exchange-key-at-least-32";
 const cookieName = getCookies({ baseURL: origin }).sessionToken.name;
 const limits = {
   maxPendingRequests: 2,
@@ -11,7 +11,6 @@ const limits = {
   maxResponseBytes: 8192,
   timeoutMs: 1000,
 };
-const TOKEN = "invite_token_0123456789";
 
 function client(relay: (request: Request) => Response | Promise<Response>) {
   const forwarded: Request[] = [];
@@ -22,7 +21,7 @@ function client(relay: (request: Request) => Response | Promise<Response>) {
   return {
     forwarded,
     fetchRelay,
-    join: createWorkspaceJoinClient({
+    list: createWorkspaceListClient({
       relayUrl: "https://relay.test",
       publicOrigin: origin,
       exchangeKey,
@@ -31,71 +30,59 @@ function client(relay: (request: Request) => Response | Promise<Response>) {
     }),
   };
 }
-function request(
-  path = "/api/members/join-preview",
-  body: unknown = { token: TOKEN },
-  headers: Record<string, string> = {},
-) {
+function request(path = "/api/workspaces", headers: Record<string, string> = {}, method = "GET") {
   return new Request(`${origin}${path}`, {
-    method: "POST",
-    body: JSON.stringify(body),
+    method,
     headers: {
       host: "share.example.test",
       origin,
-      "content-type": "application/json",
       cookie: `${cookieName}=sam; other=x`,
       ...headers,
     },
   });
 }
 
-it("forwards the token with the account cookie and exchange key, and returns only the preview's fields", async () => {
+it("lists only the account's own workspaces, with the account cookie and exchange key", async () => {
   const f = client(() =>
     Response.json({
-      workspaceName: "Community",
-      ownerName: "Ana",
-      alreadyMember: false,
-      grantId: null,
-      ownerEmail: "ana@example.test",
+      ok: true,
+      owned: [{ workspaceId: "ws-1", name: "Home" }],
+      joined: [{ grantId: "g-1", name: "Community" }],
     }),
   );
   const input = request();
   input.headers.set("authorization", "Bearer forged");
   input.headers.set("x-dohc-relay-exchange-key", "forged");
-  const response = await f.join(input);
+  const response = await f.list(input);
   expect(response.status).toBe(200);
   expect(await response.json()).toEqual({
-    workspaceName: "Community",
-    ownerName: "Ana",
-    alreadyMember: false,
-    grantId: null,
+    ok: true,
+    owned: [{ workspaceId: "ws-1", name: "Home" }],
+    // An already open page from before membership ended still reads this.
+    joined: [],
   });
   const sent = f.forwarded[0]!;
-  expect(new URL(sent.url).pathname).toBe("/sync/members/join-preview");
-  expect(await sent.json()).toEqual({ token: TOKEN });
+  expect(new URL(sent.url).pathname).toBe("/sync/members/workspaces");
   expect(sent.headers.get("cookie")).toBe(`${cookieName}=sam`);
   expect(sent.headers.get("x-dohc-relay-exchange-key")).toBe(exchangeKey);
-  expect(sent.headers.get("origin")).toBe(origin);
   expect(sent.headers.has("authorization")).toBe(false);
 });
 
 it("answers signed out without asking the relay when no account cookie came", async () => {
   const f = client(() => Response.json({}));
-  const response = await f.join(request(undefined, undefined, { cookie: "other=x" }));
+  const response = await f.list(request(undefined, { cookie: "other=x" }));
   expect(response.status).toBe(401);
   expect(await response.json()).toEqual({ ok: false, code: "signed_out" });
   expect(f.fetchRelay).not.toHaveBeenCalled();
 });
 
 it.each([
-  ["another origin", request(undefined, undefined, { origin: "https://evil.test" })],
-  ["a cross-site fetch", request(undefined, undefined, { "sec-fetch-site": "cross-site" })],
-  ["a malformed token", request(undefined, { token: "short" })],
-  ["extra fields", request(undefined, { token: TOKEN, workspaceId: "ws-2" })],
-  ["an unknown path", request("/api/members/leave")],
-  ["a query", request("/api/members/join?x=1")],
+  ["a cross-site fetch", request(undefined, { "sec-fetch-site": "cross-site" })],
+  ["a query", request("/api/workspaces?x=1")],
+  ["a POST", request(undefined, {}, "POST")],
+  ["the retired join path", request("/api/members/join")],
 ])("refuses %s before the relay", async (_name, input) => {
   const f = client(() => Response.json({}));
-  expect((await f.join(input)).status).toBe(404);
+  expect((await f.list(input)).status).toBe(404);
   expect(f.fetchRelay).not.toHaveBeenCalled();
 });

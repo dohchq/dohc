@@ -295,6 +295,8 @@ describe("remote Collection authority", () => {
       grant,
     });
     f.relay.mockResolvedValueOnce({
+      // An older server still sends its members' defaults.
+      defaults: null,
       permissions: [
         { kind: "data", principal: "stored-principal", current: false, metadata: grant },
       ],

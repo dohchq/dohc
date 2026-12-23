@@ -4,12 +4,12 @@ import {
   parseBrowserWorkspaceList,
 } from "@dohc/security-contract/workspace-members";
 import { DohcMark, Icon } from "./icons";
-import { WORKSPACES_API } from "./joinWire";
+import { WORKSPACES_API } from "./workspacesWire";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
 import { landingHome } from "./lastCanvas";
-import { memberPagePath, ownerCanvasPath } from "./workspaceTarget";
+import { ownerCanvasPath } from "./workspaceTarget";
 
 const LIST_FAILED = "dohc could not load your workspaces. Check your connection.";
 
@@ -36,7 +36,7 @@ export function WorkspacesOpening() {
   );
 }
 
-/** The signed-in account's workspaces: those it owns and those it joined, each linking to its workspace page. */
+/** The signed-in account's own workspaces, each linking to its canvas. */
 export function WorkspaceList({
   account,
   landing,
@@ -107,43 +107,22 @@ export function WorkspaceList({
               Try again
             </button>
           </div>
-        ) : list.owned.length === 0 && list.joined.length === 0 ? (
+        ) : list.owned.length === 0 ? (
           <p className="workspaces-empty">No workspaces on this account yet.</p>
         ) : (
-          <>
-            {list.owned.length > 0 && (
-              <section aria-labelledby="workspaces-owned">
-                <h2 id="workspaces-owned">Your workspaces</h2>
-                <ul>
-                  {list.owned.map((item) => (
-                    <li key={item.workspaceId}>
-                      <a className="workspace-row" href={ownerCanvasPath(item.workspaceId)}>
-                        <Icon name="folder" size={16} />
-                        <span className="workspace-row-name">
-                          {item.name ?? "Unnamed workspace"}
-                        </span>
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-            {list.joined.length > 0 && (
-              <section aria-labelledby="workspaces-joined">
-                <h2 id="workspaces-joined">Joined</h2>
-                <ul>
-                  {list.joined.map((item) => (
-                    <li key={item.grantId}>
-                      <a className="workspace-row" href={memberPagePath(item.grantId)}>
-                        <Icon name="folder" size={16} />
-                        <span className="workspace-row-name">{item.name}</span>
-                      </a>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-          </>
+          <section aria-labelledby="workspaces-owned">
+            <h2 id="workspaces-owned">Your workspaces</h2>
+            <ul>
+              {list.owned.map((item) => (
+                <li key={item.workspaceId}>
+                  <a className="workspace-row" href={ownerCanvasPath(item.workspaceId)}>
+                    <Icon name="folder" size={16} />
+                    <span className="workspace-row-name">{item.name ?? "Unnamed workspace"}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
         <p className="workspaces-account">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}

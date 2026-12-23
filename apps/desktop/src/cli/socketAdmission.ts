@@ -238,7 +238,6 @@ const ownerOnly = { share: "owner", ownerOnly: true } as const;
 // recovery replace the data.
 const OWNER_ONLY_DATASET = new Set([
   "setGrant",
-  "setDefaults",
   "removeGrant",
   "delete",
   "claimRecovery",
@@ -348,13 +347,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   shareCanvas: ownerOnly,
   shareLevel: ownerOnly,
   shareEnd: ownerOnly,
-  // Reading a Group's access is open. The list shows the invite link, and
-  // every other action changes access.
-  members: {
-    share: "owner",
-    ownerOnly: ({ args: { request } }) =>
-      !(request.action === "group" && request.level === undefined),
-  },
   keptCopies: { share: "owner" },
   saveKeptCopy: { share: "owner" },
   keepOutsideChange: { share: "owner" },
@@ -370,7 +362,13 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   reply: { share: "chat", readOnly: chatWrite },
   nothingToReport: { share: "chat", readOnly: { refuse: "chat" } },
   react: { share: "chat", readOnly: chatWrite },
-  chatDelete: { share: "chat", readOnly: chatWrite },
+  // MCP's delete is for you and agents you run. Asking for the rule only ever
+  // refuses more.
+  chatDelete: {
+    share: "chat",
+    ownerOnly: (request) => request.args.ownerOnly === true,
+    readOnly: chatWrite,
+  },
   fileChatStart: { share: "chat", readOnly: chatWrite },
   // It writes the chat out of the workspace, to any folder.
   export: { share: "chat", ownerOnly: true, readOnly: { refuse: "chat", joined: "export" } },

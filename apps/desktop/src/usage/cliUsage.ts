@@ -9,7 +9,6 @@ import {
   type CliVerb,
 } from "@dohc/cli/protocol";
 import { DATASET_CAPABILITIES, type DatasetRequest } from "@dohc/cli/dataset";
-import { MEMBERS_CAPABILITIES } from "@dohc/cli/members";
 import { BROWSER_CAPABILITIES, BROWSER_READS } from "@dohc/cli/browser";
 import { CAPABILITIES, type CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { USAGE_ACTION_IDS } from "@dohc/workspace-contracts/usage";
@@ -53,11 +52,9 @@ export function cliCapabilityId(request: CliRequest): CapabilityId {
       ? APP_PUBLICATION_CAPABILITIES[request.args.request.action]
       : request.verb === "ownerAppResponses"
         ? APP_RESPONSE_CAPABILITIES[request.args.request.action]
-        : request.verb === "members"
-          ? MEMBERS_CAPABILITIES[request.args.request.action]
-          : request.verb === "browser"
-            ? BROWSER_CAPABILITIES[request.args.request.action]
-            : CLI_CAPABILITIES[request.verb][0];
+        : request.verb === "browser"
+          ? BROWSER_CAPABILITIES[request.args.request.action]
+          : CLI_CAPABILITIES[request.verb][0];
 }
 
 const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>> = {
@@ -77,7 +74,6 @@ const DATASET_WRITE_ACTIONS: Readonly<Record<DatasetRequest["action"], boolean>>
   cancelAttempt: true,
   permissions: false,
   setGrant: true,
-  setDefaults: true,
   removeGrant: true,
   export: true,
   prepareRecovery: true,
@@ -110,7 +106,6 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
   Record<keyof typeof APP_PUBLICATION_CAPABILITIES, boolean>
 > = {
   verifyFrontend: false,
-  readiness: false,
   createLink: true,
   personalFolder: false,
   offer: true,
@@ -139,7 +134,6 @@ const APP_PUBLICATION_WRITE_ACTIONS: Readonly<
 type DeclaredVerb = keyof typeof DECLARED_VERBS | keyof typeof DECLARED_WRITES;
 type DynamicVerb =
   | "dataset"
-  | "members"
   | "appPublication"
   | "ownerAppResponses"
   | "browser"
@@ -241,11 +235,6 @@ export function isCliWriteRequest(request: CliRequest): boolean {
   switch (request.verb) {
     case "dataset":
       return DATASET_WRITE_ACTIONS[request.args.request.action];
-    case "members":
-      return !(
-        request.args.request.action === "list" ||
-        (request.args.request.action === "group" && request.args.request.level === undefined)
-      );
     case "appPublication":
       return request.args.request.action === "updateIsland"
         ? !request.args.request.check

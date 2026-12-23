@@ -2502,7 +2502,7 @@ describe("CLI socket server", () => {
           preparing = undefined;
           context = {
             ...context,
-            members: (async (
+            deleteMessage: async (
               input: { messageId: string; threadId: string },
               options?: { beforeSend?(): void },
             ) => {
@@ -2510,82 +2510,61 @@ describe("CLI socket server", () => {
               options?.beforeSend?.();
               deleted.push(input.messageId);
               sentThreads.push(input.threadId);
-              return { status: "done" };
-            }) as unknown as CliWorkspaceContext["members"],
+              return { deleted: true as const };
+            },
           };
         });
-        const membersDelete = (
-          threadId: string,
-          messageId: string,
-          caller: Record<string, unknown> = terminal(),
-        ) => {
-          // Members is for you and agents you run, so no run's secret goes.
-          callerRunSecret = undefined;
-          return invokeAny("members", {
-            ...caller,
-            request: { action: "deleteMessage", threadId, messageId },
-          } as never);
-        };
         const sharedRefusal = "An agent can delete only its own messages in a shared Room.";
         const unnamedRefusal =
           "An agent that gives no name can't delete messages in a shared Room.";
         const uncheckedRefusal =
           "An agent can delete only its own messages in this Room now, because dohc couldn't check whether this Room is shared. Try again in a moment.";
 
-        it("refuses a Members delete of another's message in a shared Room, named or not, whatever thread it names", async () => {
+        it("refuses a delete of another's message in a shared Room, named or not", async () => {
           await homeListing({ grants: [share()] });
-          const { thread, message, general } = await ownerAsks();
-          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
-          await expect(membersDelete(general.threadId, message.id)).rejects.toThrow(sharedRefusal);
+          const { message } = await ownerAsks();
+          await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           callerRunSecret = undefined;
-          await expect(membersDelete(thread.id, message.id, unnamed())).rejects.toThrow(
-            unnamedRefusal,
-          );
-          await expect(membersDelete(thread.id, "msg-missing", unnamed())).rejects.toThrow(
-            "no such message",
+          await expect(remove(cliMessageId(message.id), unnamed())).rejects.toThrow(unnamedRefusal);
+          await expect(remove("msg-missing", unnamed())).rejects.toThrow(
+            "no such thread or message",
           );
           expect(deleted).toEqual([]);
           // A person's own CLI deletes as before.
           await expect(
-            membersDelete(thread.id, message.id, { cwd: workspaceRoot, actor: "human" }),
-          ).resolves.toMatchObject({ status: "done" });
+            remove(cliMessageId(message.id), { cwd: workspaceRoot, actor: "human" }),
+          ).resolves.toMatchObject({ deleted: true });
         });
 
-        it("refuses a Members delete of another's message in a received canvas's Room", async () => {
-          const { thread, message } = await receivedRoomAsks();
-          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
+        it("refuses a delete of another's message in a received canvas's Room", async () => {
+          const { message } = await receivedRoomAsks();
+          await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);
         });
 
         it("refuses a delete in a shared Room before the relay is asked", async () => {
           await homeListing({ grants: [share()] });
-          const { thread, message } = await ownerAsks();
+          const { message } = await ownerAsks();
           // The relay can't be made ready, so it never reaches its last check.
           preparing = async () => {
             throw new Error("The relay isn't reachable.");
           };
           await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
-          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);
         });
 
-        it("names a Members delete's own thread to the relay, whatever thread it names", async () => {
+        it("names the message's own thread to the relay", async () => {
           await homeListing({});
-          const { thread, message, general } = await ownerAsks();
-          await expect(membersDelete(general.threadId, message.id)).resolves.toMatchObject({
-            status: "done",
-          });
+          const { thread, message } = await ownerAsks();
+          await expect(remove(cliMessageId(message.id))).resolves.toMatchObject({ deleted: true });
           expect(sentThreads).toEqual([thread.id]);
         });
 
         it("refuses a delete when the canvas is shared while the relay is made ready", async () => {
           const home = await homeListing({});
-          const { thread, message } = await ownerAsks();
+          const { message } = await ownerAsks();
           preparing = () => home.relist({ grants: [share()] });
           await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
-          await home.relist({});
-          preparing = () => home.relist({ grants: [share()] });
-          await expect(membersDelete(thread.id, message.id)).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);
         });
 
@@ -2596,9 +2575,7 @@ describe("CLI socket server", () => {
           await expect(remove(cliMessageId(message.id))).resolves.toMatchObject({ deleted: true });
           const other = await ask(thread.id, "and the cups");
           home.pulledFrom({});
-          await expect(membersDelete(thread.id, other.id)).resolves.toMatchObject({
-            status: "done",
-          });
+          await expect(remove(cliMessageId(other.id))).resolves.toMatchObject({ deleted: true });
           expect(deleted).toEqual([message.id, other.id]);
         });
 
@@ -2628,6 +2605,31 @@ describe("CLI socket server", () => {
           await expect(remove(cliMessageId(message.id), run)).resolves.toMatchObject({
             deleted: true,
           });
+          expect(deleted).toEqual([message.id]);
+        });
+
+        it("deletes through MCP only for an agent you run while a Room's run works", async () => {
+          const { message, run } = await fairRunBesideSharedStall();
+          const throughMcp = (caller: Record<string, unknown>) =>
+            rawRequest({
+              token,
+              protocolVersion: CLI_PROTOCOL_VERSION,
+              verb: "chatDelete",
+              args: { ...caller, message: cliMessageId(message.id), ownerOnly: true },
+              ...(callerRunSecret === undefined ? {} : { runSecret: callerRunSecret }),
+            });
+          expect(callerRunSecret).toBeDefined();
+          expect(await throughMcp(run)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining("can't use owner-only commands"),
+          });
+          callerRunSecret = undefined;
+          expect(await throughMcp(run)).toMatchObject({
+            ok: false,
+            error: expect.stringContaining("dohc can't tell who is asking"),
+          });
+          expect(deleted).toEqual([]);
+          expect(await throughMcp(terminal())).toMatchObject({ ok: true });
           expect(deleted).toEqual([message.id]);
         });
 
@@ -7583,10 +7585,7 @@ describe("CLI socket server", () => {
         const unconfirmed = "dohc can't confirm this is an agent you run.";
         // Reads the desktop answers from its window, beside the owner-only commands.
         const agent = { cwd: workspaceRoot, actor: "agent" as const, agentId: "terminal" };
-        const windowReads = [
-          ["inboxList", agent],
-          ["memberAppsList", agent],
-        ] as const;
+        const windowReads = [["inboxList", agent]] as const;
         for (const secret of [undefined, "e".repeat(64)]) {
           for (const withRun of [false, true]) {
             holdRoomRun();
@@ -7723,49 +7722,6 @@ describe("CLI socket server", () => {
       await expect(
         invoke("show", { ...args(), target: posted.threadId, peek: false }),
       ).resolves.toMatchObject({ thread: { id: posted.threadId } });
-    });
-
-    // Members goes to the owner's workspace with the person's own account;
-    // the relay decides what it lists and allows.
-
-    it("lets a joined Admin's agent list, describe and invoke a Collection, and stops once they're a Member", async () => {
-      const dataset = vi.fn(async () => ({
-        kind: "list" as const,
-        datasets: [],
-        nextCursor: null,
-      }));
-      let admin = true;
-      joinAs("view");
-      context = { ...context, dataset, admin: () => admin };
-      const target = { workspaceId: WORKSPACE_ID, datasetPath: "tasks/dataset.json" };
-      const reads = [
-        { action: "list" as const, workspaceId: WORKSPACE_ID },
-        { ...target, action: "describe" as const },
-        {
-          ...target,
-          action: "invoke" as const,
-          operationId: "00000000-0000-4000-8000-000000000001",
-          revision: 1,
-          revisionSha256: "a".repeat(64),
-          input: { limit: 10 },
-          idempotencyKey: "read-1",
-        },
-      ];
-      for (const request of reads)
-        await expect(invoke("dataset", { ...args(), request })).resolves.toMatchObject({
-          kind: "list",
-        });
-      await expect(
-        invoke("dataset", { ...args(), request: { ...target, action: "sql", sql: "SELECT 1" } }),
-      ).rejects.toThrow("Collections require the owning workspace.");
-      admin = false;
-      for (const request of reads)
-        await expect(invoke("dataset", { ...args(), request })).rejects.toThrow(
-          "Collections require the owning workspace.",
-        );
-      expect(
-        dataset.mock.calls.map((call) => (call as unknown as [{ action: string }])[0].action),
-      ).toEqual(["list", "describe", "invoke"]);
     });
 
     // Its links would name this computer's view, which no one else can open.
@@ -8381,24 +8337,6 @@ describe("CLI socket server", () => {
         },
       }),
     ).rejects.toThrow(OWNER_ONLY);
-    await expect(
-      invoke("dataset", {
-        cwd: workspaceRoot,
-        actor: "agent",
-        request: {
-          action: "setDefaults",
-          workspaceId: WORKSPACE_ID,
-          datasetPath: "items/dataset.json",
-          defaults: {
-            view: [],
-            comment: [],
-            edit: [],
-            revision: 1,
-            revisionSha256: sha,
-          },
-        },
-      }),
-    ).rejects.toThrow(OWNER_ONLY);
     expect(dataset).toHaveBeenCalledTimes(2);
     agentRunSlot = null;
   });
@@ -8447,14 +8385,6 @@ describe("CLI socket server", () => {
           datasetPath: "items/dataset.json",
           grantId: "grant-1",
           grant: { revision: 1, revisionSha256: sha, operationIds: [id(4)], discover: true },
-        },
-      ],
-      [
-        "dataset",
-        {
-          action: "setDefaults",
-          datasetPath: "items/dataset.json",
-          defaults: { view: [], comment: [], edit: [], revision: 1, revisionSha256: sha },
         },
       ],
     ];

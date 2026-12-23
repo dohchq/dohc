@@ -9,7 +9,6 @@ import {
   isAgentRedirectUri,
   LINK_SECRET_PATTERN,
 } from "@dohc/security-contract/wire-patterns";
-import { PERSONAL_AGENT_JOINED_NOTE as JOINED_NOTE } from "@dohc/security-contract/workspace-members";
 import { isAgentHue, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 import { asRecord } from "@dohc/workspace-core";
@@ -206,7 +205,6 @@ button,input{font:inherit;color:inherit}
 .tick{flex:none;width:16px;height:16px;border:1.5px solid var(--subtle);border-radius:50%}
 .opt[aria-pressed=true] .tick{border:5px solid var(--accent)}
 .sub{color:var(--muted)}
-.pill{display:inline-block;margin-left:8px;padding:0 8px;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--muted);font-size:11px;line-height:18px;vertical-align:1px}
 .seg{position:relative;display:inline-flex;padding:2px;border:1px solid var(--line);border-radius:9px;background:var(--panel)}
 .seg input{position:absolute;width:1px;height:1px;margin:0;opacity:0}
 .seg label{padding:3px 10px;border-radius:7px;color:var(--muted);font-size:12.5px;cursor:pointer}
@@ -527,14 +525,7 @@ function levelMeaning(level: PersonalLevel, liveDocuments: boolean): string {
 }
 const isLevel = (value: unknown): value is PersonalLevel =>
   (LEVELS as readonly unknown[]).includes(value);
-type WorkspaceRole = "owner" | "admin" | "member";
-const ROLE_MARKS: Readonly<Record<WorkspaceRole, string | null>> = {
-  owner: null,
-  admin: "Admin",
-  member: "Member",
-};
-const isRole = (value: unknown): value is WorkspaceRole =>
-  value === "owner" || value === "admin" || value === "member";
+const isRole = (value: unknown) => value === "owner" || value === "admin" || value === "member";
 
 interface PersonalConsent {
   reportedClientName: string | null;
@@ -543,7 +534,8 @@ interface PersonalConsent {
   /** The workspace in the agent's address. */
   workspaceId: string;
   levels: PersonalLevel[];
-  workspaces: Array<{ workspaceId: string; name: string | null; role: WorkspaceRole }>;
+  /** The workspaces the account owns. */
+  workspaces: Array<{ workspaceId: string; name: string | null }>;
   agents: Array<{
     agentId: string;
     name: string;
@@ -579,7 +571,8 @@ function parsePersonalConsent(value: Record<string, unknown> | null): PersonalCo
       !isRole(workspace.role)
     )
       return null;
-    workspaces.push({ workspaceId: workspace.workspaceId, name, role: workspace.role });
+    // A relay that still lists a workspace the account joined offers it no reach.
+    if (workspace.role === "owner") workspaces.push({ workspaceId: workspace.workspaceId, name });
   }
   const agents: PersonalConsent["agents"] = [];
   for (const entry of value.agents) {
@@ -618,13 +611,11 @@ function parsePersonalConsent(value: Record<string, unknown> | null): PersonalCo
   };
 }
 
-/** The levels a workspace's row offers: no Edit in one the person joined. */
+/** The levels a workspace's row offers. */
 function offeredIn(consent: PersonalConsent, workspaceId: string): PersonalLevel[] {
-  const workspace = consent.workspaces.find((entry) => entry.workspaceId === workspaceId);
-  if (!workspace) return [];
-  return workspace.role === "owner"
+  return consent.workspaces.some((entry) => entry.workspaceId === workspaceId)
     ? consent.levels
-    : consent.levels.filter((level) => level !== "edit");
+    : [];
 }
 
 type ConsentRead =
@@ -658,7 +649,7 @@ function startingChoice(
       name: agent.name,
       reach: new Map([...agent.reach].filter(([workspaceId]) => listed.has(workspaceId))),
     };
-  // A first sign-in starts at the highest level this workspace offers (Edit in owned workspaces, Comment in joined ones).
+  // A first sign-in starts at the highest level this workspace offers.
   const initialLevel = offeredIn(consent, consent.workspaceId).at(-1);
   return {
     name: consent.reportedClientName ?? "",
@@ -779,7 +770,6 @@ function consentContent(
         const level = view.reach.get(workspace.workspaceId);
         const levels = offeredIn(consent, workspace.workspaceId);
         const current = level !== undefined && levels.includes(level) ? level : "none";
-        const mark = ROLE_MARKS[workspace.role];
         const radios = [
           { value: "none", label: "None" },
           ...levels.map((offered) => ({ value: offered, label: LEVEL_LABELS[offered] })),
@@ -793,11 +783,9 @@ function consentContent(
           })
           .join("");
         return (
-          // A joined workspace's mark sits beside its name, as on the desktop. The
-          // name sits above the levels in every row (`.reach`), since a row with
-          // Edit is wider and would wrap where the others do not.
+          // The name sits above the levels in every row (`.reach`), since a row
+          // with Edit is wider and would wrap where the others do not.
           `<div class="row reach"><span class="k"><bdi id="${id}">${escapeHtml(workspace.name ?? workspace.workspaceId)}</bdi>` +
-          (mark ? `<span class="pill">${mark}</span>` : "") +
           "</span>" +
           `<span class="seg" role="radiogroup" aria-labelledby="${id}">${radios}</span></div>`
         );
@@ -807,10 +795,7 @@ function consentContent(
   const meanings =
     consent.levels.length === 0
       ? ""
-      : `<p class="cap">${consent.levels.map((level) => levelMeaning(level, liveDocuments)).join(" ")}</p>` +
-        (consent.workspaces.some((workspace) => workspace.role !== "owner")
-          ? `<p class="cap">${JOINED_NOTE}</p>`
-          : "");
+      : `<p class="cap">${consent.levels.map((level) => levelMeaning(level, liveDocuments)).join(" ")}</p>`;
   const allow =
     '<button type="submit" name="decision" value="allow" class="btn primary">Allow</button>';
   return (
@@ -899,8 +884,7 @@ function signInPage(
   );
 }
 
-// The browser's account neither owns nor is a member of the workspace in the
-// agent's address. Right after the relay began the request that is the only
+// The browser's account doesn't own the workspace in the agent's address. Right after the relay began the request that is the only
 // reason it can refuse; later the request may also have ended, which the
 // relay doesn't tell apart.
 function ownershipPage(
@@ -910,9 +894,9 @@ function ownershipPage(
   justBegun: boolean,
 ): Response {
   const message = justBegun
-    ? `${email} is not in the workspace in this agent's link. Sign in as its owner or a member to continue.`
-    : `${email} is not in the workspace in this agent's link, or this sign-in request ended. ` +
-      `Sign in as its owner or a member, or ${START_AGAIN.charAt(0).toLowerCase()}${START_AGAIN.slice(1)}`;
+    ? `${email} does not own the workspace in this agent's link. Sign in as its owner to continue.`
+    : `${email} does not own the workspace in this agent's link, or this sign-in request ended. ` +
+      `Sign in as its owner, or ${START_AGAIN.charAt(0).toLowerCase()}${START_AGAIN.slice(1)}`;
   return page(
     origin,
     { title: "dohc could not sign in this agent" },

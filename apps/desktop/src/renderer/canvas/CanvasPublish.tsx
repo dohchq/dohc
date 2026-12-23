@@ -480,7 +480,7 @@ function groupSyncedPublications(rows: readonly ListedPublication[]): SyncedPubl
     };
     if (live) {
       entry.liveCount += 1;
-      const audience = row.audience === "workspace" ? "Workspace members" : "Anyone with the link";
+      const audience = "Anyone with the link";
       if (!entry.audiences.includes(audience)) entry.audiences.push(audience);
     }
     if (!entry.attention && attention) entry.attention = attention;

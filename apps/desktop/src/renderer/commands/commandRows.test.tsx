@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
-import type { ShareViewWriteScope } from "../../workspaces/shareWriteGate";
 import {
   isCommandAvailable,
   paletteCommandRows,
@@ -29,33 +28,28 @@ const CREATE_COMMANDS: readonly CommandId[] = [
 ];
 
 describe("command availability", () => {
-  it.each<[string, ShareViewWriteScope, "admin" | "member" | undefined, readonly CommandId[]]>([
-    [
-      "a member at Edit",
-      { access: "edit", ended: false, membership: true },
-      "member",
-      ["new-file", "new-file-at-path", "new-drawing", "import-files"],
-    ],
-    [
-      "an admin at Edit",
-      { access: "edit", ended: false, membership: true },
-      "admin",
-      CREATE_COMMANDS.filter((id) => id !== "new-app"),
-    ],
-    [
-      "a member whose role is not known yet",
-      { access: "edit", ended: false, membership: true },
-      undefined,
-      ["new-file", "new-file-at-path", "new-drawing", "import-files"],
-    ],
-    ["an admin at Comment", { access: "comment", ended: false, membership: true }, "admin", []],
-  ])(
-    "in a joined workspace, %s gets only the creates the level and role allow",
-    (_name, shareView, memberRole, expected) => {
-      const current = { ...context, shareView, memberRole };
-      expect(CREATE_COMMANDS.filter((id) => isCommandAvailable(id, current))).toEqual(expected);
-    },
-  );
+  // A copy left from a membership makes pages and imports at Edit, and no
+  // folder or Collection.
+  it("in a joined workspace offers only the creates the level allows", () => {
+    const current = {
+      ...context,
+      shareView: { access: "edit" as const, ended: false, membership: true },
+    };
+    expect(CREATE_COMMANDS.filter((id) => isCommandAvailable(id, current))).toEqual([
+      "new-file",
+      "new-file-at-path",
+      "new-drawing",
+      "import-files",
+    ]);
+    expect(
+      CREATE_COMMANDS.filter((id) =>
+        isCommandAvailable(id, {
+          ...context,
+          shareView: { access: "comment", ended: false, membership: true },
+        }),
+      ),
+    ).toEqual([]);
+  });
 
   // Another account's level is not this one's, so nothing is offered until Switch account succeeds.
   it("offers no creates in a joined workspace while another account is signed in", () => {
@@ -67,7 +61,6 @@ describe("command availability", () => {
         membership: true,
         writer: "other" as const,
       },
-      memberRole: "admin" as const,
     };
     expect(CREATE_COMMANDS.filter((id) => isCommandAvailable(id, current))).toEqual([]);
     expect(

@@ -12,7 +12,6 @@ import type { Ended } from "./ChatChannel";
 import { createPortal } from "react-dom";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
-import { NamedAppsList } from "./NamedAppsList";
 import {
   CollectionList,
   CollectionTable,
@@ -1179,11 +1178,6 @@ function MemberWorkspace({
           selected={selectedCollection?.datasetId ?? null}
           disabled={signingOut}
           onOpen={openCollection}
-        />
-        <NamedAppsList
-          target={collectionTarget}
-          disabled={signingOut}
-          onOpen={(url) => guardLeave(() => window.location.assign(url))}
         />
         <div className="workspace-account">
           <span title={account.name}>{account.name}</span>

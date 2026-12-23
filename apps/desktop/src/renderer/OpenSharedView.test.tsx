@@ -1,6 +1,5 @@
-import type { RelayShareReceivedRow } from "../ipc/bridgeContract";
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenSharedView } from "./OpenSharedView";
@@ -314,60 +313,5 @@ describe("OpenSharedView defaults for a pasted code", () => {
     fireEvent.change(input, { target: { value: CODE } });
     await waitFor(() => expect(modeChecked("separate")).toBe("true"));
     expect(bridgeMock.getRelayReceivedShare).toHaveBeenCalledTimes(2);
-  });
-});
-describe("opening a membership", () => {
-  const share = {
-    shareId: "member-1",
-    subjectName: "Community",
-    sharerName: "Ana",
-    granterEmail: "ana@example.test",
-    access: "comment",
-    selector: { kind: "workspace", role: "member" },
-    shareCode: "dohc-share:member-1:http://localhost:1788",
-  } as RelayShareReceivedRow;
-  let progress: ((event: { workspaceId: string; shareId: string; files: number }) => void) | null =
-    null;
-  const unsubscribe = vi.fn();
-  beforeEach(() => {
-    progress = null;
-    Object.assign(bridgeMock, {
-      onSharedViewPullProgress: vi.fn((listener: typeof progress) => {
-        progress = listener;
-        return unsubscribe;
-      }),
-    });
-    bridgeMock.getDefaultShareRoot.mockImplementation(
-      async ({ name }: { name?: string }) => `/home/sam/dohc/${name}`,
-    );
-  });
-  const renderMembership = (props: { onWorkspaceReady?: () => void } = {}) =>
-    render(
-      <OpenSharedView
-        onWorkspaceReady={props.onWorkspaceReady ?? (() => {})}
-        onBack={() => {}}
-        resolvedShare={{ shareId: share.shareId, shareCode: share.shareCode, share }}
-        mountInto={{ workspaceId: "host", onMounted: () => {} }}
-      />,
-    );
-
-  it("asks only for a folder named after the workspace, and states the role and level", async () => {
-    renderMembership();
-    expect(screen.getByRole("heading").textContent).toBe("Open Community");
-    expect(screen.getByTestId("open-share-summary").textContent).toBe(
-      "Member · Ana lets members comment",
-    );
-    // A whole workspace is never a folder inside another one.
-    expect(screen.queryByTestId("open-share-mode-mount")).toBeNull();
-    await findFolder("/home/sam/dohc/Community");
-    // The folder's own name stays whole however long the path is.
-    expect(
-      within(screen.getByTestId("open-share-choose-folder")).getByText("Community"),
-    ).toBeTruthy();
-    expect(bridgeMock.getDefaultShareRoot).toHaveBeenCalledWith({
-      shareId: "member-1",
-      name: "Community",
-    });
-    expect(screen.getByTestId("open-share-start").textContent).toBe("Open workspace");
   });
 });

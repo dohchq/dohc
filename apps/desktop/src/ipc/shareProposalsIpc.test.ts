@@ -49,7 +49,7 @@ const proposal = {
 const LIST_ID = "00000000-0000-4000-8000-000000000001";
 const UNREADABLE_ID = "00000000-0000-4000-8000-000000000098";
 
-async function harness(memberRole?: "admin" | "member") {
+async function harness() {
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
     rootPath: resolve("/share-proposals"),
@@ -185,7 +185,6 @@ async function harness(memberRole?: "admin" | "member") {
     shareViewFiles: { reconcile },
     receivedShareEngine: { relayFor },
     joinedByAnotherAccount: () => account.other,
-    memberRoleOf: () => memberRole,
   });
   registerOperations<typeof shareProposalOperations, Event, Operation>(
     {

@@ -66,7 +66,7 @@ import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityO
 import { realpathSync } from "node:fs";
 import { readDeleteRecovery, waitForRecovery } from "../workspaces/workspaceDeleteRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { shareViewWriteScopeOf, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
+import type { ShareViewWriteScope } from "../workspaces/shareWriteGate";
 
 type State = Record<string, never>;
 type Dependencies = Parameters<typeof createDesktopCliServer<State>>[0];
@@ -356,15 +356,6 @@ function fixture(
         truncated: false,
       })),
       chatLinks: vi.fn(async () => null),
-      memberAppsList: vi.fn(async () => ({ apps: [], nextCursor: null })),
-      memberAppInspect: vi.fn(async () => ({
-        name: "app",
-        authorName: null,
-        consent: "none" as const,
-        collections: [],
-        source: [],
-      })),
-      memberAppSource: vi.fn(async () => ({ path: "app/index.html", byteLength: 0, text: "" })),
       linksEdges: vi.fn(async () => ({
         versionId: "main",
         files: [],
@@ -419,31 +410,9 @@ function fixture(
     currentDaemon: vi.fn(() => daemon),
     agentDispatchStoreHandleFor: vi.fn(() => ({ store: dispatchStore })),
     sharedViewOf: vi.fn(() => null),
-    memberRoleOf: vi.fn((): "admin" | "member" | undefined => undefined),
     sharedViewHistory: vi.fn(() => {
       throw new Error("No shared view History configured");
     }),
-    createJoinedGroup: vi.fn(
-      async (_workspace, _store, input) =>
-        ({ id: "channel_wire_joined", name: input.name }) as never,
-    ),
-    createOwnedGroupWithLevel: vi.fn(
-      async (_workspace, _store, input) =>
-        ({ id: "channel_wire_owned", name: input.name }) as never,
-    ),
-    joinedPages: {
-      role: vi.fn(() => undefined),
-      folderHoldsFile: vi.fn(async () => true),
-      create: vi.fn(async (_workspace, path) => path),
-    },
-    joinedRecords: {
-      create: vi.fn(async () => {
-        throw new Error("No joined record creation configured");
-      }),
-      readText: vi.fn(async () => {
-        throw new Error("No joined record text configured");
-      }),
-    },
     shareProjection: vi.fn(async () => undefined),
     withPhysicalWorkspaceOperation: (id, work) => authorities.withOperation(id, work),
     collectionEditContextFor: vi.fn(async () => {
@@ -1528,10 +1497,7 @@ const AGENT_ORIGIN = {
   attribution: { actorKind: "agent" as const, onBehalfOf: "person-local", depth: 0 },
 };
 
-describe("a joined workspace through the CLI", () => {
-  // A record's fields change through its live session on the server, as a
-  // member's cell edit does; a new record goes through the share, as New
-  // record does.
+describe("a copy left from a membership through the CLI", () => {
   const AGENT_AUTHOR = {
     kind: "agent" as const,
     agentId: "claude-code",
@@ -1539,74 +1505,52 @@ describe("a joined workspace through the CLI", () => {
     depth: 0,
   };
 
-  // The levels main gives the CLI and MCP come from the same marker and the
-  // same rule as the app's own writes (`shareViewLevels`), so each folder
-  // answers with its own listed level.
-
-  // No level is given when the membership ended or another account is
-  // signed in; the refusal names that, not a level.
-  it("says why a membership that ended, or another account, changes nothing", async () => {
-    for (const [change, refusal] of [
-      [{ ended: true }, "Adding a Collection record isn't possible here. Your membership ended."],
-      [
-        { writer: "other" },
-        "Adding a Collection record isn't possible here. This computer is signed in to a different account than the one the owner invited.",
-      ],
-    ] as const) {
-      const f = joinedFixture("edit");
-      f.dependencies.sharedViewOf = vi.fn(() => ({
-        ...shareViewWriteScopeOf(f.shareView, null)!,
-        ...change,
-      }));
-      const context = await f.create().openCliWorkspace(f.joined);
-      await expect(
-        context.collections!.writes.createRecord({
-          collectionPath: "tasks",
-          name: "b",
-          author: AGENT_AUTHOR,
-        }),
-      ).rejects.toThrow(refusal);
-      expect(f.dependencies.joinedRecords.create).not.toHaveBeenCalled();
-    }
-  });
-
-  // The relay creates the Group in the owner's workspace and decides the
-  // role; the view's next pull brings it here.
-
-  // The owner's Group made with a level comes from the relay with its rule,
-  // so members never see it before the rule applies.
-
-  it("lets only an admin add a page in a new folder", async () => {
-    const f = joinedFixture("edit");
-    vi.mocked(f.dependencies.joinedPages.folderHoldsFile).mockResolvedValue(false);
-    const context = await f.create().openCliWorkspace(f.joined);
+  // Workspace membership ended, so a joined copy takes no write, whatever
+  // level its marker still names.
+  it("refuses every page and record write", async () => {
+    // Another account signed in says so.
+    const other = joinedFixture("edit");
+    other.dependencies.sharedViewOf = vi.fn(() => ({
+      access: "edit" as const,
+      ended: false,
+      membership: true,
+      writer: "other" as const,
+    }));
     await expect(
-      context.documents!.create({
-        path: "Fresh/first.md",
-        markdown: "New folder",
+      (await other.create().openCliWorkspace(other.joined)).documents!.create({
+        path: "top.md",
+        markdown: "Top",
         origin: AGENT_ORIGIN,
       }),
     ).rejects.toThrow(
-      "Only admins add a page in a new folder. Put it in a folder that has a page.",
+      "Adding a page isn't possible here. This computer is signed in to a different account than the one the owner invited.",
     );
-    expect(f.dependencies.joinedPages.create).not.toHaveBeenCalled();
-    vi.mocked(f.dependencies.joinedPages.role).mockReturnValue("admin");
+    const f = joinedFixture("edit");
+    const context = await f.create().openCliWorkspace(f.joined);
     await expect(
-      context.documents!.create({
-        path: "Fresh/first.md",
-        markdown: "New folder",
-        origin: AGENT_ORIGIN,
+      context.collections!.writes.createRecord({
+        collectionPath: "tasks",
+        name: "b",
+        author: AGENT_AUTHOR,
       }),
-    ).resolves.toEqual({ path: "Fresh/first.md" });
-    // The top level always holds a page, at any role.
-    vi.mocked(f.dependencies.joinedPages.role).mockReturnValue("member");
+    ).rejects.toThrow("Adding a Collection record isn't possible here. Your membership ended.");
+    await expect(
+      context.collections!.writes.setFields({
+        recordPath: "tasks/a.md",
+        fields: { title: "A" },
+        author: AGENT_AUTHOR,
+      }),
+    ).rejects.toThrow("Changing a Collection record isn't possible here. Your membership ended.");
     await expect(
       context.documents!.create({ path: "top.md", markdown: "Top", origin: AGENT_ORIGIN }),
-    ).resolves.toEqual({ path: "top.md" });
-    expect(vi.mocked(f.dependencies.joinedPages.create).mock.calls.map((call) => call[1])).toEqual([
-      "Fresh/first.md",
-      "top.md",
-    ]);
+    ).rejects.toThrow("Adding a page isn't possible here. Your membership ended.");
+    await expect(
+      context.documents!.edit({
+        path: "notes/plan.md",
+        edit: { replacement: "More" },
+        origin: AGENT_ORIGIN,
+      }),
+    ).rejects.toThrow("Editing a page isn't possible here. Your membership ended.");
   });
 });
 

@@ -465,10 +465,7 @@ function View(props: SharedWorkspaceViewProps) {
       ...(result.access ? { access: result.access } : {}),
     }));
     if (membership && result.levelChanged && result.access) {
-      const by = result.levelChangedBy;
-      const words = by
-        ? `${by} now lets members ${result.access === "view" ? "view only" : result.access}.`
-        : `Members can now ${result.access === "view" ? "view only" : result.access}.`;
+      const words = `Members can now ${result.access === "view" ? "view only" : result.access}.`;
       if (access === "edit" || (access === "comment" && result.access === "view"))
         showWarningNotice(words, { change: true, identity: "member-level-lowered" });
       else showSuccessNotice(words);
@@ -1286,7 +1283,7 @@ function View(props: SharedWorkspaceViewProps) {
                             workspaceId={workspaceId}
                             datasetPath={selected}
                             tableId={table.tableId}
-                            role={membership && view.role === "admin" ? "admin" : "member"}
+                            role="member"
                             onError={report}
                             onSettled={clearIdentity}
                             onNotice={(message, undo) => void showSuccessNotice(message, undo)}

@@ -22,16 +22,6 @@ import {
   MAX_INBOX_LIST_LIMIT,
 } from "@dohc/workspace-contracts/inbox";
 import {
-  MemberAppForkInput,
-  MemberAppInspectInput,
-  MemberAppPromoteInput,
-  MemberAppShareInput,
-  MemberAppSharingInput,
-  MemberAppsListInput,
-  MemberAppSourceInput,
-  MemberAppWithdrawInput,
-} from "@dohc/workspace-contracts/member-apps";
-import {
   LinksConnectionsInput,
   LinksEdgesInput,
   LinksInInput,
@@ -87,8 +77,6 @@ import {
 import { CHAT_WORK_STATUSES, isChatWorkStatus } from "@dohc/workspace-contracts/chat-work";
 import { DohcCliError } from "./errors";
 import { OwnerAppPublicationRequest } from "./appPublication";
-import { AgentMembersRequest } from "./members";
-import type { GroupRuleLevel } from "@dohc/security-contract/workspace-members";
 import { OwnerAppResponsesRequest } from "./appResponses";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "./browser";
 import {
@@ -148,7 +136,6 @@ type CliCommandBody =
   | ({ verb: "shareCanvas" } & ShareCanvasInput)
   | ({ verb: "shareLevel" } & ShareLevelInput)
   | ({ verb: "shareEnd" } & ShareGrantInput)
-  | { verb: "members"; request: AgentMembersRequest }
   | { verb: "accountDeletePreview" }
   | { verb: "accountDelete"; server: string; previewToken: string }
   | { verb: "accessObject"; ref: AccessObjectRef; cursor?: string }
@@ -194,7 +181,6 @@ type CliCommandBody =
       name: string;
       purpose?: string;
       type?: "posts" | "chat" | "both";
-      level?: GroupRuleLevel;
     }
   | { verb: "threads"; group: string }
   | {
@@ -513,30 +499,6 @@ function streamPosition(value: string): CliStreamPosition {
 
 function noExtraArgs(tokens: readonly string[], verb: string): void {
   if (tokens.length > 0) fail(`${verb} does not accept '${tokens[0]}'`);
-}
-
-// The CLI's words for a Group's levels, and the stored level each names.
-const GROUP_LEVEL_WORDS = { post: "comment", view: "view", none: "none" } as const;
-
-function membersRequest(value: unknown): AgentMembersRequest {
-  const parsed = AgentMembersRequest.safeParse(value);
-  if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "Invalid members request.");
-  return parsed.data;
-}
-
-function personRequest(
-  input: VerbInput,
-  action: "remove" | "letBackIn" | "role",
-  label: string,
-  role?: "admin" | "member",
-): CliCommandBody {
-  const [person, ...extra] = input.operands;
-  noExtraArgs(extra, label);
-  if (!person) return fail("Provide a member id or an email.");
-  return {
-    verb: "members",
-    request: membersRequest(role ? { action, person, role } : { action, person }),
-  };
 }
 
 function webhookIdInput(input: VerbInput, verb: string): { webhookId: string } {
@@ -1241,16 +1203,8 @@ const CHAT_VERBS = {
         value: "posts|chat|both",
         text: "Choose what the Group holds. The default is both.",
       },
-      {
-        name: "--level",
-        value: "post|view|none",
-        text: "Set what members can do in the Group as it is made. With none, members never see it.",
-      },
     ],
-    notes: [
-      "The folder is the Group's name as a slug. A Group with the same name is refused.",
-      "A Group made with --level has no folder. Choosing a level needs a connection.",
-    ],
+    notes: ["The folder is the Group's name as a slug. A Group with the same name is refused."],
     parse: (input) => {
       const [name, ...extra] = input.operands;
       if (!name) fail("create-group requires a name");
@@ -1259,18 +1213,11 @@ const CHAT_VERBS = {
       if (type !== undefined && type !== "posts" && type !== "chat" && type !== "both")
         fail("--type must be posts, chat or both");
       const purpose = lastValue(input, "--purpose");
-      const word = lastValue(input, "--level");
-      const level =
-        word === undefined || !Object.hasOwn(GROUP_LEVEL_WORDS, word)
-          ? undefined
-          : GROUP_LEVEL_WORDS[word as keyof typeof GROUP_LEVEL_WORDS];
-      if (word !== undefined && level === undefined) fail("--level must be post, view or none");
       return {
         verb: "groupCreate",
         name,
         ...(purpose !== undefined ? { purpose } : {}),
         ...(type !== undefined ? { type } : {}),
-        ...(level !== undefined ? { level } : {}),
       };
     },
   },
@@ -1480,8 +1427,7 @@ const CHAT_VERBS = {
   delete: {
     verb: "chatDelete",
     capabilityId: "chat.message.delete",
-    summary:
-      "Delete a message in a Group or a file's Comments: your own, or any as the owner or an admin.",
+    summary: "Delete a message in a Group or a file's Comments, in a workspace you own.",
     operands: "<message>",
     notes: [
       "This can't be undone. The message shows as deleted everywhere it syncs. People who already read it may keep a copy.",
@@ -2264,23 +2210,15 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     notes: [migrationApproval],
   },
   permissions: {
-    summary: "Show where a Collection lives, its workspace defaults, grants, and bound apps.",
+    summary: "Show where a Collection lives, its grants, and its bound apps.",
     notes: [
       'place is { kind: "here" } on this computer or { kind: "server", host } on the workspace\'s server.',
-      "defaults and rules show what workspace members get by level; boundApps lists connected local, link, workspace, and owner apps, and forms published from a List kept on this computer, with their compatibility status.",
+      "rules names the approved revision and the actions a grant may hold; boundApps lists connected local, link, and owner apps, and forms published from a List kept on this computer, with their compatibility status.",
     ],
   },
   setGrant: {
     summary: "Add or change an explicit data grant.",
     notes: ["grant names revision, revisionSha256, operationIds, and discover."],
-  },
-  setDefaults: {
-    summary: "Set the actions each workspace level gets in a Collection by default.",
-    notes: [
-      "defaults names view, comment, and edit operationIds, with revision and revisionSha256. Read them from permissions rules.",
-      "An Admin runs list, describe, invoke, permissions, setGrant, removeGrant, and setDefaults in a workspace they joined. invoke runs reads, and a write needs a grant that holds it.",
-      "View and Comment get only reads. No level gets an owner-only action.",
-    ],
   },
   removeGrant: {
     summary: "Remove an explicit data grant.",
@@ -2421,7 +2359,7 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run an approved operation.",
     notes: [
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
-      "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; online member reads and direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
+      "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
       "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
       "Retry an uncertain write with the same input and idempotencyKey.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
@@ -2451,26 +2389,14 @@ const versionNote =
 const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   verifyFrontend: {
     summary:
-      "Verify a candidate, a local app, or a workspace app's served bundle in dohc's sandbox against an empty ephemeral Collection.",
+      "Verify a candidate or a local app in dohc's sandbox against an empty ephemeral Collection.",
     notes: [
-      "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle, or the bundle the server serves for a workspace app).",
-      "For a Personal app, from personalFolder in a joined workspace or a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve.",
-      "For a workspace app, verifyFrontend first runs readiness and stops with publication_not_ready or member_cannot_open. Optional memberId, from dohc members list, limits backend calls to the actions that member can run; owner-only actions fail with operation_not_approved.",
+      "Pass exactly one of appRoot (compile candidate without preparing an approval) or publicationId (verify an active local publication's pinned bundle).",
+      "For a Personal app, from personalFolder in a canvas shared with you, add personal: true. A canvas share keeps its lists' rules with the owner, so for an app that uses a shared list verifyFrontend answers collection_rules_unavailable; go on to prepareLocal and approve.",
       "Runs in an isolated offline sandbox against a fresh empty ephemeral database; live Collection records and workspace files are never read or mutated.",
       "Optional expectStartupBackend checks calls fired on load. Optional steps run waitFor (selector, optional textIncludes), fill (selector, value), and click (selector, optional expectBackend matched against calls triggered by that click).",
       "dohc_test_app only checks folder detection; verifyFrontend compiles and executes the app under dohc's real CSP and dohc-app-channel broker.",
       versionNote,
-    ],
-  },
-  readiness: {
-    summary:
-      "Show whether a workspace app opens for each member now, and which actions each can run.",
-    notes: [
-      "Owner only. Reads the server's current state and changes nothing. Pass publicationId from dohc app list.",
-      "state is active, withdrawn, taken-down, or membership-changed. Each Collection is ready, needs-approval, unbound, archived, inactive, or missing. The app opens only when state is active and every Collection is ready.",
-      "Each member shows opens, a reason when it doesn't (outside-app-folder, no-collection-access, app-unavailable), and per Collection the access and actions they can run. Owner-only actions never appear for members.",
-      "Optional memberId, from dohc members list, returns one member. Lists stop at 100 members and set membersIncomplete.",
-      "Before you say a workspace app works for members, run dohc workspace status, then readiness, then verifyFrontend with publicationId and memberId.",
     ],
   },
   createLink: {
@@ -2485,13 +2411,12 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
   },
   personalFolder: {
-    summary:
-      "Show your Personal app folder for a joined workspace or a canvas shared with you, and the apps in it.",
+    summary: "Show your Personal app folder for a canvas shared with you, and the apps in it.",
     notes: [
       "Each subfolder is one Personal app. It stays on this computer and never syncs to the workspace.",
       "A canvas shared with you by name qualifies until the share ends. A copy opened from a share link doesn't.",
       "Run prepareLocal, listLocal, and checkLocal with appRoot set to the subfolder's name, and verifyFrontend with that appRoot and personal: true. launchLocal and withdraw take the publicationId that listLocal shows.",
-      'In a joined workspace, name a Collection by its datasetPath. On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
+      'On a canvas shared with you, name a list by its datasetId, from links work and dataset describe: { "dataset": { "kind": "dataset", "datasetId": "<id>", "operations": ["listTrips"] } }.',
       "Set open to true to show the folder in your file manager.",
     ],
   },
@@ -2567,20 +2492,19 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: ["The URL works on this computer while dohc is open. It is not a share link."],
   },
   list: {
-    summary: "List apps on links, in a workspace or for one canvas recipient.",
+    summary: "List apps on links or for one canvas recipient.",
     notes: [
       "Pass canvasGrantId alone for the grant generation and included apps with their reference, publicationId and authorityRevision.",
       "Pass optional appRoot to filter to one app folder.",
       "listUnavailable means the server does not publish apps for this workspace.",
-      "Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those, and member-apps list for what the signed-in account can open.",
+      "Does not list auto-sent owner phone publications (audience owner); inspect dataset permissions boundApps for those.",
     ],
   },
   prepare: {
-    summary: "Prepare an app for a link, a canvas recipient or workspace members.",
+    summary: "Prepare an app for a link or a canvas recipient.",
     notes: [
       "For a link, shareId and grantId come from createLink. Review the result, then approve.",
       "For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.",
-      'For a workspace with invited members, pass "audience": "workspace" without shareId or grantId. The owner gets every bound operation when opening it; a member opens it while they can see its folder and every Collection it uses, and runs only non-owner actions granted by cumulative workspace defaults or an explicit data grant.',
     ],
   },
   approve: {
@@ -2590,7 +2514,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
       { field: "candidateDigest", from: "prepare", path: "candidateDigest" },
     ],
     notes: [
-      "Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink. An app for members returns no appQuery.",
+      "Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink.",
       "For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders.",
       agentLabelNote,
     ],
@@ -2886,20 +2810,6 @@ const DECLARED_PARSERS: {
       ...(status !== undefined ? { status } : {}),
       ...(limit !== undefined ? { limit } : {}),
     });
-  },
-  memberAppsList: (input, command) => {
-    noExtraArgs(input.operands, command);
-    return MemberAppsListInput.parse({ cursor: lastValue(input, "--cursor") });
-  },
-  memberAppInspect: (input, command) => {
-    const [publicationId, ...extra] = input.operands;
-    noExtraArgs(extra, command);
-    return MemberAppInspectInput.parse({ publicationId });
-  },
-  memberAppSource: (input, command) => {
-    const [publicationId, path, ...extra] = input.operands;
-    noExtraArgs(extra, command);
-    return MemberAppSourceInput.parse({ publicationId, path });
   },
   workspaceSearch: (input, command) => {
     const [query, ...extra] = input.operands;
@@ -3272,42 +3182,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       delete: declaredWrite("webhookDelete", (input) => webhookIdInput(input, "webhook delete")),
     },
   },
-  "member-apps": {
-    summary:
-      "List the apps you can open in this workspace, inspect Member apps, and share or copy your Personal apps.",
-    notes: [
-      "Member apps open directly within both the author's and viewer's reach, excluding other people's private rows.",
-    ],
-    verbs: {
-      share: declaredWrite("memberAppShare", (input) => {
-        const [personalApp, ...extra] = input.operands;
-        noExtraArgs(extra, "member-apps share");
-        const slug = lastValue(input, "--slug");
-        return MemberAppShareInput.parse({ personalApp, ...(slug === undefined ? {} : { slug }) });
-      }),
-      fork: declaredWrite("memberAppFork", ({ operands }) => {
-        const [publicationId, personalApp, ...extra] = operands;
-        noExtraArgs(extra, "member-apps fork");
-        return MemberAppForkInput.parse({ publicationId, personalApp });
-      }),
-      promote: declaredWrite("memberAppPromote", ({ operands }) => {
-        const [publicationId, folder, ...extra] = operands;
-        noExtraArgs(extra, "member-apps promote");
-        return MemberAppPromoteInput.parse({ publicationId, folder });
-      }),
-      withdraw: declaredWrite("memberAppWithdraw", ({ operands }) => {
-        const [publicationId, ...extra] = operands;
-        noExtraArgs(extra, "member-apps withdraw");
-        return MemberAppWithdrawInput.parse({ publicationId });
-      }),
-      sharing: declaredWrite("memberAppSharing", ({ operands }) => {
-        const [value, ...extra] = operands;
-        if (value !== "on" && value !== "off") fail("member-apps sharing takes on or off");
-        noExtraArgs(extra, "member-apps sharing");
-        return MemberAppSharingInput.parse({ membersCanShare: value === "on" });
-      }),
-    },
-  },
   sync: {
     summary: "Stop syncing this workspace on this computer.",
     notes: [
@@ -3518,227 +3392,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           if (!shareId || !grantId || !connectionId)
             return fail("Provide a share id, grant id, and connection id.");
           return { verb: "shareDisconnect", shareId, grantId, connectionId };
-        },
-      },
-    },
-  },
-  members: {
-    summary:
-      "List, invite, and remove the workspace's members, set what they can do, and manage the invite link.",
-    notes: [
-      "Works in a workspace you own or joined, signed in with the account that owns or joined it. Your server decides what your role allows.",
-      "Members see names and roles. Admins also invite people, remove members, let them back in, set the member level and a Group's access, and manage the invite link. Only the owner changes roles or ends membership.",
-      "A person is a member id from dohc members list, or the email of an invite or a person.",
-    ],
-    verbs: {
-      list: {
-        verb: "members",
-        capabilityId: "members.list",
-        summary: "List people, invites, removed accounts, the member level, and the invite link.",
-        operands: "",
-        parse: (input) => {
-          noExtraArgs(input.operands, "members list");
-          return { verb: "members", request: { action: "list" } };
-        },
-      },
-      invite: {
-        verb: "members",
-        capabilityId: "members.invite",
-        summary:
-          "Invite someone by email. dohc emails them an invitation when the server sends email, and inviting the same address again emails it again. They join when they sign in to dohc with that address.",
-        operands: "<email>",
-        parse: (input) => {
-          const [email, ...extra] = input.operands;
-          noExtraArgs(extra, "members invite");
-          if (!email) return fail("Provide an email address.");
-          return { verb: "members", request: membersRequest({ action: "invite", email }) };
-        },
-      },
-      remove: {
-        verb: "members",
-        capabilityId: "members.remove",
-        summary: "Remove a person or cancel an invite. Copies already on their computer stay.",
-        operands: "<person>",
-        parse: (input) => personRequest(input, "remove", "members remove"),
-      },
-      level: {
-        verb: "members",
-        capabilityId: "members.level.set",
-        summary:
-          "Set what every member can do: view, comment, or edit. Admins and the owner always edit.",
-        operands: "<view|comment|edit>",
-        parse: (input) => {
-          const [level, ...extra] = input.operands;
-          noExtraArgs(extra, "members level");
-          if (level !== "view" && level !== "comment" && level !== "edit")
-            return fail("Choose view, comment, or edit.");
-          return { verb: "members", request: { action: "level", level } };
-        },
-      },
-      admin: {
-        verb: "members",
-        capabilityId: "members.role.set",
-        summary:
-          "Make a member an admin. Admins invite, remove members, and manage the invite link.",
-        operands: "<person>",
-        parse: (input) => personRequest(input, "role", "members admin", "admin"),
-      },
-      member: {
-        verb: "members",
-        capabilityId: "members.role.set",
-        summary: "Make an admin a member again.",
-        operands: "<person>",
-        parse: (input) => personRequest(input, "role", "members member", "member"),
-      },
-      "let-back-in": {
-        verb: "members",
-        capabilityId: "members.readmit",
-        summary: "Let a removed account back in as a member.",
-        operands: "<person>",
-        parse: (input) => personRequest(input, "letBackIn", "members let-back-in"),
-      },
-      link: {
-        verb: "members",
-        capabilityId: "members.link.change",
-        summary: "Turn the invite link on or off, or reset it.",
-        operands: "<on|off|reset>",
-        notes: [
-          "Anyone with the link who signs in becomes a member. Turning it off or resetting it removes no one who already joined. Reset stops the old link working.",
-          "dohc members list shows the link.",
-        ],
-        parse: (input) => {
-          const [change, ...extra] = input.operands;
-          noExtraArgs(extra, "members link");
-          if (change === "on")
-            return { verb: "members", request: { action: "link", change: "turn-on" } };
-          if (change === "off")
-            return { verb: "members", request: { action: "link", change: "turn-off" } };
-          if (change === "reset")
-            return { verb: "members", request: { action: "link", change: "reset" } };
-          return fail("Choose on, off, or reset.");
-        },
-      },
-      group: {
-        verb: "members",
-        capabilityId: "members.group.rule",
-        summary:
-          "Show or set what members can do in a Group: post, view, or none. Admins and the owner always post.",
-        operands: "<group>",
-        flags: [
-          { name: "--level", value: "post|view|none", text: "Set the Group's access." },
-          { name: "--clear", text: "Remove the Group's access, so it takes the member level." },
-        ],
-        notes: [
-          "A Group is a name or id from dohc chat groups. General, direct messages and agents' chats have no access of their own.",
-          "With none, members no longer see the Group. People who read it may keep a copy.",
-        ],
-        parse: (input) => {
-          const [group, ...extra] = input.operands;
-          noExtraArgs(extra, "members group");
-          if (!group) return fail("Name a Group.");
-          const level = lastValue(input, "--level");
-          const clear = input.flags.has("--clear");
-          if (level !== undefined && clear) return fail("Choose --level or --clear, not both.");
-          if (clear)
-            return {
-              verb: "members",
-              request: membersRequest({ action: "group", group, level: null }),
-            };
-          if (level === undefined)
-            return { verb: "members", request: membersRequest({ action: "group", group }) };
-          const stored = Object.hasOwn(GROUP_LEVEL_WORDS, level)
-            ? GROUP_LEVEL_WORDS[level as keyof typeof GROUP_LEVEL_WORDS]
-            : undefined;
-          if (stored === undefined) return fail("Choose post, view, or none.");
-          return {
-            verb: "members",
-            request: membersRequest({ action: "group", group, level: stored }),
-          };
-        },
-      },
-      folder: {
-        verb: "members",
-        capabilityId: "members.folder.rule",
-        summary: "Set or clear access to a workspace folder.",
-        operands: "<path>",
-        flags: [
-          { name: "--members", value: "view|comment|edit|none", text: "Set the member level." },
-          {
-            name: "--person",
-            value: "email=level",
-            text: "Set one person's level. Repeat for more people.",
-          },
-          { name: "--clear", text: "Remove the folder's rule." },
-        ],
-        notes: [
-          "Use a workspace-relative path, or / for the workspace root.",
-          "Each run sets the whole rule. Repeat --person for everyone the rule keeps.",
-          "Copies already on people's computers stay when access narrows.",
-        ],
-        parse: (input) => {
-          const [folder, ...extra] = input.operands;
-          noExtraArgs(extra, "members folder");
-          if (folder === undefined) return fail("Enter a workspace-relative folder path.");
-          const members = lastValue(input, "--members");
-          const people = allValues(input, "--person").map((entry) => {
-            const split = entry.lastIndexOf("=");
-            if (split < 1)
-              return fail("Enter --person as email=view, email=comment, or email=edit.");
-            return { email: entry.slice(0, split), level: entry.slice(split + 1) };
-          });
-          const clear = input.flags.has("--clear");
-          if (clear && (members !== undefined || people.length))
-            return fail("Use --clear by itself to remove a rule.");
-          if (
-            !clear &&
-            members !== "view" &&
-            members !== "comment" &&
-            members !== "edit" &&
-            members !== "none"
-          )
-            return fail("Set --members to view, comment, edit, or none.");
-          return {
-            verb: "members",
-            request: membersRequest({
-              action: "folder",
-              change: clear
-                ? { folder, clear }
-                : { folder, members: members === "none" ? null : members, people },
-            }),
-          };
-        },
-      },
-      "remove-folder-marker": {
-        verb: "members",
-        capabilityId: "members.folder.marker.remove",
-        summary: "Remove an unknown or unreadable folder marker.",
-        operands: "<path>",
-        parse: (input) => {
-          const [folder, ...extra] = input.operands;
-          noExtraArgs(extra, "members remove-folder-marker");
-          if (folder === undefined) return fail("Enter a workspace-relative folder path.");
-          return { verb: "members", request: membersRequest({ action: "folderMarker", folder }) };
-        },
-      },
-      end: {
-        verb: "members",
-        capabilityId: "members.end",
-        summary:
-          "End membership for everyone. Members lose access; copies already on their computers stay.",
-        operands: "",
-        flags: [
-          {
-            name: "--everyone",
-            text: "Required. Confirms that every member and admin loses access.",
-          },
-        ],
-        parse: (input) => {
-          noExtraArgs(input.operands, "members end");
-          if (!input.flags.has("--everyone"))
-            return fail(
-              "Ending membership removes everyone. Run dohc members end --everyone to confirm.",
-            );
-          return { verb: "members", request: { action: "end" } };
         },
       },
     },

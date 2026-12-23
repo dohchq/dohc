@@ -218,7 +218,7 @@ describe("desktop relay helpers", () => {
     ).resolves.toMatchObject({ channelWireId: "wire-g", access: "read-write", kind: "group" });
   });
 
-  it("reads a membership as the whole workspace, with the role and the workspace name", async () => {
+  it("reads a membership as the whole workspace, with the workspace name", async () => {
     const body = (
       selector: unknown,
       access = "comment",
@@ -246,12 +246,9 @@ describe("desktop relay helpers", () => {
     await expect(read({ kind: "workspace", role: "member" })).resolves.toMatchObject({
       subjectName: "Community",
       sharerName: "Ana",
-      role: "member",
-      membersWorkspaceId: "owner-workspace",
       selector: { paths: [], versionId: null, access: "comment", wholeWorkspace: true },
     });
     await expect(read({ kind: "workspace", role: "admin" }, "edit")).resolves.toMatchObject({
-      role: "admin",
       selector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
     });
     // A role or level the relay could not have issued is not a membership.

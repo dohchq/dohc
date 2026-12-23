@@ -1479,12 +1479,7 @@ describe("appLinkUrl and Copy app link", () => {
       await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
       const labels = [...select.options].map((option) => option.textContent);
-      expect(labels).toEqual([
-        "Workspace members",
-        "Edit link to trip",
-        "View link to trip",
-        "View link to trip (2)",
-      ]);
+      expect(labels).toEqual(["Edit link to trip", "View link to trip", "View link to trip (2)"]);
       expect(labels.join(" ")).not.toMatch(/abcdef01|11112222|33334444/);
       expect(select.value).toBe("11112222-view-1");
     } finally {
@@ -1564,7 +1559,7 @@ describe("appLinkUrl and Copy app link", () => {
     }
   });
 
-  it("falls back to Workspace members when link loading fails and resets selection when link access changes", async () => {
+  it("offers no Prepare when link loading fails, and resets selection when link access changes", async () => {
     const user = userEvent.setup();
     vi.stubGlobal("dohcDesktop", api);
     const listeners = new Set<(event: { workspaceId: string }) => void>();
@@ -1577,10 +1572,10 @@ describe("appLinkUrl and Copy app link", () => {
       render(<OwnerAppPublication workspaceId="ws-trip" appRoot="trip" />);
       await open();
       const select = (await screen.findByLabelText("Publication share link")) as HTMLSelectElement;
-      expect(select.value).toBe("workspace");
+      expect(select.value).toBe("");
       expect(
         (screen.getByRole("button", { name: "Prepare app" }) as HTMLButtonElement).disabled,
-      ).toBe(false);
+      ).toBe(true);
 
       api.listRelayShareLinks.mockResolvedValueOnce({
         supportedLinkAccess: ["view", "comment", "edit"],
@@ -1612,67 +1607,11 @@ describe("appLinkUrl and Copy app link", () => {
       await act(async () => {
         for (const listener of listeners) listener({ workspaceId: "ws-trip" });
       });
-      await waitFor(() => expect(select.value).toBe("workspace"));
+      await waitFor(() => expect(select.value).toBe(""));
     } finally {
       cleanup();
       vi.unstubAllGlobals();
       api.listRelayShareLinks.mockReset();
-    }
-  });
-
-  it("blocks finalizing Workspace members publish when an unapproved app saves files to a Collection", async () => {
-    const user = userEvent.setup();
-    vi.stubGlobal("dohcDesktop", api);
-    api.publishOwnerApp.mockImplementation(async (request) => {
-      if (request.action === "checkLocal")
-        return {
-          kind: "localChecked",
-          appRoot: "trip",
-          approval: null,
-          review: "unapproved",
-          source: { sourceRevision: prepared.sourceRevision, sourcePaths: prepared.sourcePaths },
-          history: [],
-          ended: [],
-        };
-      if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
-      if (request.action === "prepare")
-        return {
-          ...prepared,
-          capabilities: [
-            {
-              kind: "collection-create",
-              collectionPath: "Submissions",
-              schemaSha256: "a".repeat(64),
-              allowedFields: ["Name"],
-              requiredFields: ["Name"],
-              readFields: [],
-            },
-          ],
-        };
-      return answer(request);
-    });
-    try {
-      render(
-        <OwnerAppReviewDialog
-          workspaceId="ws-trip"
-          appRoot="trip"
-          title="Trip"
-          publishOnly
-          visible
-          onClose={() => undefined}
-          onReopen={() => undefined}
-        />,
-      );
-      const membersRow = await screen.findByTestId("app-publish-members");
-      await user.click(within(membersRow).getByRole("button", { name: "Publish" }));
-      expect(await screen.findByText(/only be published on a share link/i)).toBeTruthy();
-      expect((screen.getByTestId("app-publication-approve") as HTMLButtonElement).disabled).toBe(
-        true,
-      );
-    } finally {
-      cleanup();
-      vi.unstubAllGlobals();
-      api.publishOwnerApp.mockImplementation(answer);
     }
   });
 

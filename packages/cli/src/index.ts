@@ -22,7 +22,6 @@ import {
 } from "./protocol";
 import { renderCliResult } from "./render";
 import type { LocalCommand } from "./local";
-import { MEMBERS_REFUSED, membersWordsForCli } from "./members";
 import { readPassword, readStdinText } from "./stdin";
 import {
   CHAT_MESSAGE_TOO_LONG,
@@ -334,12 +333,6 @@ function buildCliRequest(
           grantId: command.grantId,
         },
       };
-    case "members":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, request: command.request },
-      };
     case "accountDeletePreview":
     case "workspaceStatus":
       return {
@@ -534,7 +527,6 @@ function buildCliRequest(
           name: command.name,
           ...(command.purpose !== undefined ? { purpose: command.purpose } : {}),
           ...(command.type ? { type: command.type } : {}),
-          ...(command.level ? { level: command.level } : {}),
         },
       };
     case "groups":
@@ -800,8 +792,6 @@ function buildCliRequest(
 // goes to stderr; with --json the reply prints whole, so its fields survive.
 // A refused Try again for another computer's run adds the notice that names it.
 function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): string | null {
-  if (verb === "members")
-    return (result as CliResultByVerb["members"]).status === "refused" ? MEMBERS_REFUSED : null;
   if (result !== null && "kind" in result && result.kind === "collections-refused") {
     return result.refusal.words;
   }
@@ -947,7 +937,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
     return {
       exitCode: 1,
       stdout: "",
-      stderr: cliErrorLine(options.argv[0] === "members" ? membersWordsForCli(error) : error),
+      stderr: cliErrorLine(error),
     };
   }
 }

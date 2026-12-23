@@ -98,7 +98,6 @@ import { accessReasonForLane, type AccessContext } from "./accessReason";
 import { neutralPresentation } from "./actorPresentation";
 import { ChatAvatar, LinkMark } from "./ChatAvatar";
 import { EMPTY_ART } from "./EmptyArt";
-import { membershipWho } from "./membershipWords";
 import { shareSubject } from "./shareSubject";
 
 // The Sharing view: what this workspace shares, by what is shared, and what
@@ -119,8 +118,6 @@ export type WaitingChanges = {
 export type SharingFocus = {
   lane: SharingLane;
   shareId: string | null;
-  // Open this share once shown, as a failed Open's Try again asked.
-  open?: { workspaceId: string; name: string };
 };
 export type CopyWhat = "code" | "invitation" | "canvas";
 export type ChangedAccess = { access: ShareAccess; generation: number };
@@ -852,8 +849,6 @@ export type SharingActions = {
   retune: (grant: AccessShareRow, access: ShareAccess, title: string) => void;
   share: ((target: RelayShareTarget) => void) | null;
   mount: (shareId: string) => void;
-  // Opens a membership as its own workspace, named for the error a failure reports.
-  open: (shareId: string, name: string) => void;
   unmount: (mount: ShareMount) => void;
   openToEdit: ((shareId: string) => void) | null;
   startLeave: (confirmKey: string) => void;
@@ -1638,11 +1633,6 @@ function receivedActions(
         : null;
     return { primary, menu: showSkips };
   }
-  if (row?.selector?.kind === "workspace" && entry.active)
-    return {
-      primary: null,
-      menu: [{ label: "Open", onSelect: () => actions.open(shareId, entry.subject.name) }],
-    };
   const live = entry.files && entry.active;
   const openToEdit = actions.openToEdit;
   const files = row ? filesOf(row) : null;
@@ -1696,20 +1686,13 @@ function ReceivedRow(props: {
         : "In this workspace"
       : null;
   const from = entry.ended ? `From ${sender.name}` : null;
-  const membership = row?.selector?.kind === "workspace" && entry.active ? row.selector : null;
-  const role: Who | null = membership
-    ? {
-        text: membershipWho(membership.role, sender.name, access),
-        title: membershipWho(membership.role, sender.full, access),
-      }
-    : null;
   const note = entry.removed
     ? [row?.removalMessage, mount ? "Your copy stays readable but will not update." : null]
         .filter(Boolean)
         .join(" ") || null
     : null;
   const noteId = `${useId()}-note`;
-  const second = entry.damaged || from || role;
+  const second = entry.damaged || from;
   return (
     <li data-testid="sharing-received-row" data-share-id={shareId} data-status={entry.status}>
       <div
@@ -1765,13 +1748,13 @@ function ReceivedRow(props: {
             {second ? (
               <span className={`${SECOND_LINE} flex flex-wrap items-center gap-y-1`}>
                 {entry.damaged ? <DamagedPill /> : null}
-                {from || role ? (
+                {from ? (
                   <span
                     data-testid="sharing-row-who"
-                    title={role ? role.title : `From ${sender.full}`}
+                    title={`From ${sender.full}`}
                     className="line-clamp-2 min-w-0 wrap-anywhere"
                   >
-                    {role ? role.text : from}
+                    {from}
                   </span>
                 ) : null}
               </span>
@@ -2546,12 +2529,6 @@ export function SharingView(props: {
   onFocused: () => void;
   // New notes the server has no file for until their open editor is left.
   notSentWhileOpen?: readonly string[];
-  // Hands a membership the relay still states to the shell, which asks for a folder.
-  onOpenMembership: (share: RelayShareReceivedRow) => void;
-  // Shows this view on a row, after it closed too.
-  onShowSharing: (target: SharingFocus) => void;
-  // The view took the focus's open, so showing the view again doesn't repeat it.
-  onOpenTaken: () => void;
   onShare?: (target: RelayShareTarget) => void;
   onOpenShare?: (share: OpenedShare) => void;
   cloudSession?: { epoch: number; changing: boolean; readyCount: number };
@@ -2565,7 +2542,7 @@ export function SharingView(props: {
     view: SharingLaneView,
   ) => void;
 }) {
-  const { workspaceId, context, focus, onShare, onOpenShare, onSharingSnapshot } = props;
+  const { workspaceId, context, onShare, onOpenShare, onSharingSnapshot } = props;
   const { facts, openSyncSettings, connect, signIn } = context;
   const sessionEpoch = props.cloudSession?.epoch ?? 0;
   const sessionChanging = props.cloudSession?.changing ?? false;
@@ -2659,12 +2636,6 @@ export function SharingView(props: {
     busyNow.current = next;
     setBusyShareIds(next);
   };
-  const [openTarget, setOpenTarget] = useState<{
-    workspaceId: string;
-    shareId: string;
-    name: string;
-  } | null>(null);
-  if (openTarget && openTarget.workspaceId !== workspaceId) setOpenTarget(null);
   const grantedKnown = !props.shareView ? knownAnswer(granted.view) : null;
   const hasGrantedLinks =
     grantedKnown?.rows.some(
@@ -2694,50 +2665,6 @@ export function SharingView(props: {
   });
   const linkInventory = hasGrantedLinks ? (linkInventoryQuery.value ?? null) : null;
 
-  const opening = useWorkspaceQuery(useWorkspaceSession(), {
-    key: `${workspaceId}\0${openTarget?.shareId ?? ""}`,
-    manual: openTarget === null || openTarget.workspaceId !== workspaceId,
-    load: async () => {
-      if (!openTarget) return null;
-      const found = await bridge().getRelayReceivedShare({ shareId: openTarget.shareId });
-      if (!found.found)
-        throw new Error(found.removed?.message ?? "This workspace is no longer shared with you.");
-      if ("chats" in found) throw new Error("Join this from Chats.");
-      return found.share;
-    },
-  });
-  // Try again outlives the view, so it shows the view again to open the share.
-  const { onOpenTaken } = props;
-  useEffect(() => {
-    if (!focus?.open || focus.shareId === null || focus.open.workspaceId !== workspaceId) return;
-    setOpenTarget({ workspaceId, shareId: focus.shareId, name: focus.open.name });
-    onOpenTaken();
-  }, [focus, onOpenTaken, workspaceId]);
-  const { onOpenMembership, onShowSharing, reportError } = props;
-  useEffect(() => {
-    if (!openTarget || openTarget.workspaceId !== workspaceId) return;
-    if (opening.value) {
-      setOpenTarget(null);
-      onOpenMembership(opening.value);
-    } else if (opening.error !== null) {
-      setOpenTarget(null);
-      reportError(`dohc could not open ${openTarget.name}.`, opening.error, () =>
-        onShowSharing({
-          lane: "received",
-          shareId: openTarget.shareId,
-          open: { workspaceId: openTarget.workspaceId, name: openTarget.name },
-        }),
-      );
-    }
-  }, [
-    onOpenMembership,
-    onShowSharing,
-    openTarget,
-    opening.error,
-    opening.value,
-    reportError,
-    workspaceId,
-  ]);
   const [skipView, setSkipView] = useState<SkipView>(new Map());
   const [removedEndedCopies, setRemovedEndedCopies] = useState<RemovedEndedCopies>(new Map());
   const [accessChanges, setAccessChanges] = useState<AccessChanges>({});
@@ -3180,7 +3107,6 @@ export function SharingView(props: {
     retune: (grant, access, title) => void retune(grant, access, title),
     share: onShare ?? null,
     mount: (shareId) => void mount(shareId),
-    open: (shareId, name) => setOpenTarget({ workspaceId, shareId, name }),
     unmount: (target) => void unmount(target),
     openToEdit: onOpenShare ? (shareId) => void openToEdit(shareId, onOpenShare) : null,
     startLeave: setConfirmKey,
@@ -3210,7 +3136,7 @@ export function SharingView(props: {
       linkInventoryFailed={hasGrantedLinks && linkInventoryQuery.error !== null}
       linkInventoryPending={hasGrantedLinks && linkInventoryQuery.pending}
       confirmKey={confirmKey}
-      busyShareIds={openTarget ? new Set([...busyShareIds, openTarget.shareId]) : busyShareIds}
+      busyShareIds={busyShareIds}
       actions={actions}
       focus={props.focus}
       onFocused={props.onFocused}

@@ -20,7 +20,7 @@ import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance"
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { atomicWriteFile } from "../atomicReplaceFile";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
-import { promotedAppFiles } from "../ipc/memberAppsActions";
+import { promotedAppFiles } from "../ipc/appSourceFiles";
 import {
   CollectionRulesUnavailableError,
   verifyLocalAppFrontend,
@@ -592,12 +592,7 @@ export function createPersonalAppPublication<
     input: Parameters<typeof verifyLocalAppFrontend>[0],
     operation: Operation,
   ) => {
-    if (
-      input.publicationId !== undefined ||
-      input.memberId !== undefined ||
-      input.versionId !== "main"
-    )
-      return byAppRoot();
+    if (input.publicationId !== undefined || input.versionId !== "main") return byAppRoot();
     const { signal } = operation;
     const bindings = new Map<string, Awaited<ReturnType<typeof describe>>>();
     const artifacts = (datasetPath: string, revision: number) =>
@@ -659,8 +654,6 @@ export function createPersonalAppPublication<
         return { ...read, active: true };
       },
       verificationPublication: byAppRoot,
-      hasLocalPublication: byAppRoot,
-      workspacePublication: byAppRoot,
     });
   };
   const handler = createLocalOwnerAppPublicationHandler<Workspace, Operation>({

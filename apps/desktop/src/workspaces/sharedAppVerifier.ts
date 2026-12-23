@@ -36,7 +36,7 @@ export function createSharedAppVerifier<
     operation: { workspace: Workspace; signal: AbortSignal; assertCurrent(): void },
   ) => {
     const { workspace, signal } = operation;
-    if (input.publicationId !== undefined || input.memberId !== undefined) return byAppRoot();
+    if (input.publicationId !== undefined) return byAppRoot();
     const selector = recordedShareSelector(
       (workspace.shareView as { grantedSelector?: unknown } | null)?.grantedSelector,
     );
@@ -121,8 +121,6 @@ export function createSharedAppVerifier<
         datasetCaller: () => ({ access, helper: true }),
         approvedArtifacts: async (datasetId) => ({ ...rules.get(datasetId)!, active: true }),
         verificationPublication: byAppRoot,
-        hasLocalPublication: byAppRoot,
-        workspacePublication: byAppRoot,
       },
     );
   };

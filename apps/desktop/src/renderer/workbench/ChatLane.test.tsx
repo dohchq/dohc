@@ -12,7 +12,6 @@ import { ReactionStoreProvider } from "./reactionStore";
 import { PendingSendsProvider } from "./pendingSends";
 import { MessageDeleteRole } from "./messageDelete";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import type { MembersResult } from "@dohc/cli/members";
 import type {
   ChatDispatchFailedRun,
   SendChatMessagePayload,
@@ -1348,28 +1347,10 @@ describe("ChatLane", () => {
       const { messages, decisions } = threePolls();
       bridgeMock.listChatMessages.mockResolvedValue({ messages });
       bridgeMock.listChatThreadDecisions.mockResolvedValue({ decisions });
-      const owner: MembersResult = {
-        status: "ready",
-        view: {
-          workspaceId: "workspace-a",
-          workspaceName: "Trip",
-          viewer: { memberId: "owner", role: "owner" },
-          memberLevel: "edit",
-          inviteLink: { enabled: false, url: null },
-          groupRules: [],
-          folderRules: [],
-          people: [],
-        },
-      };
-      bridgeMock.workspaceMembers.mockImplementation(
-        async (input: { request: { action: string } }) =>
-          input.request.action === "list" ? owner : { status: "done" },
-      );
+      bridgeMock.deleteMessage.mockResolvedValue({ deleted: true });
       render(
         <WorkspaceSessionProvider workspaceId="workspace-a">
-          <MessageDeleteRole workspaceId="workspace-a" refreshKey="online" admitted>
-            {lane()}
-          </MessageDeleteRole>
+          <MessageDeleteRole owner>{lane()}</MessageDeleteRole>
         </WorkspaceSessionProvider>,
       );
       const prompt = () => screen.getByTestId("chats-lane-multi-poll-prompt").textContent;

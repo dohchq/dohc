@@ -299,7 +299,7 @@ describe("capability identities and exposure", () => {
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
       DesktopDatasetRequest.options[0].options.map((option) => option.shape.action.value).sort(),
     );
-    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(43);
+    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(42);
     assertAdmission(row);
   });
 
@@ -366,6 +366,9 @@ describe("capability identities and exposure", () => {
     const publicSocketVerbs = new Set(mainCli.publicSocketVerbs);
     const internalVerbs = socketVerbs.filter((verb) => !publicSocketVerbs.has(verb));
     expect(internalVerbs).toEqual(mainCli.internalVerbs);
+    expect(
+      mainCli.publicSocketVerbs.filter((verb) => !new Set<string>(socketVerbs).has(verb)),
+    ).toEqual([]);
   });
 
   it("matches MCP exposure to the advertised tools", async () => {

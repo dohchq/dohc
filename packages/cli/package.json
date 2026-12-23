@@ -13,7 +13,6 @@
     "./app-responses": "./src/appResponses.ts",
     "./app-publication": "./src/appPublication.ts",
     "./browser": "./src/browser.ts",
-    "./members": "./src/members.ts",
     "./local": "./src/local.ts",
     ".": "./src/index.ts",
     "./args": "./src/args.ts",

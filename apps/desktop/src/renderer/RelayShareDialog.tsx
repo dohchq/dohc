@@ -858,7 +858,7 @@ function appNoticeWords(notice: AppShareNotice): string {
       notice.shared.length > 0
         ? `${notice.datasetPath} is in this share, but dohc could not check its other rules files.`
         : `${notice.datasetPath} stays outside this share, and dohc could not check its other rules files.`;
-    return `${lead} ${collection}. Recipients get app files, not live records. ${descriptor} Any shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
+    return `${lead} ${collection}. Recipients get app files, not live records. ${descriptor} Any shared rules files can include values written in them; rule changes apply only after the owner approves them.`;
   }
   const missing = notice.unshared.length > 0 ? ` (${notice.unshared.join(", ")})` : "";
   if (notice.shared.length === 0)
@@ -867,5 +867,5 @@ function appNoticeWords(notice: AppShareNotice): string {
     notice.unshared.length > 0
       ? `Some rules files stay outside this share${missing}.`
       : "Its rules files are in this share.";
-  return `${lead} ${collection}. Recipients get app files, not live records. ${coverage} Shared rules files can include values written in them; rule changes apply only after an Owner or Admin approves them.`;
+  return `${lead} ${collection}. Recipients get app files, not live records. ${coverage} Shared rules files can include values written in them; rule changes apply only after the owner approves them.`;
 }

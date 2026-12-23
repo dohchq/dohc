@@ -336,7 +336,6 @@ it("refuses everything else a received share asks of app publication", async () 
   const hash = "a".repeat(64);
   for (const [request, refusal] of [
     [{ action: "verifyFrontend", publicationId: hash }, /by appRoot/],
-    [{ action: "verifyFrontend", publicationId: hash, memberId: "member" }, /by appRoot/],
     [{ action: "verifyFrontend", appRoot: "trip", versionId: id(91) }, /holds version/],
     [{ action: "prepareLocal", appRoot: "trip" }, /Only the original workspace/],
     [

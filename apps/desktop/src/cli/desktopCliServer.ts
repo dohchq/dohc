@@ -80,16 +80,12 @@ import type { AgentRunUndoActions, UndoAgentRunInput } from "../ipc/agentRunUndo
 import type { VersionDoor, WorkspaceVersionActions } from "../ipc/workspaceVersionActions";
 import { resolveEngineFileTargets } from "../workspaces/resolveEngineFiles";
 import { isCanvasFolder } from "../canvasFolder";
-import { shareViewWriteLevel, type ShareViewWriteScope } from "../workspaces/shareWriteGate";
+import type { ShareViewWriteScope } from "../workspaces/shareWriteGate";
 import { personalAppsAllowed, shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { recordedShareSelector, unjournalablePathMessages } from "../workspaces/shareViewRecords";
 import { atSyncedHead } from "../workspaces/phoneAppSender";
 import type { CloudSyncSnapshot } from "../workspaces/relaySyncEngine";
 import { syncFailureWords } from "../workspaces/syncFailureWords";
-import type { JoinedGroupInput } from "../workspaces/joinedGroupCreate";
-import type { ReceivedRecordDraft } from "../workspaces/receivedShareRecordCreation";
-import type { CreateCollectionRecordPayload } from "../ipc/bridgeContract";
-import type { CreationPartial } from "@dohc/cli/creation";
 import { assertOriginalWorkspace } from "../ipc/ownerRelayShareHandler";
 import { createDescribeWorkReferencesHandler } from "../ipc/workLinksIpc";
 import type {
@@ -137,21 +133,18 @@ import {
   UNNAMED_AGENT_ID,
   VersionedTextStoreError,
   type MomentWriteAuthor,
-  type ChatChannelSummary,
   type VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 
 // The engine reads at most this many accounts for one agent you run.
 const MAX_AGENT_REQUESTERS = 64;
 
-// A member's refusal says why: the membership ended, another account is
-// signed in, or the level here, with the command that lists levels and roles.
-const needsEdit = (action: string, view: ShareViewWriteScope, access: string | null) =>
-  view.ended
-    ? `${action} isn't possible here. Your membership ended.`
-    : view.writer === "other"
-      ? `${action} isn't possible here. This computer is signed in to a different account than the one the owner invited.`
-      : `${action} needs Edit. ${access === null ? "You have no access here." : `You can ${access} here.`} Run dohc members list to see what you can do.`;
+// A copy left from a membership takes no writes. The refusal says why: another
+// account is signed in, or the membership ended.
+const joinedCopyRefusal = (action: string, view: ShareViewWriteScope) =>
+  view.writer === "other"
+    ? `${action} isn't possible here. This computer is signed in to a different account than the one the owner invited.`
+    : `${action} isn't possible here. Your membership ended.`;
 
 // The accounts this computer's person posts as in a workspace, as its
 // registry entry records them: the owner account sync started with, or the
@@ -252,23 +245,12 @@ interface DesktopCliServerDependencies<State> {
   canvasShares?: ReturnType<
     typeof import("../ipc/canvasShareActions").createCanvasShareActions<RegistryEntry>
   >;
-  /** The Members page's actions (workspaceMembersActions.ts). */
-  workspaceMembers?(
+  /** A message's Delete in a workspace this computer owns (messageDeleteAction.ts). */
+  deleteMessage?(
     operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-    request: import("@dohc/cli/members").MembersRequest,
+    message: { threadId: string; messageId: string },
     options?: { beforeSend?(): void },
-  ): Promise<import("@dohc/cli/members").MembersResult>;
-  /** Workspace apps and Member apps (memberAppsActions.ts). */
-  memberApps?: Pick<
-    ReturnType<
-      typeof import("../ipc/memberAppsActions").createMemberAppsActions<
-        RegistryEntry,
-        WorkspaceAuthorityOperation<RegistryEntry, State>,
-        unknown
-      >
-    >,
-    "share" | "fork" | "promote" | "withdraw" | "sharing"
-  >;
+  ): Promise<{ deleted: true }>;
   /** Catches a live page, or a folder holding one, up with the server before an agent moves it. */
   recordShareMove?: PathChangeOptions["recordShareMove"];
   beforeMove?(workspaceId: string, storedSpelling: () => Promise<string>): Promise<void>;
@@ -414,43 +396,10 @@ interface DesktopCliServerDependencies<State> {
   // A share view's scope, or null for a workspace this computer owns. A
   // membership is a view of a whole workspace: a joined workspace.
   sharedViewOf(workspaceId: string): ShareViewWriteScope | null;
-  memberRoleOf(workspaceId: string): "admin" | "member" | undefined;
   // A share view's History: what its share imported, from its own store.
   sharedViewHistory(
     workspace: PhysicalWorkspace<RegistryEntry>,
   ): Pick<WorkspaceEngineCapture, "listMoments" | "readMoment">;
-  // An agent's new page in a joined workspace. The relay decides each one;
-  // the role and folders only give a refusal its reason first.
-  // New group in a joined workspace, through the relay (joinedGroupCreate).
-  createJoinedGroup(
-    workspace: RegistryEntry,
-    store: DesktopLinkedChatStore,
-    input: JoinedGroupInput,
-    assertCurrent: () => void,
-  ): Promise<ChatChannelSummary>;
-  // The owner's new Group with a level: the relay creates it with its rule.
-  createOwnedGroupWithLevel(
-    workspace: RegistryEntry,
-    store: DesktopLinkedChatStore,
-    input: JoinedGroupInput,
-    assertCurrent: () => void,
-  ): Promise<ChatChannelSummary>;
-  joinedPages: {
-    // The role the relay last named, or undefined before it has.
-    role(workspaceId: string): "admin" | "member" | undefined;
-    folderHoldsFile(workspaceId: string, folder: string): Promise<boolean>;
-    // The Explorer's New page in a share view. Returns the created path.
-    create(workspace: RegistryEntry, path: string, markdown: string): Promise<string>;
-  };
-  // A joined workspace's Collection records, as its Collection page changes
-  // them: New record through the share, and record text from the view.
-  joinedRecords: {
-    create(
-      operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
-      input: CreateCollectionRecordPayload,
-    ): Promise<ReceivedRecordDraft | CreationPartial>;
-    readText(workspaceId: string, path: string): Promise<{ text: string; truncated: boolean }>;
-  };
   // A shared view's projection status, or undefined for any other workspace.
   shareProjection(workspace: RegistryEntry): Promise<SyncStatusResult["shareProjection"]>;
   withPhysicalWorkspaceOperation<Result>(
@@ -545,7 +494,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     currentDaemon,
     agentDispatchStoreHandleFor,
     sharedViewOf,
-    memberRoleOf,
     shareProjection,
     withPhysicalWorkspaceOperation,
     collectionEditContextFor,
@@ -638,32 +586,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           ),
       );
     };
-    // A joined workspace's record changes through its live session on the
-    // server, the one a member's cell edit opens, and is done once the server
-    // holds it. Its text is read from the view.
-    const joinedRecordContext = (): CollectionRecordEditContext => ({
-      openRecord: async (path) => {
-        const provider = await liveDocuments.openSharedDocument(workspace.workspaceId, path);
-        return {
-          applyDecidedLocalUpdate: (decide, onArmed, options) =>
-            provider.applyDecidedLocalUpdate(decide, onArmed, options),
-          settleNow: async () => {
-            if (!provider.savedToHost) throw new Error(`${path} cannot take an edit from here.`);
-            await provider.savedToHost();
-          },
-          close: async () => {
-            await provider.close();
-          },
-        };
-      },
-      createFile: async () => {
-        throw new Error("A joined workspace adds records through the share.");
-      },
-      readText: (path) => dependencies.joinedRecords.readText(workspace.workspaceId, path),
-      withAdapter: async () => null,
-      onRecordsChanged: () => () => undefined,
-      signal: AbortSignal.timeout(CLI_REQUEST_DEADLINE_MS),
-    });
     const publicationAttachment = await withPhysicalWorkspaceOperation(
       workspace.workspaceId,
       (operation) => {
@@ -874,26 +796,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
             },
           }
         : {}),
-      ...(dependencies.workspaceMembers
+      ...(dependencies.deleteMessage
         ? {
-            members: (
-              request: import("@dohc/cli/members").AgentMembersRequest,
+            deleteMessage: (
+              message: { threadId: string; messageId: string },
               options?: { beforeSend?(): void },
             ) =>
               withAttachment((operation) =>
-                dependencies.workspaceMembers!(operation, request, options),
+                dependencies.deleteMessage!(operation, message, options),
               ),
-          }
-        : {}),
-      ...(dependencies.memberApps
-        ? {
-            memberApps: {
-              share: attached(dependencies.memberApps.share),
-              fork: attached(dependencies.memberApps.fork),
-              promote: attached(dependencies.memberApps.promote),
-              withdraw: attached(dependencies.memberApps.withdraw),
-              sharing: attached(dependencies.memberApps.sharing),
-            },
           }
         : {}),
       ...(dependencies.access ? { access: dependencies.access(workspace.workspaceId) } : {}),
@@ -958,7 +869,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       joined: sharedViewOf(workspace.workspaceId)?.membership === true,
       personalApps: personalAppsAllowed(workspace.shareView),
       requesters: workspaceRequesters(workspace),
-      admin: () => memberRoleOf(workspace.workspaceId) === "admin",
       ...(shareId ? { canvasShareId: shareId, receivedFiles } : {}),
       ...(shareId && dependencies.saveReceivedFile
         ? {
@@ -1003,20 +913,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       },
       createGroup: (input) =>
         withAttachment(async (operation) => {
-          if (sharedViewOf(workspace.workspaceId)?.membership === true) {
-            return await dependencies.createJoinedGroup(operation.workspace, store, input, () =>
-              operation.assertCurrent(),
-            );
-          }
           if (sharedViewOf(workspace.workspaceId))
             throw new Error("This workspace is read-only. Write in the owning workspace.");
-          if (input.level !== undefined)
-            return await dependencies.createOwnedGroupWithLevel(
-              operation.workspace,
-              store,
-              input,
-              () => operation.assertCurrent(),
-            );
           return await createGroup(
             store,
             async (folderPath) => {
@@ -1063,61 +961,15 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         writes: {
           setFields: async (input) => {
             const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership !== true)
-              return await cliCollectionEdit((context) =>
-                setCollectionRecordFields(context, input),
-              );
-            const level = shareViewWriteLevel(view, { path: input.recordPath });
-            if (level !== "edit")
-              throw new Error(needsEdit("Changing a Collection record", view, level));
-            return await setCollectionRecordFields(joinedRecordContext(), input);
+            if (view?.membership === true)
+              throw new Error(joinedCopyRefusal("Changing a Collection record", view));
+            return await cliCollectionEdit((context) => setCollectionRecordFields(context, input));
           },
           createRecord: async (input) => {
             const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership !== true)
-              return await runCollectionRecordCreation(cliCollectionEdit, input);
-            const level = shareViewWriteLevel(view, { folder: input.collectionPath });
-            if (level !== "edit")
-              throw new Error(needsEdit("Adding a Collection record", view, level));
-            const created = await withPhysicalWorkspaceOperation(
-              workspace.workspaceId,
-              async (operation) => {
-                operation.assertCurrent();
-                return await dependencies.joinedRecords.create(operation, {
-                  workspaceId: workspace.workspaceId,
-                  collectionPath: input.collectionPath,
-                  name: input.name,
-                  ...(input.recordId ? { recordId: input.recordId } : {}),
-                });
-              },
-            );
-            if ("kind" in created) return created;
-            if (created.delivery === "refused")
-              throw new Error(created.reason ?? "The sync relay did not accept this record.");
-            if (Object.keys(input.fields ?? {}).length === 0)
-              return { path: created.path, recordId: created.recordId };
-            try {
-              const { kept } = await setCollectionRecordFields(joinedRecordContext(), {
-                recordPath: created.path,
-                fields: input.fields!,
-                author: input.author,
-              });
-              return { path: created.path, recordId: created.recordId, kept };
-            } catch (error) {
-              // The record exists. Sent again with its id, the create finds it and sets what still differs.
-              return {
-                kind: "partial" as const,
-                created: [created.path],
-                failedStage: "fields" as const,
-                reason: error instanceof Error ? error.message : String(error),
-                retry: {
-                  mode: "resume" as const,
-                  recordId: created.recordId,
-                  instruction:
-                    "Try again with the same record ID and fields once the record reaches the server.",
-                },
-              };
-            }
+            if (view?.membership === true)
+              throw new Error(joinedCopyRefusal("Adding a Collection record", view));
+            return await runCollectionRecordCreation(cliCollectionEdit, input);
           },
         },
         query: async (params) => {
@@ -1252,11 +1104,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // A joined workspace's page changes through its live session on the
           // server, as its editor does, and the server decides again.
           const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true && shareViewWriteLevel(view, "somewhere") !== "edit") {
-            throw new Error(
-              needsEdit("Editing a page", view, shareViewWriteLevel(view, "somewhere")),
-            );
-          }
+          if (view?.membership === true) throw new Error(joinedCopyRefusal("Editing a page", view));
           return await liveDocuments.editDocument({
             ...(allowLossySourceSha256 ? { allowLossySourceSha256 } : {}),
             workspaceId: workspace.workspaceId,
@@ -1270,11 +1118,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               }
               ask?.assertCurrent();
               if (ask && resolved !== path) throw Error("This page moved. Select it again.");
-              // An existing page takes the level at its current path.
-              if (view?.membership === true) {
-                const level = shareViewWriteLevel(view, { path: resolved });
-                if (level !== "edit") throw new Error(needsEdit("Editing a page", view, level));
-              }
               const source = await lossyNoteText(workspace.rootPath, resolved);
               ask?.assertCurrent();
               if (
@@ -1300,29 +1143,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // anything exists.
           if (startsWithFrontmatter(markdown)) throw new Error(FRONTMATTER_REFUSAL);
           const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true) {
-            const level = shareViewWriteLevel(view, { path });
-            if (level !== "edit") throw new Error(needsEdit("Adding a page", view, level));
-            const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
-            if (
-              folder !== "" &&
-              dependencies.joinedPages.role(workspace.workspaceId) !== "admin" &&
-              !(await dependencies.joinedPages.folderHoldsFile(workspace.workspaceId, folder))
-            ) {
-              throw new Error(
-                "Only admins add a page in a new folder. Put it in a folder that has a page.",
-              );
-            }
-            return {
-              path: await withPhysicalWorkspaceOperation(
-                workspace.workspaceId,
-                async (operation) => {
-                  operation.assertCurrent();
-                  return await dependencies.joinedPages.create(operation.workspace, path, markdown);
-                },
-              ),
-            };
-          }
+          if (view?.membership === true) throw new Error(joinedCopyRefusal("Adding a page", view));
           await writeNewFile(path, "", origin, "documents");
           try {
             await liveDocuments.editDocument({

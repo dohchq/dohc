@@ -11,7 +11,6 @@ import {
   renderThreadMarkdown,
 } from "./threadMarkdown";
 import { DohcCliError } from "./errors";
-import { MEMBERS_REFUSED, type InvitationEmailAnswer } from "./members";
 import { formatStoredBytes } from "./account";
 
 type GroupsResult = CliResultByVerb["groups"];
@@ -494,111 +493,6 @@ function renderLinkAgents(page: CliResultByVerb["shareAgents"]): string {
   ].join("\n");
 }
 
-const LEVEL_WORDS = { view: "view", comment: "comment", edit: "edit" } as const;
-const ROLE_WORDS = { owner: "Owner", admin: "Admin", member: "Member" } as const;
-const GROUP_LEVEL_LINES = {
-  comment: (name: string) => `Members can post in ${name}.`,
-  view: (name: string) => `Members can read ${name} but not post.`,
-  none: (name: string) => `Members can't see ${name}.`,
-} as const;
-
-// The Members page as lines: who is in the workspace, then invites and
-// removed accounts, each by name and role, with the id the other verbs take last.
-// The owner's id names no one a verb can act on, so its row ends at the email.
-function renderMembers(result: CliResultByVerb["members"]): string {
-  if (result.status === "refused") throw new DohcCliError(MEMBERS_REFUSED);
-  // Agents can't leave, so only a delete finishes with done.
-  if (result.status === "done") return "Message deleted.";
-  if (result.status === "group") {
-    const name = lineSafe(result.name);
-    if (result.level === null)
-      return `${name} has no access of its own: members can ${LEVEL_WORDS[result.memberLevel]}, as everywhere.`;
-    return GROUP_LEVEL_LINES[result.level](name);
-  }
-  const { view, invitation } = result;
-  const row = (person: (typeof view.people)[number]) =>
-    [
-      person.name === null ? null : lineSafe(person.name),
-      person.name === null && person.email !== null ? lineSafe(person.email) : null,
-      person.state === "invited"
-        ? "Invited"
-        : person.state === "removed"
-          ? "Removed"
-          : ROLE_WORDS[person.role],
-      person.name === null || person.email === null ? null : lineSafe(person.email),
-      person.role === "owner" && person.state === "active" ? null : person.memberId,
-    ]
-      .filter((part) => part !== null)
-      .join(" · ");
-  const active = view.people.filter((person) => person.state === "active");
-  const invited = view.people.filter((person) => person.state === "invited");
-  const removed = view.people.filter((person) => person.state === "removed");
-  return [
-    `${lineSafe(view.workspaceName) || "This workspace"}: members can ${LEVEL_WORDS[view.memberLevel]}.`,
-    ...(view.inviteLink === null
-      ? []
-      : [
-          view.inviteLink.enabled && view.inviteLink.url
-            ? `Invite link: ${view.inviteLink.url}`
-            : "Invite link: off",
-        ]),
-    "",
-    ...active.map(row),
-    ...(invited.length
-      ? ["", "Invites (each joins when they sign in with that address)", ...invited.map(row)]
-      : []),
-    ...(removed.length ? ["", "Removed (dohc members let-back-in <id>)", ...removed.map(row)] : []),
-    ...(view.folderRules ?? []).flatMap(({ folders, members, people }) => [
-      "",
-      ...folders.map(({ path, state }) => {
-        const display = lineSafe(path) || "/";
-        if (state === "marker-missing") {
-          return `${display} · marker missing (save the rule again to restore its marker)`;
-        }
-        return `${display} · ${state.replace("-", " ")}`;
-      }),
-      `  Members: ${members ?? "none"}`,
-      ...people.map(({ email, level }) => `  ${lineSafe(email)}: ${level}`),
-    ]),
-    ...(view.brokenMarkers?.length
-      ? [
-          "",
-          "Hidden folders (access marker problem)",
-          ...view.brokenMarkers.map(({ path, reason }) => {
-            const display = lineSafe(path) || "/";
-            const detail =
-              reason === "duplicate-marker"
-                ? "duplicate .dohc-access files — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
-                : reason === "unreadable-marker"
-                  ? "unreadable .dohc-access file — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
-                  : reason === "unknown-rule"
-                    ? "unknown rule in .dohc-access — remove with `dohc members remove-folder-marker <folder>` (removing may restore member visibility)"
-                    : "two active rules conflict on this folder — clear one rule";
-            return `  ${display} · ${detail}`;
-          }),
-        ]
-      : []),
-    ...(invitation ? ["", invitationLine(invitation)] : []),
-  ].join("\n");
-}
-
-function invitationLine(answer: InvitationEmailAnswer): string {
-  switch (answer.invitationEmail) {
-    case "sent":
-      return "Emailed the invitation.";
-    case "unavailable":
-      return "No email sent: this server does not send email. Tell them to sign in to dohc with that address.";
-    case "recent":
-      return "No email sent: dohc already tried to email this invitation in the last minute. Wait a minute before trying again.";
-    case "limit": {
-      const { sent, limit, windowHours } = answer.invitationEmailLimit;
-      return `No email sent: ${sent} of ${limit} invitation emails used in the last ${windowHours} ${windowHours === 1 ? "hour" : "hours"}. Tell them to sign in to dohc with that address.`;
-    }
-    case "failed":
-      return "The invite stands, but dohc could not send the email. Run the same invite again to retry.";
-  }
-}
-
 const LIVE_REASON_WORDS = {
   "document-unavailable": "file moved or removed",
   "workspace-changed": "workspace changed",
@@ -686,8 +580,6 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
       return JSON.stringify(result, null, 2);
     case "shareAgents":
       return renderLinkAgents(result as CliResultByVerb["shareAgents"]);
-    case "members":
-      return renderMembers(result as CliResultByVerb["members"]);
     case "shareDisconnect":
       return `Disconnected ${(result as CliResultByVerb["shareDisconnect"]).connectionId}`;
     case "shareCanvas":
@@ -1098,51 +990,6 @@ ${rotated.endpointUrl}`;
       if (!graph.complete) lines.push("More connections exist than fit in one answer.");
       return lines.join("\n") || "No connections in this workspace.";
     }
-    case "memberAppsList": {
-      const list = result as CliResultByVerb["memberAppsList"];
-      const lines = list.apps.map((app) =>
-        [
-          app.publicationId,
-          lineSafe(app.name),
-          app.kind === "workspace" ? "official" : `by ${lineSafe(app.authorName ?? "a member")}`,
-          ...(app.url ? [app.url] : []),
-        ].join(" · "),
-      );
-      if (list.membersCanShare !== undefined)
-        lines.push(`Members can share apps: ${list.membersCanShare ? "on" : "off"}`);
-      if (list.nextCursor) lines.push(`More apps: --cursor ${list.nextCursor}`);
-      return lines.join("\n") || "No apps in this workspace.";
-    }
-    case "memberAppInspect": {
-      const app = result as CliResultByVerb["memberAppInspect"];
-      return [
-        `${lineSafe(app.name)} by ${lineSafe(app.authorName ?? "a member")}`,
-        ...app.collections.flatMap((collection) => [
-          `${lineSafe(collection.name)} (${collection.access})`,
-          ...collection.operations.map(
-            (operation) =>
-              `  ${lineSafe(operation.name)}${operation.readOnly ? "" : " · changes data"}`,
-          ),
-        ]),
-        ...app.source.map((file) => `${lineSafe(file.path)} · ${file.byteLength} bytes`),
-      ].join("\n");
-    }
-    case "memberAppSource": {
-      const file = result as CliResultByVerb["memberAppSource"];
-      return file.text ?? `${lineSafe(file.path)} · ${file.byteLength} bytes, not shown as text`;
-    }
-    case "memberAppShare": {
-      const shared = result as Extract<CliResultByVerb["memberAppShare"], { ok: true }>;
-      return `Shared ${shared.slug} with the workspace's members · ${shared.publicationId}`;
-    }
-    case "memberAppFork":
-      return `Copied into ${lineSafe((result as Extract<CliResultByVerb["memberAppFork"], { ok: true }>).personalApp)} in your Personal app folder`;
-    case "memberAppPromote":
-      return `Copied into ${lineSafe((result as Extract<CliResultByVerb["memberAppPromote"], { ok: true }>).folder)}. Publish it with Review app.`;
-    case "memberAppWithdraw":
-      return `Withdrew ${(result as Extract<CliResultByVerb["memberAppWithdraw"], { ok: true }>).publicationId}`;
-    case "memberAppSharing":
-      return `Members can share apps: ${(result as Extract<CliResultByVerb["memberAppSharing"], { ok: true }>).membersCanShare ? "on" : "off"}`;
     default:
       return JSON.stringify(result, null, 2);
   }

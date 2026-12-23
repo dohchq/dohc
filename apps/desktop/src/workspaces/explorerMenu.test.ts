@@ -92,7 +92,6 @@ describe("a joined workspace", () => {
       const offered = commands({
         kind,
         shareView: { ...joined("edit"), writer: "other" },
-        memberRole: "admin",
         iconable: true,
       });
       for (const id of [
@@ -156,21 +155,16 @@ describe("a selection of several rows", () => {
 
 describe("Home sidebar menus", () => {
   it("strictly narrows Files across every share, role, mount, and selection combination without stray separators", () => {
-    const views: Array<Pick<ExplorerMenuScope, "shareView" | "memberRole">> = [
+    const views: Array<Pick<ExplorerMenuScope, "shareView">> = [
       { shareView: null },
       { shareView: shareView("edit") },
       { shareView: shareView("comment") },
       { shareView: shareView("view") },
       { shareView: shareView(null) },
       { shareView: shareView("edit", true) },
-      { shareView: { access: "edit", ended: false, membership: true }, memberRole: "admin" },
-      { shareView: { access: "edit", ended: false, membership: true }, memberRole: "member" },
       { shareView: { access: "edit", ended: false, membership: true } },
-      { shareView: { access: "comment", ended: false, membership: true }, memberRole: "admin" },
-      {
-        shareView: { access: "edit", ended: false, membership: true, writer: "other" },
-        memberRole: "admin",
-      },
+      { shareView: { access: "comment", ended: false, membership: true } },
+      { shareView: { access: "edit", ended: false, membership: true, writer: "other" } },
     ];
     for (const view of views) {
       for (const kind of ["root", "folder", "file"] as const) {

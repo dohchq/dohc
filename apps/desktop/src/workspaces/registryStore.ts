@@ -252,11 +252,6 @@ export interface ShareViewIdentity {
   relayUrl?: string;
   // The account that opened this copy. A missing pin cannot verify revocation.
   recipientUserId?: string;
-  // A membership's role as the relay last named it, so menus and the window
-  // know it before the next check, and the owner's workspace id that Members
-  // routes name. Neither grants anything; the relay decides every action.
-  role?: "admin" | "member";
-  membersWorkspaceId?: string;
   // A joined workspace's reach as the relay last listed it: the level of each
   // folder where a rule changes it, and the two signatures the pull compares.
   // Replaced whole, so the gates never see half of an old set

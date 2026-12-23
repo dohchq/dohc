@@ -761,6 +761,9 @@ messages it wrote there, and an agent that gives no name deletes none. The refus
 the Room is shared or dohc couldn't check it. Posts in the canvas's Group outside the Room's chat
 work as before.
 
+MCP's `dohc_delete_message` is owner-only everywhere. dohc refuses a Room's run, an automation,
+and a caller it can't identify while either works or a private question is open.
+
 dohc reads sharing from what this computer last listed. After it pulls changes, or while it can't
 tell, a request waits until dohc lists who can read the canvas again. While agents wait, a home
 runs one check at a time, each with one listing, and only a listing no pull overlapped wakes them.

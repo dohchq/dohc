@@ -5,8 +5,6 @@ import { workspaceCreateOffers, type ShareViewWriteScope } from "../../workspace
 export interface CommandContext {
   // The share view this workspace is, or null for an ordinary workspace.
   shareView: ShareViewWriteScope | null;
-  // A joined workspace's role, as the relay last named it.
-  memberRole?: "admin" | "member";
   activeDocumentKind: string | null;
   activeDocumentShareable: boolean;
   pinnedApps: readonly { root: string; label: string }[];
@@ -15,18 +13,14 @@ export interface CommandContext {
 
 export const COMMAND_AVAILABILITY = {
   always: (_context: CommandContext) => true,
-  workspaceWritable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView, context.memberRole).write,
-  folderCreatable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView, context.memberRole).folder,
+  workspaceWritable: (context: CommandContext) => workspaceCreateOffers(context.shareView).write,
+  folderCreatable: (context: CommandContext) => workspaceCreateOffers(context.shareView).folder,
   collectionCreatable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView, context.memberRole).collection,
+    workspaceCreateOffers(context.shareView).collection,
   activeSourceToggle: (context: CommandContext) =>
     context.activeDocumentKind === "markdown" || context.activeDocumentKind === "html",
   activeShareable: (context: CommandContext) => context.activeDocumentShareable,
   localWorkspace: (context: CommandContext) => context.shareView === null,
-  membersWorkspace: (context: CommandContext) =>
-    context.shareView === null || context.shareView.membership === true,
   updateAvailable: (context: CommandContext) => context.updateStatus === "available",
   updateReady: (context: CommandContext) => context.updateStatus === "ready",
   pinnedApp: (context: CommandContext, id: PinnedAppCommandId) =>
@@ -238,7 +232,7 @@ export const COMMAND_ROWS = {
   },
   "show-chats": {
     label: "Open Chats",
-    availability: "membersWorkspace",
+    availability: "localWorkspace",
     group: "Views",
     icon: "message-circle",
     keywords: ["messages", "channels", "discussion"],
@@ -266,18 +260,10 @@ export const COMMAND_ROWS = {
   },
   "show-sharing": {
     label: "Open Sharing",
-    availability: "membersWorkspace",
+    availability: "localWorkspace",
     group: "Views",
     icon: "share",
     keywords: ["shares", "links", "members"],
-  },
-  "workspace-apps": {
-    label: "Workspace apps…",
-    availability: "membersWorkspace",
-    capabilityId: "app.member.list",
-    group: "Views",
-    icon: "app-window",
-    keywords: ["apps", "members", "shared", "review"],
   },
   "open-home": {
     label: "Open Home",

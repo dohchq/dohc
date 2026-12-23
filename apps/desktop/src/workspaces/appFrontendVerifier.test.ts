@@ -9,7 +9,6 @@ import {
 } from "@dohc/security-contract/dataset";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { type AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
-import type { AppReadiness } from "@dohc/cli/app-publication";
 import {
   createDiagnosticScrubber,
   createDryRunAppHost,
@@ -255,8 +254,6 @@ describe("verifyLocalAppFrontend", () => {
         operationSource: WORKSHOP_BACKEND,
         active: true,
       }),
-      hasLocalPublication: async () => true,
-      workspacePublication: vi.fn(),
       verificationPublication: vi.fn(),
       runBrowser,
     });
@@ -401,8 +398,6 @@ describe("verifyLocalAppFrontend", () => {
           operationSource: WORKSHOP_BACKEND,
           active: true,
         }),
-        hasLocalPublication: async () => true,
-        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser: async (browserInput: AppFrontendBrowserVerifyInput) => {
           const started = await browserInput.startSession();
@@ -672,19 +667,10 @@ describe("createDryRunAppHost", () => {
     ),
   });
 
-  it("stops before the app starts when a seed step fails, and a member seeds only with actions they hold", async () => {
+  it("stops before the app starts when a seed step fails", async () => {
     const controller = new AbortController();
     const { candidate, files: built } = await prepare(controller.signal);
-    const member = {
-      memberId: "m1",
-      collections: [
-        { datasetId: WORKSHOP_REVISION.datasetId, access: "edit", operations: ["listBookings"] },
-      ],
-    } as unknown as AppReadiness["members"][number];
-    const open = (
-      seed: NonNullable<Parameters<typeof createDryRunAppHost>[0]["seed"]>,
-      asMember?: typeof member,
-    ) =>
+    const open = (seed: NonNullable<Parameters<typeof createDryRunAppHost>[0]["seed"]>) =>
       createDryRunAppHost({
         candidate: readOnly(candidate),
         files: built,
@@ -694,7 +680,6 @@ describe("createDryRunAppHost", () => {
         signal: controller.signal,
         assertCurrent: () => {},
         seed,
-        ...(asMember ? { member: asMember } : {}),
       });
     await expect(open([{ kind: "invoke", operation: "nope" }])).rejects.toThrow(
       'Seed step 1: "nope" is not an action that adds or changes rows.',
@@ -708,9 +693,6 @@ describe("createDryRunAppHost", () => {
         { kind: "invoke", operation: "bookSeat", input: { name: "Bo", seats: 5 } },
       ]),
     ).rejects.toThrow("Seed step 2: All 8 seats are booked.");
-    await expect(
-      open([{ kind: "invoke", operation: "bookSeat", input: { seats: 1 } }], member),
-    ).rejects.toThrow('Seed step 1: This member cannot run "bookSeat".');
     await expect(open([{ kind: "record", fields: { Name: "Ada" } }])).rejects.toThrow(
       "Seed step 1: This app has no document Collection to add records to.",
     );
@@ -735,8 +717,6 @@ describe("createDryRunAppHost", () => {
         compileDataset: (src, path) => compileDatasetOperations(src, path),
         datasetRuntime: {},
         approvedArtifacts: async () => approved,
-        hasLocalPublication: async () => true,
-        workspacePublication: vi.fn(),
         verificationPublication: vi.fn(),
         runBrowser,
       },

@@ -228,7 +228,6 @@ async function harness(history?: OperationHistory) {
   });
 
   let sharedScope: ShareViewWriteScope | null = null;
-  let memberRole: "admin" | "member" | undefined;
   registerOperations<typeof explorerMenuOperations, Event, Operation>(
     {
       handle: registerHandler,
@@ -239,7 +238,6 @@ async function harness(history?: OperationHistory) {
     explorerMenuOperations,
     createExplorerMenuIpc<Event, Workspace, Operation>({
       sharedViewOf: () => sharedScope,
-      memberRoleOf: () => memberRole,
       ensureOwnedProjectionCurrent: repair,
       shell: { showItemInFolder: reveal },
       platform: "linux",
@@ -288,9 +286,6 @@ async function harness(history?: OperationHistory) {
     },
     setAllowCachedListings: (allowed: boolean) => {
       allowCachedListings = allowed;
-    },
-    setMemberRole: (role: "admin" | "member" | undefined) => {
-      memberRole = role;
     },
   };
 }

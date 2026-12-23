@@ -13,7 +13,6 @@ import { createNamedAppMaterialResolver, createPhoneAppMaterialResolver } from "
 import { createAppDiscovery } from "./appDiscovery";
 import type { AppLaunchConfig } from "./appLaunchConfig";
 import { parsePublicEditRelease, type PublicEditRelease } from "@dohc/security-contract";
-import { createNamedAppsClient, NAMED_APPS_API } from "./namedApps";
 import { createNamedCanvasesClient, NAMED_CANVASES_API } from "./namedCanvases";
 import {
   createNamedCollectionAttachmentsClient,
@@ -23,7 +22,7 @@ import {
 import { createNamedCollectionsClient, NAMED_COLLECTIONS_API } from "./namedCollections";
 import { createNamedRecipientChatClient } from "./namedRecipientChat";
 import { createNamedRecipientDocumentsClient } from "./namedRecipientDocuments";
-import { createWorkspaceJoinClient } from "./workspaceJoin";
+import { createWorkspaceListClient } from "./workspaceList";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -63,7 +62,7 @@ import {
 } from "./namedLiveBrowserClient";
 import { createNamedLiveTicketClient } from "./namedLiveTicketClient";
 import { namedAccountCookie } from "./namedAccountCookie";
-import { createMemberLiveClient } from "./memberLiveClient";
+import { createOwnerLiveClient } from "./ownerLiveClient";
 import { createLinkLiveClient } from "./linkLiveClient";
 import { linkRefusalBody, parseLinkRefusal } from "@dohc/security-contract/link-refusal";
 import { linkChatRefusalBody, opaqueLinkRefusal as refused } from "./linkRefusal";
@@ -90,8 +89,8 @@ import { servePersonalMcp } from "./personalMcp";
 import { createPersonalAgentClient } from "./personalAgentClient";
 import { createPersonalLiveClient } from "./personalLiveClient";
 import { COLLECTION_WRITES_PATH, MAX_COLLECTION_WRITE_ENVELOPE_BYTES } from "./collectionWrites";
-import { JOIN_PATH, viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
-import { WORKSPACES_API } from "../viewer/src/joinWire";
+import { viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
+import { WORKSPACES_API } from "../viewer/src/workspacesWire";
 import { canvasInvitationPathShareId } from "@dohc/workspace-contracts/deep-links";
 import { serveCanvasInvitationPage } from "./canvasInvitationPage";
 import { serveWorkLinkPage } from "./workLinkPage";
@@ -215,20 +214,19 @@ interface DirectLinkCaller {
 type McpLinkCaller = AgentCaller | DirectLinkCaller;
 
 /**
- * A person's account in a browser, reading a workspace through the same view
- * routes as a link: a member names their grant, the owner names their
- * workspace. The relay finds the person from the account cookie.
+ * A workspace's owner in a browser, reading it through the same view routes as
+ * a link. The relay finds the person from the account cookie.
  */
-interface MemberCaller {
-  account: "member" | "owner";
+interface OwnerCaller {
+  account: "owner";
   id: string;
   cookie: string;
 }
 
-type LinkCaller = BrowserSession | McpLinkCaller | MemberCaller;
+type LinkCaller = BrowserSession | McpLinkCaller | OwnerCaller;
 
-/** The view routes' session token for a member's grant or an owner's workspace. */
-const ACCOUNT_SESSION = /^(member|owner)\.([A-Za-z0-9_.:-]{1,256})$/u;
+/** The view routes' session token for an owner's workspace. */
+const ACCOUNT_SESSION = /^owner\.([A-Za-z0-9_.:-]{1,256})$/u;
 
 /**
  * The limits' identity for a caller's link. An agent's MCP request reads the
@@ -1131,15 +1129,6 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
-  const namedApps = namedBrowserSessionLimits
-    ? createNamedAppsClient({
-        relayUrl,
-        publicOrigin: accountAuth!.publicOrigin,
-        exchangeKey: relayExchangeKey!,
-        limits: namedBrowserSessionLimits,
-        fetchRelay,
-      })
-    : undefined;
   const namedCanvases = namedBrowserSessionLimits
     ? createNamedCanvasesClient({
         relayUrl,
@@ -1149,8 +1138,8 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
-  const memberLive = namedBrowserSessionLimits
-    ? createMemberLiveClient({
+  const ownerLive = namedBrowserSessionLimits
+    ? createOwnerLiveClient({
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
@@ -1158,8 +1147,8 @@ export function createShareWebApplication({
         fetchRelay,
       })
     : undefined;
-  const workspaceJoin = namedBrowserSessionLimits
-    ? createWorkspaceJoinClient({
+  const workspaceList = namedBrowserSessionLimits
+    ? createWorkspaceListClient({
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
@@ -1351,8 +1340,8 @@ export function createShareWebApplication({
     return { discriminator, token, session, staleCookie: false };
   }
 
-  // An account's view request: the member or owner token, the account cookie, and never another site.
-  function readMember(request: Request): MemberCaller | null {
+  // An owner's view request: the owner token, the account cookie, and never another site.
+  function readOwner(request: Request): OwnerCaller | null {
     const token =
       request.headers.get(LINK_SESSION_HEADER) ??
       new URL(request.url).searchParams.get("session") ??
@@ -1360,9 +1349,7 @@ export function createShareWebApplication({
     const session = ACCOUNT_SESSION.exec(token);
     if (!accountAuth || !relayExchangeKey || !session || !fromThisSite(request)) return null;
     const cookie = namedAccountCookie(request.headers.get("cookie"), accountAuth.publicOrigin);
-    return cookie
-      ? { account: session[1] as MemberCaller["account"], id: session[2]!, cookie }
-      : null;
+    return cookie ? { account: "owner", id: session[1]!, cookie } : null;
   }
 
   function readSession(request: Request) {
@@ -1797,7 +1784,7 @@ export function createShareWebApplication({
         }
       : member
         ? {
-            authorization: `${member.account === "owner" ? "DohcOwner" : "DohcMember"} ${member.id}`,
+            authorization: `DohcOwner ${member.id}`,
             cookie: member.cookie,
             origin: accountAuth?.publicOrigin ?? "",
             "x-dohc-relay-exchange-key": relayExchangeKey ?? "",
@@ -2468,16 +2455,11 @@ export function createShareWebApplication({
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
-    if (
-      pathname === "/api/live/member-open" ||
-      pathname === "/api/live/member-ready" ||
-      pathname === "/api/live/owner-open"
-    ) {
+    if (pathname === "/api/live/owner-open") {
       mark(pathname);
-      if (pathname === "/api/live/owner-open" && (!memberLive || !namedLiveTickets))
+      if (!ownerLive || !namedLiveTickets)
         return jsonResponse({ ok: false, code: "live_hosting_unsupported" }, { status: 409 });
-      if (!memberLive) return refused();
-      const result = await memberLive(request);
+      const result = await ownerLive(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
@@ -2508,13 +2490,6 @@ export function createShareWebApplication({
       });
     }
 
-    if (pathname === NAMED_APPS_API) {
-      mark(pathname);
-      if (!namedApps) return refused();
-      const result = await namedApps(request);
-      return response(result.body, { status: result.status, headers: result.headers });
-    }
-
     if (pathname === NAMED_CANVASES_API) {
       mark(pathname);
       if (!namedCanvases) return refused();
@@ -2529,22 +2504,17 @@ export function createShareWebApplication({
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
-    if (
-      pathname === "/api/members/join-preview" ||
-      pathname === "/api/members/join" ||
-      pathname === WORKSPACES_API
-    ) {
+    if (pathname === WORKSPACES_API) {
       mark(pathname);
-      if (!workspaceJoin) return refused();
-      const result = await workspaceJoin(request);
+      if (!workspaceList) return refused();
+      const result = await workspaceList(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
-    // The invite link page. Its token stays after `#` and never reaches here.
-    // The workspaces page lists what the signed-in account can open.
-    if (request.method === "GET" && (pathname === JOIN_PATH || pathname === WORKSPACES_PATH)) {
+    // The workspaces page lists what the signed-in account owns.
+    if (request.method === "GET" && pathname === WORKSPACES_PATH) {
       mark(pathname);
-      if (!workspaceJoin) return refused();
+      if (!workspaceList) return refused();
       return serveViewer(pathname, request);
     }
 
@@ -2966,8 +2936,7 @@ export function createShareWebApplication({
       )
         mark(pathname);
       else if (pathname.startsWith("/api/view/blob/")) mark("/api/view/blob/:sha256");
-      const authenticated =
-        agentCallers.get(request) ?? readMember(request) ?? readSession(request);
+      const authenticated = agentCallers.get(request) ?? readOwner(request) ?? readSession(request);
       if (!authenticated || request.method !== "GET") return refused();
       if (pathname === "/api/view/meta") {
         // The share's answer says whether the link has a channel, so a lost one is retryable.

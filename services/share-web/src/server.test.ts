@@ -1148,14 +1148,12 @@ describe("share-web HTTP compression, BREACH allowlist, Undici proxy safety, and
       ["GET", "/bootstrap"],
       ["POST", "/api/live/named-ticket"],
       ["POST", "/api/live/link-ticket"],
-      ["POST", "/api/live/member-open"],
       ["POST", "/api/live/owner-open"],
       ["POST", "/api/live/named-session"],
       ["GET", `/api/view/blob/${"a".repeat(64)}`],
       // Static viewer routes pre-compress inside serveViewer instead of dynamic response buffering.
       ["GET", "/s"],
       ["GET", "/s/assets/index-AbC12_-9.js"],
-      ["GET", "/join"],
       ["GET", "/workspaces"],
     ] as const) {
       expect(check(method, path), `DENY ${method} ${path}`).toBe(false);

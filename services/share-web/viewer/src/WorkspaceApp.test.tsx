@@ -198,13 +198,6 @@ function server(
     // Each wake read's answer, in turn. The last one repeats.
     wakes?: unknown[][];
     collections?: Array<{ datasetId: string; name: string }>;
-    apps?: Array<{
-      publicationId: string;
-      name: string;
-      kind: "workspace" | "member";
-      authorName: string | null;
-      url: string;
-    }>;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
@@ -504,13 +497,6 @@ function server(
         });
       }
       return jsonResponse({ ok: false, error: "not found" }, 404);
-    }
-    if (url.pathname === "/api/named/apps") {
-      return jsonResponse({
-        ok: true,
-        workspaceId: "ws-1",
-        apps: options.apps ?? [],
-      });
     }
     throw Error(`Unexpected request ${url.pathname}`);
   });
@@ -848,7 +834,7 @@ describe("deleting a Group message", () => {
     await settle(() => dialog()?.querySelector('[role="alert"]') !== null);
     const alert = dialog()!.querySelector('[role="alert"]')!;
     expect(alert.textContent).toBe(
-      "dohc could not delete the message. It is gone, or your role does not let you delete it.",
+      "dohc could not delete the message. It is gone, or you can't delete it.",
     );
     expect(alert.classList.contains("chat-delete-error")).toBe(true);
     expect(alert.querySelector(".icon")).not.toBeNull();
@@ -957,40 +943,14 @@ describe("the owner's page", () => {
 });
 
 describe("workspace Collections and Apps", () => {
-  it("lists and opens Collections and links reachable Apps in the sidebar for both members and owners", async () => {
-    const fetch = server({
+  it("lists and opens Collections in the owner's sidebar", async () => {
+    server({
       level: "edit",
       session: "owner.ws-1",
       collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
-      apps: [
-        {
-          publicationId: "a".repeat(64),
-          name: "Tracker",
-          kind: "workspace",
-          authorName: null,
-          url: `/s/apps/ws-1/${"a".repeat(64)}`,
-        },
-        {
-          publicationId: "b".repeat(64),
-          name: "Calc",
-          kind: "member",
-          authorName: "Ben",
-          url: `/s/apps/ws-1/${"b".repeat(64)}`,
-        },
-      ],
     });
     await render({ kind: "owner", workspaceId: "ws-1" });
-    await settle(() => text().includes("Tasks") && text().includes("Calc · by Ben"));
-
-    // Owner requests pass workspaceId.
-    const appCall = fetch.mock.calls.find(
-      ([input]) => new URL(String(input), "https://share.test").pathname === "/api/named/apps",
-    );
-    expect(JSON.parse(String(appCall?.[1]?.body))).toEqual({ workspaceId: "ws-1" });
-
-    // App links point to /s/apps/<workspaceId>/<publicationId>.
-    const links = [...container.querySelectorAll<HTMLAnchorElement>("#workspace-files a")];
-    expect(links.map((a) => a.getAttribute("href"))).toContain(`/s/apps/ws-1/${"b".repeat(64)}`);
+    await settle(() => text().includes("Tasks"));
 
     // Clicking a Collection opens CollectionTable in the main panel, suppresses the file badge and unrelated file comments.
     await click("Tasks");
@@ -999,16 +959,10 @@ describe("workspace Collections and Apps", () => {
     await click("Comments");
     await settle(() => text().includes("Choose a file to read or add comments."));
 
-    // Dirty Collection draft guards Sign out and App navigation with DiscardDraft.
+    // A dirty Collection draft guards Sign out with DiscardDraft.
     await click("New record");
     await settle(() => container.querySelector("form.named-create-form") !== null);
     await click("Sign out");
-    await settle(() => container.querySelector("dialog") !== null);
-    await click("Keep reviewing");
-    const appLink = container.querySelector<HTMLAnchorElement>(
-      `a[href="/s/apps/ws-1/${"b".repeat(64)}"]`,
-    )!;
-    act(() => appLink.click());
     await settle(() => container.querySelector("dialog") !== null);
     await click("Keep reviewing");
   });
