@@ -5206,10 +5206,9 @@ fn validate_migration_order_uncached(migrations: &[Migration]) -> Result<(), Sto
 /// older build keeps opening every other store. Opening a store never applies
 /// one, and its absence is not a pending migration.
 ///
-/// Large files are unfinished, and a build that knows an id opens the store.
-/// One that cannot yet keep a large file out of sync must not, so the change
-/// that lets a person store one gives this entry its released id. Every build
-/// before it then refuses the store and asks for an update.
+/// A released id and its SQL stay as they are. Development builds before
+/// `v2-large-files` could not keep a large file out of sync, so they knew it by
+/// another id and refuse a store that has it.
 static OPTIONAL_MIGRATIONS: &[Migration] = &[LARGE_FILES];
 
 const LARGE_FILES: Migration = Migration {
@@ -5219,7 +5218,7 @@ const LARGE_FILES: Migration = Migration {
     sets_user_version: None,
 };
 
-const LARGE_FILES_MIGRATION_ID: &str = "unreleased-large-files";
+const LARGE_FILES_MIGRATION_ID: &str = "v2-large-files";
 
 fn optional_migration(id: &str) -> Option<&'static Migration> {
     OPTIONAL_MIGRATIONS
@@ -5250,9 +5249,15 @@ fn refuse_changed_optional(
     Ok(())
 }
 
-/// Add the large-file tables and their ledger row, once.
-pub(crate) fn enable_large_files(conn: &mut Connection, now_ms: i64) -> Result<(), StorageError> {
-    if load_completed_ledger_checksums(conn)?.contains_key(LARGE_FILES_MIGRATION_ID) {
+/// Let this store hold files too large for one row, in the caller's
+/// transaction. An older build then refuses the whole store and asks for an
+/// update, so call this only once the person has agreed to that. Safe to
+/// repeat.
+pub fn enable_large_files_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now_ms: i64,
+) -> Result<(), StorageError> {
+    if load_completed_ledger_checksums(tx)?.contains_key(LARGE_FILES_MIGRATION_ID) {
         return Ok(());
     }
     let ctx = MigrationContext {
@@ -5262,7 +5267,7 @@ pub(crate) fn enable_large_files(conn: &mut Connection, now_ms: i64) -> Result<(
         ..MigrationContext::current(now_ms)
     };
     let checksum = migration_checksum(LARGE_FILES.sql);
-    apply_transactional(conn, &LARGE_FILES, &checksum, &ctx, &crate::NoFaults).map(drop)
+    apply_migration(tx, &LARGE_FILES, &checksum, &ctx)
 }
 
 /// The refusal for a store a newer build migrated, or `None`. The ledger must

@@ -1268,6 +1268,25 @@ impl ActorHandle {
         .await
     }
 
+    /// Whether the store takes in large files, and those in the active version.
+    pub async fn large_files(
+        &self,
+        workspace_id: String,
+    ) -> Result<(bool, Vec<String>), RuntimeError> {
+        self.run(move |store, _| {
+            if !store.read_with(dohc_engine_storage::has_large_file_tables)? {
+                return Ok((false, Vec::new()));
+            }
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let mut paths = store.read_with(|conn| {
+                dohc_engine_storage::large_file_paths(conn, &workspace_id, &version.version_id)
+            })?;
+            paths.sort_unstable();
+            Ok((true, paths))
+        })
+        .await
+    }
+
     /// Every captured path with its content identity, for seeding a fresh
     /// files-layer manifest on workspace (re)open (deleted-while-closed
     /// files must retire against the seed, never survive an empty baseline).
@@ -2269,6 +2288,11 @@ fn capture_ingest_binary_on_store(
         return Err(RuntimeError::Cancelled);
     }
     let outcome = store.write_with(faults, |tx| {
+        // The first large file changes the store for good, so that commits only
+        // with the file itself.
+        if input.track_large {
+            dohc_engine_storage::enable_large_files_in_tx(tx, input.now_ms)?;
+        }
         let hold = capture_file_holds::pin_in(tx, &input.workspace_id, &input.path)?;
         let mut pinned = std::borrow::Cow::Borrowed(input);
         if let Some(hold) = &hold {

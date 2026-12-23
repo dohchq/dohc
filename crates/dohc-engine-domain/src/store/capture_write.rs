@@ -2975,6 +2975,8 @@ pub fn captures_large_file(
     )?)
 }
 
+pub const LARGE_FILE_REPLACES_SYNCED: &str = "a large file cannot replace a file that syncs";
+
 /// Refuse to track a file that History already has untracked. Sync may have
 /// sent its versions, and a tracked file stays on this computer.
 pub(crate) fn refuse_tracking_recorded_file(
@@ -2986,7 +2988,7 @@ pub(crate) fn refuse_tracking_recorded_file(
         && !dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
     {
         return Err(DomainError::InvalidInput {
-            reason: "a large file cannot replace a file that syncs",
+            reason: LARGE_FILE_REPLACES_SYNCED,
         });
     }
     Ok(())

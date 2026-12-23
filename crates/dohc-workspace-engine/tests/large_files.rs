@@ -1,9 +1,9 @@
 //! A file tracked past the capture cap, through the real folder scan, History,
-//! undo and version switches. Nothing in dohc turns this on yet, so each test
-//! enables it in the store while dohc is closed.
+//! undo and version switches. Nothing in the app asks for this yet.
 use crate::capture_after_switch::{Home, WS, sha};
-use crate::common::wait_for_undo_placement;
-use dohc_engine_domain::{CaptureIngestBinary, RenameTextFile, VersionedTextStore};
+use crate::common::{call_with_busy_retry, request, wait_for_undo_placement};
+use dohc_engine_domain::{RenameTextFile, VersionedTextStore};
+use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_storage::{EngineStore, FILE_PART_BYTES, NoFaults, StorageError, TxnOutcome};
 use dohc_engine_testkit::engine_db_path;
 use serde_json::json;
@@ -53,33 +53,120 @@ async fn home_with_film() -> Home {
     home
 }
 
-/// Place the film in the folder and track it.
+/// Put the film in the folder, where the scan leaves it alone, and track it.
 pub(crate) async fn track_film(home: &mut Home) {
     save(home, FILM, &content(1)).await;
-    home.close().await;
-    let mut store = store(home);
-    store.enable_large_files(1).unwrap();
-    VersionedTextStore::new(&mut store)
-        .capture_ingest_binary(
-            &CaptureIngestBinary {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                path: FILM.into(),
-                bytes: content(1),
-                metadata_origin: "capture".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-                claim_foreign_head: true,
-                track_large: true,
-            },
-            &NoFaults,
-        )
+    let tracked = home.call("files.trackLarge", track(FILM, true)).await;
+    assert_eq!(tracked["byteLength"], LARGE);
+    home.look().await;
+}
+
+fn track(path: &str, upgrade: bool) -> serde_json::Value {
+    json!({"path": path, "upgrade": upgrade})
+}
+
+/// Why dohc refuses to track `path`.
+async fn refusal(home: &Home, path: &str, upgrade: bool) -> String {
+    home.try_call("files.trackLarge", track(path, upgrade))
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tracking_a_large_file_changes_the_store_once_it_can_be_kept() {
+    let home = Home::new().await;
+    save(&home, FILM, &content(1)).await;
+    save(&home, "small.mov", b"\xffsmall").await;
+    save(&home, "grown.mov", b"\xffsmall").await;
+    save(&home, "grown.mov", &content(1)).await;
+    save(&home, "notes.md", &vec![b'a'; LARGE]).await;
+    // One whose growth no scan has seen.
+    save(&home, "synced.mov", b"\xffsmall").await;
+    std::fs::write(home.root().join("synced.mov"), content(1)).unwrap();
+    // The other side of a conflict, as dohc names it.
+    std::fs::write(home.root().join("film.mov.1.conflict"), content(1)).unwrap();
+    for folder in [".env", "renders"] {
+        std::fs::create_dir(home.root().join(folder)).unwrap();
+        std::fs::write(home.root().join(folder).join(FILM), content(1)).unwrap();
+    }
+    std::fs::write(
+        home.root().join(".dohc/files.toml"),
+        "[[rule]]\npath = \"renders/film.mov\"\ntracked = false\n",
+    )
+    .unwrap();
+    std::fs::File::create(home.root().join("long.mov"))
+        .unwrap()
+        .set_len(64 * MIB + 1)
         .unwrap();
-    drop(store);
-    home.reopen().await;
+    let too_large = format!(
+        "large-file-too-large: limit {} bytes, observed {} bytes",
+        64 * MIB,
+        64 * MIB + 1
+    );
+    for (path, upgrade, reason) in [
+        (FILM, false, "large-files-not-enabled"),
+        ("gone.mov", true, "large-file-missing"),
+        ("notes.md", true, "large-file-is-text"),
+        ("long.mov", true, &too_large),
+        ("small.mov", true, "large-file-syncs"),
+        ("synced.mov", true, "large-file-replaces-synced"),
+        (".env/film.mov", true, "large-file-excluded"),
+        ("renders/film.mov", true, "large-file-excluded"),
+        ("film.mov.1.conflict", true, "large-file-excluded"),
+    ] {
+        let refused = refusal(&home, path, upgrade).await;
+        assert!(
+            refused.contains(&format!("{reason:?}")),
+            "{path}: {refused}"
+        );
+    }
+    let limit = 64 * MIB;
+    assert_eq!(
+        home.call("files.large", json!({})).await,
+        json!({"enabled": false, "limitBytes": limit, "paths": []})
+    );
+
+    home.call("files.trackLarge", track(FILM, true)).await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(1))));
+    // The next one needs no agreement, and tracking twice changes nothing.
+    save(&home, "second.mov", &content(2)).await;
+    for path in ["second.mov", FILM] {
+        home.call("files.trackLarge", track(path, false)).await;
+    }
+    assert_eq!(
+        home.call("files.large", json!({})).await,
+        json!({"enabled": true, "limitBytes": limit, "paths": [FILM, "second.mov"]})
+    );
+    save(&home, FILM, &content(3)).await;
+    assert_eq!(head(&home, "main", FILM), Some(sha(&content(3))));
+    // History let go of this one when it grew, so it can start again as large.
+    home.call("files.trackLarge", track("grown.mov", false))
+        .await;
+    assert_eq!(head(&home, "main", "grown.mov"), Some(sha(&content(1))));
+}
+
+/// A share someone else owns opens without a folder scan, so no later change
+/// to a large file there would be recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_share_does_not_take_in_a_large_file() {
+    let mut home = Home::new().await;
+    save(&home, FILM, &content(1)).await;
+    home.close().await;
+    let params = json!({
+        "rootDir": home.root().to_string_lossy(), "workspaceId": WS,
+        "captureMode": "none", "projectCollections": true,
+    });
+    let opened = call_with_busy_retry(
+        &home.transport,
+        RequestContext::unbounded(),
+        request(1, "workspace.open", None, params),
+    )
+    .await
+    .unwrap();
+    home.handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    let refused = refusal(&home, FILM, true).await;
+    assert!(refused.contains("Forbidden"), "{refused}");
+    assert_eq!(home.call("files.large", json!({})).await["enabled"], false);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
