@@ -798,7 +798,8 @@ export function parseStoredAnyShareSelectorJson(
 // aliases, so replay must reject the same rows instead of serving a spelling
 // the current endpoint will never contain.
 export function pathVisibleThroughShare(selector: ShareSelector, path: string): boolean {
-  return visibleSharePath(selector, path) === path;
+  const visible = visibleSharePath(selector, path);
+  return visible !== null && visible === path;
 }
 
 // Whether a share that names its paths can never show `path`, by the same
