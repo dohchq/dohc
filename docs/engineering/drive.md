@@ -143,6 +143,9 @@ Do these steps before the configuration and the first start. The configuration n
 
 1. **Provider:** Create a Neon project in AWS us-east-1 with Postgres 17, a database for Drive only, and a role that owns it.
 2. **Provider:** Use the project's direct endpoint as `DOHC_POSTGRES_HOST`, not the pooled endpoint, whose host name contains `-pooler`.
+   The pooled endpoint can drop the setting that makes a confirmed account change wait for storage.
+   Leave `synchronous_commit` at `on`. Neon reports `fsync` as `off` and `synchronous_standby_names` as `walproposer`, and the release accepts only that pair with `fsync` off.
+   See [Keep accounts in an external Postgres](../how-to/self-host.md#keep-accounts-in-an-external-postgres) for what the release does with other values.
 3. **Operator:** Install Neon's CA file on the server. `drive.mjs` requires root as its owner and mode 0644:
 
    ```sh

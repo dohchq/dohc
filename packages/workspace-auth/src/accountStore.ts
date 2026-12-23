@@ -8,6 +8,9 @@ export class AccountStoreMismatch extends Error {
   }
 }
 
+/** The database can lose an account change after confirming it, and this connection can't prevent that. */
+export class AccountStoreUnsafe extends Error {}
+
 /** The change is committed on this database, but its required copy may lack it. It is not rolled back. */
 class AccountChangeUnconfirmed extends Error {
   readonly code = "ACCOUNT_CHANGE_UNCONFIRMED";
@@ -94,12 +97,49 @@ export async function checkAccountStore(client: ClientBase, namespace: string | 
   }
 }
 
+// Every value but off puts a commit on the database's own disk before confirming it.
+const STORED_COMMITS = ["local", "remote_write", "on", "remote_apply"];
+
+/**
+ * Makes this connection's commits wait until they are stored, or refuses the database.
+ * A connection sees a server-wide fsync change only when it opens, so stop the services before changing it.
+ */
+export async function requireStoredCommits(client: ClientBase): Promise<void> {
+  const query = async (text: string) => {
+    const config: QueryConfig & { query_timeout: number } = { text, query_timeout: 5000 };
+    return (await client.query(config)).rows[0];
+  };
+  const found = await query(`SELECT current_setting('synchronous_commit') AS mode,
+    current_setting('fsync') AS fsync, current_setting('synchronous_standby_names') AS standbys`);
+  // Neon runs without fsync: a commit waits for a quorum of its log keepers, as if for a standby.
+  // local skips that wait. Another standby's own storage can't be checked from here.
+  const neon = found?.fsync === "off" && found.standbys === "walproposer";
+  if (found?.fsync !== "on" && !neon) {
+    throw new AccountStoreUnsafe(
+      "The account database has fsync off, so it can lose account changes it has confirmed. " +
+        "Turn fsync on, run sync on the database's host, then start the services again.",
+    );
+  }
+  const stored = neon ? STORED_COMMITS.slice(1) : STORED_COMMITS;
+  // Raise off only as far as this database's own disk. on would also wait for a standby that may be down.
+  const wanted = stored.includes(found.mode) ? found.mode : neon ? "on" : "local";
+  // Setting even a value that is already safe stops a later configuration reload from lowering it.
+  const held = await query(`SELECT set_config('synchronous_commit', '${wanted}', false) AS mode`);
+  if (held?.mode !== wanted) {
+    throw new AccountStoreUnsafe(
+      "The account database did not accept a safe synchronous_commit, so it can lose account changes it has confirmed. " +
+        "Set synchronous_commit to on for the account database's role, then start the services again.",
+    );
+  }
+}
+
 // pg-pool awaits this hook before handing out a new direct connection. An endpoint
 // change can happen after startup. Stop the service on a definite mismatch.
 export function accountStoreGuard(
   namespace: string | undefined,
   fatal: (message: string) => never,
 ) {
+  let refused = false;
   return async (client: ClientBase) => {
     refuseUnconfirmedCommits(client);
     // A role, database or connection string can hide warnings, and with them the cancelled wait.
@@ -113,6 +153,17 @@ export function accountStoreGuard(
     } catch (error) {
       if (!(error instanceof AccountStoreMismatch)) throw error;
       fatal(error.message);
+    }
+    try {
+      await requireStoredCommits(client);
+      refused = false;
+    } catch (error) {
+      // Callers log little or nothing of a failed connection, and some retry every second.
+      if (error instanceof AccountStoreUnsafe && !refused) {
+        refused = true;
+        console.error(error.message);
+      }
+      throw error;
     }
   };
 }

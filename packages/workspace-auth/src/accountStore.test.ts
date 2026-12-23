@@ -28,6 +28,34 @@ function message(type: string, body = Buffer.alloc(0)): Buffer {
   return Buffer.concat([head, body]);
 }
 
+/** One row of text values, as Postgres answers a SELECT. */
+function row(values: Record<string, string>): Buffer {
+  const count = Buffer.alloc(2);
+  count.writeInt16BE(Object.keys(values).length);
+  const fields = Object.keys(values).map((name) => {
+    const type = Buffer.alloc(18);
+    type.writeInt32BE(25, 6);
+    type.writeInt16BE(-1, 10);
+    return Buffer.concat([Buffer.from(`${name}\0`), type]);
+  });
+  const cells = Object.values(values).map((value) => {
+    const size = Buffer.alloc(4);
+    size.writeInt32BE(value.length);
+    return Buffer.concat([size, Buffer.from(value)]);
+  });
+  return Buffer.concat([
+    message("T", Buffer.concat([count, ...fields])),
+    message("D", Buffer.concat([count, ...cells])),
+  ]);
+}
+
+/** Reports settings that store every commit. */
+function settings(sql: string): Buffer {
+  if (sql.includes("set_config")) return row({ mode: "on" });
+  if (sql.includes("'fsync'")) return row({ mode: "on", fsync: "on", standbys: "" });
+  return Buffer.alloc(0);
+}
+
 /** Speaks just enough of the Postgres protocol to finish any statement and warn after the ones `warn` names. */
 async function postgres(warn: (sql: string) => Record<string, string> | null): Promise<Pool> {
   const sockets = new Set<Socket>();
@@ -51,7 +79,12 @@ async function postgres(warn: (sql: string) => Record<string, string> | null): P
         : Buffer.alloc(0);
       const tag = `${sql.trim().split(/\s/)[0]!.toUpperCase()} 1\0`;
       socket.write(
-        Buffer.concat([message("C", Buffer.from(tag)), notice, message("Z", Buffer.from("I"))]),
+        Buffer.concat([
+          settings(sql),
+          message("C", Buffer.from(tag)),
+          notice,
+          message("Z", Buffer.from("I")),
+        ]),
       );
     };
     socket.on("data", (bytes) => {
