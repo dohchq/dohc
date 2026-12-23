@@ -21,6 +21,7 @@ import { useRequestSequence } from "../useRequestSequence";
 import { useColorScheme } from "../useColorScheme";
 import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
+import { isPathTaken } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import {
@@ -260,6 +261,13 @@ export function CanvasInk(props: Props) {
     return () => window.clearTimeout(timer);
   }, [creation, unavailable, retryKey]);
   const creations = useRequestSequence([workspaceId, path, ctx.versionEpoch]);
+  const closed = useRef(false);
+  useLayoutEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
   async function createDrawing(marks: ElementSnapshot[]) {
     const token = creations.next();
     setCreation("creating");
@@ -279,7 +287,8 @@ export function CanvasInk(props: Props) {
         setCreation("failed");
         ctx.report("Couldn’t save the first mark. Try again.", error);
       }
-      return false;
+      // A closed canvas has another drawing by now, so trying again can't help.
+      return closed.current && isPathTaken(error);
     } finally {
       doc.destroy();
       if (creations.isCurrent(token)) ctx.refresh();
@@ -306,21 +315,15 @@ export function CanvasInk(props: Props) {
   const [storing, setStoring] = useState(false);
   const unsaved = storing || (!!first && !session && creation !== "idle" && creation !== "opened");
   const saving = making && !(creation === "created" && unavailable && retryKey >= 4);
-  const cantOpen = unsaved && creation === "created" && !session && !saving && !engine.opening;
+  const cantOpen = unsaved && exists && !session && !saving && !engine.opening;
   const tellUnsaved = useEffectEvent(props.onUnsaved);
   const saveFirst = useEffectEvent(async () => {
     if (first && !exists && !(await firstMarks(first, true)))
       throw Error("Couldn’t save the first marks.");
   });
-  const closed = useRef(false);
-  useLayoutEffect(() => {
-    closed.current = false;
-    return () => {
-      closed.current = true;
-    };
-  }, []);
   // An exit or a version change waits for what is only here, and stops if it
-  // can't be saved. If the canvas closes first, its marks still wait to be saved.
+  // can't be saved. If the canvas closes with no file made, its marks still wait
+  // for one.
   useLayoutEffect(() => {
     if (!unsaved) return;
     let waiting = true;
@@ -329,7 +332,7 @@ export function CanvasInk(props: Props) {
     const unregister = registerPendingEditorDraft(
       () => waiting,
       async () => {
-        if (cantOpen) throw Error("The first drawing couldn’t open.");
+        if (cantOpen && !closed.current) throw Error("The first drawing couldn’t open.");
         await saveFirst();
         if (closed.current) waiting = false;
         else await saved.promise;
@@ -355,6 +358,8 @@ export function CanvasInk(props: Props) {
   });
   if (session && editorFor.session !== session)
     setEditorFor({ session, key: editorFor.session ? editorFor.key + 1 : editorFor.key });
+  // So does the drawing that follows a deleted one, before its first mark.
+  else if (!exists && editorFor.session) setEditorFor({ session: null, key: editorFor.key + 1 });
   const editor = useRef<DrawingEditorHandle>(null);
   const [ready, setReady] = useState<number>();
   // Hold the editor's drawing on screen until the picture has caught up with it.

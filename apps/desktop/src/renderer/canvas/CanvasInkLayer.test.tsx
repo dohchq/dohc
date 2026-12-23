@@ -31,6 +31,7 @@ vi.mock("./drawingRender", () => ({
 }));
 const editor = vi.hoisted(() => ({
   props: null as unknown,
+  mounted: 0,
   flush: vi.fn(),
   selected: { ids: new Set<string>() } as ReturnType<DrawingEditorHandle["selected"]>,
 }));
@@ -42,7 +43,10 @@ vi.mock("./DrawingEditor", () => ({
       selected: () => editor.selected,
     }));
     const { onReady } = props;
-    useEffect(() => onReady(), []);
+    useEffect(() => {
+      editor.mounted += 1;
+      onReady();
+    }, []);
     return <div className="cv-draw" />;
   },
 }));
@@ -616,6 +620,46 @@ it("still holds an exit for a first drawing whose canvas closed before it was sa
   expect(hasPendingEditorDrafts()).toBe(false);
 });
 
+it("lets an exit go once a closed canvas's first drawing has its file, though it couldn't open", async () => {
+  engine.refusal = "Another device is saving this file.";
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect(hasPendingEditorDrafts()).toBe(true);
+  await act(async () => unmount());
+  expect(hasPendingEditorDrafts()).toBe(false);
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("lets an exit go once a closed canvas has another drawing", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  await act(async () => unmount());
+  expect(hasPendingEditorDrafts()).toBe(true);
+  vi.mocked(ctx.report).mockClear();
+  files.create.mockRejectedValue(
+    Object.assign(Error("EEXIST: file already exists"), { code: "EEXIST" }),
+  );
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("holds an exit when a file found for the first marks can't open", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  const { rerender } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  engine.refusal = "Another device is saving this file.";
+  rerender(<Stage placements={[stock]} exists active />);
+  await act(async () => expect(await settlePendingEditorDrafts()).toBe(false));
+  engine.refusal = null;
+  rerender(<Stage placements={[]} exists active />);
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
 it("starts a new drawing after the one made here is deleted outside dohc", async () => {
   const { rerender } = render(<Stage placements={[]} exists={false} active />);
   await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
@@ -624,10 +668,15 @@ it("starts a new drawing after the one made here is deleted outside dohc", async
   rerender(<Stage placements={[stock]} exists={false} active />);
   expect(files.create).toHaveBeenCalledOnce();
   rerender(<Stage placements={[stock]} exists active />);
+  const { mounted } = editor;
   rerender(<Stage placements={[stock]} exists={false} active />);
+  // An empty editor, which stays for every mark made before the new file opens.
+  expect(editor.mounted).toBe(mounted + 1);
   expect((editor.props as DrawingEditorProps).session).toBeNull();
   expect((editor.props as DrawingEditorProps).writable).toBe(true);
   expect(screen.queryByRole("status")).toBeNull();
   await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([arrow], true)));
   expect(files.create).toHaveBeenCalledTimes(2);
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  expect(editor.mounted).toBe(mounted + 1);
 });
