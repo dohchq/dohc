@@ -20,40 +20,51 @@ export type KeptVersionsNotice = {
 };
 
 // One refresh files at most one notice for the versions it can open and one
-// for the files it can't, however many files the owner changed.
+// for the files it can't, however many files changed. The words name nobody:
+// the newer version can be the owner's, another person's, or an earlier change
+// of this person's own coming back.
 export function keptVersionsNotices(edits: readonly KeptShareEdit[]): KeptVersionsNotice[] {
   const text = edits.filter((edit) => !edit.binary);
   const binary = edits.filter((edit) => edit.binary);
   const notices: KeptVersionsNotice[] = [];
-  const [first] = text;
-  if (first && text.length === 1)
+  if (text.length === 1)
     notices.push({
-      message: `${
-        first.removed
-          ? `The owner moved or removed ${nameOf(first.path)} after you changed it.`
-          : `The owner changed ${nameOf(first.path)} after you did.`
-      } Your version is kept in History.`,
+      message: `${whatHappened(text)} Your version is kept in History.`,
       opens: { label: "Open your version", edits: text },
     });
-  else if (first)
+  else if (text.length > 1)
     notices.push({
-      message: `The owner changed ${text.length} files after you did. Your versions are kept in History.`,
+      message: `${whatHappened(text)} Your versions are kept in History.`,
       paths: text.map((edit) => edit.path),
       opens: { label: "Open your versions", edits: text },
     });
-  const [image] = binary;
-  if (image)
-    notices.push(
-      binary.length === 1
-        ? {
-            message: `The owner changed ${nameOf(image.path)} after you did. Their file replaced yours.`,
-          }
-        : {
-            message: `The owner changed ${binary.length} files after you did. Their files replaced yours.`,
-            paths: binary.map((edit) => edit.path),
-          },
-    );
+  if (binary.length > 0)
+    notices.push({
+      message: whatHappened(binary),
+      ...(binary.length > 1 ? { paths: binary.map((edit) => edit.path) } : {}),
+    });
   return notices;
+}
+
+function whatHappened(edits: readonly KeptShareEdit[]): string {
+  const [first] = edits;
+  if (first && edits.length === 1)
+    return first.removed
+      ? `${nameOf(first.path)} was moved or removed after you changed it.`
+      : `A newer version of ${nameOf(first.path)} replaced yours.`;
+  return edits.some((edit) => edit.removed)
+    ? `${edits.length} files you changed were replaced, moved or removed.`
+    : `Newer versions of ${edits.length} files replaced yours.`;
+}
+
+// Two shared folders can hold files of the same name.
+function FileName(props: { path: string }) {
+  const folder = dirnameOf(props.path);
+  return (
+    <>
+      {nameOf(props.path)} {folder ? <span className="text-muted">in {folder}</span> : null}
+    </>
+  );
 }
 
 function KeptVersion(props: {
@@ -70,15 +81,12 @@ function KeptVersion(props: {
     read.value && !("status" in read.value) ? (read.value.moment?.afterText ?? null) : null;
   return (
     <section
-      aria-label={`Your version of ${nameOf(edit.path)}`}
+      aria-label={`Your version of ${edit.path}`}
       className="flex min-h-0 min-w-0 flex-1 flex-col"
     >
       <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line px-4 py-2">
         <p className="m-0 min-w-0 truncate text-[13px] text-ink" title={edit.path}>
-          {nameOf(edit.path)}
-          {dirnameOf(edit.path) ? (
-            <span className="text-muted"> in {dirnameOf(edit.path)}</span>
-          ) : null}
+          <FileName path={edit.path} />
         </p>
         {text !== null ? (
           <CopyButton
@@ -111,7 +119,7 @@ function KeptVersion(props: {
 }
 
 /**
- * The person's own versions of shared files, whole, after the owner's replaced
+ * The person's own versions of shared files, whole, after newer ones replaced
  * them. A shared window has no History of its own to open.
  */
 export function KeptVersionsDialog(props: {
@@ -160,9 +168,9 @@ export function KeptVersionsDialog(props: {
                     aria-current={candidate === edit || undefined}
                     title={candidate.path}
                     onClick={() => setChosen(candidate.momentId)}
-                    className={`w-full truncate px-3 py-1.5 text-left text-[13px] ${candidate === edit ? "bg-selected text-ink" : "text-muted hover:bg-hover hover:text-ink"}`}
+                    className={`w-full px-3 py-1.5 text-left text-[13px] ${candidate === edit ? "bg-selected text-ink" : "text-ink hover:bg-hover"} wrap-anywhere`}
                   >
-                    {nameOf(candidate.path)}
+                    <FileName path={candidate.path} />
                   </button>
                 </li>
               ))}

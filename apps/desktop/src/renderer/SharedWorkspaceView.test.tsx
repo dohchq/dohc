@@ -2002,7 +2002,7 @@ describe("moving widgets on a received canvas", () => {
   });
 });
 
-describe("when the owner's version replaced an unsent edit", () => {
+describe("when a newer version replaced an unsent edit", () => {
   const texts: Record<string, string> = { "moment-plan": "My plan", "moment-trip": "My trip" };
   const plan = { path: "docs/Plan.md", momentId: "moment-plan" };
   const trip = { path: "docs/Trip.md", momentId: "moment-trip" };
@@ -2032,7 +2032,7 @@ describe("when the owner's version replaced an unsent edit", () => {
     openWith([plan]);
     fireEvent.click(await screen.findByRole("button", { name: "Open your version" }));
     expect(notices()).toContain(
-      "The owner changed Plan.md after you did. Your version is kept in History.",
+      "A newer version of Plan.md replaced yours. Your version is kept in History.",
     );
     expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
     expect(screen.getByRole("dialog", { name: "Your version" })).toBeTruthy();
@@ -2055,11 +2055,11 @@ describe("when the owner's version replaced an unsent edit", () => {
     openWith([plan, trip]);
     fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
     expect(notices()).toContain(
-      "The owner changed 2 files after you did. Your versions are kept in History.",
+      "Newer versions of 2 files replaced yours. Your versions are kept in History.",
     );
     expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
     const dialog = screen.getByRole("dialog", { name: "Your versions" });
-    fireEvent.click(within(dialog).getByRole("button", { name: "Trip.md" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Trip.md in docs" }));
     await waitFor(() =>
       expect(screen.getByTestId("kept-version-text").textContent).toBe("My trip"),
     );
@@ -2067,19 +2067,46 @@ describe("when the owner's version replaced an unsent edit", () => {
 
   it("offers nothing to open for a file History can't show", async () => {
     openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true }]);
+    await waitFor(() => expect(notices()).toContain("A newer version of logo.png replaced yours."));
+    expect(screen.queryByRole("button", { name: /Open your version/ })).toBeNull();
+  });
+
+  it("tells files of the same name apart by their folder", async () => {
+    openWith([plan, { path: "notes/Plan.md", momentId: "moment-trip" }]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
+    const dialog = await screen.findByRole("dialog", { name: "Your versions" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Plan.md in notes" }));
+    expect(
+      await screen.findByRole("region", { name: "Your version of notes/Plan.md" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId("kept-version-text").textContent).toBe("My trip"),
+    );
+  });
+
+  it("doesn't say a file was replaced when it is gone", async () => {
+    openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true, removed: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain("logo.png was moved or removed after you changed it."),
+    );
+    expect(notices()).not.toContain("replaced");
+    expect(notices()).not.toContain("History");
+  });
+
+  it("says what happened when some of several files are gone", async () => {
+    openWith([plan, { ...trip, removed: true }]);
     await waitFor(() =>
       expect(notices()).toContain(
-        "The owner changed logo.png after you did. Their file replaced yours.",
+        "2 files you changed were replaced, moved or removed. Your versions are kept in History.",
       ),
     );
-    expect(screen.queryByRole("button", { name: /Open your version/ })).toBeNull();
   });
 
   it("says when the file is gone from its place", async () => {
     openWith([{ ...plan, removed: true }]);
     await waitFor(() =>
       expect(notices()).toContain(
-        "The owner moved or removed Plan.md after you changed it. Your version is kept in History.",
+        "Plan.md was moved or removed after you changed it. Your version is kept in History.",
       ),
     );
   });

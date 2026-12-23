@@ -370,8 +370,8 @@ function View(props: SharedWorkspaceViewProps) {
     (edits: readonly KeptShareEdit[]) => {
       for (const { message, paths, opens } of keptVersionsNotices(edits))
         reportShellFailure({
-          // Nothing was lost: the owner's version is the share's, and the
-          // person's own stays in History.
+          // The newer version is the share's now, and the person's own text
+          // stays in History.
           tone: "warning",
           message,
           identity: `kept-edits:${opens ? "text" : "binary"}:${edits.map((edit) => edit.momentId).join(" ")}`,
