@@ -796,7 +796,11 @@ it("pauses a mounted Room for an upload refresh, never for a reset or a stale Gr
     channelName: layout.channelName,
     canvasTitle: layout.title,
   };
-  const listings = () => ({ files: data.state(views.files), chats: data.state(views.chats) });
+  const listings = () => ({
+    files: data.state(views.files),
+    chats: data.state(views.chats),
+    canvas: data.state(views.canvas(id, "a")),
+  });
   const mounted = () => roomBinding(pin, model.snapshot(), listings());
   const markerRead = deferred<Answer>();
   server.on("POST", prefix + "readText", () => markerRead.promise, read(layout));
@@ -831,6 +835,102 @@ it("pauses a mounted Room for an upload refresh, never for a reset or a stale Gr
   close();
   data.stop();
 });
+
+it.each<[string, Answer]>([
+  ["offline", "offline"],
+  ["busy", { status: 503 }],
+])("keeps an open Room usable while the server is %s, until a refusal", async (_how, down) => {
+  const { open, server } = fixture();
+  const { data, model, rows, close } = open("owner", async () => {});
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const pin = {
+    workspaceId: data.workspaceId,
+    instance: data.instance,
+    canvasId: id,
+    groupId: group.id,
+    roomId: group.channelWireId,
+    channelName: layout.channelName,
+    canvasTitle: layout.title,
+  };
+  let object = "a";
+  const listings = () => ({
+    files: data.state(views.files),
+    chats: data.state(views.chats),
+    canvas: data.state(views.canvas(id, object)),
+  });
+  const mounted = () => roomBinding(pin, model.snapshot(), listings());
+  const seen = new Set<unknown>();
+  const stop = model.subscribe(() => seen.add(mounted() && "kept"));
+  const drop = () => {
+    for (const call of ["listFiles", "groupsFull", "readText"])
+      server.on("POST", prefix + call, down);
+  };
+
+  // One canvas's own read fails, then every read, then they answer one at a time.
+  server.on("POST", prefix + "readText", down);
+  await data.refresh(views.canvas(id, "a"));
+  expect(rows()[0]?.status).toBe("error");
+  expect(mounted()).toEqual(pin);
+  drop();
+  await model.refresh();
+  expect(model.snapshot().status).toBe("error");
+  expect(mounted()).toEqual(pin);
+  // A Room that isn't open yet still waits for the server.
+  expect(roomBinding(pin, model.snapshot())).toBeNull();
+  server.on("POST", prefix + "groupsFull", chats(group));
+  await data.refresh(views.chats);
+  server.on("POST", prefix + "listFiles", files());
+  await data.refresh(views.files);
+  server.on("POST", prefix + "readText", read(layout));
+  await model.refresh();
+  await expect.poll(() => model.snapshot().status).toBe("ready");
+  expect(mounted()).toEqual(pin);
+  expect([...seen]).toEqual(["kept"]);
+  stop();
+
+  // A refusal is an answer, whatever else fails.
+  drop();
+  server.on("POST", prefix + "groupsFull", { status: 403 });
+  await model.refresh();
+  expect(mounted()).toBeNull();
+  server.on("POST", prefix + "groupsFull", chats({ ...group, archived: true }));
+  await data.refresh(views.chats);
+  expect(mounted()).toBeNull();
+
+  // So is one about the canvas itself, while the file list still fails.
+  server.on("POST", prefix + "groupsFull", chats(group));
+  await data.refresh(views.chats);
+  expect(mounted()).toEqual(pin);
+  for (const answer of [
+    { status: 403 },
+    read({ ...layout, deleted: true }),
+    read({ ...layout, roomId: "other" }),
+    op({ ok: false, reason: "not-found" }),
+  ]) {
+    server.on("POST", prefix + "readText", answer);
+    await data.refresh(views.canvas(id, "a"));
+    expect(data.state(views.files).problem).not.toBeNull();
+    expect(mounted()).toBeNull();
+    server.on("POST", prefix + "readText", read(layout));
+    await data.refresh(views.canvas(id, "a"));
+    expect(mounted()).toEqual(pin);
+  }
+
+  // A replaced file whose first read goes unanswered says nothing yet.
+  server.on("POST", prefix + "readText", down);
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  object = "b";
+  server.on("POST", prefix + "groupsFull", down);
+  await model.refresh();
+  await expect.poll(() => listings().canvas.problem).not.toBeNull();
+  expect(listings().canvas.value).toBeNull();
+  expect(model.snapshot().status).toBe("error");
+  expect(mounted()).toEqual(pin);
+  close();
+  data.stop();
+});
+
 const change = (cursor: number, changed: object): Answer => ({
   status: 200,
   body: { ok: true, cursor: `0.${cursor}.0`, changed },

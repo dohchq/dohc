@@ -49,7 +49,13 @@ describe("phone canvas overview", () => {
     expect(selectedCanvas([locked, ready], null)).toBe(ready);
     expect(selectedCanvas([locked, ready], "other")).toBe(locked);
     expect(selectedCanvas([], null)).toBeUndefined();
-    const home = { status: "ready" as const, workspaceId: "home", instance: 1, canvases: [ready] };
+    const home = {
+      status: "ready" as const,
+      workspaceId: "home",
+      instance: 1,
+      canvases: [ready],
+      problem: null,
+    };
     expect(roomBinding(pin, home)).toEqual({ ...pin, canvasTitle: "Plan" });
     const renamed = { ...ready, layout: { ...ready.layout, title: "Lisbon" } };
     expect(roomBinding(pin, { ...home, canvases: [renamed] })?.canvasTitle).toBe("Lisbon");
