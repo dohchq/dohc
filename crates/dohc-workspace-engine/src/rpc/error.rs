@@ -416,7 +416,7 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
             return WireError::new(ErrorCode::Overloaded, "relay-server-busy");
         }
         // The desktop tells the server's fault, which may pass, from its own.
-        RuntimeError::Relay(RelayError::ServerInternal) => {
+        RuntimeError::Relay(RelayError::ServerInternal | RelayError::HttpStatus(500..=599)) => {
             return WireError::new(ErrorCode::Internal, "relay-server-internal");
         }
         RuntimeError::Relay(RelayError::OriginDiverged) => {
@@ -965,7 +965,7 @@ mod tests {
             ),
             (
                 RuntimeError::Relay(RelayError::HttpStatus(502)),
-                "workspace operation failed",
+                "relay-server-internal",
                 "engine: internal refusal: INTERNAL relay-http-status-502",
             ),
             (

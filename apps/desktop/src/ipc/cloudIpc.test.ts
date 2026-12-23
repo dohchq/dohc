@@ -1,5 +1,5 @@
 import { ownActorPresentation } from "../workspaces/actorPresentation";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { resolve } from "node:path";
 import { mkdir, readdir, symlink } from "node:fs/promises";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -148,7 +148,9 @@ async function harness() {
     envelopeJson: "existing-envelope",
     etag: "a".repeat(64),
   }));
-  const uploadKeyEnvelope = vi.fn(async () => ({ etag: "b".repeat(64) }));
+  const uploadKeyEnvelope = vi.fn<EngineRelayWorkspaceClient["uploadKeyEnvelope"]>(async () => ({
+    etag: "b".repeat(64),
+  }));
   const relay = {
     claim,
     downloadKeyEnvelope,
@@ -663,6 +665,104 @@ describe("registered cloud handlers", () => {
     expect(h.enroll).toHaveBeenLastCalledWith(
       expect.objectContaining({ resume: false, passphrase: "a new one" }),
     );
+  });
+
+  describe("while the server fails for a moment", () => {
+    const busy = () => Object.assign(new Error("Relay request failed (429)"), { status: 429 });
+    const key = { envelopeJson: "wrapped" };
+    async function failing(step: string, failure: () => Error, times: number) {
+      const h = await harness();
+      const fail = <Args extends unknown[], Result>(
+        mock: Mock<(...args: Args) => Promise<Result>>,
+      ) => {
+        for (let n = 0; n < times; n += 1) mock.mockRejectedValueOnce(failure());
+        return mock;
+      };
+      h.enroll.mockImplementation(async ({ transport }) => {
+        await transport.downloadKeyEnvelope();
+        await transport.uploadKeyEnvelope(key);
+      });
+      h.syncHistory.mockResolvedValue("synced");
+      const steps: Record<string, { mock: { calls: unknown[] } }> = {
+        probe: h.probe,
+        claim: h.claim,
+        "key download": h.downloadKeyEnvelope,
+        "key upload": h.uploadKeyEnvelope,
+      };
+      if (step === "probe") fail(h.probe);
+      if (step === "claim") fail(h.claim);
+      if (step === "key download") fail(h.downloadKeyEnvelope);
+      if (step === "key upload") fail(h.uploadKeyEnvelope);
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      return { ...h, log, failed: steps[step]! };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(["probe", "claim", "key download", "key upload"])(
+      "asks again for the %s and turns sync on",
+      async (step) => {
+        const h = await failing(step, busy, 2);
+        const result = h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+        await vi.runAllTimersAsync();
+        await expect(result).resolves.toMatchObject({ state: "synced" });
+        expect(h.failed.mock.calls).toHaveLength(3);
+        expect(h.uploadKeyEnvelope.mock.calls.every(([sent]) => sent === key)).toBe(true);
+        expect(h.enroll).toHaveBeenCalledOnce();
+        expect(h.workspace.remote).toBeDefined();
+        expect(h.enable).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(["probe", "claim", "key download", "key upload"])(
+      "leaves sync off with the reason when the %s keeps failing",
+      async (step) => {
+        const h = await failing(step, busy, 20);
+        const result = expect(
+          h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+        ).rejects.toThrow(
+          "dohc couldn't turn on sync because relay.example.test is busy. Wait a minute, then turn on sync again.",
+        );
+        await vi.runAllTimersAsync();
+        await result;
+        expect(h.workspace.remote).toBeUndefined();
+        expect(h.enable).not.toHaveBeenCalled();
+        expect(h.sendUp).not.toHaveBeenCalled();
+        expect(h.log).toHaveBeenCalledWith(
+          `[desktop] sync setup stopped: step=${step.split(" ")[0]} error=Error status=429`,
+        );
+      },
+    );
+
+    it.each([
+      [
+        "the window changes workspaces",
+        "Sync setup stopped because this window changed workspaces.",
+      ],
+      ["the person signs out", "you're signed out"],
+      ["the session renews", "another sign-in replaced this session"],
+      ["another account signs in", "another sign-in replaced this session"],
+    ])("stops waiting when %s", async (change, words) => {
+      const h = await failing("claim", busy, 20);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).rejects.toThrow(words);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.claim).toHaveBeenCalledOnce();
+      if (change.startsWith("the window")) h.retireRenderer();
+      if (change.startsWith("the person")) h.cache.clear();
+      if (change.startsWith("the session")) h.cache.set({ ...credentials, token: "renewed" });
+      if (change.startsWith("another")) h.cache.set({ ...credentials, userId: "other" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await result;
+      expect(h.claim).toHaveBeenCalledOnce();
+      expect(h.workspace.remote).toBeUndefined();
+    });
   });
 
   it.each(["remote", "pausedRemote"] as const)(

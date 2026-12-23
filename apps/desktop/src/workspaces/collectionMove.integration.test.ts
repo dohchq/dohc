@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
@@ -20,6 +20,7 @@ import {
   collectionPlace,
   createCollectionsSendUp,
   finishedTransfer,
+  collectionOnAnotherServer,
   sendCollectionsUp,
 } from "./collectionMove";
 import { createLocalDatasetHost } from "./localDatasetHost";
@@ -350,8 +351,15 @@ async function collectionOnThisComputer(
     transferStatus: (datasetId: string) => local.transferStatus(datasetId),
     owner,
     relayHost,
-    sendUp: () =>
-      sendCollectionsUp({ local, ...move, server: async () => move, signal: controller.signal }),
+    local: () => local,
+    sendUp: (setup: Pick<Parameters<typeof sendCollectionsUp>[0], "retry"> = {}) =>
+      sendCollectionsUp({
+        local,
+        ...move,
+        server: async () => move,
+        signal: controller.signal,
+        ...setup,
+      }),
     sendUpOnOpen: (reported: (unsent: Map<string, unknown>) => void) =>
       createCollectionsSendUp({
         open: async () => local,
@@ -575,4 +583,94 @@ it("sends the Collections a full server refused on the next try, and none of the
       }),
     ).toMatchObject({ result: [{ name: `Item ${index + 2}` }] });
   f.controller.abort();
+});
+
+describe("sync setup's send", () => {
+  const importing = (path: string, init: RequestInit) =>
+    init.method === "POST" && path.includes("/imports/");
+  const refused = (status: number) => Object.assign(Error(`refused ${status}`), { status });
+  /** The tries of sync setup without their waits. */
+  const retry = (tries = 3) => ({
+    assertCurrent: async () => {},
+    async run<Result>(request: () => Promise<Result>): Promise<Result> {
+      for (let left = tries; ;) {
+        try {
+          return await request();
+        } catch (error) {
+          if (--left === 0) throw error;
+        }
+      }
+    },
+  });
+
+  it.each([
+    ["refuses it as too many requests", false, refused(429)],
+    ["fails", false, refused(500)],
+    ["keeps it, but its answer and the check after it are lost", true, new TypeError("terminated")],
+  ])("moves a Collection once when the server first %s", async (_what, arrives, failure) => {
+    const uploads: string[] = [];
+    let lost = false;
+    const { sendUp, transferStatus, owner, ownerInvoke, controller } =
+      await collectionOnThisComputer({
+        async relay(path, init, send) {
+          if (lost && init.method === "GET") {
+            lost = false;
+            throw failure;
+          }
+          if (!importing(path, init)) return send(init);
+          uploads.push(path);
+          if (uploads.length > 1) return send(init);
+          lost = true;
+          if (arrives) await send(init);
+          throw failure;
+        },
+      });
+    expect(await sendUp({ retry: retry() })).toEqual(new Map());
+    expect(transferStatus(id(1))?.state).toBe("imported");
+    // Every try carries the same transfer, so the server can only keep it once.
+    expect(new Set(uploads).size).toBe(1);
+    expect(uploads).toHaveLength(arrives ? 1 : 2);
+    expect((await owner.list({ limit: 50 })).datasets.map((list) => list.datasetId)).toEqual([
+      id(1),
+    ]);
+    expect(await ownerInvoke(id(5), "owner-list")).toMatchObject({ result: [{ name: "Owner" }] });
+    controller.abort();
+  });
+
+  it("stops at the first Collection it can't move, and the background send still tries every one", async () => {
+    let down = true;
+    const { addCollection, sendUp, transferStatus, controller } = await collectionOnThisComputer({
+      async relay(path, init, send) {
+        if (down && importing(path, init) && path.includes(id(1))) throw refused(503);
+        return send(init);
+      },
+    });
+    await addCollection(2);
+    expect([...(await sendUp({ retry: retry(2) })).keys()]).toEqual([id(1)]);
+    expect(transferStatus(id(1))?.state).toBe("ready");
+    expect(transferStatus(id(200))).toBeNull();
+
+    expect([...(await sendUp()).keys()]).toEqual([id(1)]);
+    expect(transferStatus(id(200))?.state).toBe("imported");
+    down = false;
+    expect(await sendUp({ retry: retry() })).toEqual(new Map());
+    controller.abort();
+  });
+
+  it("finds a Collection that already started moving to another server", async () => {
+    const { sendUp, local, controller } = await collectionOnThisComputer({
+      async relay(path, init, send) {
+        if (importing(path, init)) throw refused(503);
+        return send(init);
+      },
+    });
+    expect(collectionOnAnotherServer(local(), "https://other.test/")).toBeNull();
+    await sendUp({ retry: retry(1) });
+    expect(collectionOnAnotherServer(local(), "https://relay.test/")).toBeNull();
+    expect(collectionOnAnotherServer(local(), "https://other.test/")).toEqual({
+      datasetId: id(1),
+      host: "relay.test",
+    });
+    controller.abort();
+  });
 });

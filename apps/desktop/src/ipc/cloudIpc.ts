@@ -56,6 +56,12 @@ import {
   type fetchRelayKeyEnvelope,
   type probeRelayWorkspace,
 } from "../workspaces/relayWorkspaceProbe";
+import {
+  createSetupRetry,
+  failureCode,
+  setupStopped,
+  type SetupRetry,
+} from "../workspaces/setupRetry";
 import type { readSyncHistory } from "../workspaces/syncHistory";
 import type {
   readWorkspaceSecretState,
@@ -132,7 +138,11 @@ export function registerCloudIpcHandlers<
   readWorkspaceSecretState: typeof readWorkspaceSecretState;
   readWorkspaceDataKeyForEnrollment: typeof readWorkspaceDataKeyForEnrollment;
   assertWritableWorkspace(workspace: RegistryEntry): void;
-  assertCanStartSync(workspace: RegistryEntry, signal: AbortSignal): Promise<void>;
+  assertCanStartSync(
+    workspace: RegistryEntry,
+    signal: AbortSignal,
+    retry: SetupRetry,
+  ): Promise<void>;
   relayClientForWorkspace(input: {
     workspaceId: string;
     rootPath: string;
@@ -148,7 +158,11 @@ export function registerCloudIpcHandlers<
   ): Promise<void>;
   readSyncHistory: typeof readSyncHistory;
   /** Sends the Collections this computer keeps to the workspace's server, or rejects with why one couldn't go. */
-  sendCollectionsUp(workspace: RegistryEntry, credentials: CloudCredentials): Promise<void>;
+  sendCollectionsUp(
+    workspace: RegistryEntry,
+    credentials: CloudCredentials,
+    retry: SetupRetry,
+  ): Promise<void>;
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
   sendCollectionsUpLater(workspace: RegistryEntry): void;
   usableRoot(rootPath: string): string;
@@ -354,11 +368,13 @@ export function registerCloudIpcHandlers<
     // Once the home is saved as synced, sync is on whatever fails next: the
     // engine tries again by itself, and its status says what it waits for.
     let saved: SyncStatusResult | null = null;
+    // What the log says setup was doing when it stopped.
+    let step = "sign-in";
+    let host = "";
     const status = () => SyncStatusResult.parse(activity.getStatus(input.workspaceId));
     const afterSaving = (error: unknown) =>
       console.error(
-        `[desktop] sync is on for ${input.workspaceId}, but a later step failed:`,
-        error,
+        `[desktop] sync is on, but a later step of its setup failed: ${failureCode(error)}`,
       );
     return withRendererWorkspaceOperation(
       event.sender,
@@ -392,6 +408,25 @@ export function registerCloudIpcHandlers<
           if (!credentials.relayUrl) {
             throw new Error("Sync requires a relay URL.");
           }
+          host = new URL(credentials.relayUrl).host;
+          const retry = createSetupRetry({
+            signal: operation.signal,
+            assertCurrent: async () => {
+              operation.assertCurrent();
+              const token = currentCredentials()?.token;
+              if (token === undefined)
+                throw new Error(
+                  "dohc couldn't turn on sync because you're signed out. Sign in, then turn on sync again.",
+                );
+              // A renewed session ends setup too: its requests still carry the old one.
+              if (token !== credentials.token)
+                throw new Error(
+                  "Sync setup stopped because another sign-in replaced this session.",
+                );
+              await assertExpectedSession();
+              operation.assertCurrent();
+            },
+          });
           assertSyncEnrollmentCredentials(workspace, credentials);
           const relay = {
             baseUrl: credentials.relayUrl,
@@ -410,7 +445,8 @@ export function registerCloudIpcHandlers<
             workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
             activity.isCloudActive?.(workspace.workspaceId) === true;
           if (!keyOnlyUpdate) {
-            await dependencies.assertCanStartSync(workspace, operation.signal);
+            step = "forms";
+            await dependencies.assertCanStartSync(workspace, operation.signal, retry);
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();
@@ -421,23 +457,30 @@ export function registerCloudIpcHandlers<
               workspace.pausedRemote ||
               ["synced", "unknown"].includes(await readSyncHistory(workspace.rootPath))
             ) {
-              await assertServerKeepsWorkspace(
-                (signal) =>
-                  probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
-                { signal: operation.signal },
-              ).catch((error: unknown) => {
-                if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
-                throw new RelayClaimRefusedError(
-                  `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
-                );
-              });
+              step = "probe";
+              await retry
+                .run(() =>
+                  assertServerKeepsWorkspace(
+                    (signal) =>
+                      probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
+                    { signal: operation.signal },
+                  ),
+                )
+                .catch((error: unknown) => {
+                  if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
+                  throw new RelayClaimRefusedError(
+                    `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
+                  );
+                });
             }
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();
-            await daemonRelay.claim();
+            step = "claim";
+            await retry.run(() => daemonRelay.claim());
             operation.assertCurrent();
           }
+          step = "key";
           const sessions = currentEngineSessions();
           if (!sessions) {
             throw new Error("Rust engine workspace sessions are unavailable.");
@@ -460,7 +503,13 @@ export function registerCloudIpcHandlers<
               (workspace.pausedRemote !== undefined ||
                 (workspace.remote !== undefined && input.passphrase === undefined)),
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
-            transport: daemonRelay,
+            transport: {
+              ...daemonRelay,
+              // The same wrapped bytes go again, which the server accepts.
+              uploadKeyEnvelope: (envelope) =>
+                retry.run(() => daemonRelay.uploadKeyEnvelope(envelope)),
+              downloadKeyEnvelope: () => retry.run(() => daemonRelay.downloadKeyEnvelope()),
+            },
             installDataKey: async (unwrapped) =>
               await installWorkspaceDataKey(workspace.rootPath, unwrapped),
           });
@@ -469,9 +518,11 @@ export function registerCloudIpcHandlers<
             // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
             await assertExpectedSession();
             operation.assertCurrent();
-            await sendCollectionsUp(workspace, credentials);
+            step = "collections";
+            await sendCollectionsUp(workspace, credentials, retry);
             await assertExpectedSession();
             operation.assertCurrent();
+            step = "save";
             await setWorkspaceRemote(workspace.workspaceId, {
               serverUrl: credentials.serverUrl,
               ownerUserId: credentials.userId,
@@ -489,7 +540,10 @@ export function registerCloudIpcHandlers<
           return status();
         }),
     ).catch((error: unknown) => {
-      if (!saved) throw error;
+      if (!saved) {
+        console.error(`[desktop] sync setup stopped: step=${step} ${failureCode(error)}`);
+        throw setupStopped(error, { host }) ?? error;
+      }
       afterSaving(error);
       try {
         return status();

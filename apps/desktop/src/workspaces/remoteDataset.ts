@@ -41,6 +41,7 @@ import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHo
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
+import { RelaySessionError } from "../mainChatIpcHandlers";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
 import type {
   createDatasetHost,
@@ -960,7 +961,17 @@ export function createRemoteDatasetTransferTarget(input: {
       } catch (error) {
         signal.throwIfAborted();
         session.assertCurrent();
-        const confirmed = completed(await status(value.transferId, signal).catch(() => null));
+        const confirmed = completed(
+          await status(value.transferId, signal).catch((refusal: unknown) => {
+            // An ended session or lost access says more than the answer that didn't arrive.
+            if (
+              refusal instanceof RelaySessionError ||
+              (refusal instanceof Error && "status" in refusal && refusal.status === 403)
+            )
+              throw refusal;
+            return null;
+          }),
+        );
         if (confirmed) return confirmed;
         throw error;
       } finally {
