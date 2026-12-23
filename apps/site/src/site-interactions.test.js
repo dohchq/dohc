@@ -42,17 +42,23 @@ it("shows Drive availability and a working alternative at the desktop's #drive l
   expect(drive.querySelector('a[href^="https://drive.dohc.computer"]')).toBeNull();
 });
 
-it("reveals the planner's Collection permissions at the workbench", async () => {
+it("opens the runtime example from the garage and returns to the overview", async () => {
   await mount(fixture.querySelector(".garage").hash);
   const bench = document.querySelector(".bench");
-  const access = document.getElementById(bench.getAttribute("aria-controls"));
-  expect(access.hidden).toBe(true);
+  const example = document.getElementById(bench.getAttribute("aria-controls"));
+  expect(example.hidden).toBe(true);
+  expect(bench.getAttribute("aria-expanded")).toBe("false");
   bench.click();
   expect(bench.getAttribute("aria-expanded")).toBe("true");
-  expect(access.hidden).toBe(false);
-  expect(access.textContent).toContain("Expenses");
+  expect(example.hidden).toBe(false);
+  expect([...example.querySelectorAll("dt")].map((term) => term.textContent)).toEqual([
+    "Your agent",
+    "You",
+    "dohc",
+  ]);
+  expect(example.textContent).toContain("stock list");
   bench.click();
-  expect(access.hidden).toBe(true);
+  expect(example.hidden).toBe(true);
   expect(bench.getAttribute("aria-expanded")).toBe("false");
 });
 

@@ -115,7 +115,7 @@
         </div>
         <div class="smoke" aria-hidden="true"><i></i><i></i><i></i></div>
         <i class="headlight" aria-hidden="true"></i>
-        <a class="garage" href="#under-the-hood"><span>App permissions</span></a>
+        <a class="garage" href="#under-the-hood"><span>The dohc runtime</span></a>
       </div>
     </div>
   </section>
@@ -170,28 +170,25 @@
   </section>
 
   <section class="section under" id="under-the-hood" aria-labelledby="under-title">
-    <h2 id="under-title">What can apps see?</h2>
-    <button type="button" class="bench" aria-expanded="false" aria-controls="access">
+    <h2 id="under-title">Your agent builds it.<br>dohc runs it.</h2>
+    <button type="button" class="bench" aria-expanded="false" aria-controls="runtime-example">
       <span class="engine-art">
         <img class="block" src="/inline-six.png" width="248" height="218" alt="Twin-cam engine on a workbench" loading="lazy" decoding="async" />
         <img class="covers" src="/cam-covers.png" width="248" height="218" alt="" loading="lazy" decoding="async" />
         <img class="cat" src="/awake.png" width="26" height="11" alt="" loading="lazy" decoding="async" />
       </span>
-      <span class="btn"><span>Show permissions</span><span>Hide permissions</span></span>
+      <span class="btn"><span>See how it works</span><span>Back to overview</span></span>
     </button>
     <div class="section-head">
-      <div class="ownership">
-        <p class="section-lede">You choose which lists each app can read or edit. Apps can send data they read over the internet.</p>
-      </div>
-      <div id="access" hidden>
-        <p class="section-lede">Trip planner permissions</p>
+      <p class="section-lede runtime-overview">The dohc runtime handles storage, permissions and history on your computer. Your agent can build a checkout app around your stock list without setting up a server.</p>
+      <div id="runtime-example" hidden>
         <dl>
-          <div><dt>Guests</dt><dd>Read and edit</dd></div>
-          <div><dt>Bookings</dt><dd>Read only</dd></div>
-          <div><dt>Expenses</dt><dd>No access</dd></div>
+          <div><dt>Your agent</dt><dd>Builds a Sell button and a rule that stops sales when stock runs out.</dd></div>
+          <div><dt>You</dt><dd>Approve the app’s access to your stock list.</dd></div>
+          <div><dt>dohc</dt><dd>Runs the rule, updates the count and records each sale in History.</dd></div>
         </dl>
       </div>
-      <a href="/docs/app-backend">How permissions work</a>
+      <a href="/docs/app-backend">Connect an app to a list</a>
     </div>
   </section>
 
@@ -332,7 +329,7 @@
 
 </main>
 <nav class="page-tabs" aria-label="On this page">
-  <a href="#lists"><i data-swatch="Paper"></i>Lists</a><a href="#agents"><i data-swatch="Mint"></i>Agents</a><a href="#folder"><i data-swatch="Lakeside"></i>Files</a><a href="#under-the-hood"><i data-swatch="Dusk"></i>Apps</a><a href="#drive"><i data-swatch="Mint"></i>Sharing</a><a href="#ideas"><i data-swatch="Paper"></i>Examples</a><a href="#downloads"><i data-swatch="Lakeside"></i>Download</a>
+  <a href="#lists"><i data-swatch="Paper"></i>Lists</a><a href="#agents"><i data-swatch="Mint"></i>Agents</a><a href="#folder"><i data-swatch="Lakeside"></i>Files</a><a href="#under-the-hood"><i data-swatch="Dusk"></i>Runtime</a><a href="#drive"><i data-swatch="Mint"></i>Sharing</a><a href="#ideas"><i data-swatch="Paper"></i>Examples</a><a href="#downloads"><i data-swatch="Lakeside"></i>Download</a>
 </nav>
 <!-- site-footer -->
 

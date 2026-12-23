@@ -281,7 +281,6 @@ body, .nav.scrolled { transition: background-color .6s; }
   font-weight: 660;
 }
 .section-lede { margin-top: 22px; max-width: 33em; font-size: clamp(17px, 1.46vw, 22px); line-height: 1.5; letter-spacing: -.026em; color: var(--muted); }
-.ownership p + p { margin-top: 16px; color: var(--muted); font-size: clamp(16px, 1.21vw, 18px); letter-spacing: -.018em; }
 .section-head > a {
   display: inline-block;
   color: var(--link);
@@ -360,12 +359,13 @@ body, .nav.scrolled { transition: background-color .6s; }
 .files span { flex: none; font-weight: 450; color: var(--cx-muted); }
 
 /* Under the hood */
-.under { grid-template-rows: auto auto; }
-.under h2 { align-self: end; }
+.under { grid-template-rows: auto 1fr; }
+.under h2 { margin-top: min(2.4vw, 32px); font-size: min(4.8vw, 65px); }
 .under .section-head { align-self: start; }
 .bench {
   position: relative;
   grid-area: 1 / 2 / 3;
+  align-self: start;
   border: 0;
   border-radius: 24px;
   background: none;
@@ -407,11 +407,12 @@ body, .nav.scrolled { transition: background-color .6s; }
 .bench:is(:hover, :focus-visible) .btn { border-color: var(--ink); }
 .bench[aria-expanded=true] .btn span:first-child,
 .bench[aria-expanded=false] .btn span:last-child,
-.under:has(.bench[aria-expanded=true]) .ownership { display: none; }
-#access dl { margin-top: 14px; }
-#access dl div { display: flex; justify-content: space-between; padding-block: 9px; font-size: 16px; border-bottom: 1px solid var(--line); }
-#access dt { font-weight: 600; }
-#access dd { color: var(--muted); }
+.under:has(.bench[aria-expanded=true]) .runtime-overview { display: none; }
+#runtime-example dl { margin-top: 16px; }
+#runtime-example dl div { display: grid; grid-template-columns: 6em 1fr; gap: 12px; padding-block: 10px; font-size: clamp(16px, 1.25vw, 19px); line-height: 1.45; letter-spacing: -.02em; }
+#runtime-example dl div + div { border-top: 1px solid var(--line); }
+#runtime-example dt { font-weight: 600; }
+#runtime-example dd { color: var(--muted); }
 
 /* Sharing */
 .levels { margin-top: 30px; }
@@ -513,6 +514,7 @@ body, .nav.scrolled { transition: background-color .6s; }
   .mini + .link-arrow + .mini { transform: none; }
   :is(.lists, #downloads) .section-head { text-align: left; }
   :is(.lists, #downloads) .section-lede { margin-inline: 0; }
+  .under h2 { margin-top: 0; font-size: min(10.4vw, 52px); }
   .bench { grid-area: auto; margin-bottom: 14px; }
   .folder .section-head { max-width: none; margin-top: 34px; }
   .shelf > img { height: 190px; object-fit: cover; object-position: 78% 50%; border-radius: 22px; }
