@@ -13,6 +13,7 @@ import { PHONE_WORK_REFERENCE_BATCH } from "@dohc/workspace-contracts/phone-read
 import { phonePageUrl } from "@dohc/workspace-contracts/browser-url";
 import type { WorkspaceApps } from "../../apps/appStore";
 import { pageTitle } from "../../home/homeModel";
+import { sameFields } from "../../sameFields";
 import type { SignIn } from "../../server/account";
 import type { Model } from "../../server/api";
 import { requestGenerations } from "../../server/client";
@@ -39,7 +40,7 @@ type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
   data: Pick<
     WorkspaceData,
-    "isOpen" | "instance" | "workspaceId" | "joined" | "state" | "invalidate"
+    "isOpen" | "instance" | "workspaceId" | "joined" | "state" | "save" | "invalidate"
   >;
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
   lists: boolean;
@@ -55,6 +56,8 @@ type Host = {
   }>;
   browserFailure(retry: () => void): void;
   openList(datasetId: string, target: TableTarget): void;
+  /** A widget the server could not be asked about, by its name, with Try again. */
+  openFailed(name: string, retry: () => void): void;
   /** The workspace's Document Collections as last read, for their names. */
   documentCollections(): readonly NamedFolder[] | null;
 };
@@ -91,17 +94,20 @@ function sourceOf(to: WorkDestination, host: Host): Source {
   return { kind: "unavailable" };
 }
 
+/** How many names a workspace keeps, dropping the oldest. A canvas holds tens of widgets. */
+const MAX_NAMES = 2000;
+
 /** One showing of one canvas. Never keep a path, title or publication as authorization to open it. */
 export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const { data, signIn, apps } = host;
   const { workspaceId, instance } = canvas;
-  const live = () =>
-    !closed &&
+  const current = () =>
     !data.joined &&
     data.workspaceId === workspaceId &&
     data.instance === instance &&
     data.isOpen() &&
     signIn.isCurrent();
+  const live = () => !closed && current();
   const work = new Set(workReferences(canvas.cards));
   const references = [...work];
   const cards = new Map(
@@ -138,6 +144,32 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const read = (refs: string[], signal: AbortSignal) =>
     readWorkReferences(signIn.client, workspaceId, refs, signal, "canvas").catch(() => null);
 
+  /** What each reference was last called. It shows until the server answers, and never decides what opens. */
+  const names = () => data.state(views.widgetNames).value;
+
+  /** Shows what the server answered, and keeps its name for the next showing. */
+  function answered(found: Readonly<Record<string, WorkDestination>>, refs: readonly string[]) {
+    const saved = names();
+    const next = { ...saved };
+    for (const ref of refs) {
+      const to = found[ref] ?? null;
+      const source = sourceOf(to, host);
+      targets.set(ref, to);
+      shown.set(ref, source);
+      if (to === null) delete next[ref];
+      else if ("name" in source && source.kind !== "browser") {
+        const { kind, name } = source;
+        const before = next[ref];
+        if (before?.kind !== kind || before.name !== name) {
+          delete next[ref];
+          next[ref] = { kind, name };
+        }
+      }
+    }
+    if (!sameFields(saved ?? {}, next))
+      data.save(views.widgetNames, Object.fromEntries(Object.entries(next).slice(-MAX_NAMES)));
+  }
+
   async function refresh() {
     if (!live()) return;
     const { id, signal } = reads.nextAbortable();
@@ -146,12 +178,12 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const batch = references.slice(i, i + PHONE_WORK_REFERENCE_BATCH);
       const found = await read(batch, signal);
       if (!live() || !reads.isLatest(id)) return;
-      for (const ref of batch)
-        if (shown.get(ref) === before.get(ref)) {
-          const to = found?.[ref] ?? null;
-          targets.set(ref, to);
-          shown.set(ref, sourceOf(to, host));
-        }
+      const untouched = batch.filter((ref) => shown.get(ref) === before.get(ref));
+      if (found) answered(found, untouched);
+      // The server didn't answer. A widget it named before keeps its name.
+      else
+        for (const ref of untouched)
+          if (!shown.has(ref) && !names()?.[ref]) shown.set(ref, { kind: "unavailable" });
       changed();
     }
   }
@@ -194,8 +226,16 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       return;
     }
     const view = "view" in card ? card.view : undefined;
-    const to = (await read([reference], signal))?.[reference] ?? null;
+    const found = await read([reference], signal);
     if (!here()) return;
+    const named = shown.get(reference) ?? names()?.[reference];
+    if (!found && named && "name" in named) {
+      opening = null;
+      changed();
+      host.closeLibrary();
+      return host.openFailed(named.name, () => void open(cardId));
+    }
+    const to = found?.[reference] ?? null;
     const source = sourceOf(to, host);
     if (to?.kind === "app" && source.kind === "app" && apps) {
       const opened = await apps
@@ -205,8 +245,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       if (opened) return host.push("/app-run");
     }
     opening = null;
-    targets.set(reference, to);
-    shown.set(reference, source.kind === "app" ? { kind: "unavailable" } : source);
+    if (found) answered(found, [reference]);
+    if (!found || source.kind === "app") shown.set(reference, { kind: "unavailable" });
     changed();
     if (to?.kind === "collection" && source.kind === "list") {
       return host.openList(to.datasetId, { tableId: to.tableId, kind: "table", ...view });
@@ -244,7 +284,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     },
     source(cardId: string): Source {
       const card = cards.get(cardId);
-      if (!card || !live()) return { kind: "unavailable" };
+      if (!card || !current()) return { kind: "unavailable" };
       if (opening === cardId) return { kind: "loading" };
       const to = targets.get(card.reference);
       // Named as it shows, not as it was found: the list can arrive, or a Collection be renamed, after the lookup.
@@ -252,7 +292,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         pages.get(cardId)?.source ??
         (to?.kind === "file" && documentCollectionFolder(to.path)
           ? sourceOf(to, host)
-          : shown.get(card.reference));
+          : (shown.get(card.reference) ?? names()?.[card.reference]));
       const label = labels.get(cardId);
       if (source?.kind === "list" && label) return { ...source, ...label };
       return source ?? { kind: "loading" };

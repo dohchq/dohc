@@ -8,8 +8,17 @@ import {
   type BrowserCard,
 } from "@dohc/workspace-contracts/canvas";
 import { expect, expectTypeOf, it, vi } from "vitest";
+import { createAccount } from "../../server/account";
 import { createServerClient } from "../../server/client";
-import { deferred, testServer, type Answer } from "../../server/testServer";
+import { createCacheRows } from "../../server/cacheRows";
+import { keptDisk } from "../../server/testKeptDisk";
+import {
+  deferred,
+  memoryStore,
+  serveSessionEnd,
+  testServer,
+  type Answer,
+} from "../../server/testServer";
 import {
   cacheScope,
   createReadCache,
@@ -288,6 +297,328 @@ it("shows an unfinished canvas after its creation's reply is lost, which no feed
   data.stop();
 });
 
+const drawing = [{ id, status: "ready", layout }];
+
+/** A phone with the canvas saved, launched again from the same disk. */
+async function relaunched(prepare?: (f: ReturnType<typeof fixture>) => void) {
+  const disk = keptDisk().cache;
+  const f = fixture();
+  const launch = () => {
+    const rows = createCacheRows(disk.launch());
+    const data = createWorkspaceData({
+      signIn: f.signIn,
+      workspaceId: "home",
+      cache: createReadCache(rows),
+    });
+    const model = connectedCanvases(data, f.signIn);
+    const close = model.subscribe(() => {});
+    return { data, model, close, rows, snapshot: model.snapshot };
+  };
+  const first = launch();
+  await expect.poll(() => first.snapshot().canvases[0]?.status).toBe("ready");
+  first.close();
+  first.data.stop();
+  await first.rows.flush();
+  prepare?.(f);
+  f.server.calls.length = 0;
+  return { ...f, ...launch(), launch, paths: () => f.server.calls.map((c) => c.path) };
+}
+
+it("draws a saved canvas while every read waits, and confirms nothing from it", async () => {
+  const held = deferred<Answer>();
+  const phone = await relaunched(({ server }) => {
+    for (const read of ["listFiles", "groupsFull", "readText"])
+      server.on("POST", prefix + read, () => held.promise);
+  });
+  await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+  expect(phone.snapshot()).toMatchObject({ status: "loading", canvases: [] });
+  expect(nextCanvasTitle(phone.snapshot())).toBeNull();
+  // The layout waits for both listings, so a tap still finds a free visit on the server.
+  expect(phone.paths().sort()).toEqual([prefix + "groupsFull", prefix + "listFiles"]);
+  const pin = { workspaceId: "home", instance: phone.data.instance, canvasId: id };
+  const room = { ...pin, groupId: group.id, roomId: "stable", channelName: "Original" };
+  expect(roomBinding(room, phone.snapshot())).toBeNull();
+  phone.close();
+  phone.data.stop();
+});
+
+it("never writes to a saved canvas the server has not confirmed", async () => {
+  const phone = await relaunched(({ server }) => {
+    server.on("POST", prefix + "readText", "offline");
+  });
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("error");
+  expect(phone.snapshot().drawn).toEqual(drawing);
+  expect(nextCanvasTitle(phone.snapshot())).toBeNull();
+  expect((await changeWidget(phone.data, phone.signIn, add)).status).toBe("refused");
+  expect(phone.paths()).not.toContain(arrange);
+  phone.close();
+  phone.data.stop();
+});
+
+it("confirms a saved canvas without drawing it again, then draws an edit made elsewhere", async () => {
+  const phone = await relaunched();
+  await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+  const drawn = phone.snapshot().drawn[0];
+  await expect.poll(() => phone.snapshot().canvases[0]?.status).toBe("ready");
+  expect(phone.snapshot().drawn[0]).toBe(drawn);
+  const edit = deferred<Answer>();
+  phone.server.on("POST", prefix + "readText", () => edit.promise);
+  phone.data.invalidate(views.canvas(id, "a"));
+  expect(phone.snapshot().canvases).toEqual([{ id, status: "loading" }]);
+  expect(phone.snapshot().drawn[0]).toBe(drawn);
+  edit.resolve(read({ ...layout, title: "Moved" }));
+  await expect.poll(() => phone.snapshot().drawn).toMatchObject([{ layout: { title: "Moved" } }]);
+  phone.close();
+  phone.data.stop();
+});
+
+it("reads a replaced layout again before confirming it, and never leaves one waiting", async () => {
+  const { open, server } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const first = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => first.promise, read({ ...layout, title: "Now" }));
+  data.invalidate(views.canvas(id, "a"));
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  first.resolve(read({ ...layout, title: "Another object" }));
+  await expect.poll(rows).toMatchObject([{ objectId: "b", layout: { title: "Now" } }]);
+  const back = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => back.promise);
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(rows()).toEqual([{ id, status: "loading" }]);
+  back.resolve(read(layout));
+  await expect.poll(rows).toMatchObject([{ objectId: "a", layout: { title: "Fair" } }]);
+  close();
+  data.stop();
+});
+
+it("does not confirm a layout from a widget save's own read, which another object may have answered", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, rows, close } = open();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const reply = deferred<Answer>();
+  server.on("POST", arrange, () => reply.promise);
+  const saving = changeWidget(data, signIn, add);
+  await expect.poll(() => server.paths()).toContain("POST " + arrange);
+  server.on("POST", prefix + "listFiles", files("b"));
+  server.on("POST", prefix + "readText", read({ ...layout, title: "Another object" }));
+  await data.refresh(views.files);
+  reply.resolve(receipt);
+  expect((await saving).status).toBe("unconfirmed");
+  const back = deferred<Answer>();
+  server.on("POST", prefix + "readText", () => back.promise);
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(rows()).toEqual([{ id, status: "loading" }]);
+  back.resolve(read(layout));
+  await expect.poll(rows).toMatchObject([{ objectId: "a", layout: { title: "Fair" } }]);
+  close();
+  data.stop();
+});
+
+it("never tells a listener that a layout read before it listened is confirmed", async () => {
+  const { open, server, signIn } = fixture();
+  const { data, model, rows, close } = open();
+  const told: string[] = [];
+  const stop = model.subscribe(() =>
+    told.push(...rows().map((row) => (row.status === "ready" ? row.objectId : row.status))),
+  );
+  close();
+  await expect.poll(() => rows()[0]?.status).toBe("ready");
+  const reply = deferred<Answer>();
+  server.on("POST", arrange, () => reply.promise);
+  const saving = changeWidget(data, signIn, add);
+  await expect.poll(() => server.paths()).toContain("POST " + arrange);
+  server.on("POST", prefix + "listFiles", files("b"));
+  await data.refresh(views.files);
+  await expect.poll(rows).toMatchObject([{ status: "ready", objectId: "b" }]);
+  const held = deferred<Answer>();
+  const reads = () => server.calls.filter((call) => call.path === prefix + "readText").length;
+  const before = reads();
+  server.on("POST", prefix + "readText", () => held.promise);
+  reply.resolve(receipt);
+  await expect.poll(reads).toBeGreaterThan(before);
+  told.length = 0;
+  server.on("POST", prefix + "listFiles", files("a"));
+  await data.refresh(views.files);
+  expect(told).toContain("loading");
+  expect(told).not.toContain("a");
+  held.resolve(read(layout));
+  await saving;
+  stop();
+  data.stop();
+});
+
+it("confirms a tapped canvas first, and lets a stopped home hold nothing back", async () => {
+  const list = Array.from({ length: 5 }, (_, i) => ({
+    id: crypto.randomUUID(),
+    objectId: "o" + i,
+  }));
+  const listed = op({
+    ok: true,
+    files: list.map((f) => ({ path: marker(f.id), objectId: f.objectId })),
+  });
+  const disk = keptDisk().cache;
+  const { server, signIn } = fixture();
+  const order: string[] = [];
+  server.on("POST", prefix + "listFiles", listed);
+  server.on(
+    "POST",
+    prefix + "groupsFull",
+    chats(
+      ...list.map((f) => ({
+        ...group,
+        id: f.id,
+        channelWireId: f.id,
+        fileFolder: canvasFolder(f.id),
+      })),
+    ),
+  );
+  server.on("POST", prefix + "readText", ({ body }) => {
+    const { path } = body as { path: string };
+    const item = list.find((f) => marker(f.id) === path)!;
+    order.push(item.objectId);
+    return read({ ...layout, id: item.id, roomId: item.id }, path);
+  });
+  const launch = (workspaceId = "home") => {
+    const rows = createCacheRows(disk.launch());
+    const data = createWorkspaceData({ signIn, workspaceId, cache: createReadCache(rows) });
+    const model = connectedCanvases(data, signIn);
+    return { data, model, rows, close: model.subscribe(() => {}) };
+  };
+  const ready = (from: ReturnType<typeof launch>) =>
+    from.model.snapshot().canvases.filter((entry) => entry.status === "ready").length;
+  const first = launch();
+  await expect.poll(() => ready(first)).toBe(5);
+  first.close();
+  first.data.stop();
+  await first.rows.flush();
+  const held = deferred<Answer>();
+  server.on("POST", prefix + "listFiles", () => held.promise);
+  order.length = 0;
+  const next = launch();
+  await expect.poll(() => next.model.snapshot().drawn.length).toBe(5);
+  expect(order).toEqual([]);
+  next.model.confirmFirst(list[3]!.id);
+  held.resolve(listed);
+  await expect.poll(() => ready(next)).toBe(5);
+  expect(order[0]).toBe("o3");
+  expect([...order].sort()).toEqual(["o0", "o1", "o2", "o3", "o4"]);
+  await next.rows.flush();
+  server.on("POST", prefix + "listFiles", () => deferred<Answer>().promise);
+  const stuck = launch();
+  await expect.poll(() => stuck.model.snapshot().drawn.length).toBe(5);
+  // A store can stop before its screen lets go of it.
+  stuck.data.stop();
+  server.on("POST", "/sync/other/ops/listFiles", files());
+  server.on("POST", "/sync/other/ops/groupsFull", chats(group));
+  server.on("POST", "/sync/other/ops/readText", read(layout));
+  const other = launch("other");
+  await expect.poll(() => ready(other)).toBe(1);
+  for (const each of [next, stuck, other]) {
+    each.close();
+    each.data.stop();
+  }
+});
+
+it.each([
+  ["its Room is gone", "groupsFull", chats()],
+  ["its Room is archived", "groupsFull", chats({ ...group, archived: true })],
+  ["its folder is no longer shared", "groupsFull", chats({ ...group, fileFolder: null })],
+  ["its file is gone", "listFiles", op({ ok: true, files: [] })],
+])(
+  "takes a saved canvas away once %s, before its layout answers",
+  async (_why, listing, answer) => {
+    const confirmed = deferred<Answer>();
+    const phone = await relaunched(({ server }) => {
+      server.on("POST", prefix + listing, () => confirmed.promise);
+      server.on("POST", prefix + "readText", () => deferred<Answer>().promise);
+    });
+    await expect.poll(() => phone.snapshot().drawn).toEqual(drawing);
+    confirmed.resolve(answer);
+    await expect.poll(() => phone.snapshot().status).toBe("ready");
+    expect(phone.snapshot().drawn.filter((entry) => entry.status === "ready")).toEqual([]);
+    phone.close();
+    phone.data.stop();
+  },
+);
+
+it("removes a saved canvas from screen and disk when the phone loses access", async () => {
+  const phone = await relaunched(({ server }) => {
+    server.on("POST", prefix + "listFiles", { status: 404 });
+  });
+  await expect.poll(() => phone.snapshot().status).toBe("unavailable");
+  expect(phone.snapshot().drawn).toEqual([]);
+  phone.close();
+  await phone.rows.flush();
+  phone.server.on("POST", prefix + "listFiles", () => deferred<Answer>().promise);
+  const again = phone.launch();
+  await again.rows.readListings(cacheScope(phone.signIn, "home")).then((saved) => {
+    expect([...saved.views, ...saved.lazy]).toEqual([]);
+  });
+  await expect.poll(() => phone.paths().filter((p) => p.endsWith("listFiles")).length).toBe(2);
+  expect(again.snapshot().drawn).toEqual([]);
+  again.close();
+  again.data.stop();
+});
+
+it.each(["signs out", "is signed out by the server"])(
+  "keeps a saved canvas through an outage, and clears it once the account %s",
+  async (how) => {
+    const disk = keptDisk().cache;
+    const { server } = fixture();
+    const saved = { origin: server.origin, token: "tok", userId: "owner", email: "o@example.com" };
+    async function launch() {
+      const rows = createCacheRows(disk.launch());
+      const cache = createReadCache(rows);
+      const account = createAccount({
+        store: memoryStore(saved).store,
+        fetch: server.fetch,
+        sleep: async () => {},
+      });
+      cache.follow(account);
+      await account.restore();
+      const state = account.state();
+      if (state.status !== "signed-in") throw new Error("Not signed in");
+      const data = createWorkspaceData({ signIn: state.signIn, workspaceId: "home", cache });
+      const model = connectedCanvases(data, state.signIn);
+      const close = model.subscribe(() => {});
+      const end = () => {
+        close();
+        data.stop();
+      };
+      return { account, rows, model, end };
+    }
+    const first = await launch();
+    await expect.poll(() => first.model.snapshot().canvases[0]?.status).toBe("ready");
+    await first.rows.flush();
+    first.end();
+
+    for (const read of ["listFiles", "groupsFull"]) server.on("POST", prefix + read, "offline");
+    const out = await launch();
+    await expect.poll(() => out.model.snapshot().status).toBe("error");
+    expect(out.model.snapshot()).toMatchObject({ problem: "offline", canvases: [] });
+    expect(out.model.snapshot().drawn).toEqual(drawing);
+    expect(out.account.state().status).toBe("signed-in");
+
+    if (how === "signs out") {
+      serveSessionEnd(server);
+      await out.account.signOut();
+    } else {
+      server.on("POST", prefix + "listFiles", { status: 401 });
+      await out.model.refresh();
+    }
+    expect(out.account.state().status).toBe("signed-out");
+    expect(out.model.snapshot()).toMatchObject({ status: "unavailable", drawn: [] });
+    out.end();
+    await out.rows.flush();
+    const left = await createCacheRows(disk.launch()).readListings(cacheScope(saved, "home"));
+    expect([...left.views, ...left.lazy]).toEqual([]);
+  },
+);
+
 it("hides a deleted canvas and observes its restoration without a listing change", async () => {
   const { open, server } = fixture();
   const { model, rows } = open();
@@ -402,7 +733,7 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
       .entries(cacheScope(signIn, "home"))
       .map((entry) => entry.view.id)
       .sort(),
-  ).toEqual(["chats", "files"]);
+  ).toEqual([`canvas:${id}:a`, "chats", "files"]);
   const observed = vi.fn();
   first.data.subscribeFeed(() => observed(first.model.snapshot().status));
   first.data.stop();
@@ -413,6 +744,7 @@ it("never reads a joined home or exposes an old sign-in, stopped store or cached
   const next = open();
   expect(next.model.snapshot().status).toBe("loading");
   expect(next.rows()).toEqual([]);
+  expect(nextCanvasTitle(next.model.snapshot())).toBeNull();
   held.resolve(chats(group));
   await expect.poll(() => next.rows()[0]?.status).toBe("ready");
   expect(next.data.instance).not.toBe(first.data.instance);

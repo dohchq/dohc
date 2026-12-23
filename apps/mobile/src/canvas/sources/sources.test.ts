@@ -49,6 +49,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
       problem: null,
       failures: 0,
     }),
+    save: <T>(view: View<T>, value: T) => void held.set(view.id, value),
     invalidate: vi.fn(),
   };
   const browser = {
@@ -70,6 +71,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     documentCollections: vi.fn((): { path: string; name: string }[] | null => null),
     loadBrowser: vi.fn(async () => browser),
     browserFailure: vi.fn(),
+    openFailed: vi.fn(),
     push: vi.fn(),
     openList: vi.fn(),
   };
@@ -132,7 +134,9 @@ it("reads unique work references by key, skipping Room and malformed cards acros
   expect(s.source("copy")).toEqual({ kind: "page", name: "Price" });
   for (const id of ["2", "room", "broken"]) expect(s.source(id)).toEqual({ kind: "unavailable" });
   close();
-  expect(s.source("copy")).toEqual({ kind: "unavailable" });
+  // Behind an alert or another screen, a widget keeps its name.
+  expect(s.source("copy")).toEqual({ kind: "page", name: "Price" });
+  expect(s.source("room")).toEqual({ kind: "unavailable" });
 });
 
 it("opens two placements of one table with their own labels and exact queries", async () => {
@@ -201,11 +205,37 @@ it.each([
       params: { ...scope, path: moved, objectId: note.objectId, ...also },
     });
     await s.open("one");
-    expect(s.source("one")).toEqual({ kind: "unavailable" });
+    expect(s.source("one")).toMatchObject({
+      name: "Price" + (moved.endsWith("pdf") ? ".pdf" : ""),
+    });
+    expect(s.openFailed).toHaveBeenCalledOnce();
     expect(s.push).toHaveBeenCalledTimes(1);
     close();
   },
 );
+
+it("shows saved names until the server answers, keeps them when it can't, and forgets one it no longer finds", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+  ]);
+  s.held.set("widgetNames", { [ref(1)]: { kind: "page", name: "Price" } });
+  expect(s.source("one")).toEqual({ kind: "page", name: "Price" });
+  const answer = deferred<Answer>();
+  s.server.on("POST", path, () => answer.promise, reply({ [ref(1)]: null, [ref(2)]: list }));
+  const close = s.start();
+  expect(s.source("one")).toEqual({ kind: "page", name: "Price" });
+  expect(s.source("two")).toEqual({ kind: "loading" });
+  // A saved name never stands in for the lookup.
+  expect(s.target(ref(1))).toBeNull();
+  answer.resolve({ status: 503 });
+  await vi.waitFor(() => expect(s.source("two")).toEqual({ kind: "unavailable" }));
+  expect(s.source("one")).toEqual({ kind: "page", name: "Price" });
+  await s.refresh();
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.held.get("widgetNames")).toEqual({ [ref(2)]: { kind: "list", name: "Stock" } });
+  close();
+});
 
 it.each([
   ["page", "Price.md", "original", false],
@@ -281,7 +311,7 @@ it.each(["sign out", "switch", "blur"])("discards results after %s", async (why)
   if (why === "blur") close();
   slow.resolve(reply({ [ref(1)]: note }));
   await opening;
-  expect(s.source("one")).toEqual({ kind: "unavailable" });
+  expect(s.source("one")).toEqual({ kind: why === "blur" ? "loading" : "unavailable" });
   expect(s.push).not.toHaveBeenCalled();
   close();
 });

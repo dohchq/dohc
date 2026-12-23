@@ -445,18 +445,22 @@ it.skipIf(engine.missing)(
     await first.close();
     disk.crash();
     expect(disk.sql("SELECT view_id FROM view_rows ORDER BY view_id")).toEqual([
+      { view_id: `canvas:${plan.id}:${ready.objectId}` },
       { view_id: "chats" },
       { view_id: "files" },
     ]);
     const restarted = phone();
     expect(restarted.snapshot().canvases).toEqual([]);
     await expect
+      .poll(() => restarted.snapshot().drawn, { timeout: DEADLINE_MS })
+      .toEqual([{ id: plan.id, status: "ready", layout: edited }]);
+    await expect
       .poll(() => restarted.snapshot().canvases, { timeout: DEADLINE_MS })
       .toEqual([{ ...ready, layout: edited }]);
     expect(storage.setShowOnPhone({ workspaceId, userId: "owner", showOnPhone: false })).toBe(true);
     await expect
       .poll(restarted.snapshot, { timeout: DEADLINE_MS })
-      .toMatchObject({ status: "unavailable", canvases: [] });
+      .toMatchObject({ status: "unavailable", canvases: [], drawn: [] });
   },
   120_000,
 );

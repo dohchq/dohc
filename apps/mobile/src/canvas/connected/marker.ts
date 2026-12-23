@@ -10,24 +10,61 @@ const Marker = z.union([
   z.object({ status: z.literal("ready"), layout: Layout }),
   z.object({ status: z.enum(["invalid", "missing"]) }),
 ]);
-type Marker = Model<typeof Marker>;
+export type Marker = Model<typeof Marker>;
 
 // The relay admits four visits per caller. Leave two for the listings and Room,
 // including when a feed reset refreshes every observed marker together.
-const queues = new WeakMap<ServerClient, { active: number; waiting: (() => void)[] }>();
-async function limited<T>(client: ServerClient, signal: AbortSignal, read: () => Promise<T>) {
-  const queue = queues.get(client) ?? { active: 0, waiting: new Array<() => void>() };
+interface Queue {
+  active: number;
+  readonly holds: Set<object>;
+  waiting: { readonly path: string; start(): void }[];
+}
+const queues = new WeakMap<ServerClient, Queue>();
+function queueOf(client: ServerClient): Queue {
+  const queue = queues.get(client) ?? { active: 0, holds: new Set(), waiting: [] };
   queues.set(client, queue);
-  if (queue.active < 2) queue.active++;
-  else await new Promise<void>((resume) => queue.waiting.push(resume));
+  return queue;
+}
+function drain(queue: Queue) {
+  while (queue.holds.size === 0 && queue.active < 2) {
+    const next = queue.waiting.shift();
+    if (!next) return;
+    queue.active++;
+    next.start();
+  }
+}
+async function limited<T>(
+  client: ServerClient,
+  path: string,
+  signal: AbortSignal,
+  read: () => Promise<T>,
+) {
+  const queue = queueOf(client);
+  await new Promise<void>((start) => {
+    queue.waiting.push({ path, start });
+    drain(queue);
+  });
   try {
     if (signal.aborted) throw new ServerError("cancelled");
     return await read();
   } finally {
-    const next = queue.waiting.shift();
-    if (next) next();
-    else queue.active--;
+    queue.active--;
+    drain(queue);
   }
+}
+
+/** While saved listings are being confirmed, layouts wait, so a tap on the drawing still finds a free visit. */
+export function holdMarkers(client: ServerClient, by: object, held: boolean) {
+  const queue = queueOf(client);
+  if (held) queue.holds.add(by);
+  else queue.holds.delete(by);
+  drain(queue);
+}
+
+/** Reads this canvas's layout next: someone is waiting for it. */
+export function readMarkerFirst(client: ServerClient, id: string) {
+  const first = (path: string) => Number(path === marker(id));
+  queueOf(client).waiting.sort((a, b) => first(b.path) - first(a.path));
 }
 
 export function canvasView(id: string, objectId: string): View<Marker> {
@@ -47,14 +84,14 @@ export function canvasView(id: string, objectId: string): View<Marker> {
   return {
     id: `canvas:${id}:${objectId}`,
     ownerOnly: true,
-    liveOnly: true,
-    codec: Marker,
+    mustConfirm: true,
+    codec: Marker.refine((value) => value.status !== "ready" || value.layout.id === id),
     affectedBy: ({ files }) =>
       files !== undefined && (files.length === 0 || files.includes(objectId)),
     carry: (before, next) =>
       before && JSON.stringify(before) === JSON.stringify(next) ? before : next,
     read: (client, workspaceId, signal) =>
-      limited(client, signal, () =>
+      limited(client, path, signal, () =>
         operation(client, workspaceId, "readText", { path }, decode, signal),
       ),
   };

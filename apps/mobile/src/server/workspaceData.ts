@@ -115,8 +115,11 @@ export interface Known {
 export interface View<T> {
   readonly id: string;
   readonly ownerOnly?: true;
-  /** A live binding must be confirmed again after a change or reopening the workspace. */
-  readonly liveOnly?: true;
+  /**
+   * A saved or changed value may show, but never counts as current: `fromCache` or `stale` says so until the server
+   * answers. A saved one always reads again, and a change during a read withholds its answer for the next.
+   */
+  readonly mustConfirm?: true;
   /**
    * For a view the change feed can't report every change to: once its last read is this old, it reads again when a
    * screen starts showing it or the app comes back to the front.
@@ -315,6 +318,12 @@ const samePosition = (a: GroupStream["readPosition"], b: GroupStream["readPositi
     a.lane === b.lane &&
     a.id === b.id);
 
+const WidgetName = z.object({
+  kind: z.enum(["page", "sketch", "file", "app", "list"]),
+  name: z.string(),
+});
+export type WidgetNames = Readonly<Record<string, z.output<typeof WidgetName>>>;
+
 export const views = {
   canvas: canvasView,
   files: {
@@ -363,6 +372,18 @@ export const views = {
     read: readDocumentCollections,
     affectedBy: (changes) => changes.files !== undefined,
   } satisfies View<readonly DocumentCollectionSummary[]>,
+
+  /**
+   * What the canvas last called each placed file, list and app, by its opaque reference, so a saved canvas has names
+   * before the server answers. For display only: opening one asks the server what it is now. The canvas saves it.
+   */
+  widgetNames: {
+    id: "widgetNames",
+    ownerOnly: true,
+    codec: z.record(z.string(), WidgetName),
+    read: () => Promise.reject(new ServerError("cancelled")),
+    affectedBy: () => false,
+  } satisfies View<WidgetNames>,
 
   /** A chat's stream: a change to one of its threads, or to a thread the store can't place in a chat yet. */
   stream(groupId: string): View<GroupStream | MissingChat> {
@@ -583,6 +604,7 @@ export function viewOf(id: string): View<unknown> | null {
   if (id === views.apps.id) return views.apps;
   if (id === views.collections.id) return views.collections;
   if (id === views.documentCollections.id) return views.documentCollections;
+  if (id === views.widgetNames.id) return views.widgetNames;
   const [kind, ...rest] = id.split(":");
   const key = rest.join(":");
   if (key === "") return null;
@@ -592,6 +614,7 @@ export function viewOf(id: string): View<unknown> | null {
   if (kind === "fileChats") return views.fileChats(key);
   if (kind === "page") return views.page(key);
   if (kind === "sketch") return views.sketch(key);
+  if (kind === "canvas") return views.canvas(rest[0]!, rest.slice(1).join(":"));
   return null;
 }
 
@@ -1114,6 +1137,8 @@ export interface WorkspaceData {
   refresh(view: View<unknown>): Promise<void>;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
   invalidate(view: View<unknown>, drop?: boolean): void;
+  /** Keeps a value a screen learned outside a view's read. It goes whenever the store's reads do. */
+  save<T>(view: View<T>, value: T): void;
   feed(): FeedState;
   subscribeFeed(listener: () => void): () => void;
   /**
@@ -1213,6 +1238,8 @@ export function createWorkspaceData(options: {
   const lane = readLane(signIn);
   const everything = new AbortController();
   const entries = new Map<string, Entry>();
+  const readsOf = (view: View<unknown>) =>
+    requestGenerations(view.mustConfirm ? everything.signal : undefined);
   let stopped = false;
   let running = false;
   const changeListeners = new Set<(changed: FeedChanges | null) => void>();
@@ -1362,7 +1389,7 @@ export function createWorkspaceData(options: {
           stale: cached.stale,
           cursor: cached.cursor,
           prefetched: cached.prefetched,
-          reads: requestGenerations(),
+          reads: readsOf(cached.view),
         });
       }
       noteCursor(cached.cursor);
@@ -1393,7 +1420,7 @@ export function createWorkspaceData(options: {
           cursor: meta.cursor,
           prefetched: meta.prefetched,
           onDisk: true,
-          reads: requestGenerations(),
+          reads: readsOf(meta.view),
         });
       }
       noteCursor(meta.cursor);
@@ -1483,7 +1510,7 @@ export function createWorkspaceData(options: {
           target.listeners.size > 0 &&
           live() &&
           !(target.view.ownerOnly && role !== "owner") &&
-          target.stale
+          (target.stale || target.view.mustConfirm)
         )
           void read(target);
         return;
@@ -1549,7 +1576,7 @@ export function createWorkspaceData(options: {
           target.listeners.size > 0 &&
           live() &&
           !(target.view.ownerOnly && role !== "owner") &&
-          (target.state.value === null || target.stale)
+          (target.state.value === null || target.stale || target.view.mustConfirm)
         )
           void read(target);
         else if (target.state.loading) set(target, { ...target.state, loading: false });
@@ -1593,8 +1620,14 @@ export function createWorkspaceData(options: {
       const state: ViewState<unknown> = hasGone
         ? { value: null, loading: false, problem: "refused", failures: 1 }
         : { value: null, loading: restoring, problem: null, failures: 0 };
-      const reads = requestGenerations(view.liveOnly ? everything.signal : undefined);
-      found = { view, state, listeners: new Set(), stale: false, cursor: null, reads };
+      found = {
+        view,
+        state,
+        listeners: new Set(),
+        stale: false,
+        cursor: null,
+        reads: readsOf(view),
+      };
       entries.set(view.id, found);
     }
     return found;
@@ -1605,7 +1638,10 @@ export function createWorkspaceData(options: {
     !(target.view.ownerOnly && role !== "owner") &&
     !target.state.loading &&
     !target.hydrating &&
-    (target.state.value === null || target.stale || aged(target));
+    (target.state.value === null ||
+      target.stale ||
+      (target.view.mustConfirm && target.state.fromCache) ||
+      aged(target));
   // A value from the cache has no time it was read, so it reads again too.
   const aged = (target: Entry) =>
     target.view.readsAgainMs !== undefined &&
@@ -1687,7 +1723,7 @@ export function createWorkspaceData(options: {
       target.feedAgain = false;
       target.feedAgainCursor = null;
     }
-    const active = target.view.liveOnly ? target.reads.nextAbortable() : null;
+    const active = target.view.mustConfirm ? target.reads.nextAbortable() : null;
     const request = active?.id ?? target.reads.next();
     const seen = responses;
     const from = cursor;
@@ -1738,7 +1774,7 @@ export function createWorkspaceData(options: {
         if (covered) {
           target.feedAgain = false;
           target.feedAgainCursor = null;
-        } else if (target.view.liveOnly) {
+        } else if (target.view.mustConfirm) {
           return;
         }
         const stale = !covered;
@@ -1756,8 +1792,7 @@ export function createWorkspaceData(options: {
           shownAs !== undefined &&
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale };
-        if (!target.view.liveOnly)
-          cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
+        cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
         if (target.view.id === views.files.id) {
           reconcileFiles(
             previous as readonly WorkspaceFile[] | null,
@@ -2144,7 +2179,7 @@ export function createWorkspaceData(options: {
     for (const target of entries.values()) {
       if (
         !target.stale &&
-        !target.view.liveOnly &&
+        !target.view.mustConfirm &&
         target.cursor !== null &&
         cursorCovers(target.cursor, answer.cursor)
       )
@@ -2158,7 +2193,7 @@ export function createWorkspaceData(options: {
           target.view.id.startsWith("thread:"));
       if (!affected) continue;
       if (target.listeners.size > 0) {
-        if (target.view.liveOnly) markStale(target);
+        if (target.view.mustConfirm) markStale(target);
         else markCacheStale(target);
         reread(target, false, answer.cursor);
         continue;
@@ -2179,15 +2214,21 @@ export function createWorkspaceData(options: {
       const target = entry(view);
       target.listeners.add(listener);
       if (target.listeners.size === 1) {
+        // A read from before anything listened, as after a widget is saved, may be of another object at the same path.
+        if (view.mustConfirm && (target.inFlight || target.state.readAt !== undefined)) {
+          // Marked first: `forget` tells the listener.
+          target.stale = true;
+          target.state = { ...target.state, stale: true };
+          forget(target);
+        }
         if (!(target.onDisk && hydrateTarget(target)) && !target.ahead?.promote() && due(target))
           void read(target);
       }
       shown(target);
       return () => {
-        if (target.listeners.delete(listener) && target.view.liveOnly && !target.listeners.size) {
+        // It stays tracked, so the feed still marks its saved row.
+        if (target.listeners.delete(listener) && view.mustConfirm && target.listeners.size === 0)
           forget(target);
-          entries.delete(view.id);
-        }
       };
     },
     prefetch(view) {
@@ -2270,6 +2311,12 @@ export function createWorkspaceData(options: {
       }
       target.stale = true;
       if (!target.state.stale) target.state = { ...target.state, stale: true };
+    },
+    save(view, value) {
+      if (!live()) return;
+      const target = entry(view);
+      set(target, { ...target.state, value });
+      cache.set(scope, { view, value, cursor: null, stale: false });
     },
     feed: () => feedState,
     subscribeFeed(listener) {
