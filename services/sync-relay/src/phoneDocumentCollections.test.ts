@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
 import {
@@ -498,6 +499,54 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       objectId: "obj-cap-1",
     });
     expect(writeCalls).toBe(0);
+  });
+
+  it("takes only a JPEG within Incoming's limit, and a few photos at once", async () => {
+    const storage = (await testStorage()) as StorageContext;
+    let finish = () => {};
+    const waiting = new Promise<void>((resolve) => (finish = resolve));
+    let started = 0;
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolveAccountSession,
+      serverCopies: () =>
+        ({
+          withServerCopy: async () => {
+            started += 1;
+            await waiting;
+            return { ok: true };
+          },
+          hold() {},
+          endHold() {},
+        }) as never,
+    });
+    await claimWorkspace(h, "ana", "cap");
+    const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]);
+    const send = (bytes: Uint8Array, requestId = "photo-1") =>
+      h(
+        postOp("cap", "captureInboxPhoto", "ana", {
+          requestId,
+          photo: { bytesBase64: Buffer.from(bytes).toString("base64") },
+        }),
+      );
+    expect((await send(Buffer.from([137, 80, 78, 71]))).status).toBe(400);
+    const large = await send(Buffer.concat([jpeg, Buffer.alloc(MAX_INBOX_IMAGE_BYTES)]));
+    expect(large.status).toBe(413);
+    expect(JSON.stringify(await large.json())).toContain("5 MiB");
+    expect(started).toBe(0);
+
+    const first = send(jpeg, "a");
+    const second = send(jpeg, "b");
+    await vi.waitFor(() => expect(started).toBe(2));
+    const third = await send(jpeg, "c");
+    expect(third.status).toBe(503);
+    // Text captures aren't held up by photos.
+    const text = h(postOp("cap", "captureInboxItem", "ana", { body: "Words", requestId: "d" }));
+    await vi.waitFor(() => expect(started).toBe(3));
+    finish();
+    expect((await Promise.all([first, second, text])).map((answer) => answer.status)).toEqual([
+      200, 200, 200,
+    ]);
+    expect((await send(jpeg, "c")).status).toBe(200);
   });
 
   it("refuses a phone capture when a person's own folder is named Incoming", async () => {

@@ -296,14 +296,14 @@ export function validateBinaryUploadPath(value: unknown): string {
   return path;
 }
 
-function parseUploadBytes(value: unknown): Uint8Array {
+export function parseBase64Bytes(value: unknown, maxBytes: number, what: string): Uint8Array {
   if (typeof value !== "string" || !value.length) throw badRequest("File content is required.");
   const pad = value.endsWith("==") ? 2 : value.endsWith("=") ? 1 : 0;
   const byteLength = Math.floor(value.length / 4) * 3 - pad;
-  if (byteLength > MAX_UPLOAD_FILE_BYTES)
+  if (byteLength > maxBytes)
     throw relayError(
       "payload_too_large",
-      `Files can be up to ${MAX_UPLOAD_FILE_BYTES / (1024 * 1024)} MiB (${MAX_UPLOAD_FILE_BYTES} bytes). This one is ${byteLength} bytes.`,
+      `${what} can be up to ${maxBytes / (1024 * 1024)} MiB (${maxBytes} bytes). This one is ${byteLength} bytes.`,
     );
   if (value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value))
     throw badRequest("Invalid file content encoding.");
@@ -346,7 +346,7 @@ export function parseAccountFileWrite(operation: AccountFileWriteOperation, args
       operation,
       path: validateBinaryUploadPath(body.path),
       requestId: parseRequestId(body.requestId),
-      bytes: parseUploadBytes(body.bytesBase64),
+      bytes: parseBase64Bytes(body.bytesBase64, MAX_UPLOAD_FILE_BYTES, "Files"),
     } as const;
   }
   if (operation === "renameFile") {

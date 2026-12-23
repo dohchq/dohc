@@ -4,6 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
+import { derivedRecordId } from "@dohc/automation-executor/record-ids";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { WebSocket } from "ws";
 import * as Y from "yjs";
@@ -622,6 +623,111 @@ describe.skipIf(engine.missing)(
         const merged = await readFile(join(desktop.root, "Projects/Alpha.md"), "utf8");
         expect(merged).toContain("Status: Done");
         expect(merged).toContain("Concurrent desktop body edit");
+      },
+      REAL_DAEMON_DEADLINE_MS * 3,
+    );
+
+    it(
+      "captures a photo with its note once, and only for the photo its ID came with",
+      async () => {
+        const stack = await startRealStack();
+        const jpeg = (seed: number) =>
+          Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200_000, seed)]);
+        const send = (requestId: string, bytes: Buffer, text = {}) =>
+          stack.phoneOp<{
+            ok: boolean;
+            refusal?: string;
+            path: string;
+            objectId: string;
+            recordId: string;
+          }>("captureInboxPhoto", {
+            ...text,
+            requestId,
+            photo: { bytesBase64: bytes.toString("base64") },
+          });
+        const saved = await send("photo-1", jpeg(1), { body: "Stall by the river" });
+        expect(saved).toMatchObject({ ok: true });
+        const photoPath = `Incoming/files/photo-${saved.recordId}.jpg`;
+        const at = (path: string) => ({ workspaceId: WORKSPACE, versionId: "main", path });
+        const photoId = stack.storage.currentFileObjectId(at(photoPath));
+        expect(photoId).toBeTruthy();
+        const note = await stack.phoneOp<{ markdown: string }>("documentRead", {
+          path: saved.path,
+        });
+        expect(note.markdown).toContain("Title: Stall by the river");
+        expect(note.markdown).toContain("Kind: image");
+        expect(note.markdown).toContain(`(files/photo-${saved.recordId}.jpg)`);
+
+        // Sent again after an answer that never arrived: the same note and photo, and nothing new.
+        const again = await send("photo-1", jpeg(1), { body: "Stall by the river" });
+        expect(again).toEqual(saved);
+        expect(stack.storage.currentFileObjectId(at(photoPath))).toBe(photoId);
+        expect(await send("photo-1", jpeg(2))).toMatchObject({ refusal: "photo-changed" });
+
+        // A text capture's ID never answers for a photo that isn't there.
+        await stack.phoneOp("captureInboxItem", { body: "Words", requestId: "text-1" });
+        expect(await send("text-1", jpeg(3))).toMatchObject({ refusal: "photo-changed" });
+
+        // A photo alone is a capture.
+        const alone = await send("photo-2", jpeg(4));
+        const bare = await stack.phoneOp<{ markdown: string }>("documentRead", {
+          path: alone.path,
+        });
+        expect(bare.markdown).toContain("Title: Photo");
+      },
+      REAL_DAEMON_DEADLINE_MS * 3,
+    );
+
+    it(
+      "finishes a photo whose note never got written, unless someone has touched it since",
+      async () => {
+        const stack = await startRealStack();
+        const bytesBase64 = Buffer.concat([
+          Buffer.from([0xff, 0xd8, 0xff, 0xe0]),
+          Buffer.alloc(5_000, 7),
+        ]).toString("base64");
+        const send = (requestId: string) =>
+          stack.phoneOp<{ ok: boolean; refusal?: string; path: string; recordId: string }>(
+            "captureInboxPhoto",
+            { requestId, photo: { bytesBase64 } },
+          );
+        await stack.phoneOp("captureInboxItem", { body: "Makes Incoming", requestId: "first" });
+        const writeText = VersionedLiveAdapter.prototype.writeTextFile;
+        let failing = true;
+        const spy = vi
+          .spyOn(VersionedLiveAdapter.prototype, "writeTextFile")
+          .mockImplementation(async function (this: VersionedLiveAdapter, input) {
+            if (failing && input.path.endsWith(".md")) throw new Error("the server stopped here");
+            return await writeText.call(this, input);
+          });
+        cleanup.push(() => spy.mockRestore());
+        await expect(send("half")).rejects.toThrow();
+        await expect(send("moved")).rejects.toThrow();
+        failing = false;
+        const finished = await send("half");
+        expect(finished).toMatchObject({ ok: true });
+
+        const recordId = derivedRecordId(`phone-inbox-capture:${WORKSPACE}:moved`);
+        const path = `Incoming/files/photo-${recordId}.jpg`;
+        const desktop = await stack.connectDesktop("desktop-photo");
+        await desktop.pull();
+        await desktop.desktop.sessions.run(
+          desktop.desktop.workspace,
+          async ({ client, workspace }) => {
+            const files = new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE });
+            await files.deleteTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path,
+              metadata: { origin: "api" },
+            });
+          },
+        );
+        await desktop.push();
+        expect(await send("moved")).toMatchObject({ ok: false, refusal: "photo-changed" });
+        expect(
+          stack.storage.currentFileObjectId({ workspaceId: WORKSPACE, versionId: "main", path }),
+        ).toBeNull();
       },
       REAL_DAEMON_DEADLINE_MS * 3,
     );

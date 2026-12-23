@@ -142,14 +142,19 @@ export function createAccountWorkspaceRoutes(options: {
       const fileWritesAvailable = options.fileWritesAvailable?.() ?? false;
       return conditionalJsonResponse(request, {
         ok: true,
-        workspaces: storage.listAccountWorkspaces(userId).map((workspace) => ({
-          ...workspace,
-          fileWritesAvailable:
+        workspaces: storage.listAccountWorkspaces(userId).map((workspace) => {
+          const writes =
             fileWritesAvailable &&
             workspace.role === "owner" &&
             workspace.showOnPhone &&
-            workspace.canOpen,
-        })),
+            workspace.canOpen;
+          return {
+            ...workspace,
+            fileWritesAvailable: writes,
+            // Older servers have no captureInboxPhoto, so a phone sends a photo only where this says so.
+            ...(writes && { photoCaptureAvailable: true }),
+          };
+        }),
       });
     }
     if (request.method !== "PATCH") throw relayError("method_not_allowed");
