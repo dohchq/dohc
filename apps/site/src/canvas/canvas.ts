@@ -658,11 +658,14 @@ export function startCanvas(shell: HTMLElement, seed: Seed) {
   });
 
   // The first call fits again, in case the page loaded at another size, such as in a background tab.
+  // It leaves alone what someone has already moved or opened.
+  const loaded = plane().dataset.camera;
   let width = 0;
   new ResizeObserver(() => {
-    if (width === shell.clientWidth) return;
+    const before = width;
     width = shell.clientWidth;
-    closePop();
+    if (before === width || (!before && plane().dataset.camera !== loaded)) return;
+    if (before) closePop();
     for (const element of planes.values()) delete element.dataset.camera;
     fitCanvas(shell);
   }).observe(shell);
