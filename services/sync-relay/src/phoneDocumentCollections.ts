@@ -51,6 +51,7 @@ import {
 import { validateUserWritePath } from "@dohc/workspace-core";
 import {
   DaemonRefusalError,
+  isYdocObjectChangedRefusal,
   VersionedLiveAdapter,
   type WriteAuthor,
 } from "@dohc/workspace-engine-client";
@@ -1068,17 +1069,17 @@ export async function runPhoneDocumentCollectionWrite(
   const expectedObjectId = parseObjectId(body.expectedObjectId);
   const requestId = parseRequestId(body.requestId);
   const rawFields = validateRecordFields(body.fields, null);
+  const staleObject = {
+    ok: false,
+    refusal: "stale-object",
+    reason: "This file changed before your change finished. Try again.",
+  };
   const result = await withCopy(async (replica, files) => {
     await assertOutsideCollection(files, workspaceId, path, true);
     const found = (await files.resolveFiles({ workspaceId, targets: [{ path }] })).results[0];
     if (found?.status !== "found")
       return { ok: false, refusal: "not-found", reason: "This file is no longer here." };
-    if (found.objectId !== expectedObjectId)
-      return {
-        ok: false,
-        refusal: "stale-object",
-        reason: "This file changed before your change finished. Try again.",
-      };
+    if (found.objectId !== expectedObjectId) return staleObject;
     const folder = parentDir(path);
     if (folder) {
       const schemaFile = await files.readTextFile({
@@ -1098,19 +1099,24 @@ export async function runPhoneDocumentCollectionWrite(
         refusal: "live-active",
         reason: "Someone is editing this page right now. Close it everywhere, then try again.",
       };
+    // The copy keeps syncing, so another file can take the path after the check above. The engine checks again as it opens.
+    const engine = replicaRecordEngine(replica);
+    const sameFile = {
+      ...engine,
+      openSession: (open: Parameters<typeof engine.openSession>[0]) =>
+        engine.openSession({ ...open, expectedObjectId }),
+    };
     try {
-      await setCollectionRecordFields(
-        replicaRecordEditContext(replica, replicaRecordEngine(replica), signal, true),
-        {
-          recordPath: path,
-          fields: rawFields,
-          author: { kind: "user", userId: owner },
-          idempotencyKeyPrefix: `phone-record-edit:${requestId}`,
-          preserveCompletedFields: true,
-          settleUnchanged: true,
-        },
-      );
+      await setCollectionRecordFields(replicaRecordEditContext(replica, sameFile, signal, true), {
+        recordPath: path,
+        fields: rawFields,
+        author: { kind: "user", userId: owner },
+        idempotencyKeyPrefix: `phone-record-edit:${requestId}`,
+        preserveCompletedFields: true,
+        settleUnchanged: true,
+      });
     } catch (error) {
+      if (isYdocObjectChangedRefusal(error)) return staleObject;
       const message = error instanceof Error ? error.message : String(error);
       if (message === FRONTMATTER_EDIT_REFUSED_MESSAGE || message === lossyNoteRefusal(path))
         return { ok: false, refusal: "edit-refused", reason: message };
