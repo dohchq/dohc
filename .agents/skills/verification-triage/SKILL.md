@@ -5,47 +5,28 @@ description: Run or triage nightly verification, or investigate the week's flaky
 
 # Verification triage
 
-Use the host's [queue root](../../../docs/engineering/verification-queue.md#how-it-works) for paths below.
-Leave other agents' runs, files, and locks alone. Follow [queue ordering](../../../docs/engineering/verification-queue.md#move-a-waiting-request) for priority changes.
+Use the host's [queue root](../../../docs/engineering/verification-queue.md#how-it-works). Leave other runs, files, and locks alone; follow [queue ordering](../../../docs/engineering/verification-queue.md#move-a-waiting-request) for priority changes.
 
-For fixes, work in an isolated worktree. Keep one concern per PR. Get independent review. Use passing PR checks on the head or verify missing coverage with `pnpm verify:pr --base origin/main`. Clean up your processes and worktrees afterward.
-
-## Start a nightly
-
-Run `pnpm verify:queue nightly` from a checkout of `origin/main`.
-If the Windows scheduled task `dohc-verification-nightly` is missing, restore it with `pnpm verify:queue install`.
+- **Start a nightly:** Run `pnpm verify:queue nightly` from `origin/main` (`pnpm verify:queue install` restores Windows task `dohc-verification-nightly`).
 
 ## Triage the latest nightly
 
-Find the newest `requests/<id>/request.json` with `"nightly": true`. Read `status.json` beside it.
-For completed tests, `result` points to the last attempt's `result.json`.
+Inspect the newest `requests/<id>/request.json` with `"nightly": true`, its `status.json`, and `result` (`result.json`):
 
 | State | Action |
 | --- | --- |
-| Missing, queued, or running | Report the state and stop. |
-| Cancelled or superseded | Submit a fresh nightly, report it, and stop. |
-| Error | Report the host failure from `reason` and stop without changing code. |
-| Passed | Report commit, duration, `flaky`, and `slowest`, and on Windows the `desktopSuite` counts. Flag flakes seen in another run in the past 7 days of `history.jsonl`. Stop. |
-| Failed | Trace the failure below. |
+| Missing, queued, or running | Report and stop. |
+| Cancelled or superseded | Submit a fresh nightly, report, and stop. |
+| Error | Report `reason` and stop without changing code. |
+| Passed | Report commit, duration, `flaky` (flag any recurring in 7d `history.jsonl`), `slowest`, and Windows `desktopSuite` counts. Stop. |
+| Failed | Reproduce failing tests at `head` (`rust-linux` in own WSL clone; Windows `desktop-suite` uses `failed`, `rerun`, and traces in `desktop-suite/`), `git bisect` between `head` and `base`, open a PR to revert the squash commit (routine) or apply a small fix, merge once reviewed and verified, comment on the culprit PR, then submit a fresh nightly and report its commit and verdict. |
 
-1. Read the failing step's log and reproduce only the failing tests at the request's `head`. For `rust-linux`, use your own WSL clone.
-   For `desktop-suite`, the Windows nightly's run of every desktop test the proofs leave out, `failed` names each test and `rerun` its `pnpm qa:e2e` command. Its traces and screenshots are in the attempt's `desktop-suite/` folder.
-2. Use the request's commits for `git bisect start <head> <base>`. Run `git bisect run <focused-command>`, record the first bad commit, then `git bisect reset`.
-3. Revert that squash commit with `git revert <sha>` or make a small, clear fix. Explain the failure and link the original PR. Treat a pure revert as routine.
-4. Once reviewed and verified, merge the fix. Comment on the original PR with the failure and fix link.
-5. Submit a fresh nightly. Report its commit and verdict, PR links, and any decisions needed.
+## Weekly review
 
-## Review the week
+From 7-day `"event": "finished"` entries in `history.jsonl`, report top 5 each for:
 
-Read `"event": "finished"` entries in `history.jsonl` for the last 7 days. Report the top five in each table, even if nothing needs fixing.
+- `flaky` count (>= 2 runs)
+- Estimated total seconds in `slowest` (`appearances x median seconds`)
+- Median step seconds in `steps` (> 10% growth vs prior week)
 
-| Rank by | Candidates |
-| --- | --- |
-| `flaky` count per test | Flaky in at least two runs |
-| Estimated total seconds per test in `slowest` (appearances × median seconds) | Test or suite dominates its step |
-| Median seconds per step in `steps`, compared with last week where available | Median grew by more than about 10% |
-
-Compare the median PR gate on an idle lane with the 15-minute target.
-Fix up to three causes, costliest first. Wait for the actual condition, split unrelated scenarios, or cut repeated setup.
-Preserve coverage. Never hide a race with sleeps or longer timeouts.
-Measure before and after on the same host. Merge verified, reviewed fixes. Report PR links, time saved, and open decisions.
+Compare idle median PR gate against the 15-minute target. Fix up to three costliest root causes (no sleeps or raised timeouts), measure before and after on the same host, merge verified, reviewed fixes, and report PR links and time saved.
