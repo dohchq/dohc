@@ -133,6 +133,18 @@ Pool.prototype.query = function (sql, ...args) {
 };
 `;
 
+  const FAIL_RECORD_BOOTSTRAP = `
+const {DatabaseSync} = await import("node:sqlite");
+const exec = DatabaseSync.prototype.exec;
+let failRecord = false;
+process.on("message", (message) => { if (message === "FAIL_RECORD") failRecord = true; });
+DatabaseSync.prototype.exec = function (sql) {
+  if (failRecord && sql === "COMMIT" && this.prepare("SELECT 1 FROM sqlite_schema WHERE name='continuity'").get())
+    throw Object.assign(new Error("injected record failure"), {code: "ERR_SQLITE_ERROR", errcode: 13});
+  return exec.call(this, sql);
+};
+`;
+
   const PROJECTION_HANDSHAKE_BOOTSTRAP = `
 // Route coverage uses a fake isolated-engine handshake on every host.
 Object.defineProperty(process, "platform", {value: "linux"});
@@ -186,6 +198,7 @@ syncBuiltinESMExports();
       sourceEntry?: boolean;
       projectionHandshake?: boolean;
       emptyDeletionJobs?: boolean;
+      failRecord?: boolean;
     } = {},
   ): Promise<RunningRelay> {
     const mainUrl = bootstrap.sourceEntry
@@ -197,17 +210,8 @@ syncBuiltinESMExports();
         : []),
       "--input-type=module",
       "--eval",
-      `const { DatabaseSync } = await import("node:sqlite");
-    const exec = DatabaseSync.prototype.exec;
-    let failRecord = false;
-    DatabaseSync.prototype.exec = function (sql) {
-      if (failRecord && sql === "COMMIT" && this.prepare("SELECT 1 FROM sqlite_schema WHERE name='continuity'").get())
-        throw Object.assign(new Error("injected record failure"), { code: "ERR_SQLITE_ERROR", errcode: 13 });
-      return exec.call(this, sql);
-    };
-    process.on("message", (message) => {
+      `process.on("message", (message) => {
       if (message === "SIGTERM") process.emit("SIGTERM");
-      if (message === "FAIL_RECORD") failRecord = true;
       if (message === "DOUBLE_SIGTERM") {
         process.emit("SIGTERM");
         process.emit("SIGTERM");
@@ -232,6 +236,7 @@ syncBuiltinESMExports();
       };
     }
     ${bootstrap.emptyDeletionJobs ? EMPTY_DELETION_JOBS_BOOTSTRAP : ""}
+    ${bootstrap.failRecord ? FAIL_RECORD_BOOTSTRAP : ""}
     ${bootstrap.projectionHandshake ? PROJECTION_HANDSHAKE_BOOTSTRAP : ""}
     await import(${JSON.stringify(mainUrl.href)});`,
     ];

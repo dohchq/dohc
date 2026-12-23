@@ -26,8 +26,8 @@ describe.skipIf(loopbackListenDenied)("sync relay after a failed write", () => {
       DOHC_RELAY_DEPLOYMENT_CONFIG: configPath,
       SYNC_RELAY_TEST_RESTART_CHECK_MS: "2000",
     };
-    const failed = await spawnRunningRelay(relayPath, environment);
-    const exited = once(failed.child, "exit");
+    const failed = await spawnRunningRelay(relayPath, environment, { failRecord: true });
+    const exited = once(failed.child, "close");
     failed.child.send("FAIL_RECORD");
     const claim = () => postJson(failed.baseUrl, "/sync/workspaces", { workspaceId: WORKSPACE_ID });
     expect((await claim()).status).toBeGreaterThanOrEqual(500);
@@ -42,7 +42,7 @@ describe.skipIf(loopbackListenDenied)("sync relay after a failed write", () => {
     // The first relay told its caller that this write failed, and it was saved.
     expect(await again.json()).toMatchObject({ created: false });
 
-    const stopped = once(next.child, "exit", {
+    const stopped = once(next.child, "close", {
       signal: AbortSignal.timeout(SHUTDOWN_EXIT_WAIT_MS),
     });
     next.child.send("SIGTERM");

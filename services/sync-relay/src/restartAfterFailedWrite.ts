@@ -4,7 +4,6 @@ import type { SyncRelayStorage } from "./storage/types";
 import { RelayHistoryChangedError } from "./storage/writeOwner";
 
 const CHECK_EVERY_MS = 60_000;
-const mb = (bytes: number) => `${Math.floor(bytes / 1e6)} MB`;
 /** SQLITE_CORRUPT and SQLITE_NOTADB. A restart would write more to a damaged database. */
 const damaged = (error: unknown) =>
   error instanceof Error &&
@@ -31,12 +30,22 @@ export function restartAfterFailedWrite(options: {
 
   const folderWithoutRoom = async () => {
     for (const folder of folders) {
-      // A folder that cannot be read is for the next start to report.
-      const disk = await space(folder).catch(() => undefined);
-      if (!disk) continue;
-      const needed = Math.min(100e6, disk.total / 10);
-      if (disk.free < needed)
-        return `${folder} has ${mb(disk.free)} free and needs ${mb(needed)}. Make room on its disk`;
+      try {
+        const disk = await space(folder);
+        const needed = Math.min(100e6, disk.total / 10);
+        if (disk.free < needed)
+          return {
+            about: folder,
+            words: `${folder} has ${Math.floor(disk.free / 1e6)} MB free and needs ${Math.ceil(needed / 1e6)} MB. Make room on its disk.`,
+          };
+      } catch (error) {
+        // A start makes a folder that is not there.
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        return {
+          about: `unreadable ${folder}`,
+          words: `The free space of ${folder} cannot be read (${serverLogLine(error)}). Check its disk.`,
+        };
+      }
     }
     return undefined;
   };
@@ -60,7 +69,7 @@ export function restartAfterFailedWrite(options: {
     console.error(
       `[sync-relay] A write failed (${serverLogLine(error)}). Syncing is stopped until the relay restarts.`,
     );
-    let reported = false;
+    let reported: string | undefined;
     const check = async () => {
       const problem = await folderWithoutRoom();
       if (shuttingDown()) return;
@@ -71,8 +80,9 @@ export function restartAfterFailedWrite(options: {
         exit();
         return;
       }
-      if (!reported) console.error(`[sync-relay] ${problem}. The relay restarts after that.`);
-      reported = true;
+      if (reported !== problem.about)
+        console.error(`[sync-relay] ${problem.words} The relay restarts after that.`);
+      reported = problem.about;
       schedule();
     };
     const schedule = () => setTimeout(() => void check(), options.checkEveryMs ?? CHECK_EVERY_MS);
