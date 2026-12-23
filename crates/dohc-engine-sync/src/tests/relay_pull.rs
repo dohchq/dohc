@@ -1059,16 +1059,18 @@ fn other_device_base(
     (other, sha, bytes)
 }
 
-/// Both devices edit the same page before either sees the other's edit. This
-/// device's edit is still unsent when the other's arrives with the page open,
-/// so the other's waits for the page to close.
-fn queue_another_devices_edit_behind_an_unsent_one(
-    engine: &mut EngineStore,
-) -> (ReplicationEnvelope, String) {
-    VersionedTextStore::new(engine)
+/// A device that syncs `ws` and has edited nothing.
+pub(crate) fn synced_store() -> (tempfile::TempDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut engine) = open_store();
+    VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .unwrap();
-    seed_identity(engine);
+    seed_identity(&mut engine);
+    (scratch, path, engine)
+}
+
+/// This device's first edit to the page, not yet sent.
+pub(crate) fn edit_page_unsent(engine: &mut EngineStore) -> ReplicationEnvelope {
     let local = seed_base_repair_candidate(engine, "page", "local", 1);
     engine
         .write_with(&NoFaults, |tx| {
@@ -1080,7 +1082,12 @@ fn queue_another_devices_edit_behind_an_unsent_one(
             Ok::<_, SyncError>(())
         })
         .unwrap();
-    let (other, other_sha, bytes) = other_device_base(&local, 0);
+    local
+}
+
+/// A relay that holds another device's first edit to the page `local` edits.
+pub(crate) fn relay_with_another_devices_edit(local: &ReplicationEnvelope) -> (PagedRelay, String) {
+    let (other, other_sha, bytes) = other_device_base(local, 0);
     let mut relay = PagedRelay::new([(
         0,
         PullResponse {
@@ -1093,8 +1100,18 @@ fn queue_another_devices_edit_behind_an_unsent_one(
         },
     )]);
     relay.blobs.insert(other_sha.clone(), bytes);
-    let client = RelaySyncClient::new(relay);
-    client
+    (relay, other_sha)
+}
+
+/// Both devices edit the same page before either sees the other's edit. This
+/// device's edit is still unsent when the other's arrives with the page open,
+/// so the other's waits for the page to close.
+fn queue_another_devices_edit_behind_an_unsent_one(
+    engine: &mut EngineStore,
+) -> (ReplicationEnvelope, String) {
+    let local = edit_page_unsent(engine);
+    let (relay, other_sha) = relay_with_another_devices_edit(&local);
+    RelaySyncClient::new(relay)
         .pull_chat_workspace(
             engine,
             &mut dohc_engine_collab::WriterDocCache::new(),
@@ -1131,7 +1148,7 @@ fn send_base(engine: &mut EngineStore, local: &ReplicationEnvelope, origin: &str
 #[test]
 fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() {
     for sent_before_reopening in [false, true] {
-        let (_scratch, path, mut engine) = open_store();
+        let (_scratch, path, mut engine) = synced_store();
         let (local, other_sha) = queue_another_devices_edit_behind_an_unsent_one(&mut engine);
         drop(engine);
 
@@ -1180,7 +1197,7 @@ fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() 
 /// relay's new order decides.
 #[test]
 fn an_order_proved_before_this_device_recovered_its_origin_is_not_used() {
-    let (_scratch, _path, mut engine) = open_store();
+    let (_scratch, _path, mut engine) = synced_store();
     let (local, _) = queue_another_devices_edit_behind_an_unsent_one(&mut engine);
     RelaySyncClient::new(PagedRelay::new([(
         0,
@@ -1233,14 +1250,11 @@ fn a_pull_finishes_when_it_touches_more_unsent_pages_than_one_repair_batch() {
     let over_one_batch = i64::try_from(crate::MAX_BASE_REPAIR_LOOKUPS).unwrap() + 1;
     let full_page = i64::try_from(crate::MAX_PULL_OPS).unwrap();
     for (unsent, repairs) in [
+        (over_one_batch - 1, 0),
         (over_one_batch, 0),
         (full_page - over_one_batch, over_one_batch),
     ] {
-        let (_scratch, _path, mut engine) = open_store();
-        VersionedTextStore::new(&mut engine)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
-        seed_identity(&mut engine);
+        let (_scratch, _path, mut engine) = synced_store();
         let mut ops = Vec::new();
         let mut blobs = BTreeMap::new();
         for index in 0..unsent + repairs {
