@@ -282,14 +282,14 @@ function strictArguments<Shape extends z.ZodRawShape>(shape: Shape) {
       return `Unknown argument${issue.keys.length === 1 ? "" : "s"} ${unknown}. This tool takes ${names.join(", ") || "no arguments"}.`;
     },
   });
-  // An agent that loads a tool reads its whole schema, and a UUID's pattern repeated 65 times is
-  // a third of dohc_dataset's. The list says `format: "uuid"`. Calls are still checked in full.
+  // An agent reads the whole schema of each tool it loads, and a UUID's pattern is long and only
+  // repeats `format: "uuid"`. So the list leaves it out. Calls are still checked in full.
   schema._zod.toJSONSchema = () =>
     z.toJSONSchema(z.strictObject(shape), {
       target: "draft-7",
       io: "input",
       override: ({ jsonSchema }) => {
-        if (jsonSchema.format === "uuid") delete jsonSchema.pattern;
+        if (jsonSchema.pattern === z.regexes.uuid().source) delete jsonSchema.pattern;
       },
     });
   return schema;
