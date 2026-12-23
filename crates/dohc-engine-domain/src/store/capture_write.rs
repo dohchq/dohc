@@ -20,7 +20,7 @@ use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     EngineStore, FaultInjector, MaterializationJobSpec, MaterializationOperation, Preimage,
-    hex_sha256, put_binary_blob, put_file_blob,
+    StorageError, hex_sha256, put_binary_blob, put_file_blob,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::borrow::Cow;
@@ -1184,6 +1184,22 @@ where
         {
             // Content-equality no-op: the interleave-safety guarantee.
             let result_sha = binary_sha256.clone();
+            if is_large {
+                // The file on disk is whole, so it repairs a damaged stored
+                // copy. What it cannot repair stays as it was, and is no
+                // reason to refuse this file, unless the transaction ended.
+                match put_file_blob(
+                    tx,
+                    &binary_sha256,
+                    input.bytes.len() as u64,
+                    &mut input.bytes.as_slice(),
+                ) {
+                    Ok(()) => {}
+                    Err(StorageError::BlobIntegrity { .. } | StorageError::StateCorrupt { .. })
+                        if !tx.is_autocommit() => {}
+                    Err(error) => return Err(DomainError::from(error).into()),
+                }
+            }
             let moment = get_moment(tx, &input.workspace_id, &before.latest_moment_id)?.ok_or(
                 DomainError::StateCorrupt {
                     reason: "snapshot points at a missing moment",
