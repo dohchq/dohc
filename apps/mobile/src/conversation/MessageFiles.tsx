@@ -10,7 +10,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { Image, Pressable, StyleSheet, Text, View } from "react-native";
+import { Image, StyleSheet, Text, View } from "react-native";
 import { useAccountStores } from "../account/AccountProvider";
 import { createPictureCache, type PictureCache } from "../server/binaryFiles";
 import { views } from "../server/workspaceData";
@@ -21,6 +21,7 @@ import type { LinkedFile } from "./serverMessages";
 import { KindGlyph } from "../KindGlyph";
 import { RipplePressable } from "../RipplePressable";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
+import { SpringPressable, WIDE_GIVE } from "../SpringPressable";
 
 const PICTURE_HEIGHT = 192;
 
@@ -140,6 +141,7 @@ function FileButton({ file, theme }: { file: LinkedFile; theme: Theme }) {
   const name = nameOf(path);
   return (
     <RipplePressable
+      give={WIDE_GIVE}
       radius={8}
       clipStyle={styles.buttonClip}
       onPress={open}
@@ -195,7 +197,8 @@ export function FilePicture({
     return <FileButtons files={[{ path, ...(objectId ? { objectId } : {}) }]} theme={theme} />;
   const name = nameOf(path);
   return (
-    <Pressable
+    <SpringPressable
+      give={WIDE_GIVE}
       onPress={open}
       accessibilityRole="imagebutton"
       accessibilityLabel={workspaceWords.openFile(name)}
@@ -219,7 +222,7 @@ export function FilePicture({
       ) : (
         <View style={[styles.picture, styles.pictureUnsized, { backgroundColor: theme.panel2 }]} />
       )}
-    </Pressable>
+    </SpringPressable>
   );
 }
 

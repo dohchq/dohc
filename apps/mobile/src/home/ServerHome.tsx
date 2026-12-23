@@ -84,6 +84,7 @@ import {
 import { RowPressable, useRowPress } from "../useRowPress";
 import { Rotating } from "../Rotating";
 import { useLatest } from "../useLatest";
+import { SpringPressable } from "../SpringPressable";
 
 const NO_APPS: AppsState = { apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 };
 const nothing = () => () => undefined;
@@ -588,7 +589,7 @@ function Files({
                   : (capture.reason ?? "")}
               </Text>
               {canEditFiles ? (
-                <Pressable
+                <SpringPressable
                   onPress={() => onEditCapture(capture)}
                   android_ripple={ripple(theme, true)}
                   style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
@@ -597,9 +598,9 @@ function Files({
                   <Text style={[styles.discardText, { color: theme.accent }]}>
                     {workspaceWords.edit}
                   </Text>
-                </Pressable>
+                </SpringPressable>
               ) : null}
-              <Pressable
+              <SpringPressable
                 onPress={() => void captureQueue.discard(capture.requestId)}
                 android_ripple={ripple(theme, true)}
                 style={({ pressed }) => [styles.discardBtn, pressOpacity(pressed)]}
@@ -608,7 +609,7 @@ function Files({
                 <Text style={[styles.discardText, { color: theme.ink }]}>
                   {workspaceWords.discard}
                 </Text>
-              </Pressable>
+              </SpringPressable>
             </View>
           );
         }
@@ -833,7 +834,7 @@ const AppRow = memo(function AppRow(props: {
     <View style={styles.rowWrap}>
       {main}
       {update ? (
-        <Pressable
+        <SpringPressable
           onPressIn={() => onPressIn(update.publicationId)}
           onPress={() => actions.review(update)}
           android_ripple={ripple(theme)}
@@ -843,9 +844,9 @@ const AppRow = memo(function AppRow(props: {
         >
           <View style={[styles.dot, { backgroundColor: theme.warning }]} />
           <Text style={[styles.updateText, { color: theme.ink }]}>{appWords.update}</Text>
-        </Pressable>
+        </SpringPressable>
       ) : null}
-      <Pressable
+      <SpringPressable
         onPressIn={() => onPressIn(app.publicationId)}
         onPress={() => actions.review(app)}
         android_ripple={ripple(theme, true)}
@@ -854,7 +855,7 @@ const AppRow = memo(function AppRow(props: {
         accessibilityLabel={appWords.reviewThis(name)}
       >
         <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-      </Pressable>
+      </SpringPressable>
     </View>
   ) : (
     main
@@ -930,7 +931,7 @@ const Row = memo(function Row({
           <ActivityIndicator size="small" accessibilityLabel={documentWords.deleting} />
         </View>
       ) : (
-        <Pressable
+        <SpringPressable
           onPress={() => onActions(row)}
           android_ripple={ripple(theme, true)}
           style={({ pressed }) => [styles.rowMenu, pressOpacity(pressed)]}
@@ -938,7 +939,7 @@ const Row = memo(function Row({
           accessibilityLabel={workspaceWords.fileActions(row.name)}
         >
           <Ellipsis size={18} color={theme.muted} strokeWidth={2} />
-        </Pressable>
+        </SpringPressable>
       )
     ) : null;
   const style = [

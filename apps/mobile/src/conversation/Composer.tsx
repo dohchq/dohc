@@ -20,7 +20,6 @@ import { useIsFocused } from "expo-router";
 import {
   AccessibilityInfo,
   Platform,
-  Pressable,
   StyleSheet,
   Text,
   TextInput,
@@ -70,6 +69,7 @@ import {
   type PhoneMention,
   type Replacing,
 } from "./mentionDraft";
+import { SpringPressable } from "../SpringPressable";
 
 /**
  * The field's height: one line at the least, and five lines at the person's text size before it scrolls inside itself,
@@ -247,6 +247,7 @@ export function Composer({
       files?.sent(attached.map((file) => file.id));
       if (outcome.kind === "kept") haptics.landed();
     } else if (outcome.kind === "not-kept" || outcome.kind === "parent-gone") {
+      haptics.refused();
       setFailure(
         outcome.kind === "parent-gone"
           ? { kind: outcome.kind, replyTo: chosen }
@@ -312,7 +313,7 @@ export function Composer({
             style={[styles.title, { color: theme.ink, borderBottomColor: theme.line }]}
           />
           {lanes.send ? (
-            <Pressable
+            <SpringPressable
               accessibilityRole="button"
               accessibilityLabel={confirmWords.cancel}
               onPress={() => choose("send")}
@@ -326,7 +327,7 @@ export function Composer({
                 tintColor={theme.muted}
                 fallback={<X size={18} color={theme.muted} strokeWidth={2.5} />}
               />
-            </Pressable>
+            </SpringPressable>
           ) : null}
         </View>
       ) : null}
@@ -345,7 +346,7 @@ export function Composer({
       {files && added.length > 0 ? <ComposerFiles files={added} onRemove={files.remove} /> : null}
       <View style={styles.row}>
         {files ? (
-          <Pressable
+          <SpringPressable
             accessibilityRole="button"
             accessibilityLabel={workspaceWords.addFiles}
             disabled={revalidating}
@@ -360,10 +361,10 @@ export function Composer({
               tintColor={theme.muted}
               fallback={<Plus size={22} color={theme.muted} strokeWidth={2} />}
             />
-          </Pressable>
+          </SpringPressable>
         ) : null}
         {lanes.post && mode === "send" ? (
-          <Pressable
+          <SpringPressable
             accessibilityRole="button"
             accessibilityLabel={chatWords.newPost}
             onPress={() => choose("post")}
@@ -377,7 +378,7 @@ export function Composer({
               tintColor={theme.muted}
               fallback={<SquarePen size={20} color={theme.muted} strokeWidth={2} />}
             />
-          </Pressable>
+          </SpringPressable>
         ) : null}
         <View
           style={[styles.field, { backgroundColor: theme.field, borderColor: theme.fieldLine }]}
@@ -417,7 +418,7 @@ export function Composer({
             }}
           />
         </View>
-        <Pressable
+        <SpringPressable
           disabled={!ready}
           accessibilityRole="button"
           accessibilityLabel={label}
@@ -440,7 +441,7 @@ export function Composer({
               <ArrowUp size={20} color={ready ? theme.bg : theme.subtle} strokeWidth={2.5} />
             }
           />
-        </Pressable>
+        </SpringPressable>
       </View>
     </Holder>
   );

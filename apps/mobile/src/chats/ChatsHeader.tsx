@@ -2,7 +2,7 @@ import { useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { ArrowLeft } from "../icons";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { Mark, SettingsButton } from "../account/SettingsButton";
 import { sampleBuild } from "../sampleBuild";
@@ -13,6 +13,7 @@ import { useWorkspaceMenu } from "./workspaceMenu";
 import { symbolFallback } from "../symbolFallback";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { WorkspaceMark } from "../WorkspaceMark";
+import { SpringPressable } from "../SpringPressable";
 
 // The sample's "you", in a sample build only (src/sampleBuild.ts).
 // src/routes.test.ts reads the next statement as text, on one line.
@@ -42,7 +43,7 @@ export function ChatsHeader({
         },
       ]}
     >
-      <Pressable
+      <SpringPressable
         accessibilityRole="button"
         accessibilityLabel={workspaceWords.back}
         onPress={() => (router.canGoBack() ? router.back() : router.replace("/"))}
@@ -55,9 +56,9 @@ export function ChatsHeader({
           tintColor={theme.ink}
           fallback={<ArrowLeft size={24} color={theme.ink} />}
         />
-      </Pressable>
+      </SpringPressable>
       {workspace ? (
-        <Pressable
+        <SpringPressable
           style={({ pressed }) => [styles.workspace, pressOpacity(pressed)]}
           android_ripple={ripple(theme)}
           onPress={() => (sampleBuild ? void openMenu() : router.push("/workspaces"))}
@@ -80,7 +81,7 @@ export function ChatsHeader({
             style={styles.chevron}
             fallback={symbolFallback("chevron.down", 13, theme.muted)}
           />
-        </Pressable>
+        </SpringPressable>
       ) : (
         <View />
       )}

@@ -1,9 +1,10 @@
 import { Check, CircleCheck, Copy, X } from "../icons";
 import { useEffect, useState } from "react";
-import { Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
 import { Landed } from "../Landed";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import { SpringPressable } from "../SpringPressable";
 
 // Copy and × on a notice's title line, each a 44pt target that doesn't overlap the other. A Notice from the server
 // takes Done there, a check in a circle, in place of ×. Without a dismiss label, that column stays empty so every copy
@@ -47,7 +48,7 @@ export function TitleControls({
   return (
     <View style={[styles.controls, style]}>
       {copyLabel && onCopy ? (
-        <Pressable
+        <SpringPressable
           onPress={() => {
             onCopy();
             setCopied(true);
@@ -64,12 +65,12 @@ export function TitleControls({
           ) : (
             <Copy size={17} color={theme.subtle} strokeWidth={2} />
           )}
-        </Pressable>
+        </SpringPressable>
       ) : (
         <View style={styles.box} />
       )}
       {dismissLabel && onDismiss ? (
-        <Pressable
+        <SpringPressable
           onPress={onDismiss}
           accessibilityRole="button"
           accessibilityLabel={dismissLabel}
@@ -81,7 +82,7 @@ export function TitleControls({
           ) : (
             <X size={17} color={theme.subtle} strokeWidth={2} />
           )}
-        </Pressable>
+        </SpringPressable>
       ) : (
         <View style={styles.box} />
       )}
