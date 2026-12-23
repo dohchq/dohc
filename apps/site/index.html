@@ -122,6 +122,22 @@
     <!-- canvas-demo -->
   </section>
 
+  <section class="section agents" id="agents" aria-labelledby="agents-title">
+    <div class="section-head">
+      <h2 id="agents-title">Use your own AI agent</h2>
+      <p class="section-lede">Choose Claude Code, Codex, OpenCode or T3 Code in dohc. Connect Claude Desktop, Antigravity, Cursor and other apps through MCP.</p>
+      <a href="/docs/build-with-agents">Connect your agent</a>
+    </div>
+    <div class="bench-top" data-demo>
+      <div class="w thread"><p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>Print fair</p><div class="w-body"><p class="said">Build a checkout app for the print fair.</p>
+          <p>Each print has a Sell button that updates your stock. Should I show prices too?</p>
+          <div class="answers" role="group" aria-label="Your answer"><button type="button" aria-pressed="false" data-says="I added the prices." data-prices>Show prices</button><button type="button" aria-pressed="false" data-says="I left out the prices.">Names only</button></div>
+          <p class="reply" role="status"></p></div></div>
+      <svg class="link-arrow" viewBox="0 0 90 110" aria-hidden="true"><path d="M12 6C60 18 82 52 70 98M70 98l-11-11M70 98l9-13"/></svg>
+      <div class="w checkout" aria-hidden="true"><p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4ZM8.5 12l2.5 2.5 4.5-5"/></svg>Checkout</p><div class="w-body"><ul class="till"><li>Night swim<span class="price">$25</span><b>Sell</b></li><li>Blue hour<span class="price">$30</span><b>Sell</b></li><li>Last tram<span class="price">$20</span><b>Sell</b></li></ul></div></div>
+    </div>
+  </section>
+
   <section class="section lists" id="lists" aria-labelledby="lists-title">
     <div class="section-head">
       <h2 id="lists-title">Update a list everywhere at once</h2>
@@ -137,22 +153,6 @@
         <div class="w "><p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h14a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2ZM3 10h18M9 4v16"/></svg>Stock</p><div class="w-body"><ul class="stand" data-stand="fair" aria-label="Print fair stock"><!-- stand-fair --></ul></div></div>
         <p class="mini-tab"><i data-swatch="Dusk"></i>Print fair</p>
       </div>
-    </div>
-  </section>
-
-  <section class="section agents" id="agents" aria-labelledby="agents-title">
-    <div class="section-head">
-      <h2 id="agents-title">Use your own AI agent</h2>
-      <p class="section-lede">Choose Claude Code, Codex, OpenCode or T3 Code in dohc. Connect Claude Desktop, Antigravity, Cursor and other apps through MCP.</p>
-      <a href="/docs/build-with-agents">Connect your agent</a>
-    </div>
-    <div class="bench-top" data-demo>
-      <div class="w thread"><p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>Print fair</p><div class="w-body"><p class="said">Build a checkout app for the print fair.</p>
-          <p>Each print has a Sell button that updates your stock. Should I show prices too?</p>
-          <div class="answers" role="group" aria-label="Your answer"><button type="button" aria-pressed="false" data-says="I added the prices." data-prices>Show prices</button><button type="button" aria-pressed="false" data-says="I left out the prices.">Names only</button></div>
-          <p class="reply" role="status"></p></div></div>
-      <svg class="link-arrow" viewBox="0 0 90 110" aria-hidden="true"><path d="M12 6C60 18 82 52 70 98M70 98l-11-11M70 98l9-13"/></svg>
-      <div class="w checkout" aria-hidden="true"><p class="w-head"><svg class="line-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h8a4 4 0 0 1 4 4v8a4 4 0 0 1-4 4H8a4 4 0 0 1-4-4V8a4 4 0 0 1 4-4ZM8.5 12l2.5 2.5 4.5-5"/></svg>Checkout</p><div class="w-body"><ul class="till"><li>Night swim<span class="price">$25</span><b>Sell</b></li><li>Blue hour<span class="price">$30</span><b>Sell</b></li><li>Last tram<span class="price">$20</span><b>Sell</b></li></ul></div></div>
     </div>
   </section>
 
@@ -221,37 +221,28 @@
 
   <section class="section ideas" id="ideas" aria-labelledby="ideas-title">
     <div class="section-head">
-      <h2 id="ideas-title">Apps you can change</h2>
-      <p class="section-lede">Each app includes its code. Edit it yourself or ask your agent.</p>
+      <h2 id="ideas-title">Example canvases</h2>
+      <p class="section-lede">Try a canvas online, download it with sample data or copy the setup prompt for your agent.</p>
       <a href="/examples">See all examples</a>
     </div>
     <div class="idea-row">
-      <article class="w idea">
-        <p class="w-head"><img src="/lightbox.png" width="20" height="20" alt="" loading="lazy" decoding="async" />Photos</p>
-        <div class="w-body">
-          <img src="/coast.png" loading="lazy" decoding="async" width="544" height="344" alt="A camera on a terrace above Positano at sunset" />
-          <h3>A gallery for clients</h3>
-          <p>Clients pin comments where they want a photo retouched.</p>
-          <a href="/examples/lightbox">How to run Lightbox</a>
-        </div>
+      <article class="idea">
+        <!-- still-print-shop -->
+        <h3>Print shop</h3>
+        <p>Track orders, see which prints sell best and decide what to reprint.</p>
+        <a href="/examples/print-shop">Try Print shop</a>
       </article>
-      <article class="w idea">
-        <p class="w-head"><img src="/fundraiser.png" width="20" height="20" alt="" loading="lazy" decoding="async" />Events</p>
-        <div class="w-body">
-          <img src="/court.png" loading="lazy" decoding="async" width="544" height="344" alt="Pickleball paddles and a floodlit court" />
-          <h3>A pickleball fundraiser</h3>
-          <p>Up to 36 players per session. Spectators can sign up too.</p>
-          <a href="/examples/fundraiser">How to run Fundraiser</a>
-        </div>
+      <article class="idea">
+        <!-- still-house-move -->
+        <h3>House move</h3>
+        <p>Plan moving day, split the work and keep track of what’s in each box.</p>
+        <a href="/examples/house-move">Try House move</a>
       </article>
-      <article class="w idea">
-        <p class="w-head"><img src="/accounting.png" width="20" height="20" alt="" loading="lazy" decoding="async" />Money</p>
-        <div class="w-body">
-          <img src="/books.png" loading="lazy" decoding="async" width="544" height="344" alt="A laptop and receipts on a desk at dusk" />
-          <h3>Monthly reports</h3>
-          <p>Match deposits to invoices and give your accountant a read-only link.</p>
-          <a href="/examples/accounting">How to run Accounting</a>
-        </div>
+      <article class="idea">
+        <!-- still-content-calendar -->
+        <h3>Content calendar</h3>
+        <p>Collect ideas, schedule posts and see what’s ready to publish.</p>
+        <a href="/examples/content-calendar">Try Content calendar</a>
       </article>
     </div>
   </section>
@@ -321,14 +312,14 @@
       </details>
       <details>
         <summary>Why does Windows show a warning?</summary>
-        <p>Windows nightly builds are unsigned. In SmartScreen, select More info, then Run anyway.</p>
+        <p>The installer is unsigned, so Windows can't verify who made it. If you downloaded it from <a href="https://github.com/dohchq/dohc/releases">dohc's releases on GitHub</a>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
       </details>
     </div>
   </section>
 
 </main>
 <nav class="page-tabs" aria-label="On this page">
-  <a href="#lists"><i data-swatch="Paper"></i>Lists</a><a href="#agents"><i data-swatch="Mint"></i>Agents</a><a href="#folder"><i data-swatch="Lakeside"></i>Files</a><a href="#under-the-hood"><i data-swatch="Dusk"></i>Runtime</a><a href="#drive"><i data-swatch="Mint"></i>Sharing</a><a href="#ideas"><i data-swatch="Paper"></i>Examples</a><a href="#downloads"><i data-swatch="Lakeside"></i>Download</a>
+  <a href="#agents"><i data-swatch="Mint"></i>Agents</a><a href="#lists"><i data-swatch="Paper"></i>Lists</a><a href="#folder"><i data-swatch="Lakeside"></i>Files</a><a href="#under-the-hood"><i data-swatch="Dusk"></i>Runtime</a><a href="#drive"><i data-swatch="Mint"></i>Sharing</a><a href="#ideas"><i data-swatch="Paper"></i>Examples</a><a href="#downloads"><i data-swatch="Lakeside"></i>Download</a>
 </nav>
 <!-- site-footer -->
 
